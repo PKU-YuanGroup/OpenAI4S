@@ -6,7 +6,7 @@
  * Not named Notebook.test.tsx: on a case-insensitive disk that shares a base
  * name with notebook.test.ts, and tsc then silently leaves one of them out.
  */
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What components asked `setState` to become; the stubbed state itself never moves. */
 const { stateWrites } = vi.hoisted(() => ({ stateWrites: [] as unknown[] }));
@@ -20,7 +20,7 @@ vi.mock("preact/hooks", () => ({
 
 import { effect } from "@preact/signals";
 import { LANG, i18nReady, setLang, t } from "../../i18n/runtime";
-import { cells, liveCells, pendingReplIdentity } from "../../stores/notebook";
+import { _replDrafts, _replLanguage, cells, liveCells, pendingReplIdentity } from "../../stores/notebook";
 import { currentId } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { actionTimeline, branchState } from "../../stores/timeline";
@@ -54,6 +54,7 @@ import {
   outputIsLong,
   outputLabel,
   cellIoFiles,
+  releaseRunDraft,
   writtenImages,
 } from "./Notebook";
 import { nbLabelT, nbT } from "./copy";
@@ -432,6 +433,103 @@ describe("Notebook cell state", () => {
       confirmed: true,
     };
     expect(interrupts()).toBe(1);
+  });
+});
+
+describe("a manual run found accepted only on a later ask (P0-2, B2-6)", () => {
+  /** The REPL input as the panel mounts it, seen through `document.querySelector`. */
+  function replInput(value: string) {
+    const box = {
+      value,
+      inputs: 0,
+      dispatchEvent(event: { type: string }): boolean {
+        if (event.type === "input") box.inputs += 1;
+        return true;
+      },
+    };
+    vi.stubGlobal("document", {
+      querySelector: (selector: string) => (selector === ".nb-repl-input" ? box : null),
+      getElementById: () => null,
+    });
+    return box;
+  }
+
+  /** Run's answer and the first receipt read are lost; the 3 s re-ask finds the Cell accepted and running. */
+  function lostThenAccepted(): void {
+    let reads = 0;
+    setNotebookApi(async (path, init) => {
+      if (String(init?.method || "GET") === "POST") throw new TypeError("Failed to fetch");
+      if (path.includes("/kernel/admissions/")) {
+        reads += 1;
+        if (reads === 1) throw new TypeError("Failed to fetch");
+        return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+      }
+      if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+      return {};
+    });
+  }
+
+  /** Click Run in the REPL panel, as the user does. */
+  async function clickRun(): Promise<void> {
+    const actions = byClass(expanded(NotebookDock({ entries: [] })), "nb-live-input-actions");
+    const run = byClass(actions, "solid-btn");
+    (run!.props as { onClick: () => void }).onClick();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("hint", () => undefined);
+    currentId.value = "frame-1";
+    kernelView.value = { sid: "frame-1", st: { repl_enabled: true }, envs: null, cur: null };
+  });
+
+  afterEach(() => {
+    setNotebookApi(null);
+    resetReplReceipts();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("lets go of the draft and the input that still hold exactly the code it ran", async () => {
+    lostThenAccepted();
+    const box = replInput("x = 1");
+    _replDrafts.value.python = "x = 1";
+    await clickRun();
+    // Unconfirmed: the draft stays while the receipt is asked.
+    expect(_replDrafts.value.python).toBe("x = 1");
+    expect(box.value).toBe("x = 1");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+    expect(_replDrafts.value.python).toBe("");
+    expect(box.value).toBe("");
+    expect(box.inputs).toBe(1);
+  });
+
+  it("keeps text the user changed before the answer came", async () => {
+    lostThenAccepted();
+    const box = replInput("x = 1");
+    _replDrafts.value.python = "x = 1";
+    await clickRun();
+    _replDrafts.value.python = "x = 2";
+    box.value = "x = 2";
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+    expect(_replDrafts.value.python).toBe("x = 2");
+    expect(box.value).toBe("x = 2");
+    expect(box.inputs).toBe(0);
+  });
+
+  it("leaves the input alone while it shows the other language's draft", () => {
+    const box = replInput("summary(cars)");
+    _replDrafts.value.python = "x = 1";
+    _replDrafts.value.r = "summary(cars)";
+    _replLanguage.value = "r";
+    releaseRunDraft("python", "x = 1");
+    expect(_replDrafts.value.python).toBe("");
+    expect(_replDrafts.value.r).toBe("summary(cars)");
+    expect(box.value).toBe("summary(cars)");
   });
 });
 

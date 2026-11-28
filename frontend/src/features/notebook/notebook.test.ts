@@ -2333,4 +2333,92 @@ describe("P0-2 manual Cell submission receipts", () => {
     expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
     expect(keys()).toEqual([id]);
   });
+
+  /**
+   * The POST's answer and the first receipt read are lost; later reads say
+   * what `later` returns. The Cell is running when it is found accepted.
+   */
+  function lostThenLater(later: () => unknown): void {
+    let reads = 0;
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        reads += 1;
+        if (reads === 1) throw new TypeError("Failed to fetch");
+        return later();
+      },
+      "/execution-queue": () => ({ owner: { execution_id: "repl-late" }, queue: [] }),
+    });
+  }
+  const acceptedLate = (): unknown => ({
+    admission_state: "accepted",
+    execution_id: "repl-late",
+    owner: { kind: "user_repl", id: "repl-late" },
+  });
+
+  it("a Cell found accepted on a later re-ask tells its caller, once, to let go of the code (B2-6)", async () => {
+    lostThenLater(acceptedLate);
+    const released = vi.fn();
+    expect(await executeNotebookCode("x = 1", "python", released)).toBe(false);
+    expect(released).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+    expect(released).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3 * REPL_RECEIPT_GRACE_MS);
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("an answer accepted at once is the caller's to act on; a later refusal or indeterminate one releases nothing (B2-6)", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw httpError(502);
+      },
+      receipt: () => acceptedLate(),
+      "/execution-queue": () => ({ owner: { execution_id: "repl-late" }, queue: [] }),
+    });
+    const atOnce = vi.fn();
+    expect(await executeNotebookCode("x = 1", "python", atOnce)).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(atOnce).not.toHaveBeenCalled();
+    resetReplReceipts();
+    pendingReplIdentity.value = null;
+    for (const later of [
+      () => ({ admission_state: "refused", refusal: { code: "queue_full", status: 429 } }),
+      () => ({ admission_state: "indeterminate" }),
+    ]) {
+      lostThenLater(later);
+      const released = vi.fn();
+      expect(await executeNotebookCode("x = 1", "python", released)).toBe(false);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pendingReplIdentity.value).toBeNull();
+      expect(released).not.toHaveBeenCalled();
+    }
+  });
+
+  it("Check again, and a reopen of the session, that find it accepted let go of the code too (B2-6)", async () => {
+    // Check again.
+    lostThenLater(acceptedLate);
+    const byCheck = vi.fn();
+    expect(await executeNotebookCode("x = 1", "python", byCheck)).toBe(false);
+    const first = String(posts()[0]!.body.client_request_id);
+    recheckReplReceipt("frame-1", first);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(byCheck).toHaveBeenCalledTimes(1);
+    // A reopen: the session is left before the re-ask comes due, and opened again.
+    resetReplReceipts();
+    pendingReplIdentity.value = null;
+    calls = [];
+    lostThenLater(acceptedLate);
+    const byReopen = vi.fn();
+    expect(await executeNotebookCode("y = 2", "python", byReopen)).toBe(false);
+    currentId.value = "frame-2";
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(byReopen).not.toHaveBeenCalled();
+    currentId.value = "frame-1";
+    await reconcileReplReceipts("frame-1");
+    expect(byReopen).toHaveBeenCalledTimes(1);
+  });
 });

@@ -122,13 +122,21 @@ export async function runComposerCode(openNotebook: () => void = openNotebookDoc
   const text = box.value || "";
   const block = composerCodeBlock(text);
   if (!block) return false;
-  const ran = await executeNotebookCode(block.code, block.language);
-  if (ran && box.value === text) {
+  // The block leaves once the run is accepted -- now, or on a later ask when
+  // this answer was lost (P0-2) -- and only while the composer still holds the
+  // text it was read from.
+  const takeOut = (): void => {
+    if (box.value !== text) return;
     box.value = withoutCodeBlock(text, block);
     // The composer's listeners (height, @-chips, this button, the saved
     // draft) follow the new text as they follow typing.
     box.dispatchEvent(new Event("input", { bubbles: true }));
-  }
+  };
+  const ran = await executeNotebookCode(block.code, block.language, () => {
+    takeOut();
+    renderComposerRun();
+  });
+  if (ran) takeOut();
   openNotebook();
   renderComposerRun();
   return ran;

@@ -1128,7 +1128,8 @@ function ReplPanel() {
     const box = inputRef.current;
     const currentLanguage = _replLanguage.value === "r" ? "r" : "python";
     const code = box ? box.value : drafts[currentLanguage] || "";
-    const ok = await executeNotebookCode(code, currentLanguage);
+    // P0-2: a run found accepted only on a later ask lets go of the code then.
+    const ok = await executeNotebookCode(code, currentLanguage, () => releaseRunDraft(currentLanguage, code));
     if (ok) {
       drafts[currentLanguage] = "";
       if (box) box.value = "";
@@ -1140,6 +1141,26 @@ function ReplPanel() {
       const dockBody = document.getElementById("dock-notebook")?.parentElement;
       if (ok && dockBody) dockBody.scrollTop = dockBody.scrollHeight;
     });
+  }
+}
+
+/**
+ * A manual run whose answer was lost and that a later ask found accepted
+ * (P0-2): the REPL input lets go of the code it ran, as an answered run does,
+ * so the next Run is not a second execution. Only while the draft and the
+ * input still hold exactly that code; text the user changed since stays.
+ */
+export function releaseRunDraft(language: "python" | "r", code: string): void {
+  const drafts = _replDrafts.value;
+  if (drafts && drafts[language] === code) drafts[language] = "";
+  const box =
+    typeof document !== "undefined" && typeof document.querySelector === "function"
+      ? (document.querySelector(".nb-repl-input") as HTMLTextAreaElement | null)
+      : null;
+  if (box && _replLanguage.value === language && box.value === code) {
+    box.value = "";
+    // The panel's own input handler resets the ↑/↓ walk and writes the draft.
+    box.dispatchEvent(new Event("input", { bubbles: true }));
   }
 }
 

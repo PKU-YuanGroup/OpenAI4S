@@ -250,6 +250,46 @@ describe("the Run in Notebook button", () => {
     resetReplReceipts();
   });
 
+  it("takes the block out once a lost answer is found accepted, unless the composer changed (P0-2, B2-6)", async () => {
+    vi.useFakeTimers();
+    kernel({ repl_enabled: true });
+    let reads = 0;
+    setNotebookApi(async (path, init) => {
+      if (String(init?.method || "GET") === "POST") throw new TypeError("Failed to fetch");
+      if (/\/kernel\/admissions\/[0-9a-f]{32}$/.test(path)) {
+        reads += 1;
+        if (reads === 1) throw new TypeError("Failed to fetch");
+        return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+      }
+      if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+      return {};
+    });
+    try {
+      composer.value = PASTED;
+      expect(await runComposerCode(() => undefined)).toBe(false);
+      expect(composer.value).toBe(PASTED);
+      // The 3 s re-ask finds it accepted: the code already ran, so it leaves.
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+      expect(composer.value).toBe("What does this print?");
+      expect(composer.inputs).toBe(1);
+      // Another such run, whose message was edited before the answer came.
+      resetReplReceipts();
+      pendingReplIdentity.value = null;
+      reads = 0;
+      composer.value = PASTED;
+      expect(await runComposerCode(() => undefined)).toBe(false);
+      composer.value = PASTED + "\nAlso, why?";
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+      expect(composer.value).toBe(PASTED + "\nAlso, why?");
+      expect(composer.inputs).toBe(1);
+    } finally {
+      resetReplReceipts();
+      vi.useRealTimers();
+    }
+  });
+
   it("runs nothing while manual cells are off", async () => {
     kernel({ repl_enabled: false });
     const api = vi.fn();
