@@ -237,8 +237,25 @@ class _BeforeIndex:
             if state is not None:
                 return state
         if self._resolved is None:
-            self._resolved = self._resolve_keys()
+            self._resolved = (
+                {} if self._spelled_like_a_prefix() else self._resolve_keys()
+            )
         return self._resolved.get(relative)
+
+    def _spelled_like_a_prefix(self) -> bool:
+        """Whether the snapshot already uses a spelling ``get`` tried.
+
+        One snapshot is one ``rglob`` of one root, so every key shares its
+        prefix. When that prefix is one of ours, a miss is a real miss (a file
+        created during the Cell, say) and resolving every snapshot directory
+        would be wasted work on each such Cell.
+        """
+
+        first = next(iter(self._before), None)
+        if first is None:
+            return True
+        text = str(first)
+        return any(text.startswith(str(prefix) + os.sep) for prefix in self._prefixes)
 
     def _resolve_keys(self) -> dict[str, Any]:
         resolved: dict[str, Any] = {}

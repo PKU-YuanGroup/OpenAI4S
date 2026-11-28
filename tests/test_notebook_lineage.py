@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from openai4s.config import Config, LLMConfig, RoadmapFeatureFlags
+from openai4s.kernel.r_kernel import resolve_r_interpreter
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import notebook_lineage
 from openai4s.server.artifacts import CONTENT_FINGERPRINT_ENV, ArtifactManager
@@ -782,19 +783,28 @@ def test_nv07_capture_result_says_which_version_was_reused(nv07_world):
     assert out["b.csv"].get("capture_kind") == "version_created"
 
 
-def test_nv07_same_content_rewrite_links_b_to_the_version_read(nv07_world):
+@pytest.mark.parametrize("read_time_evidence", [False, True])
+def test_nv07_same_content_rewrite_links_b_to_the_version_read(
+    nv07_world, read_time_evidence
+):
     world = nv07_world()
     v1, v2 = _nv07_a_with_two_versions(world)
     v2_inputs = world.store.lineage_inputs(v2)
 
     out, files_read = _nv07_cell(
-        world, 3, "cell-3", {"a.csv": _NV07_A2, "b.csv": "n\n2\n"}, ["a.csv"]
+        world,
+        3,
+        "cell-3",
+        {"a.csv": _NV07_A2, "b.csv": "n\n2\n"},
+        ["a.csv"],
+        read_time_evidence=read_time_evidence,
     )
 
     b = out["b.csv"]["version_id"]
+    assert out["a.csv"]["version_id"] == v2
     assert files_read == ["a.csv"]
     # V2 (the head the Cell started from) when provable, otherwise unlinked.
-    assert _nv07_inputs(world.store, b) <= {v2}
+    assert _nv07_inputs(world.store, b) == ({v2} if read_time_evidence else set())
     assert v1 not in _nv07_inputs(world.store, b)
     # V2 is history: no new edge from this Cell, no V2 -> V2 self-loop.
     assert world.store.lineage_inputs(v2, producing_cell_id="cell-3") == []
@@ -921,21 +931,28 @@ def test_nv07_restore_then_same_content_rewrite_reuses_the_restored_head(
     ]
 
 
+@pytest.mark.parametrize("read_time_evidence", [False, True])
 def test_nv07_restore_then_same_content_rewrite_links_b_to_the_restored_head(
-    nv07_world,
+    nv07_world, read_time_evidence
 ):
     world = nv07_world()
     _v1, v2, v3 = _nv07_restore_v1(world)
     v3_inputs = world.store.lineage_inputs(v3)
 
     out, files_read = _nv07_cell(
-        world, 4, "cell-4", {"a.csv": _NV07_A1, "b.csv": "n\n1\n"}, ["a.csv"]
+        world,
+        4,
+        "cell-4",
+        {"a.csv": _NV07_A1, "b.csv": "n\n1\n"},
+        ["a.csv"],
+        read_time_evidence=read_time_evidence,
     )
 
     b = out["b.csv"]["version_id"]
+    assert out["a.csv"]["version_id"] == v3
     assert files_read == ["a.csv"]
     # V2's bytes were never on disk during this Cell.
-    assert _nv07_inputs(world.store, b) <= {v3}
+    assert _nv07_inputs(world.store, b) == ({v3} if read_time_evidence else set())
     assert v2 not in _nv07_inputs(world.store, b)
     # The restored version keeps exactly its restore edge from V1.
     assert world.store.lineage_inputs(v3) == v3_inputs
@@ -980,20 +997,35 @@ def test_nv07_revert_keeps_the_head_and_the_rewrite_is_a_new_version(
     )
 
 
-def test_nv07_revert_then_rewrite_never_links_to_the_unread_head(nv07_world, tmp_path):
+@pytest.mark.parametrize("read_time_evidence", [False, True])
+def test_nv07_revert_then_rewrite_never_links_to_the_unread_head(
+    nv07_world, tmp_path, read_time_evidence
+):
+    """The rewrite stays unlinked; read-time provenance refuses V2 too.
+
+    The newest row at the path is V2 while the bytes are V1's, so the read's
+    resolution does not verify and the provenance hooks report nothing.
+    """
+
     world = nv07_world()
     v1, v2, _applied = _nv07_revert_to_v1(world, tmp_path / "cas")
 
     out, files_read = _nv07_cell(
-        world, 3, "cell-3", {"a.csv": _NV07_A1, "b.csv": "n\n1\n"}, ["a.csv"]
+        world,
+        3,
+        "cell-3",
+        {"a.csv": _NV07_A1, "b.csv": "n\n1\n"},
+        ["a.csv"],
+        read_time_evidence=read_time_evidence,
     )
 
     v3, b = out["a.csv"]["version_id"], out["b.csv"]["version_id"]
     assert files_read == ["a.csv"]
     # The Cell read V1's bytes: V1 when provable, otherwise unlinked, never V2.
     assert v2 not in _nv07_inputs(world.store, b)
-    assert _nv07_inputs(world.store, b) <= {v1}
-    assert _nv07_inputs(world.store, v3) <= {v1}
+    assert _nv07_inputs(world.store, b) == set()
+    assert _nv07_inputs(world.store, v3) == set()
+    assert world.store.lineage_inputs(v1) == world.store.lineage_inputs(v2) == []
 
 
 # ---------------------------------------------------------------------------
@@ -1522,6 +1554,40 @@ def test_p03_snapshot_keys_in_either_spelling_of_the_workspace_still_verify(
         store.close()
 
 
+def test_p03_a_genuine_miss_does_not_resolve_every_snapshot_directory(
+    nv07_world, monkeypatch
+):
+    """Write-then-read is common; its miss must stay an O(1) lookup."""
+
+    world = nv07_world()
+    _v1, v2 = _nv07_a_with_two_versions(world)
+
+    def no_resolution(_self):
+        raise AssertionError("the snapshot uses the binder's own spelling")
+
+    before = world.manager.snapshot(world.workspace)
+    (world.workspace / "made.csv").write_text("m\n", encoding="utf-8")
+    capture = world.manager.capture(
+        world.session, 3, "cell-3", before, lambda event: None
+    )
+    monkeypatch.setattr(
+        notebook_lineage._BeforeIndex, "_resolve_keys", no_resolution  # noqa: SLF001
+    )
+    bind_cell_lineage(
+        world.store,
+        workspace=world.workspace,
+        artifacts=capture.artifacts,
+        root_frame_id=world.root,
+        project_id="default",
+        producing_cell_id="cell-3",
+        observed_reads=["made.csv", "a.csv"],
+        before=before,
+    )
+
+    made = capture.artifacts[0]["version_id"]
+    assert _nv07_inputs(world.store, made) == {v2}
+
+
 def test_p03_verified_file_digest_names_why_a_file_is_not_evidence(tmp_path):
     regular = tmp_path / "regular.csv"
     regular.write_bytes(b"abc")
@@ -1630,6 +1696,63 @@ def test_p03_a_real_cell_links_its_unchanged_reads_and_not_its_rewrites(tmp_path
         # The durable Cell record keeps every observed read, linked or not.
         recorded = runner.store.cell_detail(cell_id)
         assert recorded["files_read"] == second["files_read"]
+    finally:
+        runner.close()
+
+
+@pytest.mark.skipif(
+    resolve_r_interpreter() is None, reason="no Rscript resolvable on this machine"
+)
+def test_p03_a_real_r_cell_links_its_unchanged_read_and_not_its_rewrite(tmp_path):
+    """The same rule for R, whose tracers report normalizePath'd names."""
+
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        llm=LLMConfig(provider="deepseek", api_key="test-key"),
+    )
+    runner = gateway_mod.SessionRunner(cfg, _Hub(), start_idle_sweeper=False)
+    try:
+        fid = runner.store.new_frame(kind="turn", project_id="default", status="ready")
+        st = runner._state(fid, "default")  # noqa: SLF001
+
+        def run(code, execution_id):
+            with runner._session_execution(  # noqa: SLF001
+                st,
+                owner="agent",
+                owner_id=execution_id,
+                execution_id=execution_id,
+                language="r",
+                reason="P0-3 R lineage",
+            ):
+                info = runner._execute_and_log(  # noqa: SLF001
+                    st, code, "agent", lambda event: None, language="r"
+                )
+            assert info["result"].get("error") is None, info["result"]
+            return info, {item["filename"]: item for item in info["saved"]}
+
+        _first, made = run(
+            "writeLines(c('v', '1'), 'in.csv')\nwriteLines(c('r', '1'), 'rw.csv')",
+            "agent-r1",
+        )
+        # read.csv is a traced reader; readLines(<name>) is not observed today
+        # (its `con` is already a connection when the exit tracer runs).
+        second, wrote = run(
+            "df <- read.csv('in.csv')\n"
+            "old <- read.csv('rw.csv')\n"
+            "write.csv(rbind(old, data.frame(r = 2)), 'rw.csv', row.names = FALSE)\n"
+            "write.csv(df, 'out.csv', row.names = FALSE)",
+            "agent-r2",
+        )
+
+        cell_id = second["cell_id"]
+        assert sorted(second["files_read"]) == ["in.csv", "rw.csv"]
+        bound = {made["in.csv"]["version_id"]}
+        for name in ("out.csv", "rw.csv"):
+            rows = runner.store.lineage_inputs(
+                wrote[name]["version_id"], producing_cell_id=cell_id
+            )
+            assert {row["version_id"] for row in rows} == bound, name
+        assert runner.store.lineage_inputs(made["rw.csv"]["version_id"]) == []
     finally:
         runner.close()
 
