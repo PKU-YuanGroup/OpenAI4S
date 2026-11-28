@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import ast
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -211,6 +213,111 @@ def test_the_documented_host_record_is_one_the_verifier_accepts():
     example["candidate"] = candidate
     verified = release_receipts.verify_windows_host_record(example, candidate=candidate)
     assert verified["r_channel"] == "not_exercised"
+
+
+def _checklist_item(number: int) -> str:
+    """One numbered item of the checklist, up to the next one."""
+    text = _windows_acceptance()
+    start = text.index(f"\n{number}. **")
+    end = text.find(f"\n{number + 1}. **", start)
+    return text[start : end if end != -1 else len(text)]
+
+
+def _powershell_single_quoted(text: str) -> tuple[str, str]:
+    """The value of the single-quoted PowerShell string `text` opens with, and
+    what follows it. Inside one, `''` is a quote and nothing else is special."""
+    assert text.startswith("'"), text
+    value, start = "", 1
+    while True:
+        end = text.index("'", start)
+        value += text[start:end]
+        if text[end + 1 : end + 2] != "'":
+            return value, text[end + 1 :]
+        value += "'"
+        start = end + 2
+
+
+def _legacy_native_argument(value: str) -> str:
+    """One native-command argument as Windows PowerShell 5.1 (and 7.0-7.2,
+    Legacy passing) writes it: whitespace outside a pair of double quotes
+    wraps the value in quotes, and the quotes inside are not escaped."""
+    quotes, wrap, after_backslash = 0, False, False
+    for char in value:
+        if char == '"' and not after_backslash:
+            quotes += 1
+        elif char.isspace() and quotes % 2 == 0:
+            wrap = True
+        after_backslash = char == "\\"
+    return f'"{value}"' if wrap else value
+
+
+def _standard_native_argument(value: str) -> str:
+    """The same argument as PowerShell 7.3+ writes it (Standard and Windows
+    passing): the C runtime's rules, so a quote is escaped as \\"."""
+    if value and not re.search(r'[\s"]', value):
+        return value
+    escaped = re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', value)
+    return '"' + re.sub(r"(\\+)$", lambda m: m.group(1) * 2, escaped) + '"'
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="parses the line with bash")
+@pytest.mark.parametrize(
+    "passing",
+    [_legacy_native_argument, _standard_native_argument],
+    ids=["powershell-5.1", "powershell-7.3"],
+)
+def test_the_wsl_conf_line_writes_the_default_user_in_every_powershell(
+    tmp_path, passing
+):
+    """Step 2 writes `/etc/wsl.conf` through `wsl ... -- bash -lc '<script>'`,
+    and `wsl --` hands the rest of its command line to the distribution's
+    shell as it is. So what that shell parses is what PowerShell built from the
+    single-quoted script, and the two PowerShells build it differently. With a
+    double-quoted `printf` format, Windows PowerShell 5.1's line wrote
+    `[user]ndefault=oan`: the default user stayed root, which the bootstrap
+    refuses in step 3. This builds both lines from the documented one and runs
+    each through a real shell, with the installs stubbed and the file written
+    beside the test instead."""
+    lines = [line.strip() for line in _checklist_item(2).splitlines()]
+    [line] = [line for line in lines if line.endswith("/etc/wsl.conf'")]
+    options, dashdash, rest = line.partition(" -- ")
+    assert options == "wsl -d openai4s-release-check -u root" and dashdash, line
+    assert rest.startswith("bash -lc '"), rest
+    script, after = _powershell_single_quoted(rest[len("bash -lc ") :])
+    assert after == "", f"the script string ends before the line does: {after!r}"
+    assert script.count(" > /etc/wsl.conf") == 1, script
+    script = script.replace(" > /etc/wsl.conf", " > wsl.conf")
+
+    # What the distribution's shell is handed after `--`. `bash` stands for the
+    # inner shell and runs the script it is given; nothing else on PATH.
+    stubs = 'apt-get() { :; }; useradd() { :; }; bash() { shift; eval "$1"; }; '
+    done = subprocess.run(
+        [shutil.which("bash"), "-c", stubs + "bash -lc " + passing(script)],
+        cwd=tmp_path,
+        env={"PATH": str(tmp_path / "no-programs")},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    written = (tmp_path / "wsl.conf").read_bytes()
+    assert written == b"[user]\ndefault=oa\n", f"/etc/wsl.conf would be {written!r}"
+
+
+def test_the_isolation_step_checks_the_default_user_it_wrote():
+    """The 1.0.2 hosted run checked the default user after the restart; a
+    checklist without that check finds a root default only in step 3, where
+    the launcher's refusal points at bubblewrap instead."""
+    item = _checklist_item(2)
+    lines = [line.strip() for line in item.splitlines()]
+    terminate = lines.index("wsl --terminate openai4s-release-check")
+    check = [
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("wsl -d openai4s-release-check -- id -un")
+    ]
+    assert check and check[0] > terminate, "no `id -un` check after the restart"
+    assert "`id -un` must print `oa`" in " ".join(item.split())
 
 
 def test_the_windows_guide_points_at_the_pre_approval_run_in_both_halves():

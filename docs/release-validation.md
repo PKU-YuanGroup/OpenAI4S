@@ -588,12 +588,21 @@ screenshot you keep.
    default user. This preparation uses the network; the candidate does not:
 
    ```powershell
-   wsl -d openai4s-release-check -u root -- bash -lc 'apt-get update && apt-get install -y bubblewrap && useradd -m -s /bin/bash oa && printf "[user]\ndefault=oa\n" > /etc/wsl.conf'
+   wsl -d openai4s-release-check -u root -- bash -lc 'apt-get update && apt-get install -y bubblewrap && useradd -m -s /bin/bash oa && printf ''[user]\ndefault=oa\n'' > /etc/wsl.conf'
    wsl --terminate openai4s-release-check
+   wsl -d openai4s-release-check -- id -un                 # must print oa
    $env:OPENAI4S_WSL_DISTRO = 'openai4s-release-check'
    $env:OPENAI4S_WSL_DATA_DIR = '/home/oa/release-check'   # absolute, no spaces
    $env:OPENAI4S_PORT = '18760'                             # never the default 8760
    ```
+
+   `id -un` must print `oa`. If it prints `root`, `/etc/wsl.conf` did not
+   take, and step 3 stops because the bootstrap refuses to run as root. The
+   first line has no double quote in it on purpose: Windows PowerShell 5.1,
+   and PowerShell 7.0 to 7.2, pass an argument to `wsl.exe` without escaping
+   the double quotes inside it, so a double-quoted `printf` format would reach
+   the shell unquoted and write `[user]ndefault=oan`. The doubled single quotes
+   reach Linux as single quotes in every PowerShell.
 
 3. **Install and start** (`cmd_start`). Run `.\OpenAI4S.cmd`. It
    checks the payload digest inside WSL, installs, starts the daemon with
