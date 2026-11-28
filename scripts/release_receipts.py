@@ -1494,6 +1494,20 @@ def verify_windows_host_record(
     }
 
 
+def _json_text(raw: bytes) -> Any:
+    """JSON from a file a maintainer wrote on Windows.
+
+    PowerShell 5.1 writes UTF-8 with a byte-order mark (`Set-Content -Encoding
+    utf8`) and UTF-16 by default (`Out-File`); both are read rather than
+    refused. The record's digest is still taken over the bytes as written.
+    """
+    import codecs
+
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return json.loads(raw.decode("utf-16"))
+    return json.loads(raw.decode("utf-8-sig"))
+
+
 def _verify_windows_host_main(argv: Sequence[str]) -> int:
     """`verify-windows-host <record> --candidate <block> [--zip <zip>]`."""
     import argparse
@@ -1523,8 +1537,8 @@ def _verify_windows_host_main(argv: Sequence[str]) -> int:
     args = parser.parse_args(list(argv))
     try:
         raw = args.record.read_bytes()
-        record = json.loads(raw.decode("utf-8"))
-        candidate = json.loads(args.candidate.read_text("utf-8"))
+        record = _json_text(raw)
+        candidate = _json_text(args.candidate.read_bytes())
         zip_digest = _digest(args.zip) if args.zip is not None else None
     except (OSError, ValueError) as error:
         print(
@@ -1543,7 +1557,8 @@ def _verify_windows_host_main(argv: Sequence[str]) -> int:
     print(
         f"Windows host record verified for workflow run {bound['workflow_run_id']} "
         f"({'binding' if bound['staged_on_draft'] else 'rehearsal, not binding'}): "
-        f"{bound['zip']} {bound['zip_sha256'][:12]}, "
+        f"{bound['zip']} {bound['zip_sha256'][:12]} "
+        f"({'ZIP bytes recomputed' if zip_digest else 'ZIP bytes not checked: no --zip'}), "
         f"{len(result['steps'])} checklist steps passed, R not exercised "
         "(not bundled)"
     )

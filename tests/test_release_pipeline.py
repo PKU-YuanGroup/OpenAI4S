@@ -4078,7 +4078,11 @@ def test_the_host_record_cli_prints_the_digest_for_the_review_comment(tmp_path, 
     out = capsys.readouterr().out
     assert f"record sha256 {sha256_file(record)}" in out
     assert "workflow run 7100 (binding)" in out
+    assert "ZIP bytes recomputed" in out
     assert "R not exercised" in out
+    # Without the ZIP the line says what it did not check.
+    assert release_receipts.main(argv) == 0
+    assert "ZIP bytes not checked: no --zip" in capsys.readouterr().out
 
     # Other bytes than the candidate: refused, with nothing printed to approve on.
     other = tmp_path / "rebuilt.zip"
@@ -4095,6 +4099,38 @@ def test_the_host_record_cli_prints_the_digest_for_the_review_comment(tmp_path, 
     )
     assert release_receipts.main(argv) == 2
     assert "workflow run 7101" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("encoding", "readable"),
+    [("utf-8-sig", True), ("utf-16", True), ("utf-16-le", False)],
+    ids=["utf-8-with-bom", "utf-16-with-bom", "utf-16-without-bom"],
+)
+def test_the_host_record_cli_reads_what_powershell_writes(
+    tmp_path, capsys, encoding, readable
+):
+    """The record is written on the Windows host. PowerShell 5.1 writes UTF-8
+    with a byte-order mark (`Set-Content -Encoding utf8`) and UTF-16 by
+    default (`Out-File`). A BOM is read, and the digest stays the file's own;
+    UTF-16 without one is not guessed at, and is refused as unreadable."""
+    from scripts import release_receipts
+
+    candidate = _windows_candidate()
+    block = tmp_path / "candidate.json"
+    block.write_bytes(json.dumps(candidate).encode(encoding))
+    record = tmp_path / "windows-host-record.json"
+    record.write_bytes(json.dumps(_host_record(candidate)).encode(encoding))
+
+    code = release_receipts.main(
+        ["verify-windows-host", str(record), "--candidate", str(block)]
+    )
+    captured = capsys.readouterr()
+    if readable:
+        assert code == 0, captured.err
+        assert f"record sha256 {sha256_file(record)}" in captured.out
+    else:
+        assert code == 2
+        assert "cannot read the record, candidate or ZIP" in captured.err
 
 
 # --------------------------------------------------------------------------
