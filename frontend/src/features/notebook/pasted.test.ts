@@ -195,7 +195,9 @@ describe("the Run in Notebook button", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]!.path).toBe("/frames/frame-1/kernel/execute");
     expect(posts[0]!.body).toMatchObject({ code: "print(1 + 1)", language: "python" });
-    expect(String(posts[0]!.body.execution_id)).toMatch(/^repl-/);
+    // P0-2: a submission receipt key; the server mints the execution id.
+    expect(String(posts[0]!.body.client_request_id)).toMatch(/^[0-9a-f]{32}$/);
+    expect(posts[0]!.body).not.toHaveProperty("execution_id");
     expect(composer.value).toBe("What does this print?");
     expect(composer.inputs).toBe(1);
     expect(shown()).toBe(false);

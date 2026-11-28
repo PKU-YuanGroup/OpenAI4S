@@ -70,6 +70,7 @@ import {
   nbCellKey,
   nbCellStart,
   nbFindCell,
+  notebookFetch,
   notebookViewEntries,
   paintStreamedText,
   projectNotebookCells,
@@ -113,15 +114,26 @@ import {
   kernelView,
   nbSwitchEnv,
   notebookOnTurnDone,
+  reconcileReplReceipts,
+  recheckReplReceipt,
   refreshKernelState,
   replBusy,
   replEnabledNow,
   replHistory,
+  replInterruptible,
   replLoad,
   replNotice,
+  resetReplReceipts,
   shortRuntime,
   syncKernel,
 } from "./kernel";
+import {
+  REPL_RECEIPT_GRACE_MS,
+  REPL_RECEIPT_PREFIX,
+  outstandingReplReceipts,
+  rememberReplReceipt,
+} from "./receipt";
+import { rememberExecutionState } from "../timeline/island";
 import {
   followStreamingOutput,
   isNearBottom,
@@ -575,7 +587,11 @@ describe("F-14 Notebook", () => {
       setNotebookApi(async (path) => {
         paths.push(path);
         if (path.endsWith("/kernel/execute")) {
-          throw new Error("notebook REPL is disabled; turn on manual Notebook cells in Settings → General");
+          // A 403, as `notebookFetch` reports it: a definite refusal.
+          throw Object.assign(
+            new Error("notebook REPL is disabled; turn on manual Notebook cells in Settings → General"),
+            { status: 403 },
+          );
         }
         return { alive: true, repl_enabled: false };
       });
@@ -600,7 +616,13 @@ describe("F-14 Notebook", () => {
       setNotebookApi(async (path) => {
         reads.push(path);
         if (path.endsWith("/kernel/execute")) {
-          return { status: "accepted", owner: { kind: "user_repl", id: "x" } };
+          // P0-2: the server mints the execution id the 202 names.
+          return {
+            status: "accepted",
+            admission_state: "accepted",
+            execution_id: "repl-server-minted",
+            owner: { kind: "user_repl", id: "repl-server-minted" },
+          };
         }
         if (path.endsWith("/execution-queue")) {
           return listed
@@ -1527,5 +1549,373 @@ describe("Session options environment picker (ENV-6)", () => {
     expect(picked?.label).toBe(nbT("nb.env.rDefaultRow", nbT("nb.env.rDefaultAuto")));
     picked?.onClick?.();
     expect(backToDefault).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * P0-2: a manual Cell's submission receipt. The page mints the key and
+ * stores it (ids only) before the POST; a lost answer is asked about through
+ * `GET /kernel/admissions/{id}`, never resent; Interrupt waits for a target
+ * the server confirmed.
+ */
+describe("P0-2 manual Cell submission receipts", () => {
+  class MemoryStorage {
+    readonly data = new Map<string, string>();
+    get length(): number {
+      return this.data.size;
+    }
+    key(index: number): string | null {
+      return [...this.data.keys()][index] ?? null;
+    }
+    getItem(key: string): string | null {
+      return this.data.has(key) ? (this.data.get(key) as string) : null;
+    }
+    setItem(key: string, value: string): void {
+      this.data.set(key, String(value));
+    }
+    removeItem(key: string): void {
+      this.data.delete(key);
+    }
+  }
+
+  type Call = { path: string; method: string; body: Record<string, unknown> };
+  let store: MemoryStorage;
+  let calls: Call[];
+  const RECEIPT = /\/kernel\/admissions\//;
+  const posts = (): Call[] => calls.filter((c) => c.method === "POST");
+  const receiptReads = (): Call[] => calls.filter((c) => RECEIPT.test(c.path));
+  const httpError = (status: number, message = "HTTP " + status): Error =>
+    Object.assign(new Error(message), { status, code: "", requestId: "" });
+  const keys = (): string[] => outstandingReplReceipts("frame-1");
+
+  /** `routes` answers by path; a function may throw to model an HTTP error or a lost connection. */
+  function api(routes: Record<string, (call: Call) => unknown>): void {
+    setNotebookApi(async (path, init) => {
+      const call: Call = {
+        path,
+        method: String(init?.method || "GET"),
+        body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {},
+      };
+      calls.push(call);
+      for (const [suffix, answer] of Object.entries(routes)) {
+        if (suffix === "receipt" ? RECEIPT.test(path) : path.endsWith(suffix)) {
+          return (await answer(call)) as Record<string, unknown> | null;
+        }
+      }
+      return { cells: [], entries: [] };
+    });
+  }
+
+  beforeEach(() => {
+    resetStoreFields();
+    resetWsHandlers();
+    resetReplReceipts();
+    setNotebookApi(null);
+    store = new MemoryStorage();
+    calls = [];
+    vi.stubGlobal("localStorage", store);
+    vi.stubGlobal("hint", () => undefined);
+    vi.stubGlobal("requestAnimationFrame", (cb: (t: number) => void) => setTimeout(() => cb(0), 0));
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    setNotebookRenderImpl(() => undefined);
+    dock.value = { open: true, tab: "notebook" };
+    activeTab.value = "notebook";
+    currentId.value = "frame-1";
+  });
+
+  afterEach(() => {
+    resetReplReceipts();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setNotebookRenderImpl(null);
+    setNotebookApi(null);
+  });
+
+  it("stores a 32-hex key before the POST, sends no execution id, and adopts the server's", async () => {
+    let storedAtPost: string[] = [];
+    let entriesAtPost: Array<[string, string]> = [];
+    api({
+      "/kernel/execute": (call) => {
+        storedAtPost = keys();
+        entriesAtPost = [...store.data.entries()];
+        expect(call.body).toMatchObject({ code: "x = 1", language: "python" });
+        expect(call.body).not.toHaveProperty("execution_id");
+        return {
+          status: "accepted",
+          admission_state: "accepted",
+          execution_id: "repl-srv",
+          owner: { kind: "user_repl", id: "repl-srv" },
+          client_request_id: call.body.client_request_id,
+        };
+      },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(true);
+    const sent = String(posts()[0]!.body.client_request_id);
+    expect(sent).toMatch(/^[0-9a-f]{32}$/);
+    expect(storedAtPost).toEqual([sent]);
+    // Ids only: the key names the session and the receipt, the value is the
+    // mint time, and the code is nowhere in storage. Answered, it is forgotten.
+    expect(entriesAtPost).toEqual([[REPL_RECEIPT_PREFIX("frame-1") + sent, String(Date.now())]]);
+    expect([...store.data.entries()]).toEqual([]);
+    expect(pendingReplIdentity.value).toEqual({
+      frame_id: "frame-1",
+      client_request_id: sent,
+      execution_id: "repl-srv",
+      owner: { kind: "user_repl", id: "repl-srv" },
+      accepted: true,
+      confirmed: true,
+    });
+    expect(replBusy.value).toBe(true);
+    expect(replInterruptible.value).toBe(true);
+  });
+
+  it("settles a Cell whose terminal event arrived before its 202", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    api({
+      "/kernel/execute": () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    });
+    const run = executeNotebookCode("x = 1", "python");
+    // Before the 202 the page has no execution id to match this against.
+    rememberExecutionState({
+      type: "execution_state",
+      frame_id: "frame-1",
+      execution_id: "repl-fast",
+      owner: { kind: "user_repl", id: "repl-fast" },
+      status: "completed",
+    });
+    expect(replBusy.value).toBe(true);
+    answer({
+      status: "accepted",
+      admission_state: "accepted",
+      execution_id: "repl-fast",
+      owner: { kind: "user_repl", id: "repl-fast" },
+    });
+    expect(await run).toBe(true);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(calls.some((c) => c.path.endsWith("/execution-log"))).toBe(true);
+  });
+
+  it("a 4xx is a definite refusal: the key goes, the draft stays, nothing is asked", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw httpError(429, "the session queue is full");
+      },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    expect(keys()).toEqual([]);
+    expect(receiptReads()).toEqual([]);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: expect.stringContaining("the session queue is full") });
+  });
+
+  it("a lost answer asks the receipt, stays busy without Interrupt, and never resends", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        throw httpError(404);
+      },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    const sent = String(posts()[0]!.body.client_request_id);
+    expect(receiptReads()).toHaveLength(1);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: sent });
+    expect(pendingReplIdentity.value).toEqual({ frame_id: "frame-1", client_request_id: sent, unconfirmed: true });
+    expect(replBusy.value).toBe(true);
+    // Another tab's Cell is running, and still Interrupt is not offered:
+    // nothing names this submission's execution yet.
+    executionQueue.value = {
+      owner: { execution_id: "repl-other-tab", owner: { kind: "user_repl", id: "repl-other-tab" } },
+      queue: [],
+    };
+    expect(replInterruptible.value).toBe(false);
+    expect(keys()).toEqual([sent]);
+
+    // Three bounded re-asks, three seconds apart; no POST among them.
+    await vi.advanceTimersByTimeAsync(3000 * 3 + 10);
+    expect(receiptReads()).toHaveLength(4);
+    expect(posts()).toHaveLength(1);
+    expect(replBusy.value).toBe(true);
+    // Still inside the grace: the REPL stays busy until it ends.
+    executionQueue.value = { owner: null, queue: [] };
+    await vi.advanceTimersByTimeAsync(REPL_RECEIPT_GRACE_MS);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(replNotice.value && replNotice.value.receipt).toBe(sent);
+    // Past the grace a 404 means the server never claimed it.
+    expect(keys()).toEqual([]);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("a 5xx whose receipt says accepted restores the exact execution and keeps no key", async () => {
+    let sent = "";
+    api({
+      "/kernel/execute": (call) => {
+        sent = String(call.body.client_request_id);
+        throw httpError(502, "bad gateway");
+      },
+      receipt: () => ({
+        admission_state: "accepted",
+        language: "python",
+        execution_id: "repl-srv",
+        owner: { kind: "user_repl", id: "repl-srv" },
+        producing_cell_id: null,
+      }),
+      "/execution-queue": () => ({ owner: { execution_id: "repl-srv" }, queue: [] }),
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(true);
+    expect(pendingReplIdentity.value).toMatchObject({
+      client_request_id: sent,
+      execution_id: "repl-srv",
+      confirmed: true,
+    });
+    expect(replInterruptible.value).toBe(true);
+    expect(replNotice.value).toBeNull();
+    expect(keys()).toEqual([]);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("a lost answer whose receipt says refused keeps the draft and says why", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("network down");
+      },
+      receipt: () => ({ admission_state: "refused", refusal: { code: "branch_changed", status: 409 } }),
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.refused", "branch_changed") });
+    expect(keys()).toEqual([]);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("503 and offline receipt reads leave the submission pending, and Check again asks without a POST", async () => {
+    let receiptAnswer: () => unknown = () => {
+      throw httpError(503);
+    };
+    api({
+      "/kernel/execute": () => {
+        throw httpError(503);
+      },
+      receipt: () => receiptAnswer(),
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    const sent = String(posts()[0]!.body.client_request_id);
+    expect(replNotice.value && replNotice.value.receipt).toBe(sent);
+    receiptAnswer = () => {
+      throw new TypeError("offline");
+    };
+    recheckReplReceipt("frame-1", sent);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receiptReads()).toHaveLength(2);
+    expect(replNotice.value && replNotice.value.receipt).toBe(sent);
+    expect(keys()).toEqual([sent]);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("a reopened page restores an accepted, still-running Cell by its exact id", async () => {
+    rememberReplReceipt("frame-1", "a".repeat(32));
+    api({
+      receipt: () => ({
+        admission_state: "accepted",
+        language: "r",
+        execution_id: "repl-reopened",
+        owner: { kind: "user_repl", id: "repl-reopened" },
+      }),
+      "/execution-queue": () => ({ owner: null, queue: [{ execution_id: "repl-reopened", queue_position: 1 }] }),
+    });
+    await reconcileReplReceipts("frame-1");
+    expect(pendingReplIdentity.value).toEqual({
+      frame_id: "frame-1",
+      client_request_id: "a".repeat(32),
+      execution_id: "repl-reopened",
+      owner: { kind: "user_repl", id: "repl-reopened" },
+      accepted: true,
+      confirmed: true,
+    });
+    expect(replInterruptible.value).toBe(true);
+    expect(keys()).toEqual([]);
+    expect(posts()).toEqual([]);
+  });
+
+  it("a reopened page reads history for a finished Cell and says a refused one was not run", async () => {
+    rememberReplReceipt("frame-1", "b".repeat(32));
+    vi.setSystemTime(1_700_000_000_001);
+    rememberReplReceipt("frame-1", "c".repeat(32));
+    api({
+      receipt: (call) =>
+        call.path.includes("b".repeat(32))
+          ? { admission_state: "accepted", execution_id: "repl-done", producing_cell_id: "c-done" }
+          : { admission_state: "refused", refusal: { code: "queue_full", status: 429 } },
+      "/execution-queue": () => ({ owner: null, queue: [] }),
+    });
+    await reconcileReplReceipts("frame-1");
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(calls.some((c) => c.path.endsWith("/execution-log"))).toBe(true);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.refusedEarlier", "queue_full") });
+    expect(keys()).toEqual([]);
+    expect(posts()).toEqual([]);
+  });
+
+  it("a reopened page asks a just-minted key quietly, and past the grace shows Check again", async () => {
+    rememberReplReceipt("frame-1", "d".repeat(32));
+    api({
+      receipt: () => {
+        throw httpError(404);
+      },
+    });
+    await reconcileReplReceipts("frame-1");
+    // Another tab's POST may not have arrived yet: no notice, no busy REPL.
+    expect(replNotice.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(keys()).toEqual(["d".repeat(32)]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(receiptReads()).toHaveLength(2);
+    // Aged past the grace, the next answer is taken at face value.
+    store.setItem(REPL_RECEIPT_PREFIX("frame-1") + "d".repeat(32), String(Date.now() - 2 * REPL_RECEIPT_GRACE_MS));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: "d".repeat(32) });
+    expect(replBusy.value).toBe(false);
+    expect(posts()).toEqual([]);
+  });
+
+  it("notebookFetch keeps a 4xx, a 5xx and a lost connection apart", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).endsWith("/refused")) {
+        return new Response(JSON.stringify({ error: "queue full", code: "queue_full", request_id: "req-9" }), {
+          status: 429,
+        });
+      }
+      if (String(url).endsWith("/broken")) return new Response("<html>bad gateway</html>", { status: 502 });
+      throw new TypeError("Failed to fetch");
+    });
+    const caught = async (path: string): Promise<Record<string, unknown>> => {
+      try {
+        await notebookFetch(path);
+      } catch (error) {
+        return error as Record<string, unknown>;
+      }
+      throw new Error("no error");
+    };
+    const refused = await caught("/refused");
+    expect(refused.message).toBe("queue full");
+    expect([refused.status, refused.code, refused.requestId]).toEqual([429, "queue_full", "req-9"]);
+    const broken = await caught("/broken");
+    expect([broken.message, broken.status, broken.code]).toEqual(["HTTP 502", 502, ""]);
+    const lost = await caught("/lost");
+    expect(lost.status).toBeUndefined();
+  });
+
+  it("an older pending identity without a receipt key still names its own execution", () => {
+    pendingReplIdentity.value = { frame_id: "frame-1", execution_id: "repl-old", owner: { kind: "user_repl", id: "repl-old" } };
+    expect(replInterruptible.value).toBe(true);
+    pendingReplIdentity.value = { frame_id: "frame-1", client_request_id: "e".repeat(32), accepted: true };
+    expect(replInterruptible.value).toBe(false);
   });
 });

@@ -586,11 +586,21 @@ export async function notebookFetch(
     j = text;
   }
   if (!r.ok) {
-    const body = j && typeof j === "object" ? (j as { error?: string }) : null;
-    throw new Error((body && body.error) || "HTTP " + r.status);
+    const body = j && typeof j === "object" ? (j as { error?: string; code?: unknown; request_id?: unknown }) : null;
+    // The HTTP status rides on the error (P0-2): a 4xx refusal, a 5xx and a
+    // lost connection (a fetch rejection, which has none) are three answers,
+    // and a manual Cell's lost 202 is only recoverable if they stay apart.
+    const error = new Error((body && body.error) || "HTTP " + r.status) as NotebookFetchError;
+    error.status = r.status;
+    error.code = body && body.code != null ? String(body.code) : "";
+    error.requestId = body && body.request_id != null ? String(body.request_id) : "";
+    throw error;
   }
   return j && typeof j === "object" ? (j as Record<string, unknown>) : null;
 }
+
+/** What `notebookFetch` throws for an HTTP error answer. */
+export type NotebookFetchError = Error & { status: number; code: string; requestId: string };
 
 /** Equal JSON-shaped values, a few levels deep; anything deeper counts as changed. */
 function sameRecord(a: unknown, b: unknown, depth = 4): boolean {

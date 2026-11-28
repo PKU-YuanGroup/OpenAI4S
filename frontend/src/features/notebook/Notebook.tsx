@@ -54,9 +54,11 @@ import {
   kernelLabel,
   nbSwitchEnv,
   promoteNotebookCell,
+  recheckReplReceipt,
   replBusy,
   replEnabled,
   replHistory,
+  replInterruptible,
   replLoad,
   replNotice,
   runtimeBadge,
@@ -639,7 +641,7 @@ function CellView({ cell }: { cell: NotebookCell }) {
         <TableMount key={f} fname={f} cell={cell} />
       ))}
       {live ? null : <CellIo cell={cell} />}
-      {live && cell.origin === "user" && !cell.draft ? <InterruptButton inCell /> : null}
+      {live && cell.origin === "user" && !cell.draft && replInterruptible.value ? <InterruptButton inCell /> : null}
       {live || cell.draft ? null : <CellActions cell={cell} />}
     </CellShell>
   );
@@ -1054,7 +1056,8 @@ function ReplPanel() {
             >
               {t("nb.repl.run")}
             </button>
-            {busy ? <InterruptButton /> : null}
+            {/* P0-2: only for a confirmed target, never while a submission is unconfirmed. */}
+            {busy && replInterruptible.value ? <InterruptButton /> : null}
           </div>
         </div>
         <textarea
@@ -1194,9 +1197,20 @@ export function NewCellsPill() {
 function ReplNotice() {
   const notice = replNotice.value;
   if (!notice || notice.sid !== currentId.value) return null;
+  const receipt = notice.receipt;
   return (
-    <div class="nb-repl-notice" role="alert">
+    <div class="nb-repl-notice" role="alert" data-receipt={receipt ? "unconfirmed" : undefined}>
       {notice.text}
+      {/* P0-2: a lost answer is asked about, never resent. */}
+      {receipt ? (
+        <button
+          type="button"
+          class="outline-btn small nb-receipt-check"
+          onClick={() => recheckReplReceipt(notice.sid, receipt)}
+        >
+          {nbT("nb.receipt.check")}
+        </button>
+      ) : null}
     </div>
   );
 }

@@ -783,6 +783,8 @@ export async function openConversation(
   const result = await recoverConversation(fid, gen);
   if (!current(fid, gen)) return obsolete();
   callLane("loadArtifacts", fid); callLane("loadExecutionLog", fid); callLane("loadWorkbenchState", fid);
+  // P0-2: manual Cells whose answer was lost before this page (re)opened.
+  void Promise.resolve(callLane("reconcileReplReceipts", fid)).catch(() => {});
   void (async () => {
     try {
       await Promise.resolve(callLane("loadAnnotations", fid));
