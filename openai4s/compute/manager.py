@@ -216,8 +216,8 @@ _HELPER_ENV_ALLOWLIST = frozenset(
         "all_proxy",
         "no_proxy",
         # The docker CLI the shipped nvidia provider drives. Under Linux
-        # confinement `/run` is masked, so a TCP DOCKER_HOST is the only way
-        # it reaches a daemon there.
+        # confinement `/run` is masked, which hides the default daemon socket,
+        # so there it needs a DOCKER_HOST it can still reach.
         "DOCKER_HOST",
         "DOCKER_CONTEXT",
         "DOCKER_CONFIG",
