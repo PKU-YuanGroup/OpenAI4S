@@ -336,7 +336,11 @@ export async function openProjectFiles(
   let request = 0;
   let directory = "";
   let parentPath: string | null = null;
-  const active = (version: number) => _modalMode.value === mode && request === version && !modal.classList.contains("hidden");
+  // The modal is shared: the viewer's Fullscreen, Ketcher and Context usage
+  // repaint and show it without a mode of their own. This dialog is open only
+  // while the pane it put there is still attached.
+  const open = () => _modalMode.value === mode && !modal.classList.contains("hidden") && body.isConnected;
+  const active = (version: number) => open() && request === version;
   const base = `/projects/${encodeURIComponent(projectId)}`;
   // ART-3: any project file opens in the Artifact viewer -- sheets, tables,
   // images, structures -- once it is an input of the session. The bytes are
@@ -350,7 +354,6 @@ export async function openProjectFiles(
       const status = el("p", "project-folder-note");
       status.setAttribute("role", "status");
       // Leaving this dialog stops the import; browsing inside it does not.
-      const open = () => _modalMode.value === mode && !modal.classList.contains("hidden");
       void importProjectFile(base, path, { projectId, open }).then(
         () => { if (active(version)) closeModalEl(modal); },
         (error: unknown) => {

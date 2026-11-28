@@ -76,7 +76,18 @@ class Node {
     },
   };
   parent: Node | null = null;
-  set innerHTML(_value: string) { this.children = []; this.textContent = ""; }
+  set innerHTML(_value: string) {
+    // The old children leave the tree, as Element.innerHTML does.
+    for (const child of this.children) child.parent = null;
+    this.children = [];
+    this.textContent = "";
+  }
+  /** Node.isConnected: still under one of the page's own nodes. */
+  get isConnected(): boolean {
+    let root: Node = this;
+    while (root.parent) root = root.parent;
+    return Object.values(nodes).includes(root);
+  }
   setAttribute(key: string, value: string) { this.attrs[key] = value; }
   removeAttribute(key: string) { delete this.attrs[key]; }
   appendChild(child: Node) { child.parent = this; this.children.push(child); return child; }
@@ -620,6 +631,56 @@ describe("import and view keeps its destination (P0-1)", () => {
     expect(uploadFiles).not.toHaveBeenCalled();
     expect(calls[0]!.signal!.aborted).toBe(true);
     expect(nodes["#modal-body"]!.all().some((node) => node.attrs.role === "status")).toBe(false);
+  });
+
+  /**
+   * What the dock viewer's Fullscreen (openArtifact), Ketcher and Context
+   * usage do to the shared modal: clear its body, paint their own and show it,
+   * leaving `_modalMode` as the import dialog set it.
+   */
+  function openAnotherView(): Node {
+    const other = new Node("img");
+    nodes["#modal-body"]!.innerHTML = "";
+    nodes["#modal-body"]!.appendChild(other);
+    nodes["#modal"]!.classList.remove("hidden");
+    return other;
+  }
+
+  it("closing the dialog, then opening another view in the shared modal during the read, sends nothing and leaves that view alone", async () => {
+    await openImport();
+    const { answer, calls } = holdRawRead();
+    nodes["#modal-body"]!.click(copy("importView"));
+    // Escape or x hides the dialog; nothing resets _modalMode.
+    nodes["#modal"]!.classList.add("hidden");
+    const other = openAnotherView();
+    answer.resolve(rawFile());
+    await flush();
+    expect(uploadFiles).not.toHaveBeenCalled();
+    expect(calls[0]!.signal!.aborted).toBe(true);
+    expect(nodes["#modal"]!.classList.contains("hidden")).toBe(false);
+    expect(nodes["#modal-body"]!.children).toHaveLength(1);
+    expect(nodes["#modal-body"]!.children[0]).toBe(other);
+  });
+
+  it("an import handed over before the dialog was left does not close the view that took the modal since", async () => {
+    await openImport();
+    vi.stubGlobal("fetch", vi.fn(async () => rawFile()));
+    const upload = deferred();
+    vi.mocked(uploadFiles).mockImplementationOnce(() => upload.promise as ReturnType<typeof uploadFiles>);
+    const row = { id: "s1-plate", filename: "plate.xlsx" };
+    vi.mocked(loadArtifacts).mockImplementationOnce(async (fid) => listFor(fid, [row]));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(uploadFiles).toHaveBeenCalledOnce());
+    nodes["#modal"]!.classList.add("hidden");
+    const other = openAnotherView();
+    upload.resolve([{ ok: true, frameId: "S1", filename: "plate.xlsx", artifactId: "s1-plate" }]);
+    // The bytes went to the session still on screen, so its viewer opens there;
+    // closing the modal is the dialog's to do, and the modal is not the dialog.
+    await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledWith(row));
+    await flush();
+    expect(nodes["#modal"]!.classList.contains("hidden")).toBe(false);
+    expect(nodes["#modal-body"]!.children).toHaveLength(1);
+    expect(nodes["#modal-body"]!.children[0]).toBe(other);
   });
 
   it("leaving while the file's bytes are still arriving sends nothing", async () => {
