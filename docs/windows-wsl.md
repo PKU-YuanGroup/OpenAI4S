@@ -116,6 +116,13 @@ OpenAI4S.cmd
 1.0.0 的 ZIP 通过过同一验收。1.0.1 的启动器与之相同，其 ZIP 通过了发布 workflow 的
 `verify_windows_zip.py`，但没有做这次 Windows 主机验收。
 
+1.0.2 之后的版本，在批准完整发布前，由维护者在 Windows/WSL2 宿主上运行同一次发布 workflow
+生成的候选 ZIP：经随包启动器安装启动、在 Windows 浏览器中通过认证打开工作台、离线 Python 样例、
+WSL 内重启后与 `OpenAI4S.cmd stop` 再启动后的数据读回，以及 status/stop。包内不含 R，因此 R
+不在这次验收之内。验收记录在版本公开后以 `OpenAI4S-X.Y.Z-windows-x86_64-validation.json`
+附在 release 上；没有可用的 Windows 宿主时，完整发布等待。步骤见
+[发布验证](release-validation.md#windows-host-acceptance-before-approval)。
+
 启动器会依次完成：
 
 1. 选择发行版：`OPENAI4S_WSL_DISTRO` 最优先；其次是已经存有
@@ -352,6 +359,16 @@ credentials, and the launcher remains unsigned. Windows on ARM and the full
 Windows 10/11 host matrix were not exercised. The 1.0.0 ZIP passed the same
 run. 1.0.1 shipped the same launcher and passed the release workflow's
 `verify_windows_zip.py`, without the host run.
+
+For releases after 1.0.2, a maintainer runs the candidate ZIP from the same
+release workflow run on a Windows/WSL2 host before approving the full release:
+install and start through the shipped launcher, the authenticated workbench in
+the Windows browser, an offline Python sample, read-back after an in-WSL
+restart and after an `OpenAI4S.cmd` stop and relaunch, and status/stop. R is
+not bundled, so it is not part of the run. Once the release is public, the
+record is attached to it as `OpenAI4S-X.Y.Z-windows-x86_64-validation.json`.
+With no Windows host available, the full release waits. The procedure is in
+[Release validation](release-validation.md#windows-host-acceptance-before-approval).
 
 The ZIP carries the complete Linux application, so first installation is
 offline. The launcher refuses WSL1, performs a real bubblewrap namespace test,
