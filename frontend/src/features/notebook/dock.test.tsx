@@ -659,6 +659,45 @@ describe("a manual run found accepted only on a later ask (P0-2, B2-6)", () => {
     expect(box.value).toBe("y = 2");
     expect(box.inputs).toBe(1);
   });
+
+  // The answer that decides the run comes late, after the user opened another
+  // session -- where the REPL is free -- and wrote there; the drafts are not
+  // per session. The run's own letting go on true must find that text changed.
+  for (const slow of ["the first receipt read after a lost answer", "the 202"]) {
+    it(`keeps what the user wrote in another session when ${slow} comes back accepted late (B2-8)`, async () => {
+      const accepted = {
+        status: "accepted",
+        admission_state: "accepted",
+        execution_id: "repl-slow",
+        owner: { kind: "user_repl", id: "repl-slow" },
+      };
+      let answer: () => void = () => undefined;
+      const late = () =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          answer = () => resolve(accepted);
+        });
+      setNotebookApi(async (path, init) => {
+        if (String(init?.method || "GET") === "POST") {
+          if (slow === "the 202") return late();
+          throw new TypeError("Failed to fetch");
+        }
+        if (path.includes("/kernel/admissions/")) return late();
+        if (path.endsWith("/execution-queue")) return { owner: null, queue: [] };
+        return {};
+      });
+      const box = replInput("x = 1");
+      _replDrafts.value.python = "x = 1";
+      await clickRun();
+      currentId.value = "frame-2";
+      _replDrafts.value.python = "other = 2";
+      box.value = "other = 2";
+      answer();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(_replDrafts.value.python).toBe("other = 2");
+      expect(box.value).toBe("other = 2");
+      expect(box.inputs).toBe(0);
+    });
+  }
 });
 
 /** A tree with every function component called, as `textOf` reads one. */
