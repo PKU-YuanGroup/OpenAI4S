@@ -1,5 +1,5 @@
 import { copyLookup, type CopyTable } from "../../i18n/copy";
-import { ApiError, ArtifactReadError, bytes } from "./api";
+import { ApiError, ArtifactReadError, bytes, isSnapshotUnavailable } from "./api";
 
 /**
  * M-03 copy. Existing Files/viewer keys stay in the F-07 dictionaries.
@@ -44,6 +44,7 @@ const COPY: CopyTable = {
     "editor.discardConfirm": "放弃这份草稿并读取最新版本？未保存的修改将被删除。",
     "editor.memory": "草稿保留在当前页面内存中，切换标签或会话不会丢失；关闭或重新加载页面前请保存或复制。",
     "editor.problem.load": "无法读取固定版本原文。保存已禁用，可重试读取。",
+    "editor.problem.snapshot": "此版本的快照不可用，不能作为编辑基线；保存已禁用。",
     "editor.problem.capacity": "编辑器最多保留 10 份草稿，原文和修改合计 8 MiB。此文件保持只读；请先明确放弃其他草稿，或下载文件。",
     "editor.inputCapacity": "这次输入超出草稿总容量，未接受；之前的草稿已保留。请复制草稿或缩短输入。",
     "editor.problem.conflict": "文件版本已变化，保存被拒绝。草稿和原始基线已保留；请核对最新内容后明确放弃并重新加载。",
@@ -194,6 +195,9 @@ const COPY: CopyTable = {
     "files.version.notFound": "找不到该 Artifact 或指定 version。",
     "files.version.unrecorded": "历史版本未记录",
     "files.version.imageUnavailable": "无法显示此版本的图像。",
+    "files.version.snapshotUnavailable": "此版本的快照不可用：保存的字节已缺失或未通过校验。可在“文件”中打开当前文件。",
+    "versions.snapshotUnavailable": "快照不可用",
+    "nb.artifact.snapshotUnavailable": "此版本的快照不可用",
     "files.index.unavailable": "无法加载文件索引。",
     "files.read.failed": "无法读取此会话的文件。",
     "files.read.stale": "无法刷新此会话的文件，下面是上次确认的列表。",
@@ -250,6 +254,7 @@ const COPY: CopyTable = {
     "editor.discardConfirm": "Discard this draft and read the latest version? Unsaved changes will be deleted.",
     "editor.memory": "Drafts stay in this page while switching tabs or sessions. Save or copy before closing or reloading the page.",
     "editor.problem.load": "Could not read the fixed original version. Saving is disabled; retry reading.",
+    "editor.problem.snapshot": "This version's snapshot is unavailable, so it cannot be the editing baseline; saving is disabled.",
     "editor.problem.capacity": "The editor holds up to 10 drafts and 8 MiB of original and edited text combined. This file stays read-only; explicitly discard other drafts or download it.",
     "editor.inputCapacity": "This input exceeded draft capacity and was not accepted. The previous draft is retained. Copy it or shorten the input.",
     "editor.problem.conflict": "The file version changed and the save was rejected. Your draft and original baseline are retained; review the current content before discarding and reloading.",
@@ -399,6 +404,9 @@ const COPY: CopyTable = {
     "files.version.notFound": "This artifact or version was not found.",
     "files.version.unrecorded": "Historical version not recorded",
     "files.version.imageUnavailable": "This version's image could not be shown.",
+    "files.version.snapshotUnavailable": "This version's snapshot is unavailable: its saved bytes are missing or failed verification. The Files tab can still open the current file.",
+    "versions.snapshotUnavailable": "Snapshot unavailable",
+    "nb.artifact.snapshotUnavailable": "This version's snapshot is unavailable",
     "files.index.unavailable": "Could not load the file index.",
     "files.read.failed": "Could not read this session's files.",
     "files.read.stale": "Could not refresh this session's files; showing the last confirmed list.",
@@ -427,8 +435,12 @@ export const filesT = copyLookup(COPY);
  * unprovable size, timeout, or a plain read failure. Cancellation is not an
  * error and is filtered by the caller.
  */
-/** A file over the read limit is over it on every attempt: Retry only repeats the refusal (ART-2). */
+/**
+ * A file over the read limit is over it on every attempt: Retry only repeats
+ * the refusal (ART-2). So does an exact version whose snapshot is gone (P1-2).
+ */
 export function readRetryHelps(error: unknown): boolean {
+  if (isSnapshotUnavailable(error)) return false;
   return !(error instanceof ArtifactReadError && error.kind === "too_large");
 }
 
@@ -437,6 +449,8 @@ export function readFailureText(error: unknown): string {
     if (error.kind === "too_large") return filesT("viewer.read.limit", bytes(error.maxBytes));
     if (error.kind === "timeout") return filesT("viewer.read.timeout");
   }
+  // P1-2: a pinned version, never the latest bytes in its place.
+  if (isSnapshotUnavailable(error)) return filesT("files.version.snapshotUnavailable");
   // HTTP failures keep their status: "read failed" alone hides whether the
   // version is gone (404), forbidden (403) or transient (5xx).
   if (error instanceof ApiError) return filesT("viewer.read.failedStatus", error.status);

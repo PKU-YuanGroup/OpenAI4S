@@ -76,7 +76,7 @@ import {
   setNotebookRenderImpl,
   takeJumpToLatest,
 } from "./scroll";
-import { bytes } from "../artifacts/api";
+import { bytes, exactSnapshotGone } from "../artifacts/api";
 import { filesT } from "../artifacts/copy";
 import { applyArtifactDeepLink } from "../artifacts/ui";
 import { openCustomize } from "../customize";
@@ -388,13 +388,19 @@ function OutputLinks({ artifact }: { artifact: NotebookOutputArtifact }) {
 }
 
 function ConfirmedFigure({ artifact }: { artifact: NotebookOutputArtifact }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<"" | "read" | "snapshot">("");
   const [attempt, setAttempt] = useState(0);
+  const onError = () => {
+    setFailed("read");
+    // An image cannot say why it failed. A version whose snapshot is gone
+    // (P1-2) says so once asked, and no retry can bring it back.
+    void exactSnapshotGone(artifact.url).then((gone) => { if (gone) setFailed("snapshot"); });
+  };
   return <figure>
     {failed ? <div class="nbc-artifact-error" role="status">
-      {filesT("nb.artifact.failed")}
-      <button class="nbc-action" onClick={() => { setFailed(false); setAttempt(attempt + 1); }}>{filesT("nb.artifact.retry")}</button>
-    </div> : <img key={attempt} class="nbc-fig" src={artifact.url} alt={artifact.filename} onError={() => setFailed(true)} />}
+      {filesT(failed === "snapshot" ? "nb.artifact.snapshotUnavailable" : "nb.artifact.failed")}
+      {failed === "snapshot" ? null : <button class="nbc-action" onClick={() => { setFailed(""); setAttempt(attempt + 1); }}>{filesT("nb.artifact.retry")}</button>}
+    </div> : <img key={attempt} class="nbc-fig" src={artifact.url} alt={artifact.filename} onError={onError} />}
     <OutputLinks artifact={artifact} />
   </figure>;
 }

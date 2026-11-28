@@ -7,6 +7,11 @@
  * table as CSV text. The Viewer renders that same Artifact, and the tile for
  * it a few lines below the list already opens it there.
  *
+ * P1-2: a completion now links the exact version its turn produced,
+ * `/api/v1/artifacts/versions/<version_id>`. That opens the Viewer pinned to
+ * the version, so an old answer keeps showing its own result after the file
+ * moved on; the Files tab is where the current file is.
+ *
  * One delegated listener, as `md/copy.ts` has, because the anchors are
  * produced as HTML strings. Only a link to an Artifact of the open session is
  * taken over. Any other link, and any modified click (new tab, new window,
@@ -17,36 +22,65 @@ import { artifacts, dockArtifact } from "../../stores/artifacts";
 import { api } from "./api";
 import { answerVersionNote } from "./state";
 import type { ArtifactRow } from "./types";
-import { presentViewer } from "./ui";
+import { applyArtifactDeepLink, presentViewer } from "./ui";
 
 const ARTIFACT_HREF = /^\/api\/v1\/artifacts\/([^/?#]+)$/;
+const VERSION_HREF = /^\/api\/v1\/artifacts\/versions\/([^/?#]+)$/;
 
 type ClickLike = Pick<
   MouseEvent,
   "altKey" | "button" | "ctrlKey" | "defaultPrevented" | "metaKey" | "preventDefault" | "shiftKey" | "target"
 >;
 
-/** The open session's Artifact that `href` reads, or null to leave the link alone. */
-export function linkedArtifact(href: string | null | undefined): ArtifactRow | null {
-  const match = ARTIFACT_HREF.exec(String(href || ""));
+/** The one path segment `pattern` captures, decoded, or null. */
+function segment(pattern: RegExp, href: string | null | undefined): string | null {
+  const match = pattern.exec(String(href || ""));
   if (!match) return null;
-  let id: string;
   try {
-    id = decodeURIComponent(match[1] || "");
+    return decodeURIComponent(match[1] || "") || null;
   } catch {
     return null;
   }
+}
+
+/** The open session's Artifact that `href` reads, or null to leave the link alone. */
+export function linkedArtifact(href: string | null | undefined): ArtifactRow | null {
+  const id = segment(ARTIFACT_HREF, href);
+  if (!id) return null;
   const rows = artifacts.value as ArtifactRow[];
   return rows.find((row) => !!row && (row.id === id || row.artifact_id === id)) || null;
+}
+
+/**
+ * The session Artifact an exact-version link names, and that version. The URL
+ * carries only the version id, so the open session's rows say whose it is:
+ * the row whose head is that version (`pinned`, opened at once), else the one
+ * row named by the link's text, its filename, which the Viewer then asks for
+ * that exact version -- never the latest in its place. Null leaves the link
+ * to the browser.
+ */
+export function linkedArtifactVersion(
+  href: string | null | undefined,
+  text: string | null | undefined,
+): { row: ArtifactRow; versionId: string; pinned: boolean } | null {
+  const versionId = segment(VERSION_HREF, href);
+  if (!versionId) return null;
+  const rows = (artifacts.value as ArtifactRow[]).filter((row) => !!row && !row._exactVersion);
+  const head = rows.find((row) => (row.version_id || row.latest_version_id) === versionId);
+  if (head) return { row: head, versionId, pinned: true };
+  const name = String(text || "").trim();
+  const named = name ? rows.filter((row) => row.filename === name) : [];
+  return named.length === 1 ? { row: named[0]!, versionId, pinned: false } : null;
 }
 
 type VersionStamp = { version_id?: unknown; created_at?: unknown };
 
 /**
- * ART-5: a completion's links are head URLs, so a link in an older answer opens
- * what the file is now. The answer's own time says which version it described:
- * the newest one not written after it. Null when nothing is newer, or when no
- * version from before the answer is known.
+ * ART-5: a head link (any completion stored before P1-2, and the current-file
+ * link of a turn whose snapshot is unavailable) opens what the file is now.
+ * The answer's own time says which version it described: the newest one not
+ * written after it. Null when nothing is newer, or when no version from
+ * before the answer is known.
  */
 export function versionAtAnswer(
   versions: VersionStamp[],
@@ -84,8 +118,17 @@ export function openLinkedArtifact(click: ClickLike): boolean {
   if (click.metaKey || click.ctrlKey || click.shiftKey || click.altKey) return false;
   const target = click.target as { closest?: (selector: string) => Element | null } | null;
   const anchor = target && typeof target.closest === "function" ? target.closest(".md a[href]") : null;
-  const row = anchor ? linkedArtifact(anchor.getAttribute("href")) : null;
-  if (!row) return false;
+  if (!anchor) return false;
+  const row = linkedArtifact(anchor.getAttribute("href"));
+  if (!row) {
+    const exact = linkedArtifactVersion(anchor.getAttribute("href"), anchor.textContent);
+    if (!exact) return false;
+    click.preventDefault();
+    // The version the answer named, not the file's newer head: no ART-5 note.
+    if (exact.pinned) presentViewer({ ...exact.row, version_id: exact.versionId, _exactVersion: true });
+    else void applyArtifactDeepLink({ artifactId: exact.row.id, versionId: exact.versionId }, exact.row);
+    return true;
+  }
   click.preventDefault();
   presentViewer(row);
   // History renders each message with its time; a live answer has none yet.
