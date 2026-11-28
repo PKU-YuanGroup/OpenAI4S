@@ -19,7 +19,7 @@ import { currentId } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { setNotebookApi } from "./cells";
 import { nbT } from "./copy";
-import { kernelView, resetReplReceipts } from "./kernel";
+import { kernelView, reconcileReplReceipts, recheckReplReceipt, resetReplReceipts } from "./kernel";
 import { composerCodeBlock, renderComposerRun, runComposerCode, withoutCodeBlock } from "./pasted";
 import type { KernelStatus } from "./types";
 
@@ -287,6 +287,91 @@ describe("the Run in Notebook button", () => {
     } finally {
       resetReplReceipts();
       vi.useRealTimers();
+    }
+  });
+
+  it("takes the block out when Check again or a reopen finds it accepted while the first read is still out (P0-2, B2-8)", async () => {
+    vi.useFakeTimers();
+    kernel({ repl_enabled: true });
+    const asks: Array<(id: string) => Promise<unknown>> = [
+      (id) => {
+        recheckReplReceipt("frame-1", id);
+        return vi.advanceTimersByTimeAsync(0);
+      },
+      async () => {
+        currentId.value = "frame-2";
+        await vi.advanceTimersByTimeAsync(3100);
+        currentId.value = "frame-1";
+        await reconcileReplReceipts("frame-1");
+      },
+    ];
+    try {
+      for (const ask of asks) {
+        resetReplReceipts();
+        pendingReplIdentity.value = null;
+        let reads = 0;
+        let posted = "";
+        let loseFirstRead: () => void = () => undefined;
+        setNotebookApi(async (path, init) => {
+          if (String(init?.method || "GET") === "POST") {
+            posted = String(JSON.parse(String(init?.body || "{}")).client_request_id);
+            throw new TypeError("Failed to fetch");
+          }
+          if (/\/kernel\/admissions\/[0-9a-f]{32}$/.test(path)) {
+            reads += 1;
+            if (reads > 1) {
+              return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+            }
+            return new Promise<Record<string, unknown>>((_resolve, reject) => {
+              loseFirstRead = () => reject(new TypeError("Failed to fetch"));
+            });
+          }
+          if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+          return {};
+        });
+        composer.value = PASTED;
+        composer.inputs = 0;
+        const run = runComposerCode(() => undefined);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(composer.value).toBe(PASTED);
+        await ask(posted);
+        expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+        expect(composer.value).toBe("What does this print?");
+        expect(composer.inputs).toBe(1);
+        // The first read is lost after all; the block that ran stays out.
+        loseFirstRead();
+        expect(await run).toBe(false);
+        expect(composer.value).toBe("What does this print?");
+        expect(composer.inputs).toBe(1);
+      }
+    } finally {
+      resetReplReceipts();
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes the block out once when the first receipt answer finds it accepted (P0-2, B2-8)", async () => {
+    kernel({ repl_enabled: true });
+    setNotebookApi(async (path, init) => {
+      if (String(init?.method || "GET") === "POST") throw Object.assign(new Error("bad gateway"), { status: 502 });
+      if (/\/kernel\/admissions\/[0-9a-f]{32}$/.test(path)) {
+        return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+      }
+      if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+      return {};
+    });
+    // Two blocks: letting go twice would show as a second input event, or as
+    // the second block taken out too.
+    const twoBlocks = PASTED + "\nAnd this?\n\n```python\nprint(2 + 2)\n```\n";
+    try {
+      composer.value = twoBlocks;
+      expect(await runComposerCode(() => undefined)).toBe(true);
+      expect(composer.value).toBe(withoutCodeBlock(twoBlocks, composerCodeBlock(twoBlocks)!));
+      expect(composer.value).toContain("print(2 + 2)");
+      expect(composer.value).not.toContain("print(1 + 1)");
+      expect(composer.inputs).toBe(1);
+    } finally {
+      resetReplReceipts();
     }
   });
 

@@ -1131,8 +1131,10 @@ function ReplPanel() {
     // P0-2: a run found accepted only on a later ask lets go of the code then.
     const ok = await executeNotebookCode(code, currentLanguage, () => releaseRunDraft(currentLanguage, code));
     if (ok) {
-      drafts[currentLanguage] = "";
-      if (box) box.value = "";
+      // Only text that is still exactly what ran: a slow answer can come after
+      // the user opened another session and wrote there (the drafts are shared).
+      if (drafts[currentLanguage] === code) drafts[currentLanguage] = "";
+      if (box && box.value === code) box.value = "";
       history.current.reset();
     }
     requestAnimationFrame(() => {

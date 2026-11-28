@@ -515,10 +515,16 @@ function languageLabel(language: unknown): string {
  * again on the page's own initiative. True only when the Cell was accepted.
  *
  * `onLateAccept` is for a caller that lets go of the code on true (the REPL
- * draft, the composer's block): when the first answer was unconfirmed and a
- * later ask -- a re-ask, "Check again", a reopen of the session -- finds the
- * Cell accepted, it runs once, so code that already ran is not left there to
- * be run again. The caller lets go only of text that is still exactly what ran.
+ * draft, the composer's block). When the answer was lost and the receipt is
+ * asked, whichever ask first finds the Cell accepted -- the first read, a
+ * re-ask, "Check again", a reopen of the session -- runs it, once, so code
+ * that already ran is not left there to be run again. It is on the watch from
+ * the start, since an ask can decide the receipt while the first read is still
+ * out. The caller lets go only of text that is still exactly what ran, so its
+ * own letting go on true finds nothing left to do. True comes only from the
+ * first read that decided the receipt itself: one that answers after another
+ * ask decided it resolves false, since that ask already let go, and the user
+ * may by then be writing the next Cell where the code was.
  */
 export async function executeNotebookCode(
   code: string,
@@ -563,9 +569,8 @@ export async function executeNotebookCode(
       }
       // No answer, or a 5xx: the server may have taken it.
       settled = "unconfirmed";
-      const first = await watchUnconfirmedRepl(frameId, clientRequestId, language, minted);
+      const first = await watchUnconfirmedRepl(frameId, clientRequestId, language, minted, onLateAccept);
       if (first && first.kind === "accepted") settled = "accepted";
-      else whenAcceptedLater(clientRequestId, onLateAccept);
       return settled === "accepted";
     }
     // Answered: there is nothing left to ask the receipt.
@@ -594,9 +599,8 @@ export async function executeNotebookCode(
     // Anything else is not an answer this page can act on: ask the receipt.
     rememberReplReceipt(frameId, clientRequestId);
     settled = "unconfirmed";
-    const first = await watchUnconfirmedRepl(frameId, clientRequestId, language, minted);
+    const first = await watchUnconfirmedRepl(frameId, clientRequestId, language, minted, onLateAccept);
     if (first && first.kind === "accepted") settled = "accepted";
-    else whenAcceptedLater(clientRequestId, onLateAccept);
     return settled === "accepted";
   } finally {
     const pending = pendingRepl();
@@ -708,7 +712,10 @@ type ReplWatch = {
    * from it where storage refused the stamp (a full quota, blocked site data).
    */
   minted?: number;
-  /** The caller's `onLateAccept`, once its first answer was unconfirmed. */
+  /**
+   * The submitting caller's `onLateAccept`, held from the moment the watch
+   * exists: the first ask that finds the Cell accepted runs it, then drops it.
+   */
   onAccepted?: () => void;
 };
 
@@ -743,13 +750,16 @@ function clearReceiptNotice(fid: string, id: string): void {
  * Interrupt hidden) while the receipt is asked a bounded number of times and
  * the key is inside its grace; then the input is released with the notice
  * and "Check again" still shown (decision D4). Resolves with the first
- * answer.
+ * answer. `onAccepted` goes on the watch before the notice offers "Check
+ * again", so an ask that decides the receipt while the first read is still
+ * out lets go of the code too.
  */
 async function watchUnconfirmedRepl(
   frameId: string,
   clientRequestId: string,
   language: string,
   minted: number,
+  onAccepted: (() => void) | undefined,
 ): Promise<ReplReceiptOutcome | null> {
   replWatchers.set(clientRequestId, {
     fid: frameId,
@@ -758,6 +768,7 @@ async function watchUnconfirmedRepl(
     reopened: false,
     language,
     minted,
+    onAccepted,
   });
   holdUnconfirmedRepl(frameId, clientRequestId);
   replNotice.value = { sid: frameId, text: nbT("nb.receipt.pending"), receipt: clientRequestId };
@@ -779,19 +790,17 @@ function holdUnconfirmedRepl(frameId: string, clientRequestId: string): void {
   }
 }
 
-/** A later answer that finds this submission accepted runs `fn`, once. */
-function whenAcceptedLater(id: string, fn: (() => void) | undefined): void {
-  const watch = replWatchers.get(id);
-  if (watch && fn) watch.onAccepted = fn;
-}
-
-/** Ask now and act on the answer. Read-only: never a resend. */
+/**
+ * Ask now and act on the answer. Read-only: never a resend. Null when there
+ * is nothing to act on: no watch for the key, or another ask decided the
+ * receipt while this read was out and acted on its own answer then.
+ */
 export async function checkReplReceipt(id: string): Promise<ReplReceiptOutcome | null> {
   const watch = replWatchers.get(id);
   if (!watch) return null;
   const outcome = await queryReplReceipt(watch.fid, id);
   // Superseded while the read was out.
-  if (replWatchers.get(id) !== watch) return outcome;
+  if (replWatchers.get(id) !== watch) return null;
   applyReplReceipt(watch, outcome);
   return outcome;
 }

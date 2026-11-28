@@ -33,6 +33,8 @@ import {
   forkPending,
   invalidateKernelCache,
   kernelView,
+  reconcileReplReceipts,
+  recheckReplReceipt,
   replNotice,
   resetReplReceipts,
   runtimeSummary,
@@ -566,6 +568,136 @@ describe("a manual run found accepted only on a later ask (P0-2, B2-6)", () => {
     expect(_replDrafts.value.r).toBe("summary(cars)");
     expect(box.value).toBe("summary(cars)");
   });
+
+  /**
+   * Run's answer is lost and the first receipt read stays out until the test
+   * loses or answers it; every read that answers finds the Cell accepted --
+   * running, or already finished when `finished`.
+   */
+  function lostWithFirstReadOut(finished = false): { loseFirstRead: () => void; answerFirstRead: () => void } {
+    const accepted = { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+    let reads = 0;
+    let lose: () => void = () => undefined;
+    let answer: () => void = () => undefined;
+    setNotebookApi(async (path, init) => {
+      if (String(init?.method || "GET") === "POST") throw new TypeError("Failed to fetch");
+      if (path.includes("/kernel/admissions/")) {
+        reads += 1;
+        if (reads > 1) return accepted;
+        return new Promise<Record<string, unknown>>((resolve, reject) => {
+          lose = () => reject(new TypeError("Failed to fetch"));
+          answer = () => resolve(accepted);
+        });
+      }
+      if (path.endsWith("/execution-queue")) {
+        return finished ? { owner: null, queue: [] } : { owner: { execution_id: "repl-late" }, queue: [] };
+      }
+      return {};
+    });
+    return { loseFirstRead: () => lose(), answerFirstRead: () => answer() };
+  }
+
+  const askedWhileFirstReadOut: Array<[string, (id: string) => Promise<unknown>]> = [
+    [
+      "Check again",
+      (id) => {
+        recheckReplReceipt("frame-1", id);
+        return vi.advanceTimersByTimeAsync(0);
+      },
+    ],
+    [
+      "a reopen of the session",
+      async () => {
+        currentId.value = "frame-2";
+        await vi.advanceTimersByTimeAsync(3100);
+        currentId.value = "frame-1";
+        await reconcileReplReceipts("frame-1");
+      },
+    ],
+  ];
+  for (const [how, ask] of askedWhileFirstReadOut) {
+    it(`lets go of the draft and the input when ${how} finds it accepted while the first read is still out (B2-8)`, async () => {
+      const first = lostWithFirstReadOut();
+      const box = replInput("x = 1");
+      _replDrafts.value.python = "x = 1";
+      await clickRun();
+      const receipt = replNotice.value && replNotice.value.receipt;
+      expect(receipt).toMatch(/^[0-9a-f]{32}$/);
+      await ask(String(receipt));
+      expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+      expect(_replDrafts.value.python).toBe("");
+      expect(box.value).toBe("");
+      expect(box.inputs).toBe(1);
+      // The first read is lost after all; what ran stays out of the input.
+      first.loseFirstRead();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(_replDrafts.value.python).toBe("");
+      expect(box.value).toBe("");
+      expect(box.inputs).toBe(1);
+    });
+  }
+
+  it("keeps what the user wrote next when the first read answers accepted after Check again settled it (B2-8)", async () => {
+    const first = lostWithFirstReadOut(true);
+    const box = replInput("x = 1");
+    _replDrafts.value.python = "x = 1";
+    await clickRun();
+    recheckReplReceipt("frame-1", String(replNotice.value && replNotice.value.receipt));
+    await vi.advanceTimersByTimeAsync(0);
+    // It ran and is done: the code it ran left, and the REPL is free again.
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(_replDrafts.value.python).toBe("");
+    expect(box.value).toBe("");
+    // The user writes the next Cell. Only then does the first read answer:
+    // the ask that decided the receipt let go already, so this answer is
+    // nobody's to act on again.
+    _replDrafts.value.python = "y = 2";
+    box.value = "y = 2";
+    first.answerFirstRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(_replDrafts.value.python).toBe("y = 2");
+    expect(box.value).toBe("y = 2");
+    expect(box.inputs).toBe(1);
+  });
+
+  // The answer that decides the run comes late, after the user opened another
+  // session -- where the REPL is free -- and wrote there; the drafts are not
+  // per session. The run's own letting go on true must find that text changed.
+  for (const slow of ["the first receipt read after a lost answer", "the 202"]) {
+    it(`keeps what the user wrote in another session when ${slow} comes back accepted late (B2-8)`, async () => {
+      const accepted = {
+        status: "accepted",
+        admission_state: "accepted",
+        execution_id: "repl-slow",
+        owner: { kind: "user_repl", id: "repl-slow" },
+      };
+      let answer: () => void = () => undefined;
+      const late = () =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          answer = () => resolve(accepted);
+        });
+      setNotebookApi(async (path, init) => {
+        if (String(init?.method || "GET") === "POST") {
+          if (slow === "the 202") return late();
+          throw new TypeError("Failed to fetch");
+        }
+        if (path.includes("/kernel/admissions/")) return late();
+        if (path.endsWith("/execution-queue")) return { owner: null, queue: [] };
+        return {};
+      });
+      const box = replInput("x = 1");
+      _replDrafts.value.python = "x = 1";
+      await clickRun();
+      currentId.value = "frame-2";
+      _replDrafts.value.python = "other = 2";
+      box.value = "other = 2";
+      answer();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(_replDrafts.value.python).toBe("other = 2");
+      expect(box.value).toBe("other = 2");
+      expect(box.inputs).toBe(0);
+    });
+  }
 });
 
 /** A tree with every function component called, as `textOf` reads one. */
