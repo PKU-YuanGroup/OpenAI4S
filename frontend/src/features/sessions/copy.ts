@@ -71,7 +71,7 @@ export const projectFilesCopy = copyLookup({
     importFailed: "无法导入这个文件：{0}",
     importTooLarge: "文件太大，无法从这里导入。可以让智能体导入它。",
     importOpenProject: "这个文件属于项目「{0}」，请先打开该项目再导入。",
-    importTargetChanged: "没有导入：文件发送前，打开的会话已经切换。请在要放入它的会话里重试。",
+    importTargetChanged: "没有导入：文件发送前，打开的会话已经切换。请在要导入文件的会话里重试。",
     back: "返回文件夹",
     readOnly: "源数据文件保持只读；OpenAI4S 在专用的 .openai4s/ 目录中保留对话历史和已保存的文件版本。",
     historyHelp: "自动保存到 <项目文件夹>/.openai4s/：对话、文件版本，以及项目名称、描述和智能体上下文。API 凭据及全局模型配置不会复制，也不修改原始数据文件。",
