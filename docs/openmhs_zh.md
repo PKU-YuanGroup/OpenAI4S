@@ -59,6 +59,41 @@ openai4s lab up | down | reset        # 启动、停止、清空证据（保留�
 限值、联锁、急停和回执完全一致。内置反应器用 MHS；内置酶抑制工作站（HTTP）和 xArm
 （stdio）用 MCP。
 
+## 一台设备跑在它的真实模拟器上
+
+市场条目可以带一个 `sim` 对象（`status`、`platform`、`python`、`checked_at`）：
+该包在真实上游模拟器上通过门禁时的环境，记在 `sim.lock.json` 里。这是在模拟器上的
+`contract_checked`，不是硬件资质认证。
+
+这个环境要自己构建。`openai4s lab add` 不会替你构建、下载或克隆。
+
+```bash
+python3 -m mhs sim build labs/tiagocoutinho__julabo
+python3 -m mhs sim list --json    # 列出该包，且 ok 与 matches 均为真
+```
+
+`mhs sim` 从 `$MHS_SIM_RUNTIME` 找容器运行时（名称或绝对路径；否则用 `docker`），环境放在
+`$MHS_SIM_HOME`（否则 `~/.mhs/sim`）。容器以 `--rm -i` 运行，没有网络。
+
+```bash
+openai4s lab add labs/tiagocoutinho__julabo --backend sim
+```
+
+`--backend` 默认为 `fake`，这条路径与原来一致。`--backend sim` 只能走 MCP。
+`--via mhs --backend sim` 会被拒绝：原生接入面提供的是实验室启动的 HTTP 端点，而模拟器容器没有网络，
+这个组合目前还不可用。
+
+各部分跑在哪里：连接器 `mhs-<id>` 拉起 `python -m mhs sim serve <包目录>
+--state-dir <实验室>/state/<id> --stdio`；包里若有 `site-limits.example.json`，还会加上
+`--site-limits`。连接器那份裁剪过的环境里，`MHS_SIM_RUNTIME` 是安装时找到的绝对路径；
+若当时设置了 `MHS_SIM_HOME`、`HOME`、`DOCKER_HOST`、`DOCKER_CONFIG`、`DOCKER_CONTEXT`，也会一并传入。
+不会加入供应商 Key。`openai4s lab down`、`openai4s lab reset` 和 `openai4s lab remove`
+会结束该设备的 `mhs sim serve` 进程，从而关闭运行时的标准输入，`--rm` 随即删掉容器。
+
+没有 `mhs sim` 的 OpenMHS SDK 会被拒绝，并写明找到的版本。找不到运行时，要先设置
+`$MHS_SIM_RUNTIME` 或把 `docker` 放到 `PATH` 上。环境没构建或记录已过期时，拒绝信息里是确切的
+`python3 -m mhs sim build <id>`。更早写入的 `devices.json` 没有 `backend` 键，含义是 `fake`。
+
 ## 进阶：使用自己的 OpenMHS 检出
 
 OpenAI4S 依次在 `$OPENAI4S_OPENMHS`、`third_party/OpenMHS` 子模块、`<数据目录>/openmhs`

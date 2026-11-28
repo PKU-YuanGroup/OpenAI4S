@@ -66,6 +66,51 @@ through the same endpoint, so limits, interlocks, the e-stop and the receipts ar
 identical. The built-in reactor uses MHS; the built-in assay workstation (HTTP)
 and xArm (stdio) use MCP.
 
+## A device on its real simulator
+
+A market entry can carry a `sim` object (`status`, `platform`, `python`,
+`checked_at`): the environment in which that package passed its gate on the
+real upstream simulator, recorded in `sim.lock.json`. That is `contract_checked`
+on a simulator. It is not a hardware qualification.
+
+Build that environment yourself. `openai4s lab add` never builds, downloads, or
+clones it.
+
+```bash
+python3 -m mhs sim build labs/tiagocoutinho__julabo
+python3 -m mhs sim list --json    # the package is listed with ok and matches both true
+```
+
+`mhs sim` finds its container runtime in `$MHS_SIM_RUNTIME` (a name or an
+absolute path; otherwise `docker`) and keeps environments under `$MHS_SIM_HOME`
+(otherwise `~/.mhs/sim`). The container runs with `--rm -i` and has no network.
+
+```bash
+openai4s lab add labs/tiagocoutinho__julabo --backend sim
+```
+
+`--backend` defaults to `fake`, and that install is unchanged. `--backend sim`
+is MCP only. `--via mhs --backend sim` is refused: the native surface serves
+HTTP endpoints the lab starts, and a simulator container has no network, so
+that combination is not available yet.
+
+What runs where: the connector `mhs-<id>` spawns `python -m mhs sim serve
+<package directory> --state-dir <lab>/state/<id> --stdio`, plus `--site-limits`
+when the package ships `site-limits.example.json`. From the connector's reduced
+environment the runtime is reached with `MHS_SIM_RUNTIME` set to the absolute
+path found at install time, `MHS_SIM_HOME` when it was set, and `HOME`,
+`DOCKER_HOST`, `DOCKER_CONFIG`, and `DOCKER_CONTEXT` when they were set. No
+provider key is added. `openai4s lab down`, `openai4s lab reset`, and
+`openai4s lab remove` leave no container of that device running: they end the
+`mhs sim serve` process, which closes the runtime's stdin, and `--rm` removes
+the container.
+
+An OpenMHS SDK without `mhs sim` is refused with the version that was found. A
+missing runtime is refused until `$MHS_SIM_RUNTIME` or `docker` can be found. A
+stale or unbuilt environment is refused with the exact `python3 -m mhs sim
+build <id>` command. A `devices.json` record from before this field has no
+`backend` key and means `fake`.
+
 ## Advanced: your own OpenMHS checkout
 
 OpenAI4S looks for OpenMHS in `$OPENAI4S_OPENMHS`, then the
