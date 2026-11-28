@@ -625,13 +625,20 @@ screenshot you keep.
    own payload:
 
    ```powershell
+   $encoding = [Console]::OutputEncoding
+   [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)   # wslpath answers in UTF-8
    $payload = (wsl -d openai4s-release-check --exec wslpath -a "$PWD\payload\OpenAI4S-X.Y.Z-linux-x86_64.tar.gz" | Out-String).Trim()
+   [Console]::OutputEncoding = $encoding
    $app = '/home/oa/release-check/app/current'
    wsl -d openai4s-release-check --exec "$app/runtime/bin/python3" "$app/src/scripts/installed_runtime_smoke.py" --bundle $payload --report /home/oa/runtime-smoke-wsl.json
    ```
 
-   It must exit 0 with `status: passed`, and `restart_readback` among the
-   passed checks. It runs its own daemon on its own port and data directory,
+   The encoding lines around the `wslpath` call do what the launcher does for
+   the same call. PowerShell decodes a native command's output with the
+   console's code page unless told otherwise, so a folder name outside ASCII,
+   such as a Chinese user name, would come back garbled, and the smoke would
+   not find the payload. The smoke must exit 0 with `status: passed`, and
+   `restart_readback` among the passed checks. It runs its own daemon on its own port and data directory,
    and its `browser_open` is `not_run`, because step 4 covers the browser.
 7. **Read-back after a relaunch** (`relaunch_readback`). Run
    `.\OpenAI4S.cmd stop`, then start `.\OpenAI4S.cmd` again in the same

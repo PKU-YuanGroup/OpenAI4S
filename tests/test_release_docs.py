@@ -320,6 +320,38 @@ def test_the_isolation_step_checks_the_default_user_it_wrote():
     assert "`id -un` must print `oa`" in " ".join(item.split())
 
 
+def test_the_payload_path_is_decoded_as_utf8_like_the_launchers():
+    """`wslpath` answers in UTF-8, and PowerShell 5.1 and 7 both decode a
+    native command's output with `[Console]::OutputEncoding`, the console's
+    code page unless the system UTF-8 option is on. A folder name outside
+    ASCII came back garbled -- `张三` decoded as cp936 is `寮犱笁` -- and the
+    smoke could not find the payload. The launcher switches the decoder around
+    this very capture; the checklist's command has to as well."""
+    lines = [line.strip() for line in _checklist_item(6).splitlines()]
+    [capture] = [i for i, line in enumerate(lines) if "--exec wslpath -a" in line]
+    assert lines[capture].startswith("$payload = (wsl "), lines[capture]
+    switched = [
+        i
+        for i, line in enumerate(lines[:capture])
+        if re.match(
+            r"\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(", line
+        )
+    ]
+    assert switched, "the wslpath answer is decoded with the console's code page"
+
+    # The fact the checklist mirrors: the launcher's own wslpath capture runs
+    # under the same UTF-8 decoder.
+    launcher = (ROOT / "scripts" / "windows" / "openai4s.ps1").read_text("utf-8")
+
+    def function(name: str) -> str:
+        return launcher.split(f"function {name}", 1)[1].split("\nfunction ", 1)[0]
+
+    assert "'wslpath'" in function("ConvertTo-WslPath")
+    assert "Invoke-WslCaptureNative" in function("ConvertTo-WslPath")
+    assert "Enter-Utf8NativeOutput" in function("Invoke-WslCaptureNative")
+    assert "UTF8Encoding($false)" in function("Enter-Utf8NativeOutput")
+
+
 def test_the_windows_guide_points_at_the_pre_approval_run_in_both_halves():
     """`docs/windows-wsl.md` keeps its 1.0.2 facts and says what later releases
     do, in both languages, linking the procedure rather than restating it."""
