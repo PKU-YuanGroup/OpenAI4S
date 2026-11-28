@@ -860,6 +860,54 @@ def test_prov_resolve_path_snapshot_and_staged_reads_stay_exact(tmp_path, monkey
         store.close()
 
 
+def test_prov_resolve_path_keeps_a_snapshot_read_exact_behind_a_symlinked_data_dir(
+    tmp_path, monkeypatch
+):
+    """Review finding C-1: the snapshot is compared by file, not by spelling.
+
+    The worker sends ``os.path.realpath`` of what it opened, while the version
+    row keeps the data directory's own spelling. Behind a symlinked data
+    directory (an HPC home, ``/tmp`` on macOS) the two differ, the read fell
+    to the live-file hash, and its 8 MiB ceiling left every large
+    ``host.artifact_path`` read untagged.
+    """
+
+    import openai4s.server.notebook_lineage as lineage_mod
+    from openai4s.server.notebook_lineage import MAX_VERIFIED_READ_FILE_BYTES
+
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path / "link", trusted_delivery=False
+    )
+    try:
+        with open(workspace / "big.bin", "wb") as handle:
+            handle.truncate(MAX_VERIFIED_READ_FILE_BYTES + 1)
+        big = service.save_artifact({"path": "big.bin"})
+        (workspace / "small.csv").write_bytes(b"a\n1\n")
+        small = service.save_artifact({"path": "small.csv"})
+        snapshot = store.version_meta(big["version_id"])["snapshot_path"]
+        # What kernel/provenance.py sends for open(host.artifact_path(v)).
+        opened = os.path.realpath(snapshot)
+        assert opened != snapshot
+
+        def no_live_hash(*_args, **_kwargs):
+            raise AssertionError("a snapshot read must not be re-verified")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(lineage_mod, "verified_file_digest", no_live_hash)
+            assert service.provenance_resolve_path(opened) == big["version_id"]
+        # Live files behind the same link still prove their bytes.
+        live_big = os.path.realpath(workspace / "big.bin")
+        live_small = os.path.realpath(workspace / "small.csv")
+        assert service.provenance_resolve_path(live_big) is None
+        assert service.provenance_resolve_path(live_small) == small["version_id"]
+        (workspace / "small.csv").write_bytes(b"a\n2\n")
+        assert service.provenance_resolve_path(live_small) is None
+    finally:
+        store.close()
+
+
 def test_real_team_store_stages_each_immutable_version_in_session_root(tmp_path):
     service, store, workspace, config, frame_id = _real_service(
         tmp_path,

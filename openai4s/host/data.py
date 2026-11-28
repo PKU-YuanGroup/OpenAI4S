@@ -26,6 +26,7 @@ from openai4s.artifact_restore import (
     ArtifactRestoreService,
     trusted_snapshot_roots,
 )
+from openai4s.storage.artifacts import same_file_path
 
 
 class HostDataStore(Protocol):
@@ -1823,8 +1824,22 @@ class HostDataService:
         meta = self._store().version_meta(version_id)
         if not isinstance(meta, dict):
             return None
-        snapshot_path = meta.get("snapshot_path")
-        if snapshot_path and str(snapshot_path) == str(path):
+        snapshot_path = str(meta.get("snapshot_path") or "")
+        # The worker sends ``os.path.realpath`` of what it opened; the row keeps
+        # the data directory's own spelling. Compare the physical file, or a
+        # symlinked data directory sends every snapshot read to the live hash
+        # and its ceiling, and a large ``host.artifact_path`` read loses its
+        # tag. A snapshot is a regular file, so its basename survives the
+        # realpath: a live read with another name never pays for one.
+        if snapshot_path and (
+            snapshot_path == str(path)
+            or (
+                os.path.isabs(str(path))
+                and os.path.normcase(os.path.basename(snapshot_path))
+                == os.path.normcase(os.path.basename(str(path)))
+                and same_file_path(snapshot_path, str(path))
+            )
+        ):
             return version_id
         expected = str(meta.get("checksum") or "")
         if not expected or not os.path.isabs(str(path)):
