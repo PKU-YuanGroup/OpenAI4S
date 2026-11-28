@@ -1,0 +1,52 @@
+name: Windows host check (release checklist)
+
+# Runs docs/release-validation.md's "Windows host acceptance before approval"
+# on a hosted Windows + WSL2 host, against the windows-package artifact of the
+# workflow run in release-check/run-id, and keeps the verified host record.
+# Lives on its own branch and is never merged, like the 1.0.0 and 1.0.2
+# platform-validation branches.
+on:
+  push:
+    branches: [chore/windows-host-check-dry-run]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows-host:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the browser for step 4
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE) { throw 'Browser dependency install failed' }
+          npx --no-install playwright install chromium
+          if ($LASTEXITCODE) { throw 'Browser install failed' }
+          python --version
+      - name: Run the documented checklist and write the host record
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = (Get-Content release-check/run-id -Raw).Trim()
+          $notes = (Get-Content release-check/notes.txt -Raw).Trim()
+          ./scripts/windows_host_check.ps1 -RunId $run -CandidatePath release-check/candidate.json -Evidence host-check -Notes $notes
+      - name: Remove the throwaway distribution
+        if: always()
+        shell: pwsh
+        run: |
+          wsl.exe --terminate openai4s-release-check 2>&1 | Out-Null
+          wsl.exe --unregister openai4s-release-check 2>&1 | Out-Null
+          $global:LASTEXITCODE = 0
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: windows-host-check
+          path: host-check/
+          retention-days: 90

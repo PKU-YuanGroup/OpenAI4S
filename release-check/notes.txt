@@ -1,0 +1,1 @@
+Non-binding dry run on a hosted GitHub Actions windows-2025 runner against the published 1.0.2 ZIP (publish run 45981306143), to exercise the checklist and its documented PowerShell blocks before the next release. The documented blocks ran under Windows PowerShell 5.1; step 4 used Playwright's Chromium because the runner has no desktop session.
