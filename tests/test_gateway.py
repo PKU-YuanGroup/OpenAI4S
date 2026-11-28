@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import re
 import struct
 import sys
@@ -2797,6 +2798,454 @@ def test_text_artifact_bytes_declare_utf8(tmp_path):
         runner.close()
 
 
+# -- P1-2: exact-version reads are strict in every posture --------------------
+
+
+class _LiveGateway:
+    """The real handler on a real socket, with helpers to seed versions."""
+
+    def __init__(self, tmp_path, **cfg_kwargs):
+        from openai4s.server import local_auth
+        from tests._ports import bound_gateway_server
+
+        self.httpd, self.port = bound_gateway_server()
+        self.cfg = Config(
+            data_dir=tmp_path,
+            llm=LLMConfig(provider="deepseek", api_key="test-key"),
+            max_turns=3,
+            host="127.0.0.1",
+            port=self.port,
+            **cfg_kwargs,
+        )
+        self.cfg.ensure_dirs()
+        self.hub = _Hub()
+        self.runner = gateway_mod.SessionRunner(
+            self.cfg, self.hub, start_idle_sweeper=False
+        )
+        self.httpd.RequestHandlerClass = gateway_mod.make_handler(
+            self.cfg, self.hub, self.runner
+        )
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.token = local_auth.load_or_mint(self.cfg.data_dir)
+        self.frame_id = self.runner.store.new_frame(
+            kind="turn", project_id="default", status="ready"
+        )
+        self.state = gateway_mod.SessionState(
+            self.frame_id, "default", self.runner.workspace_for(self.frame_id)
+        )
+
+    def write(self, filename: str, content: bytes, cell_id: str = "cell-1") -> dict:
+        target = self.state.workspace / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        record = self.runner._register_file(self.state, target, cell_id, lambda e: None)
+        assert record is not None
+        return record
+
+    def snapshot_of(self, version_id: str) -> Path:
+        meta = self.runner.store.version_meta(version_id)
+        assert meta and meta.get("snapshot_path"), meta
+        return Path(meta["snapshot_path"])
+
+    def fetch(self, path: str):
+        import http.client
+
+        from openai4s.server import local_auth
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("GET", path, headers={local_auth.TOKEN_HEADER: self.token})
+            response = conn.getresponse()
+            return response.status, response.msg, response.read()
+        finally:
+            conn.close()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+        self.runner.close()
+
+
+def _exact(version_id: str) -> str:
+    return artifact_version_url(version_id)
+
+
+def _head(artifact_id: str) -> str:
+    return f"{API_ROOT}/artifacts/{quote(artifact_id, safe='')}"
+
+
+def _unavailable(status: int, headers, body: bytes) -> bool:
+    return (
+        status == 404
+        and headers.get("Content-Type", "").startswith("application/json")
+        and json.loads(body)["code"] == "artifact_version_unavailable"
+    )
+
+
+def _track_staged_copies(monkeypatch) -> list:
+    import tempfile
+
+    created: list = []
+    native = tempfile.TemporaryFile
+
+    def tracking(*args, **kwargs):
+        handle = native(*args, **kwargs)
+        created.append(handle)
+        return handle
+
+    monkeypatch.setattr("openai4s.server.delivery.tempfile.TemporaryFile", tracking)
+    return created
+
+
+def _record_opens_of(monkeypatch, target: Path) -> list:
+    """Every attempt to open ``target`` by path, through either opener."""
+    import pathlib
+
+    target = target.resolve()
+    opened: list = []
+    native_open = os.open
+    native_path_open = pathlib.Path.open
+
+    def names_target(path) -> bool:
+        try:
+            return isinstance(path, (str, os.PathLike)) and (
+                Path(path).resolve() == target
+            )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False
+
+    def os_open(path, *args, **kwargs):
+        if names_target(path):
+            opened.append(str(path))
+        return native_open(path, *args, **kwargs)
+
+    def path_open(self, *args, **kwargs):
+        if names_target(self):
+            opened.append(str(self))
+        return native_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", os_open)
+    monkeypatch.setattr(pathlib.Path, "open", path_open)
+    return opened
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_an_old_exact_link_reads_v1_byte_for_byte_after_v2_overwrites_it(
+    tmp_path, trusted
+):
+    """A completion link names one version; the file moving on must not move it.
+
+    V1 is written, then the same path is overwritten with V2. The exact link
+    for V1 returns V1's bytes -- through the plain route, the compatible
+    ``?version=`` form and the inert ``/preview/versions/`` -- while the head
+    (what the Files panel opens) returns V2. In both postures: the reader is
+    one, so a Stage 1 link and a default one cannot disagree.
+    """
+    live = _LiveGateway(
+        tmp_path,
+        **(
+            {"roadmap_features": RoadmapFeatureFlags(stage1_trusted_delivery=True)}
+            if trusted
+            else {}
+        ),
+    )
+    try:
+        assert live.runner.stage1_trusted_delivery is trusted
+        v1_bytes = b"sample,score\nA,1\n" + "µ".encode("utf-8")
+        v2_bytes = b"sample,score\nA,999\nB,2\n"
+        v1 = live.write("results/table.csv", v1_bytes)
+        v2 = live.write("results/table.csv", v2_bytes, "cell-2")
+        assert v1["artifact_id"] == v2["artifact_id"]
+        assert v1["version_id"] != v2["version_id"]
+
+        status, headers, body = live.fetch(_exact(v1["version_id"]))
+        assert (status, body) == (200, v1_bytes)
+        assert headers["Content-Type"] == "text/csv; charset=utf-8"
+        assert live.fetch(_exact(v2["version_id"]))[2] == v2_bytes
+        assert live.fetch(_head(v1["artifact_id"]))[2] == v2_bytes
+        status, _headers, body = live.fetch(
+            _head(v1["artifact_id"]) + f"?version={quote(v1['version_id'], safe='')}"
+        )
+        assert (status, body) == (200, v1_bytes)
+        status, headers, body = live.fetch(
+            f"/preview/versions/{quote(v1['version_id'], safe='')}"
+        )
+        assert (status, body) == (200, v1_bytes)
+        assert headers["Content-Type"] == "text/html; charset=utf-8"
+    finally:
+        live.close()
+
+
+def test_a_missing_v1_snapshot_is_unavailable_and_never_the_live_v2(
+    tmp_path, monkeypatch
+):
+    """Removing V1's snapshot makes V1 unavailable; nothing reads the live file.
+
+    The live path holds V2 by then, and the old default-mode exact read fell
+    back to ``COALESCE(snapshot_path, path)`` -- the old link quietly showed
+    the new figure. The same holds for a legacy row that never had a snapshot
+    (``snapshot_path`` NULL, only a workspace path): the exact entry says
+    unavailable, while the compatible head route still opens the current file.
+    """
+    live = _LiveGateway(tmp_path)
+    try:
+        v1 = live.write("fig.csv", b"x,y\n1,1\n")
+        live.snapshot_of(v1["version_id"]).unlink()
+        v2 = live.write("fig.csv", b"x,y\n2,2\n", "cell-2")
+        live_path = live.state.workspace / "fig.csv"
+        opened = _record_opens_of(monkeypatch, live_path)
+        for path in (
+            _exact(v1["version_id"]),
+            _head(v1["artifact_id"]) + f"?version={quote(v1['version_id'], safe='')}",
+            f"/preview/versions/{quote(v1['version_id'], safe='')}",
+        ):
+            status, headers, body = live.fetch(path)
+            assert _unavailable(status, headers, body), (path, status, body[:200])
+            assert b"2,2" not in body
+        assert opened == [], "the exact branch opened the mutable live path"
+        # The Files panel's entry is untouched: the head still opens V2.
+        assert live.fetch(_head(v1["artifact_id"]))[:3:2] == (200, b"x,y\n2,2\n")
+
+        # Legacy: a version recorded with a workspace path and no snapshot.
+        legacy = live.write("legacy.csv", b"only,the,path\n", "cell-3")
+        live.runner.store._conn.execute(  # noqa: SLF001 - a pre-snapshot row
+            "UPDATE artifact_versions SET snapshot_path=NULL WHERE version_id=?",
+            (legacy["version_id"],),
+        )
+        live.runner.store._conn.commit()  # noqa: SLF001
+        status, headers, body = live.fetch(_exact(legacy["version_id"]))
+        assert _unavailable(status, headers, body), (status, body[:200])
+        assert live.fetch(_head(legacy["artifact_id"]))[:3:2] == (
+            200,
+            b"only,the,path\n",
+        )
+        assert v2["version_id"] != v1["version_id"]
+    finally:
+        live.close()
+
+
+def test_the_version_list_says_which_versions_the_exact_read_can_serve(tmp_path):
+    """Version history shows 快照不可用 rather than a View link that 404s."""
+    live = _LiveGateway(tmp_path)
+    try:
+        v1 = live.write("t.csv", b"a\n1\n")
+        v2 = live.write("t.csv", b"a\n2\n", "cell-2")
+        v3 = live.write("t.csv", b"a\n3\n", "cell-3")
+        live.snapshot_of(v1["version_id"]).unlink()
+        live.runner.store._conn.execute(  # noqa: SLF001 - a pre-snapshot row
+            "UPDATE artifact_versions SET snapshot_path=NULL WHERE version_id=?",
+            (v2["version_id"],),
+        )
+        live.runner.store._conn.commit()  # noqa: SLF001
+        status, _headers, body = live.fetch(
+            f"{API_ROOT}/artifacts/{quote(v1['artifact_id'], safe='')}/versions"
+        )
+        assert status == 200
+        listed = {
+            row["version_id"]: row["snapshot_available"]
+            for row in json.loads(body)["versions"]
+        }
+        assert listed == {
+            v1["version_id"]: False,
+            v2["version_id"]: False,
+            v3["version_id"]: True,
+        }
+        assert "snapshot_path" not in body.decode("utf-8")
+    finally:
+        live.close()
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_a_corrupt_exact_snapshot_is_unavailable_with_no_partial_body(
+    tmp_path, monkeypatch, large
+):
+    """A same-size rewrite of a snapshot is refused before any byte is sent.
+
+    Large reads are verified while they are staged, so a corrupt large
+    snapshot is still a clean JSON 404 -- never a 200 that stops halfway.
+    """
+    created = _track_staged_copies(monkeypatch)
+    if large:
+        monkeypatch.setattr(gateway_mod, "_STATIC_STREAM_BYTES", 1024)
+    live = _LiveGateway(tmp_path)
+    try:
+        content = (b"row,value\n" + b"1,2\n" * 2048) if large else b"a,b\n1,2\n"
+        record = live.write("table.csv", content)
+        snapshot = live.snapshot_of(record["version_id"])
+        snapshot.write_bytes(b"Z" * len(content))
+
+        status, headers, body = live.fetch(_exact(record["version_id"]))
+        assert _unavailable(status, headers, body), (status, body[:200])
+        assert b"ZZZ" not in body and b"row,value" not in body
+        assert len(created) == (1 if large else 0)
+        assert all(handle.closed for handle in created)
+    finally:
+        live.close()
+
+
+def test_the_exact_route_resolves_version_rows_only(tmp_path):
+    """``versions/`` never answers for an Artifact id or a filename.
+
+    The compatible ``/artifacts/{ident}`` reader accepts all three; the exact
+    namespace exists so a missing version cannot fall through to bytes whose
+    id or name happens to match the segment.
+    """
+    live = _LiveGateway(tmp_path)
+    try:
+        record = live.write("unique-name.csv", b"k,v\n1,2\n")
+        for ident in (record["artifact_id"], "unique-name.csv", "v-unknown"):
+            status, headers, body = live.fetch(_exact(ident))
+            assert status == 404, (ident, status, body[:200])
+            assert json.loads(body)["code"] == "not_found", (ident, body[:200])
+            assert b"1,2" not in body
+        # The compatible route keeps every identifier it always took.
+        for ident in (record["artifact_id"], record["version_id"], "unique-name.csv"):
+            assert live.fetch(_head(ident))[:3:2] == (200, b"k,v\n1,2\n"), ident
+    finally:
+        live.close()
+
+
+def test_a_large_exact_read_streams_its_verified_staged_copy(tmp_path, monkeypatch):
+    """Above the cut-over the verified bytes are streamed from a staged copy.
+
+    The threshold is read per request (monkeypatched small here). The
+    response keeps every header the in-memory branch sends -- Content-Length,
+    the inline disposition and the artifact security profile -- and the
+    staged copy is gone once the response is.
+    """
+    created = _track_staged_copies(monkeypatch)
+    monkeypatch.setattr(gateway_mod, "_STATIC_STREAM_BYTES", 4096)
+    live = _LiveGateway(tmp_path)
+    try:
+        content = os.urandom(3 * 1024 * 1024 + 123)
+        record = live.write("out/raw signal [v1].bin", content)
+        status, headers, body = live.fetch(_exact(record["version_id"]))
+        assert status == 200
+        assert body == content
+        assert headers["Content-Length"] == str(len(content))
+        assert headers["X-Content-Type-Options"] == "nosniff"
+        assert headers["X-Frame-Options"] == "SAMEORIGIN"
+        assert "sandbox" in headers["Content-Security-Policy"]
+        kind, ascii_name, utf8_name = _content_disposition_names(
+            headers["Content-Disposition"]
+        )
+        assert kind == "inline"
+        assert utf8_name == "raw signal [v1].bin"
+        assert len(created) == 1
+        deadline = time.monotonic() + 5
+        while not created[0].closed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert created[0].closed
+        assert os.listdir(live.cfg.data_dir / "artifact-read-staging") == []
+        # Small reads stay in memory: nothing more is staged.
+        small = live.write("small.csv", b"a\n1\n")
+        assert live.fetch(_exact(small["version_id"]))[2] == b"a\n1\n"
+        assert len(created) == 1
+    finally:
+        live.close()
+
+
+def test_a_client_that_leaves_mid_stream_releases_the_staged_copy(
+    tmp_path, monkeypatch
+):
+    """A disconnect mid-body closes the staged copy and leaves the server well."""
+    import socket
+
+    created = _track_staged_copies(monkeypatch)
+    monkeypatch.setattr(gateway_mod, "_STATIC_STREAM_BYTES", 4096)
+    live = _LiveGateway(tmp_path)
+    try:
+        content = os.urandom(24 * 1024 * 1024)
+        record = live.write("big.bin", content)
+        request = (
+            f"GET {_exact(record['version_id'])} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{live.port}\r\n"
+            f"X-OpenAI4S-Token: {live.token}\r\n\r\n"
+        ).encode("ascii")
+        conn = socket.create_connection(("127.0.0.1", live.port), timeout=10)
+        try:
+            conn.sendall(request)
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += conn.recv(65536)
+            assert head.startswith(b"HTTP/1.1 200"), head[:80]
+        finally:
+            # Leave with most of the body unread.
+            conn.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+            )
+            conn.close()
+        deadline = time.monotonic() + 10
+        while not (created and created[0].closed) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert created and created[0].closed
+        assert os.listdir(live.cfg.data_dir / "artifact-read-staging") == []
+        # The next reader is served in full.
+        small = live.write("after.csv", b"still,serving\n")
+        assert live.fetch(_exact(small["version_id"]))[:3:2] == (
+            200,
+            b"still,serving\n",
+        )
+    finally:
+        live.close()
+
+
+@pytest.mark.stubbed_backend
+def test_a_read_failure_after_the_headers_closes_instead_of_a_second_response(
+    tmp_path, monkeypatch
+):
+    """Once the 200 is on the wire, a failure must not append a JSON 500.
+
+    do_GET's catch-all answers any escaped exception with a JSON error. After
+    the status line was sent that would be spliced into the body; the stream
+    has to end the connection instead.
+    """
+    import socket
+
+    from openai4s.server.delivery import CompletionDeliveryService, VerifiedSnapshot
+
+    class _FailingStream(io.BytesIO):
+        def read(self, size=-1):
+            # One short chunk reaches the wire, then the source fails.
+            if self.tell():
+                raise OSError("disk went away")
+            return super().read(1024)
+
+    def staged(self, version, *, memory_limit):
+        del self, version, memory_limit
+        return VerifiedSnapshot(
+            size=8192, sha256="0" * 64, stream=_FailingStream(b"P" * 8192)
+        )
+
+    monkeypatch.setattr(CompletionDeliveryService, "open_verified_snapshot", staged)
+    live = _LiveGateway(tmp_path)
+    try:
+        record = live.write("table.csv", b"a,b\n")
+        request = (
+            f"GET {_exact(record['version_id'])} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{live.port}\r\n"
+            f"X-OpenAI4S-Token: {live.token}\r\n\r\n"
+        ).encode("ascii")
+        conn = socket.create_connection(("127.0.0.1", live.port), timeout=10)
+        try:
+            conn.sendall(request)
+            raw = b""
+            while True:
+                block = conn.recv(65536)
+                if not block:
+                    break  # the server closed the connection
+                raw += block
+        finally:
+            conn.close()
+        assert raw.startswith(b"HTTP/1.1 200")
+        assert raw.count(b"HTTP/1.1 ") == 1, raw[-300:]
+        assert b"internal_error" not in raw
+    finally:
+        live.close()
+
+
 def _install_artifact_submission(
     monkeypatch,
     runner,
@@ -3012,10 +3461,16 @@ def test_a_context_spill_is_not_listed_as_a_turn_deliverable(tmp_path, monkeypat
         runner.close()
 
 
-def test_stage1_flag_off_keeps_legacy_completion_and_skips_delivery_ledger(
+def test_default_completion_pins_the_exact_version_and_skips_delivery_ledger(
     tmp_path, monkeypatch
 ):
-    """The rollout must not change the default Artifact-bearing turn."""
+    """P1-2: a default turn's link names the version it produced, nothing more.
+
+    The answer used to link the mutable Artifact head, so it showed whatever
+    a later turn wrote to the file. The default posture now links the exact
+    version -- in the streamed text and in the stored row alike -- but it is
+    not Stage 1 trusted delivery: no manifest, no delivery ledger row.
+    """
     cfg = _cfg(tmp_path)
     hub = _Hub()
     runner = gateway_mod.SessionRunner(cfg, hub, start_idle_sweeper=False)
@@ -3028,10 +3483,8 @@ def test_stage1_flag_off_keeps_legacy_completion_and_skips_delivery_ledger(
         assert runner.stage1_trusted_delivery is False
         assert runner.artifacts.trusted_delivery is False
         assert runner.completion_delivery is None
-        # Flag-off keeps the mutable Artifact-head link, under the versioned
-        # root the gateway serves (the un-versioned `/api/artifacts/` form it
-        # used to emit is a 404 on every contract-v1 daemon).
-        legacy = f"{API_ROOT}/artifacts/" + quote(
+        exact = artifact_version_url(captured["record"]["version_id"])
+        head = f"{API_ROOT}/artifacts/" + quote(
             captured["record"]["artifact_id"], safe=""
         )
         chunks = "".join(
@@ -3039,16 +3492,124 @@ def test_stage1_flag_off_keeps_legacy_completion_and_skips_delivery_ledger(
             for event in hub.events
             if event.get("type") == "text_chunk"
         )
-        assert legacy in chunks
-        assert "](/api/artifacts/" not in chunks
-        # ...and never the Stage 1 exact-version namespace.
-        assert f"{API_ROOT}/artifacts/versions/" not in chunks
+        stored = [
+            row["content"]
+            for row in runner.store.list_branch_message_boundaries(
+                frame_id, branch_id=frame_id
+            )
+            if row["role"] == "assistant"
+        ][-1]
+        for text in (chunks, stored):
+            assert f"[result.csv]({exact})" in text
+            assert f"({head})" not in text
+            assert "](/api/artifacts/" not in text
+            assert "unavailable" not in text
         count = runner.store._conn.execute(  # noqa: SLF001 - integration proof
             "SELECT COUNT(*) FROM completion_deliveries"
         ).fetchone()[0]
         assert count == 0
     finally:
         runner.close()
+
+
+def test_an_old_answer_keeps_its_turns_bytes_after_a_later_turn_rewrites_them(
+    tmp_path, monkeypatch
+):
+    """Turn 1 writes V1, turn 2 overwrites it with V2; each answer keeps its own.
+
+    Driven end to end: two real turns, their stored completion messages, and
+    their links fetched through the real handler. The Files panel (the head)
+    shows V2. Removing V1's snapshot afterwards makes the first answer's link
+    say unavailable -- it is never answered with V2.
+    """
+    live = _LiveGateway(tmp_path)
+    try:
+        link_re = re.compile(r"\]\((/[^)\s]+)\)")
+
+        def run_turn(content: bytes, cell_id: str) -> tuple[dict, str]:
+            captured = _install_artifact_submission(
+                monkeypatch, live.runner, content=content, cell_id=cell_id
+            )
+            result = live.runner.run_message(
+                live.frame_id, "default", "analyze the table"
+            )
+            assert result["status"] == "completed"
+            stored = [
+                row["content"]
+                for row in live.runner.store.list_branch_message_boundaries(
+                    live.frame_id, branch_id=live.frame_id
+                )
+                if row["role"] == "assistant"
+            ][-1]
+            (link,) = link_re.findall(stored)
+            return captured["record"], link
+
+        v1_bytes, v2_bytes = b"sample,score\nA,1\n", b"sample,score\nA,7\nB,8\n"
+        first, first_link = run_turn(v1_bytes, "cell-turn-1")
+        second, second_link = run_turn(v2_bytes, "cell-turn-2")
+        assert first["artifact_id"] == second["artifact_id"]
+        assert first_link == artifact_version_url(first["version_id"])
+        assert second_link == artifact_version_url(second["version_id"])
+
+        assert live.fetch(first_link)[:3:2] == (200, v1_bytes)
+        assert live.fetch(second_link)[:3:2] == (200, v2_bytes)
+        assert live.fetch(_head(first["artifact_id"]))[:3:2] == (200, v2_bytes)
+
+        live.snapshot_of(first["version_id"]).unlink()
+        status, headers, body = live.fetch(first_link)
+        assert _unavailable(status, headers, body), (status, body[:200])
+        assert b"A,7" not in body
+    finally:
+        live.close()
+
+
+def test_a_turn_whose_snapshot_is_missing_says_so_and_links_the_current_file(
+    tmp_path, monkeypatch
+):
+    """No snapshot at turn end: no exact link, a note, and the current file.
+
+    Default capture copies the snapshot after recording the version and
+    swallows a failed copy, which leaves ``snapshot_path`` NULL -- simulated
+    here. The current-file link's label is not the filename, so a figure's
+    message never embeds whatever bytes the file holds later.
+    """
+    live = _LiveGateway(tmp_path)
+
+    def lose_snapshot(record):
+        live.snapshot_of(record["version_id"]).unlink()
+        live.runner.store._conn.execute(  # noqa: SLF001 - a failed snapshot copy
+            "UPDATE artifact_versions SET snapshot_path=NULL WHERE version_id=?",
+            (record["version_id"],),
+        )
+        live.runner.store._conn.commit()  # noqa: SLF001
+
+    try:
+        captured = _install_artifact_submission(
+            monkeypatch,
+            live.runner,
+            filename="volcano.png",
+            content=b"\x89PNG\r\n\x1a\nnot-really-a-png",
+            after_capture=lose_snapshot,
+        )
+        result = live.runner.run_message(live.frame_id, "default", "plot it")
+        assert result["status"] == "completed"
+        stored = [
+            row["content"]
+            for row in live.runner.store.list_branch_message_boundaries(
+                live.frame_id, branch_id=live.frame_id
+            )
+            if row["role"] == "assistant"
+        ][-1]
+        head = _head(captured["record"]["artifact_id"])
+        assert (
+            f"volcano.png (this turn's snapshot is unavailable; [current file]({head}))"
+            in stored
+        )
+        assert "/artifacts/versions/" not in stored
+        assert "[volcano.png](" not in stored
+        assert live.fetch(head)[:3:2] == (200, b"\x89PNG\r\n\x1a\nnot-really-a-png")
+    finally:
+        live.close()
 
 
 def test_default_completion_artifact_links_are_served_over_the_real_socket(
@@ -3123,17 +3684,24 @@ def test_default_completion_artifact_links_are_served_over_the_real_socket(
         )
         assert stored_links, "the completion message carries no Artifact link"
         assert stored_links == streamed_links
+        # P1-2: the turn's own exact version, not the mutable head.
+        assert stored_links == [artifact_version_url(captured["record"]["version_id"])]
 
-        # The filename fallback (a record without an artifact id) is the
-        # other flag-off shape; it must reach the same served bytes.
+        # A direct caller that passes no snapshot state keeps the head link,
+        # and the filename fallback (a record without an artifact id) is that
+        # shape's other form; both must reach the same served bytes.
         fallback_links = link_re.findall(
             completion_message(
                 {"output": {"summary": "x"}},
-                [{"filename": captured["record"]["filename"]}],
+                [
+                    {"artifact_id": captured["record"]["artifact_id"]},
+                    {"filename": captured["record"]["filename"]},
+                ],
                 require_fallback=False,
             )
         )
-        assert fallback_links
+        assert len(fallback_links) == 2
+        assert not any("/artifacts/versions/" in link for link in fallback_links)
 
         for link in stored_links + fallback_links:
             status, body = fetch(link)

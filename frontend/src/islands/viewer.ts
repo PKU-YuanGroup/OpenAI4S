@@ -46,6 +46,8 @@ type VersionRow = {
   is_latest?: boolean;
   size_bytes?: number;
   created_at?: string;
+  /** P1-2: false when the exact read cannot serve this version; absent on older servers. */
+  snapshot_available?: boolean;
   retrieval_source?: Record<string, unknown>;
 };
 
@@ -461,10 +463,16 @@ export async function showVersions(a: ArtifactRow): Promise<void> {
       info.appendChild(el("div", "ver-meta", (bytes(v.size_bytes) || "") + " · " + ago(v.created_at)));
       row.appendChild(info);
       const acts = el("div", "ver-acts");
-      const view = el("a", "outline-btn small", translate("common.view"));
-      view.href = artUrl({ id: a.id, version_id: v.version_id, _exactVersion: true });
-      view.target = "_blank";
-      acts.appendChild(view);
+      if (v.snapshot_available === false) {
+        // P1-2: the exact read serves only a verified snapshot; a View link
+        // here would open a 404. The Files tab still opens the current file.
+        acts.appendChild(el("span", "ver-meta", filesT("versions.snapshotUnavailable")));
+      } else {
+        const view = el("a", "outline-btn small", translate("common.view"));
+        view.href = artUrl({ id: a.id, version_id: v.version_id, _exactVersion: true });
+        view.target = "_blank";
+        acts.appendChild(view);
+      }
       // Version diffs are served only by the Stage 9 workbench routes; with
       // the flag off every comparison answered 403 "artifact workbench is
       // disabled", so the button is not offered at all (ART-3).

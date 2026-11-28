@@ -71,7 +71,14 @@ With Stage 1 trusted delivery enabled, every Artifact link in that final
 projection names an exact immutable `version_id` through the shared server URL
 helper's reserved `/api/v1/artifacts/versions/{version_id}` namespace. The
 verified manifest and assistant message commit before the
-link-bearing `text_chunk` is emitted.
+link-bearing `text_chunk` is emitted. The default posture pins the same exact
+versions without a manifest: each produced row is annotated with whether its
+version's snapshot is present (stat only), an available one gets the exact
+link, and an unavailable one says so and links the current file. One reader,
+`CompletionDeliveryService.open_verified_snapshot`, serves that namespace in
+both postures, so a link either resolves to bytes that match the version row
+or answers `404 artifact_version_unavailable`; it never reads the live
+workspace file.
 
 ### Auto Mode durable boundary after Stage 2
 

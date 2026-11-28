@@ -15,7 +15,7 @@ from openai4s.agent.actions import (
     is_completion_only_cell,
 )
 from openai4s.artifact_paths import artifact_role
-from openai4s.server.urls import completion_artifact_url
+from openai4s.server.urls import artifact_version_url, completion_artifact_url
 from openai4s.storage.artifacts import ARTIFACT_KINDS
 
 _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
@@ -761,7 +761,7 @@ def completion_message(
     bullets_at = len(parts)  # the list goes here, once the artifacts are known
 
     artifact_lines = _artifact_lines(
-        artifacts, trusted_delivery=trusted_delivery, role_marks=role_marks
+        artifacts, trusted_delivery=trusted_delivery, role_marks=role_marks, zh=zh
     )
     if answered_in_reply and not structured and not artifact_lines:
         # CHAT-1: "你好，你是谁？" was answered in 819 characters and then
@@ -1178,15 +1178,74 @@ def without_removed_files(
     return kept
 
 
+def with_snapshot_state(
+    artifacts: Iterable[dict],
+    version_meta: Callable[[str], dict | None],
+    snapshot_present: Callable[[Mapping[str, Any] | None], bool],
+) -> list[dict]:
+    """Copy each produced row with ``snapshot_available``: can its version be read?
+
+    P1-2: a default completion links the exact version the turn produced, so
+    an answer keeps pointing at its own result after a later turn rewrites
+    the file -- but only a version whose snapshot is there to serve.
+    ``snapshot_present`` is the stat-only check (presence and size; nothing
+    is hashed, so the final message is not held up by large outputs). The
+    exact read still verifies the bytes, so a copy that is present here but
+    corrupt is refused when it is opened. A row with no version, or whose
+    version row cannot be read or belongs to another Artifact, is
+    unavailable. The input rows are not modified.
+    """
+    rows: list[dict] = []
+    for artifact in artifacts:
+        if not isinstance(artifact, dict):
+            continue
+        version_id = artifact.get("version_id") or artifact.get("latest_version_id")
+        ident = artifact.get("artifact_id") or artifact.get("id")
+        available = False
+        if isinstance(version_id, str) and version_id:
+            try:
+                meta = version_meta(version_id)
+                available = (
+                    isinstance(meta, dict)
+                    and meta.get("version_id") == version_id
+                    and (not ident or meta.get("artifact_id") == ident)
+                    and snapshot_present(meta)
+                )
+            except Exception:  # noqa: BLE001 - an unreadable row is unavailable
+                available = False
+        rows.append({**artifact, "snapshot_available": bool(available)})
+    return rows
+
+
+def _exact_version_link(version_id: object) -> str | None:
+    """The exact-version URL, or None for an id no path segment can carry."""
+    if not isinstance(version_id, str) or not version_id:
+        return None
+    try:
+        return artifact_version_url(version_id)
+    except ValueError:  # a dot-only imported id: never a URL for another route
+        return None
+
+
 def _artifact_lines(
     artifacts: Iterable[dict],
     *,
     trusted_delivery: bool = False,
     role_marks: Mapping[str, str] | None = None,
+    zh: bool = False,
 ) -> list[tuple[str, str]]:
-    """``(kind, markdown link)`` per artifact: ``process`` or a deliverable group."""
+    """``(kind, markdown line)`` per artifact: ``process`` or a deliverable group.
+
+    Flag-off rows are rendered in one of three states, by ``snapshot_available``
+    (:func:`with_snapshot_state`). Absent -- a caller that says nothing about
+    snapshots -- keeps the pre-P1-2 mutable head link. True links the exact
+    version. False says the turn's snapshot is unavailable and links the
+    current file instead, under a label that is not the filename: a figure's
+    image name is what makes the message embed it inline, and the current
+    bytes are not the figure this answer described.
+    """
     lines: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, ...]] = set()
     for artifact in artifacts:
         if not isinstance(artifact, dict):
             continue
@@ -1196,23 +1255,42 @@ def _artifact_lines(
         if role == "internal":
             continue
         version_id = artifact.get("version_id") or artifact.get("latest_version_id")
-        target = completion_artifact_url(
-            artifact_id=ident,
-            filename=name,
-            version_id=version_id,
-            trusted_delivery=trusted_delivery,
-        )
-        # Under trusted delivery a missing version id cannot degrade to the
-        # mutable Artifact head.  Flag-off keeps the pre-Stage-1 fallback.
-        if target is None:
-            continue
-        key = ((str(version_id) if trusted_delivery else ident), name)
+        label = name.replace("[", "\\[").replace("]", "\\]")
+        key: tuple[str, ...]
+        if trusted_delivery:
+            target = completion_artifact_url(
+                artifact_id=ident,
+                filename=name,
+                version_id=version_id,
+                trusted_delivery=True,
+            )
+            # Under trusted delivery a missing version id cannot degrade to
+            # the mutable Artifact head.
+            if target is None:
+                continue
+            key = (str(version_id), name)
+            line = f"[{label}]({target})"
+        else:
+            snapshot = artifact.get("snapshot_available")
+            exact = _exact_version_link(version_id) if snapshot is True else None
+            current = completion_artifact_url(artifact_id=ident, filename=name)
+            if snapshot is None:
+                key, line = (ident, name), f"[{label}]({current})"
+            elif exact is not None:
+                key, line = ("version", str(version_id), name), f"[{label}]({exact})"
+            else:
+                key = (ident, name)
+                line = (
+                    f"{label}（本轮快照不可用，[当前文件]({current})）"
+                    if zh
+                    else f"{label} (this turn's snapshot is unavailable; "
+                    f"[current file]({current}))"
+                )
         if key in seen:
             continue
         seen.add(key)
-        label = name.replace("[", "\\[").replace("]", "\\]")
         kind = role if role == "process" else _deliverable_group(name)
-        lines.append((kind, f"[{label}]({target})"))
+        lines.append((kind, line))
     return lines
 
 

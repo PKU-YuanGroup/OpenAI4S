@@ -11942,12 +11942,30 @@ class SessionRunner:
                         )
                 # NB-6: a file the turn wrote and then deleted is not one of
                 # its deliverables.
-                from openai4s.server.completions import without_removed_files
+                from openai4s.server.completions import (
+                    with_snapshot_state,
+                    without_removed_files,
+                )
 
                 produced_artifacts = without_removed_files(
                     produced_artifacts,
                     st.workspace,
                     lambda vid: (self.store.version_meta(vid) or {}).get("path"),
+                )
+                # P1-2: by default each link pins the version this turn
+                # produced where its snapshot is there to serve, and says
+                # "unavailable" where it is not. Stage 1 verifies a manifest
+                # instead, so its rows go through unannotated.
+                completion_rows = (
+                    produced_artifacts
+                    if self.stage1_trusted_delivery
+                    else with_snapshot_state(
+                        produced_artifacts,
+                        self.store.version_meta,
+                        CompletionDeliveryService(
+                            store=self.store, data_dir=self.cfg.data_dir
+                        ).snapshot_present,
+                    )
                 )
                 prior_text = "\n\n".join(
                     str(block.get("text") or "") for block in assistant_visible
@@ -11963,7 +11981,7 @@ class SessionRunner:
                 )
                 final_text = completion_message(
                     st.last_engine_completion or cell_output,
-                    produced_artifacts,
+                    completion_rows,
                     previous_text=prior_text,
                     language=response_language(user_text),
                     require_fallback=not bool(st.last_model_prose.strip()),
@@ -16935,13 +16953,27 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
 
         def _stream_file(
             self,
-            path: Path,
+            path: Path | None,
             ctype: str,
             extra: dict | None = None,
             security: dict[str, str] | None = None,
+            *,
+            source: Any = None,
+            size: int | None = None,
         ) -> None:
-            """Send a potentially large local file without loading it into RAM."""
+            """Send a potentially large local file without loading it into RAM.
+
+            ``source`` and ``size`` stream a binary handle the caller already
+            opened and verified -- an exact Artifact version's staged copy --
+            instead of opening ``path``, so the bytes sent are the ones that
+            were checked, not whatever the name points at by now. The handle
+            is closed here either way.
+            """
             extra = dict(extra or {})
+            if source is not None:
+                self._stream_body(source, int(size or 0), ctype, extra, security)
+                return
+            assert path is not None  # a path stream names its file
             try:
                 size = path.stat().st_size
             except OSError:
@@ -16972,10 +17004,21 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 self.end_headers()
                 return
             try:
-                source = path.open("rb")
+                opened = path.open("rb")
             except OSError:
                 self._json({"error": "not found"}, 404)
                 return
+            self._stream_body(opened, size, ctype, extra, security)
+
+        def _stream_body(
+            self,
+            source: Any,
+            size: int,
+            ctype: str,
+            extra: dict,
+            security: dict[str, str] | None,
+        ) -> None:
+            """Write a 200 of exactly ``size`` bytes from ``source``, then close it."""
             profile = security if security is not None else _default_security()
             cache_control = extra.pop(
                 "Cache-Control", profile.get("Cache-Control", "no-cache")
@@ -16998,11 +17041,30 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 for key, value in extra.items():
                     self.send_header(key, _sanitize_header_value(value))
                 self.end_headers()
-                while True:
-                    chunk = source.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
+                remaining = size
+                try:
+                    # Bounded by the promised length: a file that grew while
+                    # it streamed must not run past Content-Length into what
+                    # a keep-alive client reads as the next response.
+                    while remaining > 0:
+                        chunk = source.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                except Exception as error:  # noqa: BLE001 - headers already sent
+                    # The status line and part of the body are on the wire. A
+                    # JSON error now -- do_GET's catch-all would write one --
+                    # would be spliced into this response's body; closing the
+                    # connection is the only honest end left.
+                    if not isinstance(error, (BrokenPipeError, ConnectionResetError)):
+                        record_diagnostic(error, surface="http:stream_body")
+                    self.close_connection = True
+                    return
+                if remaining:
+                    # The file shrank under a path stream: the client was
+                    # promised more bytes, so this connection cannot be reused.
+                    self.close_connection = True
 
         # ---- artifact bytes --------------------------------------------
         def _serve_sandbox_grant(self, path: str) -> None:
@@ -17159,9 +17221,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # opaque origin even when someone navigates to it directly. Built
             # only on the two paths that actually send bytes; the 404 exits
             # below have no use for it.
-            # Canonical trusted-delivery URLs live below the reserved
-            # ``versions/`` sub-path.  They must resolve one exact version or
-            # 404; the compatible Artifact-id/filename fallbacks below are
+            # Canonical exact-version URLs (completion links in every posture)
+            # live below the reserved ``versions/`` sub-path.  They must
+            # resolve one exact version's verified snapshot or 404; the
+            # compatible Artifact-id/filename/live-path fallbacks below are
             # deliberately unreachable from this branch.
             exact_version = ident.startswith("versions/")
             encoded_ident = ident[len("versions/") :] if exact_version else ident
@@ -17176,43 +17239,69 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             ):
                 self._json({"error": "artifact not found"}, 404)
                 return
-            if exact_version and getattr(runner, "stage1_trusted_delivery", False):
+            if exact_version:
+                # P1-2: one strict reader in every posture. The exact version
+                # row is the only address -- never an Artifact id, a filename,
+                # or the mutable live path, which is how a snapshotless V1
+                # used to answer with the V2 bytes now at that path -- and only
+                # its verified snapshot bytes are served. Default completion
+                # links, pinned tabs, the editor's baseline read, `?version=`
+                # and `/preview/versions/` all land here, as do Stage 1 links.
                 meta = store.version_meta(decoded_ident)
-                delivery_service = getattr(runner, "completion_delivery", None)
-                if not isinstance(meta, dict) or delivery_service is None:
+                if not isinstance(meta, dict):
                     self._json({"error": "artifact not found"}, 404)
                     return
+                # Before any snapshot I/O, so a distinct "unavailable" cannot
+                # tell a team member that another session's version exists.
                 self._team_guard_served_artifact(meta)
                 try:
-                    body = delivery_service.read_verified_snapshot(meta)
+                    # Read at request time: the cut-over is the static one.
+                    snapshot = sandbox_delivery.open_verified_snapshot(
+                        meta, memory_limit=_STATIC_STREAM_BYTES
+                    )
                 except DeliveryValidationError as error:
                     record_diagnostic(error, surface="artifact:exact_version_read")
-                    self._json({"error": "artifact not found"}, 404)
+                    self._json(
+                        {
+                            "error": "artifact version snapshot is unavailable",
+                            "code": "artifact_version_unavailable",
+                        },
+                        404,
+                    )
                     return
-                ctype = _declare_text_charset(
-                    meta.get("content_type")
-                    or _guess_ctype(str(meta.get("filename") or decoded_ident))
-                )
-                if force_html:
-                    ctype = "text/html; charset=utf-8"
-                self._send(
-                    200,
-                    body,
-                    ctype,
-                    {
+                with snapshot:
+                    ctype = _declare_text_charset(
+                        meta.get("content_type")
+                        or _guess_ctype(str(meta.get("filename") or decoded_ident))
+                    )
+                    if force_html:
+                        ctype = "text/html; charset=utf-8"
+                    disposition = {
                         "Content-Disposition": artifact_content_disposition(
                             meta.get("filename") or decoded_ident
                         )
-                    },
-                    security=artifact_security_headers(),
-                )
+                    }
+                    if snapshot.stream is None:
+                        self._send(
+                            200,
+                            snapshot.body or b"",
+                            ctype,
+                            disposition,
+                            security=artifact_security_headers(),
+                        )
+                    else:
+                        self._stream_file(
+                            None,
+                            ctype,
+                            disposition,
+                            security=artifact_security_headers(),
+                            source=snapshot.stream,
+                            size=snapshot.size,
+                        )
                 return
             path = store.resolve_artifact_path(decoded_ident)
             meta = None
             if path is None:
-                if exact_version:
-                    self._json({"error": "artifact not found"}, 404)
-                    return
                 # Only when the name is unambiguous. This used to take the most
                 # recently created artifact with that filename *anywhere*, so
                 # `/artifacts/report.pdf` served whichever project last made a
@@ -17242,15 +17331,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             else:
                 # ident may be an artifact_id OR a version_id — fall back to the
                 # version row so a historical version serves its OWN content_type
-                meta = (
-                    store.version_meta(decoded_ident)
-                    if exact_version
-                    else store.get_artifact(decoded_ident)
-                    or store.version_meta(decoded_ident)
+                meta = store.get_artifact(decoded_ident) or store.version_meta(
+                    decoded_ident
                 )
-                if exact_version and not meta:
-                    self._json({"error": "artifact not found"}, 404)
-                    return
             if not path or not Path(path).is_file():
                 self._json({"error": "artifact not found"}, 404)
                 return
@@ -20624,6 +20707,14 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 "checksum": v.get("checksum"),
                                 "producing_cell_id": v.get("producing_cell_id"),
                                 "created_at": _iso(v["created_at"]),
+                                # P1-2: whether the exact-version read can
+                                # serve this version (a recorded snapshot in
+                                # trusted storage, of the recorded size; not
+                                # hashed). History says so instead of offering
+                                # a View link that would only answer 404.
+                                "snapshot_available": sandbox_delivery.snapshot_present(
+                                    store.version_meta(v["version_id"])
+                                ),
                                 # Where retrieved data came from, allowlisted,
                                 # bounded and redacted. Stored since retrieval
                                 # provenance was added and never sent anywhere,

@@ -86,6 +86,150 @@ def test_trusted_completion_links_exact_encoded_versions_and_skips_mutable_heads
     assert "报告 \\[final\\].csv" in text
 
 
+def test_default_completion_links_the_exact_version_whose_snapshot_was_saved():
+    """P1-2: the default answer names the version its turn produced."""
+    text = completion_message(
+        {"output": {"summary": "Delivered."}},
+        [
+            {
+                "artifact_id": "a/1",
+                "latest_version_id": "version/报告 1?#",
+                "filename": "报告 [final].csv",
+                "snapshot_available": True,
+            },
+            {
+                "artifact_id": "a-2",
+                "version_id": "v-2",
+                "latest_version_id": "v-ignored",
+                "filename": "fig.png",
+                "snapshot_available": True,
+            },
+        ],
+    )
+
+    assert (
+        "[报告 \\[final\\].csv](/api/v1/artifacts/versions/"
+        "version%2F%E6%8A%A5%E5%91%8A%201%3F%23)"
+    ) in text
+    # An explicit version_id is the one pinned, as under trusted delivery.
+    assert "[fig.png](/api/v1/artifacts/versions/v-2)" in text
+    assert f"({API_ROOT}/artifacts/a%2F1)" not in text
+    assert "unavailable" not in text
+
+
+def test_a_missing_snapshot_says_so_and_links_the_current_file_in_both_languages():
+    rows = [
+        {
+            "artifact_id": "a-1",
+            "latest_version_id": "v-1",
+            "filename": "volcano.png",
+            "snapshot_available": False,
+        }
+    ]
+    zh = completion_message({"output": {"summary": "完成。"}}, rows, language="zh")
+    en = completion_message({"output": {"summary": "Done."}}, rows, language="en")
+
+    assert f"volcano.png（本轮快照不可用，[当前文件]({API_ROOT}/artifacts/a-1)）" in zh
+    assert (
+        f"volcano.png (this turn's snapshot is unavailable; "
+        f"[current file]({API_ROOT}/artifacts/a-1))"
+    ) in en
+    for text in (zh, en):
+        assert "/artifacts/versions/" not in text
+        # The figure strip embeds a link whose label names an image; the
+        # current file's bytes are not this answer's figure.
+        labels = re.findall(r"\[([^\]]*)\]\(", text)
+        assert labels and not any(label.endswith(".png") for label in labels)
+
+
+def test_completion_rows_without_snapshot_state_keep_the_head_link():
+    """Direct callers that say nothing about snapshots are unchanged."""
+    text = completion_message(
+        {"output": {"summary": "x"}},
+        [{"artifact_id": "a-1", "latest_version_id": "v-1", "filename": "t.csv"}],
+    )
+    assert f"[t.csv]({API_ROOT}/artifacts/a-1)" in text
+    assert "/artifacts/versions/" not in text
+
+
+def test_a_version_id_no_url_can_carry_is_unavailable_not_an_error():
+    for version_id in ("..", ".", "", None):
+        text = completion_message(
+            {"output": {"summary": "x"}},
+            [
+                {
+                    "artifact_id": "a-1",
+                    "version_id": version_id,
+                    "filename": "t.csv",
+                    "snapshot_available": True,
+                }
+            ],
+        )
+        assert "this turn's snapshot is unavailable" in text, version_id
+        assert f"[current file]({API_ROOT}/artifacts/a-1)" in text
+
+
+def test_trusted_completion_ignores_default_snapshot_state():
+    text = completion_message(
+        {"output": {"summary": "x"}},
+        [
+            {
+                "artifact_id": "a-1",
+                "latest_version_id": "v-1",
+                "filename": "t.csv",
+                "snapshot_available": False,
+            }
+        ],
+        trusted_delivery=True,
+    )
+    assert "[t.csv](/api/v1/artifacts/versions/v-1)" in text
+    assert "unavailable" not in text
+
+
+def test_with_snapshot_state_annotates_copies_from_version_rows():
+    from openai4s.server.completions import with_snapshot_state
+
+    versions = {
+        "v-ok": {"version_id": "v-ok", "artifact_id": "a-1", "snapshot_path": "s"},
+        "v-gone": {"version_id": "v-gone", "artifact_id": "a-2", "snapshot_path": "s"},
+        "v-foreign": {"version_id": "v-foreign", "artifact_id": "a-other"},
+    }
+
+    def version_meta(version_id):
+        if version_id == "v-broken":
+            raise RuntimeError("row could not be read")
+        return versions.get(version_id)
+
+    checked = []
+
+    def present(meta):
+        checked.append(meta["version_id"])
+        return meta["version_id"] != "v-gone"
+
+    rows = [
+        {"artifact_id": "a-1", "latest_version_id": "v-ok"},
+        {"artifact_id": "a-2", "version_id": "v-gone"},
+        {"artifact_id": "a-3", "latest_version_id": "v-foreign"},
+        {"artifact_id": "a-4", "latest_version_id": "v-broken"},
+        {"artifact_id": "a-5", "latest_version_id": "v-unknown"},
+        {"artifact_id": "a-6"},
+        "not-a-row",
+    ]
+    annotated = with_snapshot_state(rows, version_meta, present)
+
+    assert [row.get("snapshot_available") for row in annotated] == [
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+    ]
+    # A version of another Artifact is never pinned, and never even checked.
+    assert checked == ["v-ok", "v-gone"]
+    assert "snapshot_available" not in rows[0]
+
+
 def test_completion_message_deduplicates_existing_closing_prose():
     text = completion_message(
         {

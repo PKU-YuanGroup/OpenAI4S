@@ -336,6 +336,31 @@ it("refuses mutable live fallback bytes with a mismatching version checksum", as
   expect(editor.canSave).toBe(false);
 });
 
+// P1-2: the exact read serves verified snapshot bytes or refuses; a legacy
+// head with no snapshot can no longer be edited from its live bytes.
+it("says the baseline version's snapshot is unavailable, and offers no pointless retry", async () => {
+  const { filesT } = await import("./copy");
+  setArtifactsFetch(async (url) => url.endsWith("/versions")
+    ? new Response(JSON.stringify({ versions: [{ version_id: "v1", size_bytes: 3, checksum: "a".repeat(64), is_latest: true }] }))
+    : new Response(JSON.stringify({ error: "artifact version snapshot is unavailable", code: "artifact_version_unavailable" }), {
+      status: 404,
+      headers: { "content-type": "application/json; charset=utf-8" },
+    }));
+  const editor = await ready(new ArtifactEditorStore());
+  expect(editor.problem).toBe("snapshot");
+  expect(editor.baseline).toBeNull();
+  expect(editor.canSave).toBe(false);
+  expect(filesT("editor.problem.snapshot")).toMatch(/snapshot is unavailable|快照不可用/);
+  // The same 404 without that code is still an ordinary failed read.
+  setArtifactsFetch(async (url) => url.endsWith("/versions")
+    ? new Response(JSON.stringify({ versions: [{ version_id: "v1", size_bytes: 3, checksum: "a".repeat(64), is_latest: true }] }))
+    : new Response(JSON.stringify({ error: "artifact not found", code: "not_found" }), {
+      status: 404,
+      headers: { "content-type": "application/json" },
+    }));
+  expect((await ready(new ArtifactEditorStore())).problem).toBe("load");
+});
+
 
 it("verifies a BOM baseline and tolerates unrelated historical versions without evidence", async () => {
   const original = "\ufeff中\n";

@@ -1372,6 +1372,25 @@ describe("Notebook immutable output selection", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  // P1-2: a confirmed output whose snapshot is gone says so; no retry can help.
+  it("says an exact table's snapshot is unavailable, with its download and no retry", async () => {
+    const holder = new ArtifactNode("div");
+    vi.stubGlobal("document", { createElement: (tag: string) => new ArtifactNode(tag) });
+    vi.stubGlobal("fetch", async () => new Response(
+      JSON.stringify({ error: "artifact version snapshot is unavailable", code: "artifact_version_unavailable" }),
+      { status: 404, headers: { "content-type": "application/json; charset=utf-8" } },
+    ));
+    try {
+      const dispose = renderTableInto(holder as unknown as HTMLElement, "table.csv", "/api/v1/artifacts/versions/gone-v1");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(errorCard(holder)?.className).toBe("nbc-artifact-error");
+      expect(errorCard(holder)?.children[0]?.textContent).toBe(filesT("files.version.snapshotUnavailable"));
+      expect(retryButton(holder)).toBeUndefined();
+      expect(downloadLink(holder)?.href).toBe("/api/v1/artifacts/versions/gone-v1");
+      dispose();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("shows the read limit without a pointless retry, and retries a failed read", async () => {
     const holder = new ArtifactNode("div");
     let missing = true;
