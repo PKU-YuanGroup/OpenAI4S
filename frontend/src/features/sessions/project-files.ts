@@ -347,12 +347,14 @@ export async function openProjectFiles(
   // read through the read-only project route and handed to the ordinary
   // upload; nothing is written to the project folder.
   const importButton = (path: string): HTMLButtonElement => {
+    // One status line per button: `after` moves it back into place, so a
+    // further refusal rewrites it rather than stacking another copy.
+    const status = el("p", "project-folder-note");
+    status.setAttribute("role", "status");
     const node = button(copy("importView"), () => {
       const version = request;
       node.disabled = true;
       node.textContent = copy("importing");
-      const status = el("p", "project-folder-note");
-      status.setAttribute("role", "status");
       // Leaving this dialog stops the import; browsing inside it does not.
       void importProjectFile(base, path, { projectId, open }).then(
         () => { if (active(version)) closeModalEl(modal); },

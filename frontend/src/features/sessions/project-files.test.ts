@@ -91,10 +91,12 @@ class Node {
   setAttribute(key: string, value: string) { this.attrs[key] = value; }
   removeAttribute(key: string) { delete this.attrs[key]; }
   appendChild(child: Node) { child.parent = this; this.children.push(child); return child; }
-  /** Element.after: the import's status line goes right after its button. */
+  /** Element.after: the import's status line goes right after its button, moved there if it was elsewhere. */
   after(sibling: Node) {
     const list = this.parent?.children;
     if (!list) return;
+    const from = sibling.parent?.children;
+    if (from?.includes(sibling)) from.splice(from.indexOf(sibling), 1);
     sibling.parent = this.parent;
     list.splice(list.indexOf(this) + 1, 0, sibling);
   }
@@ -738,6 +740,25 @@ describe("import and view keeps its destination (P0-1)", () => {
     expect(calls).toEqual([]);
     expect(uploadFiles).not.toHaveBeenCalled();
     expect(importNode().disabled).toBe(false);
+  });
+
+  it("a further refusal rewrites the button's one status line instead of stacking another", async () => {
+    await openImport();
+    navigate({ frameId: "S3", projectId: "q" });
+    const { calls } = holdRawRead();
+    const statusLines = () => nodes["#modal-body"]!.all().filter((node) => node.attrs.role === "status").map((node) => node.textContent);
+    for (let click = 0; click < 3; click += 1) {
+      nodes["#modal-body"]!.click(copy("importView"));
+      await vi.waitFor(() => expect(importNode().disabled).toBe(false));
+    }
+    expect(statusLines()).toEqual([copy("importOpenProject", "P")]);
+    expect(calls).toEqual([]);
+    // Another reason takes over that same line.
+    navigate({ frameId: "S1", projectId: "p" });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 413, json: async () => ({ error: "server text", code: "project_file_too_large" }) })));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(statusLines()).toEqual([copy("importTooLarge")]));
+    expect(uploadFiles).not.toHaveBeenCalled();
   });
 
   it("refuses on Home: no read, no new session, no upload", async () => {
