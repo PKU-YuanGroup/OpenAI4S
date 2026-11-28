@@ -135,9 +135,12 @@ export async function queryReplReceipt(fid: string, id: string): Promise<ReplRec
     return { kind: "accepted", record, active };
   }
   if (state === "refused" && record) return { kind: "refused", record };
+  // Only the server's own word is "indeterminate": that state is final, and
+  // the REPL forgets a key it reads. An answer this page cannot read (a
+  // proxy's page with a 200) settles nothing.
   return {
     kind: "unconfirmed",
-    reason: state === "pending" ? "pending" : "indeterminate",
+    reason: state === "pending" ? "pending" : state === "indeterminate" ? "indeterminate" : "unavailable",
     record: record || undefined,
   };
 }

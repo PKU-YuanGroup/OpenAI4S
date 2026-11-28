@@ -97,6 +97,7 @@ const COPY: CopyTable = {
     "nb.receipt.check": "重新查询",
     "nb.receipt.refused": "未被接受：{0}",
     "nb.receipt.refusedEarlier": "页面刷新前提交的一个单元未被接受：{0}",
+    "nb.receipt.indeterminate": "无法确认之前提交的一个单元是否运行过：守护进程在记录之前重启了。再次运行前请先查看 Notebook。",
   },
   en: {
     "nb.crash.notice":
@@ -185,6 +186,8 @@ const COPY: CopyTable = {
     "nb.receipt.check": "Check again",
     "nb.receipt.refused": "Not accepted: {0}",
     "nb.receipt.refusedEarlier": "A cell submitted before this page reloaded was not accepted: {0}",
+    "nb.receipt.indeterminate":
+      "A cell submitted earlier cannot be confirmed: the daemon restarted before recording whether it ran. Check the Notebook before running it again.",
   },
 };
 

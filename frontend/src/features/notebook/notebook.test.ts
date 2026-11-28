@@ -2240,4 +2240,97 @@ describe("P0-2 manual Cell submission receipts", () => {
     await reconcileReplReceipts("frame-1");
     expect(pendingReplIdentity.value).toEqual(other);
   });
+
+  /** A key minted long enough ago that it is past its grace. */
+  const agedKey = (id: string): void => {
+    store.setItem(REPL_RECEIPT_PREFIX("frame-1") + id, String(Date.now() - 10 * REPL_RECEIPT_GRACE_MS));
+  };
+
+  it("an indeterminate receipt is said once and forgotten, not asked about on every open (B2-7)", async () => {
+    const id = "e".repeat(32);
+    agedKey(id);
+    // A previous daemon correlated the Cell and stopped before recording
+    // whether it started: final on the server.
+    api({ receipt: () => ({ admission_state: "indeterminate", execution_id: "repl-lost" }) });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.indeterminate") });
+    expect(keys()).toEqual([]);
+    expect(replBusy.value).toBe(false);
+    await vi.advanceTimersByTimeAsync(3 * REPL_RECEIPT_GRACE_MS);
+    expect(receiptReads()).toHaveLength(1);
+    // The next page to open the session has nothing to ask and nothing to say.
+    resetReplReceipts();
+    replNotice.value = null;
+    await reconcileReplReceipts("frame-1");
+    expect(receiptReads()).toHaveLength(1);
+    expect(replNotice.value).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+
+  it("a just-minted key whose receipt is indeterminate is said at once, not asked quietly (B2-7)", async () => {
+    const id = "e".repeat(32);
+    rememberReplReceipt("frame-1", id);
+    api({ receipt: () => ({ admission_state: "indeterminate" }) });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.indeterminate") });
+    expect(keys()).toEqual([]);
+  });
+
+  it("the page's own submission whose receipt is indeterminate lets the REPL go and keeps the draft (B2-7)", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => ({ admission_state: "indeterminate", execution_id: "repl-lost" }),
+    });
+    // False: the caller keeps the draft, and nothing is resent.
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.indeterminate") });
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(keys()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2 * REPL_RECEIPT_GRACE_MS);
+    expect(receiptReads()).toHaveLength(1);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("an indeterminate answer that lands while the session is off screen is said on the next open (B2-7)", async () => {
+    const id = "e".repeat(32);
+    agedKey(id);
+    let held: (value: unknown) => void = () => undefined;
+    let asks = 0;
+    api({
+      receipt: () => {
+        asks += 1;
+        if (asks === 1) {
+          return new Promise((resolve) => {
+            held = resolve;
+          });
+        }
+        return { admission_state: "indeterminate" };
+      },
+    });
+    const reopening = reconcileReplReceipts("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    currentId.value = "frame-2";
+    held({ admission_state: "indeterminate" });
+    await reopening;
+    // Nobody was told, so it is not forgotten yet.
+    expect(keys()).toEqual([id]);
+    expect(replNotice.value).toBeNull();
+    currentId.value = "frame-1";
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.indeterminate") });
+    expect(keys()).toEqual([]);
+  });
+
+  it("a receipt answer the page cannot read stays pending confirmation (B2-7)", async () => {
+    const id = "e".repeat(32);
+    agedKey(id);
+    // A 200 whose body is not the receipt (a proxy's page): nothing final.
+    api({ receipt: () => null });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
+    expect(keys()).toEqual([id]);
+  });
 });

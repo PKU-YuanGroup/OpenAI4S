@@ -790,7 +790,12 @@ export function recheckReplReceipt(fid: string, id: string): void {
 function applyReplReceipt(watch: ReplWatch, outcome: ReplReceiptOutcome): void {
   const { fid, id } = watch;
   const here = currentId.value === fid;
-  if (outcome.kind !== "unconfirmed") {
+  // Indeterminate is final on the server: a previous daemon correlated the
+  // Cell and stopped before recording whether it started, so asking again can
+  // only say so again. Decided once it can be said here; off screen, the key
+  // stays for the next open of the session to ask and say.
+  const indeterminate = outcome.kind === "unconfirmed" && outcome.reason === "indeterminate" && here;
+  if (outcome.kind !== "unconfirmed" || indeterminate) {
     replWatchers.delete(id);
     const release = replReleases.get(id);
     if (release) clearTimeout(release);
@@ -831,7 +836,17 @@ function applyReplReceipt(watch: ReplWatch, outcome: ReplReceiptOutcome): void {
     if (here && dockIsNotebook()) nbRender();
     return;
   }
-  // Pending, indeterminate, 404, 5xx or offline: say so, never resend.
+  if (indeterminate) {
+    // Said once, with no "Check again": neither resent nor taken as run, and
+    // the draft is the user's (B2-7).
+    const pending = pendingRepl();
+    if (pending && pending.client_request_id === id) pendingReplIdentity.value = null;
+    replNotice.value = { sid: fid, text: nbT("nb.receipt.indeterminate") };
+    invalidateKernelCache();
+    if (dockIsNotebook()) nbRender();
+    return;
+  }
+  // Pending, indeterminate off screen, 404, 5xx or offline: say so, never resend.
   watch.lastReason = outcome.reason;
   if (watch.reopened && outcome.reason === "not_found" && replReceiptWithinGrace(fid, id)) {
     // Another tab's POST may still be on its way: re-ask quietly, bounded by
