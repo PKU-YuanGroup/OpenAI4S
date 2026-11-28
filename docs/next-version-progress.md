@@ -1269,3 +1269,703 @@ request; the dry run needs the owner's go-ahead.
   emulation; the release job builds and runs it on a Linux x86_64 runner.
 - No live LLM turn: every end-to-end run used a credential-less daemon or a
   mock provider.
+
+## 23. Next release: report items P0-1 – P2-1 (2026-11-28)
+
+> Plan: the owner's "OpenAI4S 下一版本改进报告" (baseline 1.0.2, schema 45;
+> items P0-1, P0-2, P0-3, P1-1, P1-2, P1-3, P1-4, P2-1; release definition in
+> its §12)
+> Branch: `feat/next-version-after-1.0.2`, seven parallel lanes branched from
+> `main` @ `9bfefac5` and merged with `--no-ff` (F, G, A, D, B, C, E; no textual
+> conflict), then one dist rebuild, one contract and one schema regeneration and
+> a crosswalk re-record by the integrator. An adversarial review followed, and
+> its fixes were merged the same way in two rounds (see "Review and fix
+> rounds"). Migration 46 (`repl_admissions`) is the only schema change.
+> Recorded against the commit that adds this section; the gate table at the end
+> names the head it was run on.
+
+Same layout as §22. The owner was not interviewed this time: where the report
+is explicit it was followed, and where it is silent or contradicted by the code
+the read-only verification pass's recommendation was taken. Every such decision
+is listed in "Decisions taken without the owner" below, for veto.
+
+### P0-1 — Import and view keeps the session open at the click (P0)
+
+- **Status:** `Completed`.
+- **Wiring:** `importProjectFile` (`frontend/src/features/sessions/project-files.ts`)
+  freezes, before its first `await`, the upload target from the one shared
+  helper `uploadTarget()` (`features/chrome/upload.ts`, also used by
+  `uploadFiles`), the navigation generation and the dialog identity. It refuses
+  at the click when another project is open (「请先打开该项目」 / open that project
+  first) and on Home (no read, no session, no upload). Every `await` (raw GET,
+  body read, first-session creation, upload, artifact list) is followed by an
+  identity check; leaving aborts the raw read through an `AbortController`; the
+  last check and `uploadFiles` run in one synchronous stretch. A project with no
+  session keeps first-session creation, joined through the shared
+  `UploadCreation` and adopted only once that session opened. The viewer opens by
+  the `artifact_id` `/uploads` returned (new optional `UploadResult.artifactId`),
+  never by file name, and only from a list stamped for this session. The
+  dialog's identity requires its own pane to be attached to the shared modal,
+  so another view that reuses the modal (a viewer's Fullscreen, the structure
+  editor, the context view) is never taken for the import dialog. A first
+  session's viewer is checked against the navigation generation taken when that
+  session's opening settled, and each Import and view button keeps one status
+  line, rewritten on each refusal.
+- **Verification:** `npm test --prefix frontend -- src/features/sessions/project-files.test.ts src/features/chrome/upload.test.ts`;
+  `node tests/browser_project_folders.mjs` (raw GET held with `page.route`, Back
+  under the open dialog: the read is aborted, zero `POST /uploads`, no
+  attachment anywhere; the hand-over scene stores the file in the import's
+  session only; an empty project's first session is created once and adopted;
+  Escape and then the dock viewer's Fullscreen during a held read send no
+  `POST /uploads` and leave Fullscreen open).
+- **Put back:** the base importer failed 16 of the 19 new or updated cases; ten
+  targeted mutations (no abort effect, no check after the body, no await of the
+  creation, no workspace check, freezing `project.value`, no list-stamp check,
+  a filename lookup, a stop resolved as success, a dropped stop code, an empty
+  reason) each failed their case. With a dist built from the base importer the
+  browser scene fails at "nothing is sent to any session". From the review:
+  removing the pane check, reading the generation after the upload, or creating
+  the status line per click each turned their Vitest case red, and the first
+  two also the browser scene.
+- **Deviations:** `tests/browser_project_folders.mjs` was already red on `main`
+  (it waited for a `<pre>` preview that ART-3 replaced by a sheet); only that
+  assertion was repaired. It is a local scene, not a CI job.
+- **Not covered:** two imports clicked at once in one dialog, and an import
+  racing `openProject`'s own first-session creation (the second asks to try
+  again).
+
+### P0-2 — Submission receipts for manual Notebook Cells (P0)
+
+- **Status:** `Completed`.
+- **Wiring:** migration 46 adds `repl_admissions`
+  (`openai4s/storage/repl_admissions.py`, reusing `message_admissions`' state
+  machine: `pending`/`accepted`/`refused`/`indeterminate`, `effective_state`,
+  `daemon_instance`, `NOT_STARTED_CODE`); it is in `QUERY_DENYLIST` and in the
+  session and project deletion cascades. `POST /frames/{fid}/kernel/execute`
+  takes an optional `client_request_id` (32 lowercase hex; 400 with
+  `execution_id` or a `wait` that is not false); the server mints the execution
+  id. `ReplReceiptService` (`openai4s/server/repl_receipts.py`) claims
+  `(session root, initiator, id)` with the digest of the normalized
+  `(language, code)` after validation, the REPL switch and the control check;
+  same key and digest return the original receipt even after a branch switch, a
+  different digest is 409. The claim freezes branch and language, the job is
+  queued with the expected branch and correlated before `Thread.start`; a branch
+  switch before queueing or while queued refuses it with `branch_changed`. When
+  the Cell's attempt exists, `_allocate_cell_attempt` links
+  `producing_cell_id`, which is the durable evidence that it started. The link
+  requires the receipt's own ticket (this daemon instance and the ticket's job
+  id), so a legacy request that reuses a receipted execution id, before or
+  after a restart, cannot write it.
+  `GET /frames/{fid}/kernel/admissions/{id}` answers only the initiator who can
+  still control the session, with one uniform 404 otherwise, and still answers
+  with the REPL switch off. A request without the field gets the 1.0.2 call and
+  202 unchanged. The Notebook (`features/notebook/kernel.ts`, `receipt.ts`,
+  `features/receipts/receipts.ts`) stores the key before the POST, never
+  resends, shows 「提交待确认」 with 「重新查询」 after a lost answer, keeps Run locked
+  through three 3 s re-asks and a 60 s grace, keeps the draft on a refusal or an
+  unknown outcome, restores an accepted Cell by its exact id after a reload, and
+  offers Interrupt only for a confirmed target. A pending identity is checked
+  again once the session's subscription is in place (the replay's end, the end
+  of every open), so a Cell restored from its receipt never keeps Run locked
+  until a reload. The guard keeps its mint time in memory where storage refuses
+  it. A reopened page that reads a pending receipt shows the notice and holds
+  the REPL, and an indeterminate receipt is said once and its key forgotten. A
+  Cell found accepted later (by a re-ask, 「重新查询」 or a reopen) releases the
+  REPL draft and the composer's code block only if they still hold exactly the
+  text that ran.
+- **Verification:** `uv run pytest tests/test_gateway_kernel_routes.py tests/test_unstarted_worker_admission.py tests/test_schema_migrations.py -q`;
+  `npm test --prefix frontend -- src/features/notebook src/features/receipts src/features/timeline`;
+  `node tests/browser_repl_admission_fault.mjs` (the 202 is dropped after the
+  server received it, the page reloads, the receipt finds the same Python
+  execution, one POST in total and a counter file proves one side effect; 503,
+  offline and unknown receipts stay pending; 「重新查询」 is clicked only after the
+  page's own re-asks are spent). The browser scene runs in the existing
+  chromium browser step of `ci.yml`.
+- **Put back:** 6 storage, 13 route/gateway and 14 frontend reverts (no
+  denylist entry, no cascade, a replay that submits again, no digest conflict,
+  no queue-time or admission-time branch check, no Cell link, no control check on
+  the GET, correlation after `Thread.start`, the GET gated by the REPL switch, a
+  403 instead of the uniform 404, an extra legacy kwarg; the key stored after the
+  POST, every error read as a refusal, no grace release, no re-asks, Interrupt
+  ungated, …) each turned their test red, and two browser-dist reverts made the
+  fault scene time out. From the review: the ticket-bound link, each frontend
+  fix and the late-accept registration each turned their test red when put
+  back, and the browser test's 「重新查询」 check now fails when the button does
+  nothing.
+- **Deviations:** two extra 400 codes, `client_request_id_with_execution_id`
+  and `invalid_code`; the refused receipt keeps the frozen `branch_id` and
+  `language` so a `branch_changed` refusal is readable.
+- **Not covered:** the Cell link is best-effort; if its write fails, a restarted
+  daemon reads a started Cell as `indeterminate` (argued, not fault-injected).
+  Legacy (non-receipt) REPL requests still get no admission-time branch check.
+  Receipt keys of deleted sessions stay in the browser's storage; nothing asks
+  about them.
+
+### P0-3 — Notebook reads link only to the version they read (P0)
+
+- **Status:** `Completed`.
+- **Wiring:** `register_file` hands each capture's kind to
+  `CaptureResult.artifacts` and on to `bind_cell_lineage`; outputs are
+  `version_created` and `same_cell_merge` only, and no edge is written onto a
+  version the Cell merely reused (`head_checksum_reused`). The gateway passes the
+  Cell-start snapshot that `_bind_notebook_lineage` used to discard;
+  `verified_file_digest` (`openai4s/server/notebook_lineage.py`) hashes a read
+  path with `O_NOFOLLOW|O_NONBLOCK`, `S_ISREG` and a re-`fstat`, within 8 MiB
+  per file and 32 MiB per Cell, and a read links only to a version of the same
+  Artifact in the same session scope whose checksum equals both the Cell-start
+  and the bind-time bytes. Anything else — write-then-read, a rewrite, a
+  symlink alias, a file changed while hashed, over budget — stays an observed
+  but unlinked read. `HostDataService.provenance_resolve_path` byte-verifies a
+  live path before object-level provenance tags it, so a read after a revert no
+  longer produces an edge to the head. It compares a snapshot path by file
+  rather than by spelling, so a symlinked data directory keeps large snapshot
+  reads exact, and it keeps a verified live digest per session in a bounded
+  memo (256 entries) keyed by device, inode, size, mtime and ctime, bypassed
+  where ctime is not authoritative and for a file changed in the last 2 s; 200
+  opens of an unchanged 7 MiB file went from 1.00 s to 0.31 s. `evidence_snapshot`
+  no longer falls back from a file name to the current head. The lineage
+  route's Cell interactions, the `.ipynb` Cell metadata (Python and R) and the
+  Review card list `read_versions` (bound) apart from `unlinked_reads`.
+- **Verification:** `uv run pytest tests/test_notebook_lineage.py tests/test_host_data_service.py tests/test_evidence_snapshot.py tests/test_notebook_export.py tests/test_execution_view_service.py -q`;
+  `npm test --prefix frontend -- src/features/execution`. The four NV-07 strict
+  xfails of §22 now pass and their markers are gone.
+- **Put back:** dropping the capture-kind pass-through, the reuse filter, the
+  Cell-start comparison, the byte check, the alias check, the budgets, the
+  post-hash re-check, the resolved-spelling fallback, the `before` hand-off, the
+  provenance byte check and restoring the filename fallback each turned their
+  tests red. From the review: removing the reused-head rule or the head-first
+  rule, comparing snapshot paths by spelling, and a memo key without ctime each
+  turned a test red; before the review the first two left the suite green.
+- **Deviations:** after a revert, object-level provenance returns no tag rather
+  than searching the Artifact's versions by checksum (stricter: unlinked, not
+  V1). A Python read through a symlink stays unlinked; R reports resolved names
+  at read time, so an R read through a link binds when its target verifies.
+- **Not covered:** historical false edges are not backfilled (a non-goal);
+  `readLines(<name>)` in R is not observed by the R tracer; a bare
+  `open(p,'w').write(tagged)` reports no object lineage until close; the
+  overlay/WSL digest path ran only with `OPENAI4S_ARTIFACT_CONTENT_FINGERPRINT=1`
+  forced on macOS. After an Artifact rename, a bound read is also listed as
+  unlinked: telling the two apart needs the read path on each edge, which is a
+  schema change (review finding C-5; the lineage route row says so).
+
+### P1-1 — Home reads running sessions on their own (P1)
+
+- **Status:** `Completed`.
+- **Wiring:** `GET /frames?running=1` (strictly parsed: `1`/`true`/`yes`
+  running, `0`/`false`/absent history, anything else, an empty or bare flag
+  and a flag given twice included, 400 `invalid_running`) takes one
+  `SessionRunner.running_frames()` snapshot and passes the ids as `frame_ids` to
+  `Store.browse_frames` → `FrameRepository.browse_frames`, chunked by 400 and
+  merged in `(created_at DESC, frame_id DESC)` order, with project, team
+  visibility, root-only and cursor rules in the same SQL and a primary-key
+  planner hint; an empty snapshot answers an empty page with no read. Home
+  (`features/sessions/dashboard.ts`) reads the running list (up to four pages,
+  "N+" past that) and the history independently, polls the running list and
+  re-reads history only when the running set changed (the first successful
+  read counts as a change), trusts the running list over a history row's flag,
+  keeps the last confirmed list with a stale notice and Retry on failure or a
+  10 s deadline, skips ticks while a read is in flight, drops late or
+  superseded replies, and badges a running card that waits for approval, with
+  a static warning badge, when no attention card covers it.
+- **Verification:** `uv run pytest tests/test_frame_pagination.py tests/test_session_sidebar_scope.py tests/test_team_session_ownership.py -q`;
+  `npm test --prefix frontend -- src/features/sessions/dashboard.sessions.test.ts src/features/sessions/dashboard.projects.test.ts`.
+- **Put back:** an empty planner hint failed the EXPLAIN cases; one IN list, no
+  merge sort, no visibility in the candidate branch, ignoring or leniently
+  parsing the flag, `has_more` from the candidate count and no empty fast path
+  each failed their route tests; 13 dashboard mutations each failed their case.
+  From the review: not counting the first read as a change, and a test that
+  repainted the badges itself, are now caught by the poll and Retry cases.
+- **Not covered:** `AttentionService` still scans the newest 200 sessions, so an
+  older session waiting for approval gets only the running card's badge; Recent
+  is still "the 10 most recently updated among the 50 newest-created". A
+  session whose only activity is a running manual Cell stays hidden from both
+  pages until its first Cell is recorded: that is the existing empty-session
+  rule, which the report keeps (review findings D-2 and X-2; the API row says
+  so).
+
+### P1-2 — Completion links pin the turn's exact version (P1)
+
+- **Status:** `Completed`.
+- **Wiring:** default-posture completion messages link each produced Artifact to
+  `artifact_version_url` of the turn's version when its snapshot was saved
+  (presence and size by `stat`); otherwise the line says the snapshot is
+  unavailable (本轮快照不可用 / this turn's snapshot is unavailable) and links the
+  current file separately; rows with no snapshot state keep the head link. The
+  `versions/` branch of `_serve_artifact` is one strict reader in every posture:
+  exact version rows only, the team guard before any snapshot I/O, small
+  snapshots read under an explicit bound, larger ones copied while hashed into an
+  unnamed private staging file under the data directory and streamed from that
+  handle; a missing or corrupt snapshot is 404 `artifact_version_unavailable`,
+  never the live file, and a failure to stage the read (disk full, no file
+  handles) is 503 `artifact_read_staging_failed`, which the workbench offers to
+  retry. `_stream_file` is bounded by `Content-Length` and closes the
+  connection instead of splicing a JSON error into a half-sent body.
+  `GET /artifacts/{aid}/versions` gains `snapshot_available`. Snapshot file
+  names are bounded in every writer (the version id, a digest of the full name
+  and a UTF-8-safe tail), so a deeply nested output keeps its snapshot, and a
+  failed snapshot write is a diagnostic instead of a silent pass.
+  A private-scratch delegation child's output gets the same immutable
+  snapshot, taken from the audited bytes and named under the configured data
+  directory, so its line opens the exact version and an Artifact delete removes
+  it. The workbench opens an exact completion link pinned in the
+  Viewer, and the editor, version history, pinned tabs and Notebook outputs say
+  快照不可用 instead of breaking. Trusted delivery is unchanged and the default
+  posture writes no `completion_deliveries` row.
+- **Verification:** `uv run pytest tests/test_completion_delivery.py tests/test_server_completions.py tests/test_gateway.py tests/test_team_isolation_hardening.py -q`;
+  `npm test --prefix frontend -- src/features/artifacts src/islands/viewer.test.ts src/features/notebook`;
+  `node tests/browser_stage1_trusted_delivery.mjs`; `node tests/browser_artifact_preview.mjs`
+  (an exact completion link opens its own version while Files opens the head; a
+  version whose snapshot is gone says so and never shows the live bytes).
+- **Put back:** the base posture-gated reader failed six tests; the unbounded
+  `_stream_file`, no early size refusal, no `O_NONBLOCK`, no staging-directory
+  `lstat`, no release of the staged copy, unannotated rows, a head-linking
+  unavailable line and the frontend reverts each failed theirs; the three new
+  browser cases fail against the base dist. From the review: a staging failure
+  reported as 404, and unbounded snapshot names, each failed their tests (a real
+  `RLIMIT_FSIZE`/`RLIMIT_NOFILE` failure, a 243-character path through a real
+  Cell), and a private-scratch child output without its snapshot failed its
+  exact-read and completion tests.
+- **Deviations:** the reader is built on `CompletionDeliveryService`'s verified
+  opener, not `ArtifactRestoreService.verified_snapshot_bytes`; trusted-posture
+  exact-read failures now answer `artifact_version_unavailable` rather than
+  `not_found`; the CI-run Stage 1 browser scene uses modified clicks for its byte
+  sweep and adds a plain-click Viewer check. The route contract keeps `[200,
+  404]` for the exact route: its prober cannot provoke a staging failure, so the
+  503 is documented in `docs/webapp-api.md`.
+- **Not covered:** no concurrency cap on staged reads (a stalled client holds its
+  copy until it disconnects); deleting an Artifact makes its old links 404; a
+  session-package import does not remap default-mode exact links; inline message
+  figures whose snapshot later disappears show a broken image; upload snapshot
+  names stay basename-based, so a basename over about 212 bytes still fails the
+  upload loudly, as before.
+
+### P1-3 — The BYOC helper starts from an exact environment allowlist (P1)
+
+- **Status:** `Completed`.
+- **Wiring:** `_helper_exec_env` (`openai4s/compute/manager.py`) copies only the
+  names in `_HELPER_ENV_ALLOWLIST` (PATH, HOME, USER, LOGNAME, locale, TZ,
+  TMPDIR/TMP/TEMP, CA bundle variables, proxies in both spellings, `NO_PROXY`,
+  `DOCKER_HOST/CONTEXT/CONFIG/CERT_PATH/TLS_VERIFY`, content trust's
+  `DOCKER_CONTENT_TRUST` and `DOCKER_CONTENT_TRUST_SERVER` but never its
+  signing passphrases, podman's `CONTAINER_HOST`, and the variables the docker
+  CLI hands to its credential helpers: `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`,
+  `GNUPGHOME`, `WSL_INTEROP`, `WSL_DISTRO_NAME`), and every existing deny rule
+  plus the kernel's `name_can_carry_a_secret` still applies on top. The
+  proxies, `CONTAINER_HOST` and `DOCKER_CONTENT_TRUST_SERVER` are URLs and pass
+  whole, userinfo included.
+  `PYTHONPATH`, `LD_*`/`DYLD_*` and inherited `OPENAI4S_*` anchors are not
+  passed; the confinement anchor comes only from `probe_environment()` and only
+  on the wrapped spawn. The degraded rerun and the exit-71 restart use the same
+  restricted environment; `enforce` still refuses. Declared credentials still
+  travel only by `secret_env` on stdin.
+- **Verification:** `uv run pytest tests/test_byoc_confinement.py -q` (real
+  spawns read the helper's own exec-time environment through `KERN_PROCARGS2` on
+  macOS and `/proc/<pid>/environ` on Linux; a synthetic ordinary-named marker
+  reaches no path, log or error; a private CA and an authenticated proxy work
+  inside the helper; the nvidia provider's docker CLI keeps its `DOCKER_*` and
+  its credential helpers' variables; the confined helper still passes its own
+  probe with HOME outside every read root).
+- **Put back:** the old subtractive filter failed 13 fake-spawn cases and the
+  real-reader cases on both platforms; each deny clause, the anchor placement,
+  HOME, the CA names, the proxy names and `DOCKER_*` were each removed in turn
+  and caught. From the review: dropping the credential-helper names, the
+  content-trust names, `CONTAINER_HOST` or `XAUTHORITY` turned the stand-in
+  docker case red, and the docs test fails when `docs/compute.md` names only
+  the proxies as passed whole.
+- **Not covered:** WSL, and the nvidia provider against a real Docker daemon
+  (only `reconcile` against a fake CLI). The macOS-confined assertions do not
+  run in Linux CI. Under Linux confinement `/run` is masked, so a credential
+  store that needs the session bus works only where the helper runs
+  unconfined. Pre-existing and filed separately: macOS stages created under the
+  daemon's `TMPDIR` fail `_resident._stage`'s `/private/tmp` prefix check.
+
+### P1-4 — The Windows candidate is accepted on a real host before approval (P1)
+
+- **Status:** `Partially completed`: the workflow summary, the record verifier
+  and the checklist are in, and the checklist ran end to end on a real Windows
+  and WSL2 host against the published 1.0.2 ZIP (not binding). The binding run
+  is the one on the publish candidate of the release that ships this.
+- **Wiring:** `release.yml`'s attach step runs `release_pipeline.py --step-summary
+  "$GITHUB_STEP_SUMMARY"`, which, only after verification passed, states the
+  frozen source SHA, the run id, the one Windows ZIP's name and its recomputed
+  SHA-256 checked against the same run's Windows build receipt, the
+  `SHA256SUMS` line and the draft copy (no URL or token; a rehearsal says it is
+  not binding; a run with no or two Windows ZIPs fails closed). `release_receipts.py
+  verify-windows-host <record> --candidate <block> [--zip <zip>]` accepts a
+  host record only for that run's ZIP with every step passed, a throwaway distro
+  and port, and an explicit "R not bundled / not exercised" step, and prints the
+  record's SHA-256 for the deployment review comment. `docs/release-validation.md`
+  has the pre-approval Windows/WSL2 checklist; `docs/windows-wsl.md` points at
+  it in both languages. The checklist's `wsl.conf` line has no double quote
+  (Windows PowerShell 5.1 and PowerShell 7.0–7.2 do not escape one inside a
+  native argument), the `wslpath` call decodes UTF-8 as the launcher does, and
+  the record's accepted encodings name the writers that produce them.
+- **Verification:** `uv run pytest tests/test_release_pipeline.py tests/test_release_gate_manifest.py tests/test_release_docs.py -q`.
+  On a hosted Windows Server 2025 runner (24H2, OS build 26100.33828; WSL
+  3.0.5.0, kernel 6.18.58.1-1; Ubuntu 24.04.5 LTS; bubblewrap 0.9.0), a
+  workflow on a branch that is never merged (`chore/windows-host-check-dry-run`,
+  like the 1.0.0 and 1.0.2 platform-validation branches) took the published
+  1.0.2 ZIP from its publish run's `windows-package` artifact and ran every
+  PowerShell block of the checklist verbatim under Windows PowerShell 5.1:
+  all 9 steps passed (step 4 through Playwright's Chromium, because the runner
+  has no desktop session), and `verify-windows-host` verified the record it
+  wrote (run 46190480121, record SHA-256 `5a5048ae96d0…`).
+- **Put back:** the run-id, failed-step, not-run, R-channel, leak-scan,
+  default-port, throwaway-distro, recomputed-ZIP and missing-step refusals and
+  the BOM-aware reader were each removed and caught; so were the pipeline's
+  receipt, digest, manifest, draft-copy and one-ZIP checks and the workflow
+  flag. The first Windows run was refused for an empty `host.distro`, a fault
+  in the run's own fact collection, which the verifier caught.
+- **Not covered:** the attach step has not yet run in real GitHub Actions (only
+  a tagless rehearsal from `main` can reach it); the hosted host is Windows
+  Server, not Windows 10 or 11 on a desktop, and the launcher's own browser
+  opening was replaced by Playwright there.
+
+### P2-1 — Recognizable input-overflow samples (P2, preparation)
+
+- **Status:** `Not started` for the logic, by design; the samples are in.
+- **Evidence:** `tests/test_llm_transport_typed.py` holds 15 labelled synthetic
+  samples (OpenAI-compatible chat, Responses, Anthropic, Gemini; HTTP answer,
+  stream event, local response cap, `finish_reason=length`) and two strict
+  xfails for the property "a structured input overflow has a kind of its own";
+  `tests/test_public_exception_projector.py` pins today's generic sentence and a
+  strict xfail for one that names the context window and the larger-window
+  choice; `tests/test_model_revision_binding.py` pins that a cold session reports
+  the global model's window, with a strict xfail for its pinned one. No runtime
+  code changed. Every sample is labelled "synthetic, unverified shape"; no
+  maintainer-confirmed real sample was supplied.
+
+### Release gate input: the upgrade read-back starts from 1.0.2
+
+`release.yml` now pins `OpenAI4S-1.0.2-linux-x86_64.tar.gz` (SHA-256
+`3c854a15c88f31756e22a555dfbc3ef64dd2ae14e5b57c301b9cca43cc11650f`, checked
+against v1.0.2's `SHA256SUMS` and the asset's digest) as the bundle the release
+job's upgrade read-back starts from, instead of 1.0.1: the report asks for a
+read-back from the previous stable release, and this one changes the schema.
+
+### Review and fix rounds
+
+After integration, eight independent reviewers (one per lane plus one for the
+cross-lane result) read the merged diff at `51016818`, ran it, and kept only
+what they reproduced: 32 findings. Two of them (B1-1, C-2: the response-schema
+artifact had not been regenerated) were closed by the regeneration in
+`004af39c`. The other 30 went to seven fix lanes at `7a3c9292`. Each lane
+reproduced its findings at the base, fixed each with a regression test, and
+showed the test fail with the fix put back. An independent verifier then
+re-ran the reviewer's reproduction at the lane's head, put each fix back by a
+scripted edit, and hunted for regressions in the neighbouring behaviour.
+Round 1 was merged at `ae1230a4` with no conflict. The verifiers reported four
+new findings. Those four, plus one source of snapshotless versions that the
+E-2 review named but no lane owned (E-3), went to round 2.
+
+| Id | Item | What was wrong | Now |
+| --- | --- | --- | --- |
+| A-1 | P0-1 | Closing the import dialog and opening another view in the shared modal (a viewer's Fullscreen) let the held import continue | The dialog's identity includes its own pane being attached; Vitest and a browser scene (Escape, then Fullscreen during a held read: no `POST /uploads`) |
+| A-2 | P0-1 | A first session's viewer read the navigation generation after the upload, so leaving and coming back still opened it | The generation is taken when the session's opening settles; Vitest for staying and for A→B→A |
+| A-3 | P0-1 | Each refused click stacked another identical status line (pre-existing) | One status line per button, rewritten in place |
+| B1-1, C-2 | P0-2, P0-3 | `docs/response-schemas.json` was not regenerated, so the default suite was red | Regenerated (`004af39c`) |
+| B1-2 | P0-2 | The Cell link matched any manual-Cell ticket by execution id, so a reused id after a restart turned a previous daemon's receipt `accepted` with another Cell | The link requires the receipt's own ticket: this daemon instance and the ticket's job id |
+| X-1 | P0-2 | Every test that reached the receipt replay stubbed the runner, so the capture would freeze `producing_cell_id` as always null | An unstubbed replay-after-link test; the stubbed ones are marked; schema records `null`/`string` (`9a5805d6`) |
+| B2-1, B2-2 | P0-2 | A Cell restored from its receipt on reopen (or after a session switch) could keep Run locked until a reload | Pending identities are re-checked once the session's subscription is in place |
+| B2-3 | P0-2 | The browser test's Check again assertions passed on the automatic 3 s re-ask alone | Check again is clicked only after the automatic re-asks are spent |
+| B2-4 | P0-2 | Without writable `localStorage` the lost-answer guard released at 9 s, or never after a switch | The watch keeps its mint time in memory; a dropped sweep is rescheduled |
+| B2-5 | P0-2 | A reloaded page showed nothing and left Run enabled while its receipt read `pending` | A pending receipt shows 「提交待确认」 and holds the REPL |
+| B2-6 | P0-2 | A Cell accepted on a later re-ask left its code in the REPL input and the composer, ready to run twice | The draft and the composer block are released if they still hold exactly the submitted text |
+| B2-7 | P0-2 | An indeterminate receipt's key was never removed and raised the notice on every open | Said once, then forgotten |
+| C-1 | P0-3 | Behind a symlinked data directory, `host.artifact_path()` reads of a version over 8 MiB lost their tag | Snapshot identity is compared by file, not spelling |
+| C-3 | P0-3 | Object-level provenance re-hashed up to 8 MiB on every read-mode open (4.3× slower loop) | A bounded per-session memo keyed by device, inode, size, mtime and ctime, bypassed where ctime is not authoritative and for files changed in the last 2 s; 200 opens of a 7 MiB file at rest: 1.00 s → 0.31 s |
+| C-4, C-6 | P0-3 | No test bit the "no edge onto a reused head" rule or the head-first rule | Tests that fail when either rule is removed |
+| C-5 | P0-3 | After an Artifact rename, a bound read also shows as unlinked | **Not fixed**: needs the read path on each edge, a schema change; documented in the lineage route row |
+| D-1, D-4 | P1-1 | When the first running read that succeeded was empty, Home kept a stale project badge and dropped a session from Recent; the test for it repainted the badges itself | The first successful read counts as a change; the test lets the poll repaint |
+| D-3 | P1-1 | An empty, bare or repeated `running` flag gave the unfiltered history page | `400 invalid_running` |
+| D-5 | P1-1 | The Running card's approval badge was drawn as the running spinner | A static warning badge from existing tokens |
+| D-2, X-2 | P1-1 | A session whose only activity is a running manual Cell is hidden from `running=1` | **Not fixed by decision**: the report keeps the empty-session rule; the API row now says so |
+| E-1 | P1-2 | A failed staging write (disk full, no file handles) was reported as a missing snapshot and the workbench dropped Retry | `503 artifact_read_staging_failed`, retryable everywhere the workbench reads exact versions |
+| E-2 | P1-2 | A long relative path's snapshot name exceeded NAME_MAX, so a fresh output was "unavailable" everywhere (pre-existing, made visible by the strict reader) | Snapshot names are bounded (version id + digest + tail); the failure is a diagnostic, not a silent pass |
+| FG-1 | P1-3 | The allowlist dropped the session-bus, display, gpg and WSL interop variables docker credential helpers use | Allowlisted; a stand-in docker reports them |
+| FG-2 | P1-4 | Checklist step 2 wrote a broken `/etc/wsl.conf` under Windows PowerShell 5.1 | No double quote in the line; `id -un` must print `oa` |
+| FG-3 | P1-4 | Step 6 garbled the payload path for a non-ASCII folder | UTF-8 console decoding around `wslpath`, as the launcher does |
+| FG-4, FG-5 | P1-3, P1-4 | `docs/compute.md` said the helper env never holds a credential (proxy userinfo passes); the record encodings were described wrongly for 5.1 | Corrected |
+
+Round 2 ran on `ae1230a4` the same way, one lane and one verifier per group:
+
+| Id | Item | What was wrong | Now |
+| --- | --- | --- | --- |
+| B2-8 | P0-2 | 「重新查询」 or a reopen that found the Cell accepted while the first receipt read was still out left the code in the REPL and the composer | The late-accept action is on the watch from the start and runs once; a first read that another ask already decided resolves false; Run releases on success only text that is still exactly what ran, which also stops a slow answer from wiping a draft typed in another session (present at the base); a browser scene holds the first read |
+| C-7 | P0-3 | No test pinned ctime in the memo key | A same-size rewrite with its mtime put back must miss the memo |
+| FG-6 | P1-3 | `CLAUDE.md` summarised the allowlist as ending at `DOCKER_*` | Complete again; a test checks that every listed name falls under the summary |
+| FG-7 | P1-3 | Content trust, podman's `CONTAINER_HOST` and `XAUTHORITY`, which reached the helper in 1.0.2, were dropped, so a deployer's `DOCKER_CONTENT_TRUST=1` silently stopped applying | Allowlisted, never the signing passphrases; `CONTAINER_HOST` and the notary URL are documented as passed whole, userinfo included, like the proxies |
+| E-3 | P1-2 | Private-scratch delegation published child outputs with no snapshot, so their lines said 「本轮快照不可用」 | Each child output gets the same immutable snapshot, taken from the audited bytes rather than the child-scoped path another session's child can rewrite |
+
+Round 3 took the two findings the round-2 verifiers traced to this release's
+own fixes, one lane each:
+
+| Id | Item | What was wrong | Now |
+| --- | --- | --- | --- |
+| C-8 | P0-3 | The live-digest memo trusted the ctime on FAT32, where it is not kernel-owned: a same-size rewrite with its mtime put back was answered with the previous version | The memo is used only where the file's own mount keeps a kernel-owned ctime (ext2/3/4, xfs, btrfs, tmpfs, zfs, f2fs; APFS, HFS+), read from `/proc/mounts` or a once-per-process `/sbin/mount` listing and checked against the file's device; anywhere else every read is hashed, as before the memo |
+| E-4 | P1-2 | A child output's snapshot was named in the data directory's resolved spelling, so under a symlinked data directory deleting the Artifact left it behind | Named under the configured data directory, as every other snapshot is |
+
+The round-3 verifiers found nothing new in this release's code. Their one
+further finding is older: under a symlinked data directory, session and
+project delete compare snapshot paths in the resolved spelling and leave
+snapshot files behind, default-capture ones since before this release and now
+child outputs too. It is listed under "Found in passing, not changed".
+
+### Workbench walkthrough (report §9)
+
+A scripted walkthrough against a credential-less daemon with manual Cells on,
+on `d9d4fb34`, with screenshots read by the integrator. A long Cell ran in a
+session of one project, and a Cell asking for a shell command waited for
+approval in a session of another. `GET /frames?running=1` listed both, the
+second with `awaiting_approval: true`. Home showed the long one under Running
+and the other under Needs attention with its Approve action, and both projects
+carried their running marker. That held after opening the other project and
+returning, and after closing the browser and opening a new one. The running
+card opened the session with the Cell still running and Stop available. A
+Python and an R session each read a file a previous Cell wrote and wrote
+another, and the Python one also wrote and then read a third. In both `.ipynb`
+exports the reading Cell's metadata named the version it read under
+`read_versions`, and the write-then-read was listed under `unlinked_reads`.
+Not part of it: a pending-confirmation Cell, historical Artifacts against the
+current files, and an import across projects, which the browser scenes in the
+gate table drive.
+
+### Found in passing, not changed
+
+The legacy form of `POST /frames/{fid}/kernel/execute` (no
+`client_request_id`) runs a Cell for a session id that has no session row
+(200, or 202 with `wait:false`), while `GET /frames/{fid}` answers 404 and the
+receipt form refuses it. `openai4s/server/kernel_routes.py` documents the
+`store.get_frame(fid) or {}` fallback on these routes as deliberate and its
+removal as a behaviour question, so it is left as it is and listed here.
+
+Under a symlinked data directory, `SessionDeletionService` compares snapshot
+paths in the data directory's resolved spelling while `ArtifactManager` names
+them in the configured one, so session and project delete leave the snapshot
+files behind (no row names them; the exact route cannot serve them). That was
+true of default-capture snapshots before this release; private-scratch child
+outputs now behave the same way. A child's durable copy under
+`<data>/artifacts/delegation/<child_id>/` is removed by no delete at all.
+Canonical data directories, the default `~/.openai4s` included, are not
+affected. Both are follow-ups (decision 64).
+
+### Decisions taken without the owner
+
+The owner declined the design interview for this report. Each line below is a
+choice the report left open or that the code contradicted; the report's own
+rules (marked "report") were followed as written. Any of them can be vetoed and
+redone without touching the rest.
+
+**P0-1 (import target)**
+1. A project with no open session still gets its first session created by the
+   import, but only while that project's workspace is visible; on Home the
+   import refuses ("open the project first") instead of creating a stray session.
+2. Leaving means the dialog's own identity (mode and open state) changed, or the
+   session, project or navigation generation moved; browsing inside the dialog
+   does not cancel an import.
+3. A stopped import rejects with a coded error handled by the existing error
+   branch (button re-enabled, new copy, silent once the dialog is gone).
+4. First-session creation is joined through the shared `UploadCreation` in the
+   same synchronous stretch as `uploadFiles`, and the viewer opens only once
+   that session opened.
+5. The raw read is aborted through an `AbortController` on every failed check
+   and by a navigation effect.
+6. The end-to-end scene extends the local `tests/browser_project_folders.mjs`;
+   no new CI job.
+
+**P0-2 (manual Cell receipts)**
+7. `producing_cell_id` is written on the receipt when the Cell's attempt exists
+   and is the durable evidence that it started (accepted after a restart).
+8. In receipt mode the branch is also checked at admission (`branch_changed`);
+   only branch and language are frozen. Legacy requests keep no admission check.
+9. Report: only the initiator who can still control the session reads a
+   receipt; every other caller gets the same 404; readable with the REPL switch
+   off. Documented in `docs/security.md` as a deliberate exception to "no control
+   predicate on read routes".
+10. Lost answer: Run stays locked through three 3 s re-asks and a 60 s grace,
+    then the input is released while 「提交待确认」/「重新查询」 stays; Interrupt only
+    for a confirmed target; never an automatic resend.
+11. The storage reuses `message_admissions`' helpers; the service is a new
+    `openai4s/server/repl_receipts.py`; `gateway.py` gains only the
+    `submit_repl` kwargs, the Cell link and one attribute.
+12. Python at-most-once is proven in the browser (counter file, one POST); R
+    at-most-once by a pytest spy (no R in CI).
+
+**P0-3 (read lineage)**
+13. Object-level provenance byte-verifies a live path (≤ 8 MiB) before it tags a
+    read; a snapshot or staged path stays exact; over budget, no tag.
+14. The binder hashes at bind time only reads unchanged across the Cell,
+    within 8 MiB per file and 32 MiB per Cell; changed or created paths stay
+    unlinked; no new port.
+15. A verified digest binds only to a version of the same Artifact at that path
+    in the same session and project: the head first, then newest. Never a global
+    checksum search.
+16. The capture kind is passed through only when the repository returned it; a
+    missing kind is the Cell's own output.
+17. The new capture keys stay internal (stripped from persisted step output and
+    from the promote response).
+18. No binder edge onto a version the Cell merely reused; producer-scoped edges
+    stay as they are.
+19. Additive fields only: `read_versions` and `unlinked_reads` on the lineage
+    route and in `.ipynb` Cell metadata, two rows on the Provenance card.
+20. The `evidence_snapshot` filename-to-head fallback is removed.
+21. Report: the four fallback-dependent tests become unlinked expectations plus
+    evidence-backed variants; the NV-07 acceptance comment is rewritten.
+22. A read-mode open counts as a read; it links only when unchanged and
+    verified.
+
+**P1-1 (running sessions)**
+23. The running list walks at most 4 pages of 50 and shows "N+" past that.
+24. The running list is polled every tick; history is re-read on load, retry,
+    and when the running set changes.
+25. Once a running read succeeded, the running list is authoritative over a
+    history row's flag.
+26. Planner hints and a chunk size of 400 (old SQLite's 999-variable cap),
+    with an EXPLAIN QUERY PLAN test.
+27. Strict flag: `1`/`true`/`yes` running, absent/`0`/`false` history, anything
+    else 400 `invalid_running`.
+28. A running card shows the approval badge when no attention card covers it;
+    widening `AttentionService`'s 200-session window is a follow-up.
+29. New tests go to files that are not crosswalk evidence.
+30. Each read has a ~10 s deadline; ticks are skipped while a read is in flight;
+    failures keep the last confirmed list with a stale notice and Retry.
+
+**P1-2 (exact completion links)**
+31. One reader for both postures, built on `CompletionDeliveryService`'s
+    verified opener; no `nlink == 1` requirement.
+32. Report: strict for every `versions/` consumer — a verified snapshot or
+    "unavailable", never the live file.
+33. "Snapshot saved" at turn end is presence plus size by `stat`; the read
+    fails closed anyway.
+34. Above 8 MiB the snapshot is staged in an unnamed private file under the data
+    directory while hashed; no concurrency cap (a recorded risk).
+35. A missing snapshot is 404 `artifact_version_unavailable`, only after the
+    team guard.
+36. The workbench resolves exact links client-side and opens them pinned in the
+    Viewer; no new route.
+37. Three states per completion line: no snapshot state → the old head link;
+    available → the exact version; unavailable → 「本轮快照不可用」 plus a separate
+    current-file link.
+38. The onboarding example session, `/preview/{vid}` and session-package import
+    remapping are left as they are (the last is a documented limitation).
+
+**P1-3 (BYOC helper environment)**
+39. `DOCKER_HOST/CONTEXT/CONFIG/CERT_PATH/TLS_VERIFY` are on the allowlist (the
+    shipped nvidia provider drives the docker CLI).
+40. Non-secret provider settings belong in a config file in the provider's own
+    skill directory; `secret_env` is for secrets only.
+41. Proxies (both spellings, `NO_PROXY` included) and CA bundle variables pass
+    unchanged; under confinement the CA file must be readable inside the
+    boundary.
+42. `TMPDIR/TMP/TEMP` pass unchanged; synthesizing them is a follow-up.
+43. No new log line.
+44. HOME is allowlisted (the confined helper's own probe needs it), with a
+    positive control; the env reader covers Linux `/proc` so the tests run in CI.
+45. The private-CA test mints a CA with the `openssl` CLI at run time and skips
+    without it; no key is committed.
+
+**P1-4 (Windows candidate) and P2-1 (overflow samples)**
+46. Report: the host run stays a manual maintainer step during the `pypi`
+    approval wait; no new `release.yml` job.
+47. The sample is Python-only and the record says "R not exercised" (R is not
+    bundled).
+48. A JSON host record checked by `release_receipts.py verify-windows-host`; its
+    SHA-256 goes into the deployment review comment; after publication the record
+    is attached like the 1.0.2 macOS record, never as a draft asset.
+49. `--step-summary` is rendered from the verified facts only, on the attach job.
+50. The checklist covers both the in-WSL restart read-back and a `.cmd`
+    stop/start relaunch read-back, in a throwaway distro with its own user, data
+    directory and port, and offers an optional non-binding run on a tagless
+    rehearsal.
+51. P2-1 lands labelled synthetic samples and property-based strict xfails only;
+    no runtime change and no real provider call.
+
+**Taken during the review rounds**
+52. A failure to stage an exact read is `503 artifact_read_staging_failed`,
+    retryable, kept apart from `404 artifact_version_unavailable`, which now
+    means only that the snapshot itself is missing or corrupt.
+53. Report: the empty-session rule stays as it is, so a session whose only
+    activity is a running manual Cell is hidden until its first Cell is
+    recorded; the API row says so instead.
+54. The docker CLI's credential helpers keep what they need: `XDG_RUNTIME_DIR`,
+    `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`,
+    `GNUPGHOME`, `WSL_INTEROP`, `WSL_DISTRO_NAME`; so do content trust
+    (`DOCKER_CONTENT_TRUST`, `DOCKER_CONTENT_TRUST_SERVER`) and podman's
+    `CONTAINER_HOST`, all of which passed in 1.0.2. Never the content-trust
+    signing passphrases.
+55. A Cell found accepted after its answer was lost releases the REPL draft and
+    the composer's code block only when they still hold exactly the text that
+    ran; text the person changed is never cleared.
+56. The live-digest memo skips a file changed in the last 2 s, because within
+    one filesystem timestamp tick a same-size rewrite can leave its identity
+    unchanged; a read loop right after the writing Cell is therefore not faster.
+57. After an Artifact rename a bound read also shows as unlinked; fixing it needs
+    the read path on each lineage edge, a schema change left to a later version.
+58. Private-scratch delegation outputs get the same immutable snapshot as every
+    default-posture version, taken from the audited bytes rather than the
+    child-scoped path, which another session's child can rewrite.
+59. The release workflow's upgrade read-back starts from the published 1.0.2
+    bundle, moved in this pull request rather than in the release one.
+60. The Windows host checklist's automation on a hosted runner lives on its own
+    never-merged branch, like the 1.0.0 and 1.0.2 platform-validation branches;
+    making it a `release.yml` job stays a separate proposal.
+61. The live-digest memo is used only where the file's filesystem is known to
+    keep a kernel-owned ctime (ext2/3/4, xfs, btrfs, tmpfs, zfs, f2fs on Linux;
+    APFS and HFS+ on macOS); anywhere else every read is hashed, as before the
+    memo. The capture snapshot's metadata fingerprint is unchanged: a workspace
+    on FAT or exFAT should set `OPENAI4S_ARTIFACT_CONTENT_FINGERPRINT=1`.
+62. `CONTAINER_HOST` and `DOCKER_CONTENT_TRUST_SERVER` are URLs that may carry
+    userinfo (podman honours an ssh password; Go sends userinfo as Basic auth).
+    They pass whole, like the proxies, because the container CLI the provider
+    drives needs them; the docs now list them with the proxies as values passed
+    userinfo included.
+63. A private-scratch child output's snapshot is recorded in the configured data
+    directory's spelling, as every other default-posture snapshot is, so
+    deleting the Artifact removes it under a symlinked data directory too. The
+    pre-existing differences between Artifact delete and session delete, and the
+    child's durable copy that no delete removes, are left for a later version.
+64. Session and project delete compare snapshot paths in the data directory's
+    resolved spelling while snapshots are named in the configured one, so under
+    a symlinked data directory they leave snapshot files behind (default-capture
+    ones since before this release, child outputs too now). Pre-existing and
+    outside the report: left for a follow-up rather than changed in deletion
+    code at the end of the release.
+
+### Gate results
+
+Run on `0291a836` on macOS (Apple Silicon) with credential-less scratch
+daemons; the developer's real data directory was not used. The commit that
+records this table changes only this file.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Offline suite | `uv run python scripts/capture_response_schemas.py --check` (the suite under `-n auto --maxprocesses=4 --dist loadfile`) | 14482 passed, 42 skipped, 4 xfailed (P2-1's strict expected failures) in 7 min 34 s |
+| Format, lint, strict types | `uv run pre-commit run --all-files` · `uv run mypy` | exit 0, no file changed; mypy: no issues in 50 source files |
+| Directory READMEs | `uv run python scripts/check_directory_readmes.py` | 208 maintained directories, 2314 direct files and assets, complete bilingual coverage |
+| Scenario contracts | `uv run python3 -m harness.cli run --tier pr --offline` | 38 of 38 passed (26 contract-only, 12 production-backed) |
+| Response shapes and route contracts | `scripts/capture_response_schemas.py --check` · `scripts/capture_response_contract.py --check` | no breaking change to the frozen shapes (1401 route/status shapes, 251/251 routes exercised); 251 of 251 routes have a contract |
+| Source secret scan | `python3 scripts/source_secret_scan.py` | passed (4662 files) |
+| ok tokens | `uv run python scripts/check_css_tokens.py` | ok |
+| Plan crosswalk | `uv run python scripts/reaudit_crosswalk.py --check` | up to date, 47 closed rows, evidence unchanged |
+| Workbench | `npm test --prefix frontend` · `npm run typecheck` · `npm run extract-i18n:check` · `npm run build --prefix frontend` | Vitest 2932 passed in 198 files; typecheck passed; i18n 1213/1213; build passed with no diff under `openai4s/server/webui/dist` |
+| Packaging | `uv build` · `scripts/verify_release_artifacts.py dist` | wheel and sdist verified |
+| Browser (Chromium) | `browser_smoke`, `browser_admission_fault`, `browser_repl_admission_fault`, `browser_p1_controls`, `browser_stage1_trusted_delivery`, `browser_sandbox_preview`, `browser_auto_mode_status`, `browser_matrix --browser=chromium`, `browser_project_folders`, `browser_artifact_preview`, `browser_stage0_acceptance` (self-test and acceptance), `browser_team_mode` | all 13 passed, including the new held-first-read 「重新查询」 scene and the Escape-then-Fullscreen import scene; matrix 14/14; the access token appeared 0 times in the three daemon logs |
+| Upgrade read-back (source installs) | 1.0.2 (`git archive v1.0.2`) and the candidate, each a non-editable venv install, driven by `installed_runtime_smoke.UpgradeScenario` | passed all 14 checks (7.5 s): schema 45 → 46; the project, session, three Cells and both CSV versions byte-exact before and after a restart; the restored copy read by 1.0.2; no `openai4s.db.v45.bak` left. A receipted manual Cell on the migrated data reads accepted, its replay returns the same receipt and runs nothing (one run), and after a second restart it still reads accepted with the same execution id |
+| Rollback refusal | 1.0.2's `Store()` on the upgraded database | `future_schema`, database bytes unchanged |
+| Windows/WSL2 checklist | `chore/windows-host-check-dry-run` on a hosted `windows-2025` runner, published 1.0.2 ZIP | all 9 steps passed; record verified (run 46190480121; not binding) |
+
+Not run here: the container smoke, both Linux bubblewrap smokes, the
+Firefox/WebKit browser matrix, the Skill installer checks, the single-cell
+stack job and a `release.yml` dry run. The first five are CI jobs on this pull
+request; the dry run needs the owner's go-ahead.
+
+### What §23 does not claim
+
+- No release version number: `pyproject.toml` still says 1.0.2.
+- The schema upgrade read-back here ran on source installs (non-editable venv
+  installs of `v1.0.2` and of the candidate), not on release bundles; the
+  release job runs the bundle version against the pinned 1.0.2 tarball.
+- No live LLM turn: every end-to-end run used a credential-less daemon. The
+  Windows run used a hosted Windows Server runner and the published 1.0.2 ZIP;
+  it is not the binding run for the next release.
