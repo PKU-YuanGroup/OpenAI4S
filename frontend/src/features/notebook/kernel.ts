@@ -785,8 +785,13 @@ function applyReplReceipt(watch: ReplWatch, outcome: ReplReceiptOutcome): void {
     const pending = pendingRepl();
     if (outcome.active) {
       // Restored by its exact id: busy, and an exact target to interrupt.
-      if (adoptReplExecution(fid, id, outcome.record) && here) {
-        hint(t("nb.action.queued", languageLabel(outcome.record.language || watch.language)));
+      if (adoptReplExecution(fid, id, outcome.record)) {
+        if (here) hint(t("nb.action.queued", languageLabel(outcome.record.language || watch.language)));
+        // The queue read behind "active" can predate this page's subscription,
+        // and a Cell that ended between that read and the subscription told
+        // nobody here. Asked again now; the subscription's replay_end asks too
+        // (ws/handlers.ts), so one of the two comes after both.
+        void reconcilePendingRepl(fid);
       }
     } else {
       // Already finished (or never produced a Cell): history has what ran.

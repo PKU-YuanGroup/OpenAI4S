@@ -1937,4 +1937,151 @@ describe("P0-2 manual Cell submission receipts", () => {
     pendingReplIdentity.value = { frame_id: "frame-1", client_request_id: "e".repeat(32), accepted: true };
     expect(replInterruptible.value).toBe(false);
   });
+
+  /**
+   * The socket's replay_end calls the REPL re-check through the lane name the
+   * page's install assigns, as it calls every later lane.
+   */
+  function installReplLanes(): void {
+    const target: Record<string, unknown> = {};
+    installNotebook(target);
+    vi.stubGlobal("reconcilePendingRepl", target.reconcilePendingRepl);
+    registerBuiltinHandlers();
+  }
+
+  const subscribed = (fid: string): void => {
+    onEvent({ type: "replay_begin", root_frame_id: fid, from_seq: 0, to_seq: 0 });
+    onEvent({ type: "replay_end", root_frame_id: fid, to_seq: 0 });
+  };
+
+  it("a Cell restored from its receipt that ended before the page subscribed is settled once it has (B2-1)", async () => {
+    installReplLanes();
+    rememberReplReceipt("frame-1", "a".repeat(32));
+    let listed = true;
+    api({
+      receipt: () => ({
+        admission_state: "accepted",
+        language: "python",
+        execution_id: "repl-restored",
+        owner: { kind: "user_repl", id: "repl-restored" },
+      }),
+      "/execution-queue": () =>
+        listed ? { owner: { execution_id: "repl-restored" }, queue: [] } : { owner: null, queue: [] },
+    });
+    await reconcileReplReceipts("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-restored", confirmed: true });
+    // It ends before this page's view_session reaches the daemon, so its
+    // terminal event reaches nobody here; the receipt's key is already gone.
+    listed = false;
+    expect(keys()).toEqual([]);
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(replInterruptible.value).toBe(false);
+    expect(calls.some((c) => c.path.endsWith("/execution-log"))).toBe(true);
+    expect(posts()).toEqual([]);
+  });
+
+  it("a Cell adopted after the subscription, from a queue read taken before it, is asked again (B2-1)", async () => {
+    installReplLanes();
+    rememberReplReceipt("frame-1", "a".repeat(32));
+    let firstRead: (value: unknown) => void = () => undefined;
+    let queueReads = 0;
+    api({
+      receipt: () => ({
+        admission_state: "accepted",
+        execution_id: "repl-late",
+        owner: { kind: "user_repl", id: "repl-late" },
+      }),
+      "/execution-queue": () => {
+        queueReads += 1;
+        if (queueReads === 1) {
+          return new Promise((resolve) => {
+            firstRead = resolve;
+          });
+        }
+        return { owner: null, queue: [] };
+      },
+    });
+    const reopening = reconcileReplReceipts("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    // The subscription is in place while that read is out; nothing is adopted yet.
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    // The read was taken before the subscription and still lists the Cell,
+    // which then ended in between: its end reached nobody.
+    firstRead({ owner: { execution_id: "repl-late" }, queue: [] });
+    await reopening;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queueReads).toBe(2);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+  });
+
+  it("a Cell that ended while its session was off screen is settled on the way back (B2-2)", async () => {
+    installReplLanes();
+    let listed = true;
+    api({
+      "/kernel/execute": () => ({
+        status: "accepted",
+        admission_state: "accepted",
+        execution_id: "repl-away",
+        owner: { kind: "user_repl", id: "repl-away" },
+      }),
+      "/execution-queue": () =>
+        listed ? { owner: { execution_id: "repl-away" }, queue: [] } : { owner: null, queue: [] },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(true);
+    // Another session is opened (this one is unsubscribed), and the Cell ends.
+    currentId.value = "frame-2";
+    listed = false;
+    currentId.value = "frame-1";
+    await reconcileReplReceipts("frame-1");
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("a Cell still running when the page subscribes keeps the REPL until its end (B2-1)", async () => {
+    installReplLanes();
+    rememberReplReceipt("frame-1", "a".repeat(32));
+    api({
+      receipt: () => ({
+        admission_state: "accepted",
+        execution_id: "repl-still",
+        owner: { kind: "user_repl", id: "repl-still" },
+      }),
+      "/execution-queue": () => ({ owner: { execution_id: "repl-still" }, queue: [] }),
+    });
+    await reconcileReplReceipts("frame-1");
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-still", confirmed: true });
+    expect(replInterruptible.value).toBe(true);
+    // Its end now reaches this page.
+    rememberExecutionState({
+      type: "execution_state",
+      frame_id: "frame-1",
+      execution_id: "repl-still",
+      owner: { kind: "user_repl", id: "repl-still" },
+      status: "completed",
+    });
+    expect(pendingReplIdentity.value).toBeNull();
+    // Another session's replay never re-checks this one.
+    pendingReplIdentity.value = {
+      frame_id: "frame-1",
+      execution_id: "repl-next",
+      owner: { kind: "user_repl", id: "repl-next" },
+      accepted: true,
+    };
+    const before = calls.length;
+    currentId.value = "frame-2";
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.length).toBe(before);
+  });
 });

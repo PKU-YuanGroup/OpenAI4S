@@ -565,6 +565,50 @@ describe("reopening a running session from Home", () => {
   });
 });
 
+describe("a manual Cell the REPL waits for (P0-2)", () => {
+  it("is checked against the queue once the opened session is subscribed and its receipts are read (B2-1, B2-2)", async () => {
+    const order: string[] = [];
+    const receipts = deferred<void>();
+    vi.stubGlobal("reconcileReplReceipts", (fid: string) => {
+      order.push("receipts:" + fid);
+      return receipts.promise;
+    });
+    vi.stubGlobal("reconcilePendingRepl", async (fid: string) => {
+      order.push("pending:" + fid);
+    });
+    const sent: string[] = [];
+    ws.value = {
+      readyState: 1,
+      onopen: null, onclose: null, onmessage: null,
+      send(raw: string) {
+        const type = String((JSON.parse(raw) as { type?: unknown }).type);
+        sent.push(type);
+        if (type === "view_session") order.push("view_session");
+      },
+    };
+    server();
+    await openConversation("f");
+    // The receipts are still being read: an identity they restore is not yet there to check.
+    expect(order).toEqual(["receipts:f", "view_session"]);
+    receipts.resolve();
+    await vi.waitFor(() => expect(order).toEqual(["receipts:f", "view_session", "pending:f"]));
+  });
+
+  it("is not checked for a session the page has already left", async () => {
+    const receipts = deferred<void>();
+    const checked: string[] = [];
+    vi.stubGlobal("reconcileReplReceipts", () => receipts.promise);
+    vi.stubGlobal("reconcilePendingRepl", async (fid: string) => {
+      checked.push(fid);
+    });
+    server();
+    await openConversation("f");
+    await openConversation("g");
+    receipts.resolve();
+    await vi.waitFor(() => expect(checked).toEqual(["g"]));
+  });
+});
+
 it("reads where the session runs when it is opened", async () => {
   const fetcher = server();
   await openConversation("f");
