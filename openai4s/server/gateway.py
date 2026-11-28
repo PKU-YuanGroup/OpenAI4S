@@ -9645,9 +9645,13 @@ class SessionRunner:
         the flag off (the default) every Cell's observed reads were erased and
         provenance said "no recorded inputs" even for read_csv -> to_csv.
         Stage 8 now gates only the official live Notebook.
+
+        ``before`` is the Cell-start capture snapshot: the evidence a read is
+        verified against (P0-3), so a read links only to the version whose
+        bytes it provably read.
         """
 
-        del request, before
+        del request
         return bind_cell_lineage(
             self.store,
             workspace=st.workspace,
@@ -9657,6 +9661,7 @@ class SessionRunner:
             producing_cell_id=cell_id,
             observed_reads=capture.files_read,
             frame_id=st.root_frame_id,
+            before=before,
         )
 
     def _capture(

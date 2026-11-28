@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,14 +13,18 @@ import pytest
 
 from openai4s.config import Config, LLMConfig, RoadmapFeatureFlags
 from openai4s.server import gateway as gateway_mod
-from openai4s.server.artifacts import ArtifactManager
+from openai4s.server import notebook_lineage
+from openai4s.server.artifacts import CONTENT_FINGERPRINT_ENV, ArtifactManager
 from openai4s.server.evidence_snapshot import (
     collect_turn_evidence,
     freeze_evidence_snapshot,
 )
 from openai4s.server.notebook_lineage import (
+    MAX_VERIFIED_READ_CELL_BYTES,
+    MAX_VERIFIED_READ_FILE_BYTES,
     bind_cell_lineage,
     official_notebook_enabled,
+    verified_file_digest,
 )
 from openai4s.storage.snapshots import WorkspaceCAS
 from openai4s.store import get_store
@@ -128,6 +134,7 @@ def test_r_csv_to_python_json_creates_version_lineage_and_two_env_snapshots(
         project_id="default",
         producing_cell_id="cell-r",
         observed_reads=[],
+        before=before_r,
     )
 
     before_py = manager.snapshot(workspace)
@@ -148,6 +155,7 @@ def test_r_csv_to_python_json_creates_version_lineage_and_two_env_snapshots(
         project_id="default",
         producing_cell_id="cell-py",
         observed_reads=["table.csv"],
+        before=before_py,
     )
 
     assert reads == ["table.csv"]
@@ -218,7 +226,43 @@ def test_r_csv_to_python_json_creates_version_lineage_and_two_env_snapshots(
     store.close()
 
 
-def test_overwrite_maps_to_the_previous_version(tmp_path):
+def _data_service(cfg, store, root, workspace):
+    """The real Host data service a Python Cell's provenance hooks call."""
+
+    from openai4s.host.data import HostDataService
+
+    resolved_workspace = workspace.resolve()
+
+    def resolve(path, *, must_exist=False):
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            candidate = resolved_workspace / candidate
+        result = candidate.resolve()
+        if result != resolved_workspace and resolved_workspace not in result.parents:
+            raise ValueError(f"path escapes the workspace: {path}")
+        if must_exist and not result.exists():
+            raise FileNotFoundError(result)
+        return result
+
+    return HostDataService(
+        store=store, config=cfg, frame_id=lambda: root, resolve_path=resolve
+    )
+
+
+@pytest.mark.parametrize("read_time_evidence", [False, True])
+def test_overwrite_of_the_read_path_links_only_with_read_time_evidence(
+    tmp_path, read_time_evidence
+):
+    """A Cell reads table.csv and overwrites it.
+
+    The binder alone cannot pin what was read: the path changed during the
+    Cell, and a filename or a pre-Cell fingerprint does not prove the bytes
+    the read saw. The read stays observed and unlinked. A Python read that
+    went through the provenance hooks resolves its version *at read time* and
+    the write reports it (``host.prov_resolve_path`` -> ``host.prov_record``),
+    which is evidence: then the overwrite links to exactly V2.
+    """
+
     cfg = Config(
         data_dir=tmp_path / "data",
         roadmap_features=RoadmapFeatureFlags(stage8_live_notebook_lineage=True),
@@ -253,11 +297,23 @@ def test_overwrite_maps_to_the_previous_version(tmp_path):
     second_version = second.artifacts[0]["version_id"]
 
     before = manager.snapshot(workspace)
+    service = _data_service(cfg, store, root, workspace)
+    read_tag = service.provenance_resolve_path(str(workspace / "table.csv"))
+    assert read_tag == second_version
     (workspace / "table.csv").write_text("value\n1\n2\n3\n", encoding="utf-8")
+    if read_time_evidence:
+        service.provenance_record(
+            {
+                "path": "table.csv",
+                "filename": "table.csv",
+                "input_version_ids": [read_tag],
+                "execution_cell_id": "cell-3",
+            }
+        )
     third = manager.capture(
         session, 3, "cell-3", before, lambda event: None, language="python"
     )
-    bind_cell_lineage(
+    reads = bind_cell_lineage(
         store,
         workspace=workspace,
         artifacts=third.artifacts,
@@ -265,12 +321,16 @@ def test_overwrite_maps_to_the_previous_version(tmp_path):
         project_id="default",
         producing_cell_id="cell-3",
         observed_reads=["table.csv"],
+        before=before,
     )
     third_version = third.artifacts[0]["version_id"]
+    assert reads == ["table.csv"]
     assert second_version != first_version
     assert third_version not in {first_version, second_version}
-    inputs = store.lineage_inputs(third_version)
-    assert {item["version_id"] for item in inputs} == {second_version}
+    inputs = {item["version_id"] for item in store.lineage_inputs(third_version)}
+    assert inputs == ({second_version} if read_time_evidence else set())
+    # Never the oldest version by guess, and history keeps its own edges.
+    assert store.lineage_inputs(second_version) == []
     store.close()
 
 
@@ -514,67 +574,54 @@ def test_binder_gives_no_edge_when_every_capture_reused_another_cells_head(
 
 
 # ---------------------------------------------------------------------------
-# NV-07 · Notebook lineage when a Cell rewrites an Artifact with identical bytes
+# NV-07 / P0-3 · Notebook lineage when a Cell rewrites an Artifact
 # ---------------------------------------------------------------------------
 #
 # Sample: Artifact ``a.csv`` already has V1 (cell-1) and V2 (cell-2).  A Cell
-# reads ``a.csv``, writes the same bytes back, and also writes ``b.csv`` (VB).
-# Every case below runs the real capture path (``ArtifactManager.capture`` ->
-# ``register_file`` -> ``record_cell_artifact``) and then ``bind_cell_lineage``
-# exactly as ``CellRunService`` orders them: capture first, bind after.
+# reads ``a.csv``, writes it back (same or different bytes), and also writes
+# ``b.csv`` (VB).  Every case runs the real capture path
+# (``ArtifactManager.capture`` -> ``register_file`` -> ``record_cell_artifact``)
+# and then ``bind_cell_lineage`` with the Cell-start snapshot, in the order
+# ``CellExecutionService`` uses: snapshot, run, capture, bind.
 #
-# Reproduced on main@53e161b0:
+# What main@53e161b0 got wrong (fixed by P0-3, each pinned below):
 #
-# * Trusted capture (Stage 1), same bytes: ``record_cell_artifact`` reuses V2
-#   (``head_checksum_reused``), but ``register_file`` returns only the version
-#   id, so the binder counts V2 as this Cell's output, excludes it from read
-#   resolution and falls back to the next-newest version.  Result: VB <- V1
-#   (wrong) and a new V1 -> V2 edge from this Cell on a historical version.
-# * Restore V1 as V3, then the same bytes: V3 is reused and excluded the same
-#   way; the fallback lands on V2, whose bytes were not on disk.  Result:
-#   VB <- V2 and the restored V3 gains a second input V2 beside its restore
-#   edge from V1.
+# * Trusted capture, same bytes: V2 was reused (``head_checksum_reused``), the
+#   binder still counted it as this Cell's output, fell back to the
+#   next-newest version and wrote VB <- V1 plus a new V1 -> V2 edge on history.
+# * Restore V1 as V3, then the same bytes: VB <- V2, and V3 gained V2 beside
+#   its restore edge, although V2's bytes were never on disk.
 # * Checkpoint revert to V1's bytes (the head stays V2), then the same bytes:
-#   a new V3 is created; the fallback again picks V2.  Result: VB <- V2 and
-#   V3 <- V2 although the Cell read V1's bytes.
-# * Already right: a different-content overwrite (V3 <- V2, VB <- V2), a
-#   same-Cell merge (the merged version is this Cell's own, so the fallback to
-#   the pre-Cell head is the correct input), and untrusted capture (identical
-#   bytes become a new version, VB <- V2).
+#   VB <- V2 and V3 <- V2 although the Cell read V1's bytes.
 #
-# The wrong cases are pinned below with ``xfail(strict=True)`` asserting the
-# correct expectation; when they start passing, strict mode fails the run so
-# the marker is removed in the same change.
+# The rules now (``openai4s/server/notebook_lineage.py``):
 #
-# Acceptance design for the future fix (no API, schema or new file needed):
+# 1. ``register_file`` hands the repository's ``capture_kind`` /
+#    ``version_created`` to the binder inside ``CaptureResult.artifacts``.
+# 2. Only versions this Cell owns (``version_created``, ``same_cell_merge``, or
+#    no kind on the default path) are outputs and receive edges.  A
+#    ``head_checksum_reused`` version is history: no new edge; it may be an
+#    input.
+# 3. A read links only when its bytes are proven: the file is unchanged across
+#    the Cell (the capture snapshot's own identity), it was opened by its own
+#    name, a digest within budget (8 MiB per file, 32 MiB per Cell) equals a
+#    version of this session's Artifact at that path -- head first, then
+#    newest -- and the file did not change while it was hashed.  Nothing falls
+#    back to a version by history order.
+# 4. Everything else stays in ``files_read``, observed but not linked: a path
+#    the Cell wrote (read-then-write and write-then-read alike), a file it
+#    created, an alias, a file over budget, an unreadable or concurrently
+#    changed file, a read this session holds no matching version for.  A
+#    filename, an open order or a Cell-start fingerprint does not prove which
+#    bytes a read saw.
+# 5. Read-time evidence still links a rewritten path.  A Python read through
+#    the provenance hooks resolves its version when it reads
+#    (``host.prov_resolve_path``) and the write records it
+#    (``host.prov_record``).  The ``read_time_evidence`` variants drive that
+#    path through the real Host data service.
 #
-# 1. Hand the capture kind from capture to binding.  ``record_cell_artifact``
-#    already returns ``capture_kind`` (``version_created`` /
-#    ``same_cell_merge`` / ``head_checksum_reused``) and ``version_created``;
-#    ``register_file`` must carry them into each ``CaptureResult.artifacts``
-#    entry, and ``bind_cell_lineage`` must read them.
-# 2. Only versions this Cell created (``version_created``, ``same_cell_merge``)
-#    are outputs: they are excluded from read resolution and receive input
-#    edges.  A ``head_checksum_reused`` version is history: it is not excluded
-#    from read resolution and receives no new lineage edge (the Cell's own
-#    facts live in its capture observation, which already exists).
-# 3. A read links to the Artifact's head at Cell start only when the bytes the
-#    Cell started from are verifiably that version's (for example a digest
-#    taken at Cell start equals its checksum).  Today's "next-newest version
-#    not in the outputs" only coincides with that head when rules 1-2 hold and
-#    the workspace was not reverted underneath it.  When the read cannot be
-#    proven -- a path can be rewritten mid-Cell, so a filename alone cannot pin
-#    the bytes -- the read stays in ``files_read`` and no edge is recorded
-#    (shown as unlinked).  The pre-Cell snapshot carries no digest outside
-#    WSL/overlay filesystems, so rule 3 needs new evidence at Cell start; that
-#    is why this item is preparation only.
-#
-# Acceptance bar: every NV-07 xfail below passes with its marker removed; the
-# passing NV-07 cases (and ``test_overwrite_maps_to_the_previous_version``)
-# stay green; no historical version gains a self-loop or a new edge; nothing
-# falls back to an older version by guess; existing version rows are not
-# rewritten.  Rules 1-2 alone turn the capture-kind, same-content and restore
-# xfails green; the revert xfail also needs rule 3.
+# Acceptance: no historical version gains a self-loop or a new edge, nothing
+# links by guess, and existing version rows and snapshot bytes are untouched.
 
 _NV07_A1 = "v\n1\n"
 _NV07_A2 = "v\n1\n2\n"
@@ -588,7 +635,10 @@ def nv07_world(tmp_path):
 
     def make(*, trusted: bool = True):
         base = (tmp_path / f"world-{len(opened)}").resolve()
-        cfg = Config(data_dir=base / "data")
+        cfg = Config(
+            data_dir=base / "data",
+            roadmap_features=RoadmapFeatureFlags(stage1_trusted_delivery=trusted),
+        )
         store = get_store(cfg.db_path)
         root = store.new_frame(kind="turn", project_id="default", status="ready")
         # The managed workspace root, so ArtifactManager.restore accepts the path.
@@ -605,6 +655,7 @@ def nv07_world(tmp_path):
         )
         _generation(store, root, "python", sys.executable, "base")
         world = SimpleNamespace(
+            cfg=cfg,
             store=store,
             manager=manager,
             workspace=workspace,
@@ -612,6 +663,7 @@ def nv07_world(tmp_path):
             session=SimpleNamespace(
                 root_frame_id=root, project_id="default", workspace=workspace
             ),
+            data=_data_service(cfg, store, root, workspace),
         )
         opened.append(world)
         return world
@@ -621,12 +673,42 @@ def nv07_world(tmp_path):
         world.store.close()
 
 
-def _nv07_cell(world, index, cell_id, writes, reads=(), *, capture_passes=1):
-    """One Cell: write files, capture them, then bind the observed reads."""
+def _nv07_cell(
+    world,
+    index,
+    cell_id,
+    writes,
+    reads=(),
+    *,
+    capture_passes=1,
+    read_time_evidence=False,
+):
+    """One Cell: write files, capture them, then bind the observed reads.
+
+    ``read_time_evidence`` models a Python Cell whose reads and writes went
+    through the provenance hooks: each read resolves its version before the
+    writes happen, and each write reports those versions, which is what
+    ``open().read()`` -> ``open('w').write()`` sends over ``host_call``.
+    """
 
     before = world.manager.snapshot(world.workspace)
+    tags = []
+    if read_time_evidence:
+        for name in reads:
+            resolved = world.data.provenance_resolve_path(str(world.workspace / name))
+            if resolved and resolved not in tags:
+                tags.append(resolved)
     for name, text in writes.items():
         (world.workspace / name).write_text(text, encoding="utf-8")
+        if tags:
+            world.data.provenance_record(
+                {
+                    "path": name,
+                    "filename": name,
+                    "input_version_ids": tags,
+                    "execution_cell_id": cell_id,
+                }
+            )
     artifacts = []
     for _ in range(capture_passes):
         artifacts += world.manager.capture(
@@ -640,6 +722,7 @@ def _nv07_cell(world, index, cell_id, writes, reads=(), *, capture_passes=1):
         project_id="default",
         producing_cell_id=cell_id,
         observed_reads=list(reads),
+        before=before,
     )
     return {item["filename"]: item for item in artifacts}, files_read
 
@@ -718,24 +801,48 @@ def test_nv07_same_content_rewrite_links_b_to_the_version_read(nv07_world):
     assert world.store.lineage_inputs(v2) == v2_inputs
 
 
-def test_nv07_different_content_overwrite_links_both_outputs_to_v2(nv07_world):
+@pytest.mark.parametrize("read_time_evidence", [False, True])
+def test_nv07_different_content_overwrite_links_v2_only_with_read_time_evidence(
+    nv07_world, read_time_evidence
+):
+    """Read a.csv, overwrite it with new bytes, write b.csv.
+
+    Before P0-3 both outputs got V2 from the history-order fallback. The path
+    changed during the Cell, so the binder cannot prove the read: observed,
+    unlinked. The provenance hooks' read-time resolution is evidence.
+    """
+
     world = nv07_world()
     v1, v2 = _nv07_a_with_two_versions(world)
 
     out, files_read = _nv07_cell(
-        world, 3, "cell-3", {"a.csv": "v\n1\n2\n3\n", "b.csv": "n\n3\n"}, ["a.csv"]
+        world,
+        3,
+        "cell-3",
+        {"a.csv": "v\n1\n2\n3\n", "b.csv": "n\n3\n"},
+        ["a.csv"],
+        read_time_evidence=read_time_evidence,
     )
 
     v3, b = out["a.csv"]["version_id"], out["b.csv"]["version_id"]
+    expected = {v2} if read_time_evidence else set()
     assert v3 not in {v1, v2}
     assert files_read == ["a.csv"]
-    assert _nv07_inputs(world.store, v3) == {v2}
-    assert _nv07_inputs(world.store, b) == {v2}
+    assert _nv07_inputs(world.store, v3) == expected
+    assert _nv07_inputs(world.store, b) == expected
     assert world.store.lineage_inputs(v2) == []
 
 
-def test_nv07_same_cell_merge_keeps_the_pre_cell_head_as_input(nv07_world):
-    """The fallback is right here: the merged version is this Cell's own."""
+@pytest.mark.parametrize("read_time_evidence", [False, True])
+def test_nv07_same_cell_merge_is_one_output_linked_only_with_read_time_evidence(
+    nv07_world, read_time_evidence
+):
+    """Two captures in one Cell merge into one version that keeps one baseline.
+
+    The merged version is this Cell's own output either way. Its input is the
+    Cell-start state, which here was rewritten in the Cell: unlinked without
+    read-time evidence, V2 with it.
+    """
 
     world = nv07_world()
     v1, v2 = _nv07_a_with_two_versions(world)
@@ -747,36 +854,44 @@ def test_nv07_same_cell_merge_keeps_the_pre_cell_head_as_input(nv07_world):
         {"a.csv": "v\n1\n2\n3\n", "b.csv": "n\n3\n"},
         ["a.csv"],
         capture_passes=2,
+        read_time_evidence=read_time_evidence,
     )
 
     v3, b = out["a.csv"]["version_id"], out["b.csv"]["version_id"]
+    expected = {v2} if read_time_evidence else set()
     assert v3 not in {v1, v2}
     assert len(world.store.list_versions(out["a.csv"]["artifact_id"])) == 3
     observed = world.store.list_artifact_capture_observations(version_id=v3)
-    assert [(row["producing_cell_id"], row["capture_kind"]) for row in observed] == [
-        ("cell-3", "same_cell_merge")
-    ]
+    assert [row["producing_cell_id"] for row in observed] == ["cell-3"]
+    assert observed[-1]["capture_kind"] == "same_cell_merge"
     assert files_read == ["a.csv"]
-    assert _nv07_inputs(world.store, v3) == {v2}
-    assert _nv07_inputs(world.store, b) == {v2}
+    assert _nv07_inputs(world.store, v3) == expected
+    assert _nv07_inputs(world.store, b) == expected
     assert world.store.lineage_inputs(v2) == []
 
 
-def test_nv07_untrusted_same_content_rewrite_is_a_new_version_linked_to_v2(
-    nv07_world,
+@pytest.mark.parametrize("read_time_evidence", [False, True])
+def test_nv07_untrusted_same_content_rewrite_is_new_and_linked_only_with_evidence(
+    nv07_world, read_time_evidence
 ):
     world = nv07_world(trusted=False)
     v1, v2 = _nv07_a_with_two_versions(world)
 
     out, files_read = _nv07_cell(
-        world, 3, "cell-3", {"a.csv": _NV07_A2, "b.csv": "n\n2\n"}, ["a.csv"]
+        world,
+        3,
+        "cell-3",
+        {"a.csv": _NV07_A2, "b.csv": "n\n2\n"},
+        ["a.csv"],
+        read_time_evidence=read_time_evidence,
     )
 
     v3, b = out["a.csv"]["version_id"], out["b.csv"]["version_id"]
+    expected = {v2} if read_time_evidence else set()
     assert v3 not in {v1, v2}
     assert files_read == ["a.csv"]
-    assert _nv07_inputs(world.store, v3) == {v2}
-    assert _nv07_inputs(world.store, b) == {v2}
+    assert _nv07_inputs(world.store, v3) == expected
+    assert _nv07_inputs(world.store, b) == expected
 
 
 def _nv07_restore_v1(world):
@@ -865,11 +980,6 @@ def test_nv07_revert_keeps_the_head_and_the_rewrite_is_a_new_version(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="NV-07: after a revert the bytes read are V1's, but the read falls back to V2",
-)
 def test_nv07_revert_then_rewrite_never_links_to_the_unread_head(nv07_world, tmp_path):
     world = nv07_world()
     v1, v2, _applied = _nv07_revert_to_v1(world, tmp_path / "cas")
@@ -884,3 +994,599 @@ def test_nv07_revert_then_rewrite_never_links_to_the_unread_head(nv07_world, tmp
     assert v2 not in _nv07_inputs(world.store, b)
     assert _nv07_inputs(world.store, b) <= {v1}
     assert _nv07_inputs(world.store, v3) <= {v1}
+
+
+# ---------------------------------------------------------------------------
+# P0-3 · a read links only to the version whose bytes it provably read
+# ---------------------------------------------------------------------------
+#
+# Each case runs with the capture snapshot in both modes: digests on
+# (``OPENAI4S_ARTIFACT_CONTENT_FINGERPRINT=1``, as on WSL/overlay) and
+# metadata only (``=0``, as on macOS and ordinary Linux), so "unchanged since
+# the Cell started" is proven the way capture itself proves it on each.
+
+
+@pytest.fixture(params=["1", "0"], ids=["digest-snapshot", "metadata-snapshot"])
+def fingerprint_mode(request, monkeypatch):
+    monkeypatch.setenv(CONTENT_FINGERPRINT_ENV, request.param)
+    return request.param
+
+
+def _history(world, *version_ids):
+    """Rows, edges and snapshot bytes of versions binding must leave alone."""
+
+    state = {}
+    for version_id in version_ids:
+        meta = world.store.version_meta(version_id)
+        snapshot = meta.get("snapshot_path")
+        state[version_id] = (
+            meta,
+            sorted(row["version_id"] for row in world.store.lineage_inputs(version_id)),
+            Path(snapshot).read_bytes() if snapshot else None,
+        )
+    return state
+
+
+def _edge_rows(store, output_version_id):
+    return store._conn.execute(  # noqa: SLF001 - DISTINCT readers hide duplicates
+        "SELECT input_version_id, producing_cell_id FROM lineage_edges "
+        "WHERE output_version_id=? ORDER BY input_version_id",
+        (output_version_id,),
+    ).fetchall()
+
+
+def test_p03_budgets_are_the_reports_numbers():
+    assert MAX_VERIFIED_READ_FILE_BYTES == 8 * 1024 * 1024
+    assert MAX_VERIFIED_READ_CELL_BYTES == 32 * 1024 * 1024
+
+
+def test_p03_unchanged_read_links_the_head_and_leaves_history_alone(
+    nv07_world, fingerprint_mode
+):
+    world = nv07_world()
+    v1, v2 = _nv07_a_with_two_versions(world)
+    history = _history(world, v1, v2)
+
+    before = world.manager.snapshot(world.workspace)
+    (world.workspace / "b.csv").write_text("n\n2\n", encoding="utf-8")
+    capture = world.manager.capture(
+        world.session, 3, "cell-3", before, lambda event: None
+    )
+    bind = dict(
+        workspace=world.workspace,
+        artifacts=capture.artifacts,
+        root_frame_id=world.root,
+        project_id="default",
+        producing_cell_id="cell-3",
+        observed_reads=["a.csv"],
+        before=before,
+    )
+    assert bind_cell_lineage(world.store, **bind) == ["a.csv"]
+    # Binding again (a retried capture) adds no second row.
+    assert bind_cell_lineage(world.store, **bind) == ["a.csv"]
+
+    b = capture.artifacts[0]["version_id"]
+    assert [tuple(row) for row in _edge_rows(world.store, b)] == [(v2, "cell-3")]
+    assert _history(world, v1, v2) == history
+
+
+def test_p03_after_a_revert_an_unchanged_read_links_v1_never_the_head(
+    nv07_world, tmp_path, fingerprint_mode
+):
+    """The head stays V2 while the bytes are V1's: bind to the verified one."""
+
+    world = nv07_world()
+    v1, v2, applied = _nv07_revert_to_v1(world, tmp_path / "cas")
+    assert applied["applied"] is True
+    history = _history(world, v1, v2)
+
+    out, files_read = _nv07_cell(world, 3, "cell-3", {"b.csv": "n\n1\n"}, ["a.csv"])
+
+    assert files_read == ["a.csv"]
+    assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == {v1}
+    assert _history(world, v1, v2) == history
+
+
+def test_p03_after_a_restore_an_unchanged_read_prefers_the_restored_head(
+    nv07_world, fingerprint_mode
+):
+    """V3 restores V1's bytes; both match, and the head wins."""
+
+    world = nv07_world()
+    v1, _v2, v3 = _nv07_restore_v1(world)
+    v3_inputs = world.store.lineage_inputs(v3)
+
+    out, _ = _nv07_cell(world, 4, "cell-4", {"b.csv": "n\n1\n"}, ["a.csv"])
+
+    assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == {v3}
+    assert world.store.lineage_inputs(v3) == v3_inputs
+    assert world.store.lineage_inputs(v1) == []
+
+
+def test_p03_write_then_read_stays_observed_but_unlinked(nv07_world, fingerprint_mode):
+    """A file the Cell created, or rewrote, and then read proves nothing."""
+
+    world = nv07_world()
+    v1, v2 = _nv07_a_with_two_versions(world)
+
+    out, files_read = _nv07_cell(
+        world,
+        3,
+        "cell-3",
+        {"c.csv": "made here\n", "a.csv": _NV07_A2 + "4\n", "b.csv": "n\n4\n"},
+        ["c.csv", "a.csv"],
+    )
+
+    assert files_read == ["c.csv", "a.csv"]
+    for name in ("a.csv", "b.csv", "c.csv"):
+        assert _nv07_inputs(world.store, out[name]["version_id"]) == set()
+    assert world.store.lineage_inputs(v2) == []
+
+
+def test_p03_without_cell_start_evidence_nothing_is_linked(nv07_world):
+    """A caller that passes no snapshot fails closed instead of guessing."""
+
+    world = nv07_world()
+    _nv07_a_with_two_versions(world)
+    before = world.manager.snapshot(world.workspace)
+    (world.workspace / "b.csv").write_text("n\n2\n", encoding="utf-8")
+    capture = world.manager.capture(
+        world.session, 3, "cell-3", before, lambda event: None
+    )
+
+    reads = bind_cell_lineage(
+        world.store,
+        workspace=world.workspace,
+        artifacts=capture.artifacts,
+        root_frame_id=world.root,
+        project_id="default",
+        producing_cell_id="cell-3",
+        observed_reads=["a.csv"],
+    )
+
+    assert reads == ["a.csv"]
+    assert _nv07_inputs(world.store, capture.artifacts[0]["version_id"]) == set()
+
+
+@pytest.mark.parametrize(
+    "damage", ["unreadable", "deleted_in_the_cell", "bytes_no_version_holds"]
+)
+def test_p03_a_read_without_byte_evidence_stays_unlinked(
+    nv07_world, fingerprint_mode, damage
+):
+    world = nv07_world()
+    v1, v2 = _nv07_a_with_two_versions(world)
+    target = world.workspace / "a.csv"
+    if damage == "bytes_no_version_holds":
+        # Edited between Cells by something that is not a Cell.
+        target.write_text("v\nedited elsewhere\n", encoding="utf-8")
+    if damage == "unreadable":
+        target.chmod(0)
+    try:
+        before = world.manager.snapshot(world.workspace)
+        (world.workspace / "b.csv").write_text("n\n2\n", encoding="utf-8")
+        if damage == "deleted_in_the_cell":
+            target.unlink()
+        capture = world.manager.capture(
+            world.session, 3, "cell-3", before, lambda event: None
+        )
+        reads = bind_cell_lineage(
+            world.store,
+            workspace=world.workspace,
+            artifacts=capture.artifacts,
+            root_frame_id=world.root,
+            project_id="default",
+            producing_cell_id="cell-3",
+            observed_reads=["a.csv"],
+            before=before,
+        )
+    finally:
+        if target.exists():
+            target.chmod(0o644)
+
+    b = next(item for item in capture.artifacts if item["filename"] == "b.csv")
+    assert reads == ["a.csv"]
+    assert _nv07_inputs(world.store, b["version_id"]) == set()
+    assert world.store.lineage_inputs(v1) == world.store.lineage_inputs(v2) == []
+
+
+def test_p03_a_read_over_the_per_file_budget_stays_unlinked(nv07_world):
+    """At the cap a read is hashed and linked; one byte over, it is not hashed."""
+
+    world = nv07_world(trusted=False)
+    before = world.manager.snapshot(world.workspace)
+    for name, size in (
+        ("at-cap.bin", MAX_VERIFIED_READ_FILE_BYTES),
+        ("over-cap.bin", MAX_VERIFIED_READ_FILE_BYTES + 1),
+    ):
+        with open(world.workspace / name, "wb") as handle:
+            handle.truncate(size)
+    inputs = {
+        item["filename"]: item["version_id"]
+        for item in world.manager.capture(
+            world.session, 1, "cell-1", before, lambda event: None
+        ).artifacts
+    }
+
+    out, files_read = _nv07_cell(
+        world, 2, "cell-2", {"b.csv": "n\n"}, ["at-cap.bin", "over-cap.bin"]
+    )
+
+    assert files_read == ["at-cap.bin", "over-cap.bin"]
+    assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == {
+        inputs["at-cap.bin"]
+    }
+
+
+def test_p03_reads_past_the_per_cell_budget_stay_unlinked(nv07_world, fingerprint_mode):
+    world = nv07_world()
+    first, _ = _nv07_cell(
+        world,
+        1,
+        "cell-1",
+        {f"r{index}.csv": f"row,{index:04d}\n" for index in range(1, 4)},
+    )
+    assert {item["size_bytes"] for item in first.values()} == {9}
+    before = world.manager.snapshot(world.workspace)
+    (world.workspace / "out.csv").write_text("o\n", encoding="utf-8")
+    capture = world.manager.capture(
+        world.session, 2, "cell-2", before, lambda event: None
+    )
+
+    bind_cell_lineage(
+        world.store,
+        workspace=world.workspace,
+        artifacts=capture.artifacts,
+        root_frame_id=world.root,
+        project_id="default",
+        producing_cell_id="cell-2",
+        observed_reads=["r1.csv", "r2.csv", "r3.csv"],
+        before=before,
+        max_file_bytes=16,
+        max_cell_bytes=20,
+    )
+
+    # 9 + 9 bytes fit in 20; the third read would need 27.
+    assert _nv07_inputs(world.store, capture.artifacts[0]["version_id"]) == {
+        first["r1.csv"]["version_id"],
+        first["r2.csv"]["version_id"],
+    }
+
+
+def test_p03_the_same_bytes_in_another_scope_are_never_a_candidate(
+    nv07_world, fingerprint_mode
+):
+    """Scope is this session's Artifact at the path, never a checksum search."""
+
+    world = nv07_world()
+    other_root = world.store.new_frame(
+        kind="turn", project_id="default", status="ready"
+    )
+    other_workspace = world.cfg.data_dir / "agent-workspaces" / other_root
+    other_workspace.mkdir(parents=True)
+    (other_workspace / "a.csv").write_text(_NV07_A1, encoding="utf-8")
+    world.store.record_cell_artifact(
+        path=str(other_workspace / "a.csv"),
+        filename="a.csv",
+        content_type="text/csv",
+        size_bytes=len(_NV07_A1),
+        checksum=hashlib.sha256(_NV07_A1.encode()).hexdigest(),
+        producing_cell_id="cell-elsewhere",
+        frame_id=other_root,
+    )
+    # This session has the same bytes under the same name, never captured.
+    (world.workspace / "a.csv").write_text(_NV07_A1, encoding="utf-8")
+
+    out, files_read = _nv07_cell(world, 1, "cell-1", {"b.csv": "n\n1\n"}, ["a.csv"])
+
+    assert files_read == ["a.csv"]
+    assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == set()
+
+    # And this session's own Artifact is not a candidate under another project.
+    v_a = world.manager.register_file(
+        world.session, world.workspace / "a.csv", "cell-2", lambda event: None
+    )["version_id"]
+    before = world.manager.snapshot(world.workspace)
+    (world.workspace / "c.csv").write_text("n\n2\n", encoding="utf-8")
+    capture = world.manager.capture(
+        world.session, 3, "cell-3", before, lambda event: None
+    )
+    bind_cell_lineage(
+        world.store,
+        workspace=world.workspace,
+        artifacts=capture.artifacts,
+        root_frame_id=world.root,
+        project_id="another-project",
+        producing_cell_id="cell-3",
+        observed_reads=["a.csv"],
+        before=before,
+    )
+    c = capture.artifacts[0]["version_id"]
+    assert v_a not in _nv07_inputs(world.store, c)
+    assert _nv07_inputs(world.store, c) == set()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_p03_a_fifo_swapped_in_for_a_read_file_cannot_block_binding(nv07_world):
+    world = nv07_world()
+    _nv07_a_with_two_versions(world)
+    before = world.manager.snapshot(world.workspace)
+    target = world.workspace / "a.csv"
+    target.unlink()
+    os.mkfifo(target)
+    (world.workspace / "b.csv").write_text("n\n2\n", encoding="utf-8")
+    capture = world.manager.capture(
+        world.session, 3, "cell-3", before, lambda event: None
+    )
+    finished = threading.Event()
+
+    def bind():
+        bind_cell_lineage(
+            world.store,
+            workspace=world.workspace,
+            artifacts=capture.artifacts,
+            root_frame_id=world.root,
+            project_id="default",
+            producing_cell_id="cell-3",
+            observed_reads=["a.csv"],
+            before=before,
+        )
+        finished.set()
+
+    threading.Thread(target=bind, daemon=True).start()
+    assert finished.wait(10), "binding blocked on a writer-less FIFO"
+    b = next(item for item in capture.artifacts if item["filename"] == "b.csv")
+    assert _nv07_inputs(world.store, b["version_id"]) == set()
+
+
+def test_p03_a_read_through_a_symlink_alias_stays_unlinked(
+    nv07_world, fingerprint_mode
+):
+    """A Python read names the link; its target may have moved since."""
+
+    world = nv07_world()
+    _nv07_a_with_two_versions(world)
+    (world.workspace / "alias.csv").symlink_to("a.csv")
+
+    out, files_read = _nv07_cell(world, 3, "cell-3", {"b.csv": "n\n2\n"}, ["alias.csv"])
+
+    assert files_read == ["a.csv"]
+    assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == set()
+
+
+def test_p03_a_read_file_swapped_for_a_symlink_stays_unlinked(nv07_world):
+    world = nv07_world()
+    _v1, v2 = _nv07_a_with_two_versions(world)
+    (world.workspace / "same-bytes.csv").write_text(_NV07_A2, encoding="utf-8")
+    before = world.manager.snapshot(world.workspace)
+    (world.workspace / "a.csv").unlink()
+    (world.workspace / "a.csv").symlink_to("same-bytes.csv")
+    (world.workspace / "b.csv").write_text("n\n2\n", encoding="utf-8")
+    capture = world.manager.capture(
+        world.session, 3, "cell-3", before, lambda event: None
+    )
+
+    bind_cell_lineage(
+        world.store,
+        workspace=world.workspace,
+        artifacts=capture.artifacts,
+        root_frame_id=world.root,
+        project_id="default",
+        producing_cell_id="cell-3",
+        observed_reads=["a.csv"],
+        before=before,
+    )
+
+    b = next(item for item in capture.artifacts if item["filename"] == "b.csv")
+    assert v2 not in _nv07_inputs(world.store, b["version_id"])
+    assert _nv07_inputs(world.store, b["version_id"]) == set()
+
+
+def test_p03_a_file_changed_while_it_is_hashed_stays_unlinked(nv07_world, monkeypatch):
+    """A background job, a persistent thread or an editor can write mid-hash."""
+
+    world = nv07_world()
+    _v1, v2 = _nv07_a_with_two_versions(world)
+    real_hash = notebook_lineage._hash_descriptor  # noqa: SLF001
+
+    def racing(descriptor, size):
+        digest = real_hash(descriptor, size)
+        with open(world.workspace / "a.csv", "a", encoding="utf-8") as handle:
+            handle.write("3\n")
+        return digest
+
+    monkeypatch.setattr(notebook_lineage, "_hash_descriptor", racing)
+
+    out, _ = _nv07_cell(world, 3, "cell-3", {"b.csv": "n\n2\n"}, ["a.csv"])
+
+    assert v2 not in _nv07_inputs(world.store, out["b.csv"]["version_id"])
+    assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == set()
+
+
+def _spelled_workspaces(tmp_path, spelling):
+    """(capture spelling, other spelling) of one real workspace directory."""
+
+    real = (tmp_path / "real").resolve()
+    workspace = real / "data" / "ws"
+    workspace.mkdir(parents=True)
+    if spelling == "var":
+        text = str(workspace)
+        if sys.platform != "darwin" or not text.startswith("/private/var/"):
+            pytest.skip("the /var -> /private/var alias is macOS's")
+        return Path(text[len("/private") :]), workspace
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    return alias / "data" / "ws", workspace
+
+
+@pytest.mark.parametrize("spelling", ["symlinked-prefix", "var"])
+@pytest.mark.parametrize("snapshot_side", ["unresolved", "resolved"])
+def test_p03_snapshot_keys_in_either_spelling_of_the_workspace_still_verify(
+    tmp_path, fingerprint_mode, spelling, snapshot_side
+):
+    """Snapshot keys are unresolved ``str(workspace / rel)``; reads resolve.
+
+    A key mismatch would not raise: it would make every read unlinked on the
+    platform whose temp or data directory sits behind a symlink.
+    """
+
+    unresolved, resolved = _spelled_workspaces(tmp_path, spelling)
+    cfg = Config(data_dir=unresolved.parent)
+    store = get_store(cfg.db_path)
+    try:
+        root = store.new_frame(kind="turn", project_id="default", status="ready")
+        manager = ArtifactManager(
+            data_dir=cfg.data_dir,
+            store=store,
+            workspace_for=lambda _frame: unresolved,
+            broadcast=lambda *_args: None,
+            guess_content_type=lambda _name: "text/csv",
+            checksum=lambda path: hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+        session = SimpleNamespace(
+            root_frame_id=root, project_id="default", workspace=unresolved
+        )
+        _generation(store, root, "python", sys.executable, "base")
+        before = manager.snapshot(unresolved)
+        (unresolved / "in.csv").write_text("x\n1\n", encoding="utf-8")
+        source = manager.capture(session, 1, "cell-1", before, lambda e: None)
+
+        snapshot_root, bind_root = (
+            (unresolved, resolved)
+            if snapshot_side == "unresolved"
+            else (resolved, unresolved)
+        )
+        before_capture = manager.snapshot(unresolved)
+        before_bind = manager.snapshot(snapshot_root)
+        (unresolved / "out.csv").write_text("y\n", encoding="utf-8")
+        derived = manager.capture(session, 2, "cell-2", before_capture, lambda e: None)
+        reads = bind_cell_lineage(
+            store,
+            workspace=bind_root,
+            artifacts=derived.artifacts,
+            root_frame_id=root,
+            project_id="default",
+            producing_cell_id="cell-2",
+            observed_reads=["in.csv"],
+            before=before_bind,
+        )
+
+        assert reads == ["in.csv"]
+        assert {
+            row["version_id"]
+            for row in store.lineage_inputs(derived.artifacts[0]["version_id"])
+        } == {source.artifacts[0]["version_id"]}
+    finally:
+        store.close()
+
+
+def test_p03_verified_file_digest_names_why_a_file_is_not_evidence(tmp_path):
+    regular = tmp_path / "regular.csv"
+    regular.write_bytes(b"abc")
+    state = (
+        *notebook_lineage._file_identity(regular.stat()),  # noqa: SLF001
+        None,
+    )
+    digest, reason, spent = verified_file_digest(regular, max_bytes=16, expected=state)
+    assert (digest, reason, spent) == (
+        hashlib.sha256(b"abc").hexdigest(),
+        "verified",
+        3,
+    )
+    assert verified_file_digest(regular, max_bytes=2, expected=state)[1] == (
+        "over_budget"
+    )
+    assert (
+        verified_file_digest(regular, max_bytes=16, expected=(*state[:5], "0" * 64))[1]
+        == "changed"
+    )
+    assert verified_file_digest(tmp_path / "gone.csv", max_bytes=16)[1] == "missing"
+    (tmp_path / "link.csv").symlink_to(regular)
+    assert verified_file_digest(tmp_path / "link.csv", max_bytes=16)[1] == "unreadable"
+    assert verified_file_digest(tmp_path, max_bytes=16)[1] == "not_regular"
+    regular.write_bytes(b"abcd")
+    assert verified_file_digest(regular, max_bytes=16, expected=state)[1] == "changed"
+
+
+def test_p03_a_real_cell_links_its_unchanged_reads_and_not_its_rewrites(tmp_path):
+    """End to end through SessionRunner -> CellExecutionService and a real kernel.
+
+    ``pathlib`` reads go through ``io.open``: the audit hook observes them, but
+    the provenance hooks wrap only ``builtins.open``, so the out.csv <- in.csv
+    edge can only come from the binder. ``opened.csv`` is opened and never
+    read (a read-mode open counts as a read); ``rewrite.csv`` is read and then
+    rewritten, and ``fresh.csv`` is written and then read: both stay unlinked.
+    """
+
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        llm=LLMConfig(provider="deepseek", api_key="test-key"),
+    )
+    runner = gateway_mod.SessionRunner(cfg, _Hub(), start_idle_sweeper=False)
+    try:
+        fid = runner.store.new_frame(kind="turn", project_id="default", status="ready")
+        st = runner._state(fid, "default")  # noqa: SLF001
+
+        def run(code, execution_id):
+            with runner._session_execution(  # noqa: SLF001
+                st,
+                owner="agent",
+                owner_id=execution_id,
+                execution_id=execution_id,
+                language="python",
+                reason="P0-3 lineage",
+            ):
+                info = runner._execute_and_log(  # noqa: SLF001
+                    st, code, "agent", lambda event: None
+                )
+            assert info["result"].get("error") is None, info["result"]
+            return info, {item["filename"]: item for item in info["saved"]}
+
+        _first, made = run(
+            "from pathlib import Path\n"
+            "Path('in.csv').write_text('v\\n1\\n')\n"
+            "Path('opened.csv').write_text('o\\n')\n"
+            "Path('rewrite.csv').write_text('r\\n1\\n')\n",
+            "agent-1",
+        )
+        second, wrote = run(
+            "from pathlib import Path\n"
+            "text = Path('in.csv').read_text()\n"
+            "handle = open('opened.csv')\n"
+            "handle.close()\n"
+            "old = Path('rewrite.csv').read_text()\n"
+            "Path('rewrite.csv').write_text(old + '2\\n')\n"
+            "Path('fresh.csv').write_text('f\\n')\n"
+            "Path('fresh.csv').read_text()\n"
+            "Path('out.csv').write_text(text.upper())\n",
+            "agent-2",
+        )
+
+        cell_id = second["cell_id"]
+        assert second["files_read"] == [
+            "in.csv",
+            "opened.csv",
+            "rewrite.csv",
+            "fresh.csv",
+        ]
+        bound = {
+            made["in.csv"]["version_id"],
+            made["opened.csv"]["version_id"],
+        }
+        for name in ("out.csv", "rewrite.csv", "fresh.csv"):
+            rows = runner.store.lineage_inputs(
+                wrote[name]["version_id"], producing_cell_id=cell_id
+            )
+            assert {row["version_id"] for row in rows} == bound, name
+        # The rewritten input is history: never an input, never given an edge.
+        assert made["rewrite.csv"]["version_id"] not in {
+            row["version_id"]
+            for name in ("out.csv", "rewrite.csv", "fresh.csv")
+            for row in runner.store.lineage_inputs(wrote[name]["version_id"])
+        }
+        assert runner.store.lineage_inputs(made["rewrite.csv"]["version_id"]) == []
+        # The durable Cell record keeps every observed read, linked or not.
+        recorded = runner.store.cell_detail(cell_id)
+        assert recorded["files_read"] == second["files_read"]
+    finally:
+        runner.close()

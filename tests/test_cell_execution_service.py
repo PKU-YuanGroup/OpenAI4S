@@ -370,6 +370,65 @@ def test_bind_lineage_records_host_side_reads(tmp_path):
     assert harness.records[0]["files_read"] == ["table.csv"]
 
 
+def test_bind_lineage_gets_the_cell_start_snapshot_capture_diffed_against(tmp_path):
+    """P0-3: the binder verifies reads against exactly the capture baseline.
+
+    Both ports must receive the one object the snapshot port returned before
+    user code ran, and the binder sees the capture classification that the
+    artifact step (which runs first) must not have stripped in place.
+    """
+
+    harness = Harness()
+    harness.capture_result = CaptureResult(
+        files_written=["out.csv"],
+        artifacts=[
+            {
+                "version_id": "v-out",
+                "filename": "out.csv",
+                "capture_kind": "version_created",
+                "version_created": True,
+            }
+        ],
+    )
+    harness.run_result["files_read"] = ["in.csv"]
+    baseline = {"in.csv": (1, 2, 3, 4, 5, None)}
+    seen = {}
+    capture = harness.capture
+
+    def snapshot(workspace):
+        harness.order.append("snapshot")
+        return baseline
+
+    def capture_with_baseline(session, index, cell_id, before, *rest, **kwargs):
+        seen["capture"] = before
+        return capture(session, index, cell_id, before, *rest, **kwargs)
+
+    def bind(_session, _request, before, captured, _cell_id):
+        seen["bind"] = before
+        seen["kinds"] = [item.get("capture_kind") for item in captured.artifacts]
+        return list(captured.files_read)
+
+    service = CellExecutionService(
+        replace(
+            harness.ports(),
+            snapshot=snapshot,
+            capture=capture_with_baseline,
+            bind_lineage=bind,
+        ),
+        id_factory=lambda: "cell-baseline",
+    )
+    service.execute(
+        _session(tmp_path),
+        CellRequest('open("in.csv").read()', "user"),
+        lambda _event: None,
+    )
+
+    assert seen["capture"] is baseline
+    assert seen["bind"] is baseline
+    assert seen["kinds"] == ["version_created"]
+    assert harness.order.index("snapshot") < harness.order.index("run")
+
+
 def test_missing_runtime_read_observation_never_falls_back_to_source(tmp_path):
     harness = Harness()
     seen = []
