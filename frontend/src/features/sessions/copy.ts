@@ -152,6 +152,9 @@ export const dashCopy = copyLookup({
     "dash.status.blocked_by_guardian.tip": "The last turn was blocked by a safety check",
     "dash.example.project": "Example project",
     "dash.example.tag": "Example",
+    "dash.running.error": "Could not read the running sessions.",
+    "dash.running.stale": "Could not refresh the running sessions. Showing the list last confirmed ({0}).",
+    "dash.running.countMore": "{0}+ running",
   },
   zh: {
     "dash.example.runningNote": "示例分析正在运行，通常不到一分钟即可完成。各步骤会在会话里陆续出现，单元在该会话的 Notebook 里。",
@@ -171,6 +174,9 @@ export const dashCopy = copyLookup({
     "dash.status.blocked_by_guardian.tip": "上一轮被安全检查拦截",
     "dash.example.project": "示例项目",
     "dash.example.tag": "示例",
+    "dash.running.error": "无法读取正在运行的会话。",
+    "dash.running.stale": "无法刷新正在运行的会话，下面是上次确认的列表（{0}）。",
+    "dash.running.countMore": "{0}+ 个运行中",
   },
 });
 
