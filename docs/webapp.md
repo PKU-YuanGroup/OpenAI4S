@@ -38,14 +38,23 @@ scripts.
   images, CSV/TSV tables, Markdown/text, HTML/PDF previews, and 3D molecular
   structures through vendored 3Dmol. Restore verifies a trusted immutable
   snapshot and appends a fresh version plus source→restored lineage; it never
-  moves the Artifact head back onto an old row. By default, completion links
-  name the Artifact's current head under `/api/v1/artifacts/{artifact_id}`
-  (links stored by 0.2.0 with the un-versioned `/api/artifacts/{id}` form are
-  rewritten to that route when the workbench renders them). With
-  `OPENAI4S_STAGE1_TRUSTED_DELIVERY=1`, completion links name the exact
-  immutable version under `/api/v1/artifacts/versions/{version_id}`. Clicking, reloading,
-  and reopening therefore resolves the same checksummed bytes even after a
-  newer head exists. A repeated same-checksum capture does not fabricate a new
+  moves the Artifact head back onto an old row. Completion links name the
+  exact version the turn produced under
+  `/api/v1/artifacts/versions/{version_id}` in every posture; clicking one
+  opens that version pinned in the Viewer, and the Files tab opens the current
+  file. By default the link is written only when the version's snapshot was
+  saved; otherwise the answer says the turn's snapshot is unavailable (本轮快照不可用)
+  and links the current file. Messages stored before this change keep their
+  head links under `/api/v1/artifacts/{artifact_id}` (links stored by 0.2.0
+  with the un-versioned `/api/artifacts/{id}` form are rewritten to that route
+  when the workbench renders them). The exact route serves verified snapshot
+  bytes or answers `404 artifact_version_unavailable`, so a pinned tab, the
+  editor's baseline read, a Notebook output and version history say 快照不可用
+  for a legacy version that has only a workspace path, instead of showing
+  bytes from the live file. With `OPENAI4S_STAGE1_TRUSTED_DELIVERY=1` the
+  exact version is additionally a delivery claim, frozen and verified before
+  the message is committed. Clicking, reloading, and reopening therefore
+  resolves the same checksummed bytes even after a newer head exists. A repeated same-checksum capture does not fabricate a new
   version; its new producing Cell and lineage remain in a separate durable
   local capture observation. The scoped lineage view projects the latest
   version's path-free producer frame, so delegated code/native outputs show the
