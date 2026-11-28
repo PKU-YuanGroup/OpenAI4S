@@ -18543,9 +18543,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # values kept: `q` drops a bare `running` and an empty
                     # `running=`, and only the first of repeated values was
                     # checked, so each of those answered with the history page.
-                    flags = parse_qs(
-                        urlparse(self.path).query, keep_blank_values=True
-                    ).get("running") or ["0"]
+                    # A handler driven with no request line (the contract
+                    # capture calls `_api` with only `_query` stubbed) has no
+                    # raw query, so it reads `q`.
+                    request_path = getattr(self, "path", None)
+                    flags = (
+                        parse_qs(
+                            urlparse(request_path).query, keep_blank_values=True
+                        ).get("running")
+                        if request_path is not None
+                        else q.get("running")
+                    ) or ["0"]
                     # Given more than once, the flag has no one answer.
                     flag = flags[0] if len(flags) == 1 else ""
                     if flag not in ("1", "true", "yes", "0", "false"):
