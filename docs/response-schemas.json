@@ -41338,7 +41338,10 @@
             ]
           },
           "producing_cell_id": {
-            "type": "null"
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "queue_position": {
             "type": [
