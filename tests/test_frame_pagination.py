@@ -23,6 +23,7 @@ inside one.
 import pytest
 
 from openai4s.config import Config
+from openai4s.storage import frames as frames_mod
 from openai4s.store import get_store
 
 
@@ -152,3 +153,191 @@ def test_an_unreadable_cursor_is_rejected_not_ignored(bad):
     with pytest.raises(GatewayError) as e:
         _decode_frame_cursor(bad)
     assert e.value.code == 400
+
+
+# --------------------------------------------------------------------------
+# a candidate set (the home page's running sessions, P1-1)
+# --------------------------------------------------------------------------
+
+
+class _Recording:
+    """The repository's connection, recording each statement it runs."""
+
+    def __init__(self, connection):
+        self._connection = connection
+        self.calls: list[tuple[str, tuple]] = []
+
+    def execute(self, sql, params=()):
+        self.calls.append((sql, tuple(params)))
+        return self._connection.execute(sql, params)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
+@pytest.fixture
+def recorded(store, monkeypatch):
+    recording = _Recording(store._frames._connection)
+    monkeypatch.setattr(store._frames, "_connection", recording)
+    return recording
+
+
+def _walk_ids(store, project, page_size, frame_ids):
+    """`_walk` over a candidate set."""
+    seen, cursor = [], None
+    for _ in range(100):
+        batch = store.browse_frames(
+            project_id=project,
+            roots_only=True,
+            limit=page_size,
+            before=cursor,
+            frame_ids=frame_ids,
+        )
+        seen.extend(f["frame_id"] for f in batch)
+        if len(batch) < page_size:
+            break
+        cursor = (int(batch[-1]["created_at"]), batch[-1]["frame_id"])
+    return seen
+
+
+def test_a_candidate_set_is_the_unfiltered_order_with_the_rest_removed(store):
+    made = _make(store, 25)
+    wanted = set(made[::3])
+    full, _ = _walk(store, "p", 100)
+    page = [
+        f["frame_id"]
+        for f in store.browse_frames(project_id="p", limit=100, frame_ids=wanted)
+    ]
+    assert page == [fid for fid in full if fid in wanted]
+    assert len(page) == len(wanted)
+
+
+def test_chunked_reads_merge_in_cursor_order_across_ties(store, recorded, monkeypatch):
+    """Ids in several chunks, timestamps tied across those chunks, and a page
+    boundary inside the tie: the merged walk is still the unfiltered walk with
+    the other frames removed, each candidate exactly once."""
+    monkeypatch.setattr(frames_mod, "_FRAME_ID_CHUNK", 2)
+    made = _make(store, 12, project="tie3")
+    store._conn.execute(
+        "UPDATE frames SET created_at=9000 WHERE frame_id IN (?,?,?,?,?,?)",
+        tuple(made[3:9]),
+    )
+    store._conn.commit()
+    wanted = set(made[1:11])
+    full, _ = _walk(store, "tie3", 100)
+    expected = [fid for fid in full if fid in wanted]
+
+    recorded.calls.clear()
+    assert _walk_ids(store, "tie3", 3, wanted) == expected
+    in_lists = [
+        sql.split("frame_id IN (")[1].split(")")[0]
+        for sql, _ in recorded.calls
+        if "frame_id IN (" in sql
+    ]
+    # Chunked rather than one IN list: ten ids, at most two per statement.
+    assert in_lists, "the candidate read did not run"
+    assert max(ids.count("?") for ids in in_lists) == 2
+    assert len(in_lists) >= 5
+
+
+def test_an_empty_candidate_set_is_an_empty_page_without_sql(store, recorded):
+    _make(store, 3)
+    recorded.calls.clear()
+    assert store.browse_frames(project_id="all", frame_ids=[]) == []
+    assert store.browse_frames(project_id="all", frame_ids=set()) == []
+    assert store.browse_frames(project_id="all", frame_ids=[""]) == []
+    assert recorded.calls == []
+
+
+def test_unknown_and_deleted_candidates_are_ignored(store):
+    made = _make(store, 4)
+    store._conn.execute("DELETE FROM frames WHERE frame_id=?", (made[1],))
+    store._conn.commit()
+    page = store.browse_frames(
+        project_id="all", frame_ids=[made[0], made[1], made[2], "frm-not-a-frame"]
+    )
+    assert [f["frame_id"] for f in page] == [made[2], made[0]]
+
+
+def test_the_project_and_root_rules_still_apply_to_candidates(store):
+    here = _make(store, 3, project="here")
+    there = _make(store, 2, project="there", base_ms=2_000_000)
+    child = store.new_frame(kind="delegate", parent_id=here[0], project_id="here")
+    candidates = [*here, *there, child]
+
+    scoped = store.browse_frames(project_id="here", frame_ids=candidates)
+    assert [f["frame_id"] for f in scoped] == list(reversed(here))
+    everywhere = store.browse_frames(project_id="all", frame_ids=candidates)
+    assert {f["frame_id"] for f in everywhere} == set(here) | set(there)
+    assert child not in {f["frame_id"] for f in everywhere}
+
+
+def test_the_visibility_rule_runs_inside_the_candidate_query(store, recorded):
+    """INV-13: a candidate another user owns never reaches the page, and the
+    rule is the SQL's, not a filter after the read (which would let a page of
+    hidden rows report a phantom end-of-list)."""
+    mine = _make(store, 3, project="team")
+    theirs = _make(store, 3, project="team", base_ms=2_000_000)
+    for fid in mine:
+        store.team.set_session_owner(
+            fid, "user_a", project_id="team", visibility="private"
+        )
+    for fid in theirs:
+        store.team.set_session_owner(
+            fid, "user_b", project_id="team", visibility="private"
+        )
+
+    recorded.calls.clear()
+    page = store.browse_frames(
+        project_id="all",
+        limit=2,
+        visible_to_user_id="user_a",
+        frame_ids=[*mine, *theirs],
+    )
+    # The newest two of *mine*, though all three of theirs are newer.
+    assert [f["frame_id"] for f in page] == [mine[2], mine[1]]
+    ((sql, _),) = [c for c in recorded.calls if "frame_id IN (" in c[0]]
+    assert "session_owners" in sql
+
+
+@pytest.mark.parametrize("project", ["all", "busy"])
+@pytest.mark.parametrize("viewer", [None, "user_a"])
+def test_the_candidate_query_reads_by_primary_key(store, recorded, project, viewer):
+    """Bounded by the candidates, not by the history. A plain
+    `project_id=? AND parent_id IS NULL AND frame_id IN (...)` makes SQLite
+    pick ix_frames_project or ix_frames_parent once a few dozen ids are bound,
+    and that reads every root (or every frame of the project): the
+    whole-history scan the candidate set exists to avoid. Asserted on the
+    statement the repository actually ran, so a reworded query is checked
+    too."""
+    made = _make(store, 300, project="busy")
+    _make(store, 50, project="other", base_ms=5_000_000)
+    recorded.calls.clear()
+    store.browse_frames(
+        project_id=project,
+        limit=50,
+        visible_to_user_id=viewer,
+        frame_ids=made[::5],
+    )
+    ((sql, params),) = [c for c in recorded.calls if "frame_id IN (" in c[0]]
+    plan = " | ".join(
+        str(row[-1]) for row in store._conn.execute("EXPLAIN QUERY PLAN " + sql, params)
+    )
+    assert "SEARCH frames USING INDEX sqlite_autoindex_frames_1" in plan, plan
+    assert "ix_frames_parent" not in plan, plan
+    assert "ix_frames_project" not in plan, plan
+
+
+def test_the_history_read_keeps_its_statement(store, recorded):
+    """The new argument changes nothing for every caller that omits it."""
+    _make(store, 3)
+    recorded.calls.clear()
+    store.browse_frames(project_id="p", roots_only=True, limit=10)
+    ((sql, params),) = recorded.calls
+    assert "+" not in sql
+    assert "frame_id IN" not in sql
+    assert sql.endswith(
+        " FROM frames WHERE project_id=? AND parent_id IS NULL"
+        " ORDER BY created_at DESC, frame_id DESC LIMIT ?"
+    )
+    assert params == ("p", 10)
