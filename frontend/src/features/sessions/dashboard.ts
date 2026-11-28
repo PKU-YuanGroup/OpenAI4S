@@ -5,6 +5,7 @@ import { LANG, t } from "../../i18n";
 import { _openGen, currentId, projects, projectsQuery } from "../../stores/session";
 import { _dashPoll } from "../../stores/ui";
 import { attentionCards } from "../attention/state";
+import { approvalCopy } from "../messages/approval";
 import { unsub } from "../ws/connect";
 import { api, apiErrorText } from "./api";
 import { binds } from "./binds";
@@ -21,10 +22,13 @@ import {
   type ProjectLike,
 } from "./load";
 import {
+  absorbSessionPage,
   annotateRunningCounts,
+  emptySessionWalk,
   filterRootFrames,
   recentDashboardSessions,
   runningDashboardFrames,
+  type FramePage,
   type SessionLike,
 } from "./paging";
 import { openProject } from "./projects";
@@ -267,9 +271,7 @@ export function paintDashSkeleton(): void {
   if (sc && !sc.childElementCount) sc.appendChild(skel(4));
 }
 
-/** The root frames the dashboard last loaded; a search or Load-more repaint
- * annotates its fresh server rows (which carry no `running_count`) from
- * these, so the running badge survives a keystroke. */
+/** The root frames the last history read (`/frames?limit=50`) returned: Recent. */
 let _dashFrames: SessionLike[] = [];
 /**
  * The last `/frames` read failed. An unread list is not an empty one: the
@@ -280,32 +282,210 @@ let dashFramesFailed = false;
 /** A `/frames` read has answered (either way) since the page loaded. */
 let dashFramesRead = false;
 
+/**
+ * The running sessions, read on their own (`/frames?running=1`, P1-1). They
+ * used to be filtered out of the history page, so 50 sessions created later
+ * pushed an older running one off the home page, its count and its project's
+ * badge. Once a running read has succeeded this list alone says what runs
+ * (Running, the count, the project badges, Recent's exclusions): the two
+ * reads are separate snapshots, and trusting both flags let a session that
+ * started or ended between them vanish from both lists or show in both.
+ */
+let _dashRunning: SessionLike[] = [];
+/** A running read has succeeded since the page loaded. */
+let dashRunningRead = false;
+/** The last running read failed or timed out; Running shows what was last confirmed. */
+let dashRunningFailed = false;
+/** When the running list on screen was confirmed (ms since the epoch). */
+let dashRunningConfirmedAt = 0;
+/** The bounded walk stopped with pages left: the count says "N+". */
+let dashRunningOverflow = false;
+
+/** A dashboard read's deadline: `api()` has none, and a read that never settles is never a failure. */
+export const DASH_READ_TIMEOUT_MS = 10_000;
+/** The running walk reads pages of 50, at most four per refresh (an old daemon ignores `running=1`). */
+const RUNNING_PAGE_SIZE = 50;
+const RUNNING_MAX_PAGES = 4;
+
+type DashRead = { seq: number; controller: AbortController | null };
+const runningRead: DashRead = { seq: 0, controller: null };
+const historyRead: DashRead = { seq: 0, controller: null };
+/** Bumped by every `loadDashboard`; only the newest one paints. */
+let dashLoadSeq = 0;
+/** What a read did: took effect, failed, found one in flight, or answered for a view that is gone. */
+type ReadOutcome = "applied" | "failed" | "skipped" | "dropped";
+
+function dashboardShown(): boolean {
+  const dash = $("#dashboard");
+  return !!dash && !dash.classList.contains("hidden");
+}
+
+/** A `/frames` page, or a throw: a reply without its rows is not an empty list. */
+function framePage(data: unknown): FramePage {
+  const page = data as FramePage | null;
+  if (
+    !page ||
+    typeof page !== "object" ||
+    !Array.isArray(page.frames) ||
+    (page.has_more && (typeof page.next_cursor !== "string" || !page.next_cursor))
+  ) {
+    throw new Error("invalid sessions response");
+  }
+  return page;
+}
+
+/**
+ * One read with its own AbortController and deadline. A newer load or a
+ * Retry aborts the read in flight; a poll tick (`supersede` false) leaves it
+ * alone, so a slow daemon gets one request rather than one per 4 s tick. The
+ * reply takes effect only if it is still the newest read and the dashboard it
+ * was asked for is still on screen (`_openGen` and the view itself).
+ */
+async function dashRead<T>(
+  slot: DashRead,
+  supersede: boolean,
+  read: (signal: AbortSignal) => Promise<T>,
+  apply: (value: T) => void,
+  fail: () => void,
+): Promise<ReadOutcome> {
+  if (slot.controller) {
+    if (!supersede) return "skipped";
+    slot.controller.abort();
+  }
+  const seq = ++slot.seq;
+  const gen = _openGen.value;
+  const controller = new AbortController();
+  slot.controller = controller;
+  const current = () => seq === slot.seq && gen === _openGen.value && dashboardShown();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("dashboard read timed out"));
+    }, DASH_READ_TIMEOUT_MS);
+  });
+  try {
+    const value = await Promise.race([read(controller.signal), deadline]);
+    if (!current()) return "dropped";
+    apply(value);
+    return "applied";
+  } catch {
+    if (!current()) return "dropped";
+    fail();
+    return "failed";
+  } finally {
+    clearTimeout(timer);
+    if (slot.controller === controller) slot.controller = null;
+  }
+}
+
+function readDashHistory(supersede: boolean): Promise<ReadOutcome> {
+  return dashRead(
+    historyRead,
+    supersede,
+    async (signal) => framePage(await api("/frames?limit=50", { signal })),
+    (page) => {
+      _dashFrames = filterRootFrames(page.frames || []);
+      dashFramesFailed = false;
+      dashFramesRead = true;
+    },
+    () => {
+      dashFramesFailed = true;
+      dashFramesRead = true;
+    },
+  );
+}
+
+function readDashRunning(supersede: boolean): Promise<ReadOutcome> {
+  return dashRead(
+    runningRead,
+    supersede,
+    async (signal) => {
+      const walk = emptySessionWalk();
+      let cursor: string | null = null;
+      while (walk.walked < RUNNING_MAX_PAGES) {
+        const path =
+          `/frames?running=1&limit=${RUNNING_PAGE_SIZE}` +
+          (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
+        const step = absorbSessionPage(walk, framePage(await api(path, { signal })));
+        if (step.stop) break;
+        cursor = step.cursor;
+      }
+      return walk;
+    },
+    (walk) => {
+      // The row's own flag still filters: an older daemon ignores
+      // `running=1` and answers with history pages.
+      _dashRunning = runningDashboardFrames(walk.rows);
+      dashRunningOverflow = walk.hasMore;
+      dashRunningRead = true;
+      dashRunningFailed = false;
+      dashRunningConfirmedAt = Date.now();
+    },
+    () => {
+      dashRunningFailed = true;
+    },
+  );
+}
+
+/** What runs: the running read once one has succeeded, the history rows' flag before that. */
+function dashRunningRows(frames: SessionLike[]): SessionLike[] {
+  return dashRunningRead ? _dashRunning : runningDashboardFrames(frames);
+}
+
+function runningKey(): string {
+  return dashRunningRead
+    ? _dashRunning
+        .map((f) => f.id || "")
+        .sort()
+        .join("\u0000")
+    : "";
+}
+
+/** Tests: forget what the dashboard's reads returned. */
+export function resetDashboardReads(): void {
+  for (const slot of [runningRead, historyRead]) {
+    slot.controller?.abort();
+    slot.controller = null;
+    slot.seq += 1;
+  }
+  dashLoadSeq += 1;
+  _dashFrames = [];
+  dashFramesFailed = false;
+  dashFramesRead = false;
+  _dashRunning = [];
+  dashRunningRead = false;
+  dashRunningFailed = false;
+  dashRunningConfirmedAt = 0;
+  dashRunningOverflow = false;
+}
+
 export async function loadDashboard(): Promise<void> {
   bindProjectSearch();
   paintDashSkeleton();
+  const mine = ++dashLoadSeq;
+  const gen = _openGen.value;
   // The search box persists across dashboard visits; the card must match it.
   // While it holds a query the directory is read too: the Running and Recent
   // rows, and the attention cards, name their projects from it.
   const q = normalizeProjectQuery(String(projectsQuery.value || ""));
-  await Promise.all([loadProjects({ q }), q ? loadProjects() : null]);
-  try {
-    const d = (await api("/frames?limit=50")) as { frames?: SessionLike[] };
-    _dashFrames = filterRootFrames((d && d.frames) || []);
-    dashFramesFailed = false;
-  } catch {
-    dashFramesFailed = true;
-  }
-  dashFramesRead = true;
-  renderDashProjects();
-  renderDashRunning(_dashFrames);
-  renderDashRecent(_dashFrames);
+  await Promise.all([
+    Promise.all([loadProjects({ q }), q ? loadProjects() : null]),
+    readDashHistory(true),
+    readDashRunning(true),
+  ]);
+  // A newer load paints its own reads; a dashboard left meanwhile paints nothing.
+  if (mine !== dashLoadSeq || gen !== _openGen.value || !dashboardShown()) return;
+  repaintDashboard();
 }
 
 /** Paint the lists again from what the last reads returned; a language switch needs no new reads. */
 export function repaintDashboard(): void {
   renderDashProjects();
   renderDashRunning(_dashFrames);
-  renderDashRecent(_dashFrames);
+  // Until a history read answers, Recent keeps its skeleton: painting an
+  // unread list would say "no sessions yet" and offer the example.
+  if (dashFramesRead) renderDashRecent(_dashFrames);
 }
 
 export function renderDashProjects(): void {
@@ -314,7 +494,10 @@ export function renderDashProjects(): void {
   pc.innerHTML = "";
   const shown = dashProjectList();
   const list = shown.rows.value as ProjectLike[];
-  annotateRunningCounts(list, _dashFrames);
+  // From the running list, not the history page: a running session created
+  // before the 50 newest still counts. A search or Load-more repaint uses
+  // fresh server rows (no `running_count`), so the badge is annotated here.
+  annotateRunningCounts(list, dashRunningRows(_dashFrames));
   const view = projectDashView({
     error: !!shown.loadError.value,
     count: list.length,
@@ -431,10 +614,13 @@ function attentionFrameIds(): Set<string> {
 export function renderDashRecent(frames: SessionLike[]): void {
   const all = recentDashboardSessions(frames);
   const attention = attentionFrameIds();
+  const running = dashRunningRows(frames);
+  const runningIds = new Set(running.map((f) => f.id).filter(Boolean));
   // One place per session: a running one has its Running card, one waiting
-  // for a decision its "Needs attention" card. Recent repeated both.
+  // for a decision its "Needs attention" card. Recent repeated both. What
+  // runs is the running list's answer, not the history row's own flag.
   const recent = recentDashboardSessions(
-    frames.filter((f) => !f.running && !(f.id && attention.has(f.id))),
+    frames.filter((f) => !(f.id && (runningIds.has(f.id) || attention.has(f.id)))),
   );
   const sc = $("#dash-sessions");
   if (!sc) return;
@@ -455,7 +641,7 @@ export function renderDashRecent(frames: SessionLike[]): void {
     };
     sc.appendChild(notice);
     sc.appendChild(retry);
-  } else if (!all.length) {
+  } else if (!all.length && !running.length) {
     // No session at all: the empty state and the example, unless the
     // example's own notice is already on screen.
     if (!exampleRun) {
@@ -468,9 +654,11 @@ export function renderDashRecent(frames: SessionLike[]): void {
   }
   recent.forEach((f) => {
     const row = el("div", "d-row");
-    // A finished session and one whose last turn failed looked the same here.
-    const ended = !f.running && (f.status === "failed" || f.status === "done") ? f.status : "";
-    const dot = el("div", f.running ? "d-dot live" : ended ? "d-dot " + ended : "d-dot");
+    // Nothing here runs (that is Running's), whatever this older snapshot's
+    // row says. A finished session and one whose last turn failed looked the
+    // same here.
+    const ended = f.status === "failed" || f.status === "done" ? f.status : "";
+    const dot = el("div", ended ? "d-dot " + ended : "d-dot");
     if (ended) dot.title = dashCopy("dash.status." + ended);
     row.appendChild(dot);
     const main = el("div", "d-main");
@@ -480,23 +668,16 @@ export function renderDashRecent(frames: SessionLike[]): void {
     );
     if (pj) main.appendChild(el("div", "d-sub", displayProjectName(pj)));
     row.appendChild(main);
-    if (f.running) {
-      const b = el("span", "d-run");
-      b.appendChild(el("span", "d-run-dot"));
-      b.appendChild(el("span", null, t("dash.badge.running")));
-      row.appendChild(b);
-    } else {
-      // SYNC-28: failed, stopped and blocked each say so, with an icon.
-      const outcome = lastTurnOutcome(f.status);
-      if (outcome) {
-        const tag = el("span", "d-status " + outcome.kind);
-        tag.appendChild(iconEl(outcome.icon, 11));
-        tag.appendChild(el("span", null, outcome.label));
-        tag.title = outcome.tip;
-        row.appendChild(tag);
-      }
-      row.appendChild(el("div", "d-meta", ago(f.updated_at)));
+    // SYNC-28: failed, stopped and blocked each say so, with an icon.
+    const outcome = lastTurnOutcome(f.status);
+    if (outcome) {
+      const tag = el("span", "d-status " + outcome.kind);
+      tag.appendChild(iconEl(outcome.icon, 11));
+      tag.appendChild(el("span", null, outcome.label));
+      tag.title = outcome.tip;
+      row.appendChild(tag);
     }
+    row.appendChild(el("div", "d-meta", ago(f.updated_at)));
     const open = () => {
       if (f.id) void binds.openConversation(f.id, f.project_id);
     };
@@ -520,27 +701,62 @@ export function runCardSubtitle(f: SessionLike, project?: ProjectLike | null): s
   return [displayProjectName(project), repeats ? "" : summary].filter(Boolean).join(" · ");
 }
 
+/**
+ * Above the Running cards when the last running read failed: what is shown is
+ * the list last confirmed (and when), or, before any read succeeded, that the
+ * list could not be read at all. A hidden section would say "nothing runs".
+ * A status, not an alert: every failed 4 s tick paints it again, and an alert
+ * would be announced again each time.
+ */
+function runningNotice(): HTMLElement {
+  const box = el("div", "dash-empty");
+  box.setAttribute("role", "status");
+  box.appendChild(
+    el(
+      "div",
+      null,
+      dashRunningRead
+        ? dashCopy("dash.running.stale", ago(new Date(dashRunningConfirmedAt).toISOString()))
+        : dashCopy("dash.running.error"),
+    ),
+  );
+  const retry = el("button", "outline-btn small", sessionCopy("retry"));
+  retry.type = "button";
+  retry.id = "dash-running-retry";
+  retry.onclick = () => {
+    void syncDashRunning(true);
+  };
+  box.appendChild(retry);
+  return box;
+}
+
 export function renderDashRunning(frames: SessionLike[]): void {
   // A running session waiting for a decision is listed under "Needs
   // attention" (approve / restore), not here as well.
   const attention = attentionFrameIds();
-  const running = runningDashboardFrames(frames).filter((f) => !(f.id && attention.has(f.id)));
+  const running = dashRunningRows(frames).filter((f) => !(f.id && attention.has(f.id)));
   const cnt = $("#dash-running-count");
   if (cnt) {
     if (running.length) {
-      cnt.textContent = t("dash.running.count", running.length);
+      cnt.textContent = dashRunningOverflow
+        ? dashCopy("dash.running.countMore", running.length)
+        : t("dash.running.count", running.length);
       cnt.classList.remove("hidden");
     } else cnt.classList.add("hidden");
   }
   const sec = $("#dash-running");
   if (!sec) return;
   sec.innerHTML = "";
-  if (!running.length) {
+  if (!running.length && !dashRunningFailed) {
     sec.classList.add("hidden");
     return;
   }
   sec.classList.remove("hidden");
+  if (dashRunningFailed) sec.appendChild(runningNotice());
   running.forEach((f) => {
+    // Waiting for approval with no "Needs attention" card (that stream reads
+    // only the newest sessions): the card says so, as the sidebar row does.
+    const awaiting = !!f.awaiting_approval;
     const card = el("div", "run-card");
     const body = el("div", "run-body");
     body.appendChild(el("div", "run-title", f.name || f.task_summary || t("session.untitled")));
@@ -551,13 +767,13 @@ export function renderDashRunning(frames: SessionLike[]): void {
     if (sub) body.appendChild(el("div", "run-sub", sub));
     card.appendChild(body);
     const foot = el("div", "run-foot");
-    const badge = el("span", "run-badge");
+    const badge = el("span", awaiting ? "run-badge approval" : "run-badge");
     badge.appendChild(el("span", "run-dot"));
-    badge.appendChild(el("span", null, t("dash.badge.running")));
+    badge.appendChild(el("span", null, awaiting ? approvalCopy("badge") : t("dash.badge.running")));
     foot.appendChild(badge);
-    foot.appendChild(el("span", "run-when", t("dash.running.activeNow")));
+    if (!awaiting) foot.appendChild(el("span", "run-when", t("dash.running.activeNow")));
     card.appendChild(foot);
-    card.title = t("session.badge.runningTip");
+    card.title = awaiting ? approvalCopy("badgeTip") : t("session.badge.runningTip");
     const open = () => {
       if (f.id) void binds.openConversation(f.id, f.project_id);
     };
@@ -567,31 +783,36 @@ export function renderDashRunning(frames: SessionLike[]): void {
   });
 }
 
+/**
+ * Read the running list and repaint what depends on it. The history is the
+ * expensive read (51 rows, each with its counts), so it is read again only
+ * when the set of running sessions changed -- a turn that ended belongs in
+ * Recent again -- or while its own last read stands failed.
+ */
+async function syncDashRunning(supersede: boolean): Promise<void> {
+  const before = runningKey();
+  const outcome = await readDashRunning(supersede);
+  if (outcome === "skipped" || outcome === "dropped") return;
+  const changed = outcome === "applied" && runningKey() !== before;
+  renderDashRunning(_dashFrames);
+  if (changed) {
+    // One place per session, at once: Recent and the project badges follow
+    // the new running set before the history read below lands.
+    if (dashFramesRead) renderDashRecent(_dashFrames);
+    renderDashProjects();
+  }
+  if (!changed && !(outcome === "applied" && dashFramesFailed)) return;
+  const history = await readDashHistory(changed);
+  if (history === "applied" || history === "failed") renderDashRecent(_dashFrames);
+}
+
 export async function refreshDashRunning(): Promise<void> {
-  const dash = $("#dashboard");
-  if (!dash || dash.classList.contains("hidden")) {
+  if (!dashboardShown()) {
     stopDashPoll();
     return;
   }
   if (typeof document.hidden === "boolean" && document.hidden) return;
-  let frames: SessionLike[] = [];
-  try {
-    const d = (await api("/frames?limit=50")) as { frames?: SessionLike[] };
-    frames = filterRootFrames((d && d.frames) || []);
-  } catch {
-    return;
-  }
-  if ($("#dashboard")?.classList.contains("hidden")) return;
-  // The project repaints annotate from these; leaving them at the last full
-  // load would paint "1 running" beside a Running card this poll just
-  // emptied -- a wrong badge where the old code merely had none.
-  _dashFrames = frames;
-  renderDashRunning(frames);
-  if (dashFramesFailed) {
-    // This poll is the retry the failed read was waiting for.
-    dashFramesFailed = false;
-    renderDashRecent(frames);
-  }
+  await syncDashRunning(false);
 }
 
 export function stopDashPoll(): void {
@@ -692,11 +913,9 @@ attentionCards.subscribe((cards) => {
     .join("\u0000");
   if (key === attentionKey) return;
   attentionKey = key;
-  // Before the first /frames read the lists hold the skeleton: repainting
-  // them from an empty list would flash "no sessions yet" and the example.
-  if (!dashFramesRead) return;
-  const dash = $("#dashboard");
-  if (!dash || dash.classList.contains("hidden")) return;
+  if (!dashboardShown()) return;
   renderDashRunning(_dashFrames);
-  renderDashRecent(_dashFrames);
+  // Before the first /frames read Recent holds the skeleton: repainting it
+  // from an empty list would flash "no sessions yet" and the example.
+  if (dashFramesRead) renderDashRecent(_dashFrames);
 });

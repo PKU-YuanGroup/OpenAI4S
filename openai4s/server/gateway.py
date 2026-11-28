@@ -18406,7 +18406,29 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             400, "limit must be an integer", "invalid_limit"
                         )
                     cursor = _decode_frame_cursor((q.get("cursor") or [None])[0])
+                    # `running=1` lists only sessions with a live turn (P1-1:
+                    # the home page's Running list). Strict: a misspelt flag
+                    # answered with the whole history page, which the client
+                    # would then trust as the filtered one.
+                    flag = (q.get("running") or ["0"])[0]
+                    if flag not in ("1", "true", "yes", "0", "false"):
+                        raise GatewayError(
+                            400,
+                            "running must be 1, true, yes, 0 or false",
+                            "invalid_running",
+                        )
                     running = runner.running_frames()  # scan jobs ONCE, not per row
+                    # The candidates are every user's live turns. Which of them
+                    # this caller may see is the query's own visibility rule,
+                    # so no count, limit or has_more is taken from this set.
+                    candidates = None
+                    if flag in ("1", "true", "yes"):
+                        if not running:
+                            self._json(
+                                {"frames": [], "next_cursor": None, "has_more": False}
+                            )
+                            return
+                        candidates = sorted(running)
 
                     # Collect one MORE than the page size, then report
                     # has_more from that. The obvious version — fetch a batch,
@@ -18425,6 +18447,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             limit=limit * 2,
                             before=cursor,
                             visible_to_user_id=self._team_visibility_filter(),
+                            frame_ids=candidates,
                         )
                         if not batch:
                             break

@@ -69,6 +69,7 @@ import {
   loadDashboard,
   refreshDashRunning,
   renderDashProjects,
+  resetDashboardReads,
   showWorkspace,
 } from "./dashboard";
 import { loadProjects } from "./load";
@@ -99,6 +100,7 @@ beforeEach(() => {
     createDocumentFragment: () => fakeEl("fragment"),
   };
   resetStoreFields();
+  resetDashboardReads();
 });
 
 describe("the running badge across repaints", () => {
@@ -139,6 +141,30 @@ describe("the running badge across repaints", () => {
     await refreshDashRunning();
     renderDashProjects();
     expect(badges(dom["#dash-projects"]!)).toEqual([]);
+  });
+
+  // P1-1: the badge was counted from the 50 newest-created sessions.
+  it("counts from the running list, not from the history page", async () => {
+    vi.mocked(api).mockImplementation((path: string) =>
+      Promise.resolve(
+        path.startsWith("/frames?running=1")
+          ? {
+              frames: [
+                { id: "f-old", project_id: "p1", running: true },
+                { id: "f-older", project_id: "p1", running: true },
+              ],
+              has_more: false,
+              next_cursor: null,
+            }
+          : path.startsWith("/frames")
+            ? // A newer-created page: it lacks both, and still flags f1 as running.
+              { frames: [{ id: "f1", project_id: "p1", running: true, message_count: 1 }] }
+            : projectPage,
+      ) as never,
+    );
+    await loadDashboard();
+    // Both count though the history page holds neither; f1's stale flag does not.
+    expect(badges(dom["#dash-projects"]!)).toEqual(["2"]);
   });
 });
 

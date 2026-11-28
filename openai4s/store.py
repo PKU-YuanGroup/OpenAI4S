@@ -3425,6 +3425,7 @@ class Store:
         limit: int = 50,
         before: tuple[int, str] | None = None,
         visible_to_user_id: str | None = None,
+        frame_ids: Iterable[str] | None = None,
     ) -> list[dict]:
         return self._frames.browse_frames(
             project_id=project_id,
@@ -3433,6 +3434,7 @@ class Store:
             limit=limit,
             before=before,
             visible_to_user_id=visible_to_user_id,
+            frame_ids=frame_ids,
         )
 
     def frame_detail(
