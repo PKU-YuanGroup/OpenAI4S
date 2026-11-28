@@ -745,6 +745,16 @@ async function watchUnconfirmedRepl(
     language,
     minted,
   });
+  holdUnconfirmedRepl(frameId, clientRequestId);
+  replNotice.value = { sid: frameId, text: nbT("nb.receipt.pending"), receipt: clientRequestId };
+  return checkReplReceipt(clientRequestId);
+}
+
+/**
+ * The REPL waits for this submission, whose execution nothing names yet:
+ * Run disabled, Interrupt hidden. Not over a different one it already waits for.
+ */
+function holdUnconfirmedRepl(frameId: string, clientRequestId: string): void {
   const pending = pendingRepl();
   if (!pending || pending.client_request_id === clientRequestId) {
     pendingReplIdentity.value = {
@@ -753,8 +763,6 @@ async function watchUnconfirmedRepl(
       unconfirmed: true,
     } satisfies PendingRepl;
   }
-  replNotice.value = { sid: frameId, text: nbT("nb.receipt.pending"), receipt: clientRequestId };
-  return checkReplReceipt(clientRequestId);
 }
 
 /** Ask now and act on the answer. Read-only: never a resend. */
@@ -825,12 +833,16 @@ function applyReplReceipt(watch: ReplWatch, outcome: ReplReceiptOutcome): void {
   }
   // Pending, indeterminate, 404, 5xx or offline: say so, never resend.
   watch.lastReason = outcome.reason;
-  if (watch.reopened && replReceiptWithinGrace(fid, id)) {
+  if (watch.reopened && outcome.reason === "not_found" && replReceiptWithinGrace(fid, id)) {
     // Another tab's POST may still be on its way: re-ask quietly, bounded by
-    // the grace rather than by the count.
+    // the grace rather than by the count. Only a 404 says that much.
     watch.attempts = 0;
-  } else if (here) {
-    replNotice.value = { sid: fid, text: nbT("nb.receipt.pending"), receipt: id };
+  } else {
+    // Claimed and not yet admitted (its POST waits behind a kernel Stop, say):
+    // a reopened page waits for it as for its own submission (decision D4),
+    // and lets go the same way once the re-asks and the grace are spent.
+    if (watch.reopened && outcome.reason === "pending") holdUnconfirmedRepl(fid, id);
+    if (here) replNotice.value = { sid: fid, text: nbT("nb.receipt.pending"), receipt: id };
   }
   if (watch.attempts < REPL_RECEIPT_RETRIES) scheduleReplRetry(fid);
   else scheduleReplRelease(watch);
@@ -881,9 +893,11 @@ function scheduleReplRelease(watch: ReplWatch): void {
  * What a reopened page does with the keys it still holds for this session.
  * Accepted and still queued or running: the REPL follows that exact
  * execution again. Accepted and gone: history is read. Refused: said once.
- * Unconfirmed: inside the grace another tab's POST may be on its way, so it
- * is re-asked quietly; past it the notice goes up with "Check again". The
- * REPL is not held busy by a key it did not submit.
+ * Unconfirmed: inside the grace a 404 may be another tab's POST still on its
+ * way, so it is re-asked quietly; any other answer, or a 404 past the grace,
+ * puts the notice up with "Check again". The REPL is not held busy by a key
+ * it did not submit, unless the receipt reads pending: the server has claimed
+ * that Cell, and the REPL waits for it as for its own.
  */
 export async function reconcileReplReceipts(fid: string): Promise<void> {
   const ids = outstandingReplReceipts(fid);

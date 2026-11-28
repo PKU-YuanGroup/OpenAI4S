@@ -2169,4 +2169,75 @@ describe("P0-2 manual Cell submission receipts", () => {
     expect(keys()).toEqual([]);
     expect(replNotice.value && replNotice.value.receipt).toBe(sent);
   });
+
+  it("a reopened page whose receipt reads pending says so and holds the REPL until it is decided (B2-5)", async () => {
+    const id = "f".repeat(32);
+    // Just minted, so inside the grace: the server has claimed it but not
+    // admitted it (its POST waits behind a kernel Stop, say).
+    rememberReplReceipt("frame-1", id);
+    let answer: () => unknown = () => ({ admission_state: "pending", language: "python" });
+    api({
+      receipt: () => answer(),
+      "/execution-queue": () => ({ owner: { execution_id: "repl-claimed" }, queue: [] }),
+    });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
+    expect(pendingReplIdentity.value).toEqual({ frame_id: "frame-1", client_request_id: id, unconfirmed: true });
+    expect(replBusy.value).toBe(true);
+    expect(replInterruptible.value).toBe(false);
+    // Admitted: the next re-ask finds it running, and the REPL follows it.
+    answer = () => ({
+      admission_state: "accepted",
+      execution_id: "repl-claimed",
+      owner: { kind: "user_repl", id: "repl-claimed" },
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pendingReplIdentity.value).toMatchObject({ client_request_id: id, execution_id: "repl-claimed", confirmed: true });
+    expect(replInterruptible.value).toBe(true);
+    expect(replNotice.value).toBeNull();
+    expect(keys()).toEqual([]);
+    expect(posts()).toEqual([]);
+  });
+
+  it("a reopened receipt that stays pending releases the REPL as the page's own would (B2-5)", async () => {
+    const id = "f".repeat(32);
+    rememberReplReceipt("frame-1", id);
+    api({ receipt: () => ({ admission_state: "pending" }) });
+    await reconcileReplReceipts("frame-1");
+    expect(replBusy.value).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000 * 3 + 100);
+    expect(receiptReads()).toHaveLength(4);
+    // The re-asks are spent but the key is still inside its grace.
+    expect(replBusy.value).toBe(true);
+    await vi.advanceTimersByTimeAsync(REPL_RECEIPT_GRACE_MS);
+    expect(replBusy.value).toBe(false);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
+    // Pending is not "never claimed": the key stays for the next open to ask.
+    expect(keys()).toEqual([id]);
+    expect(posts()).toEqual([]);
+  });
+
+  it("inside the grace only a 404 is asked quietly; a claim it cannot read is said, without holding the REPL (B2-5)", async () => {
+    const id = "f".repeat(32);
+    rememberReplReceipt("frame-1", id);
+    api({
+      receipt: () => {
+        throw httpError(503);
+      },
+    });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
+    expect(replBusy.value).toBe(false);
+    expect(pendingReplIdentity.value).toBeNull();
+  });
+
+  it("a reopened pending receipt does not take over a REPL already waiting for another submission (B2-5)", async () => {
+    const id = "f".repeat(32);
+    rememberReplReceipt("frame-1", id);
+    const other = { frame_id: "frame-1", client_request_id: "1".repeat(32), unconfirmed: true };
+    pendingReplIdentity.value = other;
+    api({ receipt: () => ({ admission_state: "pending" }) });
+    await reconcileReplReceipts("frame-1");
+    expect(pendingReplIdentity.value).toEqual(other);
+  });
 });
