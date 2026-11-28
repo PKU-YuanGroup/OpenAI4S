@@ -849,7 +849,8 @@ def test_capture_finalizes_provenance_version_without_duplicating_it(tmp_path):
         filename=source.name,
         content_type="text/plain",
         size_bytes=7,
-        checksum="source",
+        # The real digest: a read is tagged only when the live bytes verify.
+        checksum=hashlib.sha256(b"science").hexdigest(),
         frame_id=harness.frame_id,
         project_id="default",
     )
@@ -947,7 +948,8 @@ def test_explicit_save_merges_provenance_and_capture_into_one_complete_version(
         filename=source.name,
         content_type="text/plain",
         size_bytes=7,
-        checksum="source",
+        # The real digest: a read is tagged only when the live bytes verify.
+        checksum=hashlib.sha256(b"science").hexdigest(),
         frame_id=harness.frame_id,
         project_id="default",
     )

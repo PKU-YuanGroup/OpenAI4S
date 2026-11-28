@@ -1632,3 +1632,78 @@ def test_p03_a_real_cell_links_its_unchanged_reads_and_not_its_rewrites(tmp_path
         assert recorded["files_read"] == second["files_read"]
     finally:
         runner.close()
+
+
+@pytest.mark.parametrize("reverted", [False, True], ids=["head", "reverted"])
+def test_p03_real_object_provenance_tags_only_the_bytes_a_read_saw(tmp_path, reverted):
+    """``open().read()`` -> ``open('w').write()`` in a real kernel (D1).
+
+    The provenance hooks resolve the read when it happens and the write
+    reports it through ``host.prov_record``, independent of the binder. After
+    a checkpoint revert the file holds V1's bytes while V2 is still the newest
+    row at the path: that read must not be tagged V2. Without the revert it is
+    V2, and the overwrite links to exactly V2.
+    """
+
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        llm=LLMConfig(provider="deepseek", api_key="test-key"),
+    )
+    runner = gateway_mod.SessionRunner(cfg, _Hub(), start_idle_sweeper=False)
+    try:
+        fid = runner.store.new_frame(kind="turn", project_id="default", status="ready")
+        st = runner._state(fid, "default")  # noqa: SLF001
+        cas = WorkspaceCAS(tmp_path / "cas")
+
+        def run(code, execution_id):
+            with runner._session_execution(  # noqa: SLF001
+                st,
+                owner="agent",
+                owner_id=execution_id,
+                execution_id=execution_id,
+                language="python",
+                reason="P0-3 object provenance",
+            ):
+                info = runner._execute_and_log(  # noqa: SLF001
+                    st, code, "agent", lambda event: None
+                )
+            assert info["result"].get("error") is None, info["result"]
+            return info, {item["filename"]: item for item in info["saved"]}
+
+        _one, made_v1 = run("open('a.csv', 'w').write('v\\n1\\n')", "agent-1")
+        tree_v1 = cas.capture(st.workspace)["tree_id"]
+        _two, made_v2 = run("open('a.csv', 'w').write('v\\n1\\n2\\n')", "agent-2")
+        v1, v2 = made_v1["a.csv"]["version_id"], made_v2["a.csv"]["version_id"]
+        if reverted:
+            tree_v2 = cas.capture(st.workspace)["tree_id"]
+            applied = cas.restore(tree_v1, st.workspace, baseline_tree_id=tree_v2)
+            assert applied["applied"] is True
+            assert (st.workspace / "a.csv").read_text() == "v\n1\n"
+
+        # The provenance writer reports when the handle closes.
+        third, wrote = run(
+            "with open('a.csv') as handle:\n"
+            "    text = handle.read()\n"
+            "with open('a.csv', 'w') as handle:\n"
+            "    handle.write(text + '3\\n')\n"
+            "with open('b.csv', 'w') as handle:\n"
+            "    handle.write(text)\n",
+            "agent-3",
+        )
+
+        cell_id = third["cell_id"]
+        assert third["files_read"] == ["a.csv"]
+        expected = set() if reverted else {v2}
+        for name in ("a.csv", "b.csv"):
+            inputs = {
+                row["version_id"]
+                for row in runner.store.lineage_inputs(
+                    wrote[name]["version_id"], producing_cell_id=cell_id
+                )
+            }
+            assert inputs == expected, name
+            assert v2 not in inputs or not reverted
+        assert runner.store.lineage_inputs(v1) == []
+        assert runner.store.lineage_inputs(v2) == []
+    finally:
+        runner.close()

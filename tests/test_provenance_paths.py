@@ -1,5 +1,6 @@
 """Kernel-side filesystem identity contracts for object provenance."""
 
+import hashlib
 from pathlib import Path
 
 from openai4s.config import Config, LLMConfig
@@ -158,7 +159,8 @@ def test_real_kernel_tracks_relative_read_to_nested_relative_write(tmp_path):
         filename="input.txt",
         content_type="text/plain",
         size_bytes=7,
-        checksum="source-checksum",
+        # The real digest: a read is tagged only when the live bytes verify.
+        checksum=hashlib.sha256(b"science").hexdigest(),
         frame_id=frame_id,
         project_id="default",
     )
