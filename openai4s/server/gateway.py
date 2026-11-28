@@ -13598,12 +13598,12 @@ class SessionRunner:
         )
         # P0-2 (D1): a receipted manual Cell's exact evidence that it ran, and
         # where the execution log has it. Best-effort; never fails the Cell.
+        # By the ticket, not its execution id: only the receipt's own ticket
+        # links it, never a legacy one reusing that id (review finding B1-2).
         try:
             ticket = self.executions.current(st.root_frame_id)
             if ticket is not None and ticket.owner.kind == repl_receipts.OWNER_KIND:
-                self.repl_receipts.link_cell(
-                    st.root_frame_id, ticket.execution_id, cell_id
-                )
+                self.repl_receipts.link_cell(st.root_frame_id, ticket, cell_id)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         return attempt["attempt_id"]
@@ -14572,6 +14572,9 @@ class SessionRunner:
             # cannot be recorded aborts the unstarted job like a failed start.
             if on_admitted is not None:
                 on_admitted(job)
+                # The receipt now names this job; only this ticket's Cell may
+                # write its Cell link (review finding B1-2).
+                self.repl_receipts.bind_ticket(ticket, job)
             thread = threading.Thread(
                 target=carry_context(target),
                 name=f"openai4s-repl-{root_frame_id}",

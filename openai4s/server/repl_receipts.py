@@ -10,15 +10,17 @@ The plain-message receipt operations sit on `SessionRunner` itself
 (`claim_message_receipt` .. `message_receipt`), because they were written
 there first. These are the same five operations for manual Cells, kept out of
 the gateway facade: the runner owns one instance (``runner.repl_receipts``)
-and reads nothing from it but the Cell link and the admission-time branch
-check. The store-side rules -- states, compare-and-set transitions, how a
-``pending`` row is read -- are the ones in
-:mod:`openai4s.storage.repl_admissions`.
+and calls nothing on it but the Cell link -- bound to the receipt's own
+ticket when it is queued -- and the admission-time branch check. The
+store-side rules -- states, compare-and-set transitions, how a ``pending``
+row is read -- are the ones in :mod:`openai4s.storage.repl_admissions`.
 """
 
 from __future__ import annotations
 
+import threading
 import traceback
+import weakref
 from typing import Any
 
 from openai4s.server.errors import GatewayError, error_code_for
@@ -52,6 +54,15 @@ class ReplReceipts:
         #: This daemon's own record of the receipts it is claiming, and of
         #: any outcome whose durable write failed. Per process on purpose.
         self.local = receipts.LocalOutcomes()
+        #: The job each receipted ticket was correlated to, keyed by the
+        #: ticket object itself: the only ticket whose Cell may write that
+        #: receipt's Cell link. A legacy request that reuses a receipted
+        #: execution id holds another ticket, and a previous daemon's tickets
+        #: are not here at all. Weak, so an entry never outlives its ticket.
+        self._ticket_jobs: weakref.WeakKeyDictionary[Any, str] = (
+            weakref.WeakKeyDictionary()
+        )
+        self._ticket_jobs_lock = threading.Lock()
 
     @property
     def _repository(self) -> receipts.ReplAdmissionRepository:
@@ -220,19 +231,36 @@ class ReplReceipts:
             "updated_at": row.get("updated_at"),
         }
 
+    def bind_ticket(self, ticket: Any, job: Any) -> None:
+        """This ticket's Cell, and only it, may link the receipt ``job`` names.
+
+        Called by `submit_repl` once the receipt's correlation to ``job`` is
+        durable and before the worker starts, the one place that holds both.
+        """
+        with self._ticket_jobs_lock:
+            self._ticket_jobs[ticket] = str(job.job_id)
+
     def link_cell(
-        self, root_frame_id: str, execution_id: str, producing_cell_id: str
+        self, root_frame_id: str, ticket: Any, producing_cell_id: str
     ) -> None:
         """Record the Cell a receipted execution produced. Never raises.
 
-        Best-effort by design: the Cell is already running, and losing the
-        link costs a restarted daemon its exact evidence (the row reads
+        ``ticket`` is the one the Cell runs under; a ticket no receipt was
+        bound to (`bind_ticket`) links nothing, whatever execution id it
+        names. Best-effort by design: the Cell is already running, and losing
+        the link costs a restarted daemon its exact evidence (the row reads
         ``indeterminate`` there) rather than costing the user their Cell.
         """
         try:
+            with self._ticket_jobs_lock:
+                job_id = self._ticket_jobs.get(ticket)
+            if job_id is None:
+                return
             self._repository.link_cell(
                 root_frame_id=root_frame_id,
-                execution_id=execution_id,
+                execution_id=ticket.execution_id,
+                job_id=job_id,
+                daemon_instance=self._instance(),
                 producing_cell_id=producing_cell_id,
             )
         except Exception:  # noqa: BLE001 - never fail a running Cell

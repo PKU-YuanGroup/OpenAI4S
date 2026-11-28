@@ -943,21 +943,39 @@ def test_the_cell_link_is_written_once_and_never_on_a_refused_or_foreign_row(
         }
         _claim(repo, fid, key["client_request_id"])
         assert repo.correlate(**key, job_id="job-1", execution_id="repl-link")
+        own = {"job_id": "job-1", "daemon_instance": "d1"}
         # Another session's Cell with the same execution id matches nothing.
         assert not repo.link_cell(
-            root_frame_id=other, execution_id="repl-link", producing_cell_id="c-x"
+            root_frame_id=other,
+            execution_id="repl-link",
+            **own,
+            producing_cell_id="c-x",
         )
+        # Nor does another job's, or another daemon's (review finding B1-2):
+        # a legacy request chooses its own execution id, so the id alone
+        # does not say whose Cell this is.
+        for foreign in ({"job_id": "job-other"}, {"daemon_instance": "d2"}):
+            assert not repo.link_cell(
+                root_frame_id=fid,
+                execution_id="repl-link",
+                **{**own, **foreign},
+                producing_cell_id="c-y",
+            )
+        assert repo.get(**key)["producing_cell_id"] is None
         assert repo.link_cell(
-            root_frame_id=fid, execution_id="repl-link", producing_cell_id="c-1"
+            root_frame_id=fid, execution_id="repl-link", **own, producing_cell_id="c-1"
         )
         # A second Cell on the same ticket does not re-point it.
         assert not repo.link_cell(
-            root_frame_id=fid, execution_id="repl-link", producing_cell_id="c-2"
+            root_frame_id=fid, execution_id="repl-link", **own, producing_cell_id="c-2"
         )
         assert repo.get(**key)["producing_cell_id"] == "c-1"
         # A legacy ticket has no receipt at all.
         assert not repo.link_cell(
-            root_frame_id=fid, execution_id="repl-legacy", producing_cell_id="c-3"
+            root_frame_id=fid,
+            execution_id="repl-legacy",
+            **own,
+            producing_cell_id="c-3",
         )
 
         refused = {**key, "client_request_id": _crid("link-refused")}
@@ -965,7 +983,11 @@ def test_the_cell_link_is_written_once_and_never_on_a_refused_or_foreign_row(
         assert repo.correlate(**refused, job_id="job-2", execution_id="repl-gone")
         assert repo.refuse(**refused, code="worker_not_started", status=500)
         assert not repo.link_cell(
-            root_frame_id=fid, execution_id="repl-gone", producing_cell_id="c-4"
+            root_frame_id=fid,
+            execution_id="repl-gone",
+            job_id="job-2",
+            daemon_instance="d1",
+            producing_cell_id="c-4",
         )
         assert repo.get(**refused)["producing_cell_id"] is None
     finally:
@@ -1273,7 +1295,10 @@ class _count_runs:
 
     Only `run_repl` is replaced -- the route, the receipt, the ticket and the
     worker thread are all real -- so a count of one is the side-effect count
-    the receipt exists to bound.
+    the receipt exists to bound. A test using it is `stubbed_backend`: the
+    stand-in never allocates a Cell, so every receipt it leaves has a null
+    `producing_cell_id`, which the response capture must not freeze as the
+    route's shape (review finding X-1).
     """
 
     def __init__(self, client):
@@ -1646,6 +1671,7 @@ def _fork_branch(client):
     )["branch_id"]
 
 
+@pytest.mark.stubbed_backend
 def test_a_branch_switch_before_the_cell_is_queued_refuses_it(repl_client):
     """The branch is frozen at the claim. An activation that lands between
     the claim and the queue would otherwise run the Cell on the other branch
@@ -1679,6 +1705,7 @@ def test_a_branch_switch_before_the_cell_is_queued_refuses_it(repl_client):
     assert _user_repl_tickets(client) == []
 
 
+@pytest.mark.stubbed_backend
 def test_a_replay_after_a_branch_switch_keeps_the_original_receipt(repl_client):
     client = repl_client
     runs = _count_runs(client)
@@ -1706,6 +1733,7 @@ def test_a_replay_after_a_branch_switch_keeps_the_original_receipt(repl_client):
         runs.stop()
 
 
+@pytest.mark.stubbed_backend
 def test_a_cell_queued_behind_a_branch_activation_is_cancelled_not_run(
     repl_client,
 ):
@@ -1770,6 +1798,7 @@ def test_a_cell_queued_behind_a_branch_activation_is_cancelled_not_run(
     assert client.store.active_session_branch(client.frame_id) == other
 
 
+@pytest.mark.stubbed_backend
 def test_an_r_cell_replayed_after_a_lost_answer_runs_once(repl_client):
     """R's at-most-once, by count: the browser job has no R, so the side
     effect is counted here, behind the real route, receipt and worker."""
@@ -1804,6 +1833,7 @@ def test_an_r_cell_replayed_after_a_lost_answer_runs_once(repl_client):
         runs.stop()
 
 
+@pytest.mark.stubbed_backend
 def test_a_cell_whose_accepted_write_failed_still_runs_exactly_once(
     repl_client, monkeypatch
 ):
@@ -1846,6 +1876,7 @@ def test_a_cell_whose_accepted_write_failed_still_runs_exactly_once(
     assert receipt["execution_id"] == first["execution_id"]
 
 
+@pytest.mark.stubbed_backend
 def test_a_cell_that_ran_is_linked_and_reads_accepted_after_a_restart(
     repl_client, monkeypatch
 ):
@@ -1935,6 +1966,115 @@ def test_a_previous_daemons_receipt_is_indeterminate_or_never_started(
     assert client.row(correlated)["state"] == "pending", "reading rewrote the row"
 
 
+def _cells_with_source(client, source):
+    status, log = client.call("GET", f"/frames/{client.frame_id}/execution-log")
+    assert status == 200, log
+    return [entry for entry in log["entries"] if entry.get("source") == source]
+
+
+@pytest.mark.parametrize(
+    "claimed_by",
+    ["daemon-before-the-restart", "this daemon"],
+    ids=["a previous daemon's receipt", "this daemon's receipt"],
+)
+def test_a_legacy_cell_reusing_a_receipted_execution_id_never_links_it(
+    repl_client, claimed_by
+):
+    """Review finding B1-2. The Cell link is exact evidence that a receipt's
+    Cell ran, and it is where a client goes for that Cell's result, so only
+    the receipt's own ticket may write it. A legacy request still names its
+    own execution id, and the coordinator refuses a reused one only while
+    this process remembers it -- after a restart nothing does. Matched by
+    execution id alone, the legacy Cell's id was written onto the old
+    receipt: an `indeterminate` row read `accepted`, and an accepted Cell
+    that never ran named someone else's code as its result."""
+    client = repl_client
+    repo = client.store.repl_admissions
+    previous = claimed_by != "this daemon"
+    crid = _crid("reused-execution-id-" + claimed_by)
+    reused = "repl-" + "ab" * 16
+    key = {"root_frame_id": client.frame_id, "initiator": "", "client_request_id": crid}
+    created, _row = repo.claim(
+        **key,
+        request_digest=repl_receipts.request_digest(
+            code="original = 1", language="python"
+        ),
+        language="python",
+        branch_id=client.store.active_session_branch(client.frame_id),
+        daemon_instance=(
+            claimed_by if previous else str(client.runner._owner_instance_id)
+        ),
+    )
+    assert created
+    assert repo.correlate(**key, job_id="job-receipted", execution_id=reused)
+    if not previous:
+        # Its worker started, and it was cancelled while it was queued: this
+        # daemon's receipt for a Cell that never ran.
+        assert repo.accept(**key, job_id="job-receipted")
+    expected = "indeterminate" if previous else "accepted"
+    status, before = client.receipt(crid)
+    assert status == 200 and before["admission_state"] == expected, before
+    assert before["producing_cell_id"] is None
+
+    status, legacy = client.execute("reused_id = 2", execution_id=reused)
+    assert status == 202 and legacy["execution_id"] == reused, (status, legacy)
+    _drain_jobs(client)
+    assert len(_cells_with_source(client, "reused_id = 2")) == 1, "it never ran"
+
+    status, after = client.receipt(crid)
+    assert status == 200, after
+    assert after["admission_state"] == expected, after
+    assert after["producing_cell_id"] is None, "another Cell was linked to it"
+    assert client.row(crid)["producing_cell_id"] is None
+
+    # This daemon's own receipted Cell is still linked.
+    mine = _crid("own-receipted-cell-" + claimed_by)
+    status, own = client.execute("own_cell = 3", client_request_id=mine)
+    assert status == 202, own
+    _drain_jobs(client)
+    cells = _cells_with_source(client, "own_cell = 3")
+    assert len(cells) == 1, cells
+    status, receipt = client.receipt(mine)
+    assert status == 200 and receipt["admission_state"] == "accepted", receipt
+    assert receipt["producing_cell_id"] == cells[0]["producing_cell_id"]
+
+
+def test_a_replay_after_the_cell_ran_names_the_cell_the_execution_log_has(
+    repl_client,
+):
+    """Review finding X-1, and deliberately unstubbed: the response capture
+    freezes only what the suite's requests return. A replay of a key whose
+    Cell already ran -- the workbench's own recovery after a lost 202 or a
+    reload -- answers that Cell's `producing_cell_id`, a string. The tests
+    that stand in for the kernel never allocate a Cell, so without this one
+    the captured `POST kernel/execute` shape said the field is always null."""
+    client = repl_client
+    code = "replayed_answer = 6 * 7"
+    crid = _crid("replay-after-the-cell-ran")
+    status, first = client.execute(code, client_request_id=crid)
+    assert status == 202, first
+    _drain_jobs(client)
+    assert client.runner._jobs[first["job_id"]].result["status"] == "completed"
+    cells = _cells_with_source(client, code)
+    assert len(cells) == 1, cells
+    cell_id = cells[0]["producing_cell_id"]
+    assert isinstance(cell_id, str) and cell_id, cells
+
+    status, receipt = client.receipt(crid)
+    assert status == 200 and receipt["admission_state"] == "accepted", receipt
+    assert receipt["producing_cell_id"] == cell_id
+
+    status, replay = client.execute(code, client_request_id=crid)
+    assert status == 202, (status, replay)
+    assert replay["replayed"] is True
+    assert replay["status"] == replay["admission_state"] == "accepted"
+    assert replay["execution_id"] == first["execution_id"]
+    assert replay["producing_cell_id"] == cell_id
+    assert replay["queue_position"] is None, "a finished Cell is not queued"
+    _drain_jobs(client)
+    assert len(_cells_with_source(client, code)) == 1, "the replay ran it again"
+
+
 def test_a_receipt_this_daemon_is_still_claiming_reads_pending(repl_client):
     client = repl_client
     crid = _crid("in-flight")
@@ -1951,6 +2091,7 @@ def test_a_receipt_this_daemon_is_still_claiming_reads_pending(repl_client):
     assert status == 200 and receipt["admission_state"] == "pending", receipt
 
 
+@pytest.mark.stubbed_backend
 def test_an_unstartable_cell_worker_is_recorded_as_a_refusal(repl_client, monkeypatch):
     client = repl_client
     runs = _count_runs(client)
@@ -1979,6 +2120,7 @@ def test_an_unstartable_cell_worker_is_recorded_as_a_refusal(repl_client, monkey
     assert not client.runner.is_running(client.frame_id)
 
 
+@pytest.mark.stubbed_backend
 @pytest.mark.parametrize(
     "fault",
     ["raise", "false"],
@@ -2010,6 +2152,7 @@ def test_a_correlation_failure_is_a_refusal_and_never_starts_the_cell(
     assert _user_repl_tickets(client) == []
 
 
+@pytest.mark.stubbed_backend
 def test_only_the_initiator_who_still_controls_the_session_reads_its_receipt(
     tmp_path, monkeypatch
 ):
