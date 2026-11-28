@@ -933,6 +933,13 @@ def _restamp(path, second):
 
 @pytest.fixture
 def ctime_mode(monkeypatch):
+    """Choose the override; ``authoritative`` also needs a kernel-owned ctime.
+
+    The memo is kept only on a filesystem ``ctime_is_kernel_owned`` vouches
+    for, looked up for real here: the test host's temp directory, ext4 on the
+    CI runners and APFS on macOS.
+    """
+
     from openai4s.server.artifacts import CONTENT_FINGERPRINT_ENV
 
     def choose(authoritative):
@@ -1067,6 +1074,72 @@ def test_prov_resolve_path_hashes_every_read_where_ctime_is_not_authoritative(
         for _ in range(3):
             assert service.provenance_resolve_path(live) == first["version_id"]
         assert len(calls) == 3
+    finally:
+        store.close()
+
+
+def _workspace_mounted_as(monkeypatch, workspace, fstype):
+    """Put the workspace on one macOS mount of ``fstype``, on any test host."""
+
+    import openai4s.server.artifacts as artifacts_mod
+
+    table = ((os.path.realpath(workspace), fstype),)
+    kernel_owned = artifacts_mod._KERNEL_CTIME_FSTYPES["darwin"]
+    monkeypatch.setattr(
+        artifacts_mod, "_platform_mounts", lambda: (table, kernel_owned)
+    )
+
+
+@pytest.mark.parametrize(
+    "override, fstype, hashes",
+    [
+        (None, "msdos", 2),
+        ("0", "msdos", 2),
+        ("0", "exfat", 2),
+        ("0", "apfs", 1),
+    ],
+    ids=["fat-defaults", "fat-metadata", "exfat-metadata", "apfs-metadata"],
+)
+def test_prov_resolve_path_keeps_a_digest_only_where_the_kernel_owns_the_ctime(
+    tmp_path, monkeypatch, override, fstype, hashes
+):
+    """Review finding C-8: FAT's ctime is its mtime, so the memo key is blind.
+
+    macOS reports a FAT or exFAT mtime as the ctime, so a same-size rewrite
+    whose mtime was put back kept the whole key, and under production
+    defaults the read was answered from the memo with a version whose bytes
+    the file no longer held. Off a filesystem whose kernel owns the ctime
+    every read hashes again, as before the memo; the override that lets the
+    capture trust metadata does not change that.
+    """
+
+    from openai4s.server.artifacts import CONTENT_FINGERPRINT_ENV
+
+    if override is None:
+        monkeypatch.delenv(CONTENT_FINGERPRINT_ENV, raising=False)
+    else:
+        monkeypatch.setenv(CONTENT_FINGERPRINT_ENV, override)
+    _settled(monkeypatch)
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    _workspace_mounted_as(monkeypatch, workspace, fstype)
+    source = workspace / "series.csv"
+    try:
+        source.write_bytes(b"t,y\n0,1\n")
+        first = service.save_artifact({"path": source.name})
+        live = str(source.resolve())
+        calls = _counted_live_hashes(monkeypatch)
+
+        for _ in range(2):
+            assert service.provenance_resolve_path(live) == first["version_id"]
+        assert len(calls) == hashes
+        if hashes == 2:
+            before = os.stat(live)
+            source.write_bytes(b"t,y\n0,2\n")
+            os.utime(live, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert service.provenance_resolve_path(live) is None
+            assert len(calls) == 3
     finally:
         store.close()
 
