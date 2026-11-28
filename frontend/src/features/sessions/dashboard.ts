@@ -433,13 +433,20 @@ function dashRunningRows(frames: SessionLike[]): SessionLike[] {
   return dashRunningRead ? _dashRunning : runningDashboardFrames(frames);
 }
 
-function runningKey(): string {
+/**
+ * The running set as a comparable key, or null while no running read has
+ * succeeded. Unread is not empty: the first read that answers replaces the
+ * history rows' own flag, so it is a change even when it lists nothing --
+ * keyed "" both ways, a session the fallback showed as running kept its
+ * project badge and stayed out of Recent after it ended.
+ */
+function runningKey(): string | null {
   return dashRunningRead
     ? _dashRunning
         .map((f) => f.id || "")
         .sort()
         .join("\u0000")
-    : "";
+    : null;
 }
 
 /** Tests: forget what the dashboard's reads returned. */
