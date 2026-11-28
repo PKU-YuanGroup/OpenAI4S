@@ -134,12 +134,12 @@ describe("the running badge across repaints", () => {
     await loadDashboard();
     expect(badges(dom["#dash-projects"]!)).toEqual(["1"]);
 
-    // The session finishes; the 4s poll sees it gone.
+    // The session finishes; the 4s poll sees it gone and repaints the card
+    // itself (nothing else here repaints it).
     vi.mocked(api).mockImplementation((path: string) =>
       Promise.resolve(path.startsWith("/frames") ? { frames: [] } : projectPage) as never,
     );
     await refreshDashRunning();
-    renderDashProjects();
     expect(badges(dom["#dash-projects"]!)).toEqual([]);
   });
 
