@@ -20,6 +20,8 @@ ordinary, so ordering by it alone leaves ties undefined and lets a cursor land
 inside one.
 """
 
+import re
+
 import pytest
 
 from openai4s.config import Config
@@ -323,7 +325,12 @@ def test_the_candidate_query_reads_by_primary_key(store, recorded, project, view
     plan = " | ".join(
         str(row[-1]) for row in store._conn.execute("EXPLAIN QUERY PLAN " + sql, params)
     )
-    assert "SEARCH frames USING INDEX sqlite_autoindex_frames_1" in plan, plan
+    # SQLite before 3.36 spells it "SEARCH TABLE frames"; CI's py3.14 job uses
+    # the runner's own libsqlite3.
+    assert re.search(
+        r"SEARCH (TABLE )?frames USING (COVERING )?INDEX sqlite_autoindex_frames_1",
+        plan,
+    ), plan
     assert "ix_frames_parent" not in plan, plan
     assert "ix_frames_project" not in plan, plan
 
