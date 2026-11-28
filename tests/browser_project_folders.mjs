@@ -22,6 +22,8 @@ const errors = [];
 page.on("pageerror", (error) => errors.push(String(error)));
 let projectId;
 let emptyProjectId;
+let importProjectId;
+let firstProjectId;
 const api = async (route, method = "GET", data) => {
   const response = await page.request.fetch(new URL(`/api/v1${route}`, baseUrl).toString(), {
     method, data, timeout: 90000,
@@ -55,8 +57,10 @@ try {
   await page.locator("#proj-menu .proj-item").filter({ hasText: /Project files|项目文件/ }).click();
   await page.locator("#modal .project-folder-entry").filter({ hasText: "nested/" }).click();
   await page.locator("#modal .project-folder-entry").filter({ hasText: "measurements.csv" }).click();
-  await page.locator(".project-file-preview").waitFor();
-  assert.equal(await page.locator(".project-file-preview").textContent(), csv);
+  // ART-3 draws a project CSV as the viewer's sheet, not as raw text.
+  await page.locator("#modal table.sheet").waitFor();
+  assert.deepEqual(await page.locator("#modal table.sheet th").allTextContents(), ["group", "value"]);
+  assert.deepEqual(await page.locator("#modal table.sheet td").allTextContents(), ["a", "2", "a", "4", "b", "10"]);
   await page.locator("#modal .project-folder-input").fill("");
   await page.locator("#modal .project-folder-input").press("Enter");
   await page.locator("#modal .project-folder-entry").filter({ hasText: "notes.html" }).click();
@@ -191,8 +195,169 @@ try {
   await page.locator(".project-history-session").filter({ hasText: /[1-9][0-9]* (?:cells|个单元)/ }).first().locator("button").click();
   await page.locator(".project-history-revision").waitFor();
   assert.equal(await page.locator(".project-history-continue button").count(), 0);
+
+  // P0-1: Import and view goes to the session open at the click. While the
+  // raw read is held, Back takes the page to another project's session under
+  // the still-open dialog: nothing may be sent anywhere. From the session it
+  // is for, the same click imports there and opens the returned Artifact. And
+  // once the bytes are handed over, Back no longer moves them, and the other
+  // project's view opens no viewer.
+  const otherProjectId = projectId;
+  const otherFrame = await page.evaluate(() => window.S.currentId);
+  // The other session has a file of the name imported below: ART-3 opened
+  // whichever row of the list on screen carried that name.
+  await api("/uploads", "POST", {
+    filename: "handed.csv", content_base64: Buffer.from("other,1\n").toString("base64"),
+    project_id: otherProjectId, frame_id: otherFrame,
+  });
+  const importSource = path.join(fixture, "import-source");
+  fs.mkdirSync(importSource);
+  fs.writeFileSync(path.join(importSource, "plate.csv"), "well,od\nA1,0.12\n");
+  fs.writeFileSync(path.join(importSource, "handed.csv"), "well,od\nB1,0.50\n");
+  importProjectId = (await api("/projects", "POST", { name: "Import destination test", folder_path: importSource })).project_id;
+  const importFrame = (await api("/frames", "POST", { project_id: importProjectId })).id;
+  const sessionShown = (fid) => waitUntil(`session ${fid} on screen`, () => page.evaluate((f) => window.S?.currentId === f, fid));
+  const openFromPage = async (fid, pid) => {
+    await page.evaluate(([f, p]) => window.openConversation(f, p), [fid, pid]);
+    await sessionShown(fid);
+  };
+  await page.goto(new URL(`/projects/${importProjectId}/frames/${importFrame}`, baseUrl).toString());
+  await sessionShown(importFrame);
+  // Same-document history entries, so Back below is a popstate under the dialog.
+  await openFromPage(otherFrame, otherProjectId);
+  await openFromPage(importFrame, importProjectId);
+  const isRawRead = (url) => url.pathname === `/api/v1/projects/${importProjectId}/file` && url.searchParams.get("raw") === "1";
+  const isUpload = (url) => url.pathname === "/api/v1/uploads";
+  const uploadPosts = [];
+  const rawReads = [];
+  const abortedReads = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "POST" && isUpload(url)) uploadPosts.push(request.postDataJSON());
+    if (isRawRead(url)) rawReads.push(url.searchParams.get("path"));
+  });
+  page.on("requestfailed", (request) => {
+    if (isRawRead(new URL(request.url()))) abortedReads.push(request.failure()?.errorText || "failed");
+  });
+  const artifactNames = async (fid) => {
+    const listed = await api(`/frames/${fid}/artifacts`);
+    return (listed.artifacts || listed).map((row) => row.filename);
+  };
+  const openImportDialog = async (name) => {
+    await page.locator("#proj-btn").click();
+    await page.locator("#proj-menu .proj-item").filter({ hasText: /Project files|项目文件/ }).click();
+    await page.locator("#modal .project-folder-entry").filter({ hasText: name }).click();
+    await page.locator("#modal table.sheet").waitFor();
+  };
+  const importButton = page.locator("#modal button").filter({ hasText: /^(Import and view|导入并查看)$/ });
+  const importStatus = page.locator("#modal .project-folder-note[role=status]");
+  const uploadAnswer = () => page.waitForResponse((response) => response.request().method() === "POST" && isUpload(new URL(response.url())));
+
+  // Before the hand-over: Back to another project's session sends nothing.
+  await openImportDialog("plate.csv");
+  const heldReads = [];
+  const holdRead = (route) => { heldReads.push(route); };
+  await page.route(isRawRead, holdRead);
+  await importButton.click();
+  await waitUntil("raw read held", async () => heldReads.length === 1);
+  await page.goBack({ waitUntil: "commit" });
+  await sessionShown(otherFrame);
+  assert.equal(await page.locator("#modal").isVisible(), true, "Back leaves the dialog open");
+  await heldReads[0].continue().catch(() => {}); // the page already aborted it
+  // Settled either way: the dialog says nothing was imported, or an upload went out.
+  const cancelled = importStatus.filter({ hasText: /Nothing was imported|没有导入/ });
+  await waitUntil("import settled", async () => uploadPosts.length > 0 || await cancelled.count() > 0);
+  assert.deepEqual(uploadPosts.map((body) => body.frame_id), [],
+    `nothing is sent to any session (the other project's is ${otherFrame}, the import's ${importFrame})`);
+  await cancelled.waitFor();
+  await waitUntil("raw read aborted", async () => abortedReads.length === 1);
+  assert.equal(await page.locator("#composer-attachments .msg-ref-chip").count(), 0);
+  assert.ok(!(await artifactNames(otherFrame)).includes("plate.csv"));
+  assert.ok(!(await artifactNames(importFrame)).includes("plate.csv"));
+  // This project's dialog over another project's session refuses at the click.
+  await importButton.click();
+  await importStatus.filter({ hasText: /belongs to the project|属于项目/ }).waitFor();
+  assert.deepEqual(rawReads, ["plate.csv"]);
+  assert.deepEqual(uploadPosts, []);
+  await page.unroute(isRawRead, holdRead);
+
+  // From the session it is for: imported there, and the viewer opens on the returned Artifact.
+  await page.goForward({ waitUntil: "commit" });
+  await sessionShown(importFrame);
+  const plateAnswer = uploadAnswer();
+  await importButton.click();
+  const plate = await (await plateAnswer).json();
+  assert.deepEqual(uploadPosts.map((body) => [body.frame_id, body.filename]), [[importFrame, "plate.csv"]]);
+  await page.locator("#modal").waitFor({ state: "hidden" });
+  await waitUntil("viewer on the imported Artifact", () => page.evaluate((id) => window.S?.dockArtifact?.id === id, plate.artifact_id));
+  assert.equal(await page.evaluate(() => window.S.dockArtifact.filename), "plate.csv");
+
+  // After the hand-over: Back while the upload is in flight keeps it in the
+  // session it was sent to, and the other project's view opens no viewer.
+  await openImportDialog("handed.csv");
+  const heldUploads = [];
+  const holdUpload = (route) => { heldUploads.push(route); };
+  await page.route(isUpload, holdUpload);
+  await importButton.click();
+  await waitUntil("upload held", async () => heldUploads.length === 1);
+  await page.goBack({ waitUntil: "commit" });
+  await sessionShown(otherFrame);
+  const handedAnswer = uploadAnswer();
+  await heldUploads[0].continue();
+  const handed = await (await handedAnswer).json();
+  await page.unroute(isUpload, holdUpload);
+  assert.deepEqual(uploadPosts.map((body) => [body.frame_id, body.filename]), [[importFrame, "plate.csv"], [importFrame, "handed.csv"]]);
+  // The dialog closes once the import has finished; only then is "no viewer" a result.
+  await page.locator("#modal").waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.S.currentId), otherFrame);
+  const openedHere = await page.evaluate(() =>
+    [window.S.dockArtifact, ...(window.S.openTabs || [])].filter(Boolean).map((row) => `${row.id} ${row.filename}`));
+  assert.ok(!openedHere.some((row) => row.endsWith(" handed.csv")), `no viewer opens in the other view: ${JSON.stringify(openedHere)}`);
+  const rowIds = async (fid) => {
+    const listed = await api(`/frames/${fid}/artifacts`);
+    return (listed.artifacts || listed).map((row) => row.id);
+  };
+  assert.ok((await rowIds(importFrame)).includes(handed.artifact_id));
+  assert.ok(!(await rowIds(otherFrame)).includes(handed.artifact_id));
+
+  // An open project with no session (its first session could not be
+  // created): the import creates one through the upload's own flight, the
+  // workbench opens it, and the viewer opens there on the returned Artifact.
+  const firstSource = path.join(fixture, "import-first");
+  fs.mkdirSync(firstSource);
+  fs.writeFileSync(path.join(firstSource, "first.csv"), "well,od\nC1,0.90\n");
+  firstProjectId = (await api("/projects", "POST", { name: "Import first session test", folder_path: firstSource })).project_id;
+  const isFrames = (url) => url.pathname === "/api/v1/frames";
+  let refusedFirst = false;
+  const refuseFirst = async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    refusedFirst = true;
+    await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "injected session creation failure" }) });
+  };
+  await page.route(isFrames, refuseFirst);
+  await page.goto(new URL(`/projects/${firstProjectId}`, baseUrl).toString());
+  await waitUntil("empty project open without a session", async () => refusedFirst
+    && await page.evaluate((pid) => window.S?.project === pid && !window.S.currentId, firstProjectId));
+  await page.unroute(isFrames, refuseFirst);
+  const createdFrames = [];
+  page.on("response", async (response) => {
+    if (response.request().method() === "POST" && isFrames(new URL(response.url())) && response.ok()) {
+      createdFrames.push((await response.json()).id);
+    }
+  });
+  await openImportDialog("first.csv");
+  const firstAnswer = uploadAnswer();
+  await importButton.click();
+  const firstStored = await (await firstAnswer).json();
+  await waitUntil("one session created for the import", async () => createdFrames.length === 1);
+  assert.equal(uploadPosts.at(-1).frame_id, createdFrames[0]);
+  await page.locator("#modal").waitFor({ state: "hidden" });
+  await sessionShown(createdFrames[0]);
+  await waitUntil("viewer on the imported Artifact in the new session", () => page.evaluate((id) => window.S?.dockArtifact?.id === id, firstStored.artifact_id));
+  assert.deepEqual(createdFrames.length, 1);
+
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ success: true, checks: ["folder picker", "project persistence", "nested preview", "secret and traversal refusal", "Python import and CSV analysis", "artifact output", "automatic local history", "history frontend and file versions", "failed project switch preserves context", "source and history survive project deletion", "relink preserves read-only archive"] }));
+  console.log(JSON.stringify({ success: true, checks: ["folder picker", "project persistence", "nested preview", "secret and traversal refusal", "Python import and CSV analysis", "artifact output", "automatic local history", "history frontend and file versions", "failed project switch preserves context", "source and history survive project deletion", "relink preserves read-only archive", "import aborted when Back leaves for another project", "import refused under another project", "import lands in its session and opens the returned Artifact", "handed-over import keeps its session, no viewer elsewhere", "import creates and opens an empty project's first session"] }));
 } catch (error) {
   console.error(JSON.stringify({
     folderPicker: await page.locator("#pm-folder-picker").textContent().catch(() => ""),
@@ -202,6 +367,8 @@ try {
   throw error;
 } finally {
   if (emptyProjectId) await api(`/projects/${emptyProjectId}`, "DELETE").catch(() => {});
+  if (importProjectId) await api(`/projects/${importProjectId}`, "DELETE").catch(() => {});
+  if (firstProjectId) await api(`/projects/${firstProjectId}`, "DELETE").catch(() => {});
   if (projectId) await api(`/projects/${projectId}`, "DELETE").catch(() => {});
   await browser.close();
   fs.rmSync(fixture, { recursive: true, force: true });

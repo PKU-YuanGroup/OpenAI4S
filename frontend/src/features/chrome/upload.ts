@@ -30,9 +30,26 @@ export interface UploadResult {
   frameId: string | null;
   /** The name the file was stored under (a "keep both" answer renames it). */
   filename: string;
+  /**
+   * The Artifact the bytes were stored as, as `/uploads` named it: a renamed
+   * file is a new Artifact, a replaced one a new version of the existing one.
+   * Absent when nothing was stored (skipped, failed) or the answer named none.
+   */
+  artifactId?: string;
   /** The person cancelled this file at the same-name prompt (UP-3); not a failure. */
   skipped?: boolean;
   error?: unknown;
+}
+
+/**
+ * Where an upload chosen now goes: the open session (null: none yet, so the
+ * project's first session is created for it) and its project. `uploadFiles`
+ * reads it once, at selection. A caller that must decide before it hands the
+ * files over -- the project-file import checks it after every await of its
+ * own -- reads the same pair through this, so the two cannot drift apart.
+ */
+export function uploadTarget(): { frameId: string | null; projectId: string | null } {
+  return { frameId: currentId.value || null, projectId: effProject() || project.value || null };
 }
 
 /** UP-3: the server's refusal of a taken name, which asks the person. */
@@ -327,8 +344,7 @@ export function uploadFiles(
 ): Promise<UploadResult[]> {
   const selected = files ? Array.from(files as ArrayLike<File>) : [];
   if (!selected.length) return Promise.resolve([]);
-  const frameId = currentId.value || null;
-  const projectId = effProject() || project.value || null;
+  const { frameId, projectId } = uploadTarget();
   // A deliberate retry supersedes a settled result for the same destination.
   // Otherwise yesterday's fast failure can block today's successful upload on
   // the next Enter even though the replacement bytes are already present.
@@ -411,11 +427,12 @@ export function uploadFiles(
         }
         const saved = outcome.saved;
         const stored = saved && typeof saved.filename === "string" && saved.filename ? saved.filename : file.name;
+        const artifactId = saved && typeof saved.artifact_id === "string" ? saved.artifact_id : "";
         settleAttachment(attachment, {
           ok: true,
           frameId: targetFrame,
           filename: stored,
-          artifactId: saved && typeof saved.artifact_id === "string" ? saved.artifact_id : "",
+          artifactId,
           // A new version of an existing file is not this upload's to delete.
           created: outcome.choice !== "version",
         });
@@ -428,7 +445,7 @@ export function uploadFiles(
         if (outcome.choice === "rename" && stored !== file.name) hint(uploadT("upload.renamed", file.name, stored));
         else if (outcome.choice === "version") hint(uploadT("upload.versioned", file.name));
         else if (!several) hint(t("upload.uploaded", file.name));
-        return { ok: true, frameId: targetFrame, filename: stored };
+        return { ok: true, frameId: targetFrame, filename: stored, ...(artifactId ? { artifactId } : {}) };
       } catch (error) {
         // FileReader can fail before the shared frame request settles. Wait for
         // that target only to bind the failure to the right composer; no bytes
