@@ -21,8 +21,10 @@ the two families cannot drift apart. What differs is the columns:
     binding and no request id.
 ``producing_cell_id``
     Written once, best-effort, when the Cell's durable attempt is allocated --
-    which happens only inside the admitted lease, after the worker started. It
-    is the one fact a later daemon can read as proof that the Cell ran, so a
+    which happens only inside the admitted lease, after the worker started --
+    and only by the receipt's own ticket (its job, in the daemon that claimed
+    it), never by another request naming the same execution id. It is the
+    one fact a later daemon can read as proof that the Cell ran, so a
     ``pending`` row carrying it reads ``accepted`` rather than
     ``indeterminate``, and it is how a client finds the Cell in
     `GET /frames/{fid}/execution-log` once it has left the queue.
@@ -292,27 +294,38 @@ class ReplAdmissionRepository:
             return bool(cursor.rowcount)
 
     def link_cell(
-        self, *, root_frame_id: str, execution_id: str, producing_cell_id: str
+        self,
+        *,
+        root_frame_id: str,
+        execution_id: str,
+        job_id: str,
+        daemon_instance: str,
+        producing_cell_id: str,
     ) -> bool:
         """Record the Cell the receipted execution produced. Once only.
 
-        Matched by the server-minted execution id, which is unique, and only
-        on a row that was never refused. A second Cell on the same ticket, or
-        a Cell on a ticket with no receipt at all (a legacy request), matches
-        nothing.
+        Matched to the receipt's own ticket: the execution id, the job its
+        correlation named, and the daemon that claimed it -- and only on a
+        row that was never refused. An execution id alone is not enough: a
+        legacy request still chooses its own, and the coordinator refuses a
+        reused one only while the process that saw it is alive, so a restart
+        let another Cell claim a previous daemon's receipt. A second Cell on
+        the same ticket, a legacy ticket, or another daemon's matches nothing.
         """
         root = _bounded("root_frame_id", root_frame_id)
         execution = _bounded("execution_id", execution_id)
+        job = _bounded("job_id", job_id)
+        instance = _bounded("daemon_instance", daemon_instance)
         cell = _bounded("producing_cell_id", producing_cell_id)
-        if not root or not execution or not cell:
+        if not root or not execution or not job or not instance or not cell:
             return False
         with self._lock:
             cursor = self._connection.execute(
                 "UPDATE repl_admissions SET producing_cell_id=?, updated_at=? "
-                "WHERE root_frame_id=? AND execution_id=? "
-                "AND producing_cell_id IS NULL "
+                "WHERE root_frame_id=? AND execution_id=? AND job_id=? "
+                "AND daemon_instance=? AND producing_cell_id IS NULL "
                 "AND state IN ('pending','accepted')",
-                (cell, self._clock_ms(), root, execution),
+                (cell, self._clock_ms(), root, execution, job, instance),
             )
             self._connection.commit()
             return bool(cursor.rowcount)
