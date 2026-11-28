@@ -106,6 +106,7 @@ def test_concrete_version_examples_match_the_tree_or_are_placeholders():
         r"verify_release_tag\.py v(\d+\.\d+\.\d+)",
         r"release_pipeline\.py --version (\d+\.\d+\.\d+)",
         r"openai4s-(\d+\.\d+\.\d+)-evidence\.zip",
+        r"OpenAI4S-(\d+\.\d+\.\d+)-windows-",
     )
     stale = [
         match.group(0)
@@ -117,6 +118,110 @@ def test_concrete_version_examples_match_the_tree_or_are_placeholders():
         f"docs/release-validation.md has version examples that are not "
         f"{version} and not a placeholder: {stale}"
     )
+
+
+# -- the pre-approval Windows host acceptance (P1-4) ---------------------------
+
+WINDOWS_ACCEPTANCE = "### Windows host acceptance before approval"
+
+
+def _windows_acceptance() -> str:
+    section = _section(RELEASE_VALIDATION, "## Trusted publication")
+    assert (
+        WINDOWS_ACCEPTANCE in section
+    ), "the Windows host acceptance left Trusted publication"
+    return section.split(WINDOWS_ACCEPTANCE, 1)[1]
+
+
+def test_the_windows_host_acceptance_is_part_of_trusted_publication():
+    """The checklist a maintainer follows during the `pypi` approval wait must
+    name what binds the ZIP to the run, the launcher's isolation settings and
+    every step the record verifier requires, and the publish step must send
+    the maintainer there before approving."""
+    import inspect
+
+    from scripts import release_pipeline, release_receipts
+
+    publication = " ".join(
+        _section(RELEASE_VALIDATION, "## Trusted publication").split()
+    )
+    assert (
+        "first run the [Windows host acceptance](#windows-host-acceptance-before-approval)"
+        in publication
+    )
+    text = " ".join(_windows_acceptance().split())
+    for needed in (
+        "same run",
+        "frozen source SHA",
+        "workflow run id",
+        "SHA-256",
+        "Windows build receipt",
+        "**Binding** row says **Yes** only on a publish run",
+        "**Binding** row says **No**",
+        "OpenAI4S.cmd",
+        "OPENAI4S_WSL_DISTRO",
+        "OPENAI4S_WSL_DATA_DIR",
+        "OPENAI4S_PORT",
+        "throwaway",
+        "R is not bundled",
+        "`pypi_only`",
+        "tagless rehearsal",
+        "review comment",
+        "OpenAI4S-X.Y.Z-windows-x86_64-validation.json",
+        "Never attach it to the draft before `finalize`",
+        # Every later command runs from the extracted folder: the payload path
+        # and `.\OpenAI4S.cmd` are relative to it.
+        "Set-Location .\\OpenAI4S-X.Y.Z-windows-x86_64",
+        '"$PWD\\payload\\OpenAI4S-X.Y.Z-linux-x86_64.tar.gz"',
+        "Run `.\\OpenAI4S.cmd`.",
+    ):
+        assert needed in text, f"the Windows host acceptance no longer says {needed!r}"
+    # Every step the verifier requires is a checklist item, by its record name.
+    for step in release_receipts.WINDOWS_HOST_STEPS:
+        assert f"(`{step}`)" in text, f"the checklist has no item for {step}"
+    # What it tells the maintainer to run exists: the flag the staging job
+    # passes, and the verifier command.
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8")
+    assert '--step-summary "$GITHUB_STEP_SUMMARY"' in text
+    assert '--step-summary "$GITHUB_STEP_SUMMARY"' in workflow
+    assert '"--step-summary"' in inspect.getsource(release_pipeline.main)
+    assert "python scripts/release_receipts.py verify-windows-host record.json" in text
+    assert '"verify-windows-host"' in inspect.getsource(release_receipts.main)
+
+
+def test_the_documented_host_record_is_one_the_verifier_accepts():
+    """The record shape is documented once, as an example. With the summary's
+    candidate block put in, that example must verify: a doc whose example the
+    verifier refuses teaches a maintainer to write records nothing accepts."""
+    import json
+
+    from scripts import release_receipts
+
+    body = _windows_acceptance().split("**The host record.**", 1)[1]
+    example = json.loads(body.split("```json\n", 1)[1].split("\n```", 1)[0])
+    assert set(example["steps"]) == set(release_receipts.WINDOWS_HOST_STEPS)
+    candidate = release_receipts.windows_candidate_document(
+        version="1.2.3",
+        source_sha="a" * 40,
+        workflow_run_id="7100",
+        zip_name="OpenAI4S-1.2.3-windows-x86_64.zip",
+        zip_sha256="b" * 64,
+        staged_on_draft=True,
+    )
+    example["candidate"] = candidate
+    verified = release_receipts.verify_windows_host_record(example, candidate=candidate)
+    assert verified["r_channel"] == "not_exercised"
+
+
+def test_the_windows_guide_points_at_the_pre_approval_run_in_both_halves():
+    """`docs/windows-wsl.md` keeps its 1.0.2 facts and says what later releases
+    do, in both languages, linking the procedure rather than restating it."""
+    text = (ROOT / "docs" / "windows-wsl.md").read_text(encoding="utf-8")
+    chinese, english = text.split("\n## English\n", 1)
+    for half in (chinese, english):
+        assert "release-validation.md#windows-host-acceptance-before-approval" in half
+        assert "OpenAI4S-X.Y.Z-windows-x86_64-validation.json" in half
+    assert "1.0.2 之后的版本" in chinese and "For releases after 1.0.2" in english
 
 
 # -- upgrading from 0.2.x ------------------------------------------------------

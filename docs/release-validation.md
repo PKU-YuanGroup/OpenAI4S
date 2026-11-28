@@ -481,7 +481,10 @@ To publish `vX.Y.Z` from a green `main` commit `S`:
 
 1. Confirm that CI is green at `S`. The quality job attests the latest attempt
    of every required check recorded against `S`. A failed scheduled run at that
-   commit therefore blocks the release until that job is re-run.
+   commit therefore blocks the release until that job is re-run. Optionally,
+   run the [Windows host acceptance](#windows-host-acceptance-before-approval)
+   now on a tagless rehearsal's ZIP: tags are immutable, so a product fix found
+   only at the `pypi` gate costs a new patch version.
 2. Create and push an annotated tag. Both `publish` and `pypi_only` refuse a
    lightweight tag.
 
@@ -500,7 +503,9 @@ To publish `vX.Y.Z` from a green `main` commit `S`:
 4. Optionally, rehearse. `gh workflow run release.yml --ref main -f tag=vX.Y.Z`
    builds and verifies everything, seals the evidence and checks the final
    download manifest without changing the draft or publishing either channel.
-5. Publish, then approve the `pypi` deployment when the run asks for it:
+5. Publish. When the run asks for the `pypi` deployment, first run the
+   [Windows host acceptance](#windows-host-acceptance-before-approval) on this
+   run's ZIP, and approve only once its record verifies:
 
    ```bash
    gh workflow run release.yml --ref main -f tag=vX.Y.Z -f publish=true
@@ -533,6 +538,213 @@ v0.3.0's first publish dispatch stopped.
 The workflow uses GitHub/PyPI OIDC and does not accept a long-lived PyPI token.
 Its PyPI job also creates PyPI's default provenance attestations through the
 official PyPA action.
+
+### Windows host acceptance before approval
+
+The `windows-launcher` job only parses the packaged launcher and checks its
+refusal on a runner without WSL. Nothing in the workflow installs the ZIP,
+starts it and reads data back on a real Windows/WSL2 host, so a maintainer
+does that during the `pypi` approval wait, on the ZIP of the **same run**,
+before approving. No job, runner or dependency is added for it. If no Windows
+host is available, the full release waits. The approval itself is the `pypi`
+environment's required review, a repository setting that no test can see.
+
+**What binds the ZIP to the run.** Once every step of `attach` has passed,
+`release_pipeline.py --step-summary "$GITHUB_STEP_SUMMARY"` adds a "Windows
+candidate for host acceptance" summary to the run page: the frozen source SHA,
+the workflow run id, the candidate ZIP's name, and its SHA-256, recomputed and
+checked against that run's Windows build receipt, the digest taken when the
+assets were collected, `SHA256SUMS` and the copy downloaded back from the
+draft. It ends with a JSON `candidate` block. A run that stopped writes no
+summary, and a run that passed but cannot bind exactly one ZIP fails `attach`,
+so there is nothing to approve. The summary carries no URL and no token.
+Its **Binding** row says **Yes** only on a publish run.
+
+**The checklist.** Each item is a step of the host record below, named in
+brackets. Keep the sign-in URL and the access token out of every note, log and
+screenshot you keep.
+
+1. **Download and verify the ZIP** (`zip_digest`). Take
+   `OpenAI4S-X.Y.Z-windows-x86_64.zip` from the draft
+   (`gh release download vX.Y.Z --pattern 'OpenAI4S-X.Y.Z-windows-x86_64.zip'`;
+   a draft needs push access) or from the run's `windows-package` artifact
+   (`gh run download <run id> -n windows-package`). Both are the same bytes on
+   a publish run. `Get-FileHash .\OpenAI4S-X.Y.Z-windows-x86_64.zip -Algorithm SHA256`
+   must equal the summary's SHA-256, ignoring case. Extract all files and work
+   from the extracted folder for the rest of the checklist:
+
+   ```powershell
+   Expand-Archive .\OpenAI4S-X.Y.Z-windows-x86_64.zip -DestinationPath .
+   Set-Location .\OpenAI4S-X.Y.Z-windows-x86_64
+   ```
+
+2. **Isolate the run** (`isolation`). Use a dedicated, throwaway WSL2
+   distribution and Linux user, never your everyday ones: the bootstrap
+   re-points `~/.local/bin/openai4s`, which lives outside the data directory.
+   Create the distribution with
+   `wsl --install -d Ubuntu-24.04 --name openai4s-release-check --no-launch`
+   where your WSL supports `--name`, otherwise with `wsl --import` from a fresh
+   Ubuntu 24.04 root filesystem. Then give it bubblewrap 0.8.0 or newer and a
+   default user. This preparation uses the network; the candidate does not:
+
+   ```powershell
+   wsl -d openai4s-release-check -u root -- bash -lc 'apt-get update && apt-get install -y bubblewrap && useradd -m -s /bin/bash oa && printf "[user]\ndefault=oa\n" > /etc/wsl.conf'
+   wsl --terminate openai4s-release-check
+   $env:OPENAI4S_WSL_DISTRO = 'openai4s-release-check'
+   $env:OPENAI4S_WSL_DATA_DIR = '/home/oa/release-check'   # absolute, no spaces
+   $env:OPENAI4S_PORT = '18760'                             # never the default 8760
+   ```
+
+3. **Install and start** (`cmd_start`). Run `.\OpenAI4S.cmd`. It
+   checks the payload digest inside WSL, installs, starts the daemon with
+   `OPENAI4S_KERNEL_SANDBOX=enforce` and opens the Windows browser. It must
+   exit 0, and `Invoke-RestMethod http://127.0.0.1:18760/health` must answer
+   `ok`.
+4. **Windows browser authentication** (`browser_auth`). The browser the
+   launcher opened shows the authenticated workbench, not a 401 page. Without
+   the token, `Invoke-WebRequest http://127.0.0.1:18760/api/v1/projects` is
+   refused with 401.
+5. **Offline Python sample** (`python_sample`). With no model credentials and
+   no network use, run Python Cells in a new session's Notebook. One writes
+   `windows-check.csv` and draws a matplotlib figure without saving it, and
+   both are captured. A second Cell rewrites the CSV, which gives a second
+   version while the first keeps its bytes. Note the first version's id and
+   SHA-256 from the file's version list
+   (`GET /api/v1/artifacts/<artifact id>/versions`).
+6. **Read-back after an in-WSL restart** (`wsl_restart_readback`). Inside the
+   throwaway distribution, run the shipped runtime smoke against this ZIP's
+   own payload:
+
+   ```powershell
+   $payload = (wsl -d openai4s-release-check --exec wslpath -a "$PWD\payload\OpenAI4S-X.Y.Z-linux-x86_64.tar.gz" | Out-String).Trim()
+   $app = '/home/oa/release-check/app/current'
+   wsl -d openai4s-release-check --exec "$app/runtime/bin/python3" "$app/src/scripts/installed_runtime_smoke.py" --bundle $payload --report /home/oa/runtime-smoke-wsl.json
+   ```
+
+   It must exit 0 with `status: passed`, and `restart_readback` among the
+   passed checks. It runs its own daemon on its own port and data directory,
+   and its `browser_open` is `not_run`, because step 4 covers the browser.
+7. **Read-back after a relaunch** (`relaunch_readback`). Run
+   `.\OpenAI4S.cmd stop`, then start `.\OpenAI4S.cmd` again in the same
+   PowerShell session. Reopen the session: both Cells and both CSV versions
+   are listed. Read the first version's bytes over the authenticated API from
+   Windows and compare their SHA-256 with step 5:
+
+   ```powershell
+   $token = (wsl -d openai4s-release-check -- cat /home/oa/release-check/access-token | Out-String).Trim()
+   Invoke-WebRequest -Headers @{ 'X-OpenAI4S-Token' = $token } -OutFile readback.csv 'http://127.0.0.1:18760/api/v1/artifacts/versions/<version id>'
+   Remove-Variable token
+   (Get-FileHash readback.csv -Algorithm SHA256).Hash.ToLowerInvariant()
+   ```
+
+8. **R reports itself unavailable** (`r_unavailable`). R is not bundled in the
+   Windows package, so this offline run cannot exercise it. In
+   `.\OpenAI4S.cmd doctor --json` the `runtime` check reports `rscript: false`:
+   R says it is unavailable rather than quietly running Python. Doctor exits
+   non-zero because no model is configured. That `model` failure is expected,
+   and any other `fail` is not. Do not run `OpenAI4S.cmd setup` on the
+   candidate: it needs the network and changes what is under test.
+9. **Sandbox enforced** (`sandbox_enforced`). The same report's `isolation`
+   check shows backend `bubblewrap`, enforced, self-test passed, network
+   blocked.
+10. **Status and stop** (`status_stop`). `.\OpenAI4S.cmd status` reports the
+    daemon, `.\OpenAI4S.cmd stop` stops it, and `status` then reports it
+    stopped.
+11. **Host facts** (`host`). Record the Windows edition, version and build
+    (`winver`), `wsl --version`, the distribution's release
+    (`/etc/os-release`), and the sandbox declaration (`bwrap --version` plus
+    the doctor `isolation` facts). Afterwards remove the throwaway
+    distribution with `wsl --unregister openai4s-release-check`.
+
+**The host record.** Write the results as JSON, schema 1:
+
+```json
+{
+  "format": "openai4s-windows-host-record",
+  "schema_version": 1,
+  "candidate": "<the summary's candidate block, unchanged>",
+  "host": {
+    "windows": "<edition, version and OS build>",
+    "wsl": "<wsl --version: WSL and kernel versions>",
+    "distro": "<distribution release>",
+    "sandbox": "<bwrap version; doctor isolation facts>"
+  },
+  "isolation": {
+    "wsl_distro": "openai4s-release-check",
+    "throwaway_distro": true,
+    "linux_user": "oa",
+    "wsl_data_dir": "/home/oa/release-check",
+    "port": 18760
+  },
+  "steps": {
+    "zip_digest": {"status": "passed"},
+    "cmd_start": {"status": "passed"},
+    "browser_auth": {"status": "passed"},
+    "python_sample": {"status": "passed"},
+    "wsl_restart_readback": {"status": "passed"},
+    "relaunch_readback": {"status": "passed"},
+    "r_unavailable": {"status": "passed"},
+    "sandbox_enforced": {"status": "passed"},
+    "status_stop": {"status": "passed"}
+  },
+  "r_channel": "not_exercised",
+  "recorded_at": "YYYY-MM-DD",
+  "notes": "optional"
+}
+```
+
+`candidate` is the JSON object itself, copied from the summary. A step's
+`status` is `passed`, `failed` or `not_run`, with an optional short `detail`.
+A failure keeps its stage and a redacted reason, for example
+`{"status": "failed", "detail": "the dashboard answered 401"}`. Such a record
+is refused, and the release waits for a fixed candidate: a new build is a new
+run, and its ZIP gets a new host check. At the top level only `recorded_at`
+and `notes` are optional. Both files may be UTF-8, with or without a
+byte-order mark, or UTF-16 with one, as PowerShell writes them.
+
+**Verify, then approve.** From any checkout of `main` with Python 3.10 or
+newer, save the summary's block as `candidate.json` and run:
+
+```bash
+python scripts/release_receipts.py verify-windows-host record.json \
+  --candidate candidate.json --zip OpenAI4S-X.Y.Z-windows-x86_64.zip
+```
+
+It refuses a record from another workflow run; another source SHA, version,
+ZIP name or SHA-256; a ZIP file whose recomputed digest differs; an isolation
+that is not a throwaway distribution and user with its own data directory and
+port; a missing host fact; a checklist step that is missing, unknown, failed
+or not run; an `r_channel` other than `not_exercised`; and any URL- or
+token-shaped value anywhere in the record. A refusal names the field, never
+the value. When the record verifies, the command prints its SHA-256. Approve
+the `pypi` deployment with a review comment such as
+`Windows host record sha256 <digest>, run <run id>, ZIP <first 12 digits>`.
+
+**After publication.** Once `finalize` has made the release public, attach
+the unchanged record file as `OpenAI4S-X.Y.Z-windows-x86_64-validation.json`,
+as the macOS validation record is attached. Its SHA-256 still matches the
+review comment. Never attach it to the draft before `finalize`: the downloads
+layout must match the attested asset set exactly, so an extra draft asset
+makes `finalize` refuse after PyPI already holds the version.
+
+**Early, non-binding run.** A tagless rehearsal
+(`gh workflow run release.yml --ref main`) states its Windows ZIP too, and its
+**Binding** row says **No**. Running the checklist on that ZIP before tagging
+finds product problems while a fix is still cheap. It cannot approve a publish
+run, because builds are not byte-reproducible: the publish run's ZIP has
+another digest and another run id, and the verifier refuses the rehearsal's
+record against it.
+
+**`pypi_only`.** That mode publishes only the wheel and sdist for a release
+that is already public. `attach` does not run, nothing is staged and no Windows
+candidate exists, so approving the `pypi` deployment in that mode has no
+Windows host step.
+
+What this run does not establish: Windows on ARM, the Windows 10/11 host
+matrix, a schema upgrade from an earlier release on WSL (the data directory is
+fresh), or the R channel. It is one x86_64 host with one candidate. An
+automated job on a hosted Windows runner with WSL2 would make the binding
+structural instead of a recorded check. That is a separate proposal.
 
 ## Deliberate remaining external gates
 

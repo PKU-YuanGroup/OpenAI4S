@@ -85,6 +85,38 @@ def test_context_says_when_compaction_kicks_in():
     assert other["compaction_threshold"] == int(other["token_limit"] * 0.5)
 
 
+def test_p21_the_window_comes_from_the_config_it_is_handed_and_names_no_model():
+    """P2-1 baseline (tests/test_llm_transport_typed.py, "P2-1").
+
+    The service reports whatever window `llm_config_for` resolves to: a known
+    model's usable window, or `context_window_fallback` for a provider the
+    capability table does not know. The payload names neither the model nor
+    the fallback, so the workbench cannot say which window it shows; a label
+    is left to the later interface. Which config a cold session is handed is
+    the Gateway's wiring (tests/test_model_revision_binding.py, "P2-1")."""
+    from openai4s.llm.capabilities import get_model_capabilities
+
+    labels = {"model", "provider", "model_label", "model_profile_id", "window_source"}
+
+    unknown = _service().context("root")  # `deepseek`: not in the table
+    assert unknown["token_limit"] == 10_000
+    assert not labels & set(unknown)
+
+    known = SessionWorkbenchStateService(
+        _Store(),
+        state_for=lambda _root: None,
+        history_for=lambda _root: [],
+        llm_config_for=lambda _state: LLMConfig(
+            provider="claude", model="m1", api_key="test", base_url="https://a"
+        ),
+        pending_for=lambda _root: (),
+        context_window_fallback=10_000,
+    ).context("root")
+    expected = get_model_capabilities("claude", "m1", base_url="https://a")
+    assert known["token_limit"] == expected.usable_context_tokens != 10_000
+    assert not labels & set(known)
+
+
 def test_context_projects_safe_persistent_compaction_history(tmp_path):
     store = Store(tmp_path / "workbench-context.db")
     root_frame_id = store.new_frame(project_id="science")

@@ -20,9 +20,12 @@ value, which is also the only way to pin the Retry-After/backoff precedence.
 
 import http.client
 import io
+import json
 import socket
 import ssl
 import urllib.error
+from types import SimpleNamespace
+from typing import NamedTuple
 
 import pytest
 
@@ -36,7 +39,13 @@ from openai4s.llm.models import (
     parse_retry_after,
     status_is_retryable,
 )
-from openai4s.llm.transport import CallState, _retry_loop, post_json, post_sse
+from openai4s.llm.transport import (
+    MAX_ERROR_BYTES,
+    CallState,
+    _retry_loop,
+    post_json,
+    post_sse,
+)
 
 
 class _Recorder:
@@ -1756,11 +1765,12 @@ def test_a_stream_that_already_produced_output_keeps_its_own_code(monkeypatch):
     "exc",
     [
         _kinded(500),
-        _kinded(400, "context_length_exceeded"),
+        # The structured `context_length_exceeded` 400 that sat here moved to
+        # the P2-1 sample table below, which drives it through the transport.
         _kinded(409),
         LLMError("LLM response contained invalid JSON"),
     ],
-    ids=["500", "400-unlisted", "409", "bad-json"],
+    ids=["500", "409", "bad-json"],
 )
 def test_an_unknown_upstream_error_makes_no_settings_claim(exc):
     from openai4s.llm.models import llm_error_kind, llm_setup_message
@@ -1821,3 +1831,561 @@ def test_the_new_messages_are_author_written_only(monkeypatch):
         assert message
         assert _NV05_SECRET not in message
         assert "invalid_api_key" not in message
+
+
+# --------------------------------------------------------------------------
+# P2-1 · Input that overflows the model's context window, as samples
+# --------------------------------------------------------------------------
+#
+# Provenance. Every payload below is synthetic: an unverified shape written
+# from each provider's public error format, not captured from a real call. No
+# maintainer-supplied redacted payload exists yet. Each row says so in its
+# `provenance`. A redacted real body may replace one only with its source
+# recorded there: a sample presented as real when it is not is worse than an
+# absent one.
+#
+# Three classes, kept apart because each needs a different next step:
+#
+# * `input_overflow` -- the provider refused the request before any output
+#   because the prompt (history, attachments, tool results) exceeds the
+#   model's context window. The same request fails again, and no credential
+#   fixes it: the user reduces the input (fewer or smaller attachments, a
+#   narrower request) or picks a model with a larger window.
+# * `local_response_cap` -- this daemon refused further *output* past its own
+#   byte limits (`LLMResponseTooLarge`, `llm_response_too_large`). It is local,
+#   and the turn can continue with a narrower step.
+# * `generic_400` -- any other rejected request (a bad or unsupported
+#   parameter). No claim.
+#
+# Trigger stages: `http_answer`, the POST answered 4xx before any output (the
+# transport is shared, so the row's wire is its body shape); `stream_event`,
+# an HTTP-200 stream whose first event is an error, through the real wire
+# adapter; `response_read`, the local cap while reading an answer; `reply`, a
+# successful reply cut at the *output* token limit, which is not an error.
+#
+# Reproduced at 9bfefac5, and pinned by the baseline test below:
+#
+# * No row is recognized as input overflow. A `context_length_exceeded` 400
+#   reaches `llm_error_kind` with its exact code and still yields None. The
+#   gateway then answers `internal_error` with "Check the model and API key in
+#   Settings → Models, then try again": a credential that is fine, and a retry
+#   that fails again (tests/test_public_exception_projector.py).
+# * Only the OpenAI-shaped HTTP answers (chat completions and Responses) bring
+#   a structured overflow signal to the classifier. The Anthropic-shaped answer
+#   carries only `invalid_request_error`, the type every bad request has. The
+#   Gemini-shaped answer's code is the number 400. An error body over
+#   `MAX_ERROR_BYTES` is replaced before its code is read. The OpenAI-chat
+#   stream adapter drops a code outside `_STREAM_ERROR_STATUS`, and the
+#   Responses adapter drops the failed event's code: both raise a plain
+#   `LLMError`.
+# * An Anthropic-shaped `error` stream event of an unmapped type becomes a
+#   `TransportError` with no status, which `llm_error_kind` reads as
+#   `llm_network`: "could not be reached ... send the message again".
+#
+# Acceptance design for the later change. Its codes, interface, UI and retry
+# policy are its own; no code name is proposed here (decisions D8-D10).
+#
+# 1. Exact structured codes only. A row whose error carries an exact overflow
+#    code gets a kind of its own: not None, not `llm_response_too_large`, none
+#    of today's credential, endpoint, quota, network or retry kinds, not
+#    offered Continue (no `[Stopped turn recovery]` note), never replayed, and
+#    distinct from every generic-400 row, which stays None.
+# 2. Unrecognized unless structured. A row with no structured signal stays as
+#    the baseline records it rather than being matched on prose:
+#    `llm_failure_code` forbids prose, proxies put sentences in code fields,
+#    and prose can echo prompt text. The provider-independent signal for those
+#    wires is a later local pre-send estimate against the window of the
+#    session's pinned model, which first needs the context projection to read
+#    that window for a cold session (tests/test_model_revision_binding.py).
+# 3. The person's sentence names the input size against the model's context
+#    window and the two choices (reduce the input, or use a model with a larger
+#    window). It does not point at the API key and offers no Continue or resend
+#    (tests/test_public_exception_projector.py).
+# 4. Unchanged: the retry vocabulary pins above, the local-cap rows'
+#    `llm_response_too_large`, and every generic-400 row's None.
+#
+# Acceptance bar: every P2-1 xfail passes with its marker removed, and every
+# baseline row keeps its recorded kind except the structured overflow rows the
+# change moves on purpose.
+
+_P21_SYNTHETIC = "synthetic, unverified shape"
+_P21_CLASSES = ("input_overflow", "local_response_cap", "generic_400", "not_an_error")
+_P21_STAGES = ("http_answer", "stream_event", "response_read", "reply")
+_P21_WIRES = ("openai_chat", "openai_responses", "anthropic", "gemini")
+
+
+class _P21Sample(NamedTuple):
+    id: str
+    klass: str
+    wire: str
+    stage: str
+    #: A JSON body for `http_answer`/`reply`, an event for `stream_event`, the
+    #: capped reader (`json` or `sse`) for `response_read`.
+    payload: object
+    #: Whether the exact overflow code reaches the classifier today.
+    structured: bool
+    #: `llm_error_kind` today, at 9bfefac5.
+    today: str | None
+    provenance: str = _P21_SYNTHETIC
+
+
+def _p21_openai_error(code, message, *, param="messages"):
+    return json.dumps(
+        {
+            "error": {
+                "message": message,
+                "type": "invalid_request_error",
+                "param": param,
+                "code": code,
+            }
+        }
+    )
+
+
+def _p21_anthropic_error(message):
+    return json.dumps(
+        {
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": message},
+        }
+    )
+
+
+def _p21_gemini_error(message):
+    return json.dumps(
+        {"error": {"code": 400, "message": message, "status": "INVALID_ARGUMENT"}}
+    )
+
+
+_P21_SAMPLES = (
+    _P21Sample(
+        "openai-chat-http-400-code",
+        "input_overflow",
+        "openai_chat",
+        "http_answer",
+        _p21_openai_error(
+            "context_length_exceeded",
+            "This model's maximum context length is 128000 tokens. However, your "
+            "messages resulted in 191000 tokens.",
+        ),
+        True,
+        None,
+    ),
+    _P21Sample(
+        "responses-http-400-code",
+        "input_overflow",
+        "openai_responses",
+        "http_answer",
+        _p21_openai_error(
+            "context_length_exceeded",
+            "Your input exceeds the context window of this model.",
+            param="input",
+        ),
+        True,
+        None,
+    ),
+    _P21Sample(
+        "anthropic-http-400-type-only",
+        "input_overflow",
+        "anthropic",
+        "http_answer",
+        _p21_anthropic_error("prompt is too long: 213000 tokens > 200000 maximum"),
+        False,
+        None,
+    ),
+    _P21Sample(
+        "gemini-http-400-numeric-code",
+        "input_overflow",
+        "gemini",
+        "http_answer",
+        _p21_gemini_error(
+            "The input token count (1100000) exceeds the maximum number of tokens "
+            "allowed (1048576)."
+        ),
+        False,
+        None,
+    ),
+    _P21Sample(
+        "openai-chat-http-400-body-over-cap",
+        "input_overflow",
+        "openai_chat",
+        "http_answer",
+        _p21_openai_error("context_length_exceeded", "x" * (MAX_ERROR_BYTES + 1)),
+        False,
+        None,
+    ),
+    _P21Sample(
+        "openai-chat-stream-error-event",
+        "input_overflow",
+        "openai_chat",
+        "stream_event",
+        {
+            "error": {
+                "code": "context_length_exceeded",
+                "type": "invalid_request_error",
+                "message": "maximum context length exceeded",
+            }
+        },
+        False,
+        None,
+    ),
+    _P21Sample(
+        "responses-stream-response-failed",
+        "input_overflow",
+        "openai_responses",
+        "stream_event",
+        {
+            "type": "response.failed",
+            "response": {
+                "error": {
+                    "code": "context_length_exceeded",
+                    "message": "Your input exceeds the context window of this model.",
+                }
+            },
+        },
+        False,
+        None,
+    ),
+    _P21Sample(
+        "anthropic-stream-error-event",
+        "input_overflow",
+        "anthropic",
+        "stream_event",
+        {
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": "prompt is too long"},
+        },
+        False,
+        "llm_network",
+    ),
+    _P21Sample(
+        "local-cap-whole-response",
+        "local_response_cap",
+        "any",
+        "response_read",
+        "json",
+        False,
+        "llm_response_too_large",
+    ),
+    _P21Sample(
+        "local-cap-stream-event",
+        "local_response_cap",
+        "any",
+        "response_read",
+        "sse",
+        False,
+        "llm_response_too_large",
+    ),
+    _P21Sample(
+        "openai-chat-http-400-invalid-value",
+        "generic_400",
+        "openai_chat",
+        "http_answer",
+        _p21_openai_error(
+            "invalid_value", "Invalid value for 'temperature'.", param="temperature"
+        ),
+        False,
+        None,
+    ),
+    _P21Sample(
+        "responses-http-400-unsupported-parameter",
+        "generic_400",
+        "openai_responses",
+        "http_answer",
+        _p21_openai_error(
+            "unsupported_parameter",
+            "Unsupported parameter: 'max_output_tokens'.",
+            param="max_output_tokens",
+        ),
+        False,
+        None,
+    ),
+    _P21Sample(
+        "anthropic-http-400-invalid-request",
+        "generic_400",
+        "anthropic",
+        "http_answer",
+        _p21_anthropic_error("max_tokens: Field required"),
+        False,
+        None,
+    ),
+    _P21Sample(
+        "gemini-http-400-invalid-argument",
+        "generic_400",
+        "gemini",
+        "http_answer",
+        _p21_gemini_error('Invalid JSON payload received. Unknown name "maxTokens".'),
+        False,
+        None,
+    ),
+    _P21Sample(
+        "openai-chat-reply-output-limit",
+        "not_an_error",
+        "openai_chat",
+        "reply",
+        json.dumps(
+            {
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "partial answer"},
+                        "finish_reason": "length",
+                    }
+                ],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 64},
+            }
+        ),
+        False,
+        None,
+    ),
+)
+_P21_ERRORS = tuple(sample for sample in _P21_SAMPLES if sample.stage != "reply")
+
+#: The kinds that send the user to a credential, an endpoint, a quota or the
+#: network, as `_SETUP_MESSAGES` named them at 9bfefac5, and the retry
+#: vocabulary `llm_failure_code` returned. A guard below checks the first is
+#: still a subset, so the later change may add its own kind to `_SETUP_MESSAGES`.
+_P21_SETTINGS_KINDS = frozenset(
+    {
+        "llm_no_credential",
+        "llm_auth_rejected",
+        "llm_quota_exhausted",
+        "llm_model_not_found",
+        "llm_authentication_failed",
+        "llm_access_denied",
+        "llm_model_unavailable",
+        "llm_request_target_not_found",
+        "llm_endpoint_unreachable",
+        "llm_network",
+    }
+)
+_P21_RETRY_KINDS = frozenset(
+    {
+        "llm_deadline_exceeded",
+        "llm_response_too_large",
+        "llm_stream_timeout",
+        "llm_stream_interrupted",
+        "llm_request_burst",
+        "llm_upstream_overloaded",
+        "llm_rate_limited",
+    }
+)
+
+
+class _P21Stream:
+    """An HTTP-200 event stream: each item is one SSE line."""
+
+    def __init__(self, *lines):
+        self.lines = lines
+
+    def __iter__(self):
+        yield from self.lines
+
+    def close(self):
+        return None
+
+
+def _p21_sse(url, payload, headers, timeout, on_event):
+    """The real `post_sse`, with no waiting and no replay."""
+    return post_sse(
+        url, payload, headers, timeout, on_event, max_attempts=1, sleep=_Recorder()
+    )
+
+
+def _p21_stream_event(monkeypatch, wire, event):
+    """The event through the real transport and the real wire adapter."""
+    from openai4s.llm.providers.anthropic import _chat_anthropic_stream
+    from openai4s.llm.providers.openai import _chat_openai_stream
+    from openai4s.llm.providers.responses import _chat_responses
+
+    attempts = []
+
+    def urlopen(*_a, **_k):
+        attempts.append(1)
+        return _P21Stream(b"data: " + json.dumps(event).encode() + b"\n", b"\n")
+
+    monkeypatch.setattr("openai4s.llm.transport._urlopen", urlopen)
+    cfg = SimpleNamespace(
+        provider="p21", timeout_s=5, api_key="test", max_tokens=64, temperature=0
+    )
+    with pytest.raises(LLMError) as caught:
+        if wire == "openai_chat":
+            _chat_openai_stream(
+                "https://x.invalid/v1/chat/completions",
+                {},
+                {},
+                cfg,
+                lambda _delta: None,
+                post_sse=_p21_sse,
+            )
+        elif wire == "openai_responses":
+            _chat_responses(
+                [{"role": "user", "content": "x"}],
+                cfg,
+                "https://x.invalid/v1",
+                "m",
+                64,
+                0,
+                None,
+                None,
+                post_sse=_p21_sse,
+            )
+        else:
+            _chat_anthropic_stream(
+                "https://x.invalid/v1/messages",
+                {},
+                {},
+                cfg,
+                lambda _delta: None,
+                post_sse=_p21_sse,
+            )
+    return caught.value, len(attempts)
+
+
+def _p21_local_cap(monkeypatch, reader):
+    from openai4s.llm import transport
+
+    attempts = []
+    if reader == "json":
+        monkeypatch.setattr(transport, "MAX_JSON_BYTES", 128)
+        body = json.dumps({"choices": ["x" * 1024]}).encode()
+    else:
+        monkeypatch.setattr(transport, "MAX_SSE_EVENT_BYTES", 128)
+        body = b'data: {"delta": "' + b"x" * 512 + b'"}\n'
+
+    def urlopen(*_a, **_k):
+        attempts.append(1)
+        return _Resp(body) if reader == "json" else _P21Stream(body, b"\n")
+
+    monkeypatch.setattr(transport, "_urlopen", urlopen)
+    with pytest.raises(TransportError) as caught:
+        if reader == "json":
+            post_json("https://x.invalid/v1", {}, {}, 5, sleep=_Recorder())
+        else:
+            post_sse(
+                "https://x.invalid/v1", {}, {}, 5, lambda _e: None, sleep=_Recorder()
+            )
+    return caught.value, len(attempts)
+
+
+def _p21_raise(monkeypatch, sample):
+    """One sample through the real transport; returns (error, attempts)."""
+    if sample.stage == "http_answer":
+        return _failing_post(monkeypatch, _http(400, sample.payload))
+    if sample.stage == "stream_event":
+        return _p21_stream_event(monkeypatch, sample.wire, sample.payload)
+    if sample.stage == "response_read":
+        return _p21_local_cap(monkeypatch, sample.payload)
+    raise AssertionError(f"{sample.id} raises nothing: stage {sample.stage}")
+
+
+def test_p21_every_sample_is_labelled_and_the_table_covers_each_wire():
+    ids = [sample.id for sample in _P21_SAMPLES]
+    assert len(ids) == len(set(ids))
+    for sample in _P21_SAMPLES:
+        assert sample.klass in _P21_CLASSES, sample.id
+        assert sample.stage in _P21_STAGES, sample.id
+        # Every sample is synthetic until a redacted real one arrives with a
+        # recorded source; nothing here may claim to be captured.
+        assert sample.provenance == _P21_SYNTHETIC, sample.id
+        if sample.structured:
+            assert sample.klass == "input_overflow" and sample.stage == "http_answer"
+    for klass in ("input_overflow", "generic_400"):
+        wires = {
+            s.wire
+            for s in _P21_SAMPLES
+            if s.klass == klass and s.stage == "http_answer"
+        }
+        assert wires == set(_P21_WIRES), klass
+    stream_wires = {s.wire for s in _P21_SAMPLES if s.stage == "stream_event"}
+    assert stream_wires == {"openai_chat", "openai_responses", "anthropic"}
+
+
+def test_p21_the_kinds_named_as_settings_kinds_are_still_settings_kinds():
+    from openai4s.llm.models import _SETUP_MESSAGES
+
+    assert _P21_SETTINGS_KINDS <= set(_SETUP_MESSAGES)
+
+
+@pytest.mark.parametrize("sample", _P21_ERRORS, ids=lambda sample: sample.id)
+def test_p21_each_sample_is_classified_as_recorded(monkeypatch, sample):
+    """The baseline. A row that changes kind has to change here on purpose."""
+    from openai4s.llm.models import llm_error_kind, llm_setup_message
+
+    error, attempts = _p21_raise(monkeypatch, sample)
+    assert llm_error_kind(error) == sample.today
+    # None of these is replayed: a rejected input fails again, and a local
+    # cap is local.
+    assert attempts == 1
+    assert getattr(error, "retryable", False) is False
+    if sample.klass == "input_overflow":
+        # Whether the exact code reaches the classifier at all. An adapter
+        # that starts passing it through moves its row to `structured`.
+        reached = getattr(error, "error_code", None) == "context_length_exceeded"
+        assert reached is sample.structured
+        assert llm_failure_code(error) is None
+    if sample.today is None:
+        assert llm_setup_message(error, zh=False) is None
+
+
+def test_p21_a_reply_cut_at_the_output_limit_is_not_an_error(monkeypatch):
+    """Max-output truncation looks like "too long" and is nothing of the kind:
+    the reply arrives, marked `length`, and no input was refused."""
+    from openai4s.llm.providers.openai import _chat_openai
+
+    sample = next(s for s in _P21_SAMPLES if s.stage == "reply")
+    monkeypatch.setattr(
+        "openai4s.llm.transport._urlopen",
+        lambda *_a, **_k: _Resp(sample.payload.encode()),
+    )
+    cfg = SimpleNamespace(
+        provider="p21", timeout_s=5, api_key="test", max_tokens=64, temperature=0
+    )
+    reply = _chat_openai(
+        [{"role": "user", "content": "x"}],
+        cfg,
+        "https://x.invalid/v1",
+        "m",
+        64,
+        0,
+        None,
+        None,
+        post_json=post_json,
+        post_sse=_p21_sse,
+    )
+    assert reply["finish_reason"] == "length"
+    assert reply["content"] == "partial answer"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "P2-1: a structured context_length_exceeded answer has no input-overflow "
+        "kind yet; llm_error_kind returns None"
+    ),
+)
+@pytest.mark.parametrize(
+    "sample", [s for s in _P21_SAMPLES if s.structured], ids=lambda sample: sample.id
+)
+def test_p21_a_structured_input_overflow_has_a_kind_of_its_own(monkeypatch, sample):
+    """Acceptance rule 1, by properties rather than by a code name."""
+    from openai4s.agent.recovery import recovery_message
+    from openai4s.llm.models import llm_error_kind
+
+    error, attempts = _p21_raise(monkeypatch, sample)
+    kind = llm_error_kind(error)
+    assert kind is not None, "an exact overflow code is still unrecognized"
+    assert kind != "llm_response_too_large", "input overflow is not the local cap"
+    assert kind not in _P21_SETTINGS_KINDS, "no credential or endpoint fixes it"
+    assert kind not in _P21_RETRY_KINDS, "waiting or replaying does not fix it"
+    assert (
+        recovery_message(kind, progress_reason="same_action") is None
+    ), "the same input must not be offered Continue"
+    assert error.retryable is False and attempts == 1
+    generic = [
+        llm_error_kind(_p21_raise(monkeypatch, other)[0])
+        for other in _P21_SAMPLES
+        if other.klass == "generic_400"
+    ]
+    assert all(other is None for other in generic) and kind not in generic

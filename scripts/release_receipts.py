@@ -1129,6 +1129,443 @@ def verify_stage_attestation(
     return digests
 
 
+# --------------------------------------------------------------------------- #
+# The Windows candidate, and the host record held to it before approval
+# --------------------------------------------------------------------------- #
+#: The Windows ZIP a maintainer runs on a real Windows/WSL2 host before approving
+#: the `pypi` deployment (docs/release-validation.md, "Windows host acceptance
+#: before approval"). The staging job's step summary states it once verification
+#: has passed (`release_pipeline.py --step-summary`); the host record carries the
+#: same object back, and `verify_windows_host_record` compares the two. Every
+#: field has a fixed grammar: the summary is printed on a public run page, so it
+#: has no room for a URL, a sign-in token or free text.
+WINDOWS_CANDIDATE_FORMAT = "openai4s-windows-candidate"
+WINDOWS_CANDIDATE_SCHEMA_VERSION = 1
+_WINDOWS_CANDIDATE_KEYS = frozenset(
+    {
+        "format",
+        "schema_version",
+        "version",
+        "source_sha",
+        "workflow_run_id",
+        "zip",
+        "zip_sha256",
+        "staged_on_draft",
+    }
+)
+_SOURCE_SHA = re.compile(r"^[0-9a-f]{40}$")
+_WORKFLOW_RUN_ID = re.compile(r"^[0-9]{1,20}$")
+
+#: What a host record is. Schema 1 is the checklist in docs/release-validation.md.
+WINDOWS_HOST_RECORD_FORMAT = "openai4s-windows-host-record"
+WINDOWS_HOST_RECORD_SCHEMA_VERSION = 1
+#: The checklist, in the order it is run. Each one must say `passed`: a record
+#: keeps a failed step's stage and its redacted reason, and is then refused.
+WINDOWS_HOST_STEPS = (
+    "zip_digest",
+    "cmd_start",
+    "browser_auth",
+    "python_sample",
+    "wsl_restart_readback",
+    "relaunch_readback",
+    "r_unavailable",
+    "sandbox_enforced",
+    "status_stop",
+)
+#: Declared facts about the host, as the maintainer read them.
+WINDOWS_HOST_FACTS = ("windows", "wsl", "distro", "sandbox")
+#: The package bundles no R (scripts/build_linux_bundle.sh), so the offline
+#: procedure cannot run an R Cell. The record says so instead of staying silent,
+#: and the `r_unavailable` step asserts that R reports itself unavailable rather
+#: than quietly running Python.
+WINDOWS_HOST_R_CHANNEL = "not_exercised"
+_WINDOWS_HOST_RECORD_KEYS = frozenset(
+    {
+        "format",
+        "schema_version",
+        "candidate",
+        "host",
+        "isolation",
+        "steps",
+        "r_channel",
+    }
+)
+_WINDOWS_HOST_OPTIONAL_KEYS = frozenset({"recorded_at", "notes"})
+_WINDOWS_HOST_ISOLATION_KEYS = frozenset(
+    {"wsl_distro", "throwaway_distro", "linux_user", "wsl_data_dir", "port"}
+)
+_STEP_STATUSES = frozenset({"passed", "failed", "not_run"})
+#: The launcher's default port. The host check must not share it with the
+#: maintainer's everyday install: WSL2 forwards one Windows loopback port for
+#: every distribution.
+_LAUNCHER_DEFAULT_PORT = 8760
+_DISTRO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_LINUX_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+#: A record is attached to a public release, so the sign-in URL and the access
+#: token must never be in it. Refused by shape: anything URL-like, anything that
+#: assigns a token, and any long opaque run mixing upper case, lower case and
+#: digits (the access token is 43 such characters; hex digests are lower case).
+_URL_SHAPED = re.compile(r"://")
+_TOKEN_ASSIGNMENT = re.compile(r"(?i)token\s*[=:]|\bbearer\b")
+_OPAQUE_RUN = re.compile(r"[A-Za-z0-9_-]{32,}")
+_MAX_FACT_CHARS = 200
+_MAX_DETAIL_CHARS = 500
+_MAX_NOTES_CHARS = 2000
+
+
+def windows_zip_name_pattern(version: str) -> re.Pattern[str]:
+    """The exact Windows package name for ``version``, as staging names it."""
+    return re.compile(
+        rf"^OpenAI4S-{re.escape(str(version))}-windows-(?:x86_64|arm64)\.zip$"
+    )
+
+
+def normalize_windows_candidate(raw: Any) -> dict[str, Any]:
+    """The facts a Windows host check binds to, or a refusal naming the field."""
+    if not isinstance(raw, Mapping):
+        raise ReceiptError("the Windows candidate is not an object")
+    if set(raw) != _WINDOWS_CANDIDATE_KEYS:
+        raise ReceiptError(
+            "the Windows candidate must carry exactly "
+            f"{', '.join(sorted(_WINDOWS_CANDIDATE_KEYS))}"
+        )
+    if raw.get("format") != WINDOWS_CANDIDATE_FORMAT:
+        raise ReceiptError("the Windows candidate has an unrecognised format")
+    schema = raw.get("schema_version")
+    if type(schema) is not int or schema != WINDOWS_CANDIDATE_SCHEMA_VERSION:
+        raise ReceiptError(
+            f"the Windows candidate has schema_version {schema!r}; this tooling "
+            f"reads {WINDOWS_CANDIDATE_SCHEMA_VERSION}"
+        )
+    version = raw.get("version")
+    if not isinstance(version, str) or not _RELEASE_VERSION.match(version):
+        raise ReceiptError("the Windows candidate names no MAJOR.MINOR.PATCH version")
+    checks = (
+        ("source_sha", _SOURCE_SHA, "a 40-digit lower-case commit SHA"),
+        ("workflow_run_id", _WORKFLOW_RUN_ID, "a numeric workflow run id"),
+        ("zip", windows_zip_name_pattern(version), f"the {version} Windows ZIP"),
+        ("zip_sha256", _SHA256, "a 64-digit lower-case SHA-256"),
+    )
+    for key, grammar, meaning in checks:
+        value = raw.get(key)
+        if not isinstance(value, str) or not grammar.match(value):
+            raise ReceiptError(f"the Windows candidate's {key} is not {meaning}")
+    if type(raw.get("staged_on_draft")) is not bool:
+        raise ReceiptError("the Windows candidate's staged_on_draft is not a boolean")
+    return {key: raw[key] for key in sorted(_WINDOWS_CANDIDATE_KEYS)}
+
+
+def windows_candidate_document(
+    *,
+    version: str,
+    source_sha: str,
+    workflow_run_id: str,
+    zip_name: str,
+    zip_sha256: str,
+    staged_on_draft: bool,
+) -> dict[str, Any]:
+    """Build the candidate the step summary prints, held to the same grammar."""
+    return normalize_windows_candidate(
+        {
+            "format": WINDOWS_CANDIDATE_FORMAT,
+            "schema_version": WINDOWS_CANDIDATE_SCHEMA_VERSION,
+            "version": version,
+            "source_sha": source_sha,
+            "workflow_run_id": workflow_run_id,
+            "zip": zip_name,
+            "zip_sha256": zip_sha256,
+            "staged_on_draft": staged_on_draft,
+        }
+    )
+
+
+def _secret_shaped(text: str) -> bool:
+    if _URL_SHAPED.search(text) or _TOKEN_ASSIGNMENT.search(text):
+        return True
+    return any(
+        any(c.isupper() for c in run)
+        and any(c.islower() for c in run)
+        and any(c.isdigit() for c in run)
+        for run in _OPAQUE_RUN.findall(text)
+    )
+
+
+def _secret_shaped_paths(value: Any, path: str) -> list[str]:
+    """Where in a record a URL- or token-shaped string sits, never what it is."""
+    found: list[str] = []
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            label = str(key)
+            if _secret_shaped(label):
+                found.append(f"{path} (a key)")
+                label = "<key>"
+            found.extend(_secret_shaped_paths(item, f"{path}.{label}"))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found.extend(_secret_shaped_paths(item, f"{path}[{index}]"))
+    elif isinstance(value, str) and _secret_shaped(value):
+        found.append(path)
+    return found
+
+
+def _bounded_text(value: Any, *, field: str, limit: int) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ReceiptError(f"the Windows host record has no {field}")
+    if len(value) > limit:
+        raise ReceiptError(
+            f"the Windows host record's {field} is longer than {limit} characters"
+        )
+    return value
+
+
+def _host_isolation(raw: Any) -> dict[str, Any]:
+    """D6: a throwaway distribution and user, its own data directory and port."""
+    if not isinstance(raw, Mapping) or set(raw) != _WINDOWS_HOST_ISOLATION_KEYS:
+        raise ReceiptError(
+            "the Windows host record's isolation must carry exactly "
+            f"{', '.join(sorted(_WINDOWS_HOST_ISOLATION_KEYS))}"
+        )
+    distro = raw.get("wsl_distro")
+    if not isinstance(distro, str) or not _DISTRO_NAME.match(distro):
+        raise ReceiptError("the Windows host record names no WSL distribution")
+    if raw.get("throwaway_distro") is not True:
+        # `bootstrap.sh` re-points ~/.local/bin/openai4s outside the data
+        # directory, so a check in an everyday distribution and user rewires the
+        # maintainer's own install to the candidate.
+        raise ReceiptError(
+            "the Windows host check must run in a dedicated, throwaway WSL "
+            "distribution and user, not an everyday one"
+        )
+    user = raw.get("linux_user")
+    if not isinstance(user, str) or not _LINUX_USER.match(user):
+        raise ReceiptError("the Windows host record names no Linux user")
+    data_dir = raw.get("wsl_data_dir")
+    # The rules `Assert-WslDataDir` applies before the launcher uses the value.
+    if (
+        not isinstance(data_dir, str)
+        or not data_dir.startswith("/")
+        or data_dir.rstrip("/") == ""
+        or ".." in data_dir.split("/")
+        or any(c.isspace() for c in data_dir)
+        or any(c in data_dir for c in "\"'`$\\")
+    ):
+        raise ReceiptError(
+            "the Windows host record's wsl_data_dir is not the specific absolute "
+            "Linux path OPENAI4S_WSL_DATA_DIR accepts"
+        )
+    port = raw.get("port")
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise ReceiptError("the Windows host record's port is not a TCP port number")
+    if port == _LAUNCHER_DEFAULT_PORT:
+        raise ReceiptError(
+            f"the Windows host check must use its own OPENAI4S_PORT, not the "
+            f"launcher's default {_LAUNCHER_DEFAULT_PORT}"
+        )
+    return {key: raw[key] for key in sorted(_WINDOWS_HOST_ISOLATION_KEYS)}
+
+
+def verify_windows_host_record(
+    record: Any,
+    *,
+    candidate: Any,
+    zip_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Whether a Windows/WSL2 host record may support approving this run.
+
+    ``candidate`` is the block the staging run's step summary printed for the
+    run awaiting approval, never the record's own copy, which is the thing being
+    checked. ``zip_sha256`` is the digest of the ZIP that ran on the host,
+    recomputed by the caller, when the caller has the file.
+
+    Each refusal has its own message: another format or schema; a URL- or
+    token-shaped value anywhere in the record; a record from another workflow
+    run; one for other sources, another version or another ZIP; a ZIP whose
+    digest differs; an isolation that is not a throwaway distribution and user
+    with its own data directory and port; a missing host fact; a checklist step
+    that is missing, unknown, failed or not run; and a record that claims an R
+    result, because the package bundles no R and the offline procedure cannot
+    exercise it.
+    """
+    expected = normalize_windows_candidate(candidate)
+    if not isinstance(record, Mapping):
+        raise ReceiptError("the Windows host record is not an object")
+    leaks = _secret_shaped_paths(record, "record")
+    if leaks:
+        raise ReceiptError(
+            "the Windows host record carries a URL- or token-shaped value at "
+            f"{', '.join(leaks)}; the sign-in URL and the access token never "
+            "belong in it"
+        )
+    keys = set(record)
+    missing = sorted(_WINDOWS_HOST_RECORD_KEYS - keys)
+    extra = sorted(keys - _WINDOWS_HOST_RECORD_KEYS - _WINDOWS_HOST_OPTIONAL_KEYS)
+    if missing or extra:
+        raise ReceiptError(
+            "the Windows host record does not have the schema 1 shape: "
+            f"missing {missing}, unexpected {extra}"
+        )
+    if record.get("format") != WINDOWS_HOST_RECORD_FORMAT:
+        raise ReceiptError("the Windows host record has an unrecognised format")
+    schema = record.get("schema_version")
+    if type(schema) is not int or schema != WINDOWS_HOST_RECORD_SCHEMA_VERSION:
+        raise ReceiptError(
+            f"the Windows host record has schema_version {schema!r}; this "
+            f"tooling reads {WINDOWS_HOST_RECORD_SCHEMA_VERSION}"
+        )
+    recorded = normalize_windows_candidate(record.get("candidate"))
+    if recorded["workflow_run_id"] != expected["workflow_run_id"]:
+        raise ReceiptError(
+            f"the Windows host record is from workflow run "
+            f"{recorded['workflow_run_id']}; this approval is for run "
+            f"{expected['workflow_run_id']}"
+        )
+    for key, meaning in (
+        ("source_sha", "sources"),
+        ("version", "version"),
+        ("zip", "package"),
+        ("zip_sha256", "ZIP digest"),
+        ("staged_on_draft", "staging state"),
+    ):
+        if recorded[key] != expected[key]:
+            shown = 12 if key in ("source_sha", "zip_sha256") else None
+            raise ReceiptError(
+                f"the Windows host record names another {meaning} "
+                f"({str(recorded[key])[:shown]}) than this run's candidate "
+                f"({str(expected[key])[:shown]})"
+            )
+    if zip_sha256 is not None and zip_sha256 != expected["zip_sha256"]:
+        raise ReceiptError(
+            f"the ZIP that ran on the host ({str(zip_sha256)[:12]}) is not this "
+            f"run's candidate ({expected['zip_sha256'][:12]})"
+        )
+    _host_isolation(record.get("isolation"))
+    host = record.get("host")
+    if not isinstance(host, Mapping) or set(host) != set(WINDOWS_HOST_FACTS):
+        raise ReceiptError(
+            f"the Windows host record's host must carry exactly "
+            f"{', '.join(WINDOWS_HOST_FACTS)}"
+        )
+    for fact in WINDOWS_HOST_FACTS:
+        _bounded_text(host.get(fact), field=f"host.{fact}", limit=_MAX_FACT_CHARS)
+    steps = record.get("steps")
+    if not isinstance(steps, Mapping):
+        raise ReceiptError("the Windows host record has no checklist steps")
+    unknown = sorted(str(name)[:40] for name in steps if name not in WINDOWS_HOST_STEPS)
+    if unknown:
+        raise ReceiptError(f"the Windows host record has unknown steps {unknown}")
+    for name in WINDOWS_HOST_STEPS:
+        result = steps.get(name)
+        if result is None:
+            raise ReceiptError(
+                f"the Windows host record has no result for {name}; every "
+                "checklist step must run"
+            )
+        if not isinstance(result, Mapping) or not set(result) <= {"status", "detail"}:
+            raise ReceiptError(f"the Windows host record's {name} is malformed")
+        status = result.get("status")
+        if status not in _STEP_STATUSES:
+            raise ReceiptError(
+                f"the Windows host record's {name} status is not one of "
+                f"{', '.join(sorted(_STEP_STATUSES))}"
+            )
+        detail = result.get("detail")
+        if detail is not None:
+            _bounded_text(detail, field=f"{name} detail", limit=_MAX_DETAIL_CHARS)
+        if status == "not_run":
+            raise ReceiptError(f"checklist step {name} did not run")
+        if status == "failed":
+            raise ReceiptError(
+                f"checklist step {name} failed"
+                + (f": {detail}" if isinstance(detail, str) else "")
+            )
+    if record.get("r_channel") != WINDOWS_HOST_R_CHANNEL:
+        raise ReceiptError(
+            "the Windows package bundles no R, so the record's r_channel must be "
+            f"{WINDOWS_HOST_R_CHANNEL!r}; a record claiming an R result did not "
+            "follow the offline procedure"
+        )
+    for optional, limit in (("recorded_at", 64), ("notes", _MAX_NOTES_CHARS)):
+        if optional in record:
+            _bounded_text(record.get(optional), field=optional, limit=limit)
+    return {
+        "candidate": expected,
+        "steps": list(WINDOWS_HOST_STEPS),
+        "r_channel": WINDOWS_HOST_R_CHANNEL,
+    }
+
+
+def _json_text(raw: bytes) -> Any:
+    """JSON from a file a maintainer wrote on Windows.
+
+    PowerShell 5.1 writes UTF-8 with a byte-order mark (`Set-Content -Encoding
+    utf8`) and UTF-16 by default (`Out-File`); both are read rather than
+    refused. The record's digest is still taken over the bytes as written.
+    """
+    import codecs
+
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return json.loads(raw.decode("utf-16"))
+    return json.loads(raw.decode("utf-8-sig"))
+
+
+def _verify_windows_host_main(argv: Sequence[str]) -> int:
+    """`verify-windows-host <record> --candidate <block> [--zip <zip>]`."""
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(
+        prog="release_receipts.py verify-windows-host",
+        description=(
+            "Check a pre-approval Windows/WSL2 host record against the candidate "
+            "the staging run's step summary printed, and print the record's "
+            "SHA-256 for the deployment review comment."
+        ),
+    )
+    parser.add_argument("record", type=Path, help="the host record JSON")
+    parser.add_argument(
+        "--candidate",
+        type=Path,
+        required=True,
+        help="the candidate block from the run awaiting approval, saved as JSON",
+    )
+    parser.add_argument(
+        "--zip",
+        type=Path,
+        default=None,
+        help="the ZIP that ran on the host; its SHA-256 is recomputed",
+    )
+    args = parser.parse_args(list(argv))
+    try:
+        raw = args.record.read_bytes()
+        record = _json_text(raw)
+        candidate = _json_text(args.candidate.read_bytes())
+        zip_digest = _digest(args.zip) if args.zip is not None else None
+    except (OSError, ValueError) as error:
+        print(
+            f"::error::cannot read the record, candidate or ZIP: {error}",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        result = verify_windows_host_record(
+            record, candidate=candidate, zip_sha256=zip_digest
+        )
+    except ReceiptError as error:
+        print(f"::error::{error}", file=sys.stderr)
+        return 2
+    bound = result["candidate"]
+    print(
+        f"Windows host record verified for workflow run {bound['workflow_run_id']} "
+        f"({'binding' if bound['staged_on_draft'] else 'rehearsal, not binding'}): "
+        f"{bound['zip']} {bound['zip_sha256'][:12]} "
+        f"({'ZIP bytes recomputed' if zip_digest else 'ZIP bytes not checked: no --zip'}), "
+        f"{len(result['steps'])} checklist steps passed, R not exercised "
+        "(not bundled)"
+    )
+    print(f"record sha256 {hashlib.sha256(raw).hexdigest()}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Write a build receipt for the artifacts a build job just produced.
 
@@ -1138,6 +1575,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     frozen SHA rather than `git rev-parse HEAD`, because the point of the receipt
     is to let staging compare what a job *thought* it was building against the one
     commit the release was frozen at.
+
+    ``verify-windows-host <record> --candidate <block> [--zip <zip>]`` is the
+    maintainer's check of a Windows host record before approving `pypi`; see
+    `verify_windows_host_record`.
     """
     import argparse
     import sys
@@ -1145,6 +1586,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     root = Path(__file__).resolve().parents[1]
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
+
+    arguments = list(argv) if argv is not None else sys.argv[1:]
+    if arguments[:1] == ["verify-windows-host"]:
+        return _verify_windows_host_main(arguments[1:])
 
     parser = argparse.ArgumentParser()
     parser.add_argument(

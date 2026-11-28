@@ -870,6 +870,11 @@ jobs:
       # The remote-tag check above catches a tag that moved after `freeze`;
       # `--source-sha` independently proves this checkout is the frozen commit
       # instead of believing the label carried through the job graph.
+      # `--step-summary` puts the Windows candidate on this run's page once
+      # verification passed: the frozen SHA, the run, the ZIP and its
+      # recomputed SHA-256 checked against this run's Windows build receipt.
+      # The maintainer runs that ZIP on a Windows/WSL2 host before approving
+      # `pypi` (docs/release-validation.md); it carries no URL or token.
       - name: Stage, prove and verify the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -898,6 +903,7 @@ jobs:
             --workflow-run-id "$GITHUB_RUN_ID" \
             --stop-after "$STOP" \
             --assets-dir ../assets \
+            --step-summary "$GITHUB_STEP_SUMMARY" \
             --json
       # The attestation must leave through the workflow's artifact store, not
       # through the draft. `step_publish` used to re-hash the draft against the
