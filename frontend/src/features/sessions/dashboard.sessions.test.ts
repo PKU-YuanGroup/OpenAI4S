@@ -2,6 +2,9 @@
  * The dashboard's session lists (Running, Recent) and the example CTA shown
  * when there are no sessions yet.
  */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type FakeEl = {
@@ -502,6 +505,27 @@ describe("the Running list is its own read", () => {
     expect(card).toContain(approvalCopy("badge"));
     expect(card).not.toContain(t("dash.badge.running"));
     expect(byClass(dom["#dash-running"], "run-card")[0]!.title).toBe(approvalCopy("badgeTip"));
+  });
+
+  it("draws that approval badge as a call to act, not the running spinner", async () => {
+    running = () => PAGE([{ ...OLD, awaiting_approval: true }]);
+    await loadDashboard();
+    const [badge] = byClass(dom["#dash-running"], "run-badge approval");
+    expect(badge!.children.map((n) => n.cls)).toContain("run-dot");
+    // No rule matched `.run-badge.approval`: the card kept the running
+    // colours and the spinning dot, so only the word said it waits for you.
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../../../../openai4s/server/webui/style.css"),
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = (selector: string) =>
+      [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter((m) => m[1]!.split(",").some((s) => s.trim() === selector))
+        .flatMap((m) => m[2]!.split(";").map((d) => d.trim()));
+    expect(rule(".run-card .run-badge.approval")).toContain("color:var(--warn-text)");
+    const dot = rule(".run-card .run-badge.approval .run-dot");
+    expect(dot).toContain("animation:none");
+    expect(dot).toContain("background:var(--warn)");
   });
 
   it("keeps the last confirmed list with a notice and Retry when a refresh fails", async () => {
