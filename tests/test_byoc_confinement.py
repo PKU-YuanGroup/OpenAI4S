@@ -1235,6 +1235,37 @@ def test_the_security_doc_lists_every_name_the_helper_is_execd_with():
     assert not missing, f"docs/security.md's helper env table omits {missing}"
 
 
+def test_the_compute_doc_claims_no_more_than_the_allowlist_keeps_out():
+    """docs/compute.md said the allowlist means "a credential is never in" the
+    helper's environment, while the proxy variables pass whole, userinfo
+    included -- docs/security.md's own proxies row calls that an authenticated
+    proxy's credential. A deployer with `user:pass@` in HTTPS_PROXY read that
+    nothing secret reaches a networked helper. What the list does keep out is
+    every credential a provider declares in `secret_env`."""
+    from openai4s.compute import manager as manager_module
+
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    compute = " ".join((docs / "compute.md").read_text(encoding="utf-8").split())
+    security = " ".join((docs / "security.md").read_text(encoding="utf-8").split())
+    marker = "The helper process itself is exec'd with"
+    assert marker in compute, "docs/compute.md lost its helper environment paragraph"
+    paragraph = compute.split(marker, 1)[1].split("[`docs/security.md`]", 1)[0]
+    assert "a credential is never in it" not in paragraph
+    assert "no credential a provider declares in `secret_env` is ever in it" in (
+        paragraph
+    )
+    assert "passed whole, userinfo included" in paragraph
+    assert "userinfo included" in security.split("| proxies |", 1)[1].split("|")[1]
+
+    # The facts both docs state: the declared credential stays out, and an
+    # authenticated proxy URL goes in unchanged.
+    env = manager_module._helper_exec_env(
+        {"PATH": os.defpath, "HTTPS_PROXY": _PROXY, _DECLARED_NAME: _DECLARED_VALUE},
+        (_DECLARED_NAME,),
+    )
+    assert env == {"PATH": os.defpath, "HTTPS_PROXY": _PROXY}
+
+
 def _wrap_marked(argv, stage, **_kw):
     """A stand-in boundary that marks the argv, so a spawn says which it was."""
     return ["synthetic-wrapper", *argv]
