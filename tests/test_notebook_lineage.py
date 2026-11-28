@@ -27,6 +27,7 @@ from openai4s.server.notebook_lineage import (
     official_notebook_enabled,
     verified_file_digest,
 )
+from openai4s.server.session_domain import SessionDomainService
 from openai4s.storage.snapshots import WorkspaceCAS
 from openai4s.store import get_store
 
@@ -1143,6 +1144,51 @@ def test_p03_after_a_restore_an_unchanged_read_prefers_the_restored_head(
     assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == {v3}
     assert world.store.lineage_inputs(v3) == v3_inputs
     assert world.store.lineage_inputs(v1) == []
+
+
+def test_p03_after_an_activation_an_unchanged_read_binds_the_older_head(
+    nv07_world, fingerprint_mode
+):
+    """Head first, then newest (D3), where the two differ (review finding C-6).
+
+    After a restore the head is also the newest version with those bytes, so
+    the case above cannot tell the two orders apart. Activating a checkpoint
+    moves the head back: V1 is the head again while the newer V3 holds the
+    same bytes, and the read binds to the head the session is on.
+    """
+
+    world = nv07_world(trusted=False)
+    one, _ = _nv07_cell(world, 1, "cell-1", {"a.csv": _NV07_A1})
+    v1, artifact_id = one["a.csv"]["version_id"], one["a.csv"]["artifact_id"]
+    domain = SessionDomainService(
+        world.store,
+        data_dir=world.cfg.data_dir,
+        workspace=lambda _root, _branch: world.workspace,
+    )
+    checkpoint = domain.create_checkpoint(world.root, reason="P0-3 head first")
+    _nv07_cell(world, 2, "cell-2", {"a.csv": _NV07_A2})
+    three, _ = _nv07_cell(world, 3, "cell-3", {"a.csv": _NV07_A1})
+    v3 = three["a.csv"]["version_id"]
+    world.store.activate_session_branch_checkpoint(
+        root_frame_id=world.root,
+        branch_id=world.root,
+        checkpoint_id=checkpoint["checkpoint_id"],
+        expected_current_branch_id=world.root,
+    )
+    # What separates the two orders: an older head, a newer twin.
+    assert world.store.get_artifact(artifact_id)["latest_version_id"] == v1
+    assert world.store.list_versions(artifact_id)[0]["version_id"] == v3
+    assert (
+        world.store.version_meta(v3)["checksum"]
+        == world.store.version_meta(v1)["checksum"]
+    )
+    history = _history(world, v1, v3)
+
+    out, files_read = _nv07_cell(world, 4, "cell-4", {"b.csv": "n\n1\n"}, ["a.csv"])
+
+    assert files_read == ["a.csv"]
+    assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == {v1}
+    assert _history(world, v1, v3) == history
 
 
 def test_p03_a_reused_head_gains_no_edge_while_the_cells_new_output_links(
