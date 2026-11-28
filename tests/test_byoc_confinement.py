@@ -1747,3 +1747,75 @@ def test_a_private_ca_and_an_authenticated_proxy_work_inside_the_helper(tmp_path
         assert facts["home"] in ("DENIED", "HIDDEN"), facts
     assert facts["seen"] == [], facts
     assert not [i for i, needle in enumerate(_NEEDLES) if needle in result["streams"]]
+
+
+# --------------------------------------------------------------------------
+# the shipped provider's docker CLI, behind the allowlist
+# --------------------------------------------------------------------------
+
+#: A stand-in `docker` that answers the shipped nvidia provider's availability
+#: probe and its `ps`, reporting by name which settings reached it.
+_FAKE_DOCKER = """\
+#!/bin/sh
+case "$1" in
+  version) echo "Docker version 0.0.0-synthetic"; exit 0 ;;
+  ps)
+    seen=""
+    [ -n "${DOCKER_HOST+set}" ] && seen="${seen}DOCKER_HOST+"
+    [ -n "${DOCKER_CONTEXT+set}" ] && seen="${seen}DOCKER_CONTEXT+"
+    [ -n "${DOCKER_CONFIG+set}" ] && seen="${seen}DOCKER_CONFIG+"
+    [ -n "${DOCKER_CERT_PATH+set}" ] && seen="${seen}DOCKER_CERT_PATH+"
+    [ -n "${DOCKER_TLS_VERIFY+set}" ] && seen="${seen}DOCKER_TLS_VERIFY+"
+    marker=absent
+    [ -n "${@MARKER@+set}" ] && marker=present
+    printf 'synthetic-cid\\tdocker=%s,marker=%s\\n' "$seen" "$marker"
+    exit 0 ;;
+esac
+echo "unexpected docker call: $1" >&2
+exit 1
+"""
+
+
+@pytest.mark.parametrize("mode", ["off", "auto"])
+def test_the_nvidia_providers_docker_cli_still_gets_its_settings(tmp_path, mode):
+    """The shipped provider shells out to `docker`, which inherits the helper's
+    environment, so the DOCKER_* settings are on the allowlist for it. This
+    runs the real entrypoint and the real provider.py (`reconcile` -> `docker
+    ps`) against a stand-in CLI on PATH, under the boundary where there is one.
+    """
+    import stat
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    docker = bindir / "docker"
+    docker.write_text(_FAKE_DOCKER.replace("@MARKER@", _MARKER_NAME), encoding="utf-8")
+    docker.chmod(docker.stat().st_mode | stat.S_IXUSR)
+    provider = (
+        Path(__file__).resolve().parent.parent
+        / "skills"
+        / "remote-compute-nvidia"
+        / "provider.py"
+    ).read_text(encoding="utf-8")
+    result = _run_the_real_helper_path(
+        tmp_path / "run",
+        mode,
+        provider=provider,
+        op="reconcile",
+        env=_daemon_environment(
+            mode, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", os.defpath)
+        ),
+    )
+
+    assert "error_kind" not in result, result.get("error")
+    [sandbox] = result["reply"]["sandboxes"]
+    assert sandbox["sandbox_id"] == "synthetic-cid"
+    seen = {name for name in sandbox["tags"]["docker"].split("+") if name}
+    assert seen == {
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_CERT_PATH",
+        "DOCKER_TLS_VERIFY",
+    }
+    assert sandbox["tags"]["marker"] == "absent"
+    assert not [i for i, needle in enumerate(_NEEDLES) if needle in result["streams"]]
