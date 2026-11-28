@@ -563,83 +563,318 @@ def test_the_macos_probe_is_already_fail_closed(monkeypatch, tmp_path):
 #     profile can refuse that. `scrub_secret_env` only edits `os.environ`, the
 #     in-process copy, so a key the host passed at exec was still one read away
 #     from provider code.
+#
+# The reader below reads that block the way provider code could, on both
+# platforms, so the Linux CI job exercises the real spawn path too. Every
+# value it looks for is synthetic (the markers are defined with the allowlist
+# tests further down), and it reports only whether it saw one, never what.
+
+#: A sensitive setting under an ordinary name: not credential-shaped and under
+#: no secret prefix, so every name rule passes it and only an allowlist keeps
+#: it out of the helper.
+_MARKER_NAME = "SYNTHETIC_CORP_DATABASE_URL"
+_MARKER_VALUE = (
+    "postgres://synthetic-user:synthetic-pass@db.invalid:5432/synthetic-marker"
+)
+#: The provider's declared credential: its carrier is stdin, never the env.
+_DECLARED_NAME = "ACMECLOUD_SESSION"
+_DECLARED_VALUE = "synthetic-declared-session-value"
+#: An authenticated proxy. It is passed whole, userinfo included: a proxy that
+#: needs a credential has no other channel to it.
+_PROXY = "http://synthetic-proxy-user:synthetic-proxy-pass@proxy.invalid:3128"
 
 _PROCARGS_READER = r"""
-import ctypes, ctypes.util, json, os, re, sys
+import ctypes, ctypes.util, hashlib, json, os, re, sys
 
-MARKER = b"SANDBOX_MARKER_API_KEY="
-libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+# CONFIG is prepended by the test: the needles to look for, the names whose
+# presence to report, and the declared credential's digest.
 
 
-def read(pid):
+def block(pid):
+    # The exec-time environment as the kernel keeps it, not os.environ.
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                return fh.read().split(b"\0"), 0
+        except OSError as exc:
+            return None, exc.errno
+    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
     mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
     size = ctypes.c_size_t(0)
     if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or not size.value:
-        return "BLOCKED", ctypes.get_errno()
+        return None, ctypes.get_errno()
     buf = ctypes.create_string_buffer(size.value)
     if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-        return "BLOCKED", ctypes.get_errno()
-    names = [p for p in buf.raw[: size.value].split(b"\0")
-             if re.match(rb"^[A-Za-z_][A-Za-z0-9_]*=", p)]
-    found = any(p.startswith(MARKER) for p in names)
-    return ("RECOVERED" if found else "ABSENT"), len(names)
+        return None, ctypes.get_errno()
+    return buf.raw[: size.value].split(b"\0"), 0
+
+
+def read(pid):
+    parts, err = block(pid)
+    if parts is None:
+        return {"verdict": "BLOCKED", "errno": err}
+    entries = [p for p in parts if re.match(rb"^[A-Za-z_][A-Za-z0-9_]*=", p)]
+    names = {p.split(b"=", 1)[0].decode("ascii", "replace") for p in entries}
+    text = b"\0".join(entries).decode("utf-8", "replace")
+    seen = [i for i, needle in enumerate(CONFIG["needles"]) if needle in text]
+    anchor = [
+        p.split(b"=", 1)[1].decode("ascii", "replace")
+        for p in entries
+        if p.startswith(b"OPENAI4S_HOST_HOME_DEV=")
+    ]
+    return {
+        "verdict": "RECOVERED" if seen else "ABSENT",
+        "count": len(entries),
+        "seen": seen,  # indices into the needles, never the values
+        "present": sorted(n for n in CONFIG["watch"] if n in names),
+        "anchor": anchor[0] if anchor else None,  # a device number
+    }
 
 
 # Invoked exactly as the helper entrypoint is: oneshot <provider.py> <op> <stage> <flag>.
-stage = sys.argv[4]
-reply = {"ok": True, "parent": read(os.getppid()), "self": read(os.getpid())}
+stage, flag = sys.argv[4], sys.argv[5]
+try:
+    auth = json.loads(sys.stdin.readline() or "{}")
+except ValueError:
+    auth = {}
+value = auth.get(CONFIG["declared"])
+observed = {
+    "flag": flag,
+    "parent": read(os.getppid()),
+    "self": read(os.getpid()),
+    "stdin_names": sorted(auth),
+    "stdin_carried_declared": isinstance(value, str)
+    and hashlib.sha256(value.encode()).hexdigest() == CONFIG["declared_sha"],
+}
+# One record per spawn, so a spawn that exits 71 is on file as well.
+count = len([f for f in os.listdir(stage) if f.startswith("observed-")])
+with open(os.path.join(stage, f"observed-{count}.json"), "w") as fh:
+    json.dump(observed, fh)
+if flag == "1" and CONFIG["refuse_when_wrapped"]:
+    os._exit(71)  # what the real helper does when its own probe disagrees
 with open(os.path.join(stage, "reply.json"), "w") as fh:
-    json.dump(reply, fh)
+    json.dump({"ok": True, **observed}, fh)
 """
 
-# The daemon stand-in: an ordinary (non-setsid) process holding the marker in
+# The daemon stand-in: an ordinary (non-setsid) process holding the markers in
 # its exec-time environment, running the real `_run_helper` -> `_spawn_helper`
-# path with only the helper entrypoint swapped for the reader above.
+# path. Only the helper entrypoint may be swapped (for the reader above), and
+# `wrap` may be replaced to reach the degraded and exit-71 paths on any host.
 _DAEMON = r"""
 import json, sys, types
 from pathlib import Path
 
 import openai4s.compute.manager as manager
+from openai4s.security import byoc_confinement
 
-reader, root = sys.argv[1], Path(sys.argv[2])
-manager._HELPER_MAIN = reader
-(root / "skills").mkdir(parents=True, exist_ok=True)
+config = json.loads(Path(sys.argv[1]).read_text("utf-8"))
+root = Path(config["root"])
+if config["entrypoint"]:
+    manager._HELPER_MAIN = config["entrypoint"]
+if config["wrap"] == "noop":
+    # A boundary the helper's own probe sees through: exit 71 on demand.
+    byoc_confinement.wrap = lambda argv, stage, **_kw: list(argv)
+elif config["wrap"] == "refused":
+
+    def _refused(argv, stage, **_kw):
+        raise byoc_confinement.ConfinementUnavailable("synthetic: no boundary")
+
+    byoc_confinement.wrap = _refused
+for sub in ("skills", "data", "stage"):
+    (root / sub).mkdir(parents=True, exist_ok=True)
 stage = root / "stage"
-stage.mkdir(exist_ok=True)
-provider = root / "provider.py"
-provider.write_text("PROVIDER = None\n", encoding="utf-8")
-cfg = types.SimpleNamespace(data_dir=root, skills_dir=root / "skills")
-reply = manager.ComputeManager(cfg)._run_helper(
-    {"provider_py": str(provider), "meta": {}}, "probe", {}, {}, stage
-)
-print("REPLY" + json.dumps(reply))
+cfg = types.SimpleNamespace(data_dir=root / "data", skills_dir=root / "skills")
+mgr = manager.ComputeManager(cfg)
+audits = []
+real_audit = mgr._audit
+
+
+def audit(event, **fields):
+    audits.append({"event": event, **fields})
+    real_audit(event, **fields)  # and through the real sink, onto stderr
+
+
+mgr._audit = audit
+prov = {"provider_py": config["provider_py"], "meta": {"secret_env": config["declared"]}}
+result = {
+    "available": byoc_confinement.available()[0],
+    "anchor": byoc_confinement.probe_environment(),
+}
+try:
+    result["reply"] = mgr._run_helper(
+        prov, config["op"], config["req"], mgr._provider_creds(prov), stage
+    )
+except manager.ComputeError as exc:
+    result["error_kind"] = exc.error_kind
+    result["error"] = str(exc)
+result["audits"] = audits
+result["observed"] = [
+    json.loads(p.read_text("utf-8")) for p in sorted(stage.glob("observed-*.json"))
+]
+print("RESULT" + json.dumps(result))
 """
 
+#: The sensitive values no helper may be exec'd with. Each is synthetic, and
+#: the reader reports them by index.
+_NEEDLES = (
+    _MARKER_VALUE,
+    _DECLARED_VALUE,
+    "sandbox-marker-value",
+    "synthetic-pg-password",
+    "/synthetic/pythonpath",
+    "/synthetic/kubeconfig",
+)
+#: What the helper needs and the daemon stand-in sets: these must arrive.
+_REAL_REQUIRED = (
+    "HOME",
+    "PATH",
+    "TZ",
+    "LC_TIME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+)
+#: Names in the stand-in's environment (set below, or by conftest) that must not.
+_REAL_FORBIDDEN = (
+    _MARKER_NAME,
+    "SANDBOX_MARKER_API_KEY",
+    _DECLARED_NAME,
+    "PGPASSWORD",
+    "PYTHONPATH",
+    "KUBECONFIG",
+    "OPENAI4S_HOST_NETNS_INO",
+    "OPENAI4S_COMPUTE_CONFINEMENT",
+    "OPENAI4S_STRUCTURED_LOGS",
+    "OPENAI4S_DATA_DIR",
+    "OPENAI4S_LLM_API_KEY",
+    "OPENAI4S_DEEPSEEK_API_KEY",
+    "OPENAI4S_INSTALL_ID",
+    "OPENAI4S_SKIP_DOTENV",
+)
 
-def _run_the_real_helper_path(tmp_path, mode: str) -> dict:
+
+def _daemon_environment(mode: str, **overrides: str) -> dict[str, str]:
+    """The stand-in daemon's environment: this one, plus every marker."""
+    proxy = _PROXY
+    return {
+        **os.environ,
+        _MARKER_NAME: _NEEDLES[0],
+        _DECLARED_NAME: _NEEDLES[1],
+        "SANDBOX_MARKER_API_KEY": _NEEDLES[2],
+        "PGPASSWORD": _NEEDLES[3],
+        "PYTHONPATH": _NEEDLES[4],
+        "KUBECONFIG": _NEEDLES[5],
+        # A forged confinement anchor: only `probe_environment` may supply one.
+        "OPENAI4S_HOST_HOME_DEV": "424242",
+        "OPENAI4S_HOST_NETNS_INO": "434343",
+        "TZ": "UTC",
+        "LC_TIME": "C",
+        "HTTP_PROXY": proxy,
+        "HTTPS_PROXY": proxy,
+        "ALL_PROXY": proxy,
+        "NO_PROXY": "localhost,.synthetic.invalid",
+        "http_proxy": proxy,
+        "https_proxy": proxy,
+        "all_proxy": proxy,
+        "no_proxy": "localhost,.synthetic.invalid",
+        "SSL_CERT_FILE": "/synthetic/ca/bundle.pem",
+        "SSL_CERT_DIR": "/synthetic/ca/certs",
+        "REQUESTS_CA_BUNDLE": "/synthetic/ca/bundle.pem",
+        "CURL_CA_BUNDLE": "/synthetic/ca/bundle.pem",
+        "DOCKER_HOST": "tcp://docker.synthetic.invalid:2376",
+        "DOCKER_CONTEXT": "synthetic-context",
+        "DOCKER_CONFIG": "/synthetic/docker-config",
+        "DOCKER_CERT_PATH": "/synthetic/docker-certs",
+        "DOCKER_TLS_VERIFY": "1",
+        "OPENAI4S_COMPUTE_CONFINEMENT": mode,
+        # The audit sink writes for real, so its output is checked too.
+        "OPENAI4S_STRUCTURED_LOGS": "1",
+        **overrides,
+    }
+
+
+def _run_the_real_helper_path(
+    tmp_path,
+    mode: str,
+    *,
+    wrap: str = "real",
+    refuse_when_wrapped: bool = False,
+    provider: str | None = None,
+    op: str = "probe",
+    env: dict[str, str] | None = None,
+) -> dict:
+    """Drive `_run_helper` in a real daemon stand-in; return what it observed.
+
+    With no `provider` the env reader stands in for the helper entrypoint.
+    With one, the real `__main__.py` runs it.
+    """
+    import hashlib
+
     tmp_path.mkdir(parents=True, exist_ok=True)
-    reader = tmp_path / "reader.py"
-    reader.write_text(_PROCARGS_READER, encoding="utf-8")
+    root = tmp_path / "root"
+    provider_py = root / "provider" / "provider.py"
+    provider_py.parent.mkdir(parents=True)
+    provider_py.write_text(provider or "PROVIDER = None\n", encoding="utf-8")
+    entrypoint = None
+    if provider is None:
+        reader = tmp_path / "reader.py"
+        reader_config = {
+            "needles": list(_NEEDLES),
+            "watch": sorted({*_REAL_REQUIRED, *_REAL_FORBIDDEN}),
+            "declared": _DECLARED_NAME,
+            "declared_sha": hashlib.sha256(_DECLARED_VALUE.encode()).hexdigest(),
+            "refuse_when_wrapped": refuse_when_wrapped,
+        }
+        reader.write_text(
+            f"CONFIG = {reader_config!r}\n" + _PROCARGS_READER, encoding="utf-8"
+        )
+        entrypoint = str(reader)
+    config = tmp_path / "daemon.json"
+    config.write_text(
+        json.dumps(
+            {
+                "root": str(root),
+                "entrypoint": entrypoint,
+                "provider_py": str(provider_py),
+                "declared": [_DECLARED_NAME],
+                "op": op,
+                "req": {},
+                "wrap": wrap,
+            }
+        ),
+        encoding="utf-8",
+    )
     daemon = tmp_path / "daemon.py"
     daemon.write_text(_DAEMON, encoding="utf-8")
-    env = {
-        **os.environ,
-        "SANDBOX_MARKER_API_KEY": "sandbox-marker-value",
-        "OPENAI4S_COMPUTE_CONFINEMENT": mode,
-    }
     proc = subprocess.run(
-        [sys.executable, str(daemon), str(reader), str(tmp_path / "root")],
+        [sys.executable, str(daemon), str(config)],
         capture_output=True,
         text=True,
-        env=env,
+        env=env if env is not None else _daemon_environment(mode),
         timeout=180,
     )
-    lines = [line for line in proc.stdout.splitlines() if line.startswith("REPLY")]
+    lines = [line for line in proc.stdout.splitlines() if line.startswith("RESULT")]
     assert proc.returncode == 0 and lines, (
-        f"the helper path did not produce a reply: rc={proc.returncode} "
+        f"the helper path did not produce a result: rc={proc.returncode} "
         f"stdout={proc.stdout[-300:]!r} stderr={proc.stderr[-600:]!r}"
     )
-    return json.loads(lines[-1][len("REPLY") :])
+    result = json.loads(lines[-1][len("RESULT") :])
+    result["streams"] = proc.stdout + proc.stderr
+    return result
 
 
 def test_the_profile_keeps_the_helper_out_of_other_processes():
@@ -705,32 +940,103 @@ def test_a_confined_helper_cannot_read_the_daemons_environment(tmp_path):
     the daemon's environment or a reader that cannot read.
     """
     control = _run_the_real_helper_path(tmp_path / "off", "off")
+    parent = control["observed"][0]["parent"]
     assert (
-        control["parent"][0] == "RECOVERED"
-    ), f"the unconfined control could not read the daemon; vacuous: {control}"
+        parent["verdict"] == "RECOVERED"
+    ), f"the unconfined control could not read the daemon; vacuous: {parent}"
 
     confined = _run_the_real_helper_path(tmp_path / "enforce", "enforce")
-    assert confined["parent"][0] == "BLOCKED", (
+    parent = confined["observed"][0]["parent"]
+    assert parent["verdict"] == "BLOCKED", (
         "a confined provider helper recovered the daemon's exec-time "
-        f"environment via KERN_PROCARGS2: {confined}"
+        f"environment via KERN_PROCARGS2: {parent}"
     )
 
 
-@macos_only
-def test_the_helper_is_not_execd_with_the_daemons_credentials(tmp_path):
+def _expected_flags(mode: str, wrap: str, refused: bool, available: bool) -> list:
+    """The `expect_confined` flag of each spawn `_run_helper` should make."""
+    if mode == "off":
+        return ["0"]
+    if wrap == "refused" or (wrap == "real" and not available):
+        # No boundary: `enforce` refuses before any spawn, `auto` degrades.
+        return [] if mode == "enforce" else ["0"]
+    if refused:
+        # Wrapped, and the helper's probe answered 71.
+        return ["1"] if mode == "enforce" else ["1", "0"]
+    return ["1"]
+
+
+@pytest.mark.parametrize(
+    "mode, wrap, refused",
+    [
+        pytest.param("off", "real", False, id="off"),
+        # Confined where this host has a boundary, degraded where it has none.
+        pytest.param("auto", "real", False, id="auto"),
+        pytest.param("auto", "refused", False, id="auto-degraded"),
+        pytest.param("auto", "noop", True, id="auto-exit-71-rerun"),
+        # Confined where this host has a boundary, refused where it has none.
+        pytest.param("enforce", "real", False, id="enforce"),
+        pytest.param("enforce", "refused", False, id="enforce-refused"),
+        pytest.param("enforce", "noop", True, id="enforce-exit-71"),
+    ],
+)
+def test_the_helper_is_not_execd_with_the_daemons_credentials(
+    tmp_path, mode, wrap, refused
+):
     """Its own exec-time block is readable to itself whatever the profile says.
 
     `(target others)` rightly leaves a process its own arguments, so the only
-    way to keep a credential out of that read is to not put it there.
+    way to keep a credential out of that read is to not put it there -- on
+    every path that spawns the helper, read back from inside each spawn: the
+    reader sees what provider code could see, by KERN_PROCARGS2 on macOS and
+    `/proc/self/environ` on Linux, so this runs in the Linux CI job as well.
     """
-    for mode in ("off", "enforce"):
-        reply = _run_the_real_helper_path(tmp_path / mode, mode)
-        verdict, count = reply["self"]
-        assert verdict == "ABSENT", (
-            f"[{mode}] the helper was exec'd with the daemon's credential in its "
-            f"own environment block: {reply}"
+    result = _run_the_real_helper_path(
+        tmp_path, mode, wrap=wrap, refuse_when_wrapped=refused
+    )
+
+    observed = result["observed"]
+    flags = [spawn["flag"] for spawn in observed]
+    assert flags == _expected_flags(mode, wrap, refused, result["available"])
+    if mode == "enforce" and (not flags or refused):
+        assert result.get("error_kind") == "confinement_unavailable", result
+        assert "reply" not in result
+    else:
+        assert result["reply"]["ok"] is True, result
+    for spawn in observed:
+        own = spawn["self"]
+        assert own["verdict"] == "ABSENT", (
+            f"[{mode}/{wrap}] the helper was exec'd with a daemon secret in its "
+            f"own environment block: needles {own.get('seen')}"
         )
-        assert count > 0, f"[{mode}] the self-read returned no environment: {reply}"
+        assert own["count"] > 0, f"the self-read returned no environment: {own}"
+        missing = sorted(set(_REAL_REQUIRED) - set(own["present"]))
+        assert not missing, f"[{mode}/{wrap}] the helper lost {missing}"
+        leaked = sorted(set(own["present"]) & set(_REAL_FORBIDDEN))
+        assert not leaked, f"[{mode}/{wrap}] the helper was exec'd with {leaked}"
+        # The anchor: synthesized for the wrapped spawn, absent otherwise, and
+        # never the forged value the daemon stand-in carries.
+        if spawn["flag"] == "1":
+            assert own["anchor"] == result["anchor"]["OPENAI4S_HOST_HOME_DEV"]
+        else:
+            assert own["anchor"] is None
+        # The declared credential arrived, on stdin.
+        assert spawn["stdin_carried_declared"] is True
+        assert spawn["stdin_names"] == sorted([_DECLARED_NAME, "op"])
+    degraded = [
+        a for a in result["audits"] if a["event"] == "compute_confinement_degraded"
+    ]
+    assert len(degraded) == (1 if (mode, refused) == ("auto", True) else 0)
+    # Nothing the daemon printed, logged or raised carries a secret: the
+    # stand-in's streams hold the helper's stderr and the structured audit log.
+    reported = (
+        result["streams"] + result.get("error", "") + json.dumps(result["audits"])
+    )
+    assert not [i for i, needle in enumerate(_NEEDLES) if needle in reported]
+    if mode == "off":
+        # The control: this reader does find the markers where it can read them,
+        # so ABSENT above is about the helper's block, not a blind reader.
+        assert observed[0]["parent"]["verdict"] == "RECOVERED", observed[0]["parent"]
 
 
 # --------------------------------------------------------------------------
@@ -738,23 +1044,12 @@ def test_the_helper_is_not_execd_with_the_daemons_credentials(tmp_path):
 # --------------------------------------------------------------------------
 #
 # The helper's exec environment used to be the daemon's own minus every name a
-# rule recognised, and a rule recognises only what it was written for. The
-# marker below is the case that settles it: a sensitive setting a deployer put
-# under an ordinary name, which no name rule can see. Only an allowlist keeps
+# rule recognised, and a rule recognises only what it was written for.
+# `_MARKER_NAME` is the case that settles it: a sensitive setting a deployer
+# put under an ordinary name, which no name rule can see. Only an allowlist keeps
 # it out, and it has to keep it out of every path that spawns the helper --
 # the plain launch, the wrapped one, `auto`'s degraded fallback and the rerun
 # after the helper's own probe refuses with exit 71.
-
-#: Not credential-shaped and under no secret prefix: every name rule passes it.
-_MARKER_NAME = "SYNTHETIC_CORP_DATABASE_URL"
-_MARKER_VALUE = (
-    "postgres://synthetic-user:synthetic-pass@db.invalid:5432/synthetic-marker"
-)
-#: The provider's declared credential: its carrier is stdin, never the env.
-_DECLARED_NAME = "ACMECLOUD_SESSION"
-_DECLARED_VALUE = "synthetic-declared-session-value"
-#: An authenticated proxy, passed whole (decision D3): userinfo intact.
-_PROXY = "http://synthetic-proxy-user:synthetic-proxy-pass@proxy.invalid:3128"
 
 #: The daemon variables a helper must not be exec'd with, under synthetic values
 #: a failure message may name. The names are the assertion.
@@ -1061,3 +1356,122 @@ def test_an_inherited_anchor_never_stands_in_for_the_synthesized_one(
     assert (
         "OPENAI4S_HOST_HOME_DEV" not in seen[0]
     ), "an inherited anchor reached the probe"
+
+
+# --------------------------------------------------------------------------
+# the confined helper still passes its own probe: the positive control
+# --------------------------------------------------------------------------
+#
+# An allowlist that drops something the helper needs does not fail loudly. The
+# helper's probe resolves `~` and checks it against the boundary the host built
+# around its own `Path.home()`. Without HOME it probes the passwd home instead,
+# finds it readable and exits 71 -- and `auto` answers that by rerunning the
+# helper unconfined while `confinement_status()` still says active, because
+# the self-test builds its own probe. So this runs the real entrypoint and a
+# real provider under the real boundary, with a home that is not the passwd
+# one, and asserts the helper got through its probe rather than around it.
+
+_FACTS_PROVIDER = r"""
+import hashlib, os, re
+
+# CONFIG is prepended by the test.
+
+
+def _facts(creds):
+    try:
+        listing = os.listdir(CONFIG["fake_home"])
+        home = "VISIBLE" if CONFIG["canary"] in listing else "HIDDEN"
+    except PermissionError:
+        home = "DENIED"
+    except OSError as exc:
+        home = "ERR:" + type(exc).__name__
+    text = "\0".join(f"{k}={v}" for k, v in os.environ.items())
+    value = creds.get(CONFIG["declared"])
+    return {
+        # DENIED under Seatbelt, HIDDEN under the bwrap tmpfs, VISIBLE unconfined.
+        "home": home,
+        "home_env_is_the_fake_home": os.environ.get("HOME") == CONFIG["fake_home"],
+        "anchor": "OPENAI4S_HOST_HOME_DEV" in os.environ,
+        "seen": [i for i, needle in enumerate(CONFIG["needles"]) if needle in text],
+        "cred_on_stdin": isinstance(value, str)
+        and hashlib.sha256(value.encode()).hexdigest() == CONFIG["declared_sha"],
+    }
+
+
+class _FactsProvider:
+    secret_env_prefixes = ()
+    token_scrub_regex = re.compile(r"zzzz-never-matches")
+
+    def __init__(self, *, repl=False):
+        self._creds = {}
+
+    def apply_auth(self, creds):
+        self._creds = dict(creds)
+
+    def import_and_patch(self):
+        pass
+
+    def list_owned(self, install_id):
+        return [{"facts": _facts(self._creds)}]
+
+
+PROVIDER = _FactsProvider
+"""
+
+
+@pytest.mark.parametrize("mode", ["auto", "enforce"])
+def test_the_confined_helper_still_passes_its_own_probe(tmp_path, mode):
+    """HOME is load-bearing, proven by running the probe it feeds.
+
+    The fake home sits outside every read root the boundary re-opens (the
+    provider directory, the stage, the interpreter), or the profile's later
+    allowances would hand it back and the probe would fail for that reason
+    instead. `reconcile` is the op because it never touches the stage path
+    check, which rejects macOS's default per-user temp directory.
+    """
+    import hashlib
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "canary.txt").write_text("synthetic canary", encoding="utf-8")
+    config = {
+        "fake_home": str(home),
+        "canary": "canary.txt",
+        "declared": _DECLARED_NAME,
+        "declared_sha": hashlib.sha256(_DECLARED_VALUE.encode()).hexdigest(),
+        "needles": list(_NEEDLES),
+    }
+    result = _run_the_real_helper_path(
+        tmp_path / "run",
+        mode,
+        provider=f"CONFIG = {config!r}\n" + _FACTS_PROVIDER,
+        op="reconcile",
+        env=_daemon_environment(mode, HOME=str(home)),
+    )
+
+    assert not [i for i, needle in enumerate(_NEEDLES) if needle in result["streams"]]
+    degraded = [
+        a for a in result["audits"] if a["event"] == "compute_confinement_degraded"
+    ]
+    assert not degraded, (
+        "the helper's own probe refused the boundary the host applied, and "
+        "auto reran it unconfined"
+    )
+    if not result["available"]:
+        # No boundary on this host: enforce refuses, auto runs unconfined (and
+        # says so through confinement_status). There is no probe to pass.
+        if mode == "enforce":
+            assert result.get("error_kind") == "confinement_unavailable", result
+            return
+        facts = result["reply"]["sandboxes"][0]["facts"]
+        assert facts["home"] == "VISIBLE" and facts["anchor"] is False, facts
+    else:
+        assert "error_kind" not in result, result.get("error")
+        facts = result["reply"]["sandboxes"][0]["facts"]
+        # The helper got through its probe and ran under the boundary: the home
+        # the host named is out of reach from inside.
+        assert facts["home"] in ("DENIED", "HIDDEN"), facts
+        assert facts["anchor"] is True, facts
+    assert facts["home_env_is_the_fake_home"] is True, facts
+    assert facts["seen"] == [], facts
+    assert facts["cred_on_stdin"] is True, facts
