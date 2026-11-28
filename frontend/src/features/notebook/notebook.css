@@ -101,6 +101,15 @@
   line-height: 1.5;
 }
 
+/* P0-2: a submission whose answer was lost is unknown, not failed. */
+.nb-repl-notice[data-receipt="unconfirmed"] {
+  color: var(--warn-text);
+}
+
+.nb-repl-notice .nb-receipt-check {
+  margin-left: 8px;
+}
+
 /* SCI-32: under a cell that failed on a missing package, what to install and where. */
 .nbc-missing {
   margin: 0;

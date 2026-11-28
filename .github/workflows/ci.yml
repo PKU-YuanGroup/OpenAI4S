@@ -597,6 +597,12 @@ jobs:
             # -- but it has to run somewhere, because a browser file no gate
             # invokes is not evidence of anything.
             node tests/browser_admission_fault.mjs
+            # The same fault for a manual Notebook Cell (P0-2): the 202 is
+            # destroyed after the daemon ran the Cell, and a reload has to
+            # find that execution from the receipt the page stored first --
+            # one POST, one side effect. A step here, not a new job: the PR
+            # job count is locked.
+            node tests/browser_repl_admission_fault.mjs
             # The P1-A/P1-B controls. Chromium-only for the same reason as the
             # two above, and listed here because the audit's finding was not
             # "these controls are broken" but "no browser file mentions them" --
