@@ -655,6 +655,18 @@ describe("import and view keeps its destination (P0-1)", () => {
     await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledWith(row));
   });
 
+  it.each([
+    [413, "project_file_too_large", () => copy("importTooLarge")],
+    [404, "not_found", () => copy("importFailed", "Error: HTTP 404")],
+  ])("a refused read (%i) says why, re-enables the button and sends nothing", async (status, code, text) => {
+    await openImport();
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status, json: async () => ({ error: "server text", code }) })));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(shown()).toContain(text()));
+    expect(uploadFiles).not.toHaveBeenCalled();
+    expect(importNode().disabled).toBe(false);
+  });
+
   it("refuses at the click when another project is open, without reading anything", async () => {
     await openImport();
     // The dialog for p stayed open while q's session was opened behind it.
