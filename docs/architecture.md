@@ -191,11 +191,30 @@ credential bypass.
 execution path on the same kernel generation and FIFO coordinator. Agent, user
 REPL, repair, and review scratch remain distinct owners.
 
-Cell lineage does not need the flag. Host-side file reads (Python and R) map to
-Artifact versions; a later write in that Cell creates an input→output lineage
-edge. Reviewer snapshots cite those version ids. Until this was ungated, the
-default configuration erased every Cell's observed reads, so provenance showed
-no inputs even for a plain `read_csv` → `to_csv`.
+Cell lineage does not need the flag. Host-side file reads (Python and R) are
+kept on the Cell as `files_read`, and a read becomes an input→output lineage
+edge to that Cell's outputs only when the bytes it read are provably one
+version's ([`server/notebook_lineage.py`](../openai4s/server/notebook_lineage.py)):
+the file is unchanged across the Cell by the capture snapshot's own identity,
+the read named the file itself rather than a symlink to it, a bounded SHA-256
+(8 MiB per file, 32 MiB per Cell; opened `O_NOFOLLOW | O_NONBLOCK`, regular
+files only, re-checked after hashing) equals a version of this session's
+Artifact at that path, head first then newest. There is no fallback to a
+version by history order. Only versions the Cell owns (`version_created`,
+`same_cell_merge`, or no kind on the default path) receive edges; a
+`head_checksum_reused` version is another Cell's history. Everything else stays
+observed but unlinked: a path the Cell wrote (read-then-write and
+write-then-read alike), a file it created, an alias, an over-budget, unreadable
+or concurrently changed file, bytes no version in the session holds. That is
+absence of evidence, not absence of a dependency; a read-mode `open` counts as
+a read. A rewritten path still links through read-time evidence: Python's
+object provenance resolves a read when it happens (see *Object-level file
+lineage* below), and `host.save_artifact(input_version_ids=...)` declares
+inputs explicitly. The lineage route and the raw `.ipynb` export carry
+`read_versions` and `unlinked_reads` beside `files_read`, the Provenance card
+shows the two apart, and reviewer snapshots cite only edge-backed versions.
+Until this was ungated, the default configuration erased every Cell's observed
+reads, so provenance showed no inputs even for a plain `read_csv` → `to_csv`.
 
 #### Stage 9 Artifact workbench
 
@@ -277,7 +296,8 @@ these bytes on this occasion?”. When a flag-on capture has the same SHA-256 as
 the current head, it reuses that version rather than creating a fake new one,
 while appending a root/project-scoped observation for the new producing Cell,
 environment/source details, and input-version lineage. The reused version keeps
-its original producer and provenance. Stage 1 consumes these observations for
+its original producer and provenance; the Notebook binder never adds an edge
+onto it. Stage 1 consumes these observations for
 the local delivery delta and exposes the latest version's scope-checked,
 path-free observations/producer frame through the Artifact lineage projection.
 That lets the Provenance UI identify a delegated child without pretending it
@@ -891,7 +911,14 @@ relative path came from. Store lookup first matches an exact frozen
 `snapshot_path` -- what `host.artifact_path(version_id)` returns -- so a read
 of an older version keeps that version even after the live path moves on.
 Then it uses the exact live path, then a physical-path fallback (over live and
-snapshot paths) for legacy relative rows and symlink aliases.
+snapshot paths) for legacy relative rows. A path names the newest version
+recorded there, not what the file holds now, so `prov_resolve_path` returns a
+live-path match only while the file's bytes hash to that version's checksum,
+through the Notebook binder's bounded read (8 MiB, no follow, no block); a
+snapshot path or a session-staged copy stays exact. Otherwise the read is
+untagged: after a checkpoint revert restores V1's bytes under a path whose
+newest row is V2, a read is not tagged V2, and a symlink alias is never
+followed.
 
 Pandas object tags also follow `DataFrame.groupby` / `Series.groupby`, column
 selection, and `agg` / `aggregate` / `count` / `size` / `sum` / `mean` / `min` /
