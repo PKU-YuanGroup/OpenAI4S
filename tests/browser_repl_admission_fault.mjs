@@ -10,6 +10,11 @@
 // execution through `GET /frames/{fid}/kernel/admissions/{id}`. The counter
 // file then holds exactly one byte: one side effect for one click.
 //
+// Then the 202 is lost again while the page's first receipt read is held
+// open. "Check again" is offered before that read answers, and when it finds
+// the Cell accepted, the code that ran leaves the REPL input and its draft
+// right then, so the next Shift+Enter cannot run it a second time.
+//
 // Then the three answers that must stay "pending confirmation": a 503 that
 // never reached the daemon (its receipt is 404), a request that never left
 // (offline), and a stored key the server never heard of. "Check again" asks
@@ -282,6 +287,107 @@ try {
     "the receipt names the Cell the execution log has",
     JSON.stringify({ receipt: receipt && receipt.producing_cell_id, logged: ran[0] && ran[0].producing_cell_id }),
   );
+
+  // --- the first receipt read hangs; Check again finds the Cell accepted -----
+  // The 202 is destroyed again, and the page's first receipt read is held: it
+  // neither answers nor fails until this scene lets it fail. The page re-asks
+  // on its own only after an answer, so the one other read is the click's.
+  // The Cell sleeps 8 s once its kernel is up; Check again is answered within
+  // a second or two of the POST, so it finds the Cell running.
+  const heldFid = await newSession(projectId);
+  const heldCode = ["import time", "time.sleep(8)", `held_${nonce} = 1`].join("\n");
+  let heldPosts = 0;
+  let heldAnswer = null;
+  let heldPostedAt = 0;
+  await page.route(`**/api/v1/frames/${heldFid}/kernel/execute`, async (route) => {
+    heldPosts += 1;
+    heldPostedAt = Date.now();
+    const response = await route.fetch();
+    heldAnswer = { status: response.status(), body: await response.json().catch(() => null) };
+    await route.abort("connectionfailed");
+  });
+  let heldReads = 0;
+  let firstRead = null;
+  await page.route(`**/api/v1/frames/${heldFid}/kernel/admissions/**`, async (route) => {
+    heldReads += 1;
+    if (!firstRead) {
+      // Held, not answered: released below, after Check again has answered.
+      firstRead = route;
+      return;
+    }
+    await route.continue();
+  });
+  const heldInput = () =>
+    page.evaluate(() => {
+      const box = document.querySelector(".nb-repl-input");
+      return { input: box ? box.value : null, draft: S._replDrafts ? S._replDrafts.python : null };
+    });
+
+  await openNotebook(heldFid);
+  await runInRepl(heldCode);
+  await until("the held scene's POST", async () => heldPosts >= 1 && heldAnswer);
+  await until("the first receipt read to be held", async () => firstRead);
+  const heldPending = await until("the held scene's pending notice", async () => {
+    const state = await replState();
+    return state.notice && PENDING.test(state.notice) && state.checkAgain ? state : null;
+  });
+  note(
+    heldReads === 1 && heldPending.runDisabled && heldPending.interrupts === 0,
+    "Check again is offered while the first receipt read is still out",
+    JSON.stringify({ reads: heldReads, state: heldPending }),
+  );
+  const unanswered = await heldInput();
+  note(
+    unanswered.input === heldCode && unanswered.draft === heldCode,
+    "the code stays in the input while nothing has answered",
+    JSON.stringify(unanswered),
+  );
+  const heldExecutionId = heldAnswer && heldAnswer.body && heldAnswer.body.execution_id;
+  await page.locator(".nb-repl-notice button.nb-receipt-check").click();
+  const heldAdopted = await until("Check again to find the Cell accepted", async () => {
+    const state = await replState();
+    return state.pending && state.pending.confirmed ? state : null;
+  });
+  note(
+    !!heldExecutionId && heldAdopted.pending.execution_id === heldExecutionId && heldAdopted.interrupts >= 1,
+    "Check again found the running execution the lost 202 named",
+    JSON.stringify({
+      named: heldExecutionId,
+      pending: heldAdopted.pending,
+      interrupts: heldAdopted.interrupts,
+      msAfterPost: Date.now() - heldPostedAt,
+    }),
+  );
+  const letGo = await heldInput();
+  note(
+    letGo.input === "" && letGo.draft === "",
+    "the code that ran left the input and its draft as soon as Check again found it accepted",
+    JSON.stringify(letGo),
+  );
+  // Only now does the first read fail: superseded, it changes nothing.
+  await firstRead.abort("connectionfailed");
+  await until(
+    "the held scene's Cell to finish",
+    async () => {
+      const state = await replState();
+      return !state.pending && !state.runDisabled ? state : null;
+    },
+    40000,
+  );
+  const heldAfter = await heldInput();
+  note(
+    heldAfter.input === "" && heldAfter.draft === "",
+    "once the Cell ended, Run is free with nothing left in the input to run twice",
+    JSON.stringify(heldAfter),
+  );
+  note(
+    heldPosts === 1 && heldReads === 2,
+    "one POST, and two receipt reads: the held one and Check again's",
+    JSON.stringify({ posts: heldPosts, reads: heldReads }),
+  );
+  note((await loggedCells(heldFid, heldCode)).length === 1, "the execution log has the held scene's Cell once");
+  await page.unroute(`**/api/v1/frames/${heldFid}/kernel/execute`);
+  await page.unroute(`**/api/v1/frames/${heldFid}/kernel/admissions/**`);
 
   // --- a 503 that never reached the daemon: its receipt is 404 -------------
   const proxyFid = await newSession(projectId);
