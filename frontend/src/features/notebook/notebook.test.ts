@@ -2371,7 +2371,7 @@ describe("P0-2 manual Cell submission receipts", () => {
     expect(posts()).toHaveLength(1);
   });
 
-  it("an answer accepted at once is the caller's to act on; a later refusal or indeterminate one releases nothing (B2-6)", async () => {
+  it("an accepted first receipt answer lets go of the code once, not twice (B2-8)", async () => {
     api({
       "/kernel/execute": () => {
         throw httpError(502);
@@ -2379,12 +2379,18 @@ describe("P0-2 manual Cell submission receipts", () => {
       receipt: () => acceptedLate(),
       "/execution-queue": () => ({ owner: { execution_id: "repl-late" }, queue: [] }),
     });
-    const atOnce = vi.fn();
-    expect(await executeNotebookCode("x = 1", "python", atOnce)).toBe(true);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(atOnce).not.toHaveBeenCalled();
-    resetReplReceipts();
-    pendingReplIdentity.value = null;
+    const released = vi.fn();
+    expect(await executeNotebookCode("x = 1", "python", released)).toBe(true);
+    expect(released).toHaveBeenCalledTimes(1);
+    // Decided: nothing asks about it again, and nothing lets go a second time.
+    await vi.advanceTimersByTimeAsync(3 * REPL_RECEIPT_GRACE_MS);
+    await reconcileReplReceipts("frame-1");
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(receiptReads()).toHaveLength(1);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("a later refusal or indeterminate answer releases nothing (B2-6)", async () => {
     for (const later of [
       () => ({ admission_state: "refused", refusal: { code: "queue_full", status: 429 } }),
       () => ({ admission_state: "indeterminate" }),
@@ -2421,4 +2427,69 @@ describe("P0-2 manual Cell submission receipts", () => {
     await reconcileReplReceipts("frame-1");
     expect(byReopen).toHaveBeenCalledTimes(1);
   });
+
+  /**
+   * The POST's answer is lost and the first receipt read stays out until the
+   * test loses it; every later read finds the Cell accepted and running.
+   */
+  function lostWithFirstReadOut(): { loseFirstRead: () => void } {
+    let reads = 0;
+    let lose: () => void = () => undefined;
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        reads += 1;
+        if (reads > 1) return acceptedLate();
+        return new Promise((_resolve, reject) => {
+          lose = () => reject(new TypeError("Failed to fetch"));
+        });
+      },
+      "/execution-queue": () => ({ owner: { execution_id: "repl-late" }, queue: [] }),
+    });
+    return { loseFirstRead: () => lose() };
+  }
+
+  const askedWhileFirstReadOut: Array<[string, (id: string) => Promise<unknown>]> = [
+    [
+      "Check again",
+      (id) => {
+        recheckReplReceipt("frame-1", id);
+        return vi.advanceTimersByTimeAsync(0);
+      },
+    ],
+    [
+      "a reopen of the session",
+      async () => {
+        currentId.value = "frame-2";
+        await vi.advanceTimersByTimeAsync(3100);
+        currentId.value = "frame-1";
+        await reconcileReplReceipts("frame-1");
+      },
+    ],
+  ];
+  for (const [how, ask] of askedWhileFirstReadOut) {
+    it(`${how} that finds it accepted while the first read is still out lets go of the code, once (B2-8)`, async () => {
+      const first = lostWithFirstReadOut();
+      const released = vi.fn();
+      const run = executeNotebookCode("x = 1", "python", released);
+      await vi.advanceTimersByTimeAsync(0);
+      const id = String(posts()[0]!.body.client_request_id);
+      // The notice and its Check again are up before the first read answers.
+      expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
+      expect(receiptReads()).toHaveLength(1);
+      await ask(id);
+      expect(receiptReads()).toHaveLength(2);
+      expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+      expect(released).toHaveBeenCalledTimes(1);
+      // Then the first read is lost after all: it was superseded and changes nothing.
+      first.loseFirstRead();
+      expect(await run).toBe(false);
+      await vi.advanceTimersByTimeAsync(3 * REPL_RECEIPT_GRACE_MS);
+      expect(released).toHaveBeenCalledTimes(1);
+      expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+      expect(posts()).toHaveLength(1);
+    });
+  }
 });

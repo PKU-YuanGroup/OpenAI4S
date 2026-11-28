@@ -33,6 +33,8 @@ import {
   forkPending,
   invalidateKernelCache,
   kernelView,
+  reconcileReplReceipts,
+  recheckReplReceipt,
   replNotice,
   resetReplReceipts,
   runtimeSummary,
@@ -566,6 +568,67 @@ describe("a manual run found accepted only on a later ask (P0-2, B2-6)", () => {
     expect(_replDrafts.value.r).toBe("summary(cars)");
     expect(box.value).toBe("summary(cars)");
   });
+
+  /** Run's answer is lost and the first receipt read stays out; later reads find the Cell accepted and running. */
+  function lostWithFirstReadOut(): { loseFirstRead: () => void } {
+    let reads = 0;
+    let lose: () => void = () => undefined;
+    setNotebookApi(async (path, init) => {
+      if (String(init?.method || "GET") === "POST") throw new TypeError("Failed to fetch");
+      if (path.includes("/kernel/admissions/")) {
+        reads += 1;
+        if (reads > 1) {
+          return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+        }
+        return new Promise<Record<string, unknown>>((_resolve, reject) => {
+          lose = () => reject(new TypeError("Failed to fetch"));
+        });
+      }
+      if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+      return {};
+    });
+    return { loseFirstRead: () => lose() };
+  }
+
+  const askedWhileFirstReadOut: Array<[string, (id: string) => Promise<unknown>]> = [
+    [
+      "Check again",
+      (id) => {
+        recheckReplReceipt("frame-1", id);
+        return vi.advanceTimersByTimeAsync(0);
+      },
+    ],
+    [
+      "a reopen of the session",
+      async () => {
+        currentId.value = "frame-2";
+        await vi.advanceTimersByTimeAsync(3100);
+        currentId.value = "frame-1";
+        await reconcileReplReceipts("frame-1");
+      },
+    ],
+  ];
+  for (const [how, ask] of askedWhileFirstReadOut) {
+    it(`lets go of the draft and the input when ${how} finds it accepted while the first read is still out (B2-8)`, async () => {
+      const first = lostWithFirstReadOut();
+      const box = replInput("x = 1");
+      _replDrafts.value.python = "x = 1";
+      await clickRun();
+      const receipt = replNotice.value && replNotice.value.receipt;
+      expect(receipt).toMatch(/^[0-9a-f]{32}$/);
+      await ask(String(receipt));
+      expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+      expect(_replDrafts.value.python).toBe("");
+      expect(box.value).toBe("");
+      expect(box.inputs).toBe(1);
+      // The first read is lost after all; what ran stays out of the input.
+      first.loseFirstRead();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(_replDrafts.value.python).toBe("");
+      expect(box.value).toBe("");
+      expect(box.inputs).toBe(1);
+    });
+  }
 });
 
 /** A tree with every function component called, as `textOf` reads one. */
