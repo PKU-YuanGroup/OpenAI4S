@@ -1177,6 +1177,54 @@ def test_save_artifact_forwards_the_retrieval_envelope(tmp_path):
     assert record[1]["source"] == envelope
 
 
+@pytest.mark.parametrize(
+    ("operation", "trusted"),
+    [("save_artifact", False), ("save_artifact", True), ("provenance_record", True)],
+)
+def test_host_capture_of_a_deep_relative_path_keeps_its_snapshot(
+    tmp_path, operation, trusted
+):
+    """``v-{stub}__{the whole path}`` ran past NAME_MAX for a deep path.
+
+    ``host.save_artifact`` copies (or, trusted, freezes) the file under that
+    name, and a 243-character relative path failed the call outright; the
+    trusted provenance hook did the same. The name is now bounded.
+    """
+    from openai4s.artifact_restore import SNAPSHOT_NAME_MAX_BYTES
+
+    relative = "/".join(
+        [
+            "results",
+            "2026-11-28_rnaseq_cohort_A_vs_B",
+            "differential_expression_deseq2",
+            "condition_treated_vs_control",
+            "padj_0.05_lfc_1.0_shrinkage_apeglm",
+            "volcano_plots_by_cell_type_and_timepoint",
+            "replicate_3_seed_42",
+            "final",
+            "volcano_plot_cd4_naive_t_cells_day_14.csv",
+        ]
+    )
+    service, store, workspace, config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=trusted
+    )
+    try:
+        source = workspace / relative
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"gene,lfc\nA,1\n")
+        spec = {"path": relative, "filename": relative}
+        result = getattr(service, operation)(spec)
+
+        assert "error" not in result, result
+        snapshot = Path(store.version_meta(result["version_id"])["snapshot_path"])
+        assert snapshot.parent == config.artifacts_dir
+        assert len(snapshot.name.encode("utf-8")) <= SNAPSHOT_NAME_MAX_BYTES
+        assert snapshot.name.endswith("_volcano_plot_cd4_naive_t_cells_day_14.csv")
+        assert snapshot.read_bytes() == b"gene,lfc\nA,1\n"
+    finally:
+        store.close()
+
+
 def test_flag_off_provenance_record_preserves_legacy_record_shape(tmp_path):
     service, store, workspace, config = _service(tmp_path, trusted_delivery=False)
     source = workspace / "legacy-result.bin"

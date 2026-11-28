@@ -361,6 +361,30 @@ it("says the baseline version's snapshot is unavailable, and offers no pointless
   expect((await ready(new ArtifactEditorStore())).problem).toBe("load");
 });
 
+// Review E-1: a baseline read the daemon could not stage (503) is a failed
+// load the user can retry, not a snapshot that is gone; the retry recovers.
+it("keeps Retry when the baseline read could not be staged, and a retry loads it", async () => {
+  const original = "a,b\n";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(original));
+  const checksum = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  let staging = true;
+  setArtifactsFetch(async (url) => url.endsWith("/versions")
+    ? new Response(JSON.stringify({ versions: [{ version_id: "v1", size_bytes: 4, checksum, is_latest: true }] }))
+    : staging
+      ? new Response(JSON.stringify({ error: "artifact version could not be prepared for reading", code: "artifact_read_staging_failed" }), {
+        status: 503,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      })
+      : new Response(original));
+  const editor = await ready(new ArtifactEditorStore());
+  expect(editor.problem).toBe("load");
+  expect(editor.canSave).toBe(false);
+  staging = false;
+  await editor.load();
+  expect(editor.phase).toBe("ready");
+  expect(editor.text).toBe(original);
+});
+
 
 it("verifies a BOM baseline and tolerates unrelated historical versions without evidence", async () => {
   const original = "\ufeff中\n";

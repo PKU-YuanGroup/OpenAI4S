@@ -329,6 +329,41 @@ describe("Notebook confirmed figure", () => {
       setArtifactsFetch(null);
     }
   });
+
+  // Review E-1: a read the daemon could not stage (503) is not a gone
+  // snapshot, so the figure keeps its Retry.
+  it("keeps Retry for an exact figure the daemon could not stage", async () => {
+    const { setArtifactsFetch } = await import("../artifacts/api");
+    const asked: string[] = [];
+    setArtifactsFetch(async (url) => {
+      asked.push(url);
+      return new Response(
+        JSON.stringify({ error: "artifact version could not be prepared for reading", code: "artifact_read_staging_failed" }),
+        { status: 503, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      const url = "/api/v1/artifacts/versions/v-plot-2";
+      const cell: NotebookCell = {
+        producing_cell_id: "fig-2",
+        cell_index: 1,
+        source: "plt.savefig('big.png')",
+        status: "ok",
+        figures: ["big.png"],
+        output_artifacts: [{ filename: "big.png", artifact_id: "a-big", version_id: "v-plot-2", url }],
+      };
+      const img = byClass(expand(CellList({ entries: [cell] })), "nbc-fig");
+      stateWrites.length = 0;
+      (img!.props!.onError as () => void)();
+      expect(stateWrites[0]).toBe("read");
+      await vi.waitFor(() => expect(asked).toEqual([url]));
+      // Longer than the unavailable case above takes to write "snapshot".
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(stateWrites).not.toContain("snapshot");
+    } finally {
+      setArtifactsFetch(null);
+    }
+  });
 });
 
 // M-54 / SCI-23: nearly every cell wore "Current"; a stale one said why only

@@ -26,6 +26,7 @@ from openai4s.artifact_restore import (
     ArtifactRestoreDenied,
     ArtifactRestoreRefused,
     ArtifactRestoreService,
+    snapshot_file_name,
     trusted_snapshot_roots,
 )
 from openai4s.storage.artifacts import same_file_path
@@ -1494,9 +1495,10 @@ class HostDataService:
         # takes the kernel's copy fast path, so the second read costs I/O, not
         # memory.
         version_stub = uuid.uuid4().hex[:12]
-        safe_filename = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "artifact")
         config = self._config()
-        destination = config.artifacts_dir / f"v-{version_stub}__{safe_filename}"
+        destination = config.artifacts_dir / snapshot_file_name(
+            f"v-{version_stub}", filename
+        )
         trusted_delivery = self._trusted_delivery_enabled()
         if trusted_delivery:
             checksum, size_bytes = self._freeze_snapshot(source, destination)
@@ -1990,13 +1992,9 @@ class HostDataService:
         try:
             if trusted_delivery:
                 config = self._config()
-                safe_filename = re.sub(
-                    r"[^A-Za-z0-9._-]+",
-                    "_",
+                snapshot = config.artifacts_dir / snapshot_file_name(
+                    f"v-{uuid.uuid4().hex[:12]}",
                     str(spec.get("filename") or output.name or "artifact"),
-                )
-                snapshot = (
-                    config.artifacts_dir / f"v-{uuid.uuid4().hex[:12]}__{safe_filename}"
                 )
                 checksum, size_bytes = self._freeze_snapshot(output, snapshot)
             else:

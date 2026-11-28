@@ -3192,6 +3192,92 @@ def test_a_client_that_leaves_mid_stream_releases_the_staged_copy(
         live.close()
 
 
+def _file_size_limit(limit: int):
+    """A real RLIMIT_FSIZE (SIGXFSZ ignored): writes past ``limit`` fail EFBIG."""
+    import contextlib
+    import resource
+    import signal
+
+    @contextlib.contextmanager
+    def limited():
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        previous = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+            yield
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+            signal.signal(signal.SIGXFSZ, previous)
+
+    return limited()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX resource limits")
+@pytest.mark.parametrize("failure", ["write", "flush", "directory"])
+def test_a_large_read_the_daemon_cannot_stage_is_retryable_not_unavailable(
+    tmp_path, failure
+):
+    """A staging failure answers ``503 artifact_read_staging_failed``.
+
+    Above the 8 MiB cut-over the verified copy is staged under the data
+    directory. When that copy cannot be written -- a full or capped data
+    volume, here a real file-size limit failing a chunk write or the final
+    flush -- or the staging directory refuses it, the snapshot is intact and
+    the version list still offers it. Answering the permanent
+    ``404 artifact_version_unavailable`` told the user its saved bytes were
+    gone and removed every Retry; this is retryable, and a retry once the
+    condition lifts is served in full. Nothing in the daemon is patched.
+    """
+    if failure == "directory" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root writes through directory permissions")
+    import contextlib
+
+    mib = 1024 * 1024
+    live = _LiveGateway(tmp_path)
+    try:
+        # Over the real threshold: whole 1 MiB read chunks, then a short tail.
+        size = gateway_mod._STATIC_STREAM_BYTES + 100
+        content = os.urandom(size)
+        record = live.write("raw/counts.bin", content)
+        staging = live.cfg.data_dir / "artifact-read-staging"
+        condition: contextlib.AbstractContextManager = contextlib.nullcontext()
+        if failure == "write":
+            condition = _file_size_limit(mib)
+        elif failure == "flush":
+            # Every whole chunk fits; the buffered tail's flush does not.
+            condition = _file_size_limit(size - 100)
+        else:
+            staging.mkdir(mode=0o700, exist_ok=True)
+            staging.chmod(0o500)
+        try:
+            with condition:
+                status, headers, body = live.fetch(_exact(record["version_id"]))
+        finally:
+            if failure == "directory":
+                staging.chmod(0o700)
+
+        assert status == 503, (status, body[:200])
+        assert headers["Content-Type"].startswith("application/json")
+        refusal = json.loads(body)
+        assert refusal["code"] == "artifact_read_staging_failed"
+        assert refusal["code"] != "artifact_version_unavailable"
+        assert len(body) < 1024  # an error envelope, no snapshot bytes
+        # The snapshot was never in question.
+        assert live.snapshot_of(record["version_id"]).read_bytes() == content
+        status, _headers, listed = live.fetch(
+            f"{API_ROOT}/artifacts/{quote(record['artifact_id'], safe='')}/versions"
+        )
+        assert status == 200
+        assert json.loads(listed)["versions"][0]["snapshot_available"] is True
+        # Retry, once the volume has room again: the same link, in full.
+        status, headers, body = live.fetch(_exact(record["version_id"]))
+        assert status == 200
+        assert headers["Content-Length"] == str(size)
+        assert body == content
+    finally:
+        live.close()
+
+
 @pytest.mark.stubbed_backend
 def test_a_read_failure_after_the_headers_closes_instead_of_a_second_response(
     tmp_path, monkeypatch
@@ -3608,6 +3694,70 @@ def test_a_turn_whose_snapshot_is_missing_says_so_and_links_the_current_file(
         assert "/artifacts/versions/" not in stored
         assert "[volcano.png](" not in stored
         assert live.fetch(head)[:3:2] == (200, b"\x89PNG\r\n\x1a\nnot-really-a-png")
+    finally:
+        live.close()
+
+
+def test_a_deep_relative_path_gets_its_snapshot_and_its_exact_link(
+    tmp_path, monkeypatch
+):
+    """A 243-character path in an ordinary results tree keeps its snapshot.
+
+    The snapshot was named ``{version_id}__{the path with "/" as "_"}``.
+    Past 255 bytes the copy failed with ENAMETOOLONG, the error was
+    swallowed and every later backfill failed the same way, so a fresh
+    output said "this turn's snapshot is unavailable" in its own answer and
+    快照不可用 in its pinned tab, Notebook output and version history. The
+    name is now bounded (version id, a digest of the path, the path's tail).
+    """
+    from openai4s.artifact_restore import SNAPSHOT_NAME_MAX_BYTES
+
+    relative = "/".join(
+        [
+            "results",
+            "2026-11-28_rnaseq_cohort_A_vs_B",
+            "differential_expression_deseq2",
+            "condition_treated_vs_control",
+            "padj_0.05_lfc_1.0_shrinkage_apeglm",
+            "volcano_plots_by_cell_type_and_timepoint",
+            "replicate_3_seed_42",
+            "final",
+            "volcano_plot_cd4_naive_t_cells_day_14.csv",
+        ]
+    )
+    assert len(relative) > 240
+    content = b"gene,lfc\nA,1\n"
+    live = _LiveGateway(tmp_path)
+    try:
+        (live.state.workspace / relative).parent.mkdir(parents=True)
+        captured = _install_artifact_submission(
+            monkeypatch, live.runner, filename=relative, content=content
+        )
+        result = live.runner.run_message(live.frame_id, "default", "analyze")
+        assert result["status"] == "completed"
+        record = captured["record"]
+        stored = [
+            row["content"]
+            for row in live.runner.store.list_branch_message_boundaries(
+                live.frame_id, branch_id=live.frame_id
+            )
+            if row["role"] == "assistant"
+        ][-1]
+        exact = artifact_version_url(record["version_id"])
+        assert f"[{relative}]({exact})" in stored
+        assert "unavailable" not in stored
+
+        snapshot = live.snapshot_of(record["version_id"])
+        assert len(snapshot.name.encode("utf-8")) <= SNAPSHOT_NAME_MAX_BYTES
+        assert snapshot.name.startswith(f"{record['version_id']}__")
+        assert snapshot.name.endswith("_volcano_plot_cd4_naive_t_cells_day_14.csv")
+        assert snapshot.read_bytes() == content
+        assert live.fetch(exact)[:3:2] == (200, content)
+        status, _headers, listed = live.fetch(
+            f"{API_ROOT}/artifacts/{quote(record['artifact_id'], safe='')}/versions"
+        )
+        assert status == 200
+        assert json.loads(listed)["versions"][0]["snapshot_available"] is True
     finally:
         live.close()
 
