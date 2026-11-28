@@ -277,6 +277,7 @@ try {
   // This project's dialog over another project's session refuses at the click.
   await importButton.click();
   await importStatus.filter({ hasText: /belongs to the project|属于项目/ }).waitFor();
+  assert.equal(await importStatus.count(), 1, "the refusal rewrote the button's one status line");
   assert.deepEqual(rawReads, ["plate.csv"]);
   assert.deepEqual(uploadPosts, []);
   await page.unroute(isRawRead, holdRead);
@@ -291,6 +292,45 @@ try {
   await page.locator("#modal").waitFor({ state: "hidden" });
   await waitUntil("viewer on the imported Artifact", () => page.evaluate((id) => window.S?.dockArtifact?.id === id, plate.artifact_id));
   assert.equal(await page.evaluate(() => window.S.dockArtifact.filename), "plate.csv");
+
+  // Escape during the read, then the dock viewer's Fullscreen: the shared
+  // modal is on screen again with another view in it. That is not the dialog
+  // coming back, so the stopped import sends nothing and the view stays open.
+  await openImportDialog("handed.csv");
+  const chipsBeforeClose = await page.locator("#composer-attachments .msg-ref-chip").allTextContents();
+  const heldUnderClose = [];
+  const holdUnderClose = (route) => { heldUnderClose.push(route); };
+  await page.route(isRawRead, holdUnderClose);
+  const readSettled = new Promise((resolve) => {
+    const settle = (request) => {
+      if (!isRawRead(new URL(request.url()))) return;
+      page.off("requestfinished", settle);
+      page.off("requestfailed", settle);
+      resolve();
+    };
+    page.on("requestfinished", settle);
+    page.on("requestfailed", settle);
+  });
+  await importButton.click();
+  await waitUntil("raw read held before the close", async () => heldUnderClose.length === 1);
+  await page.keyboard.press("Escape");
+  await page.locator("#modal").waitFor({ state: "hidden" });
+  await page.locator('#dock-viewer .vh-acts button[title="Fullscreen"], #dock-viewer .vh-acts button[title="全屏"]').click();
+  await page.locator("#modal").waitFor();
+  assert.equal(await page.locator("#modal-title").textContent(), "plate.csv");
+  await heldUnderClose[0].continue().catch(() => {});
+  await readSettled;
+  // An upload would leave within milliseconds of the read; allow it ample time.
+  await page.waitForTimeout(1500);
+  await page.unroute(isRawRead, holdUnderClose);
+  assert.deepEqual(uploadPosts.map((body) => [body.frame_id, body.filename]), [[importFrame, "plate.csv"]],
+    "an import stopped by closing its dialog stays stopped when another view takes the modal");
+  assert.deepEqual(await page.locator("#composer-attachments .msg-ref-chip").allTextContents(), chipsBeforeClose);
+  assert.equal(await page.locator("#modal").isVisible(), true, "the Fullscreen view stays open");
+  assert.equal(await page.locator("#modal-title").textContent(), "plate.csv");
+  assert.equal(await page.evaluate(() => window.S.dockArtifact.filename), "plate.csv");
+  await page.keyboard.press("Escape");
+  await page.locator("#modal").waitFor({ state: "hidden" });
 
   // After the hand-over: Back while the upload is in flight keeps it in the
   // session it was sent to, and the other project's view opens no viewer.
@@ -357,7 +397,7 @@ try {
   assert.deepEqual(createdFrames.length, 1);
 
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ success: true, checks: ["folder picker", "project persistence", "nested preview", "secret and traversal refusal", "Python import and CSV analysis", "artifact output", "automatic local history", "history frontend and file versions", "failed project switch preserves context", "source and history survive project deletion", "relink preserves read-only archive", "import aborted when Back leaves for another project", "import refused under another project", "import lands in its session and opens the returned Artifact", "handed-over import keeps its session, no viewer elsewhere", "import creates and opens an empty project's first session"] }));
+  console.log(JSON.stringify({ success: true, checks: ["folder picker", "project persistence", "nested preview", "secret and traversal refusal", "Python import and CSV analysis", "artifact output", "automatic local history", "history frontend and file versions", "failed project switch preserves context", "source and history survive project deletion", "relink preserves read-only archive", "import aborted when Back leaves for another project", "import refused under another project", "import lands in its session and opens the returned Artifact", "import stopped by a close stays stopped under another view", "handed-over import keeps its session, no viewer elsewhere", "import creates and opens an empty project's first session"] }));
 } catch (error) {
   console.error(JSON.stringify({
     folderPicker: await page.locator("#pm-folder-picker").textContent().catch(() => ""),
