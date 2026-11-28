@@ -28,6 +28,7 @@ from openai4s.artifact_restore import (
     ArtifactRestoreRefused,
     ArtifactRestoreService,
     ArtifactSnapshotTooLarge,
+    snapshot_file_name,
     trusted_snapshot_roots,
 )
 from openai4s.execution import CaptureResult
@@ -1976,11 +1977,10 @@ class ArtifactManager:
         are checked: a file changed while it was copied, a short write, or a
         checksum disagreement leaves no snapshot and cannot reach SQLite.
         """
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "artifact")
         token = uuid.uuid4().hex
         directory = self.versions_dir()
         pending = directory / f".capture-{token}.part"
-        final = directory / f"capture-{token}__{safe}"
+        final = directory / snapshot_file_name(f"capture-{token}", filename)
         source_descriptor: int | None = None
         target_descriptor: int | None = None
         try:
@@ -2059,8 +2059,7 @@ class ArtifactManager:
             existing = (current or {}).get("snapshot_path")
             if existing and Path(existing).is_file():
                 return
-            safe = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "artifact")
-            snapshot = self.versions_dir() / f"{version_id}__{safe}"
+            snapshot = self.versions_dir() / snapshot_file_name(version_id, filename)
             if data is not None:
                 snapshot.write_bytes(data)
             elif src_path is not None:
@@ -2068,8 +2067,10 @@ class ArtifactManager:
             else:
                 return
             self.store.set_version_snapshot(version_id, str(snapshot))
-        except OSError:
-            pass
+        except OSError as error:
+            # Still best effort, but no longer silent: a version left without
+            # a snapshot reads "unavailable" wherever its exact link is used.
+            record_diagnostic(error, surface="artifacts:version_snapshot")
 
     def protect_latest(self, session: ArtifactSession) -> None:
         """Backfill immutable bytes before a later cell overwrites a live file."""

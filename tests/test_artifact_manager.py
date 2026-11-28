@@ -2332,6 +2332,131 @@ def test_verified_snapshot_bytes_reads_at_most_its_cap(tmp_path, monkeypatch):
         )
 
 
+#: An ordinary deep results tree: every segment short and legal, 243 in all.
+_DEEP_RELATIVE = "/".join(
+    [
+        "results",
+        "2026-11-28_rnaseq_cohort_A_vs_B",
+        "differential_expression_deseq2",
+        "condition_treated_vs_control",
+        "padj_0.05_lfc_1.0_shrinkage_apeglm",
+        "volcano_plots_by_cell_type_and_timepoint",
+        "replicate_3_seed_42",
+        "final",
+        "volcano_plot_cd4_naive_t_cells_day_14.csv",
+    ]
+)
+
+
+def test_snapshot_file_names_stay_one_directory_entry():
+    """Short names are unchanged; long ones keep the id, a digest and the tail.
+
+    ``{prefix}__{the whole relative path, "/" as "_"}`` ran past NAME_MAX for
+    a deep path, and the snapshot copy failed. Every name that fit the budget
+    is byte-for-byte what it always was.
+    """
+    from openai4s.artifact_restore import SNAPSHOT_NAME_MAX_BYTES, snapshot_file_name
+
+    def legacy(prefix, filename):
+        return f"{prefix}__{re.sub(r'[^A-Za-z0-9._-]+', '_', filename or 'artifact')}"
+
+    prefix = "v-0123456789ab"
+    fits = "a" * (SNAPSHOT_NAME_MAX_BYTES - len(prefix) - 2)
+    for filename in (
+        "result.csv",
+        "out/raw signal [v1].bin",
+        "图表/结果.png",
+        "",
+        None,
+        fits,
+    ):
+        assert snapshot_file_name(prefix, filename) == legacy(prefix, filename)
+    assert len(legacy(prefix, fits).encode("utf-8")) == SNAPSHOT_NAME_MAX_BYTES
+
+    for filename in (fits + "b", _DEEP_RELATIVE, "数据-" * 120 + "最终.csv"):
+        name = snapshot_file_name(prefix, filename)
+        assert len(name.encode("utf-8")) <= SNAPSHOT_NAME_MAX_BYTES
+        assert name.startswith(f"{prefix}__")
+        assert re.fullmatch(r"[A-Za-z0-9._-]+", name), name
+    deep = snapshot_file_name(prefix, _DEEP_RELATIVE)
+    assert deep.endswith("_volcano_plot_cd4_naive_t_cells_day_14.csv")
+    # Two long paths that end alike are still two names.
+    other = snapshot_file_name(prefix, "other/" + _DEEP_RELATIVE)
+    assert other != deep and other[-60:] == deep[-60:]
+    assert snapshot_file_name(prefix, _DEEP_RELATIVE) == deep  # deterministic
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_a_deep_relative_path_is_captured_with_a_snapshot(tmp_path, trusted):
+    """Default capture copies after recording, trusted capture freezes first.
+
+    Both named the copy after the whole relative path, so a 243-character
+    one never got a snapshot: by default the failed copy was swallowed and
+    the version kept ``snapshot_path`` NULL; trusted capture refused the
+    file outright.
+    """
+    from openai4s.artifact_restore import SNAPSHOT_NAME_MAX_BYTES
+
+    harness = ArtifactHarness(tmp_path, trusted_delivery=trusted)
+    path = harness.workspace / _DEEP_RELATIVE
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"gene,lfc\nA,1\n")
+
+    record = harness.manager.register_file(
+        harness.session, path, "cell-1", lambda _event: None
+    )
+
+    snapshot = Path(harness.store.version_meta(record["version_id"])["snapshot_path"])
+    assert snapshot.parent == harness.manager.versions_dir()
+    assert len(snapshot.name.encode("utf-8")) <= SNAPSHOT_NAME_MAX_BYTES
+    assert snapshot.name.endswith("_volcano_plot_cd4_naive_t_cells_day_14.csv")
+    assert snapshot.read_bytes() == b"gene,lfc\nA,1\n"
+
+
+def test_protect_latest_backfills_a_deep_path_and_a_failed_copy_is_reported(
+    tmp_path, monkeypatch
+):
+    """The backfill names its copy the same way, and a failure is not silent.
+
+    A version left without a snapshot (an older row, a copy that failed) is
+    backfilled from its live file before a later Cell can overwrite it. That
+    copy used the same over-long name and failed the same way, every time,
+    behind a bare ``pass``; a failure now leaves a diagnostic for the
+    operator.
+    """
+    from openai4s.server import artifacts as artifacts_module
+
+    harness = ArtifactHarness(tmp_path)
+    path = harness.workspace / _DEEP_RELATIVE
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"gene,lfc\nA,1\n")
+    record = harness.manager.register_file(
+        harness.session, path, "cell-1", lambda _event: None
+    )
+    Path(harness.store.version_meta(record["version_id"])["snapshot_path"]).unlink()
+    harness.store._conn.execute(  # noqa: SLF001 - a version without a snapshot
+        "UPDATE artifact_versions SET snapshot_path=NULL WHERE version_id=?",
+        (record["version_id"],),
+    )
+    harness.store._conn.commit()  # noqa: SLF001
+
+    harness.manager.protect_latest(harness.session)
+
+    backfilled = harness.store.version_meta(record["version_id"])["snapshot_path"]
+    assert backfilled and Path(backfilled).read_bytes() == b"gene,lfc\nA,1\n"
+
+    reported: list[tuple[type, str]] = []
+    monkeypatch.setattr(
+        artifacts_module,
+        "record_diagnostic",
+        lambda error, *, surface: reported.append((type(error), surface)),
+    )
+    harness.manager.write_version_snapshot(
+        "v-missing-source", "gone.csv", src_path=harness.workspace / "gone.csv"
+    )
+    assert reported == [(FileNotFoundError, "artifacts:version_snapshot")]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="mkfifo and mode bits are POSIX")
 def test_snapshot_survives_the_file_types_a_cell_can_leave_behind(
     tmp_path, monkeypatch

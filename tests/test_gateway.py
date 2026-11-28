@@ -3698,6 +3698,70 @@ def test_a_turn_whose_snapshot_is_missing_says_so_and_links_the_current_file(
         live.close()
 
 
+def test_a_deep_relative_path_gets_its_snapshot_and_its_exact_link(
+    tmp_path, monkeypatch
+):
+    """A 243-character path in an ordinary results tree keeps its snapshot.
+
+    The snapshot was named ``{version_id}__{the path with "/" as "_"}``.
+    Past 255 bytes the copy failed with ENAMETOOLONG, the error was
+    swallowed and every later backfill failed the same way, so a fresh
+    output said "this turn's snapshot is unavailable" in its own answer and
+    快照不可用 in its pinned tab, Notebook output and version history. The
+    name is now bounded (version id, a digest of the path, the path's tail).
+    """
+    from openai4s.artifact_restore import SNAPSHOT_NAME_MAX_BYTES
+
+    relative = "/".join(
+        [
+            "results",
+            "2026-11-28_rnaseq_cohort_A_vs_B",
+            "differential_expression_deseq2",
+            "condition_treated_vs_control",
+            "padj_0.05_lfc_1.0_shrinkage_apeglm",
+            "volcano_plots_by_cell_type_and_timepoint",
+            "replicate_3_seed_42",
+            "final",
+            "volcano_plot_cd4_naive_t_cells_day_14.csv",
+        ]
+    )
+    assert len(relative) > 240
+    content = b"gene,lfc\nA,1\n"
+    live = _LiveGateway(tmp_path)
+    try:
+        (live.state.workspace / relative).parent.mkdir(parents=True)
+        captured = _install_artifact_submission(
+            monkeypatch, live.runner, filename=relative, content=content
+        )
+        result = live.runner.run_message(live.frame_id, "default", "analyze")
+        assert result["status"] == "completed"
+        record = captured["record"]
+        stored = [
+            row["content"]
+            for row in live.runner.store.list_branch_message_boundaries(
+                live.frame_id, branch_id=live.frame_id
+            )
+            if row["role"] == "assistant"
+        ][-1]
+        exact = artifact_version_url(record["version_id"])
+        assert f"[{relative}]({exact})" in stored
+        assert "unavailable" not in stored
+
+        snapshot = live.snapshot_of(record["version_id"])
+        assert len(snapshot.name.encode("utf-8")) <= SNAPSHOT_NAME_MAX_BYTES
+        assert snapshot.name.startswith(f"{record['version_id']}__")
+        assert snapshot.name.endswith("_volcano_plot_cd4_naive_t_cells_day_14.csv")
+        assert snapshot.read_bytes() == content
+        assert live.fetch(exact)[:3:2] == (200, content)
+        status, _headers, listed = live.fetch(
+            f"{API_ROOT}/artifacts/{quote(record['artifact_id'], safe='')}/versions"
+        )
+        assert status == 200
+        assert json.loads(listed)["versions"][0]["snapshot_available"] is True
+    finally:
+        live.close()
+
+
 def test_default_completion_artifact_links_are_served_over_the_real_socket(
     tmp_path, monkeypatch
 ):
