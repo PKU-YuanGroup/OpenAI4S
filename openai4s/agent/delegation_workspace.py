@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from openai4s.artifact_restore import backfill_version_snapshot
 from openai4s.storage.snapshots import WorkspaceCAS
 
 _TRUE = frozenset(("1", "true", "yes", "on"))
@@ -115,11 +116,17 @@ def publish_child_outputs(
     child_frame_id: str | None,
     root_frame_id: str | None,
     project_id: str | None = None,
+    data_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Publish scratch files that the child created or changed as Artifact versions.
 
-    Each child writes into a child-scoped durable path, so two children that
-    emit the same filename cannot overwrite each other's published bytes.
+    Each child writes into a child-scoped durable path, and each version gets
+    its own immutable snapshot, so two children that emit the same filename
+    cannot overwrite each other's published bytes.
+
+    ``data_dir`` is the data directory as configured. Each snapshot is named
+    under it, the spelling ArtifactManager writes and deletes every other
+    snapshot by. Without it, the CAS's parent is used.
     """
 
     if store is None or not callable(getattr(store, "save_artifact", None)):
@@ -143,9 +150,13 @@ def publish_child_outputs(
     else:
         output_paths = [entry["path"] for entry in after.get("entries") or []]
     refs: list[dict[str, Any]] = []
-    durable_root = (
-        Path(scratch.cas.root).parent / "artifacts" / "delegation" / scratch.child_id
-    )
+    cas_parent = Path(scratch.cas.root).parent
+    durable_root = cas_parent / "artifacts" / "delegation" / scratch.child_id
+    # The CAS resolves its root. Artifact delete only unlinks a snapshot that
+    # lies lexically under the configured data dir, so with that dir reached
+    # through a symlink a snapshot named under the resolved parent was left
+    # behind, holding the deleted bytes.
+    snapshot_root = Path(data_dir) if data_dir is not None else cas_parent
     for relative in output_paths:
         blob_id = captured.get(str(relative))
         if blob_id is None:
@@ -171,6 +182,20 @@ def publish_child_outputs(
             root_frame_id=root_frame_id,
             project_id=project_id,
         )
+        # The same immutable copy every default-posture version gets. Without
+        # it the strict exact reader answers "unavailable" for this output in
+        # the turn's own completion, a pinned tab and version history. It is
+        # taken from the audited bytes the checksum was computed over, not
+        # from `destination`: child ids restart in every session, so another
+        # session's child can rewrite that same path.
+        try:
+            backfill_version_snapshot(
+                store, snapshot_root, str(record["version_id"]), relative, data=data
+            )
+        except Exception as error:  # noqa: BLE001 - never fails the child
+            from openai4s.server.errors import record_diagnostic
+
+            record_diagnostic(error, surface="delegation:child_output_snapshot")
         refs.append(
             {
                 "artifact_id": record.get("artifact_id"),

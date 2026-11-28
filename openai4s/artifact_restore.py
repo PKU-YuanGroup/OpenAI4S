@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import stat
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -128,6 +129,51 @@ def snapshot_file_name(prefix: str, filename: str | None) -> str:
     # on a character boundary; decoding drops any partial leading character,
     # which keeps that true if the sanitizer ever passes more.
     return head + encoded[len(encoded) - room :].decode("utf-8", errors="ignore")
+
+
+class VersionSnapshotStore(Protocol):
+    """Persistence surface required by :func:`backfill_version_snapshot`."""
+
+    def version_meta(self, version_id: str) -> dict | None: ...
+
+    def set_version_snapshot(self, version_id: str, snapshot_path: str) -> None: ...
+
+
+def backfill_version_snapshot(
+    store: VersionSnapshotStore,
+    data_dir: Path | str,
+    version_id: str,
+    filename: str | None,
+    *,
+    src_path: Path | None = None,
+    data: bytes | None = None,
+) -> None:
+    """Freeze one recorded version's bytes and bind them to its row.
+
+    The record-then-backfill writer: the version row already exists and its
+    ``path`` may stay live and mutable, so the copy is taken from ``data`` (or
+    ``src_path``) into ``<data_dir>/artifact-versions`` under
+    :func:`snapshot_file_name`, and only then named by the row. A row whose
+    snapshot file is already there keeps it. Default capture, the
+    ``protect_latest`` backfill and a delegated child's published outputs all
+    write here, so session-package export, deletion and restore find every
+    such snapshot the same way. An ``OSError`` reaches the caller, which
+    decides how to report it.
+    """
+    current = store.version_meta(version_id)
+    existing = (current or {}).get("snapshot_path")
+    if existing and Path(existing).is_file():
+        return
+    directory = Path(data_dir) / "artifact-versions"
+    directory.mkdir(parents=True, exist_ok=True)
+    snapshot = directory / snapshot_file_name(version_id, filename)
+    if data is not None:
+        snapshot.write_bytes(data)
+    elif src_path is not None:
+        shutil.copyfile(src_path, snapshot)
+    else:
+        return
+    store.set_version_snapshot(version_id, str(snapshot))
 
 
 class ArtifactRestoreService:
