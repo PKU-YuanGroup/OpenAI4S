@@ -794,7 +794,7 @@ whose previous bundle could not be downloaded, did not match the pinned
 SHA-256, or failed a check, and each of these stops the release with its own
 error.
 
-The tested data is what the pinned previous release (1.0.1, schema 43) wrote,
+The tested data is what the pinned previous release (1.0.2, schema 45) wrote,
 opened by the release being published. The tested channel is the Linux x86_64
 bundle. This check does not cover the PyPI wheel, the container image, the
 Windows/WSL2 package or the macOS app, data written by a release older than the
