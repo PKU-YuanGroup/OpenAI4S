@@ -8,11 +8,14 @@
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+/** What components asked `setState` to become; the stubbed state itself never moves. */
+const { stateWrites } = vi.hoisted(() => ({ stateWrites: [] as unknown[] }));
+
 vi.mock("preact/hooks", () => ({
   useRef: (initial: unknown) => ({ current: initial }),
   useLayoutEffect: () => undefined,
   useEffect: () => undefined,
-  useState: (initial: unknown) => [initial, () => undefined],
+  useState: (initial: unknown) => [initial, (next: unknown) => { stateWrites.push(next); }],
 }));
 
 import { effect } from "@preact/signals";
@@ -276,6 +279,53 @@ describe("Notebook cell actions", () => {
     expect(button(t("nb.action.fork")).props?.disabled).toBe(true);
     // Loading a cell into the input runs nothing, so it stays available.
     expect(button(nbT("nb.action.edit")).props?.disabled).toBe(false);
+  });
+});
+
+/** The tree with every function component called, down to host elements. */
+function expand(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(expand);
+  if (!node || typeof node !== "object") return node;
+  const vnode = node as VNode;
+  if (typeof vnode.type === "function") {
+    return expand((vnode.type as (props: unknown) => unknown)(vnode.props || {}));
+  }
+  return { ...vnode, props: { ...vnode.props, children: expand(vnode.props?.children) } };
+}
+
+// P1-2: an exact figure whose snapshot is gone is a 404 an <img> cannot
+// explain. The figure asks once, and says so instead of offering a retry.
+describe("Notebook confirmed figure", () => {
+  it("asks why its exact version failed to load and records an unavailable snapshot", async () => {
+    const { setArtifactsFetch } = await import("../artifacts/api");
+    const asked: string[] = [];
+    setArtifactsFetch(async (url) => {
+      asked.push(url);
+      return new Response(
+        JSON.stringify({ error: "artifact version snapshot is unavailable", code: "artifact_version_unavailable" }),
+        { status: 404, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      const url = "/api/v1/artifacts/versions/v-plot-1";
+      const cell: NotebookCell = {
+        producing_cell_id: "fig-1",
+        cell_index: 1,
+        source: "plt.savefig('plot.png')",
+        status: "ok",
+        figures: ["plot.png"],
+        output_artifacts: [{ filename: "plot.png", artifact_id: "a-plot", version_id: "v-plot-1", url }],
+      };
+      const img = byClass(expand(CellList({ entries: [cell] })), "nbc-fig");
+      expect(img?.props?.src).toBe(url);
+      stateWrites.length = 0;
+      (img!.props!.onError as () => void)();
+      expect(stateWrites[0]).toBe("read");
+      await vi.waitFor(() => expect(stateWrites).toContain("snapshot"));
+      expect(asked).toEqual([url]);
+    } finally {
+      setArtifactsFetch(null);
+    }
   });
 });
 
