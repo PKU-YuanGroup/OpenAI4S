@@ -2084,4 +2084,89 @@ describe("P0-2 manual Cell submission receipts", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(calls.length).toBe(before);
   });
+
+  /** Storage that refuses every write, as with a full quota or blocked site data. */
+  const refuseWrites = (): void => {
+    store.setItem = () => {
+      throw Object.assign(new Error("The quota has been exceeded."), { name: "QuotaExceededError" });
+    };
+  };
+
+  it("without writable storage a lost answer still holds the REPL for the whole grace (B2-4)", async () => {
+    refuseWrites();
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        throw httpError(404);
+      },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    const sent = String(posts()[0]!.body.client_request_id);
+    expect(keys()).toEqual([]);
+    // The three re-asks are spent at 9 s; the grace runs from the mint time.
+    await vi.advanceTimersByTimeAsync(3000 * 3 + 100);
+    expect(receiptReads()).toHaveLength(4);
+    expect(replBusy.value).toBe(true);
+    expect(pendingReplIdentity.value).toEqual({ frame_id: "frame-1", client_request_id: sent, unconfirmed: true });
+    await vi.advanceTimersByTimeAsync(REPL_RECEIPT_GRACE_MS - (3000 * 3 + 100) - 200);
+    expect(replBusy.value).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(replBusy.value).toBe(false);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: sent });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("without writable storage a session switch during the re-asks does not strand them (B2-4)", async () => {
+    refuseWrites();
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        throw httpError(404);
+      },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    const sent = String(posts()[0]!.body.client_request_id);
+    // Another session within the first 3 s: the sweep comes due off screen and
+    // is dropped, and that session's own notice replaces this one's.
+    currentId.value = "frame-2";
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(receiptReads()).toHaveLength(1);
+    replNotice.value = { sid: "frame-2", text: "another session's notice" };
+    // Back: what opening the session asks, with no stored key to find.
+    currentId.value = "frame-1";
+    await reconcileReplReceipts("frame-1");
+    expect(receiptReads()).toHaveLength(2);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: sent });
+    await vi.advanceTimersByTimeAsync(3000 * 3 + 100);
+    expect(receiptReads()).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(REPL_RECEIPT_GRACE_MS);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(replNotice.value && replNotice.value.receipt).toBe(sent);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("with storage the grace follows the stored stamp; the page's own mint time only stands in for a missing one (B2-4)", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        throw httpError(404);
+      },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    const sent = String(posts()[0]!.body.client_request_id);
+    // A stored stamp is what every page goes by, this one included: aged, it
+    // gives no lease, and the REPL is released once the re-asks are spent.
+    store.setItem(REPL_RECEIPT_PREFIX("frame-1") + sent, String(Date.now() - 2 * REPL_RECEIPT_GRACE_MS));
+    await vi.advanceTimersByTimeAsync(3000 * 3 + 100);
+    expect(replBusy.value).toBe(false);
+    expect(keys()).toEqual([]);
+    expect(replNotice.value && replNotice.value.receipt).toBe(sent);
+  });
 });

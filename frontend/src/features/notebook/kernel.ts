@@ -529,6 +529,8 @@ export async function executeNotebookCode(code: string, language: string): Promi
     return false;
   }
   pendingReplIdentity.value = { frame_id: frameId, client_request_id: clientRequestId } satisfies PendingRepl;
+  // Kept in memory too: the grace runs from it where storage refused the stamp.
+  const minted = Date.now();
   rememberReplReceipt(frameId, clientRequestId);
   let settled: "accepted" | "refused" | "unconfirmed" = "refused";
   try {
@@ -551,7 +553,7 @@ export async function executeNotebookCode(code: string, language: string): Promi
       }
       // No answer, or a 5xx: the server may have taken it.
       settled = "unconfirmed";
-      const first = await watchUnconfirmedRepl(frameId, clientRequestId, language);
+      const first = await watchUnconfirmedRepl(frameId, clientRequestId, language, minted);
       if (first && first.kind === "accepted") settled = "accepted";
       return settled === "accepted";
     }
@@ -581,7 +583,7 @@ export async function executeNotebookCode(code: string, language: string): Promi
     // Anything else is not an answer this page can act on: ask the receipt.
     rememberReplReceipt(frameId, clientRequestId);
     settled = "unconfirmed";
-    const first = await watchUnconfirmedRepl(frameId, clientRequestId, language);
+    const first = await watchUnconfirmedRepl(frameId, clientRequestId, language, minted);
     if (first && first.kind === "accepted") settled = "accepted";
     return settled === "accepted";
   } finally {
@@ -689,6 +691,11 @@ type ReplWatch = {
   reopened: boolean;
   language: string;
   lastReason?: string;
+  /**
+   * When this page minted the key, for its own submission: the grace runs
+   * from it where storage refused the stamp (a full quota, blocked site data).
+   */
+  minted?: number;
 };
 
 /** One watcher per receipt key, until it is decided either way. */
@@ -728,6 +735,7 @@ async function watchUnconfirmedRepl(
   frameId: string,
   clientRequestId: string,
   language: string,
+  minted: number,
 ): Promise<ReplReceiptOutcome | null> {
   replWatchers.set(clientRequestId, {
     fid: frameId,
@@ -735,6 +743,7 @@ async function watchUnconfirmedRepl(
     attempts: 0,
     reopened: false,
     language,
+    minted,
   });
   const pending = pendingRepl();
   if (!pending || pending.client_request_id === clientRequestId) {
@@ -860,11 +869,11 @@ function scheduleReplRelease(watch: ReplWatch): void {
       if (pending && pending.client_request_id === watch.id && pending.unconfirmed) {
         pendingReplIdentity.value = null;
       }
-      if (watch.lastReason === "not_found" && !replReceiptWithinGrace(watch.fid, watch.id)) {
+      if (watch.lastReason === "not_found" && !replReceiptWithinGrace(watch.fid, watch.id, watch.minted)) {
         forgetReplReceipt(watch.fid, watch.id);
       }
       if (currentId.value === watch.fid && dockIsNotebook()) nbRender();
-    }, replReceiptGraceLeft(watch.fid, watch.id)),
+    }, replReceiptGraceLeft(watch.fid, watch.id, watch.minted)),
   );
 }
 
@@ -877,15 +886,16 @@ function scheduleReplRelease(watch: ReplWatch): void {
  * REPL is not held busy by a key it did not submit.
  */
 export async function reconcileReplReceipts(fid: string): Promise<void> {
-  for (const id of outstandingReplReceipts(fid)) {
-    if (replWatchers.has(id)) {
-      // This page is already watching it: one more ask, since its own
-      // re-asks stop while the session is off screen.
-      void checkReplReceipt(id).catch(() => {});
-      continue;
-    }
-    replWatchers.set(id, { fid, id, attempts: 0, reopened: true, language: "" });
-    await checkReplReceipt(id);
+  const ids = outstandingReplReceipts(fid);
+  // And the keys this page still watches for the session, which storage may
+  // have refused to keep: their re-asks were dropped while the session was off
+  // screen, and the answer to this one more ask schedules them again.
+  for (const watch of replWatchers.values()) {
+    if (watch.fid === fid && !ids.includes(watch.id)) ids.push(watch.id);
+  }
+  for (const id of ids) {
+    if (!replWatchers.has(id)) replWatchers.set(id, { fid, id, attempts: 0, reopened: true, language: "" });
+    await checkReplReceipt(id).catch(() => null);
     if (currentId.value !== fid) return;
   }
 }
