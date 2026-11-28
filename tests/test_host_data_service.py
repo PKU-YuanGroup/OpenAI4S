@@ -932,18 +932,29 @@ def _restamp(path, second):
 
 
 @pytest.fixture
-def ctime_mode(monkeypatch):
+def ctime_mode(monkeypatch, tmp_path):
     """Choose the override; ``authoritative`` also needs a kernel-owned ctime.
 
     The memo is kept only on a filesystem ``ctime_is_kernel_owned`` vouches
     for, looked up for real here: the test host's temp directory, ext4 on the
-    CI runners and APFS on macOS.
+    CI runners and APFS on macOS. A temp directory on a type the memo leaves
+    out on purpose (overlay in a container, a FAT volume) skips; one of the
+    listed types must pass the real lookup, device check included.
     """
 
+    import openai4s.server.artifacts as artifacts_mod
     from openai4s.server.artifacts import CONTENT_FINGERPRINT_ENV
 
     def choose(authoritative):
         monkeypatch.setenv(CONTENT_FINGERPRINT_ENV, "0" if authoritative else "1")
+        if authoritative:
+            table, kernel_owned = artifacts_mod._platform_mounts()
+            mount = artifacts_mod._mount_holding(os.path.realpath(tmp_path), table)
+            if mount is not None and mount[1] not in kernel_owned:
+                pytest.skip(
+                    f"the temp directory is on {mount[1]}, where the live-digest "
+                    "memo is off by design"
+                )
 
     return choose
 
