@@ -363,7 +363,10 @@ $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $windowsFact = "$($cv.ProductName) $($cv.DisplayVersion), OS build $($cv.CurrentBuild).$($cv.UBR)"
 $wslLines = @(& wsl.exe --version 2>&1 | ForEach-Object { ([string] $_) -replace "`0", '' } | Where-Object { $_ -match '^(WSL|Kernel)' })
 $wslFact = ($wslLines -join '; ')
-$distroFact = (& wsl.exe -d $Distro -- sh -c '. /etc/os-release && printf %s "$PRETTY_NAME"' 2>&1 | Out-String).Trim()
+# `wsl -- <args>` joins its arguments into one shell command line, so read the
+# file whole and parse it here rather than quote a shell snippet through it.
+$osRelease = (& wsl.exe -d $Distro -- cat /etc/os-release 2>&1 | Out-String)
+$distroFact = [regex]::Match($osRelease, '(?m)^PRETTY_NAME="?([^"\r\n]+)').Groups[1].Value.Trim()
 $bwrap = (& wsl.exe -d $Distro -- bwrap --version 2>&1 | Out-String).Trim()
 $sandboxFact = $bwrap
 if ($script:Doctor) {
