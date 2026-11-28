@@ -46,6 +46,7 @@ import re
 from typing import Any
 
 from openai4s.server.notebook_lineage import official_notebook_enabled
+from openai4s.storage import repl_admissions as repl_receipts
 
 from . import contract, errors, team_policy
 
@@ -66,6 +67,12 @@ _EXECUTE = contract.RouteSpec(
     "POST",
     r"/frames/([^/]+)/kernel/execute",
     mutates=True,
+)
+_ADMISSION = contract.RouteSpec(
+    "kernel.admission",
+    "GET",
+    r"/frames/([^/]+)/kernel/admissions/([^/]+)",
+    mutates=False,
 )
 _RESTART = contract.RouteSpec(
     "kernel.restart",
@@ -152,6 +159,7 @@ ROUTES = contract.validate_routes(
     (
         _EXECUTION,
         _EXECUTE,
+        _ADMISSION,
         _RESTART,
         _STOP,
         _INTERRUPT,
@@ -190,6 +198,140 @@ def _require_instance_admin(self: Any, operation: str) -> None:
             f"only an admin may {operation}",
             "admin_only",
         )
+
+
+def _receipt_not_found() -> errors.GatewayError:
+    """The one answer for every receipt a caller may not or cannot read."""
+    return errors.GatewayError(
+        404, "no such submission receipt", "repl_admission_not_found"
+    )
+
+
+def _execute_with_receipt(
+    self: Any,
+    runner: Any,
+    store: Any,
+    fid: str,
+    pid: str,
+    frame: dict,
+    body: dict,
+    code: Any,
+    language: str,
+) -> None:
+    """`kernel/execute` with a submission receipt (P0-2).
+
+    Claimed before a ticket is taken, so a request that finds the key taken
+    is answered from the row and never submits a second time. Everything that
+    can refuse without side effects -- the REPL switch, session control, the
+    language, the shape of this request -- has already run, so a refusal
+    there leaves no row. The server mints the execution id: a client-chosen
+    one is exactly what a receipt replaces.
+    """
+    client_request_id = body.get("client_request_id")
+    if type(
+        client_request_id
+    ) is not str or not repl_receipts.CLIENT_REQUEST_ID.fullmatch(client_request_id):
+        raise errors.GatewayError(
+            400,
+            "client_request_id must be 32 lowercase hex characters",
+            "invalid_client_request_id",
+        )
+    if body.get("execution_id") is not None:
+        raise errors.GatewayError(
+            400,
+            "with client_request_id the server assigns the execution id; "
+            "do not send execution_id",
+            "client_request_id_with_execution_id",
+        )
+    if body.get("wait") not in (None, False):
+        raise errors.GatewayError(
+            400,
+            "client_request_id requires an asynchronous request (omit wait)",
+            "client_request_id_requires_async",
+        )
+    if type(code) is not str:
+        raise errors.GatewayError(400, "code must be a string", "invalid_code")
+    if str(frame.get("root_frame_id") or frame.get("frame_id") or "") != fid:
+        raise errors.GatewayError(
+            404,
+            "a submission receipt belongs to a Session, not to one of its "
+            "sub-frames",
+            "not_a_session_root" if frame else "frame_not_found",
+        )
+    initiator = self._team_owner_user_id() or ""
+    digest = repl_receipts.request_digest(code=code, language=language)
+    # Frozen here, before anything is queued: the branch this Cell is for.
+    branch_id = store.active_session_branch(fid)
+    created, row = runner.repl_receipts.claim(
+        fid,
+        initiator,
+        client_request_id,
+        digest=digest,
+        language=language,
+        branch_id=branch_id,
+    )
+    if not created:
+        if row.get("request_digest") != digest:
+            raise errors.GatewayError(
+                409,
+                "this client_request_id was already used for a different cell",
+                "client_request_id_conflict",
+            )
+        # A replay. Whatever the key's state -- and whatever branch the
+        # session is on now -- the answer is the original receipt.
+        receipt = (
+            runner.repl_receipts.receipt(fid, initiator, client_request_id, row=row)
+            or {}
+        )
+        state = receipt.get("admission_state")
+        self._json(
+            {
+                **receipt,
+                "status": state,
+                "queue_position": runner.live_queue_position(
+                    fid, receipt.get("execution_id")
+                ),
+                "replayed": True,
+            },
+            (202 if state in (repl_receipts.ACCEPTED, repl_receipts.PENDING) else 200),
+        )
+        return
+    key = (fid, initiator, client_request_id)
+    correlated: dict = {}
+
+    def _correlate(started_job: Any) -> None:
+        runner.repl_receipts.correlate(key, started_job)
+        correlated["job_id"] = started_job.job_id
+
+    try:
+        job = runner.submit_repl(
+            fid,
+            pid,
+            code,
+            language=language,
+            on_admitted=_correlate,
+            expected_branch_id=branch_id,
+        )
+    except BaseException as refusal:
+        runner.repl_receipts.refuse(
+            key, refusal, correlated=bool(correlated.get("job_id"))
+        )
+        raise
+    runner.repl_receipts.accept(key, job)
+    self._json(
+        {
+            "status": "accepted",
+            "frame_id": fid,
+            "job_id": job.job_id,
+            "execution_id": job.execution_id,
+            "owner": job.execution_owner,
+            "queue_position": runner.live_queue_position(fid, job.execution_id),
+            "admission_state": repl_receipts.ACCEPTED,
+            "client_request_id": client_request_id,
+            "branch_id": branch_id,
+        },
+        202,
+    )
 
 
 #: Every pattern above is under `/frames/`, so a request that is not cannot
@@ -240,6 +382,13 @@ def handle(self, method: str, sub: str, q: dict, runner: Any, store: Any) -> boo
         if language not in {"python", "r"}:
             self._json({"error": "language must be python or r"}, 400)
             return True
+        if body.get("client_request_id") is not None:
+            # Receipt mode (P0-2). A request without the field never reaches
+            # it and gets exactly the legacy call and response below.
+            _execute_with_receipt(
+                self, runner, store, fid, pid, f, body, code, language
+            )
+            return True
         requested_execution_id = body.get("execution_id")
         if requested_execution_id and not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}",
@@ -283,6 +432,34 @@ def handle(self, method: str, sub: str, q: dict, runner: Any, store: Any) -> boo
             },
             202,
         )
+        return True
+    m = _ADMISSION.match(method, sub)
+    if m:
+        # What a client asks after its receipted 202 never arrived (P0-2).
+        # Read-only: it reports the receipt, never submits. NOT gated by the
+        # manual-cells switch: a receipt recorded while it was on is still
+        # the answer after it was turned off. Readable only by the identity
+        # that sent it, and only while that identity may still control the
+        # session -- a deliberate exception to "no control predicate on read
+        # routes" (docs/security.md) -- and every other caller, root or key
+        # is told the same 404, never the 403 `_require_session_control`
+        # raises.
+        fid, client_request_id = m.group(1), m.group(2)
+        frame = store.get_frame(fid) or {}
+        if (
+            str(frame.get("root_frame_id") or frame.get("frame_id") or "") != fid
+            or not repl_receipts.CLIENT_REQUEST_ID.fullmatch(client_request_id)
+            or not team_policy.may_control_session(
+                store, getattr(self, "_team_identity", None), fid
+            )
+        ):
+            raise _receipt_not_found()
+        receipt = runner.repl_receipts.receipt(
+            fid, self._team_owner_user_id() or "", client_request_id
+        )
+        if receipt is None:
+            raise _receipt_not_found()
+        self._json(receipt)
         return True
     m = _RESTART.match(method, sub)
     if m:

@@ -1020,6 +1020,25 @@ control predicate would revoke, plus the owner taking it back), and
 `tests/test_team_governance.py` (the control-mutation list). See
 `docs/team-server.md` §2 for the policy those predicates implement.
 
+**One deliberate exception: a manual Cell's submission receipt.**
+`GET /frames/{id}/kernel/admissions/{client_request_id}` (P0-2) is a read
+route that *does* ask `team_policy.may_control_session`, inline in
+`openai4s/server/kernel_routes.py`, on top of the scope guard. A receipt is
+not session content a project member is granted: it names an execution the
+reader may interrupt and the branch it was frozen to, and only the session's
+controller could have created it. So it is readable only by the identity that
+sent it (the initiator is part of the key, as for plain-message receipts) and
+only while that identity may still control the session — an admin's own
+receipt stops answering when the admin is demoted, a former owner's when the
+session changes hands. Every refusal is the same `404
+repl_admission_not_found` the route gives a guessed key, never the `403
+owner_only` that `_require_session_control` raises, so the read discloses
+neither whether a receipt exists nor whose it is. The route is not gated by
+the manual-cells switch: a receipt recorded while the switch was on stays
+readable after it is turned off. Pinned by
+`tests/test_gateway_kernel_routes.py::test_only_the_initiator_who_still_controls_the_session_reads_its_receipt`
+over a real socket.
+
 ### Team mode: a member's own LLM key goes only to its provider's endpoint
 
 Agent and Reviewer configurations share the credential rules in
