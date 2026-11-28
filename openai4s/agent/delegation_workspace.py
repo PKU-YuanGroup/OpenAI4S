@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from openai4s.artifact_restore import backfill_version_snapshot
 from openai4s.storage.snapshots import WorkspaceCAS
 
 _TRUE = frozenset(("1", "true", "yes", "on"))
@@ -118,8 +119,9 @@ def publish_child_outputs(
 ) -> list[dict[str, Any]]:
     """Publish scratch files that the child created or changed as Artifact versions.
 
-    Each child writes into a child-scoped durable path, so two children that
-    emit the same filename cannot overwrite each other's published bytes.
+    Each child writes into a child-scoped durable path, and each version gets
+    its own immutable snapshot, so two children that emit the same filename
+    cannot overwrite each other's published bytes.
     """
 
     if store is None or not callable(getattr(store, "save_artifact", None)):
@@ -143,9 +145,8 @@ def publish_child_outputs(
     else:
         output_paths = [entry["path"] for entry in after.get("entries") or []]
     refs: list[dict[str, Any]] = []
-    durable_root = (
-        Path(scratch.cas.root).parent / "artifacts" / "delegation" / scratch.child_id
-    )
+    data_dir = Path(scratch.cas.root).parent
+    durable_root = data_dir / "artifacts" / "delegation" / scratch.child_id
     for relative in output_paths:
         blob_id = captured.get(str(relative))
         if blob_id is None:
@@ -171,6 +172,20 @@ def publish_child_outputs(
             root_frame_id=root_frame_id,
             project_id=project_id,
         )
+        # The same immutable copy every default-posture version gets. Without
+        # it the strict exact reader answers "unavailable" for this output in
+        # the turn's own completion, a pinned tab and version history. It is
+        # taken from the audited bytes the checksum was computed over, not
+        # from `destination`: child ids restart in every session, so another
+        # session's child can rewrite that same path.
+        try:
+            backfill_version_snapshot(
+                store, data_dir, str(record["version_id"]), relative, data=data
+            )
+        except Exception as error:  # noqa: BLE001 - never fails the child
+            from openai4s.server.errors import record_diagnostic
+
+            record_diagnostic(error, surface="delegation:child_output_snapshot")
         refs.append(
             {
                 "artifact_id": record.get("artifact_id"),

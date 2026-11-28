@@ -10,7 +10,6 @@ import mimetypes
 import os
 import platform as _pf
 import re
-import shutil
 import stat
 import sys
 import threading
@@ -28,6 +27,7 @@ from openai4s.artifact_restore import (
     ArtifactRestoreRefused,
     ArtifactRestoreService,
     ArtifactSnapshotTooLarge,
+    backfill_version_snapshot,
     snapshot_file_name,
     trusted_snapshot_roots,
 )
@@ -2055,18 +2055,14 @@ class ArtifactManager:
     ) -> None:
         """Freeze one version's bytes while its DB path stays live/mutable."""
         try:
-            current = self.store.version_meta(version_id)
-            existing = (current or {}).get("snapshot_path")
-            if existing and Path(existing).is_file():
-                return
-            snapshot = self.versions_dir() / snapshot_file_name(version_id, filename)
-            if data is not None:
-                snapshot.write_bytes(data)
-            elif src_path is not None:
-                shutil.copyfile(src_path, snapshot)
-            else:
-                return
-            self.store.set_version_snapshot(version_id, str(snapshot))
+            backfill_version_snapshot(
+                self.store,
+                self.data_dir,
+                version_id,
+                filename,
+                src_path=src_path,
+                data=data,
+            )
         except OSError as error:
             # Still best effort, but no longer silent: a version left without
             # a snapshot reads "unavailable" wherever its exact link is used.
