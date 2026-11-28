@@ -20637,6 +20637,14 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 "checksum": v.get("checksum"),
                                 "producing_cell_id": v.get("producing_cell_id"),
                                 "created_at": _iso(v["created_at"]),
+                                # P1-2: whether the exact-version read can
+                                # serve this version (a recorded snapshot in
+                                # trusted storage, of the recorded size; not
+                                # hashed). History says so instead of offering
+                                # a View link that would only answer 404.
+                                "snapshot_available": sandbox_delivery.snapshot_present(
+                                    store.version_meta(v["version_id"])
+                                ),
                                 # Where retrieved data came from, allowlisted,
                                 # bounded and redacted. Stored since retrieval
                                 # provenance was added and never sent anywhere,

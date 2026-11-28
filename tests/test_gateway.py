@@ -3026,6 +3026,37 @@ def test_a_missing_v1_snapshot_is_unavailable_and_never_the_live_v2(
         live.close()
 
 
+def test_the_version_list_says_which_versions_the_exact_read_can_serve(tmp_path):
+    """Version history shows 快照不可用 rather than a View link that 404s."""
+    live = _LiveGateway(tmp_path)
+    try:
+        v1 = live.write("t.csv", b"a\n1\n")
+        v2 = live.write("t.csv", b"a\n2\n", "cell-2")
+        v3 = live.write("t.csv", b"a\n3\n", "cell-3")
+        live.snapshot_of(v1["version_id"]).unlink()
+        live.runner.store._conn.execute(  # noqa: SLF001 - a pre-snapshot row
+            "UPDATE artifact_versions SET snapshot_path=NULL WHERE version_id=?",
+            (v2["version_id"],),
+        )
+        live.runner.store._conn.commit()  # noqa: SLF001
+        status, _headers, body = live.fetch(
+            f"{API_ROOT}/artifacts/{quote(v1['artifact_id'], safe='')}/versions"
+        )
+        assert status == 200
+        listed = {
+            row["version_id"]: row["snapshot_available"]
+            for row in json.loads(body)["versions"]
+        }
+        assert listed == {
+            v1["version_id"]: False,
+            v2["version_id"]: False,
+            v3["version_id"]: True,
+        }
+        assert "snapshot_path" not in body.decode("utf-8")
+    finally:
+        live.close()
+
+
 @pytest.mark.parametrize("large", [False, True])
 def test_a_corrupt_exact_snapshot_is_unavailable_with_no_partial_body(
     tmp_path, monkeypatch, large
