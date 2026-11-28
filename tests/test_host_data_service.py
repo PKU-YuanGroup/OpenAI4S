@@ -908,6 +908,181 @@ def test_prov_resolve_path_keeps_a_snapshot_read_exact_behind_a_symlinked_data_d
         store.close()
 
 
+def _counted_live_hashes(monkeypatch):
+    """Record every live-file hash ``provenance_resolve_path`` asks for."""
+
+    import openai4s.server.notebook_lineage as lineage_mod
+
+    calls = []
+    real = lineage_mod.verified_file_digest
+
+    def counting(path, **kwargs):
+        calls.append(str(path))
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(lineage_mod, "verified_file_digest", counting)
+    return calls
+
+
+def _restamp(path, second):
+    """Give a rewrite its own mtime, whatever the filesystem's tick."""
+
+    os.utime(path, ns=(second * 1_000_000_000, second * 1_000_000_000))
+
+
+@pytest.fixture
+def ctime_mode(monkeypatch):
+    from openai4s.server.artifacts import CONTENT_FINGERPRINT_ENV
+
+    def choose(authoritative):
+        monkeypatch.setenv(CONTENT_FINGERPRINT_ENV, "0" if authoritative else "1")
+
+    return choose
+
+
+def _clock(monkeypatch, now):
+    monkeypatch.setattr(data_mod, "time", SimpleNamespace(time_ns=now))
+
+
+def _settled(monkeypatch):
+    """Every file's last change is long past."""
+
+    _clock(monkeypatch, lambda: 2**62)
+
+
+def test_prov_resolve_path_hashes_an_unchanged_live_file_once(
+    tmp_path, monkeypatch, ctime_mode
+):
+    """Review finding C-3: N reads of an unchanged tracked file cost one hash.
+
+    Every read-mode ``open`` of a tracked path resolves here; a Cell looping
+    over one 7 MiB input hashed it on every open. A change of identity
+    (device, inode, size, mtime, ctime) still forces a fresh hash, and a
+    mismatching digest is remembered as well as a matching one.
+    """
+
+    ctime_mode(authoritative=True)
+    _settled(monkeypatch)
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    source = workspace / "series.csv"
+    try:
+        source.write_bytes(b"t,y\n0,1\n")
+        first = service.save_artifact({"path": source.name})
+        live = str(source.resolve())
+        calls = _counted_live_hashes(monkeypatch)
+
+        for _ in range(5):
+            assert service.provenance_resolve_path(live) == first["version_id"]
+        assert calls == [live]
+        source.write_bytes(b"t,y\n0,2\n")
+        _restamp(source, 1)
+        for _ in range(3):
+            assert service.provenance_resolve_path(live) is None
+        assert len(calls) == 2
+        source.write_bytes(b"t,y\n0,1\n")
+        _restamp(source, 2)
+        assert service.provenance_resolve_path(live) == first["version_id"]
+        assert service.provenance_resolve_path(live) == first["version_id"]
+        assert len(calls) == 3
+    finally:
+        store.close()
+
+
+def test_prov_resolve_path_hashes_every_read_where_ctime_is_not_authoritative(
+    tmp_path, monkeypatch, ctime_mode
+):
+    """WSL, overlayfs or the override: the capture itself reads bytes there."""
+
+    ctime_mode(authoritative=False)
+    _settled(monkeypatch)
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    try:
+        (workspace / "series.csv").write_bytes(b"t,y\n0,1\n")
+        first = service.save_artifact({"path": "series.csv"})
+        live = str((workspace / "series.csv").resolve())
+        calls = _counted_live_hashes(monkeypatch)
+
+        for _ in range(3):
+            assert service.provenance_resolve_path(live) == first["version_id"]
+        assert len(calls) == 3
+    finally:
+        store.close()
+
+
+def test_prov_resolve_path_keeps_no_digest_for_a_just_changed_file(
+    tmp_path, monkeypatch, ctime_mode
+):
+    """Within one timestamp tick a same-size rewrite may not move the ctime.
+
+    A Linux ctime comes from the coarse clock, so write, read, rewrite the
+    same number of bytes and read again inside one jiffy leaves the identity
+    unchanged; a digest kept for it would tag the second read with the first
+    read's version. Only a file whose last change is older than the settle
+    window is remembered.
+    """
+
+    ctime_mode(authoritative=True)
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    try:
+        (workspace / "series.csv").write_bytes(b"t,y\n0,1\n")
+        first = service.save_artifact({"path": "series.csv"})
+        live = str((workspace / "series.csv").resolve())
+        changed_at = os.stat(live).st_ctime_ns
+        calls = _counted_live_hashes(monkeypatch)
+
+        _clock(monkeypatch, lambda: changed_at + 1_000_000)
+        for _ in range(2):
+            assert service.provenance_resolve_path(live) == first["version_id"]
+        assert len(calls) == 2
+        _clock(
+            monkeypatch,
+            lambda: changed_at + HostDataService._LIVE_DIGEST_SETTLE_NS,
+        )
+        for _ in range(2):
+            assert service.provenance_resolve_path(live) == first["version_id"]
+        assert len(calls) == 3
+    finally:
+        store.close()
+
+
+def test_prov_resolve_path_digest_memo_is_a_bounded_lru(
+    tmp_path, monkeypatch, ctime_mode
+):
+    ctime_mode(authoritative=True)
+    _settled(monkeypatch)
+    monkeypatch.setattr(HostDataService, "_LIVE_DIGEST_MEMO_ENTRIES", 2)
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    try:
+        live = {}
+        for name in ("a.csv", "b.csv", "c.csv"):
+            (workspace / name).write_bytes(f"{name}\n1\n".encode())
+            service.save_artifact({"path": name})
+            live[name] = str((workspace / name).resolve())
+        calls = _counted_live_hashes(monkeypatch)
+
+        def hashed(name):
+            before = len(calls)
+            assert service.provenance_resolve_path(live[name])
+            return len(calls) > before
+
+        assert [hashed(name) for name in ("a.csv", "b.csv", "c.csv")] == [True] * 3
+        # a.csv was evicted; reading b.csv makes c.csv the least recent.
+        assert hashed("b.csv") is False
+        assert hashed("a.csv") is True
+        assert hashed("b.csv") is False
+        assert hashed("c.csv") is True
+    finally:
+        store.close()
+
+
 def test_real_team_store_stages_each_immutable_version_in_session_root(tmp_path):
     service, store, workspace, config, frame_id = _real_service(
         tmp_path,
