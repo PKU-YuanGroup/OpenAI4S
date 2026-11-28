@@ -929,9 +929,15 @@ physical file, so a symlinked data directory keeps it exact. Otherwise the read 
 untagged: after a checkpoint revert restores V1's bytes under a path whose
 newest row is V2, a read is not tagged V2, and a symlink alias is never
 followed. An unchanged live file is hashed once per session and identity
-(device, inode, size, mtime, ctime), except where ctime is not authoritative
-(WSL, overlayfs, the content-fingerprint override) and within 2 s of its last
-change, when every read hashes it again.
+(device, inode, size, mtime, ctime) only on a filesystem whose kernel owns the
+ctime: ext2/3/4, XFS, Btrfs, tmpfs, ZFS and F2FS on Linux, APFS and HFS+ on
+macOS. The type is the one listed for the longest mount point holding the
+file, in `/proc/mounts` or the `/sbin/mount` listing, each read once per
+process, and that mount must be on the file's own device. Everywhere else
+every read hashes the file again: FAT and exFAT (macOS reports their mtime as
+the ctime), network and FUSE mounts, other platforms, a failed lookup, WSL,
+overlayfs, `OPENAI4S_ARTIFACT_CONTENT_FINGERPRINT=1`, and within 2 s of the
+file's last change.
 
 Pandas object tags also follow `DataFrame.groupby` / `Series.groupby`, column
 selection, and `agg` / `aggregate` / `count` / `size` / `sum` / `mean` / `min` /

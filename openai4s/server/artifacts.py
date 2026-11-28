@@ -11,6 +11,7 @@ import os
 import platform as _pf
 import re
 import stat
+import subprocess
 import sys
 import threading
 import uuid
@@ -121,6 +122,116 @@ def _on_overlay(path: Path) -> bool:
         if text == point or text.startswith(point.rstrip("/") + "/"):
             return fstype == "overlay"
     return False
+
+
+#: Filesystems whose ctime only the kernel sets, by the names /proc/mounts and
+#: macOS mount(8) print: a same-size rewrite whose mtime is put back still
+#: moves it, so (device, inode, size, mtime, ctime) can key a cached digest.
+#: Absent on purpose: FAT and exFAT (macOS reports their mtime as the ctime, so
+#: one ``os.utime`` restores both), network, FUSE and overlay mounts, and every
+#: filesystem nobody has checked.
+_KERNEL_CTIME_FSTYPES = {
+    "linux": frozenset(
+        {"ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "zfs", "f2fs"}
+    ),
+    "darwin": frozenset({"apfs", "hfs"}),
+}
+#: mount(8) by absolute path: no shell and no PATH lookup.
+_DARWIN_MOUNT = "/sbin/mount"
+#: ``<device> on <mount point> (<fstype>[, <option>...])``. The device and the
+#: mount point may hold spaces: the point starts at the first `` on /`` and
+#: ends where the last parenthesis opens.
+_DARWIN_MOUNT_LINE = re.compile(r"^.+? on (/.*) \(([^,()]+)(?:, [^()]*)?\)$")
+
+
+def _parse_darwin_mounts(listing: str) -> tuple[tuple[str, str], ...]:
+    """``(mount point, fstype)`` pairs from macOS mount(8), longest point first.
+
+    A line without that shape is skipped, so it classifies nothing.
+    """
+
+    entries = []
+    for line in listing.splitlines():
+        found = _DARWIN_MOUNT_LINE.match(line)
+        if found is not None:
+            entries.append((found.group(1), found.group(2)))
+    return tuple(sorted(entries, key=lambda item: len(item[0]), reverse=True))
+
+
+@lru_cache(maxsize=1)
+def _darwin_mount_table() -> tuple[tuple[str, str], ...]:
+    """``(mount point, fstype)`` pairs, longest mount point first (macOS).
+
+    macOS has no /proc/mounts. Read once per process, like the Linux table; a
+    missing, failing or slow mount(8) is an empty table, which classifies
+    nothing.
+    """
+
+    if sys.platform != "darwin":
+        return ()
+    try:
+        listing = subprocess.run(  # noqa: S603 - fixed argv, absolute binary
+            [_DARWIN_MOUNT],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+            check=True,
+            # Nothing the daemon holds in its environment is this tool's business.
+            env={"PATH": "/usr/bin:/bin"},
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    return _parse_darwin_mounts(os.fsdecode(listing))
+
+
+def _platform_mounts() -> tuple[tuple[tuple[str, str], ...], frozenset[str]]:
+    """This platform's mount table, and the fstypes in it with a kernel ctime."""
+
+    if sys.platform.startswith("linux"):
+        return _mount_table(), _KERNEL_CTIME_FSTYPES["linux"]
+    if sys.platform == "darwin":
+        return _darwin_mount_table(), _KERNEL_CTIME_FSTYPES["darwin"]
+    return (), frozenset()
+
+
+def _mount_holding(
+    path: str, table: tuple[tuple[str, str], ...]
+) -> tuple[str, str] | None:
+    """The entry for the mount ``path`` is on: the longest mount point holding
+    it and, of mounts stacked on that point, the last listed (the visible one).
+    """
+
+    found: tuple[str, str] | None = None
+    for point, fstype in table:
+        if found is not None and len(point) < len(found[0]):
+            break
+        if path == point or path.startswith(point.rstrip("/") + "/"):
+            found = (point, fstype)
+    return found
+
+
+def ctime_is_kernel_owned(path: str, device: int) -> bool:
+    """Whether a file's ctime is a change time that only the kernel sets.
+
+    ``path`` is the file's real path and ``device`` its ``st_dev``. True only on
+    Linux or macOS, when the mount holding ``path`` has a type named above and
+    is the file's own filesystem: its mount point has the file's device. So a
+    table read before a volume was mounted, or a path spelled otherwise than
+    the table spells it, finds a mount on another device and answers False
+    instead of the parent mount's type. Another platform, an unlisted type and
+    a failed lookup are False as well. One case is left: another filesystem
+    mounted later on a point the table already lists reads as the listed type;
+    ``OPENAI4S_ARTIFACT_CONTENT_FINGERPRINT=1`` hashes every read there.
+    """
+
+    table, kernel_owned = _platform_mounts()
+    mount = _mount_holding(path, table)
+    if mount is None or mount[1] not in kernel_owned:
+        return False
+    try:
+        return os.stat(mount[0]).st_dev == device
+    except (OSError, ValueError):
+        return False
 
 
 _ARTIFACT_WRITER_LOCKS: dict[str, threading.RLock] = {}
@@ -3466,6 +3577,9 @@ class ArtifactManager:
         The environment override is the escape hatch in both directions, since
         "coarse enough to defeat the ctime" is a property of the filesystem
         rather than of the platform, and this only names the one we have seen.
+        FAT and exFAT are not named either: macOS reports their mtime as the
+        ctime, so a snapshot there can miss a same-size rewrite whose mtime was
+        put back unless the override is ``1``.
         """
 
         override = os.environ.get(CONTENT_FINGERPRINT_ENV, "").strip().lower()

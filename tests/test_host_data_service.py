@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -931,11 +932,29 @@ def _restamp(path, second):
 
 
 @pytest.fixture
-def ctime_mode(monkeypatch):
+def ctime_mode(monkeypatch, tmp_path):
+    """Choose the override; ``authoritative`` also needs a kernel-owned ctime.
+
+    The memo is kept only on a filesystem ``ctime_is_kernel_owned`` vouches
+    for, looked up for real here: the test host's temp directory, ext4 on the
+    CI runners and APFS on macOS. A temp directory on a type the memo leaves
+    out on purpose (overlay in a container, a FAT volume) skips; one of the
+    listed types must pass the real lookup, device check included.
+    """
+
+    import openai4s.server.artifacts as artifacts_mod
     from openai4s.server.artifacts import CONTENT_FINGERPRINT_ENV
 
     def choose(authoritative):
         monkeypatch.setenv(CONTENT_FINGERPRINT_ENV, "0" if authoritative else "1")
+        if authoritative:
+            table, kernel_owned = artifacts_mod._platform_mounts()
+            mount = artifacts_mod._mount_holding(os.path.realpath(tmp_path), table)
+            if mount is not None and mount[1] not in kernel_owned:
+                pytest.skip(
+                    f"the temp directory is on {mount[1]}, where the live-digest "
+                    "memo is off by design"
+                )
 
     return choose
 
@@ -990,6 +1009,63 @@ def test_prov_resolve_path_hashes_an_unchanged_live_file_once(
         store.close()
 
 
+def test_prov_resolve_path_rehashes_a_rewrite_whose_mtime_was_put_back(
+    tmp_path, monkeypatch, ctime_mode
+):
+    """Review finding C-7: the kernel-owned ctime in the memo key is load-bearing.
+
+    An mtime is caller-controlled: ``os.utime`` and ``shutil.copy2`` put it
+    back after replacing bytes, so a same-size rewrite in place keeps the
+    device, inode, size and mtime, and only the ctime moves. A memo keyed
+    without it answered with the old digest and tagged the read with a
+    version whose bytes the file no longer holds.
+    """
+
+    ctime_mode(authoritative=True)
+    _settled(monkeypatch)
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    source = workspace / "series.csv"
+    try:
+        source.write_bytes(b"t,y\n0,1\n")
+        first = service.save_artifact({"path": source.name})
+        live = str(source.resolve())
+        calls = _counted_live_hashes(monkeypatch)
+        for _ in range(2):
+            assert service.provenance_resolve_path(live) == first["version_id"]
+        # The digest is remembered, so a key that ignored the ctime would hit.
+        assert calls == [live]
+        before = os.stat(live)
+
+        # A rewrite within the timestamp tick of the last change can keep a
+        # coarse (Linux) ctime; rewrite again until it has moved.
+        deadline = time.monotonic() + 2.0
+        while True:
+            source.write_bytes(b"t,y\n0,2\n")
+            os.utime(live, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = os.stat(live)
+            if after.st_ctime_ns != before.st_ctime_ns:
+                break
+            if time.monotonic() >= deadline:
+                pytest.skip(
+                    "this filesystem did not move the ctime of a same-size "
+                    "rewrite within 2 s, so there is no change for the key to see"
+                )
+            time.sleep(0.01)
+        assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+            before.st_dev,
+            before.st_ino,
+            before.st_size,
+            before.st_mtime_ns,
+        )
+
+        assert service.provenance_resolve_path(live) is None
+        assert len(calls) == 2
+    finally:
+        store.close()
+
+
 def test_prov_resolve_path_hashes_every_read_where_ctime_is_not_authoritative(
     tmp_path, monkeypatch, ctime_mode
 ):
@@ -1009,6 +1085,72 @@ def test_prov_resolve_path_hashes_every_read_where_ctime_is_not_authoritative(
         for _ in range(3):
             assert service.provenance_resolve_path(live) == first["version_id"]
         assert len(calls) == 3
+    finally:
+        store.close()
+
+
+def _workspace_mounted_as(monkeypatch, workspace, fstype):
+    """Put the workspace on one macOS mount of ``fstype``, on any test host."""
+
+    import openai4s.server.artifacts as artifacts_mod
+
+    table = ((os.path.realpath(workspace), fstype),)
+    kernel_owned = artifacts_mod._KERNEL_CTIME_FSTYPES["darwin"]
+    monkeypatch.setattr(
+        artifacts_mod, "_platform_mounts", lambda: (table, kernel_owned)
+    )
+
+
+@pytest.mark.parametrize(
+    "override, fstype, hashes",
+    [
+        (None, "msdos", 2),
+        ("0", "msdos", 2),
+        ("0", "exfat", 2),
+        ("0", "apfs", 1),
+    ],
+    ids=["fat-defaults", "fat-metadata", "exfat-metadata", "apfs-metadata"],
+)
+def test_prov_resolve_path_keeps_a_digest_only_where_the_kernel_owns_the_ctime(
+    tmp_path, monkeypatch, override, fstype, hashes
+):
+    """Review finding C-8: FAT's ctime is its mtime, so the memo key is blind.
+
+    macOS reports a FAT or exFAT mtime as the ctime, so a same-size rewrite
+    whose mtime was put back kept the whole key, and under production
+    defaults the read was answered from the memo with a version whose bytes
+    the file no longer held. Off a filesystem whose kernel owns the ctime
+    every read hashes again, as before the memo; the override that lets the
+    capture trust metadata does not change that.
+    """
+
+    from openai4s.server.artifacts import CONTENT_FINGERPRINT_ENV
+
+    if override is None:
+        monkeypatch.delenv(CONTENT_FINGERPRINT_ENV, raising=False)
+    else:
+        monkeypatch.setenv(CONTENT_FINGERPRINT_ENV, override)
+    _settled(monkeypatch)
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    _workspace_mounted_as(monkeypatch, workspace, fstype)
+    source = workspace / "series.csv"
+    try:
+        source.write_bytes(b"t,y\n0,1\n")
+        first = service.save_artifact({"path": source.name})
+        live = str(source.resolve())
+        calls = _counted_live_hashes(monkeypatch)
+
+        for _ in range(2):
+            assert service.provenance_resolve_path(live) == first["version_id"]
+        assert len(calls) == hashes
+        if hashes == 2:
+            before = os.stat(live)
+            source.write_bytes(b"t,y\n0,2\n")
+            os.utime(live, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert service.provenance_resolve_path(live) is None
+            assert len(calls) == 3
     finally:
         store.close()
 

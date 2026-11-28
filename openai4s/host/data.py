@@ -1867,14 +1867,17 @@ class HostDataService:
         memo N opens of one unchanged file cost N hashes of up to 8 MiB. The
         key is the capture snapshot's own change authority -- device, inode,
         size, mtime and the kernel-owned ctime -- plus the version asked about.
-        Where ctime is not that authority (WSL, overlayfs, the override that
-        ``ArtifactManager._content_fingerprints_required`` names), and while a
-        file is too recently changed for a rewrite to be sure to move its
-        ctime, the file is hashed on every read as before. A hash that raced a
+        Where ctime is not that authority the file is hashed on every read as
+        before: WSL, overlayfs and the override that
+        ``ArtifactManager._content_fingerprints_required`` names, and every
+        filesystem ``ctime_is_kernel_owned`` does not vouch for (review finding
+        C-8: macOS reports a FAT mtime as the ctime, so a same-size rewrite
+        whose mtime was put back kept the whole key). So is a file too recently
+        changed for a rewrite to be sure to move its ctime. A hash that raced a
         change is never kept.
         """
 
-        from openai4s.server.artifacts import ArtifactManager
+        from openai4s.server.artifacts import ArtifactManager, ctime_is_kernel_owned
         from openai4s.server.notebook_lineage import (
             MAX_VERIFIED_READ_FILE_BYTES,
             verified_file_digest,
@@ -1890,7 +1893,9 @@ class HostDataService:
         ):
             return None
         real = os.path.realpath(path)
-        if ArtifactManager._content_fingerprints_required(Path(real)):
+        if ArtifactManager._content_fingerprints_required(
+            Path(real)
+        ) or not ctime_is_kernel_owned(real, int(status.st_dev)):
             digest, _reason, _spent = verified_file_digest(
                 path, max_bytes=MAX_VERIFIED_READ_FILE_BYTES
             )
