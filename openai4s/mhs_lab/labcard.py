@@ -117,6 +117,24 @@ def _reactor_lines(url: str) -> list[str]:
 _LIVE_LISTING_LIMIT = 12
 
 
+def _sim_listing_env(device_id: str) -> dict[str, str]:
+    """Env the card's short-lived listing needs to reach a simulator container."""
+    from openai4s.mhs_lab import supervisor
+    from openai4s.mhs_lab.sim import connector_env_for
+
+    device = next(
+        (
+            item
+            for item in supervisor.installed_devices()
+            if item.get("id") == device_id
+        ),
+        None,
+    )
+    if device is None:
+        return {}
+    return connector_env_for(device)
+
+
 def _installed_sections(
     doc: dict[str, Any], entries: dict[str, dict[str, Any]]
 ) -> list[str]:
@@ -124,31 +142,50 @@ def _installed_sections(
     added = [ep for ep in doc["endpoints"] if not ep.get("builtin")]
     if not added:
         return []
-    out = [
-        "## Installed market devices (OpenMHS market, fake backends)",
-        "",
-        "Drivers adapted from public repositories, served on their fake backends (no instrument attached). "
-        "MHS devices use the native tools (`mhs_read`, `mhs_command`, `mhs_safety`); MCP devices use "
-        '`call_mcp_tool(server="mhs-<id>", tool=<name>, args={...})`.',
-        "",
-    ]
+    sim_present = any(ep.get("backend") == "sim" for ep in added)
+    if sim_present:
+        out = [
+            "## Installed market devices (OpenMHS market)",
+            "",
+            "Drivers adapted from public repositories. A device on its fake backend has no instrument attached. "
+            "A device on the simulator runs its real upstream simulator in a container; its evidence is "
+            "contract_checked on a simulator, not a hardware qualification. "
+            "MHS devices use the native tools (`mhs_read`, `mhs_command`, `mhs_safety`); MCP devices use "
+            '`call_mcp_tool(server="mhs-<id>", tool=<name>, args={...})`.',
+            "",
+        ]
+    else:
+        out = [
+            "## Installed market devices (OpenMHS market, fake backends)",
+            "",
+            "Drivers adapted from public repositories, served on their fake backends (no instrument attached). "
+            "MHS devices use the native tools (`mhs_read`, `mhs_command`, `mhs_safety`); MCP devices use "
+            '`call_mcp_tool(server="mhs-<id>", tool=<name>, args={...})`.',
+            "",
+        ]
     for index, ep in enumerate(added):
         surface = (
             "native tools `mhs_*` (MHS, HTTP)"
             if ep.get("group") == "mhs"
             else f"MCP connector `{ep.get('connector')}`"
         )
+        limits = (
+            " Limits that only an operator can state come from the package's example site limits; "
+            "a value outside them is refused (MHS.SAFETY.ENVELOPE_VIOLATION)."
+            if ep.get("site_limits")
+            else " A write whose limit only an operator can state is refused (MHS.SAFETY.LIMITS_UNSET); "
+            "report it, do not retry."
+        )
+        about = f"Market package `{ep.get('package')}` ({ep.get('category') or 'device'}, risk {ep.get('risk')})."
+        if ep.get("backend") == "sim":
+            about += (
+                " This device runs its real upstream simulator in a container; its evidence is "
+                "contract_checked on a simulator, not a hardware qualification."
+            )
         out += [
             f"### `{ep['id']}` -- {ep['title']} -- {surface}",
             "",
-            f"Market package `{ep.get('package')}` ({ep.get('category') or 'device'}, risk {ep.get('risk')})."
-            + (
-                " Limits that only an operator can state come from the package's example site limits; "
-                "a value outside them is refused (MHS.SAFETY.ENVELOPE_VIOLATION)."
-                if ep.get("site_limits")
-                else " A write whose limit only an operator can state is refused (MHS.SAFETY.LIMITS_UNSET); "
-                "report it, do not retry."
-            ),
+            about + limits,
             "",
         ]
         if index >= _LIVE_LISTING_LIMIT:
@@ -162,7 +199,12 @@ def _installed_sections(
                 out += _reactor_lines(ep["url"])
             elif entries.get(str(ep.get("connector"))):
                 entry = entries[str(ep["connector"])]
-                out += _tool_lines(_mcp_tools(entry["command"], entry.get("env")))
+                env = entry.get("env")
+                if ep.get("backend") == "sim":
+                    # The generated connector row does not copy this env. The
+                    # listing spawns the same command, so it needs the runtime.
+                    env = {**(env or {}), **_sim_listing_env(ep["id"])}
+                out += _tool_lines(_mcp_tools(entry["command"], env))
         except Exception as exc:  # noqa: BLE001 - the card says what is missing
             out.append(f"(listing failed: {type(exc).__name__}: {exc})")
         out.append("")
@@ -181,6 +223,17 @@ def build_card(doc: dict[str, Any] | None = None) -> str:
         "Every device here is a SIMULATED OpenMHS endpoint or a driver on its fake backend (no hardware). The endpoint enforces every limit, "
         "interlock and e-stop: a refused command comes back as a receipt with an `MHS.*` code -- report it, never "
         "work around it. Every receipt is hash-chained into the endpoint's evidence log.",
+    ]
+    if any(
+        not ep.get("builtin") and ep.get("backend") == "sim" for ep in doc["endpoints"]
+    ):
+        out += [
+            "",
+            "A device installed on the simulator runs its real upstream simulator in a container. "
+            "Its evidence is contract_checked on a simulator, not a hardware qualification.",
+            "",
+        ]
+    out += [
         "Do not call `list_mcp_tools`, `mhs__devices`, `mhs__inspect` or `mhs_inspect`: everything they return is "
         "in this card, and their 20-30 KB manifests only get archived and cost turns. Device commands are JSON tool "
         "calls; use Python cells only for analysis (fitting, optimisation, plots): write the analysis as a fenced "
