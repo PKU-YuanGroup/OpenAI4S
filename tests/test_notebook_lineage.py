@@ -535,11 +535,20 @@ def test_persisted_artifact_step_drops_the_binder_only_capture_keys(tmp_path):
 def test_binder_gives_no_edge_when_every_capture_reused_another_cells_head(
     tmp_path,
 ):
-    """A Cell that only reused history owns no output, so nothing is written."""
+    """A Cell that only reused history owns no output, so nothing is written.
+
+    The read has a real Cell-start snapshot, so the ownership rule is what
+    stops the binder rather than missing evidence (review finding C-4).
+    """
 
     workspace = tmp_path / "ws"
     workspace.mkdir()
     (workspace / "a.csv").write_text("v\n1\n", encoding="utf-8")
+    before = {
+        str(workspace / "a.csv"): ArtifactManager._live_fingerprint(  # noqa: SLF001
+            workspace / "a.csv"
+        )
+    }
 
     class Store:
         def __init__(self):
@@ -569,6 +578,7 @@ def test_binder_gives_no_edge_when_every_capture_reused_another_cells_head(
         project_id="project",
         producing_cell_id="cell-3",
         observed_reads=["a.csv"],
+        before=before,
     )
     assert reads == ["a.csv"]
     assert store.calls == []
@@ -1133,6 +1143,37 @@ def test_p03_after_a_restore_an_unchanged_read_prefers_the_restored_head(
     assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == {v3}
     assert world.store.lineage_inputs(v3) == v3_inputs
     assert world.store.lineage_inputs(v1) == []
+
+
+def test_p03_a_reused_head_gains_no_edge_while_the_cells_new_output_links(
+    nv07_world, fingerprint_mode
+):
+    """D6 with a proven read that does reach the outputs (review finding C-4).
+
+    Trusted delivery. Cell 3 re-runs earlier code: it reads the unchanged
+    x.csv, rewrites y.csv with its head's bytes (``head_checksum_reused``, so
+    still cell-1's version) and writes z.csv. The read is proven, so it links
+    to z.csv, the one output cell-3 owns; the reused head keeps exactly the
+    history it had and gains no edge from cell-3.
+    """
+
+    world = nv07_world(trusted=True)
+    first, _ = _nv07_cell(world, 1, "cell-1", {"y.csv": "y\n1\n"})
+    second, _ = _nv07_cell(world, 2, "cell-2", {"x.csv": "x\n1\n"})
+    vy, vx = first["y.csv"]["version_id"], second["x.csv"]["version_id"]
+    history = _history(world, vx, vy)
+
+    out, files_read = _nv07_cell(
+        world, 3, "cell-3", {"y.csv": "y\n1\n", "z.csv": "z\n"}, ["x.csv"]
+    )
+
+    assert files_read == ["x.csv"]
+    assert out["y.csv"]["version_id"] == vy
+    assert out["y.csv"]["capture_kind"] == "head_checksum_reused"
+    vz = out["z.csv"]["version_id"]
+    assert [tuple(row) for row in _edge_rows(world.store, vz)] == [(vx, "cell-3")]
+    assert _edge_rows(world.store, vy) == []
+    assert _history(world, vx, vy) == history
 
 
 def test_p03_write_then_read_stays_observed_but_unlinked(nv07_world, fingerprint_mode):
