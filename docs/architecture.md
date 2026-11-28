@@ -922,10 +922,14 @@ snapshot paths) for legacy relative rows. A path names the newest version
 recorded there, not what the file holds now, so `prov_resolve_path` returns a
 live-path match only while the file's bytes hash to that version's checksum,
 through the Notebook binder's bounded read (8 MiB, no follow, no block); a
-snapshot path or a session-staged copy stays exact. Otherwise the read is
+snapshot path or a session-staged copy stays exact, compared as the same
+physical file, so a symlinked data directory keeps it exact. Otherwise the read is
 untagged: after a checkpoint revert restores V1's bytes under a path whose
 newest row is V2, a read is not tagged V2, and a symlink alias is never
-followed.
+followed. An unchanged live file is hashed once per session and identity
+(device, inode, size, mtime, ctime), except where ctime is not authoritative
+(WSL, overlayfs, the content-fingerprint override) and within 2 s of its last
+change, when every read hashes it again.
 
 Pandas object tags also follow `DataFrame.groupby` / `Series.groupby`, column
 selection, and `agg` / `aggregate` / `count` / `size` / `sum` / `mean` / `min` /
