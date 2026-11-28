@@ -405,6 +405,14 @@ describe("an exact version whose snapshot is unavailable", () => {
       headers: { "content-type": "application/json", "content-length": "9" },
     });
     expect(isSnapshotUnavailable(await responseError(garbled))).toBe(false);
+    // A body's own `status` field (a domain state, say) never replaces the
+    // status line a byte read answered with.
+    const domain = new Response(JSON.stringify({ error: "x", code: "c", status: "failed" }), {
+      status: 409,
+      headers: { "content-type": "application/json" },
+    });
+    const error = await responseError(domain);
+    expect([error.status, error.code]).toEqual([409, "c"]);
   });
 
   it("lets an image that failed ask why, without downloading a version that works", async () => {

@@ -451,7 +451,10 @@ export async function responseError(response: Response): Promise<ApiError> {
       /* already closed */
     }
   }
-  return new ApiError(body, response.status);
+  const error = new ApiError(body, response.status);
+  // The body lends its code and message; the status line stays the status.
+  error.status = response.status;
+  return error;
 }
 
 /** True for an exact version whose snapshot the server could not serve. */
