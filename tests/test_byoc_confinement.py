@@ -568,8 +568,8 @@ def test_the_macos_probe_is_already_fail_closed(monkeypatch, tmp_path):
 #
 # The reader below reads that block the way provider code could, on both
 # platforms, so the Linux CI job exercises the real spawn path too. Every
-# value it looks for is synthetic (the markers are defined with the allowlist
-# tests further down), and it reports only whether it saw one, never what.
+# value it looks for is synthetic (the markers just below), and it reports
+# only whether it saw one, never what.
 
 #: A sensitive setting under an ordinary name: not credential-shaped and under
 #: no secret prefix, so every name rule passes it and only an allowlist keeps
@@ -786,7 +786,6 @@ _REAL_FORBIDDEN = (
 
 def _daemon_environment(mode: str, **overrides: str) -> dict[str, str]:
     """The stand-in daemon's environment: this one, plus every marker."""
-    proxy = _PROXY
     return {
         **os.environ,
         _MARKER_NAME: _NEEDLES[0],
@@ -800,13 +799,13 @@ def _daemon_environment(mode: str, **overrides: str) -> dict[str, str]:
         "OPENAI4S_HOST_NETNS_INO": "434343",
         "TZ": "UTC",
         "LC_TIME": "C",
-        "HTTP_PROXY": proxy,
-        "HTTPS_PROXY": proxy,
-        "ALL_PROXY": proxy,
+        "HTTP_PROXY": _PROXY,
+        "HTTPS_PROXY": _PROXY,
+        "ALL_PROXY": _PROXY,
         "NO_PROXY": "localhost,.synthetic.invalid",
-        "http_proxy": proxy,
-        "https_proxy": proxy,
-        "all_proxy": proxy,
+        "http_proxy": _PROXY,
+        "https_proxy": _PROXY,
+        "all_proxy": _PROXY,
         "no_proxy": "localhost,.synthetic.invalid",
         "SSL_CERT_FILE": "/synthetic/ca/bundle.pem",
         "SSL_CERT_DIR": "/synthetic/ca/certs",
