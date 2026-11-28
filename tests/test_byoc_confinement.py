@@ -733,33 +733,315 @@ def test_the_helper_is_not_execd_with_the_daemons_credentials(tmp_path):
         assert count > 0, f"[{mode}] the self-read returned no environment: {reply}"
 
 
-@pytest.mark.parametrize("confined", (False, True))
-def test_credential_shaped_variables_never_reach_the_helper_exec(
-    tmp_path, monkeypatch, confined
-):
-    """The same guarantee, platform-independent, at the spawn boundary.
+# --------------------------------------------------------------------------
+# what the helper is exec'd with: an allowlist, on every spawn path
+# --------------------------------------------------------------------------
+#
+# The helper's exec environment used to be the daemon's own minus every name a
+# rule recognised, and a rule recognises only what it was written for. The
+# marker below is the case that settles it: a sensitive setting a deployer put
+# under an ordinary name, which no name rule can see. Only an allowlist keeps
+# it out, and it has to keep it out of every path that spawns the helper --
+# the plain launch, the wrapped one, `auto`'s degraded fallback and the rerun
+# after the helper's own probe refuses with exit 71.
 
-    Everything the helper's own `scrub_secret_env` would remove from
-    `os.environ` -- credential-shaped names and the baseline prefixes -- plus
-    the provider's declared `secret_env`, which travel on stdin instead.
+#: Not credential-shaped and under no secret prefix: every name rule passes it.
+_MARKER_NAME = "SYNTHETIC_CORP_DATABASE_URL"
+_MARKER_VALUE = (
+    "postgres://synthetic-user:synthetic-pass@db.invalid:5432/synthetic-marker"
+)
+#: The provider's declared credential: its carrier is stdin, never the env.
+_DECLARED_NAME = "ACMECLOUD_SESSION"
+_DECLARED_VALUE = "synthetic-declared-session-value"
+#: An authenticated proxy, passed whole (decision D3): userinfo intact.
+_PROXY = "http://synthetic-proxy-user:synthetic-proxy-pass@proxy.invalid:3128"
+
+#: The daemon variables a helper must not be exec'd with, under synthetic values
+#: a failure message may name. The names are the assertion.
+_MUST_NOT_ARRIVE = {
+    _MARKER_NAME: _MARKER_VALUE,
+    _DECLARED_NAME: _DECLARED_VALUE,
+    "PGPASSWORD": "synthetic-pg-password",
+    "PYTHONPATH": "/synthetic/pythonpath",
+    "KUBECONFIG": "/synthetic/kubeconfig",
+    # An inherited confinement anchor: only `probe_environment` may supply one.
+    "OPENAI4S_HOST_HOME_DEV": "424242",
+    "OPENAI4S_HOST_NETNS_INO": "434343",
+    "OPENAI4S_DATA_DIR": "/synthetic/data-dir",
+    "OPENAI4S_LLM_API_KEY": "synthetic-llm-key",
+    "OPENAI4S_ARK_API_KEY": "marker-ark",
+    "SOMETHING_ACCESS_TOKEN": "marker-token",
+    "AWS_REGION": "marker-region",
+}
+#: Loader injection. Kept out of the real-spawn tests, which would load them.
+_LOADER_INJECTION = {
+    "LD_PRELOAD": "/synthetic/preload.so",
+    "DYLD_INSERT_LIBRARIES": "/synthetic/insert.dylib",
+}
+
+
+def _must_arrive(home: Path) -> dict[str, str]:
+    """What the helper does need, with values a test can recognise."""
+    return {
+        "PATH": os.defpath,
+        "HOME": str(home),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "TZ": "UTC",
+        "TMPDIR": str(home.parent / "tmp"),
+        "HTTP_PROXY": _PROXY,
+        "HTTPS_PROXY": _PROXY,
+        "ALL_PROXY": _PROXY,
+        "NO_PROXY": "localhost,.synthetic.invalid",
+        "http_proxy": _PROXY,
+        "https_proxy": _PROXY,
+        "all_proxy": _PROXY,
+        "no_proxy": "localhost,.synthetic.invalid",
+        "SSL_CERT_FILE": "/synthetic/ca/bundle.pem",
+        "SSL_CERT_DIR": "/synthetic/ca/certs",
+        "REQUESTS_CA_BUNDLE": "/synthetic/ca/bundle.pem",
+        "CURL_CA_BUNDLE": "/synthetic/ca/bundle.pem",
+        "DOCKER_HOST": "tcp://docker.synthetic.invalid:2376",
+        "DOCKER_CONTEXT": "synthetic-context",
+        "DOCKER_CONFIG": "/synthetic/docker-config",
+        "DOCKER_CERT_PATH": "/synthetic/docker-certs",
+        "DOCKER_TLS_VERIFY": "1",
+    }
+
+
+def _values_in(text: str, values) -> list[str]:
+    """Which of `values` occur in `text` -- for a message, the values are synthetic."""
+    return [value for value in values if value and value in text]
+
+
+def test_the_helper_env_is_an_exact_allowlist(tmp_path):
+    """The builder, on a mapping, so the whole input is known."""
+    from openai4s.compute import manager as manager_module
+
+    keep = _must_arrive(tmp_path / "home")
+    source = {**keep, **_MUST_NOT_ARRIVE, **_LOADER_INJECTION}
+    before = dict(source)
+
+    env = manager_module._helper_exec_env(source, (_DECLARED_NAME,))
+
+    assert source == before, "building the helper env mutated the daemon's mapping"
+    assert env == keep, (
+        f"dropped: {sorted(set(keep) - set(env))}; "
+        f"admitted: {sorted(set(env) - set(keep))}"
+    )
+    # The helper reads exactly one OPENAI4S_ name, and `_run_helper` synthesizes
+    # it after this filter. An allowlisted one would be an anchor a daemon
+    # environment could forge.
+    assert not [
+        name
+        for name in manager_module._HELPER_ENV_ALLOWLIST
+        if name.upper().startswith("OPENAI4S_")
+    ]
+
+
+@pytest.mark.parametrize(
+    "name, rule",
+    [
+        ("ACMECLOUD_SESSION", "the provider's declared secret_env"),
+        ("NGC_SYNTHETIC_HANDLE", "BASELINE_SECRET_PREFIXES"),
+        ("ACME_PAT", "CRED_KEY_RE"),
+        ("PGPASSWORD", "name_can_carry_a_secret"),
+        ("ACME_APIKEY", "name_can_carry_a_secret"),
+        ("LD_PRELOAD", "name_can_carry_a_secret (loader)"),
+        ("DYLD_INSERT_LIBRARIES", "name_can_carry_a_secret (loader)"),
+        ("PYTHONPATH", "name_can_carry_a_secret (interpreter)"),
+    ],
+)
+def test_every_deny_rule_still_wins_over_an_allowlist_edit(monkeypatch, name, rule):
+    """The list is the boundary and the name rules are the layer under it.
+
+    Each name here is refused by exactly one rule, so a rule that stopped
+    applying to allowlisted names fails its own case rather than hiding behind
+    another rule.
+    """
+    from openai4s.compute import manager as manager_module
+
+    monkeypatch.setattr(
+        manager_module,
+        "_HELPER_ENV_ALLOWLIST",
+        manager_module._HELPER_ENV_ALLOWLIST | {name},
+    )
+    env = manager_module._helper_exec_env(
+        {name: "synthetic-value", "PATH": os.defpath}, (_DECLARED_NAME,)
+    )
+    assert env == {"PATH": os.defpath}, f"{rule} let an allowlisted {name} through"
+
+
+def _wrap_marked(argv, stage, **_kw):
+    """A stand-in boundary that marks the argv, so a spawn says which it was."""
+    return ["synthetic-wrapper", *argv]
+
+
+def _wrap_refused(argv, stage, **_kw):
+    raise bc.ConfinementUnavailable("synthetic: no boundary on this host")
+
+
+def _wrap_forbidden(argv, stage, **_kw):
+    raise AssertionError("confinement off must not try to wrap")
+
+
+@pytest.mark.parametrize(
+    "mode, wrap, refused_when_wrapped, expected_spawns, error_kind",
+    [
+        pytest.param("off", _wrap_forbidden, False, ["plain"], None, id="off"),
+        pytest.param("auto", _wrap_marked, False, ["wrapped"], None, id="auto"),
+        pytest.param("auto", _wrap_refused, False, ["plain"], None, id="auto-degraded"),
+        pytest.param(
+            "auto",
+            _wrap_marked,
+            True,
+            ["wrapped", "plain"],
+            None,
+            id="auto-exit-71-rerun",
+        ),
+        pytest.param("enforce", _wrap_marked, False, ["wrapped"], None, id="enforce"),
+        pytest.param(
+            "enforce",
+            _wrap_refused,
+            False,
+            [],
+            "confinement_unavailable",
+            id="enforce-refused",
+        ),
+        pytest.param(
+            "enforce",
+            _wrap_marked,
+            True,
+            ["wrapped"],
+            "confinement_unavailable",
+            id="enforce-exit-71",
+        ),
+    ],
+)
+def test_credential_shaped_variables_never_reach_the_helper_exec(
+    tmp_path, monkeypatch, mode, wrap, refused_when_wrapped, expected_spawns, error_kind
+):
+    """The guarantee at the spawn boundary, on every path `_run_helper` takes.
+
+    The daemon environment is pinned exactly, so "the helper got the allowlist"
+    is an equality rather than a list of spot checks: every spawn gets the same
+    allowlisted environment, a wrapped spawn gets the anchor
+    `probe_environment` synthesizes on top of it and an unwrapped one gets no
+    anchor at all, and the declared credential travels only as the stdin
+    payload. Exit 71 is the helper's own verdict on a boundary that did not
+    hold; `auto` reruns it unconfined and `enforce` refuses.
+    """
+    import types
+
+    from openai4s.compute import manager as manager_module
+    from openai4s.compute.manager import ComputeError
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (tmp_path / "tmp").mkdir()
+    keep = _must_arrive(home)
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    for name, value in {**keep, **_MUST_NOT_ARRIVE, **_LOADER_INJECTION}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", mode)
+    monkeypatch.setattr(bc, "wrap", wrap)
+
+    spawns: list[dict] = []
+
+    def fake_spawn(argv, creds, env, deadline, op, stage):
+        wrapped = argv[0] == "synthetic-wrapper"
+        spawns.append(
+            {"wrapped": wrapped, "flag": argv[-1], "env": dict(env), "creds": creds}
+        )
+        if wrapped and refused_when_wrapped:
+            # What the helper does when its probe disagrees: exit before the
+            # credential is read, and before any reply exists.
+            return types.SimpleNamespace(returncode=71)
+        (Path(stage) / "reply.json").write_text('{"ok": true}', encoding="utf-8")
+        return types.SimpleNamespace(returncode=0)
+
+    (tmp_path / "skills").mkdir()
+    cfg = types.SimpleNamespace(data_dir=tmp_path, skills_dir=tmp_path / "skills")
+    manager = manager_module.ComputeManager(cfg)
+    monkeypatch.setattr(manager, "_spawn_helper", fake_spawn)
+    audits: list[dict] = []
+    monkeypatch.setattr(
+        manager, "_audit", lambda event, **fields: audits.append({event: fields})
+    )
+    provider = tmp_path / "provider.py"
+    provider.write_text("PROVIDER = None\n", encoding="utf-8")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    prov = {"provider_py": str(provider), "meta": {"secret_env": [_DECLARED_NAME]}}
+    # The real collection step, from the daemon environment.
+    creds = manager._provider_creds(prov)
+    assert creds == {_DECLARED_NAME: _DECLARED_VALUE}
+
+    surfaced: list[str] = []
+    if error_kind:
+        with pytest.raises(ComputeError) as caught:
+            manager._run_helper(prov, "probe", {}, creds, stage)
+        assert caught.value.error_kind == error_kind
+        assert caught.value.indeterminate is False
+        surfaced.append(str(caught.value))
+    else:
+        assert manager._run_helper(prov, "probe", {}, creds, stage) == {"ok": True}
+
+    kinds = ["wrapped" if spawn["wrapped"] else "plain" for spawn in spawns]
+    assert kinds == expected_spawns
+    anchor = bc.probe_environment()
+    assert (
+        anchor["OPENAI4S_HOST_HOME_DEV"] != _MUST_NOT_ARRIVE["OPENAI4S_HOST_HOME_DEV"]
+    )
+    secrets = [*_MUST_NOT_ARRIVE.values(), *_LOADER_INJECTION.values()]
+    for spawn in spawns:
+        env = spawn["env"]
+        expected = {**keep, **anchor} if spawn["wrapped"] else keep
+        # Every value in this environment is synthetic, so a diff is safe to
+        # print; the message says which names moved.
+        assert env == expected, (
+            f"{'wrapped' if spawn['wrapped'] else 'plain'} spawn: "
+            f"admitted {sorted(set(env) - set(expected))}, "
+            f"dropped {sorted(set(expected) - set(env))}, "
+            f"changed {sorted(k for k in expected if k in env and env[k] != expected[k])}"
+        )
+        assert spawn["flag"] == ("1" if spawn["wrapped"] else "0")
+        # The credential still reaches the helper -- as the stdin payload.
+        assert spawn["creds"] == {_DECLARED_NAME: _DECLARED_VALUE}
+    # Nothing the host reported about the run carries a value it dropped.
+    if refused_when_wrapped and mode == "auto":
+        assert [list(record) for record in audits] == [["compute_confinement_degraded"]]
+    else:
+        assert audits == []
+    assert not _values_in(repr(audits) + "".join(surfaced), secrets)
+
+
+def test_an_inherited_anchor_never_stands_in_for_the_synthesized_one(
+    tmp_path, monkeypatch
+):
+    """Only `probe_environment` may supply the anchor, and when it cannot, the
+    helper gets none.
+
+    The helper compares its home's device with the anchor and takes a
+    *difference* as proof of the tmpfs. With the anchor unobtainable (the
+    daemon's home cannot be stat'd), the subtractive filter let a daemon-side
+    `OPENAI4S_HOST_HOME_DEV` through untouched: a forged value differs from any
+    real device, so the probe passed on a boundary nobody verified. With none,
+    the probe falls back to its netns check, which fails closed.
     """
     import types
 
     from openai4s.compute import manager as manager_module
 
-    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "auto" if confined else "off")
-    monkeypatch.setenv("OPENAI4S_ARK_API_KEY", "marker-ark")
-    monkeypatch.setenv("SOMETHING_ACCESS_TOKEN", "marker-token")
-    monkeypatch.setenv("AWS_REGION", "marker-region")
-    monkeypatch.setenv("ACMECLOUD_SESSION", "marker-declared")
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
-    if confined:
-        monkeypatch.setattr(bc, "wrap", lambda argv, stage, **_k: list(argv))
-
-    captured: dict = {}
+    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "auto")
+    monkeypatch.setenv("OPENAI4S_HOST_HOME_DEV", "424242")
+    monkeypatch.setattr(bc, "wrap", _wrap_marked)
+    monkeypatch.setattr(bc, "probe_environment", lambda home=None: {})
+    seen: list[dict] = []
 
     def fake_spawn(argv, creds, env, deadline, op, stage):
-        captured.update(env=env, creds=creds)
+        seen.append(dict(env))
         (Path(stage) / "reply.json").write_text('{"ok": true}', encoding="utf-8")
         return types.SimpleNamespace(returncode=0)
 
@@ -771,35 +1053,11 @@ def test_credential_shaped_variables_never_reach_the_helper_exec(
     provider.write_text("PROVIDER = None\n", encoding="utf-8")
     stage = tmp_path / "stage"
     stage.mkdir()
-    meta = {"secret_env": ["ACMECLOUD_SESSION"]}
     manager._run_helper(
-        {"provider_py": str(provider), "meta": meta},
-        "probe",
-        {},
-        {"ACMECLOUD_SESSION": "marker-declared"},
-        stage,
+        {"provider_py": str(provider), "meta": {}}, "probe", {}, {}, stage
     )
 
-    env = captured["env"]
-    # Names only in the message: on failure the values are whatever this host's
-    # environment holds, which is not something a test log should carry.
-    leaked = [
-        name
-        for name in (
-            "OPENAI4S_ARK_API_KEY",
-            "SOMETHING_ACCESS_TOKEN",
-            "AWS_REGION",
-            "ACMECLOUD_SESSION",
-            "OPENAI4S_LLM_API_KEY",
-        )
-        if name in env
-    ]
-    assert not leaked, f"placed in the helper's exec environment: {leaked}"
-    # What the helper does need survives: ordinary configuration, and the
-    # confinement anchor its own probe compares against.
-    assert env.get("HTTPS_PROXY") == "http://proxy.invalid:3128"
-    assert "PATH" in env
-    if confined:
-        assert "OPENAI4S_HOST_HOME_DEV" in env
-    # The credential still reaches the helper -- on stdin, as designed.
-    assert captured["creds"] == {"ACMECLOUD_SESSION": "marker-declared"}
+    assert len(seen) == 1
+    assert (
+        "OPENAI4S_HOST_HOME_DEV" not in seen[0]
+    ), "an inherited anchor reached the probe"

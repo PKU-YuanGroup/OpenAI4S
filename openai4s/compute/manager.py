@@ -159,29 +159,105 @@ _TIMEOUT_EXIT_CODE = 124
 # provider call, so nothing has happened when this is seen.
 _EXIT_UNCONFINED = 71
 
+#: The daemon variables the provider helper is exec'd with, by exact name.
+#: Everything else in the daemon's environment stays behind, whatever it is
+#: called. Adding a name is a trust decision: the helper has the network by
+#: design, and every program it starts (the nvidia provider's `docker` CLI)
+#: inherits what it was given.
+_HELPER_ENV_ALLOWLIST = frozenset(
+    {
+        # Command resolution and identity. HOME is load-bearing, not a
+        # convenience: the helper's own confinement probe resolves `~`, and the
+        # host built the boundary around its own `Path.home()`. Without HOME
+        # the helper falls back to the passwd entry, probes a directory the
+        # boundary never named, and exits 71 -- which `auto` answers by
+        # rerunning it unconfined.
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        # Locale and time zone.
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_ADDRESS",
+        "LC_COLLATE",
+        "LC_CTYPE",
+        "LC_IDENTIFICATION",
+        "LC_MEASUREMENT",
+        "LC_MESSAGES",
+        "LC_MONETARY",
+        "LC_NAME",
+        "LC_NUMERIC",
+        "LC_PAPER",
+        "LC_TELEPHONE",
+        "LC_TIME",
+        "TZ",
+        # Temporary directories, passed unchanged.
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        # TLS trust stores. Under confinement the file they name must be
+        # readable from inside the boundary, which a path under $HOME is not.
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        # Proxies, in both spellings: urllib prefers the lowercase form and
+        # curl ignores an uppercase HTTP_PROXY. Passed whole, userinfo
+        # included: the helper's job is reaching a provider API, and an
+        # authenticated proxy has no other channel to its credential.
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        # The docker CLI the shipped nvidia provider drives. Under Linux
+        # confinement `/run` is masked, so a TCP DOCKER_HOST is the only way
+        # it reaches a daemon there.
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_CERT_PATH",
+        "DOCKER_TLS_VERIFY",
+    }
+)
+
 
 def _helper_exec_env(
     environ: dict[str, str], declared_secret_env: list[str] | tuple[str, ...] = ()
 ) -> dict[str, str]:
     """The environment the provider helper is exec'd with.
 
-    The helper's own `scrub_secret_env` removes credential-shaped names and the
-    baseline secret prefixes from `os.environ` before it imports provider code,
-    and that was taken to mean provider code cannot read them. It edits the
-    in-process copy only. The exec-time block the kernel keeps is untouched and
-    readable to the process itself -- `sysctl(KERN_PROCARGS2)` on its own pid on
-    macOS, `/proc/self/environ` on Linux -- and no sandbox profile refuses a
-    process its own arguments. So a daemon LLM key configured by environment
-    variable or `.env`, which this used to pass through (only `NGC_`, `NVIDIA_`
-    and `HF_` were stripped), was one read away from a provider shim that has
-    the network by design.
+    Built from `_HELPER_ENV_ALLOWLIST`, by exact name. It used to be the
+    daemon's environment minus every name a rule recognised, and a rule only
+    recognises what it was written for: a deployer's database URL under an
+    ordinary name, `PGPASSWORD`, `LD_PRELOAD`, `PYTHONPATH` and an inherited
+    confinement anchor all walked through, into a process that has the network
+    by design.
 
-    The same rule is applied here, before exec, so the scrub is true of the
-    block rather than of the copy: the helper's own predicate (imported, so the
-    two cannot drift) plus the provider's declared `secret_env`, whose values
-    reach the helper on stdin. Nothing the helper runs could have used a removed
-    variable anyway -- its first act is to drop them.
+    It has to hold before exec, not only inside the helper. The helper's own
+    `scrub_secret_env` edits `os.environ`, the in-process copy; the exec-time
+    block the kernel keeps is untouched and readable to the process itself --
+    `sysctl(KERN_PROCARGS2)` on its own pid on macOS, `/proc/self/environ` on
+    Linux -- and no sandbox profile refuses a process its own arguments.
+
+    The name rules still apply on top of the list, so a later edit of it cannot
+    admit a credential: the helper's own predicate (imported, so the two cannot
+    drift), the provider's declared `secret_env`, whose values reach the helper
+    on stdin instead, and the kernel environment's `name_can_carry_a_secret`,
+    which also refuses loader and interpreter injection names. Nothing
+    synthesized is decided here: `_run_helper` adds the confinement anchor
+    afterwards, and only to a wrapped spawn.
+
+    A provider that read any other variable from the daemon's environment no
+    longer sees it. docs/security.md says which existing channel each kind of
+    setting moves to.
     """
+    from openai4s.kernel.environment import name_can_carry_a_secret
     from openai4s_compute_provider._constants import (
         BASELINE_SECRET_PREFIXES,
         CRED_KEY_RE,
@@ -191,9 +267,11 @@ def _helper_exec_env(
     return {
         name: value
         for name, value in environ.items()
-        if name not in declared
+        if name in _HELPER_ENV_ALLOWLIST
+        and name not in declared
         and not name.startswith(BASELINE_SECRET_PREFIXES)
         and not CRED_KEY_RE.search(name)
+        and not name_can_carry_a_secret(name)
     }
 
 
@@ -2241,22 +2319,27 @@ class ComputeManager:
                     )
                 # `auto`: the documented visible degradation.
                 argv = plain_argv
-        # Scrub inherited secrets from the child env *before* exec -- see
+        # The child env is an allowlist, applied *before* exec -- see
         # `_helper_exec_env` for why the helper's own in-process scrub is not
-        # enough. Its prologue still drops the provider's secret_env_prefixes.
+        # enough. Built once and shared by every spawn below (the plain launch,
+        # the wrapped one, and the unconfined rerun after exit 71), so no path
+        # widens it. The prologue still drops the provider's secret_env_prefixes.
         env = _helper_exec_env(dict(os.environ), prov["meta"].get("secret_env") or ())
+        spawn_env = env
         if confined:
             # The anchor the helper's own check compares against. It cannot be
             # obtained from inside the boundary, which is the point: the value
-            # has to come from the side that is not confined.
+            # has to come from the side that is not confined. Synthesized here,
+            # after filtering and for the wrapped spawn only, so an inherited
+            # value can never stand in for it.
             from openai4s.security import byoc_confinement
 
-            env.update(byoc_confinement.probe_environment())
+            spawn_env = {**env, **byoc_confinement.probe_environment()}
         # A hard host-side deadline. The helper has its own poll budget, but a
         # wedged exec stream (or a provider SDK blocking on a socket) leaves it
         # with none — and a bare wait() would block the dispatcher forever.
         deadline = timeout if timeout is not None else self._HELPER_TIMEOUT_S
-        proc = self._spawn_helper(argv, creds, env, deadline, op, stage)
+        proc = self._spawn_helper(argv, creds, spawn_env, deadline, op, stage)
         if proc.returncode == _EXIT_UNCONFINED and confined:
             # The host wrapped the helper and the helper looked from inside and
             # disagreed. It exits before reading the credential and before any
