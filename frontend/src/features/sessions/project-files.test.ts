@@ -27,10 +27,11 @@ import { api } from "./api";
 import { binds } from "./binds";
 import { projectFilesCopy as copy, projectHistoryCopy } from "./copy";
 import { browseProjectFolder, entryMeta, openProjectFiles, projectFolderErrorText, resetProjectFolderPicker } from "./project-files";
-import { uploadFiles } from "../chrome/upload";
+import { UPLOAD_STATE, UPLOAD_TIMING, uploadFiles, uploadTarget } from "../chrome/upload";
+import { _resetAttachments, composerAttachments } from "../chrome/attachments";
 import { loadArtifacts } from "../artifacts/load";
 import { presentViewer } from "../artifacts/ui";
-import { artifacts } from "../../stores/artifacts";
+import { artifacts, artifactsFrameGeneration, artifactsFrameId } from "../../stores/artifacts";
 import {
   browseTypedProjectFolder,
   createProject,
@@ -40,7 +41,7 @@ import {
   submitProjectModal,
 } from "./projects";
 import { loadSessions, loadSessionsForScope } from "./load";
-import { _openGen, currentId, folders, project, projects, sessions } from "../../stores/session";
+import { _openGen, currentId, folders, openedFrameId, project, projects, sessions } from "../../stores/session";
 import { recoverConversation } from "../messages/open";
 import { hint } from "./chrome";
 import { newSession } from "./conversation";
@@ -74,10 +75,18 @@ class Node {
       else this.classList.remove(cls);
     },
   };
+  parent: Node | null = null;
   set innerHTML(_value: string) { this.children = []; this.textContent = ""; }
   setAttribute(key: string, value: string) { this.attrs[key] = value; }
   removeAttribute(key: string) { delete this.attrs[key]; }
-  appendChild(child: Node) { this.children.push(child); return child; }
+  appendChild(child: Node) { child.parent = this; this.children.push(child); return child; }
+  /** Element.after: the import's status line goes right after its button. */
+  after(sibling: Node) {
+    const list = this.parent?.children;
+    if (!list) return;
+    sibling.parent = this.parent;
+    list.splice(list.indexOf(this) + 1, 0, sibling);
+  }
   focus = vi.fn();
   all(): Node[] { return [this, ...this.children.flatMap((child) => child.all())]; }
   texts(): string[] { return this.all().map((node) => node.textContent).filter(Boolean); }
@@ -437,21 +446,408 @@ describe("read-only project files", () => {
     expect(shown.join(" ")).not.toContain("binary files cannot be previewed");
     expect(nodes["#modal-body"]!.all().some((node) => node.attrs.role === "alert")).toBe(false);
 
+    // The import goes to the session open at the click (P0-1), and the viewer
+    // opens the Artifact the upload named, from that session's own list.
+    currentId.value = "f1";
+    project.value = "p";
     const row = { id: "a1", filename: "plate.xlsx" };
     artifacts.value = [row];
+    artifactsFrameId.value = "f1";
+    artifactsFrameGeneration.value = _openGen.value;
     const fetched = vi.fn(async () => ({ ok: true, blob: async () => new Blob(["bytes"]) }));
     vi.stubGlobal("fetch", fetched);
-    vi.mocked(uploadFiles).mockResolvedValueOnce([{ ok: true, frameId: "f1", filename: "plate.xlsx" }]);
+    vi.mocked(uploadFiles).mockResolvedValueOnce([{ ok: true, frameId: "f1", filename: "plate.xlsx", artifactId: "a1" }]);
     try {
       nodes["#modal-body"]!.click(copy("importView"));
       await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledWith(row));
-      expect(fetched).toHaveBeenCalledWith("/api/v1/projects/p/file?path=plate.xlsx&raw=1");
+      expect(fetched).toHaveBeenCalledWith(
+        "/api/v1/projects/p/file?path=plate.xlsx&raw=1",
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
       expect(vi.mocked(uploadFiles).mock.calls[0]![0]![0]!.name).toBe("plate.xlsx");
       expect(loadArtifacts).toHaveBeenCalledWith("f1");
       await vi.waitFor(() => expect(nodes["#modal"]!.classList.contains("hidden")).toBe(true));
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+// P0-1: Import and view read the file, then handed it to uploadFiles, which
+// binds to whatever session is open at that moment. Leaving during a slow
+// read sent project P's file into another session -- another project's
+// included -- and the viewer could open another session's file of that name.
+describe("import and view keeps its destination (P0-1)", () => {
+  const RAW = "/api/v1/projects/p/file?path=plate.xlsx&raw=1";
+  const rawFile = () => ({ ok: true, status: 200, blob: async () => new Blob(["bytes"]) });
+  const json = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
+  /** Long enough for every pending continuation of an import to have run. */
+  const flush = async () => {
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const shown = () => nodes["#modal-body"]!.texts().join(" ");
+  const importNode = () => nodes["#modal-body"]!.all().find((node) =>
+    node.tag === "button" && [copy("importView"), copy("importing")].includes(node.textContent))!;
+  /** The raw read, held until the test answers it, with the signal the import passed. */
+  function holdRawRead() {
+    const answer = deferred();
+    const calls: Array<{ url: string; signal: AbortSignal | null | undefined }> = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, signal: init?.signal });
+      return answer.promise;
+    }));
+    return { answer, calls };
+  }
+  /** The daemon behind the real upload path: every request, and the bodies POSTed to /uploads. */
+  function stubDaemon(respond: (url: string, body: Record<string, unknown>) => unknown = () => json({})) {
+    const requests: string[] = [];
+    const uploads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+      requests.push(`${init?.method || "GET"} ${url}`);
+      if (url.endsWith("/uploads")) uploads.push(body);
+      return respond(url, body);
+    }));
+    return { requests, uploads };
+  }
+  /** FileReader, which the real upload path reads the bytes with; Node has none. */
+  function stubReader() {
+    vi.stubGlobal("FileReader", class {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      readAsDataURL() {
+        void Promise.resolve().then(() => {
+          this.result = "data:application/octet-stream;base64,Ynl0ZXM=";
+          this.onload?.();
+        });
+      }
+    });
+  }
+  /** These cases run the real uploadFiles, attachment tray and first-session flight. */
+  async function realUploads() {
+    const actual = await vi.importActual<typeof import("../chrome/upload")>("../chrome/upload");
+    vi.mocked(uploadFiles).mockImplementation(actual.uploadFiles);
+    stubReader();
+  }
+  /** Open the dialog on plate.xlsx, which has no text preview: Import and view is offered. */
+  async function openImport() {
+    vi.mocked(api).mockRejectedValueOnce(Object.assign(new Error("no preview"), { code: "binary_preview" }));
+    await openProjectFiles("p", "P", "plate.xlsx", true);
+    expect(shown()).toContain(copy("importView"));
+  }
+  /** What openConversation / showDashboard do to the view, without the rest of them. */
+  function navigate(to: { frameId: string | null; projectId?: string | null }) {
+    _openGen.value += 1;
+    if (to.projectId !== undefined) project.value = to.projectId;
+    currentId.value = to.frameId;
+  }
+  function listFor(frameId: string, rows: Array<{ id: string; filename: string }>) {
+    artifacts.value = rows;
+    artifactsFrameId.value = frameId;
+    artifactsFrameGeneration.value = _openGen.value;
+  }
+
+  beforeEach(() => {
+    nodes["#workspace"] = new Node();
+    currentId.value = "S1";
+    project.value = "p";
+    vi.mocked(uploadFiles).mockReset();
+    vi.mocked(presentViewer).mockClear();
+    vi.mocked(loadArtifacts).mockReset().mockResolvedValue(undefined);
+    UPLOAD_STATE.pending.clear();
+    UPLOAD_STATE.failures.clear();
+    UPLOAD_STATE.creations.clear();
+    _resetAttachments();
+  });
+
+  it("leaving for another project during the read aborts it and sends nothing", async () => {
+    await openImport();
+    const { answer, calls } = holdRawRead();
+    nodes["#modal-body"]!.click(copy("importView"));
+    expect(calls.map((call) => call.url)).toEqual([RAW]);
+    expect(calls[0]!.signal!.aborted).toBe(false);
+    navigate({ frameId: "S3", projectId: "q" });
+    // Navigation aborts the read at once; it does not wait for the bytes.
+    expect(calls[0]!.signal!.aborted).toBe(true);
+    answer.resolve(rawFile());
+    await vi.waitFor(() => expect(shown()).toContain(copy("importTargetChanged")));
+    expect(uploadFiles).not.toHaveBeenCalled();
+    expect(loadArtifacts).not.toHaveBeenCalled();
+    expect(presentViewer).not.toHaveBeenCalled();
+  });
+
+  it("switching to another session of the same project under the open dialog sends nothing and keeps the dialog", async () => {
+    await openImport();
+    const { answer } = holdRawRead();
+    nodes["#modal-body"]!.click(copy("importView"));
+    expect(importNode().disabled).toBe(true);
+    // Back/Forward or a reminder link opens S2 without closing the dialog.
+    navigate({ frameId: "S2" });
+    answer.resolve(rawFile());
+    await vi.waitFor(() => expect(shown()).toContain(copy("importTargetChanged")));
+    expect(uploadFiles).not.toHaveBeenCalled();
+    // A stop is not a success: the dialog stays open and the button works again.
+    expect(nodes["#modal"]!.classList.contains("hidden")).toBe(false);
+    expect(importNode().disabled).toBe(false);
+    expect(importNode().textContent).toBe(copy("importView"));
+  });
+
+  it("a reopen of the same session during the read stops it too (pinned: try again)", async () => {
+    await openImport();
+    const { answer } = holdRawRead();
+    nodes["#modal-body"]!.click(copy("importView"));
+    navigate({ frameId: "S1" });
+    answer.resolve(rawFile());
+    await vi.waitFor(() => expect(shown()).toContain(copy("importTargetChanged")));
+    expect(uploadFiles).not.toHaveBeenCalled();
+  });
+
+  it.each(["the read", "the file's bytes"])("closing the dialog during %s sends nothing and says nothing", async (phase) => {
+    await openImport();
+    const { answer, calls } = holdRawRead();
+    const bytes = deferred();
+    nodes["#modal-body"]!.click(copy("importView"));
+    if (phase === "the file's bytes") {
+      answer.resolve({ ok: true, status: 200, blob: () => bytes.promise });
+      await flush();
+    }
+    nodes["#modal"]!.classList.add("hidden");
+    if (phase === "the read") answer.resolve(rawFile());
+    else bytes.resolve(new Blob(["bytes"]));
+    await flush();
+    expect(uploadFiles).not.toHaveBeenCalled();
+    expect(calls[0]!.signal!.aborted).toBe(true);
+    expect(nodes["#modal-body"]!.all().some((node) => node.attrs.role === "status")).toBe(false);
+  });
+
+  it("leaving while the file's bytes are still arriving sends nothing", async () => {
+    await openImport();
+    const { answer, calls } = holdRawRead();
+    const bytes = deferred();
+    nodes["#modal-body"]!.click(copy("importView"));
+    answer.resolve({ ok: true, status: 200, blob: () => bytes.promise });
+    await flush();
+    navigate({ frameId: "S2" });
+    expect(calls[0]!.signal!.aborted).toBe(true);
+    // A body read that finishes anyway: the check after it still holds the line.
+    bytes.resolve(new Blob(["bytes"]));
+    await vi.waitFor(() => expect(shown()).toContain(copy("importTargetChanged")));
+    expect(uploadFiles).not.toHaveBeenCalled();
+  });
+
+  it("browsing inside the dialog does not stop an import (it is not leaving)", async () => {
+    vi.mocked(api).mockResolvedValueOnce(listing("", [{ name: "plate.xlsx", path: "plate.xlsx", kind: "file" }]));
+    await openProjectFiles("p", "P");
+    vi.mocked(api).mockRejectedValueOnce(Object.assign(new Error("no preview"), { code: "binary_preview" }));
+    nodes["#modal-body"]!.click("plate.xlsx");
+    await vi.waitFor(() => expect(shown()).toContain(copy("importView")));
+    const { answer } = holdRawRead();
+    nodes["#modal-body"]!.click(copy("importView"));
+    vi.mocked(api).mockResolvedValueOnce(listing(""));
+    nodes["#modal-body"]!.click(copy("back"));
+    await vi.waitFor(() => expect(shown()).toContain(copy("empty")));
+    const row = { id: "a-1", filename: "plate.xlsx" };
+    vi.mocked(uploadFiles).mockResolvedValueOnce([{ ok: true, frameId: "S1", filename: "plate.xlsx", artifactId: "a-1" }]);
+    vi.mocked(loadArtifacts).mockImplementationOnce(async (fid) => listFor(fid, [row]));
+    answer.resolve(rawFile());
+    await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledWith(row));
+  });
+
+  it("refuses at the click when another project is open, without reading anything", async () => {
+    await openImport();
+    // The dialog for p stayed open while q's session was opened behind it.
+    navigate({ frameId: "S3", projectId: "q" });
+    const { calls } = holdRawRead();
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(shown()).toContain(copy("importOpenProject", "P")));
+    expect(calls).toEqual([]);
+    expect(uploadFiles).not.toHaveBeenCalled();
+    expect(importNode().disabled).toBe(false);
+  });
+
+  it("refuses on Home: no read, no new session, no upload", async () => {
+    await realUploads();
+    await openImport();
+    // showDashboard: a new generation and no session; the project stays selected.
+    navigate({ frameId: null });
+    nodes["#workspace"]!.classList.add("hidden");
+    const { requests } = stubDaemon((url) => (url.includes("raw=1") ? rawFile() : json({ id: "stray-session" })));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(shown()).toContain(copy("importOpenProject", "P")));
+    await flush();
+    expect(requests).toEqual([]);
+    expect(composerAttachments()).toEqual([]);
+  });
+
+  it("with the real upload path, leaving during the read posts nothing and attaches nothing anywhere", async () => {
+    await realUploads();
+    await openImport();
+    const answer = deferred();
+    const { requests, uploads } = stubDaemon((url) => (url.includes("raw=1") ? answer.promise : json({ artifact_id: "a-x", filename: "plate.xlsx" })));
+    nodes["#modal-body"]!.click(copy("importView"));
+    navigate({ frameId: "S2" });
+    answer.resolve(rawFile());
+    await vi.waitFor(() => expect(shown()).toContain(copy("importTargetChanged")));
+    await flush();
+    expect(requests).toEqual([`GET ${RAW}`]);
+    expect(uploads).toEqual([]);
+    expect(composerAttachments()).toEqual([]);
+  });
+
+  it("once handed over, the upload keeps its destination and the next view opens no viewer", async () => {
+    await openImport();
+    const { answer } = holdRawRead();
+    const upload = deferred();
+    let boundTo: unknown = null;
+    vi.mocked(uploadFiles).mockImplementationOnce(() => {
+      boundTo = uploadTarget();
+      return upload.promise as ReturnType<typeof uploadFiles>;
+    });
+    nodes["#modal-body"]!.click(copy("importView"));
+    answer.resolve(rawFile());
+    await vi.waitFor(() => expect(uploadFiles).toHaveBeenCalledOnce());
+    expect(boundTo).toEqual({ frameId: "S1", projectId: "p" });
+    navigate({ frameId: "S2" });
+    // S2 has its own file of that name; ART-3 opened it.
+    listFor("S2", [{ id: "s2-plate", filename: "plate.xlsx" }]);
+    upload.resolve([{ ok: true, frameId: "S1", filename: "plate.xlsx", artifactId: "s1-plate" }]);
+    await flush();
+    expect(loadArtifacts).not.toHaveBeenCalled();
+    expect(presentViewer).not.toHaveBeenCalled();
+  });
+
+  it("leaving and coming back while the upload runs opens no viewer either (A→B→A)", async () => {
+    await openImport();
+    vi.stubGlobal("fetch", vi.fn(async () => rawFile()));
+    const upload = deferred();
+    vi.mocked(uploadFiles).mockImplementationOnce(() => upload.promise as ReturnType<typeof uploadFiles>);
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(uploadFiles).toHaveBeenCalledOnce());
+    navigate({ frameId: "S2" });
+    navigate({ frameId: "S1" });
+    listFor("S1", [{ id: "s1-plate", filename: "plate.xlsx" }]);
+    upload.resolve([{ ok: true, frameId: "S1", filename: "plate.xlsx", artifactId: "s1-plate" }]);
+    await flush();
+    expect(presentViewer).not.toHaveBeenCalled();
+  });
+
+  it("a busy session holds the upload; leaving meanwhile still sends it to the original session and opens nothing", async () => {
+    await realUploads();
+    await openImport();
+    const wake = deferred();
+    const original = { ...UPLOAD_TIMING };
+    UPLOAD_TIMING.sleep = () => wake.promise as Promise<void>;
+    const { uploads } = stubDaemon((url) => {
+      if (url.includes("raw=1")) return rawFile();
+      if (url.endsWith("/frames/S1/status")) return json({ running: false });
+      return uploads.length === 1
+        ? json({ error: "session workspace is busy", code: "trusted_capture_busy", status: 409 }, 409)
+        : json({ artifact_id: "s1-plate", id: "s1-plate", filename: "plate.xlsx" });
+    });
+    try {
+      nodes["#modal-body"]!.click(copy("importView"));
+      await vi.waitFor(() => expect(uploads).toHaveLength(1));
+      navigate({ frameId: "S2" });
+      listFor("S2", [{ id: "s2-plate", filename: "plate.xlsx" }]);
+      wake.resolve(undefined);
+      await vi.waitFor(() => expect(uploads).toHaveLength(2));
+      await flush();
+      expect(uploads.map((body) => body.frame_id)).toEqual(["S1", "S1"]);
+      expect(loadArtifacts).not.toHaveBeenCalled();
+      expect(presentViewer).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(UPLOAD_TIMING, original);
+    }
+  });
+
+  it("freezes the destination uploadFiles binds, a project known only from the session's row included", async () => {
+    project.value = null;
+    sessions.value = [{ id: "S1", project_id: "p" }];
+    await openImport();
+    vi.stubGlobal("fetch", vi.fn(async () => rawFile()));
+    let boundTo: unknown = null;
+    vi.mocked(uploadFiles).mockImplementationOnce(async () => {
+      boundTo = uploadTarget();
+      return [{ ok: true, frameId: "S1", filename: "plate.xlsx", artifactId: "a-1" }];
+    });
+    const row = { id: "a-1", filename: "plate.xlsx" };
+    vi.mocked(loadArtifacts).mockImplementationOnce(async (fid) => listFor(fid, [row]));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledWith(row));
+    expect(boundTo).toEqual({ frameId: "S1", projectId: "p" });
+  });
+
+  it("a renamed copy opens by the Artifact id the upload returned", async () => {
+    await openImport();
+    const existing = { id: "a-1", filename: "plate.xlsx" };
+    const renamed = { id: "a-2", filename: "plate-2.xlsx" };
+    vi.stubGlobal("fetch", vi.fn(async () => rawFile()));
+    vi.mocked(uploadFiles).mockResolvedValueOnce([{ ok: true, frameId: "S1", filename: "plate-2.xlsx", artifactId: "a-2" }]);
+    vi.mocked(loadArtifacts).mockImplementationOnce(async (fid) => listFor(fid, [existing, renamed]));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledOnce());
+    expect(presentViewer).toHaveBeenCalledWith(renamed);
+    expect(loadArtifacts).toHaveBeenCalledWith("S1");
+  });
+
+  it("opens the renamed copy, not the existing file, when the answer did not say the stored name", async () => {
+    await openImport();
+    const existing = { id: "a-1", filename: "plate.xlsx" };
+    const renamed = { id: "a-2", filename: "plate (1).xlsx" };
+    vi.stubGlobal("fetch", vi.fn(async () => rawFile()));
+    // uploadFiles falls back to the name it asked for when /uploads names no filename.
+    vi.mocked(uploadFiles).mockResolvedValueOnce([{ ok: true, frameId: "S1", filename: "plate.xlsx", artifactId: "a-2" }]);
+    vi.mocked(loadArtifacts).mockImplementationOnce(async (fid) => listFor(fid, [existing, renamed]));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledOnce());
+    expect(presentViewer).toHaveBeenCalledWith(renamed);
+  });
+
+  it("opens nothing from a list that is not this session's", async () => {
+    await openImport();
+    // Another session's list is on screen, with a file of the stored name and
+    // (the files grid's rule: trust only a list stamped for this session and
+    // view) even a row with the very id.
+    listFor("S9", [{ id: "s9-plate", filename: "plate-2.xlsx" }, { id: "a-2", filename: "elsewhere.xlsx" }]);
+    vi.stubGlobal("fetch", vi.fn(async () => rawFile()));
+    vi.mocked(uploadFiles).mockResolvedValueOnce([{ ok: true, frameId: "S1", filename: "plate-2.xlsx", artifactId: "a-2" }]);
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(loadArtifacts).toHaveBeenCalledWith("S1"));
+    await flush();
+    expect(presentViewer).not.toHaveBeenCalled();
+  });
+
+  it("an empty project's first session: one creation, and the viewer opens only after that session has opened", async () => {
+    await realUploads();
+    currentId.value = null;
+    await openImport();
+    const sidebar = deferred();
+    // The adoption: publish the new frame, refresh the sidebar, then open it.
+    vi.stubGlobal("window", {
+      loadSessions: () => sidebar.promise,
+      openConversation: (fid: string) => {
+        _openGen.value += 1;
+        openedFrameId.value = fid;
+      },
+    });
+    const { requests, uploads } = stubDaemon((url) => {
+      if (url.includes("raw=1")) return rawFile();
+      if (url.endsWith("/frames")) return json({ id: "F" });
+      return json({ artifact_id: "a-new", id: "a-new", filename: "plate.xlsx" });
+    });
+    const row = { id: "a-new", filename: "plate.xlsx" };
+    vi.mocked(loadArtifacts).mockImplementationOnce(async (fid) => listFor(fid, [row]));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(uploads).toHaveLength(1));
+    await flush();
+    expect(currentId.value).toBe("F");
+    expect(presentViewer).not.toHaveBeenCalled();
+    sidebar.resolve(undefined);
+    await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledWith(row));
+    expect(requests.filter((request) => request === "POST /api/v1/frames")).toHaveLength(1);
+    expect(uploads[0]!.frame_id).toBe("F");
   });
 });
 

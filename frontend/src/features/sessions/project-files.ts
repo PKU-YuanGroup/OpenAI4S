@@ -1,8 +1,11 @@
 /** Read-only source-folder selection and project file browsing. */
+import { effect } from "@preact/signals";
 import { t } from "../../i18n";
+import { _openGen, currentId, openedFrameId } from "../../stores/session";
 import { _modalMode } from "../../stores/ui";
 import { bytes } from "../artifacts/api";
 import { renderSheet } from "../artifacts/sheet";
+import { createUploadSession, uploadFiles, uploadTarget, type UploadCreation, type UploadResult } from "../chrome/upload";
 import { parseTable } from "../csv/csv";
 import { API, ApiError, api, apiErrorText } from "./api";
 import { projectFilesCopy as copy } from "./copy";
@@ -158,39 +161,140 @@ export function entryMeta(entry: Pick<FolderEntry, "size" | "modified_ms">): str
   return parts.join(" · ");
 }
 
+/** The dialog an import was clicked in: whose folder it reads, and whether it is still open. */
+export type ProjectImportSource = { projectId: string; open: () => boolean };
+
+/** An import that stopped before anything was sent. The dialog says which. */
+function importStopped(code: "project_import_other_project" | "project_import_target_changed"): Error {
+  return Object.assign(new Error(code), { code });
+}
+
+function workspaceShown(): boolean {
+  const workspace = $("#workspace");
+  return !!workspace && !workspace.classList.contains("hidden");
+}
+
 /**
  * ART-3 "import and view": read one project file whole and add it to the
  * session as an input, then open it in the Artifact viewer. The upload path
  * is the paperclip's own, so naming conflicts, a busy session and the first
  * session of a project behave as they do there.
+ *
+ * P0-1: the file goes to the session open at the click. uploadFiles binds to
+ * whatever is open when it is called, and the import called it only after the
+ * read, so leaving during a slow read sent the file into another session, or
+ * another project's. The click now freezes `uploadTarget()` and the view
+ * generation. Every await before the hand-over checks them again and stops
+ * (aborting the read) once they no longer hold, and the last check and
+ * uploadFiles share one synchronous stretch. Once handed over, the bytes go
+ * where they were sent; the viewer opens only while that session is still
+ * on screen, and only on the Artifact the upload named.
  */
-export async function importProjectFile(base: string, path: string): Promise<void> {
-  const response = await fetch(`${API}${base}/file?path=${encodeURIComponent(path)}&raw=1`);
-  if (!response.ok) {
-    let body: unknown = null;
-    try {
-      body = await response.json();
-    } catch {
-      body = null;
-    }
-    throw new ApiError(body, response.status);
+export async function importProjectFile(base: string, path: string, source: ProjectImportSource): Promise<void> {
+  // Read before the first await: this is the click.
+  const target = uploadTarget();
+  const openGen = _openGen.value || 0;
+  // With no session open, only this project's own workspace may create its
+  // first session. From Home that would add a listed session holding nothing
+  // but this file.
+  if (target.projectId !== source.projectId || (!target.frameId && !workspaceShown())) {
+    throw importStopped("project_import_other_project");
   }
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const file = new File([await response.blob()], name);
-  const { uploadFiles } = await import("../chrome/upload");
-  const [result] = await uploadFiles([file]);
+  const owns = (): boolean => {
+    const now = uploadTarget();
+    return (
+      source.open() &&
+      now.frameId === target.frameId &&
+      now.projectId === target.projectId &&
+      (_openGen.value || 0) === openGen &&
+      (!!target.frameId || workspaceShown())
+    );
+  };
+  const reading = new AbortController();
+  const stop = (): never => {
+    reading.abort();
+    throw importStopped("project_import_target_changed");
+  };
+  // Navigation aborts the read at once. Closing the dialog changes no signal;
+  // the check after the read catches it.
+  const stopWatching = effect(() => {
+    if (!owns()) reading.abort();
+  });
+  let uploading: Promise<UploadResult[]>;
+  let creation: UploadCreation | null = null;
+  try {
+    let response: Response;
+    let blob: Blob;
+    try {
+      response = await fetch(`${API}${base}/file?path=${encodeURIComponent(path)}&raw=1`, { signal: reading.signal });
+      if (!owns()) stop();
+      if (!response.ok) {
+        let body: unknown = null;
+        try {
+          body = await response.json();
+        } catch {
+          body = null;
+        }
+        // An aborted read lost the server's reason; say why it stopped instead.
+        if (reading.signal.aborted) stop();
+        throw new ApiError(body, response.status);
+      }
+      blob = await response.blob();
+    } catch (error) {
+      if (reading.signal.aborted) stop();
+      throw error;
+    }
+    // From this check to uploadFiles nothing awaits, so the destination
+    // checked is the one the upload binds.
+    if (!owns()) stop();
+    uploading = uploadFiles([new File([blob], path.slice(path.lastIndexOf("/") + 1))]);
+    // uploadFiles took, or joined, the project's first-session flight. Join it
+    // too, to learn when the session it creates has opened.
+    if (!target.frameId) creation = createUploadSession(target.projectId);
+  } finally {
+    stopWatching();
+  }
+  const [result] = await uploading;
   if (!result || result.skipped) return;
   if (!result.ok) throw result.error instanceof Error ? result.error : new Error(String(result.error || ""));
-  const [{ loadArtifacts }, { presentViewer }, { artifacts }] = await Promise.all([
+  const frame = result.frameId;
+  const artifactId = result.artifactId;
+  if (!frame || !artifactId) return;
+  let generation = openGen;
+  if (creation) {
+    // Opening the new session is a navigation of its own, caused by this
+    // upload; continue in the view it left, if it is still on screen.
+    await creation.opened;
+    generation = _openGen.value || 0;
+  }
+  // The session on screen is the one the bytes went to: the session open at
+  // the click, or the first session this upload created and opened.
+  const onScreen = (): boolean =>
+    currentId.value === frame &&
+    (target.frameId ? target.frameId === frame : openedFrameId.value === frame) &&
+    uploadTarget().projectId === target.projectId &&
+    (_openGen.value || 0) === generation;
+  if (!onScreen()) return;
+  const [{ loadArtifacts }, { presentViewer }, listed] = await Promise.all([
     import("../artifacts/load"),
     import("../artifacts/ui"),
     import("../../stores/artifacts"),
   ]);
-  if (result.frameId) await loadArtifacts(result.frameId);
-  const rows = (artifacts.value as Array<{ id: string; filename?: string | null }>) || [];
-  const row = rows.find((candidate) => candidate.filename === result.filename);
+  if (!onScreen()) return;
+  await loadArtifacts(frame);
+  // The list must be the one read for this session in this view.
+  if (!onScreen() || listed.artifactsFrameId.value !== frame || listed.artifactsFrameGeneration.value !== generation) return;
+  const rows = (listed.artifacts.value as Array<{ id: string; filename?: string | null }>) || [];
+  const row = rows.find((candidate) => candidate.id === artifactId);
   if (row) presentViewer(row);
 }
+
+/** Copy keys for an import refused or stopped before anything was sent. */
+const IMPORT_STOPS: Record<string, string> = {
+  project_file_too_large: "importTooLarge",
+  project_import_other_project: "importOpenProject",
+  project_import_target_changed: "importTargetChanged",
+};
 
 let browserVersion = 0;
 
@@ -245,15 +349,16 @@ export async function openProjectFiles(
       node.textContent = copy("importing");
       const status = el("p", "project-folder-note");
       status.setAttribute("role", "status");
-      void importProjectFile(base, path).then(
+      // Leaving this dialog stops the import; browsing inside it does not.
+      const open = () => _modalMode.value === mode && !modal.classList.contains("hidden");
+      void importProjectFile(base, path, { projectId, open }).then(
         () => { if (active(version)) closeModalEl(modal); },
         (error: unknown) => {
           if (!active(version)) return;
           node.disabled = false;
           node.textContent = copy("importView");
-          status.textContent = (error as { code?: string } | null)?.code === "project_file_too_large"
-            ? copy("importTooLarge")
-            : copy("importFailed", apiErrorText(error));
+          const stopped = IMPORT_STOPS[String((error as { code?: unknown } | null)?.code || "")];
+          status.textContent = stopped ? copy(stopped, projectName) : copy("importFailed", apiErrorText(error));
           node.after(status);
         },
       );
