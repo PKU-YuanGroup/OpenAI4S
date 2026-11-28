@@ -3430,10 +3430,16 @@ def test_a_context_spill_is_not_listed_as_a_turn_deliverable(tmp_path, monkeypat
         runner.close()
 
 
-def test_stage1_flag_off_keeps_legacy_completion_and_skips_delivery_ledger(
+def test_default_completion_pins_the_exact_version_and_skips_delivery_ledger(
     tmp_path, monkeypatch
 ):
-    """The rollout must not change the default Artifact-bearing turn."""
+    """P1-2: a default turn's link names the version it produced, nothing more.
+
+    The answer used to link the mutable Artifact head, so it showed whatever
+    a later turn wrote to the file. The default posture now links the exact
+    version -- in the streamed text and in the stored row alike -- but it is
+    not Stage 1 trusted delivery: no manifest, no delivery ledger row.
+    """
     cfg = _cfg(tmp_path)
     hub = _Hub()
     runner = gateway_mod.SessionRunner(cfg, hub, start_idle_sweeper=False)
@@ -3446,10 +3452,8 @@ def test_stage1_flag_off_keeps_legacy_completion_and_skips_delivery_ledger(
         assert runner.stage1_trusted_delivery is False
         assert runner.artifacts.trusted_delivery is False
         assert runner.completion_delivery is None
-        # Flag-off keeps the mutable Artifact-head link, under the versioned
-        # root the gateway serves (the un-versioned `/api/artifacts/` form it
-        # used to emit is a 404 on every contract-v1 daemon).
-        legacy = f"{API_ROOT}/artifacts/" + quote(
+        exact = artifact_version_url(captured["record"]["version_id"])
+        head = f"{API_ROOT}/artifacts/" + quote(
             captured["record"]["artifact_id"], safe=""
         )
         chunks = "".join(
@@ -3457,16 +3461,124 @@ def test_stage1_flag_off_keeps_legacy_completion_and_skips_delivery_ledger(
             for event in hub.events
             if event.get("type") == "text_chunk"
         )
-        assert legacy in chunks
-        assert "](/api/artifacts/" not in chunks
-        # ...and never the Stage 1 exact-version namespace.
-        assert f"{API_ROOT}/artifacts/versions/" not in chunks
+        stored = [
+            row["content"]
+            for row in runner.store.list_branch_message_boundaries(
+                frame_id, branch_id=frame_id
+            )
+            if row["role"] == "assistant"
+        ][-1]
+        for text in (chunks, stored):
+            assert f"[result.csv]({exact})" in text
+            assert f"({head})" not in text
+            assert "](/api/artifacts/" not in text
+            assert "unavailable" not in text
         count = runner.store._conn.execute(  # noqa: SLF001 - integration proof
             "SELECT COUNT(*) FROM completion_deliveries"
         ).fetchone()[0]
         assert count == 0
     finally:
         runner.close()
+
+
+def test_an_old_answer_keeps_its_turns_bytes_after_a_later_turn_rewrites_them(
+    tmp_path, monkeypatch
+):
+    """Turn 1 writes V1, turn 2 overwrites it with V2; each answer keeps its own.
+
+    Driven end to end: two real turns, their stored completion messages, and
+    their links fetched through the real handler. The Files panel (the head)
+    shows V2. Removing V1's snapshot afterwards makes the first answer's link
+    say unavailable -- it is never answered with V2.
+    """
+    live = _LiveGateway(tmp_path)
+    try:
+        link_re = re.compile(r"\]\((/[^)\s]+)\)")
+
+        def run_turn(content: bytes, cell_id: str) -> tuple[dict, str]:
+            captured = _install_artifact_submission(
+                monkeypatch, live.runner, content=content, cell_id=cell_id
+            )
+            result = live.runner.run_message(
+                live.frame_id, "default", "analyze the table"
+            )
+            assert result["status"] == "completed"
+            stored = [
+                row["content"]
+                for row in live.runner.store.list_branch_message_boundaries(
+                    live.frame_id, branch_id=live.frame_id
+                )
+                if row["role"] == "assistant"
+            ][-1]
+            (link,) = link_re.findall(stored)
+            return captured["record"], link
+
+        v1_bytes, v2_bytes = b"sample,score\nA,1\n", b"sample,score\nA,7\nB,8\n"
+        first, first_link = run_turn(v1_bytes, "cell-turn-1")
+        second, second_link = run_turn(v2_bytes, "cell-turn-2")
+        assert first["artifact_id"] == second["artifact_id"]
+        assert first_link == artifact_version_url(first["version_id"])
+        assert second_link == artifact_version_url(second["version_id"])
+
+        assert live.fetch(first_link)[:3:2] == (200, v1_bytes)
+        assert live.fetch(second_link)[:3:2] == (200, v2_bytes)
+        assert live.fetch(_head(first["artifact_id"]))[:3:2] == (200, v2_bytes)
+
+        live.snapshot_of(first["version_id"]).unlink()
+        status, headers, body = live.fetch(first_link)
+        assert _unavailable(status, headers, body), (status, body[:200])
+        assert b"A,7" not in body
+    finally:
+        live.close()
+
+
+def test_a_turn_whose_snapshot_is_missing_says_so_and_links_the_current_file(
+    tmp_path, monkeypatch
+):
+    """No snapshot at turn end: no exact link, a note, and the current file.
+
+    Default capture copies the snapshot after recording the version and
+    swallows a failed copy, which leaves ``snapshot_path`` NULL -- simulated
+    here. The current-file link's label is not the filename, so a figure's
+    message never embeds whatever bytes the file holds later.
+    """
+    live = _LiveGateway(tmp_path)
+
+    def lose_snapshot(record):
+        live.snapshot_of(record["version_id"]).unlink()
+        live.runner.store._conn.execute(  # noqa: SLF001 - a failed snapshot copy
+            "UPDATE artifact_versions SET snapshot_path=NULL WHERE version_id=?",
+            (record["version_id"],),
+        )
+        live.runner.store._conn.commit()  # noqa: SLF001
+
+    try:
+        captured = _install_artifact_submission(
+            monkeypatch,
+            live.runner,
+            filename="volcano.png",
+            content=b"\x89PNG\r\n\x1a\nnot-really-a-png",
+            after_capture=lose_snapshot,
+        )
+        result = live.runner.run_message(live.frame_id, "default", "plot it")
+        assert result["status"] == "completed"
+        stored = [
+            row["content"]
+            for row in live.runner.store.list_branch_message_boundaries(
+                live.frame_id, branch_id=live.frame_id
+            )
+            if row["role"] == "assistant"
+        ][-1]
+        head = _head(captured["record"]["artifact_id"])
+        assert (
+            f"volcano.png (this turn's snapshot is unavailable; [current file]({head}))"
+            in stored
+        )
+        assert "/artifacts/versions/" not in stored
+        assert "[volcano.png](" not in stored
+        assert live.fetch(head)[:3:2] == (200, b"\x89PNG\r\n\x1a\nnot-really-a-png")
+    finally:
+        live.close()
 
 
 def test_default_completion_artifact_links_are_served_over_the_real_socket(
@@ -3541,17 +3653,24 @@ def test_default_completion_artifact_links_are_served_over_the_real_socket(
         )
         assert stored_links, "the completion message carries no Artifact link"
         assert stored_links == streamed_links
+        # P1-2: the turn's own exact version, not the mutable head.
+        assert stored_links == [artifact_version_url(captured["record"]["version_id"])]
 
-        # The filename fallback (a record without an artifact id) is the
-        # other flag-off shape; it must reach the same served bytes.
+        # A direct caller that passes no snapshot state keeps the head link,
+        # and the filename fallback (a record without an artifact id) is that
+        # shape's other form; both must reach the same served bytes.
         fallback_links = link_re.findall(
             completion_message(
                 {"output": {"summary": "x"}},
-                [{"filename": captured["record"]["filename"]}],
+                [
+                    {"artifact_id": captured["record"]["artifact_id"]},
+                    {"filename": captured["record"]["filename"]},
+                ],
                 require_fallback=False,
             )
         )
-        assert fallback_links
+        assert len(fallback_links) == 2
+        assert not any("/artifacts/versions/" in link for link in fallback_links)
 
         for link in stored_links + fallback_links:
             status, body = fetch(link)

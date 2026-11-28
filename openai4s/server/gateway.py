@@ -11933,12 +11933,30 @@ class SessionRunner:
                         )
                 # NB-6: a file the turn wrote and then deleted is not one of
                 # its deliverables.
-                from openai4s.server.completions import without_removed_files
+                from openai4s.server.completions import (
+                    with_snapshot_state,
+                    without_removed_files,
+                )
 
                 produced_artifacts = without_removed_files(
                     produced_artifacts,
                     st.workspace,
                     lambda vid: (self.store.version_meta(vid) or {}).get("path"),
+                )
+                # P1-2: by default each link pins the version this turn
+                # produced where its snapshot is there to serve, and says
+                # "unavailable" where it is not. Stage 1 verifies a manifest
+                # instead, so its rows go through unannotated.
+                completion_rows = (
+                    produced_artifacts
+                    if self.stage1_trusted_delivery
+                    else with_snapshot_state(
+                        produced_artifacts,
+                        self.store.version_meta,
+                        CompletionDeliveryService(
+                            store=self.store, data_dir=self.cfg.data_dir
+                        ).snapshot_present,
+                    )
                 )
                 prior_text = "\n\n".join(
                     str(block.get("text") or "") for block in assistant_visible
@@ -11954,7 +11972,7 @@ class SessionRunner:
                 )
                 final_text = completion_message(
                     st.last_engine_completion or cell_output,
-                    produced_artifacts,
+                    completion_rows,
                     previous_text=prior_text,
                     language=response_language(user_text),
                     require_fallback=not bool(st.last_model_prose.strip()),
