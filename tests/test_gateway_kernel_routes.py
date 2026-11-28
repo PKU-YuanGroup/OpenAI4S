@@ -2073,6 +2073,27 @@ def test_only_the_initiator_who_still_controls_the_session_reads_its_receipt(
         b = _login(node, "bob", "fake-pw-b")
         assert _get(node.port, path, cookie=b)[0] == 404
 
+        # A member who can read the session but not control it cannot submit
+        # a receipted Cell either -- refused before anything is claimed.
+        node.store.governance.set_member(project_id, str(bob["id"]))
+        assert _get(node.port, f"/api/v1/frames/{fid}", cookie=b)[0] == 200
+        status, raw = _post(
+            node.port,
+            f"/api/v1/frames/{fid}/kernel/execute",
+            {"code": "x = 2", "client_request_id": _crid("team-bob")},
+            cookie=b,
+        )
+        assert status == 403, raw[:300]
+        assert (
+            node.store.repl_admissions.get(
+                root_frame_id=fid,
+                initiator=str(bob["id"]),
+                client_request_id=_crid("team-bob"),
+            )
+            is None
+        )
+        assert _get(node.port, path, cookie=b)[0] == 404
+
         # The session changes hands; alice can still read it as a project
         # member, but no longer controls it.
         node.store.governance.set_member(project_id, str(alice["id"]))
