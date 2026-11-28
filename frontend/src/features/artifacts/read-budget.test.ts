@@ -385,6 +385,28 @@ describe("an exact version whose snapshot is unavailable", () => {
     expect(readRetryHelps(missing)).toBe(true);
   });
 
+  // A large read the daemon could not stage (full data volume, no free
+  // descriptor) says nothing about the snapshot: Retry stays (review E-1).
+  it("keeps Retry for a read the daemon could not stage (503)", async () => {
+    const { filesT, readFailureText, readRetryHelps } = await import("./copy");
+    const { exactSnapshotGone, isSnapshotUnavailable } = await import("./api");
+    setArtifactsFetch(async () =>
+      new Response(
+        JSON.stringify({ error: "artifact version could not be staged for reading", code: "artifact_read_staging_failed", status: 503 }),
+        { status: 503, headers: { "content-type": "application/json; charset=utf-8" } },
+      ),
+    );
+    const error = await readArtifactBytes("/api/v1/artifacts/versions/v-big").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(503);
+    expect((error as ApiError).code).toBe("artifact_read_staging_failed");
+    expect(isSnapshotUnavailable(error)).toBe(false);
+    expect(readRetryHelps(error)).toBe(true);
+    expect(readFailureText(error)).toBe(filesT("viewer.read.failedStatus", 503));
+    // The probe an <img> failure asks (Notebook figures) does not call it gone.
+    await expect(exactSnapshotGone("/api/v1/artifacts/versions/v-big")).resolves.toBe(false);
+  });
+
   it("reads only a small JSON error body, and cancels any other unread", async () => {
     const { isSnapshotUnavailable, responseError } = await import("./api");
     let cancelled = 0;
