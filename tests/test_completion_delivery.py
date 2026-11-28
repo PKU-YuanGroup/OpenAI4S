@@ -2,21 +2,30 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import itertools
 import json
 import os
+import signal
 import sqlite3
 import threading
 from pathlib import Path
 
 import pytest
 
+try:
+    import resource
+except ImportError:  # pragma: no cover - not POSIX
+    resource = None  # type: ignore[assignment]
+
 from openai4s.config import Config
 from openai4s.server.contract import API_ROOT
 from openai4s.server.delivery import (
     CompletionDeliveryService,
     DeliveryValidationError,
+    ExactReadStagingError,
 )
 from openai4s.server.urls import artifact_version_url, completion_artifact_url
 from openai4s.storage.artifacts import ArtifactDeliveryReferenceError
@@ -399,9 +408,13 @@ def test_exact_read_refuses_a_same_size_rewrite_and_releases_its_copy(
     service, snapshot, version, _artifact = _service(tmp_path)
     snapshot.write_bytes(b"X" * version["size_bytes"])
 
-    with pytest.raises(DeliveryValidationError, match="checksum verification failed"):
+    with pytest.raises(
+        DeliveryValidationError, match="checksum verification failed"
+    ) as refused:
         service.open_verified_snapshot(version, memory_limit=4 if staged else 64)
 
+    # Staging worked; the snapshot is what failed, so it is not staging's.
+    assert not isinstance(refused.value, ExactReadStagingError)
     assert len(created) == (1 if staged else 0)
     assert all(handle.closed for handle in created)
 
@@ -477,7 +490,7 @@ def test_exact_read_refuses_a_staging_directory_that_is_a_symlink(
     elsewhere.mkdir()
     service.staging_dir.symlink_to(elsewhere, target_is_directory=True)
 
-    with pytest.raises(DeliveryValidationError, match="staging"):
+    with pytest.raises(ExactReadStagingError, match="staging"):
         service.open_verified_snapshot(version, memory_limit=4)
 
     assert created == []
@@ -509,11 +522,104 @@ def test_exact_read_refuses_a_mid_read_rewrite_while_staging(tmp_path, monkeypat
 
     monkeypatch.setattr("openai4s.server.delivery.os.read", rewrite_after_first_read)
 
-    with pytest.raises(DeliveryValidationError, match="changed during verification"):
+    with pytest.raises(
+        DeliveryValidationError, match="changed during verification"
+    ) as refused:
         service.open_verified_snapshot(version, memory_limit=1024)
 
+    assert not isinstance(refused.value, ExactReadStagingError)
     assert mutated is True
     assert len(created) == 1 and created[0].closed
+
+
+@contextlib.contextmanager
+def _file_size_limit(limit: int):
+    """A real RLIMIT_FSIZE: writes past ``limit`` fail with EFBIG.
+
+    SIGXFSZ is ignored meanwhile, or the kernel would end the process instead
+    of failing the write. Both are restored on the way out.
+    """
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    previous = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, previous)
+
+
+@contextlib.contextmanager
+def _no_free_descriptor():
+    """A real EMFILE: every descriptor below a lowered RLIMIT_NOFILE is taken."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    lowest = os.open(os.devnull, os.O_RDONLY)
+    os.close(lowest)
+    held: list[int] = []
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (lowest + 8, hard))
+        while True:
+            try:
+                held.append(os.open(os.devnull, os.O_RDONLY))
+            except OSError as error:
+                assert error.errno == errno.EMFILE, error
+                break
+        yield
+    finally:
+        for descriptor in held:
+            os.close(descriptor)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+@pytest.mark.skipif(
+    resource is None or not hasattr(signal, "SIGXFSZ"),
+    reason="POSIX resource limits",
+)
+@pytest.mark.parametrize("failure", ["write", "flush", "directory", "descriptors"])
+def test_exact_read_blames_staging_not_the_snapshot_when_staging_fails(
+    tmp_path, monkeypatch, failure
+):
+    """A large read the daemon cannot prepare is not a missing snapshot.
+
+    Each condition is a real OSError on the daemon's side: the staged copy's
+    write runs past a file-size limit (as ENOSPC or EDQUOT would), the last
+    buffered bytes fail at the flush (whose retry inside ``close`` must not
+    replace the refusal), the staging directory refuses a new file, or no
+    descriptor is free to open the snapshot with. Each is refused as
+    :class:`ExactReadStagingError` -- the route answers it 503, not
+    ``404 artifact_version_unavailable`` -- the staged copy is released, the
+    snapshot is untouched, and once the condition lifts the same read works.
+    """
+    if failure == "directory" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root writes through directory permissions")
+    mib = 1024 * 1024
+    # Two whole read chunks, then a tail small enough to wait in the buffer.
+    content = os.urandom(2 * mib + 100)
+    created = _track_staging(monkeypatch)
+    service, snapshot, version, _artifact = _service(tmp_path, content=content)
+    condition: contextlib.AbstractContextManager = contextlib.nullcontext()
+    if failure == "write":
+        condition = _file_size_limit(mib)  # the second chunk crosses it
+    elif failure == "flush":
+        condition = _file_size_limit(2 * mib)  # the chunks fit; the tail does not
+    elif failure == "directory":
+        service.staging_dir.mkdir(mode=0o700)
+        service.staging_dir.chmod(0o500)
+    else:
+        condition = _no_free_descriptor()
+
+    try:
+        with condition, pytest.raises(ExactReadStagingError):
+            service.open_verified_snapshot(version, memory_limit=1024)
+    finally:
+        if failure == "directory":
+            service.staging_dir.chmod(0o700)
+
+    assert all(handle.closed for handle in created)
+    assert snapshot.read_bytes() == content
+    with service.open_verified_snapshot(version, memory_limit=1024) as verified:
+        assert verified.stream is not None
+        assert verified.stream.read() == content
 
 
 def test_snapshot_presence_is_stat_only_and_matches_the_read_preconditions(

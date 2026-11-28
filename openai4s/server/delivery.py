@@ -13,6 +13,7 @@ never disagree about which bytes, if any, the version has.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
@@ -42,6 +43,10 @@ _SNAPSHOT_OPEN_FLAGS = (
 #: copy lands on the filesystem the snapshot already lives on, never in a
 #: system temp directory that may be RAM-backed.
 EXACT_READ_STAGING_DIR = "artifact-read-staging"
+#: Opening a snapshot found no free file descriptor (the process's limit or
+#: the system's): a state of the daemon a later read may not meet, not a fact
+#: about the snapshot.
+_DESCRIPTORS_EXHAUSTED = frozenset({errno.EMFILE, errno.ENFILE})
 
 
 class CompletionDeliveryStore(Protocol):
@@ -58,6 +63,19 @@ class CompletionDeliveryStore(Protocol):
 
 class DeliveryValidationError(RuntimeError):
     """A version cannot safely be claimed in a completion message."""
+
+
+class ExactReadStagingError(DeliveryValidationError):
+    """An exact read could not be prepared; the snapshot is not in question.
+
+    The daemon's side of the read failed: the private staging directory or
+    the unnamed copy in it could not be made, the verified copy could not be
+    written there (ENOSPC, EFBIG, EDQUOT on the data volume), or no file
+    descriptor was free to open the snapshot. Each is a condition a later
+    attempt may not meet, so it must not read as a missing or corrupt
+    snapshot. A subclass, so a caller that knows only
+    :class:`DeliveryValidationError` still refuses the read.
+    """
 
 
 @dataclass(frozen=True)
@@ -396,6 +414,8 @@ class CompletionDeliveryService:
         ``stream`` -- so a large read never sits in memory, and the bytes sent
         are the copy that was verified. Every refusal is a
         :class:`DeliveryValidationError`; the staged copy is released on it.
+        A failure on the daemon's side rather than the snapshot's -- staging,
+        or no free descriptor -- is the :class:`ExactReadStagingError` one.
         """
         expected_checksum, expected_size = self._expected_identity(version)
         path = self._snapshot_path(version)
@@ -415,7 +435,7 @@ class CompletionDeliveryService:
             chunks: list[bytes] = []
             if expected_size > memory_limit:
                 staged = self._staging_file()
-                sink: Callable[[bytes], object] = staged.write
+                sink: Callable[[bytes], object] = self._staging_writer(staged)
             else:
                 sink = chunks.append
             size, checksum = self._digest_descriptor(
@@ -433,14 +453,23 @@ class CompletionDeliveryService:
                 return VerifiedSnapshot(
                     size=size, sha256=checksum, body=b"".join(chunks)
                 )
-            staged.flush()
-            staged.seek(0)
+            try:
+                staged.flush()
+                staged.seek(0)
+            except OSError as error:
+                raise ExactReadStagingError(
+                    "exact-version staging write failed"
+                ) from error
             verified = VerifiedSnapshot(size=size, sha256=checksum, stream=staged)
             staged = None  # the caller owns it now
             return verified
         except DeliveryValidationError:
             raise
         except OSError as error:
+            if error.errno in _DESCRIPTORS_EXHAUSTED:
+                raise ExactReadStagingError(
+                    "exact-version read has no free file descriptor"
+                ) from error
             raise DeliveryValidationError(
                 "completion Artifact snapshot is unavailable"
             ) from error
@@ -448,7 +477,28 @@ class CompletionDeliveryService:
             if descriptor is not None:
                 os.close(descriptor)
             if staged is not None:
-                staged.close()
+                try:
+                    staged.close()
+                except OSError:
+                    # A copy whose last write failed fails its close the same
+                    # way (close retries the flush). The descriptor is released
+                    # regardless, and that second report must not replace the
+                    # refusal already on its way out.
+                    pass
+
+    @staticmethod
+    def _staging_writer(staged: BinaryIO) -> Callable[[bytes], object]:
+        """``staged.write``, a failure of which is staging's, not the snapshot's."""
+
+        def write(chunk: bytes) -> object:
+            try:
+                return staged.write(chunk)
+            except OSError as error:
+                raise ExactReadStagingError(
+                    "exact-version staging write failed"
+                ) from error
+
+        return write
 
     def _staging_file(self) -> BinaryIO:
         """An unnamed temporary file in the daemon's private staging directory."""
@@ -459,14 +509,14 @@ class CompletionDeliveryService:
             # A symlink planted here would put verified copies wherever it
             # pointed; lstat sees the link itself, so it is refused.
             if not stat.S_ISDIR(info.st_mode):
-                raise DeliveryValidationError(
+                raise ExactReadStagingError(
                     "exact-version staging directory is not a directory"
                 )
             if stat.S_IMODE(info.st_mode) & 0o077:
                 os.chmod(directory, 0o700)
             return tempfile.TemporaryFile(dir=directory)
         except OSError as error:
-            raise DeliveryValidationError(
+            raise ExactReadStagingError(
                 "exact-version staging is unavailable"
             ) from error
 
@@ -632,6 +682,7 @@ __all__ = [
     "CompletionDeliveryService",
     "CompletionDeliveryStore",
     "DeliveryValidationError",
+    "ExactReadStagingError",
     "VerifiedDeliveryManifest",
     "VerifiedSnapshot",
 ]

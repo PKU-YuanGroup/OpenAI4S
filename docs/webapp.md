@@ -51,7 +51,9 @@ scripts.
   bytes or answers `404 artifact_version_unavailable`, so a pinned tab, the
   editor's baseline read, a Notebook output and version history say 快照不可用
   for a legacy version that has only a workspace path, instead of showing
-  bytes from the live file. With `OPENAI4S_STAGE1_TRUSTED_DELIVERY=1` the
+  bytes from the live file. A large read the daemon cannot stage (its data
+  volume full, say) answers a retryable `503 artifact_read_staging_failed`
+  instead, and those views keep Retry. With `OPENAI4S_STAGE1_TRUSTED_DELIVERY=1` the
   exact version is additionally a delivery claim, frozen and verified before
   the message is committed. Clicking, reloading, and reopening therefore
   resolves the same checksummed bytes even after a newer head exists. A repeated same-checksum capture does not fabricate a new
