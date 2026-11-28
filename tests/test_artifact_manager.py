@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import openai4s.server.artifacts as artifacts_mod
 from openai4s.config import Config, LLMConfig, RoadmapFeatureFlags
 from openai4s.host_dispatch import HostDispatcher
 from openai4s.kernel import Kernel
@@ -2551,6 +2555,216 @@ def test_the_content_digest_is_paid_only_where_the_ctime_can_lag(tmp_path, monke
     first = harness.manager.snapshot(harness.workspace)[str(path)]
     second = harness.manager.snapshot(harness.workspace)[str(path)]
     assert first == second
+
+
+# Review finding C-8: the live-digest memo trusts a file's ctime only on a
+# filesystem whose kernel owns it. These pin the lookup that decides that.
+
+
+@pytest.fixture
+def fresh_mount_tables():
+    """Read the per-process mount tables again, before and after the test.
+
+    A synthetic table left in the cache would classify every later test's
+    files, the capture snapshot's overlay check included.
+    """
+
+    artifacts_mod._mount_table.cache_clear()
+    artifacts_mod._darwin_mount_table.cache_clear()
+    yield
+    artifacts_mod._mount_table.cache_clear()
+    artifacts_mod._darwin_mount_table.cache_clear()
+
+
+def _file_in(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "series.csv"
+    path.write_bytes(b"t,y\n0,1\n")
+    real = os.path.realpath(path)
+    return real, os.stat(real).st_dev
+
+
+def test_darwin_mount_listing_parses_to_longest_mount_point_first():
+    listing = "\n".join(
+        [
+            "/dev/disk5s2s1 on / (apfs, sealed, local, read-only, journaled)",
+            "devfs on /dev (devfs, local, nobrowse)",
+            "/dev/disk5s1 on /System/Volumes/Data (apfs, local, journaled, nobrowse)",
+            "map auto_home on /System/Volumes/Data/home (autofs, automounted)",
+            "/dev/disk4s1 on /Volumes/USB STICK (msdos, local, nodev, nosuid)",
+            "/dev/disk6s1 on /Volumes/EXFAT (exfat, local, nodev, nosuid)",
+            "/dev/disk7s2 on /Volumes/Old Mac (hfs, local, journaled)",
+            "/dev/disk8s1 on /Volumes/Disk (2) (apfs, local, journaled)",
+            "//guest@nas/Notes on Disk on /Volumes/Notes on Disk (smbfs, nodev)",
+            "",
+            "this line is garbage",
+            "/dev/disk9s1 on relative/point (apfs, local)",
+            "/dev/disk9s2 on /no/options/parenthesis apfs",
+            "/dev/disk9s3 on /unclosed (apfs, local",
+        ]
+    )
+
+    assert artifacts_mod._parse_darwin_mounts(listing) == (
+        ("/System/Volumes/Data/home", "autofs"),
+        ("/Volumes/Notes on Disk", "smbfs"),
+        ("/System/Volumes/Data", "apfs"),
+        ("/Volumes/USB STICK", "msdos"),
+        ("/Volumes/Disk (2)", "apfs"),
+        ("/Volumes/Old Mac", "hfs"),
+        ("/Volumes/EXFAT", "exfat"),
+        ("/dev", "devfs"),
+        ("/", "apfs"),
+    )
+    assert artifacts_mod._parse_darwin_mounts("") == ()
+
+
+def test_darwin_mount_table_runs_mount_by_absolute_path_and_never_a_shell(
+    monkeypatch, fresh_mount_tables
+):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(
+            stdout=b"/dev/disk1s1 on / (apfs, local)\n"
+            b"/dev/disk4s1 on /Volumes/USB STICK (msdos, local, nodev)\n"
+        )
+
+    monkeypatch.setattr(artifacts_mod.subprocess, "run", run)
+    monkeypatch.setattr(artifacts_mod.sys, "platform", "darwin")
+    expected = (("/Volumes/USB STICK", "msdos"), ("/", "apfs"))
+
+    assert artifacts_mod._darwin_mount_table() == expected
+    assert artifacts_mod._darwin_mount_table() == expected
+    assert len(calls) == 1, "read once per process"
+    argv, kwargs = calls[0]
+    assert argv == ["/sbin/mount"]
+    assert not kwargs.get("shell")
+    assert 0 < kwargs["timeout"] <= 5
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    # The daemon's environment, with its credentials, stays out of mount(8).
+    assert kwargs["env"] == {"PATH": "/usr/bin:/bin"}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        FileNotFoundError("/sbin/mount"),
+        subprocess.TimeoutExpired(["/sbin/mount"], 5),
+        subprocess.CalledProcessError(1, ["/sbin/mount"]),
+    ],
+    ids=["missing", "slow", "failed"],
+)
+def test_a_failed_darwin_mount_listing_classifies_nothing(
+    failure, tmp_path, monkeypatch, fresh_mount_tables
+):
+    def run(argv, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(artifacts_mod.subprocess, "run", run)
+    monkeypatch.setattr(artifacts_mod.sys, "platform", "darwin")
+    real, device = _file_in(tmp_path / "workspace")
+
+    assert artifacts_mod._darwin_mount_table() == ()
+    assert artifacts_mod.ctime_is_kernel_owned(real, device) is False
+
+
+def test_darwin_classification_takes_the_mount_on_the_files_own_device(
+    tmp_path, monkeypatch
+):
+    root = Path(os.path.realpath(tmp_path)) / "root"
+    table = artifacts_mod._parse_darwin_mounts(
+        "\n".join(
+            [
+                f"/dev/disk1s1 on {root} (apfs, local, journaled)",
+                f"/dev/disk4s1 on {root}/Volumes/USB STICK (msdos, local, nodev)",
+                f"/dev/disk6s1 on {root}/Volumes/EXFAT (exfat, local, nodev)",
+                f"/dev/disk7s2 on {root}/Volumes/Old Mac (hfs, local, journaled)",
+            ]
+        )
+    )
+    monkeypatch.setattr(artifacts_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(artifacts_mod, "_darwin_mount_table", lambda: table)
+
+    def owned(*parts):
+        return artifacts_mod.ctime_is_kernel_owned(*_file_in(root.joinpath(*parts)))
+
+    assert owned("Volumes", "USB STICK", "ws") is False
+    assert owned("Volumes", "EXFAT") is False
+    assert owned("Volumes", "Old Mac") is True
+    assert owned("ws") is True
+    # A longer name is not inside the mount: its parent's type applies.
+    assert owned("Volumes", "USB STICKY") is True
+    real, device = _file_in(root / "ws")
+    # A table read before this volume was mounted names the parent mount,
+    # whose device is not the file's: unknown, never the parent's type.
+    assert artifacts_mod.ctime_is_kernel_owned(real, device + 1) is False
+    assert artifacts_mod.ctime_is_kernel_owned(*_file_in(tmp_path / "out")) is False
+
+
+def test_linux_classification_reads_proc_mounts(
+    tmp_path, monkeypatch, fresh_mount_tables
+):
+    """vfat, exfat and overlay hash every read; ext4 may keep a digest."""
+
+    names = ("vfat", "ex fat", "ext 4", "overlay", "stacked")
+    base = Path(os.path.realpath(tmp_path))
+    points = {name: base / name for name in names}
+    rows = [
+        ("/dev/sdb1", "vfat", "vfat"),
+        ("/dev/sdc1", "ex fat", "exfat"),
+        ("/dev/sda1", "ext 4", "ext4"),
+        ("overlay", "overlay", "overlay"),
+        # A later mount on the same point covers the earlier one.
+        ("/dev/sdd1", "stacked", "ext4"),
+        ("/dev/sde1", "stacked", "vfat"),
+    ]
+
+    def escaped(name):
+        # /proc/mounts writes a space in a mount point as \040.
+        return str(points[name]).replace(" ", "\\040")
+
+    proc_mounts = "".join(
+        f"{device} {escaped(name)} {fstype} rw,relatime 0 0\n"
+        for device, name, fstype in rows
+    )
+    real_open = open
+
+    def fake_open(file, *args, **kwargs):
+        if file == "/proc/mounts":
+            return io.StringIO(proc_mounts)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts_mod, "open", fake_open, raising=False)
+    monkeypatch.setattr(artifacts_mod.sys, "platform", "linux")
+    verdicts = {
+        name: artifacts_mod.ctime_is_kernel_owned(*_file_in(points[name]))
+        for name in names
+    }
+
+    assert verdicts == {
+        "vfat": False,
+        "ex fat": False,
+        "ext 4": True,
+        "overlay": False,
+        "stacked": False,
+    }
+    real, device = _file_in(points["ext 4"])
+    assert artifacts_mod.ctime_is_kernel_owned(real, device + 1) is False
+    assert artifacts_mod.ctime_is_kernel_owned(*_file_in(tmp_path / "out")) is False
+
+
+@pytest.mark.parametrize("platform", ["win32", "freebsd14", "cygwin"])
+def test_other_platforms_never_vouch_for_a_ctime(platform, tmp_path, monkeypatch):
+    monkeypatch.setattr(artifacts_mod.sys, "platform", platform)
+
+    assert artifacts_mod._platform_mounts() == ((), frozenset())
+    assert artifacts_mod.ctime_is_kernel_owned(*_file_in(tmp_path)) is False
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads this Mac's mount(8)")
+def test_this_macs_mount_listing_names_an_apfs_root(fresh_mount_tables):
+    assert ("/", "apfs") in artifacts_mod._darwin_mount_table()
 
 
 def test_a_background_cell_s_files_are_captured_when_it_finishes(tmp_path):
