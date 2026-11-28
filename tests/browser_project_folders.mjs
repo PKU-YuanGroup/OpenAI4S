@@ -23,6 +23,7 @@ page.on("pageerror", (error) => errors.push(String(error)));
 let projectId;
 let emptyProjectId;
 let importProjectId;
+let firstProjectId;
 const api = async (route, method = "GET", data) => {
   const response = await page.request.fetch(new URL(`/api/v1${route}`, baseUrl).toString(), {
     method, data, timeout: 90000,
@@ -319,8 +320,44 @@ try {
   assert.ok((await rowIds(importFrame)).includes(handed.artifact_id));
   assert.ok(!(await rowIds(otherFrame)).includes(handed.artifact_id));
 
+  // An open project with no session (its first session could not be
+  // created): the import creates one through the upload's own flight, the
+  // workbench opens it, and the viewer opens there on the returned Artifact.
+  const firstSource = path.join(fixture, "import-first");
+  fs.mkdirSync(firstSource);
+  fs.writeFileSync(path.join(firstSource, "first.csv"), "well,od\nC1,0.90\n");
+  firstProjectId = (await api("/projects", "POST", { name: "Import first session test", folder_path: firstSource })).project_id;
+  const isFrames = (url) => url.pathname === "/api/v1/frames";
+  let refusedFirst = false;
+  const refuseFirst = async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    refusedFirst = true;
+    await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "injected session creation failure" }) });
+  };
+  await page.route(isFrames, refuseFirst);
+  await page.goto(new URL(`/projects/${firstProjectId}`, baseUrl).toString());
+  await waitUntil("empty project open without a session", async () => refusedFirst
+    && await page.evaluate((pid) => window.S?.project === pid && !window.S.currentId, firstProjectId));
+  await page.unroute(isFrames, refuseFirst);
+  const createdFrames = [];
+  page.on("response", async (response) => {
+    if (response.request().method() === "POST" && isFrames(new URL(response.url())) && response.ok()) {
+      createdFrames.push((await response.json()).id);
+    }
+  });
+  await openImportDialog("first.csv");
+  const firstAnswer = uploadAnswer();
+  await importButton.click();
+  const firstStored = await (await firstAnswer).json();
+  await waitUntil("one session created for the import", async () => createdFrames.length === 1);
+  assert.equal(uploadPosts.at(-1).frame_id, createdFrames[0]);
+  await page.locator("#modal").waitFor({ state: "hidden" });
+  await sessionShown(createdFrames[0]);
+  await waitUntil("viewer on the imported Artifact in the new session", () => page.evaluate((id) => window.S?.dockArtifact?.id === id, firstStored.artifact_id));
+  assert.deepEqual(createdFrames.length, 1);
+
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ success: true, checks: ["folder picker", "project persistence", "nested preview", "secret and traversal refusal", "Python import and CSV analysis", "artifact output", "automatic local history", "history frontend and file versions", "failed project switch preserves context", "source and history survive project deletion", "relink preserves read-only archive", "import aborted when Back leaves for another project", "import refused under another project", "import lands in its session and opens the returned Artifact", "handed-over import keeps its session, no viewer elsewhere"] }));
+  console.log(JSON.stringify({ success: true, checks: ["folder picker", "project persistence", "nested preview", "secret and traversal refusal", "Python import and CSV analysis", "artifact output", "automatic local history", "history frontend and file versions", "failed project switch preserves context", "source and history survive project deletion", "relink preserves read-only archive", "import aborted when Back leaves for another project", "import refused under another project", "import lands in its session and opens the returned Artifact", "handed-over import keeps its session, no viewer elsewhere", "import creates and opens an empty project's first session"] }));
 } catch (error) {
   console.error(JSON.stringify({
     folderPicker: await page.locator("#pm-folder-picker").textContent().catch(() => ""),
@@ -331,6 +368,7 @@ try {
 } finally {
   if (emptyProjectId) await api(`/projects/${emptyProjectId}`, "DELETE").catch(() => {});
   if (importProjectId) await api(`/projects/${importProjectId}`, "DELETE").catch(() => {});
+  if (firstProjectId) await api(`/projects/${firstProjectId}`, "DELETE").catch(() => {});
   if (projectId) await api(`/projects/${projectId}`, "DELETE").catch(() => {});
   await browser.close();
   fs.rmSync(fixture, { recursive: true, force: true });
