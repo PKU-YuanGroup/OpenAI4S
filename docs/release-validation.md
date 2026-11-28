@@ -638,8 +638,9 @@ screenshot you keep.
    console's code page unless told otherwise, so a folder name outside ASCII,
    such as a Chinese user name, would come back garbled, and the smoke would
    not find the payload. The smoke must exit 0 with `status: passed`, and
-   `restart_readback` among the passed checks. It runs its own daemon on its own port and data directory,
-   and its `browser_open` is `not_run`, because step 4 covers the browser.
+   `restart_readback` among the passed checks. It runs its own daemon on its
+   own port and data directory, and its `browser_open` is `not_run`, because
+   step 4 covers the browser.
 7. **Read-back after a relaunch** (`relaunch_readback`). Run
    `.\OpenAI4S.cmd stop`, then start `.\OpenAI4S.cmd` again in the same
    PowerShell session. Reopen the session: both Cells and both CSV versions
