@@ -12,7 +12,11 @@ import pytest
 
 import openai4s.agent.loop as loop_mod
 from openai4s.agent.delegation import DelegationRunner
-from openai4s.agent.delegation_workspace import private_scratch_enabled
+from openai4s.agent.delegation_workspace import (
+    prepare_child_scratch,
+    private_scratch_enabled,
+    publish_child_outputs,
+)
 from openai4s.config import Config, LLMConfig, get_config
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
@@ -342,8 +346,19 @@ class _ScratchTurns:
         monkeypatch.setattr(gateway_mod, "chat", lambda *_a, **_k: self._replies.pop(0))
         monkeypatch.setattr(self.runner, "_spawn_title_summary", lambda *_a, **_k: None)
 
-    def run(self, content: bytes, request: str = "analyze the table") -> str:
-        """One completed turn in a new session; returns its root frame id."""
+    def run(
+        self,
+        content: bytes,
+        request: str = "analyze the table",
+        *,
+        direct: tuple[str, str] | None = None,
+    ) -> str:
+        """One completed turn in a new session; returns its root frame id.
+
+        ``direct`` (a name and its text) has the parent also write that file
+        with ``write_file`` after the child returns, which default capture
+        records like any other parent write.
+        """
         self._content = content
         self._replies = [
             _native_reply(
@@ -360,6 +375,18 @@ class _ScratchTurns:
         frame_id = self.runner.store.new_frame(
             kind="turn", project_id="default", status="ready"
         )
+        if direct is not None:
+            name, text = direct
+            self._replies.insert(
+                1, _native_reply("write_file", {"path": name, "content": text})
+            )
+            self.runner.store.set_permission_rule(
+                scope="conversation",
+                scope_id=frame_id,
+                tool="write_file",
+                pattern=name,
+                decision="allow",
+            )
         result = self.runner.run_message(frame_id, "default", request)
         assert result["status"] == "completed", result
         return frame_id
@@ -378,12 +405,12 @@ class _ScratchTurns:
             if row["role"] == "assistant"
         ][-1]
 
-    def fetch(self, path: str) -> tuple[int, bytes]:
+    def fetch(self, path: str, method: str = "GET") -> tuple[int, bytes]:
         conn = http.client.HTTPConnection(
             "127.0.0.1", self.httpd.server_address[1], timeout=10
         )
         try:
-            conn.request("GET", path, headers={local_auth.TOKEN_HEADER: self.token})
+            conn.request(method, path, headers={local_auth.TOKEN_HEADER: self.token})
             response = conn.getresponse()
             return response.status, response.read()
         finally:
@@ -479,6 +506,70 @@ def test_a_session_package_keeps_a_child_output_another_sessions_child_rewrote(
         turns.close()
 
 
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize("spelling", ["canonical", "symlinked"])
+def test_deleting_a_child_output_removes_its_snapshot_like_a_parent_write(
+    tmp_path, monkeypatch, spelling
+):
+    """Review finding E-4: a child output's snapshot outlived its Artifact.
+
+    `publish_child_outputs` named the snapshot under the CAS's parent, which
+    `WorkspaceCAS` resolves; ArtifactManager names every other snapshot under
+    the data dir as configured, and its delete only unlinks a stale path that
+    lies lexically under that spelling. With the data dir reached through a
+    symlink, `DELETE /api/v1/artifacts/{aid}` answered 200 and left the
+    child's copy in artifact-versions/ -- no row named it, and it still held
+    the deleted bytes -- while the parent's own write in the same daemon was
+    removed.
+    """
+    data_dir = tmp_path / "data"
+    if spelling == "symlinked":
+        (tmp_path / "real").mkdir()
+        data_dir.symlink_to(tmp_path / "real", target_is_directory=True)
+        assert data_dir.resolve() != data_dir
+    child_bytes = b"gene,lfc\nTP53,2.5\n"
+    turns = _ScratchTurns(data_dir, monkeypatch)
+    try:
+        frame_id = turns.run(
+            child_bytes, direct=("direct_table.csv", "gene,lfc\nBRCA1,-1.0\n")
+        )
+        store = turns.runner.store
+        artifacts = {
+            item["filename"]: item
+            for item in store.list_artifacts({"root_frame_id": frame_id})
+        }
+        assert sorted(artifacts) == ["child_table.csv", "direct_table.csv"]
+        metas = {
+            name: store.version_meta(item["latest_version_id"])
+            for name, item in artifacts.items()
+        }
+        # The private-scratch publish: the child's frame, not the parent's.
+        assert metas["child_table.csv"]["frame_id"] != frame_id
+        assert metas["direct_table.csv"]["frame_id"] == frame_id
+        snapshots = {name: Path(meta["snapshot_path"]) for name, meta in metas.items()}
+        assert all(path.is_file() for path in snapshots.values())
+
+        for item in artifacts.values():
+            route = f"/api/v1/artifacts/{quote(item['artifact_id'], safe='')}"
+            status, body = turns.fetch(route, method="DELETE")
+            assert (status, json.loads(body)) == (200, {"ok": True})
+
+        # The parent's write: this daemon's delete does reach its snapshots.
+        assert not snapshots["direct_table.csv"].exists()
+        assert not snapshots["child_table.csv"].exists()
+        versions = data_dir / "artifact-versions"
+        assert [
+            entry.name
+            for entry in versions.iterdir()
+            if entry.is_file() and entry.read_bytes() == child_bytes
+        ] == []
+        # Both were named in the one spelling ArtifactManager deletes by.
+        assert snapshots["child_table.csv"].parent == versions
+        assert snapshots["direct_table.csv"].parent == versions
+    finally:
+        turns.close()
+
+
 def test_two_sessions_children_publishing_one_filename_keep_their_own_bytes(
     monkeypatch, tmp_path
 ):
@@ -533,6 +624,91 @@ def test_two_sessions_children_publishing_one_filename_keep_their_own_bytes(
     finally:
         for runner, *_rest in sessions.values():
             runner.close()
+
+
+def _symlinked_data_dir(tmp_path: Path) -> Config:
+    (tmp_path / "real").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "real", target_is_directory=True)
+    cfg = Config(data_dir=link, llm=LLMConfig(provider="deepseek", api_key="test-key"))
+    cfg.ensure_dirs()
+    return cfg
+
+
+@pytest.mark.stubbed_backend
+def test_a_child_output_snapshot_is_named_as_configured_from_the_audited_bytes(
+    monkeypatch, tmp_path
+):
+    """Review finding E-4 at the publish boundary, with the E-3 rule kept.
+
+    The snapshot is named under the data dir the runner was configured with
+    -- a symlink here -- the spelling ArtifactManager writes and deletes every
+    other snapshot by, not the CAS's resolved parent. It is still written
+    from the bytes the capture audited: every session's `child-0-1` shares the
+    child-scoped durable path, so it can be rewritten after this version
+    recorded its checksum and before its snapshot is taken.
+    """
+
+    def write_run(self, task):
+        (Path(self.workspace) / "result.txt").write_text("child-output", "utf-8")
+        return _submitted({"wrote": "result.txt"})
+
+    monkeypatch.setattr(loop_mod.Agent, "run", write_run)
+    cfg = _symlinked_data_dir(tmp_path)
+    store = get_store(cfg.db_path)
+    save_artifact = store.save_artifact
+
+    def save_then_rewrite(**fields):
+        record = save_artifact(**fields)
+        Path(fields["path"]).write_text("another session's bytes", "utf-8")
+        return record
+
+    monkeypatch.setattr(store, "save_artifact", save_then_rewrite)
+    parent = tmp_path / "parent-workspace"
+    parent.mkdir()
+    runner = DelegationRunner(
+        cfg,
+        parent_frame_id=store.new_frame(kind="turn", project_id="science"),
+        store=store,
+        workspace=str(parent),
+        private_scratch=True,
+        owner_instance_id="owner-configured-spelling",
+        runner_instance_id="runner-configured-spelling",
+    )
+    try:
+        result = runner({"request": "alpha", "name": "alpha"})
+    finally:
+        runner.close()
+
+    [ref] = result["artifact_refs"]
+    meta = store.version_meta(ref["version_id"])
+    assert Path(meta["snapshot_path"]).parent == cfg.data_dir / "artifact-versions"
+    reader = CompletionDeliveryService(store=store, data_dir=cfg.data_dir)
+    assert reader.read_verified_snapshot(meta) == b"child-output"
+
+
+def test_a_publish_given_no_data_dir_names_the_snapshot_under_the_cas_parent(
+    tmp_path,
+):
+    """A direct caller that passes no data dir keeps the CAS's parent."""
+    cfg = _symlinked_data_dir(tmp_path)
+    store = get_store(cfg.db_path)
+    root = store.new_frame(kind="turn", project_id="science")
+    scratch = prepare_child_scratch(
+        data_dir=cfg.data_dir,
+        root_frame_id=root,
+        child_id="child-0-1",
+        parent_workspace=None,
+    )
+    (scratch.directory / "result.txt").write_text("child-output", "utf-8")
+    [ref] = publish_child_outputs(
+        scratch, store=store, child_frame_id=None, root_frame_id=root
+    )
+    meta = store.version_meta(ref["version_id"])
+    assert Path(meta["snapshot_path"]).parent == (
+        Path(scratch.cas.root).parent / "artifact-versions"
+    )
+    assert Path(meta["snapshot_path"]).read_bytes() == b"child-output"
 
 
 def test_a_child_output_whose_snapshot_fails_is_reported_and_still_published(
