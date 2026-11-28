@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -986,6 +987,63 @@ def test_prov_resolve_path_hashes_an_unchanged_live_file_once(
         assert service.provenance_resolve_path(live) == first["version_id"]
         assert service.provenance_resolve_path(live) == first["version_id"]
         assert len(calls) == 3
+    finally:
+        store.close()
+
+
+def test_prov_resolve_path_rehashes_a_rewrite_whose_mtime_was_put_back(
+    tmp_path, monkeypatch, ctime_mode
+):
+    """Review finding C-7: the kernel-owned ctime in the memo key is load-bearing.
+
+    An mtime is caller-controlled: ``os.utime`` and ``shutil.copy2`` put it
+    back after replacing bytes, so a same-size rewrite in place keeps the
+    device, inode, size and mtime, and only the ctime moves. A memo keyed
+    without it answered with the old digest and tagged the read with a
+    version whose bytes the file no longer holds.
+    """
+
+    ctime_mode(authoritative=True)
+    _settled(monkeypatch)
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    source = workspace / "series.csv"
+    try:
+        source.write_bytes(b"t,y\n0,1\n")
+        first = service.save_artifact({"path": source.name})
+        live = str(source.resolve())
+        calls = _counted_live_hashes(monkeypatch)
+        for _ in range(2):
+            assert service.provenance_resolve_path(live) == first["version_id"]
+        # The digest is remembered, so a key that ignored the ctime would hit.
+        assert calls == [live]
+        before = os.stat(live)
+
+        # A rewrite within the timestamp tick of the last change can keep a
+        # coarse (Linux) ctime; rewrite again until it has moved.
+        deadline = time.monotonic() + 2.0
+        while True:
+            source.write_bytes(b"t,y\n0,2\n")
+            os.utime(live, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = os.stat(live)
+            if after.st_ctime_ns != before.st_ctime_ns:
+                break
+            if time.monotonic() >= deadline:
+                pytest.skip(
+                    "this filesystem did not move the ctime of a same-size "
+                    "rewrite within 2 s, so there is no change for the key to see"
+                )
+            time.sleep(0.01)
+        assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+            before.st_dev,
+            before.st_ino,
+            before.st_size,
+            before.st_mtime_ns,
+        )
+
+        assert service.provenance_resolve_path(live) is None
+        assert len(calls) == 2
     finally:
         store.close()
 
