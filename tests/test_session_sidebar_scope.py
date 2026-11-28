@@ -241,6 +241,33 @@ def test_a_finished_turn_leaves_the_running_page(crowded):
     assert crowded.get("/frames?running=1") == EMPTY_PAGE
 
 
+def test_a_session_whose_only_activity_is_a_running_cell_stays_hidden(crowded):
+    """The hidden-session rule holds on the running page too (the owner's
+    report keeps it), and a Cell is use only once it is recorded, which is
+    when it finishes. So a new session whose first activity is a manual
+    Notebook Cell, queued as `submit_repl` queues one, is on neither page
+    until that Cell is recorded -- as docs/webapp-api.md now says."""
+    quiet = crowded.ids["quiet"]
+    fresh = crowded.runner.create_session(quiet)
+    _live_turn(crowded.runner, fresh)
+    assert fresh in crowded.runner.running_frames()
+    history = f"/frames?limit=50&project_id={quiet}"
+    assert crowded.get("/frames?running=1&limit=50") == EMPTY_PAGE
+    assert fresh not in {f["id"] for f in crowded.get(history)["frames"]}
+
+    crowded.runner.store.log_cell(
+        frame_id=fresh,
+        root_frame_id=fresh,
+        project_id=quiet,
+        code="1 + 1",
+        result={"stdout": "2", "error": None},
+        origin="user",
+    )
+    (row,) = crowded.get("/frames?running=1&limit=50")["frames"]
+    assert row["id"] == fresh and row["running"] is True
+    assert fresh in {f["id"] for f in crowded.get(history)["frames"]}
+
+
 @pytest.mark.parametrize("page_size", [1, 2, 3])
 def test_running_sessions_sharing_a_timestamp_are_each_listed_once(crowded, page_size):
     live = [*crowded.quiet, *crowded.busy[:2], *crowded.busy[-2:]]
@@ -300,11 +327,28 @@ def test_running_off_is_the_history_page(crowded, flag):
     )
 
 
-@pytest.mark.parametrize("flag", ["2", "on", "TRUE", "no", "running", "1 "])
-def test_a_misspelt_running_flag_is_refused_not_ignored(crowded, flag):
+@pytest.mark.parametrize(
+    "query",
+    [
+        *(
+            f"running={quote(flag)}"
+            for flag in ["2", "on", "TRUE", "no", "running", "1 "]
+        ),
+        # Empty and bare: dropped by the route's shared query parse, they read
+        # as no flag, so the history page answered.
+        "running=",
+        "running",
+        # Repeated: only the first value was checked.
+        "running=1&running=bogus",
+        "running=bogus&running=1",
+        "running=1&running=1",
+    ],
+)
+def test_a_misspelt_running_flag_is_refused_not_ignored(crowded, query):
     """Ignored, a typo answers with the whole history page and the client
     trusts it as the filtered one."""
-    code, body = crowded.call(f"/frames?running={quote(flag)}&limit=5")
+    _live_turn(crowded.runner, crowded.quiet[0])
+    code, body = crowded.call(f"/frames?{query}&limit=5")
     assert code == 400, body
     assert body["code"] == "invalid_running"
 

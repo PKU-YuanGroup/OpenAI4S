@@ -2,6 +2,9 @@
  * The dashboard's session lists (Running, Recent) and the example CTA shown
  * when there are no sessions yet.
  */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type FakeEl = {
@@ -426,6 +429,8 @@ describe("the Running list is its own read", () => {
   }
   const runningTitles = () => byClass(dom["#dash-running"], "run-title").map((n) => n.text);
   const recentNames = () => byClass(dom["#dash-sessions"], "d-name").map((n) => n.text);
+  const badges = () =>
+    byClass(dom["#dash-projects"], "d-run").map((n) => n.children.map((c) => c.text).join(""));
   const paths = () => vi.mocked(api).mock.calls.map(([path]) => String(path));
   const runningReads = () => paths().filter((p) => p.startsWith("/frames?running=1"));
   const historyReads = () => paths().filter((p) => p === "/frames?limit=50");
@@ -502,6 +507,27 @@ describe("the Running list is its own read", () => {
     expect(byClass(dom["#dash-running"], "run-card")[0]!.title).toBe(approvalCopy("badgeTip"));
   });
 
+  it("draws that approval badge as a call to act, not the running spinner", async () => {
+    running = () => PAGE([{ ...OLD, awaiting_approval: true }]);
+    await loadDashboard();
+    const [badge] = byClass(dom["#dash-running"], "run-badge approval");
+    expect(badge!.children.map((n) => n.cls)).toContain("run-dot");
+    // No rule matched `.run-badge.approval`: the card kept the running
+    // colours and the spinning dot, so only the word said it waits for you.
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../../../../openai4s/server/webui/style.css"),
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = (selector: string) =>
+      [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter((m) => m[1]!.split(",").some((s) => s.trim() === selector))
+        .flatMap((m) => m[2]!.split(";").map((d) => d.trim()));
+    expect(rule(".run-card .run-badge.approval")).toContain("color:var(--warn-text)");
+    const dot = rule(".run-card .run-badge.approval .run-dot");
+    expect(dot).toContain("animation:none");
+    expect(dot).toContain("background:var(--warn)");
+  });
+
   it("keeps the last confirmed list with a notice and Retry when a refresh fails", async () => {
     await loadDashboard();
     running = () => {
@@ -540,6 +566,51 @@ describe("the Running list is its own read", () => {
     await loadDashboard();
     expect(dom["#dash-running"]!.classList.contains("hidden")).toBe(true);
     expect(texts(dom["#dash-running"])).toEqual([]);
+  });
+
+  // The first running read failed, so what runs came from the history rows'
+  // own flag. The next read that answered listed nothing, and "never read"
+  // and "read, nothing runs" had the same key: X kept its project badge and
+  // was in neither Running nor Recent until the page was reloaded.
+  it.each([
+    ["the next poll", () => void refreshDashRunning()],
+    ["Retry", () => byClass(dom["#dash-running"], "outline-btn small")[0]!.onclick!()],
+  ])("ends the history-flag fallback at the first running read that answers, even an empty one (%s)", async (_label, reread) => {
+    const harness = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(((path: string, init?: RequestInit) =>
+      path.startsWith("/projects")
+        ? Promise.resolve({ projects: [{ project_id: "p1", name: "alpha lab" }], total: 1 })
+        : harness(path, init)) as never);
+    const X = { id: "f-x", project_id: "p1", name: "X fit", running: true, message_count: 2, updated_at: "2026-11-18T08:00:00Z" };
+    const Y = { id: "f-y", project_id: "p1", name: "Y fit", message_count: 2, updated_at: "2026-11-18T07:00:00Z" };
+    history = () => PAGE([X, Y]);
+    running = () => {
+      throw new Error("daemon busy");
+    };
+    await loadDashboard();
+    expect(runningTitles()).toEqual(["X fit"]);
+    expect(texts(dom["#dash-running"])).toContain(dashCopy("dash.running.error"));
+    expect(badges()).toEqual(["1"]);
+    expect(recentNames()).toEqual(["Y fit"]);
+
+    // X's turn ended; the read that answers lists nothing running.
+    running = () => PAGE([]);
+    const fresh = deferred<unknown>();
+    history = () => fresh.promise;
+    vi.mocked(api).mockClear();
+    reread();
+    // Running, its count, the badge and Recent follow it before the history read lands...
+    await vi.waitFor(() => expect(historyReads()).toHaveLength(1));
+    expect(runningTitles()).toEqual([]);
+    expect(dom["#dash-running"]!.classList.contains("hidden")).toBe(true);
+    expect(dom["#dash-running-count"]!.classList.contains("hidden")).toBe(true);
+    expect(badges()).toEqual([]);
+    expect(recentNames()).toEqual(["X fit", "Y fit"]);
+    // ...and the history read again repaints X as its turn left it.
+    fresh.resolve(PAGE([{ ...X, running: false, status: "done" }, Y]));
+    await vi.waitFor(() => expect(byClass(dom["#dash-sessions"], "d-dot done")).toHaveLength(1));
+    expect(recentNames()).toEqual(["X fit", "Y fit"]);
+    expect(badges()).toEqual([]);
   });
 
   it("shows only running rows from a daemon that ignores running=1", async () => {

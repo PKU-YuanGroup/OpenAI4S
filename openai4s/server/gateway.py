@@ -18542,12 +18542,27 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # `running=1` lists only sessions with a live turn (P1-1:
                     # the home page's Running list). Strict: a misspelt flag
                     # answered with the whole history page, which the client
-                    # would then trust as the filtered one.
-                    flag = (q.get("running") or ["0"])[0]
+                    # would then trust as the filtered one. Read with blank
+                    # values kept: `q` drops a bare `running` and an empty
+                    # `running=`, and only the first of repeated values was
+                    # checked, so each of those answered with the history page.
+                    # A handler driven with no request line (the contract
+                    # capture calls `_api` with only `_query` stubbed) has no
+                    # raw query, so it reads `q`.
+                    request_path = getattr(self, "path", None)
+                    flags = (
+                        parse_qs(
+                            urlparse(request_path).query, keep_blank_values=True
+                        ).get("running")
+                        if request_path is not None
+                        else q.get("running")
+                    ) or ["0"]
+                    # Given more than once, the flag has no one answer.
+                    flag = flags[0] if len(flags) == 1 else ""
                     if flag not in ("1", "true", "yes", "0", "false"):
                         raise GatewayError(
                             400,
-                            "running must be 1, true, yes, 0 or false",
+                            "running must be given once, as 1, true, yes, 0 or false",
                             "invalid_running",
                         )
                     running = runner.running_frames()  # scan jobs ONCE, not per row
