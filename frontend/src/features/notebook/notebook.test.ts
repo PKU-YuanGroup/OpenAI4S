@@ -2512,4 +2512,43 @@ describe("P0-2 manual Cell submission receipts", () => {
     expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
     expect(receiptReads()).toHaveLength(2);
   });
+
+  it("another key's re-ask sweep that finds it accepted while the first read is still out lets go of the code, once (B2-8)", async () => {
+    // Another tab's key, just minted and not yet claimed: re-asked quietly
+    // every 3 s, without holding the REPL.
+    const other = "e".repeat(32);
+    rememberReplReceipt("frame-1", other);
+    let reads = 0;
+    let loseFirstRead: () => void = () => undefined;
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: (call) => {
+        if (call.path.endsWith(other)) throw httpError(404);
+        reads += 1;
+        if (reads > 1) return acceptedLate();
+        return new Promise((_resolve, reject) => {
+          loseFirstRead = () => reject(new TypeError("Failed to fetch"));
+        });
+      },
+      "/execution-queue": () => ({ owner: { execution_id: "repl-late" }, queue: [] }),
+    });
+    await reconcileReplReceipts("frame-1");
+    expect(replBusy.value).toBe(false);
+    const released = vi.fn();
+    const run = executeNotebookCode("x = 1", "python", released);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toBe(1);
+    // The other key's sweep comes due and asks every key of the session it
+    // watches, this one too, while its own first read is still out.
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(reads).toBe(2);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+    expect(released).toHaveBeenCalledTimes(1);
+    loseFirstRead();
+    expect(await run).toBe(false);
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(posts()).toHaveLength(1);
+  });
 });
