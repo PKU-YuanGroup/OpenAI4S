@@ -1296,6 +1296,62 @@ def test_the_compute_doc_claims_no_more_than_the_allowlist_keeps_out():
     assert env == {"PATH": os.defpath, "HTTPS_PROXY": _PROXY}
 
 
+def test_the_agent_guide_summarises_every_name_the_helper_is_execd_with():
+    """CLAUDE.md (AGENTS.md is a symlink to it) sums the list up in one
+    parenthetical, then says a daemon variable outside "that list" never
+    reaches the helper. When the list gained the docker credential helpers'
+    names the summary still stopped at `DOCKER_*`, so an agent reading it
+    concluded the session bus, the display, gpg and WSL interop never reach
+    the helper's docker children. Every listed name has to fall under a term
+    the summary uses, and a name with no term here has to be spelled out."""
+    from openai4s.compute import manager as manager_module
+
+    guide = " ".join(
+        (Path(__file__).resolve().parents[1] / "CLAUDE.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+    marker = "(`_HELPER_ENV_ALLOWLIST` in `compute/manager.py`:"
+    assert marker in guide, "CLAUDE.md lost its summary of the helper allowlist"
+    summary = guide.split(marker, 1)[1].split("with every deny rule", 1)[0]
+
+    def term(name: str) -> str:
+        if name.startswith(("LANG", "LC_")):
+            return "locale"
+        if name.lower().endswith("_proxy"):
+            return "proxies in both spellings"
+        if name.startswith("DOCKER_CONTENT_TRUST"):
+            return "content trust"
+        if name.startswith("DOCKER_"):
+            return "`DOCKER_*`"
+        if name.startswith("WSL_"):
+            return "WSL-interop"
+        return {
+            "USER": "identity",
+            "LOGNAME": "identity",
+            "TMPDIR": "temp dirs",
+            "TMP": "temp dirs",
+            "TEMP": "temp dirs",
+            "SSL_CERT_FILE": "CA bundles",
+            "SSL_CERT_DIR": "CA bundles",
+            "REQUESTS_CA_BUNDLE": "CA bundles",
+            "CURL_CA_BUNDLE": "CA bundles",
+            "XDG_RUNTIME_DIR": "session-bus",
+            "DBUS_SESSION_BUS_ADDRESS": "session-bus",
+            "DISPLAY": "display",
+            "WAYLAND_DISPLAY": "display",
+            "XAUTHORITY": "display",
+            "GNUPGHOME": "gpg",
+        }.get(name, name)
+
+    missing = sorted(
+        name
+        for name in manager_module._HELPER_ENV_ALLOWLIST
+        if term(name) not in summary
+    )
+    assert not missing, f"CLAUDE.md's helper allowlist summary leaves out {missing}"
+
+
 def _wrap_marked(argv, stage, **_kw):
     """A stand-in boundary that marks the argv, so a spawn says which it was."""
     return ["synthetic-wrapper", *argv]
