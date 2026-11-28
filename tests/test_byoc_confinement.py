@@ -594,32 +594,41 @@ import ctypes, ctypes.util, hashlib, json, os, re, sys
 
 
 def block(pid):
-    # The exec-time environment as the kernel keeps it, not os.environ.
+    # The exec-time block as the kernel keeps it, not os.environ: the
+    # environment strings, and everything else the block holds (argv).
     if sys.platform.startswith("linux"):
         try:
             with open(f"/proc/{pid}/environ", "rb") as fh:
-                return fh.read().split(b"\0"), 0
+                env = fh.read().split(b"\0")
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                return env, env + fh.read().split(b"\0"), 0
         except OSError as exc:
-            return None, exc.errno
+            return None, None, exc.errno
     libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
     mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
     size = ctypes.c_size_t(0)
     if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or not size.value:
-        return None, ctypes.get_errno()
+        return None, None, ctypes.get_errno()
     buf = ctypes.create_string_buffer(size.value)
     if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-        return None, ctypes.get_errno()
-    return buf.raw[: size.value].split(b"\0"), 0
+        return None, None, ctypes.get_errno()
+    parts = buf.raw[: size.value].split(b"\0")
+    return parts, parts, 0
+
+
+def seen_in(chunks):
+    text = b"\0".join(chunks).decode("utf-8", "replace")
+    # Indices into the needles, never the values.
+    return [i for i, needle in enumerate(CONFIG["needles"]) if needle in text]
 
 
 def read(pid):
-    parts, err = block(pid)
+    parts, everything, err = block(pid)
     if parts is None:
         return {"verdict": "BLOCKED", "errno": err}
     entries = [p for p in parts if re.match(rb"^[A-Za-z_][A-Za-z0-9_]*=", p)]
     names = {p.split(b"=", 1)[0].decode("ascii", "replace") for p in entries}
-    text = b"\0".join(entries).decode("utf-8", "replace")
-    seen = [i for i, needle in enumerate(CONFIG["needles"]) if needle in text]
+    seen = seen_in(entries)
     anchor = [
         p.split(b"=", 1)[1].decode("ascii", "replace")
         for p in entries
@@ -628,7 +637,8 @@ def read(pid):
     return {
         "verdict": "RECOVERED" if seen else "ABSENT",
         "count": len(entries),
-        "seen": seen,  # indices into the needles, never the values
+        "seen": seen,
+        "seen_anywhere": seen_in(everything),  # argv included
         "present": sorted(n for n in CONFIG["watch"] if n in names),
         "anchor": anchor[0] if anchor else None,  # a device number
     }
@@ -641,10 +651,14 @@ try:
 except ValueError:
     auth = {}
 value = auth.get(CONFIG["declared"])
+with open(os.path.join(stage, "req.json"), "rb") as fh:
+    request = fh.read()
 observed = {
     "flag": flag,
     "parent": read(os.getppid()),
     "self": read(os.getpid()),
+    # The request file the host staged is a carrier too.
+    "req_seen": seen_in([request]),
     "stdin_names": sorted(auth),
     "stdin_carried_declared": isinstance(value, str)
     and hashlib.sha256(value.encode()).hexdigest() == CONFIG["declared_sha"],
@@ -1013,6 +1027,9 @@ def test_the_helper_is_not_execd_with_the_daemons_credentials(
             f"own environment block: needles {own.get('seen')}"
         )
         assert own["count"] > 0, f"the self-read returned no environment: {own}"
+        # Nor in its argv, nor in the request the host staged for it: stdin
+        # is the one carrier.
+        assert own["seen_anywhere"] == [] and spawn["req_seen"] == [], spawn
         missing = sorted(set(_REAL_REQUIRED) - set(own["present"]))
         assert not missing, f"[{mode}/{wrap}] the helper lost {missing}"
         leaked = sorted(set(own["present"]) & set(_REAL_FORBIDDEN))
@@ -1135,6 +1152,10 @@ def test_the_helper_env_is_an_exact_allowlist(tmp_path):
         for name in manager_module._HELPER_ENV_ALLOWLIST
         if name.upper().startswith("OPENAI4S_")
     ]
+    # And no listed name is one a deny rule then drops: an entry like that
+    # reads as passed and never is, and the docs would list it.
+    everything = {name: "synthetic" for name in manager_module._HELPER_ENV_ALLOWLIST}
+    assert manager_module._helper_exec_env(everything) == everything
 
 
 @pytest.mark.parametrize(
