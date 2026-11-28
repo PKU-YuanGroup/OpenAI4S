@@ -9,9 +9,14 @@
 import { LANG } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { $, el } from "../messages/dom";
+import { executionPosition } from "../receipts/receipts";
 import { api } from "../sessions/api";
 import { hint } from "../sessions/chrome";
 import { callLane } from "./host";
+
+// Moved to the neutral receipts module (P0-2), so the Notebook can share them
+// without importing this file; re-exported for every existing caller.
+export { executionPosition, mintClientRequestId } from "../receipts/receipts";
 
 export const ADMISSION_LEGACY_KEY = (fid: string): string =>
   "openai4s.admission." + fid;
@@ -250,22 +255,6 @@ export function receiptCopy(key: keyof (typeof RECEIPT_COPY)["en"], arg = ""): s
   return RECEIPT_COPY[LANG === "zh" ? "zh" : "en"][key].split("{0}").join(arg);
 }
 
-/**
- * 128 bits from the platform CSPRNG as 32 lowercase hex characters -- the one
- * shape the server accepts. Throws rather than fall back: a weak id is a key
- * another send can collide with, and a collision answers one message with
- * another's receipt.
- */
-export function mintClientRequestId(): string {
-  const cryptoObj = (globalThis as { crypto?: Crypto }).crypto;
-  if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
-    throw new Error("a submission receipt requires crypto.getRandomValues");
-  }
-  const bytes = new Uint8Array(16);
-  cryptoObj.getRandomValues(bytes);
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 /** One independent key per send, stamped with its mint time: `{frame, id, time}`. */
 export function rememberMessageReceipt(fid: string, id: string): void {
   try {
@@ -334,18 +323,6 @@ export type ReceiptOutcome =
       reason: "pending" | "indeterminate" | "not_found" | "unavailable" | "offline";
       record?: ReceiptRecord;
     };
-
-/** Where an execution stands in a session snapshot: 0 running, n queued, null absent. */
-export function executionPosition(snapshot: unknown, executionId: unknown): number | null {
-  if (!executionId || !snapshot || typeof snapshot !== "object") return null;
-  const snap = snapshot as { owner?: { execution_id?: unknown } | null; queue?: unknown };
-  if (snap.owner && snap.owner.execution_id === executionId) return 0;
-  const queue = Array.isArray(snap.queue) ? (snap.queue as Array<Record<string, unknown>>) : [];
-  const item = queue.find((row) => row && row.execution_id === executionId);
-  if (!item) return null;
-  const position = Number(item.queue_position);
-  return Number.isFinite(position) && position > 0 ? position : 1;
-}
 
 /**
  * Ask once. Read-only: a receipt is never a reason to send again. An accepted

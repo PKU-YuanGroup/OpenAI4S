@@ -148,6 +148,10 @@ from openai4s.storage.permissions import PermissionRuleRepository
 from openai4s.storage.permissions import perm_match as _perm_match
 from openai4s.storage.plans import PlanRepository
 from openai4s.storage.recovery import RecoveryJournalRepository
+from openai4s.storage.repl_admissions import (
+    ReplAdmissionRepository,
+    create_repl_admissions_schema,
+)
 from openai4s.storage.rl import (
     RLRepository,
     create_rl_budget_schema,
@@ -815,6 +819,8 @@ QUERY_DENYLIST = frozenset(
         # that submitted, through its own route; a cell selecting them would
         # read every member's correlation ids and request digests.
         "message_admissions",
+        # Manual Notebook Cell submission receipts, for the same reason.
+        "repl_admissions",
         # Local dataset verification authority is never agent working data.
         "dataset_verification_receipts",
         "skill_blobs",
@@ -1461,6 +1467,11 @@ class Store:
             self._lock,
             clock_ms=lambda: _now_ms(),
         )
+        self._repl_admissions = ReplAdmissionRepository(
+            self._conn,
+            self._lock,
+            clock_ms=lambda: _now_ms(),
+        )
         self._shares = SharesRepository(
             self._conn,
             self._lock,
@@ -1773,6 +1784,7 @@ class Store:
                         self._apply_execution_log_inlined_script,
                     ),
                     45: ("message_admissions", self._apply_message_admissions),
+                    46: ("repl_admissions", self._apply_repl_admissions),
                 },
             )
             if report["migrated"]:
@@ -1822,6 +1834,15 @@ class Store:
         or rewritten.
         """
         create_message_admissions_schema(conn)
+
+    def _apply_repl_admissions(self, conn: sqlite3.Connection) -> None:
+        """Version 46: submission receipts for manual Notebook Cells.
+
+        Additive: one new, empty table and its index. A client that sends no
+        `client_request_id` never writes a row, and no existing row is read
+        or rewritten.
+        """
+        create_repl_admissions_schema(conn)
 
     def _apply_execution_log_inlined_script(self, conn: sqlite3.Connection) -> None:
         """Version 44: the script a run-this-file Cell executed, kept with it.
@@ -2793,6 +2814,11 @@ class Store:
     def message_admissions(self) -> MessageAdmissionRepository:
         """Plain-message submission receipts, keyed by root + initiator + id."""
         return self._message_admissions
+
+    @property
+    def repl_admissions(self) -> ReplAdmissionRepository:
+        """Manual Notebook Cell submission receipts, keyed like messages'."""
+        return self._repl_admissions
 
     @property
     def rl(self) -> RLRepository:

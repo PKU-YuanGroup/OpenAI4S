@@ -545,6 +545,13 @@ class SessionDeletionRepository:
                 f"root_frame_id IN {self._marks(roots)}",
                 roots,
             )
+            # Manual Cell receipts are keyed the same way, so the same scope.
+            self._delete_counted(
+                deleted_rows,
+                "repl_admissions",
+                f"root_frame_id IN {self._marks(roots)}",
+                roots,
+            )
         if frames:
             frame_where = f"frame_id IN {self._marks(frames)}"
             for table in (

@@ -830,3 +830,1285 @@ def test_the_kernel_route_reports_the_r_slot_of_an_r_only_session(tmp_path):
         }
     finally:
         later.close()
+
+
+# --------------------------------------------------------------------------
+# P0-2: manual Cell submission receipts -- the repository
+#
+# The key, the states and the reading rules are the plain-message receipts'
+# (tests/test_followup_admission.py pins those); what is pinned here is what
+# differs: the frozen language and branch, the correlation a refusal takes
+# back, and the one-shot Cell link that is exact evidence the Cell started.
+# --------------------------------------------------------------------------
+
+from openai4s.storage import message_admissions as _message_receipts  # noqa: E402
+from openai4s.storage import repl_admissions as repl_receipts  # noqa: E402
+
+
+def _crid(seed: str) -> str:
+    """A well-formed client id, distinct per test."""
+    import hashlib
+
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
+
+
+def _repl_repo(tmp_path):
+    from openai4s.store import get_store
+
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    fid = store.new_frame(kind="turn", project_id="proj-kernel", status="ready")
+    return store, store.repl_admissions, fid
+
+
+def _claim(repo, fid, crid, *, daemon="d1", branch=None, language="python", code="1"):
+    return repo.claim(
+        root_frame_id=fid,
+        initiator="",
+        client_request_id=crid,
+        request_digest=repl_receipts.request_digest(code=code, language=language),
+        language=language,
+        branch_id=branch or fid,
+        daemon_instance=daemon,
+    )
+
+
+def test_a_repl_receipt_is_claimed_once_with_its_language_and_branch_frozen(tmp_path):
+    store, repo, fid = _repl_repo(tmp_path)
+    try:
+        crid = _crid("claim-once")
+        created, row = _claim(repo, fid, crid, branch="branch-a", code="x = 1")
+        assert created and row["state"] == "pending"
+        assert row["language"] == "python" and row["branch_id"] == "branch-a"
+        # A second claim -- another language, branch and daemon -- changes nothing.
+        again, row2 = _claim(
+            repo, fid, crid, daemon="d2", branch="branch-b", language="r", code="y"
+        )
+        assert not again
+        assert row2["request_digest"] == row["request_digest"]
+        assert (row2["language"], row2["branch_id"], row2["daemon_instance"]) == (
+            "python",
+            "branch-a",
+            "d1",
+        )
+    finally:
+        store.close()
+
+
+def test_a_repl_receipt_only_moves_out_of_pending_and_a_refusal_takes_its_ids(
+    tmp_path,
+):
+    store, repo, fid = _repl_repo(tmp_path)
+    try:
+        key = {"root_frame_id": fid, "initiator": "", "client_request_id": _crid("cas")}
+        _claim(repo, fid, key["client_request_id"])
+        assert repo.correlate(**key, job_id="job-1", execution_id="repl-1")
+        # Once only: a correlated row is not re-pointed.
+        assert not repo.correlate(**key, job_id="job-2", execution_id="repl-2")
+        assert not repo.accept(**key, job_id="job-2")
+        assert repo.accept(**key, job_id="job-1")
+        assert not repo.refuse(**key, code="late", status=500)
+        assert not repo.accept(**key, job_id="job-1")
+        row = repo.get(**key)
+        assert row["state"] == "accepted" and row["execution_id"] == "repl-1"
+
+        refused = {**key, "client_request_id": _crid("refused")}
+        _claim(repo, fid, refused["client_request_id"], branch="branch-a")
+        assert repo.correlate(**refused, job_id="job-3", execution_id="repl-3")
+        assert repo.refuse(**refused, code="worker_not_started", status=500)
+        row = repo.get(**refused)
+        assert row["state"] == "refused"
+        assert row["job_id"] is None and row["execution_id"] is None, row
+        assert row["producing_cell_id"] is None
+        assert (row["refusal_code"], row["refusal_status"]) == (
+            "worker_not_started",
+            500,
+        )
+        # What was asked stays: the language and the branch it was frozen to.
+        assert row["language"] == "python" and row["branch_id"] == "branch-a"
+        assert not repo.correlate(**refused, job_id="job-4", execution_id="repl-4")
+    finally:
+        store.close()
+
+
+def test_the_cell_link_is_written_once_and_never_on_a_refused_or_foreign_row(
+    tmp_path,
+):
+    store, repo, fid = _repl_repo(tmp_path)
+    try:
+        other = store.new_frame(kind="turn", project_id="proj-kernel", status="ready")
+        key = {
+            "root_frame_id": fid,
+            "initiator": "",
+            "client_request_id": _crid("link"),
+        }
+        _claim(repo, fid, key["client_request_id"])
+        assert repo.correlate(**key, job_id="job-1", execution_id="repl-link")
+        # Another session's Cell with the same execution id matches nothing.
+        assert not repo.link_cell(
+            root_frame_id=other, execution_id="repl-link", producing_cell_id="c-x"
+        )
+        assert repo.link_cell(
+            root_frame_id=fid, execution_id="repl-link", producing_cell_id="c-1"
+        )
+        # A second Cell on the same ticket does not re-point it.
+        assert not repo.link_cell(
+            root_frame_id=fid, execution_id="repl-link", producing_cell_id="c-2"
+        )
+        assert repo.get(**key)["producing_cell_id"] == "c-1"
+        # A legacy ticket has no receipt at all.
+        assert not repo.link_cell(
+            root_frame_id=fid, execution_id="repl-legacy", producing_cell_id="c-3"
+        )
+
+        refused = {**key, "client_request_id": _crid("link-refused")}
+        _claim(repo, fid, refused["client_request_id"])
+        assert repo.correlate(**refused, job_id="job-2", execution_id="repl-gone")
+        assert repo.refuse(**refused, code="worker_not_started", status=500)
+        assert not repo.link_cell(
+            root_frame_id=fid, execution_id="repl-gone", producing_cell_id="c-4"
+        )
+        assert repo.get(**refused)["producing_cell_id"] is None
+    finally:
+        store.close()
+
+
+def test_a_linked_cell_is_exact_evidence_the_cell_started_across_a_restart():
+    """A previous daemon's `pending` row with a ticket is `indeterminate` for
+    a message. For a Cell the link is written inside the admitted lease, so
+    the same row carrying one started -- `accepted`, not a shrug."""
+    base = {
+        "state": "pending",
+        "daemon_instance": "daemon-before-the-restart",
+        "job_id": "job-1",
+        "execution_id": "repl-1",
+        "producing_cell_id": None,
+        "refusal_code": None,
+    }
+    now = {"current_instance": "daemon-after-the-restart"}
+    assert repl_receipts.repl_effective_state(base, **now) == ("indeterminate", None)
+    assert repl_receipts.repl_effective_state(
+        {**base, "producing_cell_id": "c-1"}, **now
+    ) == ("accepted", None)
+    assert repl_receipts.repl_effective_state({**base, "job_id": None}, **now) == (
+        "refused",
+        repl_receipts.NOT_STARTED_CODE,
+    )
+    # This daemon's own row, mid-claim; and this daemon's record of a start.
+    mine = {"current_instance": "daemon-before-the-restart"}
+    assert repl_receipts.repl_effective_state(base, **mine) == ("pending", None)
+    assert repl_receipts.repl_effective_state(
+        base, **mine, local={"phase": repl_receipts.LocalOutcomes.STARTED}
+    ) == ("accepted", None)
+    # Terminal rows pass through untouched.
+    assert repl_receipts.repl_effective_state(
+        {**base, "state": "refused", "refusal_code": "queue_full"}, **now
+    ) == ("refused", "queue_full")
+    # The same reading as messages wherever the Cell link is absent.
+    assert repl_receipts.effective_state is _message_receipts.effective_state
+
+
+def test_the_repl_receipt_repository_bounds_what_a_row_may_hold(tmp_path):
+    store, repo, fid = _repl_repo(tmp_path)
+    try:
+        for bad in ("Z" * 32, "a" * 31, "a" * 33):
+            with pytest.raises(ValueError):
+                _claim(repo, fid, bad)
+        with pytest.raises(ValueError):
+            repo.claim(
+                root_frame_id=fid,
+                initiator="u" * 129,
+                client_request_id=_crid("bound"),
+                request_digest="a" * 64,
+                language="python",
+                branch_id=fid,
+                daemon_instance="d",
+            )
+        for field, value in (("language", "julia"), ("branch_id", "")):
+            fields = {"language": "python", "branch_id": fid, field: value}
+            with pytest.raises(ValueError):
+                repo.claim(
+                    root_frame_id=fid,
+                    initiator="",
+                    client_request_id=_crid("bound"),
+                    request_digest="a" * 64,
+                    daemon_instance="d",
+                    **fields,
+                )
+        key = {
+            "root_frame_id": fid,
+            "initiator": "",
+            "client_request_id": _crid("bound"),
+        }
+        _claim(repo, fid, key["client_request_id"])
+        with pytest.raises(ValueError):
+            repo.correlate(**key, job_id="j" * 129, execution_id="e")
+        with pytest.raises(ValueError):
+            repo.correlate(**key, job_id="j", execution_id="")
+        assert repo.refuse(**key, code="c" * 500, status=400)
+        assert len(repo.get(**key)["refusal_code"]) == repl_receipts.MAX_CODE_CHARS
+    finally:
+        store.close()
+
+
+def test_the_repl_digest_is_over_the_code_exactly_and_the_language():
+    digest = repl_receipts.request_digest(code="x = 1\n", language="python")
+    assert digest == repl_receipts.request_digest(code="x = 1\n", language="python")
+    # Whitespace is meaning in Python: a changed indent is different code.
+    assert digest != repl_receipts.request_digest(code="x = 1", language="python")
+    assert digest != repl_receipts.request_digest(code=" x = 1\n", language="python")
+    assert digest != repl_receipts.request_digest(code="x = 1\n", language="r")
+    assert len(digest) == 64
+    with pytest.raises(ValueError):
+        repl_receipts.request_digest(code=1, language="python")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        repl_receipts.request_digest(code="1", language="Python")
+
+
+def test_a_repl_receipt_is_not_agent_readable(tmp_path):
+    store, _repo, _fid = _repl_repo(tmp_path)
+    try:
+        with pytest.raises(PermissionError):
+            store.query("SELECT * FROM repl_admissions")
+    finally:
+        store.close()
+
+
+def test_repl_receipts_go_with_their_session_and_with_their_project(tmp_path):
+    runner, _handler, _fid = _setup(tmp_path)
+    try:
+        store = runner.store
+        repo = store.repl_admissions
+        store.create_project(name="doomed", description="", context="")
+        store.create_project(name="kept", description="", context="")
+        projects = {p["name"]: p["project_id"] for p in store.list_projects()}
+        first = runner.create_session(projects["doomed"])
+        second = runner.create_session(projects["doomed"])
+        survivor = runner.create_session(projects["kept"])
+        for fid in (first, second, survivor):
+            _claim(repo, fid, _crid("cascade-" + fid))
+
+        def _rows(fid):
+            return store._conn.execute(
+                "SELECT COUNT(*) FROM repl_admissions WHERE root_frame_id=?", (fid,)
+            ).fetchone()[0]
+
+        runner.delete_session(first)
+        assert _rows(first) == 0 and _rows(second) == 1
+        runner.delete_project(projects["doomed"])
+        assert _rows(second) == 0
+        assert _rows(survivor) == 1, "another project's receipt was deleted"
+    finally:
+        runner.close()
+
+
+# --------------------------------------------------------------------------
+# P0-2: manual Cell submission receipts -- the routes
+#
+# Everything here drives the real Handler through `_route`, because every
+# defect a receipt exists for is a gap between what `submit_repl` did and
+# what the route reported. Accepted Cells are kept queued behind a held
+# lifecycle ticket (and drained before it is released) unless a test is
+# about the Cell running, so no kernel starts by accident.
+# --------------------------------------------------------------------------
+
+import json  # noqa: E402
+import re  # noqa: E402
+import sqlite3  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+from openai4s.server import local_auth  # noqa: E402
+
+
+class _ReplClient:
+    """The real Handler with only its byte sink replaced."""
+
+    def __init__(self, tmp_path):
+        self.cfg = Config(
+            data_dir=tmp_path, llm=LLMConfig(provider="deepseek", api_key="test-key")
+        )
+        self.cfg.notebook_repl = True
+        self.runner = gateway_mod.SessionRunner(
+            self.cfg, _Hub(), start_idle_sweeper=False
+        )
+        self.store = self.runner.store
+        self.store.create_project(name="p", description="", context="")
+        self.project_id = self.store.list_projects()[0]["project_id"]
+        self.frame_id = self.runner.create_session(self.project_id)
+        self._handler_class = gateway_mod.make_handler(self.cfg, _Hub(), self.runner)
+        self._token = local_auth.read_token(tmp_path) or ""
+
+    def call(self, method, path, body=None):
+        handler = object.__new__(self._handler_class)
+        handler._correlation_id = "req-repl"
+        sent: dict = {}
+
+        def _send(code, payload, ctype, extra=None, security=None):
+            sent["code"] = code
+            sent["body"] = json.loads(payload.decode("utf-8")) if payload else None
+
+        handler._send = _send
+        handler.command = method
+        handler.path = f"/api/v1{path}"
+        handler.headers = {
+            "Content-Length": "0",
+            local_auth.TOKEN_HEADER: self._token,
+        }
+        handler._body = lambda: dict(body or {})
+        handler._route(method)
+        return sent["code"], sent["body"]
+
+    def execute(self, code="print(1)", *, frame_id=None, **fields):
+        return self.call(
+            "POST",
+            f"/frames/{frame_id or self.frame_id}/kernel/execute",
+            {"code": code, **fields},
+        )
+
+    def receipt(self, client_request_id, frame_id=None):
+        return self.call(
+            "GET",
+            f"/frames/{frame_id or self.frame_id}/kernel/admissions/"
+            f"{client_request_id}",
+        )
+
+    def row(self, client_request_id, frame_id=None, initiator=""):
+        return self.store.repl_admissions.get(
+            root_frame_id=frame_id or self.frame_id,
+            initiator=initiator,
+            client_request_id=client_request_id,
+        )
+
+    def rows(self):
+        return self.store._conn.execute(
+            "SELECT COUNT(*) FROM repl_admissions"
+        ).fetchone()[0]
+
+
+@pytest.fixture
+def repl_client(tmp_path):
+    """A real Handler + Store whose jobs are joined before the test ends, and
+    whose background exceptions fail the test instead of only printing."""
+    background: list = []
+    previous_hook = threading.excepthook
+
+    def hook(args):
+        background.append(args)
+        previous_hook(args)
+
+    threading.excepthook = hook
+    made = _ReplClient(tmp_path)
+    try:
+        yield made
+    finally:
+        deadline = time.monotonic() + 60
+        for job in list(made.runner._jobs.values()):
+            job.done.wait(max(0.0, deadline - time.monotonic()))
+        for job in list(made.runner._jobs.values()):
+            thread = getattr(job, "thread", None)
+            if thread is not None:
+                thread.join(max(0.0, deadline - time.monotonic()))
+        try:
+            made.runner.close()
+        finally:
+            threading.excepthook = previous_hook
+        assert not background, "a background thread raised: " + "; ".join(
+            f"{getattr(a, 'exc_type', '?').__name__}: {getattr(a, 'exc_value', '?')}"
+            for a in background
+        )
+
+
+def _hold_the_head(client):
+    """Occupy the session's FIFO head so an accepted Cell stays queued.
+
+    The returned `finish` cancels whatever is still queued before releasing
+    the head (`drain=False` lets the queue run instead).
+    """
+    state = client.runner._state(client.frame_id, client.project_id)
+    ticket = client.runner._queue_execution(
+        state, owner="lifecycle", owner_id="hold", reason="test hold"
+    )
+    running = threading.Event()
+    release = threading.Event()
+
+    def _hold():
+        with client.runner.executions.admitted(ticket, cancel_event=state.cancel):
+            running.set()
+            release.wait(60)
+
+    thread = threading.Thread(target=_hold, daemon=True)
+    thread.start()
+    assert running.wait(30)
+
+    def _finish(drain=True):
+        if drain:
+            client.runner.executions.drain_queued(client.frame_id, reason="test over")
+        release.set()
+        thread.join(30)
+        assert not thread.is_alive()
+
+    return state, _finish
+
+
+class _count_submits:
+    """Every call that reached `SessionRunner.submit_repl`, with its kwargs."""
+
+    def __init__(self, client):
+        self.calls: list = []
+        self._client = client
+        self._real = client.runner.submit_repl
+
+        def _spy(*args, **kwargs):
+            self.calls.append(dict(kwargs))
+            return self._real(*args, **kwargs)
+
+        client.runner.submit_repl = _spy
+
+    def stop(self):
+        self._client.runner.submit_repl = self._real
+
+
+class _count_runs:
+    """Stands in for the kernel: counts every Cell that actually ran.
+
+    Only `run_repl` is replaced -- the route, the receipt, the ticket and the
+    worker thread are all real -- so a count of one is the side-effect count
+    the receipt exists to bound.
+    """
+
+    def __init__(self, client):
+        self.calls: list = []
+        self._client = client
+        self._real = client.runner.run_repl
+
+        def _run(root_frame_id, project_id, code, language="python", **kwargs):
+            self.calls.append(
+                {
+                    "code": code,
+                    "language": language,
+                    "execution_id": kwargs.get("execution_id"),
+                }
+            )
+            return {
+                "status": "completed",
+                "execution_id": kwargs.get("execution_id"),
+                "owner": {"kind": "user_repl", "id": kwargs.get("execution_id")},
+                "cell": {"language": language, "source": code, "status": "ok"},
+            }
+
+        client.runner.run_repl = _run
+
+    def stop(self):
+        self._client.runner.run_repl = self._real
+
+
+def _user_repl_tickets(client):
+    snapshot = client.runner.executions.snapshot(client.frame_id)
+    items = list(snapshot.get("queue") or [])
+    if snapshot.get("owner"):
+        items.append(snapshot["owner"])
+    return [
+        item for item in items if ((item.get("owner") or {}).get("kind")) == "user_repl"
+    ]
+
+
+def _drain_jobs(client, timeout=60):
+    for job in list(client.runner._jobs.values()):
+        assert job.done.wait(timeout), "a manual Cell did not finish"
+
+
+def test_a_receipted_cell_is_accepted_and_the_receipt_names_its_execution(
+    repl_client,
+):
+    """The 202 grows `admission_state`, `client_request_id` and `branch_id`;
+    the execution id is the server's; the GET a reloaded page makes names
+    the same execution, owner and branch."""
+    client = repl_client
+    _state, finish = _hold_the_head(client)
+    try:
+        crid = _crid("accepted")
+        status, body = client.execute(
+            "x = 1", language="python", client_request_id=crid
+        )
+        assert status == 202, (status, body)
+        assert body["status"] == "accepted"
+        assert body["admission_state"] == "accepted"
+        assert body["client_request_id"] == crid
+        execution_id = body["execution_id"]
+        assert re.fullmatch(r"repl-[0-9a-f]{32}", execution_id), execution_id
+        assert body["owner"] == {"kind": "user_repl", "id": execution_id}
+        assert body["branch_id"] == client.store.active_session_branch(client.frame_id)
+        assert body["queue_position"] == 1, "queued behind the held head"
+
+        status, receipt = client.receipt(crid)
+        assert status == 200, (status, receipt)
+        assert receipt == {
+            "client_request_id": crid,
+            "frame_id": client.frame_id,
+            "admission_state": "accepted",
+            "language": "python",
+            "branch_id": body["branch_id"],
+            "job_id": body["job_id"],
+            "execution_id": execution_id,
+            "owner": {"kind": "user_repl", "id": execution_id},
+            "producing_cell_id": None,
+            "refusal": None,
+            "created_at": receipt["created_at"],
+            "updated_at": receipt["updated_at"],
+        }
+        assert [t["execution_id"] for t in _user_repl_tickets(client)] == [execution_id]
+    finally:
+        finish()
+
+
+def test_a_request_without_a_receipt_gets_the_legacy_call_and_response(
+    repl_client,
+):
+    """The old client: its kwargs and 202 body are exactly what they were
+    (tests/test_gateway.py pins both against a stub too), and no row."""
+    client = repl_client
+    _state, finish = _hold_the_head(client)
+    submits = _count_submits(client)
+    try:
+        status, body = client.execute("x = 1", language="python")
+        assert status == 202, (status, body)
+        assert set(body) == {
+            "status",
+            "frame_id",
+            "job_id",
+            "execution_id",
+            "owner",
+            "queue_position",
+        }
+        assert submits.calls == [{"language": "python", "execution_id": None}]
+        # A client-chosen id is still honoured on the legacy path.
+        status, body = client.execute(
+            "y = 2", language="python", execution_id="repl-client-chosen"
+        )
+        assert status == 202 and body["execution_id"] == "repl-client-chosen"
+        # `client_request_id: null` is "no receipt", not a malformed one.
+        status, body = client.execute("z = 3", client_request_id=None)
+        assert status == 202 and "admission_state" not in body
+        assert client.rows() == 0
+    finally:
+        submits.stop()
+        finish()
+
+
+def test_a_replay_returns_the_original_receipt_and_submits_nothing(repl_client):
+    """A lost 202 and a resend of the same Cell: answered from the row, with
+    the first request's identity, and no second ticket."""
+    client = repl_client
+    _state, finish = _hold_the_head(client)
+    submits = _count_submits(client)
+    try:
+        crid = _crid("replay")
+        _s, first = client.execute("x = 1", client_request_id=crid)
+        status, again = client.execute("x = 1", client_request_id=crid)
+        assert status == 202, (status, again)
+        assert again["replayed"] is True
+        assert again["status"] == again["admission_state"] == "accepted"
+        for key in ("job_id", "execution_id", "owner", "branch_id"):
+            assert again[key] == first[key], key
+        assert again["queue_position"] == first["queue_position"] == 1
+        assert len(submits.calls) == 1, submits.calls
+        assert [t["execution_id"] for t in _user_repl_tickets(client)] == [
+            first["execution_id"]
+        ]
+    finally:
+        submits.stop()
+        finish()
+
+
+def test_concurrent_identical_cells_produce_exactly_one_execution(repl_client):
+    """The claim is the only arbiter: eight requests racing for one key, one
+    submits, every other one is answered from the row."""
+    client = repl_client
+    _state, finish = _hold_the_head(client)
+    submits = _count_submits(client)
+    crid = _crid("concurrent")
+    barrier = threading.Barrier(8)
+    answers: list = []
+    lock = threading.Lock()
+
+    def _send():
+        barrier.wait(60)
+        answer = client.execute("x = 1", client_request_id=crid)
+        with lock:
+            answers.append(answer)
+
+    threads = [threading.Thread(target=_send) for _ in range(8)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(120)
+        assert len(answers) == 8, answers
+        assert all(status == 202 for status, _ in answers), answers
+        fresh = [body for _, body in answers if not body.get("replayed")]
+        assert len(fresh) == 1, answers
+        assert len(submits.calls) == 1, submits.calls
+        assert [t["execution_id"] for t in _user_repl_tickets(client)] == [
+            fresh[0]["execution_id"]
+        ]
+        for _, body in answers:
+            assert body.get("execution_id") in (None, fresh[0]["execution_id"])
+            assert body["admission_state"] in ("accepted", "pending")
+    finally:
+        submits.stop()
+        finish()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"code": "x = 2"}, {"code": "x = 1 "}, {"language": "r"}],
+    ids=["other-code", "trailing-space", "other-language"],
+)
+def test_the_same_key_with_a_different_cell_is_a_conflict(repl_client, changed):
+    client = repl_client
+    _state, finish = _hold_the_head(client)
+    submits = _count_submits(client)
+    try:
+        crid = _crid("conflict-" + next(iter(changed)) + str(changed))
+        body = {"code": "x = 1", "language": "python", "client_request_id": crid}
+        status, first = client.call(
+            "POST", f"/frames/{client.frame_id}/kernel/execute", body
+        )
+        assert status == 202, first
+        status, refused = client.call(
+            "POST",
+            f"/frames/{client.frame_id}/kernel/execute",
+            {**body, **changed},
+        )
+        assert status == 409, (status, refused)
+        assert refused["code"] == "client_request_id_conflict"
+        assert len(submits.calls) == 1
+        assert client.receipt(crid)[1]["execution_id"] == first["execution_id"]
+    finally:
+        submits.stop()
+        finish()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["A" * 32, "a" * 31, "a" * 33, "g" * 32, 17, ""],
+    ids=["upper", "short", "long", "not-hex", "int", "empty"],
+)
+def test_a_malformed_client_request_id_is_refused_before_anything_is_written(
+    repl_client, bad
+):
+    client = repl_client
+    status, refused = client.execute("x = 1", client_request_id=bad)
+    assert status == 400, (status, refused)
+    assert refused["code"] == "invalid_client_request_id"
+    assert client.rows() == 0
+    assert _user_repl_tickets(client) == []
+
+
+@pytest.mark.parametrize(
+    "fields, code",
+    [
+        ({"execution_id": "repl-mine"}, "client_request_id_with_execution_id"),
+        ({"execution_id": ""}, "client_request_id_with_execution_id"),
+        ({"wait": True}, "client_request_id_requires_async"),
+        ({"wait": "true"}, "client_request_id_requires_async"),
+        ({"wait": 1}, "client_request_id_requires_async"),
+        ({"code": 7}, "invalid_code"),
+    ],
+    ids=["execution-id", "empty-execution-id", "wait", "wait-str", "wait-int", "code"],
+)
+def test_a_receipt_refuses_what_it_replaces(repl_client, fields, code):
+    """The server mints the execution id, and a receipt is for the
+    asynchronous path: a request naming its own id, or waiting, is refused
+    before anything is claimed."""
+    client = repl_client
+    crid = _crid("refuses-" + code + str(fields))
+    body = {"code": "x = 1", "client_request_id": crid, **fields}
+    status, refused = client.call(
+        "POST", f"/frames/{client.frame_id}/kernel/execute", body
+    )
+    assert status == 400, (status, refused)
+    assert refused["code"] == code
+    assert client.row(crid) is None
+    assert _user_repl_tickets(client) == []
+
+
+def test_wait_false_is_the_asynchronous_default_spelled_out(repl_client):
+    client = repl_client
+    _state, finish = _hold_the_head(client)
+    try:
+        status, body = client.execute(
+            "x = 1", wait=False, client_request_id=_crid("wait-false")
+        )
+        assert status == 202 and body["admission_state"] == "accepted", body
+    finally:
+        finish()
+
+
+def test_a_receipt_cannot_be_claimed_against_a_sub_frame(repl_client):
+    client = repl_client
+    child = client.store.new_frame(
+        kind="turn", project_id=client.project_id, parent_id=client.frame_id
+    )
+    status, refused = client.execute(
+        "x = 1", frame_id=child, client_request_id=_crid("child")
+    )
+    assert status == 404, (status, refused)
+    assert refused["code"] == "not_a_session_root"
+    assert client.rows() == 0
+
+
+def test_every_receipt_a_caller_cannot_read_is_the_same_404(repl_client):
+    client = repl_client
+    _state, finish = _hold_the_head(client)
+    try:
+        crid = _crid("scoped")
+        assert client.execute("x = 1", client_request_id=crid)[0] == 202
+        other = client.runner.create_session(client.project_id)
+        child = client.store.new_frame(
+            kind="turn", project_id=client.project_id, parent_id=client.frame_id
+        )
+        assert client.receipt(crid)[0] == 200
+        for frame_id, key in (
+            (other, crid),
+            (child, crid),
+            ("f-does-not-exist", crid),
+            (client.frame_id, _crid("never-sent")),
+            (client.frame_id, "not-an-id"),
+        ):
+            status, body = client.receipt(key, frame_id=frame_id)
+            assert status == 404, (frame_id, key, status, body)
+            assert body["code"] == "repl_admission_not_found", body
+    finally:
+        finish()
+
+
+def test_the_switch_off_refuses_new_cells_and_still_answers_old_receipts(
+    repl_client,
+):
+    """A receipt recorded while manual Cells were on stays readable after
+    they are turned off; a new receipted request is refused 403 before it is
+    claimed."""
+    client = repl_client
+    _state, finish = _hold_the_head(client)
+    try:
+        crid = _crid("switch")
+        status, first = client.execute("x = 1", client_request_id=crid)
+        assert status == 202, first
+        client.cfg.notebook_repl = False
+        later = _crid("switch-later")
+        status, refused = client.execute("x = 2", client_request_id=later)
+        assert status == 403, (status, refused)
+        assert client.row(later) is None
+        status, receipt = client.receipt(crid)
+        assert status == 200, receipt
+        assert receipt["execution_id"] == first["execution_id"]
+    finally:
+        client.cfg.notebook_repl = True
+        finish()
+
+
+def test_a_full_queue_is_recorded_as_a_refusal_and_replays_as_one(repl_client):
+    client = repl_client
+    state, finish = _hold_the_head(client)
+    for index in range(64):
+        client.runner._queue_execution(
+            state, owner="agent", owner_id=f"j{index}", reason="fill"
+        )
+    submits = _count_submits(client)
+    try:
+        crid = _crid("queue-full")
+        status, body = client.execute("x = 1", client_request_id=crid)
+        assert status == 429, (status, body)
+        status, receipt = client.receipt(crid)
+        assert status == 200, receipt
+        assert receipt["admission_state"] == "refused"
+        assert receipt["refusal"] == {"code": "queue_full", "status": 429}
+        assert receipt["job_id"] is None and receipt["execution_id"] is None
+        assert receipt["owner"] is None
+        status, replay = client.execute("x = 1", client_request_id=crid)
+        assert status == 200, (status, replay)
+        assert replay["admission_state"] == "refused" and replay["replayed"] is True
+        assert len(submits.calls) == 1
+    finally:
+        submits.stop()
+        finish()
+
+
+def _fork_branch(client):
+    checkpoint = client.runner.session_domain.create_checkpoint(
+        client.frame_id, reason="receipt test"
+    )
+    return client.runner.session_domain.fork_branch(
+        root_frame_id=client.frame_id,
+        from_checkpoint_id=checkpoint["checkpoint_id"],
+        name="receipt branch",
+    )["branch_id"]
+
+
+def test_a_branch_switch_before_the_cell_is_queued_refuses_it(repl_client):
+    """The branch is frozen at the claim. An activation that lands between
+    the claim and the queue would otherwise run the Cell on the other branch
+    under a receipt naming the first."""
+    client = repl_client
+    frozen = client.store.active_session_branch(client.frame_id)
+    other = _fork_branch(client)
+    runs = _count_runs(client)
+    real_claim = client.runner.repl_receipts.claim
+
+    def _claim_then_switch(*args, **kwargs):
+        claimed = real_claim(*args, **kwargs)
+        client.runner.activate_session_branch(client.frame_id, client.project_id, other)
+        return claimed
+
+    client.runner.repl_receipts.claim = _claim_then_switch
+    try:
+        crid = _crid("switched-before-queue")
+        status, body = client.execute("x = 1", client_request_id=crid)
+    finally:
+        client.runner.repl_receipts.claim = real_claim
+        runs.stop()
+    assert status == 409, (status, body)
+    assert body["code"] == "branch_changed"
+    assert runs.calls == []
+    status, receipt = client.receipt(crid)
+    assert status == 200, receipt
+    assert receipt["admission_state"] == "refused"
+    assert receipt["refusal"] == {"code": "branch_changed", "status": 409}
+    assert receipt["branch_id"] == frozen != other
+    assert _user_repl_tickets(client) == []
+
+
+def test_a_replay_after_a_branch_switch_keeps_the_original_receipt(repl_client):
+    client = repl_client
+    runs = _count_runs(client)
+    try:
+        crid = _crid("replay-after-switch")
+        status, first = client.execute("x = 1", client_request_id=crid)
+        assert status == 202, first
+        _drain_jobs(client)
+        client.runner.activate_session_branch(
+            client.frame_id, client.project_id, _fork_branch(client)
+        )
+        submits = _count_submits(client)
+        try:
+            status, replay = client.execute("x = 1", client_request_id=crid)
+        finally:
+            submits.stop()
+        assert status == 202, (status, replay)
+        assert replay["replayed"] is True
+        assert replay["branch_id"] == first["branch_id"]
+        assert replay["execution_id"] == first["execution_id"]
+        assert replay["queue_position"] is None, "a finished Cell is not queued"
+        assert submits.calls == []
+        assert len(runs.calls) == 1
+    finally:
+        runs.stop()
+
+
+def test_a_cell_queued_behind_a_branch_activation_is_cancelled_not_run(
+    repl_client,
+):
+    """D2: an activation queued ahead of the Cell swaps the runtime while
+    the Cell waits. The queue-time check passed (the old branch was still
+    live), so the admission-time check is what keeps the Cell from running
+    on the new branch under a receipt naming the old one."""
+    client = repl_client
+    frozen = client.store.active_session_branch(client.frame_id)
+    other = _fork_branch(client)
+    runs = _count_runs(client)
+    _state, finish = _hold_the_head(client)
+    activation_errors: list = []
+
+    def _activate():
+        try:
+            client.runner.activate_session_branch(
+                client.frame_id, client.project_id, other
+            )
+        except BaseException as error:  # noqa: BLE001
+            activation_errors.append(error)
+
+    activator = threading.Thread(target=_activate)
+    released = False
+    try:
+        activator.start()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            queued = client.runner.executions.snapshot(client.frame_id).get("queue")
+            if any(
+                str((item.get("owner") or {}).get("id") or "").startswith("activate-")
+                for item in queued or []
+            ):
+                break
+            time.sleep(0.02)
+        else:
+            raise AssertionError("the activation never queued")
+        crid = _crid("queued-behind-activation")
+        status, body = client.execute("x = 1", client_request_id=crid)
+        assert status == 202, (status, body)
+        assert body["branch_id"] == frozen
+        finish(drain=False)
+        released = True
+        activator.join(60)
+        assert not activator.is_alive() and not activation_errors, activation_errors
+        _drain_jobs(client)
+    finally:
+        if not released:
+            finish()
+        runs.stop()
+    assert runs.calls == [], "the Cell ran on the branch it was not submitted for"
+    job = client.runner._jobs[body["job_id"]]
+    assert job.result["status"] == "cancelled", job.result
+    assert job.result["reason"] == "branch_changed", job.result
+    status, receipt = client.receipt(crid)
+    assert status == 200, receipt
+    # Accepted -- the worker started -- on the branch it was frozen to, and
+    # never produced a Cell.
+    assert receipt["admission_state"] == "accepted"
+    assert receipt["branch_id"] == frozen
+    assert receipt["producing_cell_id"] is None
+    assert client.store.active_session_branch(client.frame_id) == other
+
+
+def test_an_r_cell_replayed_after_a_lost_answer_runs_once(repl_client):
+    """R's at-most-once, by count: the browser job has no R, so the side
+    effect is counted here, behind the real route, receipt and worker."""
+    client = repl_client
+    runs = _count_runs(client)
+    try:
+        crid = _crid("r-once")
+        status, first = client.execute(
+            'cat("hi\\n")', language="r", client_request_id=crid
+        )
+        assert status == 202, first
+        for _ in range(2):
+            status, again = client.execute(
+                'cat("hi\\n")', language="r", client_request_id=crid
+            )
+            assert status == 202 and again["replayed"] is True, again
+            assert again["execution_id"] == first["execution_id"]
+        _drain_jobs(client)
+        status, late = client.execute(
+            'cat("hi\\n")', language="r", client_request_id=crid
+        )
+        assert status == 202 and late["execution_id"] == first["execution_id"]
+        assert runs.calls == [
+            {
+                "code": 'cat("hi\\n")',
+                "language": "r",
+                "execution_id": first["execution_id"],
+            }
+        ]
+        assert client.receipt(crid)[1]["language"] == "r"
+    finally:
+        runs.stop()
+
+
+def test_a_cell_whose_accepted_write_failed_still_runs_exactly_once(
+    repl_client, monkeypatch
+):
+    """The worker started and the write that records it did not. The same
+    key sent again must not start a second Cell; this daemon says accepted
+    from its own record, and a restarted one -- with no record and, here, no
+    Cell link -- says it cannot know, never "not accepted"."""
+    client = repl_client
+    runs = _count_runs(client)
+    repo = client.store.repl_admissions
+    attempts: list = []
+
+    def _accept_fails(**kwargs):
+        attempts.append(kwargs)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(repo, "accept", _accept_fails)
+    submits = _count_submits(client)
+    try:
+        crid = _crid("accept-fault")
+        status, first = client.execute("x = 1", client_request_id=crid)
+        assert status == 202 and first["admission_state"] == "accepted", first
+        status, again = client.execute("x = 1", client_request_id=crid)
+        assert status == 202 and again["replayed"] is True, again
+        _drain_jobs(client)
+        status, late = client.execute("x = 1", client_request_id=crid)
+        assert status == 202 and late["execution_id"] == first["execution_id"]
+    finally:
+        submits.stop()
+        runs.stop()
+    assert attempts, "the fault never fired"
+    assert len(submits.calls) == 1 and len(runs.calls) == 1
+    assert client.row(crid)["state"] == "pending", "the fault did not hold"
+    assert client.receipt(crid)[1]["admission_state"] == "accepted"
+
+    client.runner._owner_instance_id = "daemon-after-the-restart"
+    client.runner.repl_receipts.local = repl_receipts.LocalOutcomes()
+    status, receipt = client.receipt(crid)
+    assert status == 200 and receipt["admission_state"] == "indeterminate", receipt
+    assert receipt["execution_id"] == first["execution_id"]
+
+
+def test_a_cell_that_ran_is_linked_and_reads_accepted_after_a_restart(
+    repl_client, monkeypatch
+):
+    """D1, through the real runner and kernel: the Cell's attempt links the
+    receipt to its `producing_cell_id`, which is where the execution log has
+    it -- and, unlike a plain message, a restarted daemon reading a `pending`
+    row that carries the link knows the Cell started."""
+    client = repl_client
+    monkeypatch.setattr(
+        client.store.repl_admissions,
+        "accept",
+        lambda **kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("locked")),
+    )
+    crid = _crid("linked")
+    status, first = client.execute("answer = 41 + 1", client_request_id=crid)
+    assert status == 202, first
+    _drain_jobs(client)
+    job = client.runner._jobs[first["job_id"]]
+    assert job.result["status"] == "completed", job.result
+
+    status, log = client.call("GET", f"/frames/{client.frame_id}/execution-log")
+    assert status == 200, log
+    cells = [
+        entry for entry in log["entries"] if entry.get("source") == "answer = 41 + 1"
+    ]
+    assert len(cells) == 1, log["entries"]
+    status, receipt = client.receipt(crid)
+    assert status == 200, receipt
+    assert receipt["producing_cell_id"] == cells[0]["producing_cell_id"]
+    assert client.row(crid)["state"] == "pending", "the accept fault did not hold"
+
+    client.runner._owner_instance_id = "daemon-after-the-restart"
+    client.runner.repl_receipts.local = repl_receipts.LocalOutcomes()
+    status, receipt = client.receipt(crid)
+    assert status == 200, receipt
+    assert receipt["admission_state"] == "accepted", receipt
+    assert receipt["producing_cell_id"] == cells[0]["producing_cell_id"]
+
+
+def test_a_previous_daemons_receipt_is_indeterminate_or_never_started(
+    repl_client,
+):
+    """The restart cases with nothing running: a correlated `pending` row
+    from a daemon that is gone is `indeterminate`, an uncorrelated one was
+    never started, and a replay of either is answered, not re-run."""
+    client = repl_client
+    repo = client.store.repl_admissions
+    correlated = _crid("restart-correlated")
+    uncorrelated = _crid("restart-uncorrelated")
+    for crid in (correlated, uncorrelated):
+        created, _row = repo.claim(
+            root_frame_id=client.frame_id,
+            initiator="",
+            client_request_id=crid,
+            request_digest=repl_receipts.request_digest(
+                code="x = 1", language="python"
+            ),
+            language="python",
+            branch_id=client.frame_id,
+            daemon_instance="daemon-before-the-restart",
+        )
+        assert created
+    assert repo.correlate(
+        root_frame_id=client.frame_id,
+        initiator="",
+        client_request_id=correlated,
+        job_id="job-old",
+        execution_id="repl-old",
+    )
+    status, receipt = client.receipt(correlated)
+    assert status == 200 and receipt["admission_state"] == "indeterminate", receipt
+    assert receipt["execution_id"] == "repl-old"
+    status, receipt = client.receipt(uncorrelated)
+    assert status == 200 and receipt["admission_state"] == "refused", receipt
+    assert receipt["refusal"]["code"] == repl_receipts.NOT_STARTED_CODE
+    assert receipt["execution_id"] is None
+
+    submits = _count_submits(client)
+    try:
+        for crid, state in ((correlated, "indeterminate"), (uncorrelated, "refused")):
+            status, replay = client.execute("x = 1", client_request_id=crid)
+            assert status == 200, (status, replay)
+            assert replay["admission_state"] == state and replay["replayed"] is True
+    finally:
+        submits.stop()
+    assert submits.calls == []
+    assert client.row(correlated)["state"] == "pending", "reading rewrote the row"
+
+
+def test_a_receipt_this_daemon_is_still_claiming_reads_pending(repl_client):
+    client = repl_client
+    crid = _crid("in-flight")
+    created, _ = client.runner.repl_receipts.claim(
+        client.frame_id,
+        "",
+        crid,
+        digest="0" * 64,
+        language="python",
+        branch_id=client.frame_id,
+    )
+    assert created
+    status, receipt = client.receipt(crid)
+    assert status == 200 and receipt["admission_state"] == "pending", receipt
+
+
+def test_an_unstartable_cell_worker_is_recorded_as_a_refusal(repl_client, monkeypatch):
+    client = repl_client
+    runs = _count_runs(client)
+    real_start = threading.Thread.start
+
+    def _refuse(self, *args, **kwargs):
+        if (self.name or "").startswith("openai4s-repl-"):
+            raise RuntimeError("can't start new thread")
+        return real_start(self, *args, **kwargs)
+
+    monkeypatch.setattr(threading.Thread, "start", _refuse)
+    crid = _crid("thread-start")
+    try:
+        status, body = client.execute("x = 1", client_request_id=crid)
+    finally:
+        monkeypatch.setattr(threading.Thread, "start", real_start)
+        runs.stop()
+    assert status >= 500, (status, body)
+    assert runs.calls == []
+    status, receipt = client.receipt(crid)
+    assert status == 200, receipt
+    assert receipt["admission_state"] == "refused"
+    assert receipt["refusal"] == {"code": "worker_not_started", "status": 500}
+    assert receipt["job_id"] is None and receipt["execution_id"] is None
+    assert _user_repl_tickets(client) == []
+    assert not client.runner.is_running(client.frame_id)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["raise", "false"],
+    ids=["the write raises", "the write matches nothing"],
+)
+def test_a_correlation_failure_is_a_refusal_and_never_starts_the_cell(
+    repl_client, monkeypatch, fault
+):
+    client = repl_client
+    runs = _count_runs(client)
+
+    def _fail(**kwargs):
+        if fault == "raise":
+            raise sqlite3.OperationalError("database is locked")
+        return False
+
+    monkeypatch.setattr(client.store.repl_admissions, "correlate", _fail)
+    crid = _crid("correlate-" + fault)
+    try:
+        status, body = client.execute("x = 1", client_request_id=crid)
+    finally:
+        runs.stop()
+    assert status == 500, (status, body)
+    assert body["code"] == "admission_not_recorded"
+    assert runs.calls == []
+    status, receipt = client.receipt(crid)
+    assert status == 200, receipt
+    assert receipt["refusal"] == {"code": "admission_not_recorded", "status": 500}
+    assert _user_repl_tickets(client) == []
+
+
+def test_only_the_initiator_who_still_controls_the_session_reads_its_receipt(
+    tmp_path, monkeypatch
+):
+    """D3, team mode, over a real socket. The key includes who sent it, so
+    an admin who can read the session -- and control it -- is told 404 for
+    another member's receipt; a member who cannot see the session is told
+    404 by the scope guard; and the sender, once the session is no longer
+    theirs to control, is told 404 too while still able to read the session."""
+    from openai4s.storage import team as team_mod
+    from tests.test_team_auth_routes import _get, _login, _post, _TeamDaemon
+
+    monkeypatch.setattr(team_mod, "PBKDF2_ITERATIONS", 1200)
+    node = _TeamDaemon(tmp_path)
+    node.cfg.notebook_repl = True
+    calls: list = []
+
+    def _run(root_frame_id, project_id, code, language="python", **kwargs):
+        calls.append(code)
+        return {"status": "completed", "execution_id": kwargs.get("execution_id")}
+
+    node.runner.run_repl = _run
+    try:
+        alice = node.seed_user("alice", "fake-pw-a")
+        bob = node.seed_user("bob", "fake-pw-b")
+        node.seed_user("root", "fake-pw-r", role="admin")
+        node.store.create_project(name="p", description="", context="")
+        project_id = str(node.store.list_projects()[0]["project_id"])
+
+        def _json_body(raw):
+            return json.loads(raw.split(b"\r\n\r\n", 1)[1].decode("utf-8"))
+
+        a = _login(node, "alice", "fake-pw-a")
+        status, raw = _post(
+            node.port, "/api/v1/frames", {"project_id": project_id}, cookie=a
+        )
+        assert status == 200, raw[:300]
+        fid = _json_body(raw).get("frame_id") or _json_body(raw).get("id")
+        crid = _crid("team")
+        status, raw = _post(
+            node.port,
+            f"/api/v1/frames/{fid}/kernel/execute",
+            {"code": "x = 1", "client_request_id": crid},
+            cookie=a,
+        )
+        assert status == 202, raw[:400]
+        path = f"/api/v1/frames/{fid}/kernel/admissions/{crid}"
+
+        status, raw = _get(node.port, path, cookie=a)
+        assert status == 200, raw[:300]
+        assert _json_body(raw)["admission_state"] in ("accepted", "pending")
+        assert (
+            node.store.repl_admissions.get(
+                root_frame_id=fid, initiator=str(alice["id"]), client_request_id=crid
+            )
+            is not None
+        ), "the key is not the sender's identity"
+
+        root = _login(node, "root", "fake-pw-r")
+        assert _get(node.port, f"/api/v1/frames/{fid}", cookie=root)[0] == 200
+        assert _get(node.port, path, cookie=root)[0] == 404
+        b = _login(node, "bob", "fake-pw-b")
+        assert _get(node.port, path, cookie=b)[0] == 404
+
+        # A member who can read the session but not control it cannot submit
+        # a receipted Cell either -- refused before anything is claimed.
+        node.store.governance.set_member(project_id, str(bob["id"]))
+        assert _get(node.port, f"/api/v1/frames/{fid}", cookie=b)[0] == 200
+        status, raw = _post(
+            node.port,
+            f"/api/v1/frames/{fid}/kernel/execute",
+            {"code": "x = 2", "client_request_id": _crid("team-bob")},
+            cookie=b,
+        )
+        assert status == 403, raw[:300]
+        assert (
+            node.store.repl_admissions.get(
+                root_frame_id=fid,
+                initiator=str(bob["id"]),
+                client_request_id=_crid("team-bob"),
+            )
+            is None
+        )
+        assert _get(node.port, path, cookie=b)[0] == 404
+
+        # The session changes hands; alice can still read it as a project
+        # member, but no longer controls it.
+        node.store.governance.set_member(project_id, str(alice["id"]))
+        with node.store._lock:
+            node.store._conn.execute(
+                "UPDATE session_owners SET user_id=? WHERE session_id=?",
+                (str(bob["id"]), fid),
+            )
+            node.store._conn.commit()
+        assert _get(node.port, f"/api/v1/frames/{fid}", cookie=a)[0] == 200
+        status, raw = _get(node.port, path, cookie=a)
+        assert status == 404, raw[:300]
+        assert _json_body(raw)["code"] == "repl_admission_not_found"
+    finally:
+        for job in list(node.runner._jobs.values()):
+            job.done.wait(30)
+        node.close()
+    assert calls == ["x = 1"]

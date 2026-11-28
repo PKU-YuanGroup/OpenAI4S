@@ -22,7 +22,7 @@ import { currentId } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { actionTimeline, branchState } from "../../stores/timeline";
 import { resetStoreFields } from "../../stores/signal-field";
-import { markNotebookSeen, notebookDisplayEntries } from "./cells";
+import { markNotebookSeen, notebookDisplayEntries, setNotebookApi } from "./cells";
 import { onNotebookScroll } from "./scroll";
 import type { NotebookCell } from "./types";
 import { activeTab, dock } from "../../stores/ui";
@@ -31,6 +31,7 @@ import {
   invalidateKernelCache,
   kernelView,
   replNotice,
+  resetReplReceipts,
   runtimeSummary,
   runtimeStatusText,
 } from "./kernel";
@@ -326,7 +327,84 @@ describe("Notebook cell state", () => {
     replNotice.value = { sid: "frame-2", text: "Execution failed: another session" };
     expect(textOf(NotebookDock({ entries: [] }))).not.toContain("another session");
   });
+
+  it("an unconfirmed submission's notice offers Check again, which asks the receipt (P0-2)", async () => {
+    currentId.value = "frame-1";
+    kernelView.value = { sid: "frame-1", st: { repl_enabled: false }, envs: null, cur: null };
+    const id = "a".repeat(32);
+    replNotice.value = { sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id };
+    const asked: Array<[string, string]> = [];
+    setNotebookApi(async (path, init) => {
+      asked.push([path, String(init?.method || "GET")]);
+      throw Object.assign(new Error("HTTP 404"), { status: 404 });
+    });
+    try {
+      const tree = expanded(NotebookDock({ entries: [] }));
+      expect(textOf(tree)).toContain(nbT("nb.receipt.pending"));
+      const again = byClass(tree, "nb-receipt-check");
+      expect(again && textOf(again)).toBe(nbT("nb.receipt.check"));
+      (again!.props as { onClick: () => void }).onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(asked).toEqual([[`/frames/frame-1/kernel/admissions/${id}`, "GET"]]);
+      // A refusal or a plain notice offers no such control.
+      replNotice.value = { sid: "frame-1", text: "Execution failed: refused" };
+      expect(byClass(expanded(NotebookDock({ entries: [] })), "nb-receipt-check")).toBeNull();
+    } finally {
+      setNotebookApi(null);
+      resetReplReceipts();
+    }
+  });
+
+  it("offers Interrupt on a running manual cell only for a confirmed target (P0-2)", () => {
+    currentId.value = "frame-1";
+    const cell = {
+      producing_cell_id: "c-live",
+      cell_index: 1,
+      origin: "user",
+      status: "running",
+      live: true,
+      source: "x = 1",
+    };
+    const interrupts = (): number => {
+      const memoed = listed(CellList({ entries: [cell] }))[0]!;
+      // `memo` wraps the cell view; unwrap it to the cell's own tree.
+      const inner = (memoed.type as unknown as (this: object, p: unknown) => VNode).call({}, memoed.props);
+      return countNamed((inner.type as (p: unknown) => unknown)(inner.props), "InterruptButton");
+    };
+    pendingReplIdentity.value = { frame_id: "frame-1", client_request_id: "b".repeat(32), unconfirmed: true };
+    expect(interrupts()).toBe(0);
+    pendingReplIdentity.value = {
+      frame_id: "frame-1",
+      client_request_id: "b".repeat(32),
+      execution_id: "repl-srv",
+      owner: { kind: "user_repl", id: "repl-srv" },
+      accepted: true,
+      confirmed: true,
+    };
+    expect(interrupts()).toBe(1);
+  });
 });
+
+/** A tree with every function component called, as `textOf` reads one. */
+function expanded(node: unknown): unknown {
+  if (node == null || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map(expanded);
+  const vnode = node as VNode;
+  if (typeof vnode.type === "function") {
+    return expanded((vnode.type as (props: unknown) => unknown)(vnode.props || {}));
+  }
+  const children = vnode.props?.children;
+  return { ...vnode, props: { ...vnode.props, children: expanded(children) } };
+}
+
+/** How many vnodes of the function component named `name` a tree holds. */
+function countNamed(node: unknown, name: string): number {
+  if (node == null || typeof node !== "object") return 0;
+  if (Array.isArray(node)) return node.reduce((sum: number, child) => sum + countNamed(child, name), 0);
+  const vnode = node as VNode;
+  const own = typeof vnode.type === "function" && (vnode.type as { name?: string }).name === name ? 1 : 0;
+  return own + countNamed(vnode.props?.children, name);
+}
 
 describe("Notebook reading gate", () => {
   it("CellList paints the entries it is handed and subscribes to no cell store", () => {

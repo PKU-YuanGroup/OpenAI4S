@@ -19,6 +19,7 @@ import {
   handleKernelStatus,
   invalidateKernelCache,
   reconcilePendingRepl,
+  reconcileReplReceipts,
   scheduleWorkbenchRefresh,
 } from "./kernel";
 import { watchComposerRun } from "./pasted";
@@ -65,6 +66,8 @@ function assignWindow(target: WindowTarget): void {
   target.highlightTraceback = highlightTraceback;
   target.notebookExportLink = notebookExportLink;
   target.loadExecutionLog = loadExecutionLog;
+  // P0-2: a reopened session asks its manual Cells' receipts (messages/open.ts).
+  target.reconcileReplReceipts = reconcileReplReceipts;
 }
 
 let runEndWatch: (() => void) | null = null;

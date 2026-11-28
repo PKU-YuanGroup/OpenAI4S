@@ -126,6 +126,7 @@ from openai4s.server import (
     project_folder_routes,
     project_history_routes,
     project_listing,
+    repl_receipts,
     retrieval_source,
     sandbox_grants,
     team_policy,
@@ -2941,6 +2942,9 @@ class SessionRunner:
         #: This daemon's own record of the submission receipts it is
         #: claiming, and of any outcome whose durable write failed.
         self.message_receipts_local = message_receipts.LocalOutcomes()
+        #: The same receipts for manual Notebook Cells (P0-2), claimed by the
+        #: kernel route and linked to their Cell by `_allocate_cell_attempt`.
+        self.repl_receipts = repl_receipts.ReplReceipts(self)
         #: Serializes every read-check-write of a session's model pin. The
         #: composer's re-pin and a send's first bind can arrive together; with
         #: no lock the send read "unpinned", the re-pin wrote the user's
@@ -13569,6 +13573,16 @@ class SessionRunner:
             ),
             owner_instance_id=self._owner_instance_id,
         )
+        # P0-2 (D1): a receipted manual Cell's exact evidence that it ran, and
+        # where the execution log has it. Best-effort; never fails the Cell.
+        try:
+            ticket = self.executions.current(st.root_frame_id)
+            if ticket is not None and ticket.owner.kind == repl_receipts.OWNER_KIND:
+                self.repl_receipts.link_cell(
+                    st.root_frame_id, ticket.execution_id, cell_id
+                )
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         return attempt["attempt_id"]
 
     def _bind_cell_attempt_generation(
@@ -14446,10 +14460,26 @@ class SessionRunner:
         *,
         language: str = "python",
         execution_id: str | None = None,
+        on_admitted: Callable[[MessageJob], None] | None = None,
+        expected_branch_id: str | None = None,
     ) -> MessageJob:
-        """Queue one Notebook Cell and return its durable execution identity."""
+        """Queue one Notebook Cell and return its durable execution identity.
+
+        ``on_admitted`` and ``expected_branch_id`` are passed only by the
+        receipt route (P0-2): the correlation runs before the worker thread
+        starts, and the Cell runs only on the branch its receipt froze --
+        refused here if the session moved before the Cell was queued, and
+        cancelled at admission if it moved while the Cell waited. Without
+        them this is the legacy submit, unchanged.
+        """
 
         st = self._state(root_frame_id, project_id)
+        if expected_branch_id is not None and st.branch_id != expected_branch_id:
+            raise GatewayError(
+                409,
+                repl_receipts.BRANCH_CHANGED_MESSAGE,
+                repl_receipts.BRANCH_CHANGED,
+            )
         execution_id = str(execution_id or f"repl-{uuid.uuid4().hex}")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", execution_id):
             raise ValueError("execution_id must be a portable identifier")
@@ -14464,6 +14494,7 @@ class SessionRunner:
         )
         job.execution_id = ticket.execution_id
         job.execution_owner = ticket.owner.as_dict()
+        job.branch_id = ticket.branch_id or st.branch_id or ""
         with self._lock:
             expired = [
                 job_id
@@ -14478,6 +14509,10 @@ class SessionRunner:
         def target() -> None:
             try:
                 with self.executions.admitted(ticket, cancel_event=st.cancel):
+                    if expected_branch_id is not None:
+                        self.repl_receipts.require_admitted_branch(
+                            root_frame_id, project_id, ticket
+                        )
                     result = self.run_repl(
                         root_frame_id,
                         project_id,
@@ -14507,6 +14542,10 @@ class SessionRunner:
                 job.finish(error=job.project(error, "web:repl"))
 
         try:
+            # Inside the guard, as `submit_message` does: a correlation that
+            # cannot be recorded aborts the unstarted job like a failed start.
+            if on_admitted is not None:
+                on_admitted(job)
             thread = threading.Thread(
                 target=carry_context(target),
                 name=f"openai4s-repl-{root_frame_id}",

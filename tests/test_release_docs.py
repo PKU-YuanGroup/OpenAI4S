@@ -509,6 +509,47 @@ def test_the_102_section_matches_the_migrations_it_describes():
     assert "不支持降级" in chinese
 
 
+# -- upgrading to the release after 1.0.2 (schema 45 → 46) ---------------------
+
+#: Written as "the release after 1.0.2" until that release is numbered.
+TO_NEXT_EN = "## Upgrading to the release after 1.0.2 (schema 45 → 46)"
+TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 46）"
+
+
+def test_the_46_section_matches_the_migration_it_describes():
+    """Each claim is read from the code that makes it true: the step name in
+    the table is the one the Store registers for 46, the migration still
+    deletes its copy on success, and 1.0.2 refuses the upgraded database with
+    `future_schema`. The receipt route the section names is a declared route."""
+    from openai4s.server import kernel_routes
+    from openai4s.storage.migrations import FutureSchemaError
+
+    registered = {
+        int(number): name
+        for number, name in re.findall(
+            r'^\s*(\d+): \(\s*"([a-z0-9_]+)"',
+            (ROOT / "openai4s" / "store.py").read_text("utf-8"),
+            re.M,
+        )
+    }
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    deletes = _migration_deletes_its_backup_on_success()
+    routes = {spec.pattern for spec in kernel_routes.ROUTES}
+    assert r"/frames/([^/]+)/kernel/admissions/([^/]+)" in routes
+    for text in (english, chinese):
+        assert f"| 46 | `{registered[46]}`" in text
+        assert "`openai4s.db.v45.bak`" in text
+        assert f"`{FutureSchemaError.code}`" in text
+        assert "cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2" in text
+        assert 'python -m pip install "openai4s[science]==1.0.2"' in text
+        assert "`GET /frames/{fid}/kernel/admissions/{client_request_id}`" in text
+    assert deletes == ("deletes that copy once it succeeds" in english)
+    assert deletes == ("迁移成功后会删除这份副本" in chinese)
+    assert "Downgrade is unsupported" in english
+    assert "不支持降级" in chinese
+
+
 # -- what each platform can actually download ----------------------------------
 
 WORKFLOWS = ROOT / ".github" / "workflows"

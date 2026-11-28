@@ -26,6 +26,7 @@ import { pendingReplIdentity } from "../../stores/notebook";
 import { nbFindCell } from "../notebook/cells";
 import {
   invalidateKernelCache,
+  noteReplTerminal,
   runtimeStatusText,
   runtimeSummary,
   shortRuntime,
@@ -226,6 +227,10 @@ export function rememberExecutionState(event: any): void {
     ["completed", "failed", "cancelled"].includes(status)
   )
     S.executionIdentity = null;
+  // P0-2: a manual Cell can end before its 202 names it, when there is no id
+  // yet to match below; the REPL looks here when it adopts the id.
+  if (identity && identity.owner.kind === "user_repl" && ["completed", "failed", "cancelled"].includes(status))
+    noteReplTerminal(event.execution_id);
   const pending = pendingReplIdentity.value as any;
   if (
     pending &&

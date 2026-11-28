@@ -92,6 +92,11 @@ const COPY: CopyTable = {
     "nb.script.summary": "脚本内容 · {0}",
     "nb.script.note": "这是 {0} 在这个单元运行时的内容；之后改动或删除这个文件不会改变这里，导出的 .ipynb 也会内联它。",
     "nb.script.truncated": "{0} 运行时有 {1}，这里只记录了开头部分；导出的 .ipynb 不会内联它。",
+    // P0-2: a manual cell whose answer was lost, asked about by its receipt.
+    "nb.receipt.pending": "提交待确认",
+    "nb.receipt.check": "重新查询",
+    "nb.receipt.refused": "未被接受：{0}",
+    "nb.receipt.refusedEarlier": "页面刷新前提交的一个单元未被接受：{0}",
   },
   en: {
     "nb.crash.notice":
@@ -176,6 +181,10 @@ const COPY: CopyTable = {
     "nb.script.summary": "Script contents · {0}",
     "nb.script.note": "{0} as it was when this cell ran. Editing or deleting the file later does not change this, and the .ipynb export inlines it.",
     "nb.script.truncated": "{0} was {1} when this cell ran; only its beginning is recorded here, and the .ipynb export does not inline it.",
+    "nb.receipt.pending": "Submission pending confirmation",
+    "nb.receipt.check": "Check again",
+    "nb.receipt.refused": "Not accepted: {0}",
+    "nb.receipt.refusedEarlier": "A cell submitted before this page reloaded was not accepted: {0}",
   },
 };
 
