@@ -1675,3 +1675,38 @@ def test_the_evidence_bundle_and_attestation_leave_the_attach_job():
     )
     publish = " ".join(str(step.get("run") or "") for step in jobs["finalize"]["steps"])
     assert "--attestation" in publish
+
+
+def test_the_attach_job_states_the_windows_candidate_for_the_host_check():
+    """P1-4. The maintainer approving `pypi` reads the Windows candidate from
+    the staging run's page. That summary is the pipeline's own, written after
+    verification passed (decision D4) -- not a shell `sha256sum` beside it,
+    which would state a digest nothing had checked against the receipt. No new
+    job (D1): the job order the release-gate tests slice by is unchanged, and
+    the human gate is still the `pypi` environment's approval."""
+    workflow = _workflow("release.yml")
+    jobs = workflow["jobs"]
+    stage = next(
+        step
+        for step in jobs["attach"]["steps"]
+        if step.get("name") == "Stage, prove and verify the release"
+    )
+    run = str(stage.get("run") or "")
+    assert "release-tools/scripts/release_pipeline.py" in run
+    assert '--step-summary "$GITHUB_STEP_SUMMARY"' in run
+    writers = [
+        (name, step.get("name"))
+        for name, job in jobs.items()
+        for step in job.get("steps") or []
+        if "GITHUB_STEP_SUMMARY" in str(step.get("run") or "")
+    ]
+    assert writers == [("attach", "Stage, prove and verify the release")], writers
+    assert jobs["pypi"]["environment"]["name"] == "pypi"
+    assert "attach" in jobs["pypi"]["needs"]
+
+    text = (ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8")
+    order = [
+        text.index(f"\n  {job}:\n")
+        for job in ("windows-package", "windows-launcher", "attach", "pypi", "finalize")
+    ]
+    assert order == sorted(order), "the release job order moved"

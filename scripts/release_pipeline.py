@@ -72,6 +72,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -2460,6 +2461,133 @@ class Pipeline:
             )
         return StepResult("publish", True, f"v{self.version} is public")
 
+    # --- the Windows candidate (P1-4) ---------------------------------------
+    def windows_candidate(self) -> dict[str, Any]:
+        """The one Windows ZIP this run verified, bound to this run.
+
+        What `--step-summary` states on the staging run's page, so the maintainer
+        who approves `pypi` can hold the ZIP they ran on a Windows/WSL2 host to
+        this run and these sources (docs/release-validation.md). Nothing is
+        copied from an earlier step's report: the digest is taken again here and
+        refused unless it equals the same run's Windows build receipt, the digest
+        taken when the assets were collected, the `SHA256SUMS` line, and -- when
+        this run staged the draft -- the copy `reverify` downloaded back. Any
+        doubt is a refusal: a summary naming the wrong ZIP is worse than none,
+        because it is what the approval is held to.
+        """
+        if self.dry_run:
+            raise ReleaseError(
+                "a dry run verifies no bytes, so it names no Windows ZIP"
+            )
+        if "verify" not in self.performed or not all(r.ok for r in self.results):
+            raise ReleaseError(
+                "the Windows candidate is stated only for a run that verified its "
+                "assets and has no failed step"
+            )
+        run_id = self.workflow_run_id
+        if not run_id:
+            raise ReleaseError(
+                "this run has no workflow run id, so its Windows build receipt "
+                "cannot be shown to be this run's"
+            )
+        source_sha = self._frozen_sha()
+        pattern = release_receipts.windows_zip_name_pattern(self.version)
+        packages = sorted({asset for asset in self.assets if pattern.match(asset.name)})
+        if len(packages) != 1:
+            raise ReleaseError(
+                f"this run holds {len(packages)} Windows packages for "
+                f"{self.version} ({[p.name for p in packages]}); a host check "
+                "binds to exactly one"
+            )
+        package = packages[0]
+        digest = sha256_file(package)
+        receipt_path = self.assets_dir / release_receipts.build_receipt_name("windows")
+        try:
+            receipt = release_receipts.verify_build_receipts(
+                [receipt_path] if receipt_path.is_file() else [],
+                expected_sha=source_sha,
+                assets_dir=self.assets_dir,
+                required_kinds=("windows",),
+                digests={package.name: digest},
+            )["windows"]
+        except release_receipts.ReceiptError as error:
+            raise ReleaseError(
+                f"the Windows package is not the one its build receipt describes: "
+                f"{error}"
+            ) from error
+        recorded_run = str(receipt.get("workflow_run_id") or "")
+        if recorded_run != run_id:
+            raise ReleaseError(
+                f"the Windows build receipt is from workflow run "
+                f"{recorded_run or '<none>'}; this is run {run_id}"
+            )
+        described = {
+            str(row.get("name") or "")
+            for row in receipt.get("artifacts") or []
+            if isinstance(row, Mapping)
+        }
+        if package.name not in described:
+            raise ReleaseError(
+                f"the Windows build receipt does not describe {package.name}"
+            )
+        checked = ["the Windows build receipt"]
+        if self.incoming.get(package.name) != digest:
+            raise ReleaseError(
+                f"{package.name} changed after it was collected; GitHub would not "
+                "receive the bytes this run verified"
+            )
+        checked.append("the digest taken when the assets were collected")
+        if "checksums" in self.performed:
+            manifest = self.assets_dir / "SHA256SUMS"
+            listed = (
+                parse_checksums(manifest.read_text("utf-8"))
+                if manifest.is_file()
+                else {}
+            )
+            if listed.get(package.name) != digest:
+                raise ReleaseError(
+                    f"SHA256SUMS does not list {package.name} with the digest this "
+                    "run verified"
+                )
+            checked.append("SHA256SUMS")
+        staged = "reverify" in self.performed
+        if staged:
+            draft: Mapping[str, Any] = {}
+            for result in self.results:
+                if result.name == "reverify":
+                    draft = result.facts.get("digests") or {}
+            if draft.get(package.name) != digest:
+                raise ReleaseError(
+                    f"the draft's copy of {package.name} is not the bytes this run "
+                    "verified"
+                )
+            checked.append("the copy downloaded back from the draft")
+        try:
+            candidate = release_receipts.windows_candidate_document(
+                version=self.version,
+                source_sha=source_sha,
+                workflow_run_id=run_id,
+                zip_name=package.name,
+                zip_sha256=digest,
+                staged_on_draft=staged,
+            )
+        except release_receipts.ReceiptError as error:
+            raise ReleaseError(str(error)) from error
+        builder = receipt.get("builder") or {}
+        return {
+            "candidate": candidate,
+            "size": package.stat().st_size,
+            "builder": "/".join(
+                part
+                for part in (
+                    str(builder.get("os") or ""),
+                    str(builder.get("arch") or ""),
+                )
+                if _PLAIN_WORD.match(part)
+            ),
+            "checked_against": checked,
+        }
+
     # --- the run ----------------------------------------------------------
     def planned_steps(self) -> tuple[str, ...]:
         """Which steps this invocation runs, in order.
@@ -2692,6 +2820,94 @@ def seal_evidence_bundle(
     return manifest
 
 
+#: A builder platform word as the step summary may print it.
+_PLAIN_WORD = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+
+
+def render_windows_candidate_summary(facts: Mapping[str, Any]) -> str:
+    """The Markdown the staging job adds to its run page (P1-4).
+
+    Only values with a fixed grammar are printed -- the candidate is
+    re-validated here -- because the page is public: no URL and no sign-in
+    value can reach it from this function.
+    """
+    candidate = release_receipts.normalize_windows_candidate(facts.get("candidate"))
+    size = facts.get("size")
+    builder = str(facts.get("builder") or "")
+    built_on = (
+        f", built on `{builder}`"
+        if builder and all(_PLAIN_WORD.match(part) for part in builder.split("/"))
+        else ""
+    )
+    checked = ", ".join(str(item) for item in facts.get("checked_against") or ())
+    if candidate["staged_on_draft"]:
+        binding = (
+            "**Yes.** This run staged the ZIP on the draft. Approve the `pypi` "
+            "deployment only after a Windows host record for exactly this ZIP "
+            "verifies against the block below."
+        )
+    else:
+        binding = (
+            "**No.** This run staged nothing. Builds are not byte-reproducible, so "
+            "a host run on this ZIP is early evidence only and cannot approve a "
+            "publish run."
+        )
+    rows = [
+        ("Release", f"`{candidate['version']}`"),
+        ("Frozen source SHA", f"`{candidate['source_sha']}`"),
+        ("Workflow run", f"`{candidate['workflow_run_id']}`"),
+        ("Candidate ZIP", f"`{candidate['zip']}`"),
+        ("SHA-256 (recomputed)", f"`{candidate['zip_sha256']}`"),
+        ("Size", f"{int(size)} bytes" if type(size) is int else "unknown"),
+        (
+            "Windows build receipt",
+            f"run `{candidate['workflow_run_id']}`, source "
+            f"`{candidate['source_sha'][:12]}`{built_on}",
+        ),
+        ("Checked against", checked),
+        ("Binding", binding),
+    ]
+    lines = [
+        "### Windows candidate for host acceptance",
+        "",
+        "| Fact | Value |",
+        "| --- | --- |",
+        *(f"| {name} | {value} |" for name, value in rows),
+        "",
+        "Run the pre-approval Windows/WSL2 checklist (docs/release-validation.md, "
+        '"Windows host acceptance before approval") on this ZIP. Put the block '
+        "below into the host record as `candidate`, save it as `candidate.json`, "
+        "and verify the record before approving:",
+        "",
+        "    python scripts/release_receipts.py verify-windows-host record.json "
+        "--candidate candidate.json --zip " + candidate["zip"],
+        "",
+        "```json",
+        json.dumps(candidate, indent=2, sort_keys=True),
+        "```",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_step_summary(
+    pipeline: Pipeline, report: Mapping[str, Any], destination: Path
+) -> bool:
+    """Append the Windows candidate summary for a run whose verification passed.
+
+    Nothing is written for a run that stopped: a failed run has no candidate.
+    For a run that passed, a candidate that cannot be stated raises
+    `ReleaseError` rather than leaving a page with no binding on it, and the
+    caller fails the job, so `pypi` cannot be approved against it.
+    """
+    if not report.get("ok"):
+        return False
+    text = render_windows_candidate_summary(pipeline.windows_candidate())
+    with open(destination, "a", encoding="utf-8") as handle:
+        handle.write(text)
+    return True
+
+
 def _pypi_has_version(project: str, version: str) -> bool:
     """Is this exact version actually on the index?
 
@@ -2783,6 +2999,17 @@ def main() -> int:
     )
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
+        "--step-summary",
+        type=Path,
+        default=None,
+        help=(
+            "append the Windows candidate (frozen SHA, run id, ZIP name and its "
+            "recomputed SHA-256, checked against this run's Windows build receipt) "
+            "as Markdown to this file once verification has passed; the staging "
+            "job passes its step summary file"
+        ),
+    )
+    parser.add_argument(
         "--workflow-run-id",
         default="",
         help="GitHub workflow run id for receipts (defaults to GITHUB_RUN_ID)",
@@ -2831,6 +3058,12 @@ def main() -> int:
         python_dist_dir=args.python_dist_dir,
     )
     report = pipeline.run()
+    summary_error = ""
+    if args.step_summary is not None:
+        try:
+            write_step_summary(pipeline, report, args.step_summary)
+        except (ReleaseError, OSError) as error:
+            summary_error = str(error)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
@@ -2841,6 +3074,14 @@ def main() -> int:
             print(f"\nv{report['version']}: every step passed ({report['mode']})")
         else:
             print(f"\nv{report['version']}: stopped at {report['stopped_at']}")
+    if summary_error:
+        # Every step passed, but the Windows candidate could not be stated. The
+        # job fails, so `pypi` is never approved against a page with no binding.
+        print(
+            f"::error::the Windows candidate summary was not written: {summary_error}",
+            file=sys.stderr,
+        )
+        return 1
     return 0 if report["ok"] else 1
 
 

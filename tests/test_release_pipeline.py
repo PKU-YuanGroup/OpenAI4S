@@ -4095,3 +4095,322 @@ def test_the_host_record_cli_prints_the_digest_for_the_review_comment(tmp_path, 
     )
     assert release_receipts.main(argv) == 2
     assert "workflow run 7101" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------
+# P1-4: the staging run states the Windows candidate, and only a verified one
+# --------------------------------------------------------------------------
+
+
+def _summary_block(text):
+    """The candidate JSON block a maintainer copies out of the step summary."""
+    return json.loads(text.split("```json\n", 1)[1].split("\n```", 1)[0])
+
+
+def _rehearsal(assets, **kw):
+    """A tagless/publish=false staging run, as `attach` runs it (stop at checksums)."""
+    _desktop_release_assets(assets)
+    kw.setdefault("workflow_run_id", "7100")
+    kw.setdefault("source_sha", FAKE_HEAD)
+    pipeline = _pipeline(
+        assets,
+        mode="release",
+        github_layout="downloads",
+        stop_after="checksums",
+        gh=lambda argv: pytest.fail(f"a rehearsal called GitHub: {argv}"),
+        **kw,
+    )
+    return pipeline, pipeline.run()
+
+
+@pytest.mark.stubbed_backend
+def test_the_windows_summary_binds_the_staged_zip_to_this_run(assets, tmp_path):
+    from scripts import release_receipts
+    from scripts.release_pipeline import write_step_summary
+
+    remote, pipeline = _stage_downloads(assets, tmp_path)
+    zip_path = assets / _WINDOWS_ZIP
+    digest = sha256_file(zip_path)
+    receipt = json.loads((assets / "build-receipt-windows.json").read_text("utf-8"))
+
+    facts = pipeline.windows_candidate()
+    assert facts["candidate"] == release_receipts.windows_candidate_document(
+        version="0.2.0",
+        source_sha=FAKE_HEAD,
+        workflow_run_id="7100",
+        zip_name=_WINDOWS_ZIP,
+        zip_sha256=digest,
+        staged_on_draft=True,
+    )
+    # The same bytes on every side the maintainer can reach: the same run's
+    # receipt, the public manifest and the draft's own copy.
+    assert receipt["workflow_run_id"] == "7100"
+    assert [row["sha256"] for row in receipt["artifacts"]] == [digest]
+    assert parse_checksums((remote / "SHA256SUMS").read_text())[_WINDOWS_ZIP] == digest
+    assert sha256_file(remote / _WINDOWS_ZIP) == digest
+    assert facts["checked_against"] == [
+        "the Windows build receipt",
+        "the digest taken when the assets were collected",
+        "SHA256SUMS",
+        "the copy downloaded back from the draft",
+    ]
+    assert facts["size"] == zip_path.stat().st_size
+
+    summary = tmp_path / "step-summary.md"
+    report = pipeline.report(planned=pipeline.planned_steps())
+    assert write_step_summary(pipeline, report, summary) is True
+    text = summary.read_text("utf-8")
+    for value in ("0.2.0", FAKE_HEAD, "7100", _WINDOWS_ZIP, digest):
+        assert value in text
+    assert "**Yes.**" in text and "**No.**" not in text
+    assert _summary_block(text) == facts["candidate"]
+    # The run page is public: nothing URL- or sign-in-shaped reaches it.
+    assert "://" not in text and "token" not in text.lower()
+    # The block it prints is exactly what the host-record verifier reads.
+    assert (
+        release_receipts.verify_windows_host_record(
+            _host_record(_summary_block(text)),
+            candidate=_summary_block(text),
+            zip_sha256=digest,
+        )["candidate"]
+        == facts["candidate"]
+    )
+
+
+@pytest.mark.stubbed_backend
+def test_a_rehearsal_summary_says_it_is_not_binding(assets, tmp_path):
+    from scripts.release_pipeline import write_step_summary
+
+    pipeline, report = _rehearsal(assets)
+    assert report["ok"], report
+    facts = pipeline.windows_candidate()
+    assert facts["candidate"]["staged_on_draft"] is False
+    assert "SHA256SUMS" in facts["checked_against"]
+    assert "the copy downloaded back from the draft" not in facts["checked_against"]
+
+    summary = tmp_path / "step-summary.md"
+    assert write_step_summary(pipeline, report, summary) is True
+    text = summary.read_text("utf-8")
+    assert "**No.**" in text and "**Yes.**" not in text
+    assert "cannot approve a publish run" in text
+
+
+def _zip_member_added(assets):
+    with zipfile.ZipFile(assets / _WINDOWS_ZIP, "a") as archive:
+        archive.writestr("repacked.txt", "another build")
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize(
+    ("case", "stopped_at"),
+    [
+        ("receipt-from-another-run", "verify"),
+        ("zip-changed-after-receipt", "verify"),
+        ("failed-after-verify", "upload"),
+    ],
+)
+def test_no_summary_is_written_for_a_run_that_did_not_verify(
+    assets, tmp_path, case, stopped_at
+):
+    from scripts.release_pipeline import write_step_summary
+
+    if case == "receipt-from-another-run":
+        pipeline, report = _rehearsal(assets, workflow_run_id="99")
+    elif case == "zip-changed-after-receipt":
+        _desktop_release_assets(assets)
+        _zip_member_added(assets)
+        pipeline = _pipeline(
+            assets,
+            mode="release",
+            github_layout="downloads",
+            stop_after="checksums",
+            workflow_run_id="7100",
+            source_sha=FAKE_HEAD,
+        )
+        report = pipeline.run()
+    else:
+        # Verified, then the upload failed: the draft may hold part of the
+        # release, and nothing about it may be presented for approval.
+        _desktop_release_assets(assets)
+        healthy = _gh_for(assets)
+
+        def flaky(argv):
+            if argv[1] == "upload":
+                return _completed(1, b"", b"HTTP 502")
+            return healthy(argv)
+
+        pipeline = _pipeline(
+            assets,
+            mode="release",
+            github_layout="downloads",
+            stop_after="reverify",
+            gh=flaky,
+            workflow_run_id="7100",
+            source_sha=FAKE_HEAD,
+        )
+        report = pipeline.run()
+        assert "verify" in pipeline.performed
+    assert report["ok"] is False and report["stopped_at"] == stopped_at, report
+    summary = tmp_path / "step-summary.md"
+    assert write_step_summary(pipeline, report, summary) is False
+    assert not summary.exists()
+    with pytest.raises(ReleaseError) as refused:
+        pipeline.windows_candidate()
+    if case == "failed-after-verify":
+        assert "has no failed step" in str(refused.value)
+
+
+def _two_windows_packages(assets):
+    """A run that verifies two Windows ZIPs (both receipted): which one ran?"""
+    linux, x86 = _desktop_release_assets(assets)
+    arm = assets / "OpenAI4S-0.2.0-windows-arm64.zip"
+    arm.write_bytes(x86.read_bytes())
+    _write_build_receipt(assets, "windows", [x86, arm])
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no-run-id",
+        "no-windows-zip",
+        "two-windows-zips",
+        "zip-replaced-after-the-run",
+        "receipt-replaced-with-another-runs",
+        "zip-and-receipt-replaced-after-the-run",
+        "manifest-lists-other-bytes",
+        "draft-copy-differs",
+        "dry-run",
+    ],
+)
+def test_a_passing_run_whose_windows_zip_cannot_be_bound_writes_nothing(
+    assets, tmp_path, case
+):
+    from scripts.release_pipeline import write_step_summary
+
+    refusal = {
+        "no-run-id": "no workflow run id",
+        "no-windows-zip": "holds 0 Windows packages",
+        "two-windows-zips": "holds 2 Windows packages",
+        "zip-replaced-after-the-run": "not the one its build receipt describes",
+        "receipt-replaced-with-another-runs": (
+            "receipt is from workflow run 7101; this is run 7100"
+        ),
+        "zip-and-receipt-replaced-after-the-run": "changed after it was collected",
+        "manifest-lists-other-bytes": "SHA256SUMS does not list",
+        "draft-copy-differs": "draft's copy",
+        "dry-run": "dry run",
+    }[case]
+    if case == "no-run-id":
+        pipeline, report = _rehearsal(assets, workflow_run_id="")
+    elif case == "no-windows-zip":
+        pipeline = _pipeline(
+            assets, mode="release", stop_after="checksums", workflow_run_id="7100"
+        )
+        report = pipeline.run()
+    elif case == "two-windows-zips":
+        _two_windows_packages(assets)
+        # `full` layout, stopping at verify: what is being refused is the
+        # summary's ambiguity, not the staging checks after it.
+        pipeline = _pipeline(
+            assets, mode="release", stop_after="verify", workflow_run_id="7100"
+        )
+        report = pipeline.run()
+    elif case == "draft-copy-differs":
+        _remote, pipeline = _stage_downloads(assets, tmp_path)
+        reverify = next(r for r in pipeline.results if r.name == "reverify")
+        reverify.facts["digests"][_WINDOWS_ZIP] = "0" * 64
+        report = pipeline.report(planned=pipeline.planned_steps())
+    elif case == "dry-run":
+        pipeline = _pipeline(assets, dry_run=True, workflow_run_id="7100")
+        report = pipeline.run()
+    else:
+        pipeline, report = _rehearsal(assets)
+        package = assets / _WINDOWS_ZIP
+        if case == "zip-replaced-after-the-run":
+            _zip_member_added(assets)
+        elif case == "receipt-replaced-with-another-runs":
+            # Same bytes, same sources: only the run differs, which
+            # `verify_build_receipts` alone does not compare.
+            _write_build_receipt(assets, "windows", [package], workflow_run_id="7101")
+        elif case == "zip-and-receipt-replaced-after-the-run":
+            _zip_member_added(assets)
+            _write_build_receipt(assets, "windows", [package])
+        else:
+            (assets / "SHA256SUMS").write_text(f"{'e' * 64}  {_WINDOWS_ZIP}\n")
+    assert report["ok"], report
+
+    summary = tmp_path / "step-summary.md"
+    with pytest.raises(ReleaseError) as refused:
+        write_step_summary(pipeline, report, summary)
+    assert refusal in str(refused.value)
+    assert not summary.exists()
+
+
+@pytest.mark.stubbed_backend
+def test_main_states_the_candidate_only_for_a_verified_run(
+    assets, tmp_path, monkeypatch, capsys
+):
+    """The CLI the attach job runs: `--step-summary` written after verification
+    passed, nothing for a stopped run, and a non-zero exit when every step
+    passed but the candidate cannot be bound -- so the job fails before `pypi`
+    can be approved against an empty page."""
+    from scripts import release_pipeline
+
+    _desktop_release_assets(assets)
+    monkeypatch.delenv("OPENAI4S_RELEASE_INPUTS_JSON", raising=False)
+
+    class _Injected(release_pipeline.Pipeline):
+        def __init__(self, version, **kw):
+            kw.setdefault("runner", _git_aware())
+            kw.setdefault("gh", lambda argv: pytest.fail(f"called GitHub: {argv}"))
+            kw.setdefault("smoke", lambda wheel: "smoke injected")
+            kw.setdefault("pypi_check", lambda project, version: True)
+            kw.setdefault("pypi_digests", _matching_pypi(assets))
+            super().__init__(version, **kw)
+
+    monkeypatch.setattr(release_pipeline, "Pipeline", _Injected)
+
+    def run(summary, *extra):
+        argv = [
+            "release_pipeline.py",
+            "--version",
+            "0.2.0",
+            "--mode",
+            "release",
+            "--from-artifacts",
+            "--assets-dir",
+            str(assets),
+            "--github-layout",
+            "downloads",
+            "--stop-after",
+            "checksums",
+            "--source-sha",
+            FAKE_HEAD,
+            "--step-summary",
+            str(summary),
+            "--json",
+            *extra,
+        ]
+        monkeypatch.setattr(sys, "argv", argv)
+        code = release_pipeline.main()
+        return code, capsys.readouterr()
+
+    verified = tmp_path / "verified.md"
+    code, _out = run(verified, "--workflow-run-id", "7100")
+    assert code == 0
+    assert _summary_block(verified.read_text("utf-8"))["zip_sha256"] == sha256_file(
+        assets / _WINDOWS_ZIP
+    )
+
+    stopped = tmp_path / "stopped.md"
+    code, _out = run(stopped, "--workflow-run-id", "99")
+    assert code == 1
+    assert not stopped.exists()
+
+    unbound = tmp_path / "unbound.md"
+    code, out = run(unbound)
+    assert code == 1
+    assert "::error::the Windows candidate summary was not written" in out.err
+    assert json.loads(out.out)["ok"] is True
+    assert not unbound.exists()
