@@ -1123,6 +1123,48 @@ def test_p03_write_then_read_stays_observed_but_unlinked(nv07_world, fingerprint
     assert world.store.lineage_inputs(v2) == []
 
 
+@pytest.mark.parametrize("rewrite", ["same_bytes", "touch"])
+def test_p03_a_rewrite_with_the_same_bytes_is_still_a_rewrite(
+    nv07_world, fingerprint_mode, rewrite
+):
+    """Same bytes at bind time do not prove what an earlier read saw.
+
+    The Cell may have written other bytes in between, so the read stays
+    unlinked although the reused head V2 holds exactly the bytes now on disk.
+    """
+
+    world = nv07_world()
+    _v1, v2 = _nv07_a_with_two_versions(world)
+    target = world.workspace / "a.csv"
+    before = world.manager.snapshot(world.workspace)
+    if rewrite == "same_bytes":
+        target.write_text("v\nsomething else\n", encoding="utf-8")
+        target.write_text(_NV07_A2, encoding="utf-8")
+    else:
+        stamp = target.stat()
+        os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000))
+    (world.workspace / "b.csv").write_text("n\n2\n", encoding="utf-8")
+    capture = world.manager.capture(
+        world.session, 3, "cell-3", before, lambda event: None
+    )
+    bind_cell_lineage(
+        world.store,
+        workspace=world.workspace,
+        artifacts=capture.artifacts,
+        root_frame_id=world.root,
+        project_id="default",
+        producing_cell_id="cell-3",
+        observed_reads=["a.csv"],
+        before=before,
+    )
+
+    out = {item["filename"]: item for item in capture.artifacts}
+    assert out["a.csv"]["version_id"] == v2
+    assert out["a.csv"]["capture_kind"] == "head_checksum_reused"
+    assert _nv07_inputs(world.store, out["b.csv"]["version_id"]) == set()
+    assert world.store.lineage_inputs(v2, producing_cell_id="cell-3") == []
+
+
 def test_p03_without_cell_start_evidence_nothing_is_linked(nv07_world):
     """A caller that passes no snapshot fails closed instead of guessing."""
 
