@@ -2430,11 +2430,13 @@ describe("P0-2 manual Cell submission receipts", () => {
 
   /**
    * The POST's answer is lost and the first receipt read stays out until the
-   * test loses it; every later read finds the Cell accepted and running.
+   * test loses or answers it; every read that answers finds the Cell
+   * accepted and running.
    */
-  function lostWithFirstReadOut(): { loseFirstRead: () => void } {
+  function lostWithFirstReadOut(): { loseFirstRead: () => void; answerFirstRead: () => void } {
     let reads = 0;
     let lose: () => void = () => undefined;
+    let answer: () => void = () => undefined;
     api({
       "/kernel/execute": () => {
         throw new TypeError("Failed to fetch");
@@ -2442,13 +2444,14 @@ describe("P0-2 manual Cell submission receipts", () => {
       receipt: () => {
         reads += 1;
         if (reads > 1) return acceptedLate();
-        return new Promise((_resolve, reject) => {
+        return new Promise((resolve, reject) => {
           lose = () => reject(new TypeError("Failed to fetch"));
+          answer = () => resolve(acceptedLate());
         });
       },
       "/execution-queue": () => ({ owner: { execution_id: "repl-late" }, queue: [] }),
     });
-    return { loseFirstRead: () => lose() };
+    return { loseFirstRead: () => lose(), answerFirstRead: () => answer() };
   }
 
   const askedWhileFirstReadOut: Array<[string, (id: string) => Promise<unknown>]> = [
@@ -2492,4 +2495,21 @@ describe("P0-2 manual Cell submission receipts", () => {
       expect(posts()).toHaveLength(1);
     });
   }
+
+  it("a first read that answers accepted after Check again decided the receipt hands its caller nothing more (B2-8)", async () => {
+    const first = lostWithFirstReadOut();
+    const released = vi.fn();
+    const run = executeNotebookCode("x = 1", "python", released);
+    await vi.advanceTimersByTimeAsync(0);
+    recheckReplReceipt("frame-1", String(posts()[0]!.body.client_request_id));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(released).toHaveBeenCalledTimes(1);
+    // A true now would have the caller clear its input again, at a moment the
+    // user may already be writing the next Cell there.
+    first.answerFirstRead();
+    expect(await run).toBe(false);
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+    expect(receiptReads()).toHaveLength(2);
+  });
 });

@@ -569,25 +569,32 @@ describe("a manual run found accepted only on a later ask (P0-2, B2-6)", () => {
     expect(box.value).toBe("summary(cars)");
   });
 
-  /** Run's answer is lost and the first receipt read stays out; later reads find the Cell accepted and running. */
-  function lostWithFirstReadOut(): { loseFirstRead: () => void } {
+  /**
+   * Run's answer is lost and the first receipt read stays out until the test
+   * loses or answers it; every read that answers finds the Cell accepted --
+   * running, or already finished when `finished`.
+   */
+  function lostWithFirstReadOut(finished = false): { loseFirstRead: () => void; answerFirstRead: () => void } {
+    const accepted = { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
     let reads = 0;
     let lose: () => void = () => undefined;
+    let answer: () => void = () => undefined;
     setNotebookApi(async (path, init) => {
       if (String(init?.method || "GET") === "POST") throw new TypeError("Failed to fetch");
       if (path.includes("/kernel/admissions/")) {
         reads += 1;
-        if (reads > 1) {
-          return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
-        }
-        return new Promise<Record<string, unknown>>((_resolve, reject) => {
+        if (reads > 1) return accepted;
+        return new Promise<Record<string, unknown>>((resolve, reject) => {
           lose = () => reject(new TypeError("Failed to fetch"));
+          answer = () => resolve(accepted);
         });
       }
-      if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+      if (path.endsWith("/execution-queue")) {
+        return finished ? { owner: null, queue: [] } : { owner: { execution_id: "repl-late" }, queue: [] };
+      }
       return {};
     });
-    return { loseFirstRead: () => lose() };
+    return { loseFirstRead: () => lose(), answerFirstRead: () => answer() };
   }
 
   const askedWhileFirstReadOut: Array<[string, (id: string) => Promise<unknown>]> = [
@@ -629,6 +636,29 @@ describe("a manual run found accepted only on a later ask (P0-2, B2-6)", () => {
       expect(box.inputs).toBe(1);
     });
   }
+
+  it("keeps what the user wrote next when the first read answers accepted after Check again settled it (B2-8)", async () => {
+    const first = lostWithFirstReadOut(true);
+    const box = replInput("x = 1");
+    _replDrafts.value.python = "x = 1";
+    await clickRun();
+    recheckReplReceipt("frame-1", String(replNotice.value && replNotice.value.receipt));
+    await vi.advanceTimersByTimeAsync(0);
+    // It ran and is done: the code it ran left, and the REPL is free again.
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(_replDrafts.value.python).toBe("");
+    expect(box.value).toBe("");
+    // The user writes the next Cell. Only then does the first read answer:
+    // the ask that decided the receipt let go already, so this answer is
+    // nobody's to act on again.
+    _replDrafts.value.python = "y = 2";
+    box.value = "y = 2";
+    first.answerFirstRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(_replDrafts.value.python).toBe("y = 2");
+    expect(box.value).toBe("y = 2");
+    expect(box.inputs).toBe(1);
+  });
 });
 
 /** A tree with every function component called, as `textOf` reads one. */

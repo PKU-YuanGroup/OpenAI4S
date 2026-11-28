@@ -521,7 +521,10 @@ function languageLabel(language: unknown): string {
  * that already ran is not left there to be run again. It is on the watch from
  * the start, since an ask can decide the receipt while the first read is still
  * out. The caller lets go only of text that is still exactly what ran, so its
- * own letting go on true finds nothing left to do.
+ * own letting go on true finds nothing left to do. True comes only from the
+ * first read that decided the receipt itself: one that answers after another
+ * ask decided it resolves false, since that ask already let go, and the user
+ * may by then be writing the next Cell where the code was.
  */
 export async function executeNotebookCode(
   code: string,
@@ -787,13 +790,17 @@ function holdUnconfirmedRepl(frameId: string, clientRequestId: string): void {
   }
 }
 
-/** Ask now and act on the answer. Read-only: never a resend. */
+/**
+ * Ask now and act on the answer. Read-only: never a resend. Null when there
+ * is nothing to act on: no watch for the key, or another ask decided the
+ * receipt while this read was out and acted on its own answer then.
+ */
 export async function checkReplReceipt(id: string): Promise<ReplReceiptOutcome | null> {
   const watch = replWatchers.get(id);
   if (!watch) return null;
   const outcome = await queryReplReceipt(watch.fid, id);
   // Superseded while the read was out.
-  if (replWatchers.get(id) !== watch) return outcome;
+  if (replWatchers.get(id) !== watch) return null;
   applyReplReceipt(watch, outcome);
   return outcome;
 }
