@@ -352,6 +352,61 @@ def test_the_payload_path_is_decoded_as_utf8_like_the_launchers():
     assert "UTF8Encoding($false)" in function("Enter-Utf8NativeOutput")
 
 
+def test_the_record_writers_the_checklist_names_are_ones_the_verifier_reads(
+    tmp_path, capsys
+):
+    """The checklist said the files may be written "as PowerShell writes them".
+    Windows PowerShell 5.1's `Set-Content` writes the ANSI code page, and the
+    verifier reads UTF-8 or BOM-marked UTF-16 only, so a record holding a
+    localized host fact was refused as unreadable with nothing in the doc to
+    say why. The doc names the writers that work and says ANSI is refused;
+    this feeds the real verifier what each of them writes."""
+    import codecs
+    import json
+
+    from scripts import release_receipts
+
+    text = " ".join(_windows_acceptance().split())
+    assert "as PowerShell writes them" not in text
+    for writer in ("`Set-Content -Encoding utf8`", "`Out-File`"):
+        assert writer in text, f"the checklist does not name {writer}"
+    assert "ANSI code page is refused as unreadable" in text
+
+    body = _windows_acceptance().split("**The host record.**", 1)[1]
+    record = json.loads(body.split("```json\n", 1)[1].split("\n```", 1)[0])
+    candidate = release_receipts.windows_candidate_document(
+        version="1.2.3",
+        source_sha="a" * 40,
+        workflow_run_id="7100",
+        zip_name="OpenAI4S-1.2.3-windows-x86_64.zip",
+        zip_sha256="b" * 64,
+        staged_on_draft=True,
+    )
+    record["candidate"] = candidate
+    record["host"]["windows"] = "Windows 11 专业版 24H2"  # as a Chinese Windows says
+    block, path = tmp_path / "candidate.json", tmp_path / "record.json"
+    block.write_text(json.dumps(candidate), encoding="utf-8")
+    argv = ["verify-windows-host", str(path), "--candidate", str(block)]
+    document = json.dumps(record, ensure_ascii=False, indent=2)
+    written = {
+        # Set-Content -Encoding utf8 in 5.1: UTF-8 with a byte-order mark.
+        "Set-Content -Encoding utf8": codecs.BOM_UTF8 + document.encode("utf-8"),
+        # Out-File (and `>`) in 5.1: UTF-16LE with one.
+        "Out-File": codecs.BOM_UTF16_LE + document.encode("utf-16-le"),
+        # PowerShell 7's Set-Content and Out-File: UTF-8 without one.
+        "PowerShell 7": document.encode("utf-8"),
+    }
+    for writer, data in written.items():
+        path.write_bytes(data)
+        code = release_receipts.main(argv)
+        captured = capsys.readouterr()
+        assert code == 0, f"{writer}: {captured.err}"
+    # Set-Content or Add-Content in 5.1 with no -Encoding, on a Chinese Windows.
+    path.write_bytes(document.encode("cp936"))
+    code = release_receipts.main(argv)
+    assert code == 2 and "cannot read the record" in capsys.readouterr().err
+
+
 def test_the_windows_guide_points_at_the_pre_approval_run_in_both_halves():
     """`docs/windows-wsl.md` keeps its 1.0.2 facts and says what later releases
     do, in both languages, linking the procedure rather than restating it."""

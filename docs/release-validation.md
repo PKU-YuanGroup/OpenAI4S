@@ -716,7 +716,12 @@ A failure keeps its stage and a redacted reason, for example
 is refused, and the release waits for a fixed candidate: a new build is a new
 run, and its ZIP gets a new host check. At the top level only `recorded_at`
 and `notes` are optional. Both files may be UTF-8, with or without a
-byte-order mark, or UTF-16 with one, as PowerShell writes them.
+byte-order mark, or UTF-16 with one. `Set-Content -Encoding utf8` and
+`Out-File` write one of those in Windows PowerShell 5.1 and in PowerShell 7,
+and so do PowerShell 7's defaults. A file in an ANSI code page is refused as
+unreadable once it holds a character outside ASCII, such as a Chinese Windows
+edition name; that is what Windows PowerShell 5.1's `Set-Content` and
+`Add-Content` write when no `-Encoding` is given.
 
 **Verify, then approve.** From any checkout of `main` with Python 3.10 or
 newer, save the summary's block as `candidate.json` and run:
