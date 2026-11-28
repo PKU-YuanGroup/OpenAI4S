@@ -1295,7 +1295,10 @@ class _count_runs:
 
     Only `run_repl` is replaced -- the route, the receipt, the ticket and the
     worker thread are all real -- so a count of one is the side-effect count
-    the receipt exists to bound.
+    the receipt exists to bound. A test using it is `stubbed_backend`: the
+    stand-in never allocates a Cell, so every receipt it leaves has a null
+    `producing_cell_id`, which the response capture must not freeze as the
+    route's shape (review finding X-1).
     """
 
     def __init__(self, client):
@@ -1668,6 +1671,7 @@ def _fork_branch(client):
     )["branch_id"]
 
 
+@pytest.mark.stubbed_backend
 def test_a_branch_switch_before_the_cell_is_queued_refuses_it(repl_client):
     """The branch is frozen at the claim. An activation that lands between
     the claim and the queue would otherwise run the Cell on the other branch
@@ -1701,6 +1705,7 @@ def test_a_branch_switch_before_the_cell_is_queued_refuses_it(repl_client):
     assert _user_repl_tickets(client) == []
 
 
+@pytest.mark.stubbed_backend
 def test_a_replay_after_a_branch_switch_keeps_the_original_receipt(repl_client):
     client = repl_client
     runs = _count_runs(client)
@@ -1728,6 +1733,7 @@ def test_a_replay_after_a_branch_switch_keeps_the_original_receipt(repl_client):
         runs.stop()
 
 
+@pytest.mark.stubbed_backend
 def test_a_cell_queued_behind_a_branch_activation_is_cancelled_not_run(
     repl_client,
 ):
@@ -1792,6 +1798,7 @@ def test_a_cell_queued_behind_a_branch_activation_is_cancelled_not_run(
     assert client.store.active_session_branch(client.frame_id) == other
 
 
+@pytest.mark.stubbed_backend
 def test_an_r_cell_replayed_after_a_lost_answer_runs_once(repl_client):
     """R's at-most-once, by count: the browser job has no R, so the side
     effect is counted here, behind the real route, receipt and worker."""
@@ -1826,6 +1833,7 @@ def test_an_r_cell_replayed_after_a_lost_answer_runs_once(repl_client):
         runs.stop()
 
 
+@pytest.mark.stubbed_backend
 def test_a_cell_whose_accepted_write_failed_still_runs_exactly_once(
     repl_client, monkeypatch
 ):
@@ -1868,6 +1876,7 @@ def test_a_cell_whose_accepted_write_failed_still_runs_exactly_once(
     assert receipt["execution_id"] == first["execution_id"]
 
 
+@pytest.mark.stubbed_backend
 def test_a_cell_that_ran_is_linked_and_reads_accepted_after_a_restart(
     repl_client, monkeypatch
 ):
@@ -2030,6 +2039,42 @@ def test_a_legacy_cell_reusing_a_receipted_execution_id_never_links_it(
     assert receipt["producing_cell_id"] == cells[0]["producing_cell_id"]
 
 
+def test_a_replay_after_the_cell_ran_names_the_cell_the_execution_log_has(
+    repl_client,
+):
+    """Review finding X-1, and deliberately unstubbed: the response capture
+    freezes only what the suite's requests return. A replay of a key whose
+    Cell already ran -- the workbench's own recovery after a lost 202 or a
+    reload -- answers that Cell's `producing_cell_id`, a string. The tests
+    that stand in for the kernel never allocate a Cell, so without this one
+    the captured `POST kernel/execute` shape said the field is always null."""
+    client = repl_client
+    code = "replayed_answer = 6 * 7"
+    crid = _crid("replay-after-the-cell-ran")
+    status, first = client.execute(code, client_request_id=crid)
+    assert status == 202, first
+    _drain_jobs(client)
+    assert client.runner._jobs[first["job_id"]].result["status"] == "completed"
+    cells = _cells_with_source(client, code)
+    assert len(cells) == 1, cells
+    cell_id = cells[0]["producing_cell_id"]
+    assert isinstance(cell_id, str) and cell_id, cells
+
+    status, receipt = client.receipt(crid)
+    assert status == 200 and receipt["admission_state"] == "accepted", receipt
+    assert receipt["producing_cell_id"] == cell_id
+
+    status, replay = client.execute(code, client_request_id=crid)
+    assert status == 202, (status, replay)
+    assert replay["replayed"] is True
+    assert replay["status"] == replay["admission_state"] == "accepted"
+    assert replay["execution_id"] == first["execution_id"]
+    assert replay["producing_cell_id"] == cell_id
+    assert replay["queue_position"] is None, "a finished Cell is not queued"
+    _drain_jobs(client)
+    assert len(_cells_with_source(client, code)) == 1, "the replay ran it again"
+
+
 def test_a_receipt_this_daemon_is_still_claiming_reads_pending(repl_client):
     client = repl_client
     crid = _crid("in-flight")
@@ -2046,6 +2091,7 @@ def test_a_receipt_this_daemon_is_still_claiming_reads_pending(repl_client):
     assert status == 200 and receipt["admission_state"] == "pending", receipt
 
 
+@pytest.mark.stubbed_backend
 def test_an_unstartable_cell_worker_is_recorded_as_a_refusal(repl_client, monkeypatch):
     client = repl_client
     runs = _count_runs(client)
@@ -2074,6 +2120,7 @@ def test_an_unstartable_cell_worker_is_recorded_as_a_refusal(repl_client, monkey
     assert not client.runner.is_running(client.frame_id)
 
 
+@pytest.mark.stubbed_backend
 @pytest.mark.parametrize(
     "fault",
     ["raise", "false"],
@@ -2105,6 +2152,7 @@ def test_a_correlation_failure_is_a_refusal_and_never_starts_the_cell(
     assert _user_repl_tickets(client) == []
 
 
+@pytest.mark.stubbed_backend
 def test_only_the_initiator_who_still_controls_the_session_reads_its_receipt(
     tmp_path, monkeypatch
 ):
