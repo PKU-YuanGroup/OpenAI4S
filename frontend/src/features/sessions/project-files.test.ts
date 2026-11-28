@@ -922,6 +922,47 @@ describe("import and view keeps its destination (P0-1)", () => {
     expect(requests.filter((request) => request === "POST /api/v1/frames")).toHaveLength(1);
     expect(uploads[0]!.frame_id).toBe("F");
   });
+
+  it.each([
+    ["stays there", false],
+    ["leaves for another session and comes back (A→B→A)", true],
+  ])("an empty project's first session, opened while the upload still runs: a viewer only when the person %s", async (_how, away) => {
+    await realUploads();
+    currentId.value = null;
+    await openImport();
+    // The adoption opens F at once; the upload's answer is held.
+    vi.stubGlobal("window", {
+      loadSessions: async () => undefined,
+      openConversation: (fid: string) => {
+        _openGen.value += 1;
+        openedFrameId.value = fid;
+      },
+    });
+    const stored = deferred();
+    const { uploads } = stubDaemon((url) => {
+      if (url.includes("raw=1")) return rawFile();
+      if (url.endsWith("/frames")) return json({ id: "F" });
+      return stored.promise;
+    });
+    const row = { id: "a-new", filename: "plate.xlsx" };
+    vi.mocked(loadArtifacts).mockImplementation(async (fid) => listFor(fid, [row]));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(uploads).toHaveLength(1));
+    await flush();
+    expect(currentId.value).toBe("F");
+    expect(openedFrameId.value).toBe("F");
+    if (away) {
+      // openConversation's own steps: a new view generation, then the session it opened.
+      navigate({ frameId: "S2" });
+      openedFrameId.value = "S2";
+      navigate({ frameId: "F" });
+      openedFrameId.value = "F";
+    }
+    stored.resolve(json({ artifact_id: "a-new", id: "a-new", filename: "plate.xlsx" }));
+    await flush();
+    expect(uploads.map((body) => body.frame_id)).toEqual(["F"]);
+    expect(vi.mocked(presentViewer).mock.calls).toEqual(away ? [] : [[row]]);
+  });
 });
 
 describe("project folder persistence", () => {

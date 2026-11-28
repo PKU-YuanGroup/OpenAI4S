@@ -254,19 +254,19 @@ export async function importProjectFile(base: string, path: string, source: Proj
   } finally {
     stopWatching();
   }
+  // Opening the new session is a navigation of its own, caused by this
+  // upload. Note the view it leaves the moment it settles, which can be long
+  // before the upload ends: leaving that session and coming back meanwhile
+  // is then a later navigation, as it is for a session open at the click.
+  const opened = creation ? creation.opened.then(() => _openGen.value || 0) : null;
   const [result] = await uploading;
   if (!result || result.skipped) return;
   if (!result.ok) throw result.error instanceof Error ? result.error : new Error(String(result.error || ""));
   const frame = result.frameId;
   const artifactId = result.artifactId;
   if (!frame || !artifactId) return;
-  let generation = openGen;
-  if (creation) {
-    // Opening the new session is a navigation of its own, caused by this
-    // upload; continue in the view it left, if it is still on screen.
-    await creation.opened;
-    generation = _openGen.value || 0;
-  }
+  // Continue in the view that opening left, if it is still on screen.
+  const generation = opened ? await opened : openGen;
   // The session on screen is the one the bytes went to: the session open at
   // the click, or the first session this upload created and opened.
   const onScreen = (): boolean =>
