@@ -300,11 +300,28 @@ def test_running_off_is_the_history_page(crowded, flag):
     )
 
 
-@pytest.mark.parametrize("flag", ["2", "on", "TRUE", "no", "running", "1 "])
-def test_a_misspelt_running_flag_is_refused_not_ignored(crowded, flag):
+@pytest.mark.parametrize(
+    "query",
+    [
+        *(
+            f"running={quote(flag)}"
+            for flag in ["2", "on", "TRUE", "no", "running", "1 "]
+        ),
+        # Empty and bare: dropped by the route's shared query parse, they read
+        # as no flag, so the history page answered.
+        "running=",
+        "running",
+        # Repeated: only the first value was checked.
+        "running=1&running=bogus",
+        "running=bogus&running=1",
+        "running=1&running=1",
+    ],
+)
+def test_a_misspelt_running_flag_is_refused_not_ignored(crowded, query):
     """Ignored, a typo answers with the whole history page and the client
     trusts it as the filtered one."""
-    code, body = crowded.call(f"/frames?running={quote(flag)}&limit=5")
+    _live_turn(crowded.runner, crowded.quiet[0])
+    code, body = crowded.call(f"/frames?{query}&limit=5")
     assert code == 400, body
     assert body["code"] == "invalid_running"
 
