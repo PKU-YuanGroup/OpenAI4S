@@ -558,7 +558,7 @@ assets were collected, `SHA256SUMS` and the copy downloaded back from the
 draft. It ends with a JSON `candidate` block. A run that stopped writes no
 summary, and a run that passed but cannot bind exactly one ZIP fails `attach`,
 so there is nothing to approve. The summary carries no URL and no token.
-Only a publish run says `Binding: Yes`.
+Its **Binding** row says **Yes** only on a publish run.
 
 **The checklist.** Each item is a step of the host record below, named in
 brackets. Keep the sign-in URL and the access token out of every note, log and
@@ -719,8 +719,8 @@ layout must match the attested asset set exactly, so an extra draft asset
 makes `finalize` refuse after PyPI already holds the version.
 
 **Early, non-binding run.** A tagless rehearsal
-(`gh workflow run release.yml --ref main`) states its Windows ZIP with
-`Binding: No`. Running the checklist on that ZIP before tagging finds product
+(`gh workflow run release.yml --ref main`) states its Windows ZIP too, and its
+**Binding** row says **No**. Running the checklist on that ZIP before tagging finds product
 problems while a fix is still cheap. It cannot approve a publish run, because
 builds are not byte-reproducible: the publish run's ZIP has another digest and
 another run id, and the verifier refuses the rehearsal's record against it.
