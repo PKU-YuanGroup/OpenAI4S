@@ -759,6 +759,107 @@ def test_a_cell_cannot_claim_the_importers_verification(tmp_path, encode):
         store.close()
 
 
+def test_prov_resolve_path_tags_a_live_read_only_while_its_bytes_verify(tmp_path):
+    """P0-3 D1: a path names the newest version recorded there, not its bytes.
+
+    After a checkpoint revert the live file holds V1's bytes while V2 is the
+    newest row; tagging the read V2 made every later write record an edge
+    from a version nobody read. Unverifiable reads are untagged (unlinked).
+    """
+
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    source = workspace / "series.csv"
+    try:
+        source.write_bytes(b"t,y\n0,1\n")
+        first = service.save_artifact({"path": source.name})
+        source.write_bytes(b"t,y\n0,1\n1,2\n")
+        second = service.save_artifact({"path": source.name})
+        live = str(source.resolve())
+
+        assert service.provenance_resolve_path(live) == second["version_id"]
+        # The workspace bytes go back to V1's (what WorkspaceCAS.restore does);
+        # the newest row at the path is still V2.
+        source.write_bytes(b"t,y\n0,1\n")
+        assert store.version_for_path(
+            live,
+            root_frame_id=store.resolve_frame_scope(_frame_id)["root_frame_id"],
+            project_id="science",
+        ) == (second["version_id"])
+        assert service.provenance_resolve_path(live) is None
+        # Bytes nobody recorded, a relative spelling and a symlink alias are
+        # not evidence either.
+        source.write_bytes(b"edited outside any version\n")
+        assert service.provenance_resolve_path(live) is None
+        source.write_bytes(b"t,y\n0,1\n1,2\n")
+        assert service.provenance_resolve_path(live) == second["version_id"]
+        assert service.provenance_resolve_path(source.name) is None
+        alias = workspace / "alias.csv"
+        alias.symlink_to(source.name)
+        assert service.provenance_resolve_path(str(alias)) is None
+        # Each immutable snapshot is exact without touching the live file.
+        for record in (first, second):
+            snapshot = store.version_meta(record["version_id"])["snapshot_path"]
+            assert service.provenance_resolve_path(snapshot) == record["version_id"]
+    finally:
+        store.close()
+
+
+def test_prov_resolve_path_leaves_a_live_read_over_the_hash_ceiling_unlinked(
+    tmp_path,
+):
+    from openai4s.server.notebook_lineage import MAX_VERIFIED_READ_FILE_BYTES
+
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    try:
+        for name, size in (
+            ("at-cap.bin", MAX_VERIFIED_READ_FILE_BYTES),
+            ("over-cap.bin", MAX_VERIFIED_READ_FILE_BYTES + 1),
+        ):
+            with open(workspace / name, "wb") as handle:
+                handle.truncate(size)
+        at_cap = service.save_artifact({"path": "at-cap.bin"})
+        service.save_artifact({"path": "over-cap.bin"})
+
+        assert (
+            service.provenance_resolve_path(str((workspace / "at-cap.bin").resolve()))
+            == at_cap["version_id"]
+        )
+        assert (
+            service.provenance_resolve_path(str((workspace / "over-cap.bin").resolve()))
+            is None
+        )
+    finally:
+        store.close()
+
+
+def test_prov_resolve_path_snapshot_and_staged_reads_stay_exact(tmp_path, monkeypatch):
+    """Immutable bytes need no live verification, so none is attempted."""
+
+    import openai4s.server.notebook_lineage as lineage_mod
+
+    service, store, workspace, _config, _frame_id = _real_service(
+        tmp_path, trusted_delivery=False
+    )
+    try:
+        (workspace / "frozen.csv").write_bytes(b"a\n1\n")
+        record = service.save_artifact({"path": "frozen.csv"})
+        snapshot = store.version_meta(record["version_id"])["snapshot_path"]
+        staged = service.artifact_path(record["version_id"])
+
+        def no_live_hash(*_args, **_kwargs):
+            raise AssertionError("an exact path must not be re-verified")
+
+        monkeypatch.setattr(lineage_mod, "verified_file_digest", no_live_hash)
+        assert service.provenance_resolve_path(snapshot) == record["version_id"]
+        assert service.provenance_resolve_path(staged) == record["version_id"]
+    finally:
+        store.close()
+
+
 def test_real_team_store_stages_each_immutable_version_in_session_root(tmp_path):
     service, store, workspace, config, frame_id = _real_service(
         tmp_path,

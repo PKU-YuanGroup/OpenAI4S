@@ -849,7 +849,8 @@ def test_capture_finalizes_provenance_version_without_duplicating_it(tmp_path):
         filename=source.name,
         content_type="text/plain",
         size_bytes=7,
-        checksum="source",
+        # The real digest: a read is tagged only when the live bytes verify.
+        checksum=hashlib.sha256(b"science").hexdigest(),
         frame_id=harness.frame_id,
         project_id="default",
     )
@@ -947,7 +948,8 @@ def test_explicit_save_merges_provenance_and_capture_into_one_complete_version(
         filename=source.name,
         content_type="text/plain",
         size_bytes=7,
-        checksum="source",
+        # The real digest: a read is tagged only when the live bytes verify.
+        checksum=hashlib.sha256(b"science").hexdigest(),
         frame_id=harness.frame_id,
         project_id="default",
     )
@@ -1842,6 +1844,66 @@ def test_promote_cell_reuses_one_artifact_and_versions_on_change(tmp_path):
     assert changed["artifact_id"] == first["artifact_id"]
     assert changed["version_id"] != first["version_id"]
     assert len(list((harness.workspace / "promoted").glob("*.md"))) == 1
+
+
+def test_register_file_hands_the_capture_kind_to_the_binder_only_when_classified(
+    tmp_path,
+):
+    """P0-3: the repository's classification reaches CaptureResult.artifacts.
+
+    The reuse-enabled (trusted) path classifies every capture; the default path
+    never reuses another Cell's head and keeps the repository's historical
+    return shape, so no kind is invented there.
+    """
+
+    trusted = ArtifactHarness(tmp_path / "trusted", trusted_delivery=True)
+    path = trusted.workspace / "a.csv"
+    path.write_text("v\n1\n", encoding="utf-8")
+    first = trusted.manager.register_file(
+        trusted.session, path, "cell-1", lambda e: None
+    )
+    reused = trusted.manager.register_file(
+        trusted.session, path, "cell-2", lambda e: None
+    )
+    merged = trusted.manager.register_file(
+        trusted.session, path, "cell-1", lambda e: None
+    )
+    assert (first["capture_kind"], first["version_created"]) == (
+        "version_created",
+        True,
+    )
+    assert reused["version_id"] == first["version_id"]
+    assert (reused["capture_kind"], reused["version_created"]) == (
+        CAPTURE_KIND_HEAD_CHECKSUM_REUSED,
+        False,
+    )
+    assert merged["capture_kind"] == "same_cell_merge"
+    assert merged["version_created"] is False
+
+    default = ArtifactHarness(tmp_path / "default", trusted_delivery=False)
+    path = default.workspace / "a.csv"
+    path.write_text("v\n1\n", encoding="utf-8")
+    plain = default.manager.register_file(
+        default.session, path, "cell-1", lambda e: None
+    )
+    assert "capture_kind" not in plain
+    assert "version_created" not in plain
+
+
+def test_promote_response_never_carries_the_internal_capture_keys(tmp_path):
+    """P0-3 D5: the promote route's frozen shape is unchanged in trusted mode."""
+
+    harness = ArtifactHarness(tmp_path, trusted_delivery=True)
+    cell = {"producing_cell_id": "cell-x", "cell_index": 1, "source": "x = 1"}
+
+    first = harness.manager.promote_cell(harness.session, cell, lambda event: None)
+    again = harness.manager.promote_cell(harness.session, cell, lambda event: None)
+
+    for meta in (first, again):
+        assert meta is not None
+        assert "capture_kind" not in meta
+        assert "version_created" not in meta
+    assert again["version_id"] == first["version_id"]
 
 
 def test_promote_cell_fences_longer_than_backtick_runs_in_output(tmp_path):

@@ -55,6 +55,10 @@ _MAX_WORKSPACE_FINGERPRINT_BYTES = 8 * 1024 * 1024
 #: Force the digest on (for a filesystem with coarse timestamps we have not
 #: named) or off (for a workspace where the read cost outweighs the risk).
 CONTENT_FINGERPRINT_ENV = "OPENAI4S_ARTIFACT_CONTENT_FINGERPRINT"
+#: P0-3: the repository's capture classification, carried from
+#: ``register_file`` to the Notebook binder inside ``CaptureResult.artifacts``
+#: only. Persisted step output and the promote response never carry them.
+CAPTURE_INTERNAL_KEYS = ("capture_kind", "version_created")
 EventSink = Callable[[dict[str, Any]], None]
 Broadcast = Callable[[str, dict[str, Any]], None]
 
@@ -3824,7 +3828,7 @@ class ArtifactManager:
             version_number = len(self.store.list_versions(record["artifact_id"]))
         except Exception:  # noqa: BLE001
             version_number = 1
-        return {
+        registered = {
             "artifact_id": record["artifact_id"],
             "version_id": record["version_id"],
             "version_number": version_number,
@@ -3833,6 +3837,31 @@ class ArtifactManager:
             "size_bytes": size,
             "checksum": checksum,
             "storage_path": record.get("path"),
+        }
+        # P0-3: what this capture did to the version, exactly as the
+        # repository classified it. Only the reuse-enabled path (trusted
+        # delivery or a frozen receipt) can reuse another Cell's head, and only
+        # that path returns the kind; its absence therefore means a version
+        # this Cell owns. The Notebook binder reads it and every outward
+        # projection drops it (`public_capture_record`).
+        for key in CAPTURE_INTERNAL_KEYS:
+            if key in record:
+                registered[key] = record[key]
+        return registered
+
+    @staticmethod
+    def public_capture_record(record: Mapping[str, Any]) -> dict:
+        """One captured-file record without the binder-only capture keys.
+
+        Capture records are persisted as Artifact step output and returned by
+        the promote route; both shapes are frozen, so the internal
+        classification stays inside ``CaptureResult.artifacts``.
+        """
+
+        return {
+            key: value
+            for key, value in record.items()
+            if key not in CAPTURE_INTERNAL_KEYS
         }
 
     def promote_cell(
@@ -3868,7 +3897,10 @@ class ArtifactManager:
         # relativizes against the unresolved session.workspace; hand it the
         # unresolved path (same on-disk file) so relative_to() cannot raise when
         # the workspace prefix contains a symlink (e.g. /tmp -> /private/tmp).
-        return self.register_file(session, session.workspace / relative, cell_id, emit)
+        registered = self.register_file(
+            session, session.workspace / relative, cell_id, emit
+        )
+        return None if registered is None else self.public_capture_record(registered)
 
     def _render_cell_markdown(self, cell: dict, session: ArtifactSession) -> str:
         """Render a cell (code + output + produced files) as Markdown."""

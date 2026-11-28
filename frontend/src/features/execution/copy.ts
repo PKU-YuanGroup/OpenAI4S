@@ -9,6 +9,10 @@ const COPY = {
     noCode: "No producing code is included in this record.",
     codeElsewhere: "The producing Cell is recorded, but its source is not included in this view.",
     inputs: "Recorded inputs",
+    readVersions: "Read versions",
+    unlinkedReads: "Observed, not linked",
+    unlinkedNote:
+      "These reads were observed, but nothing ties them to an exact version: the Cell changed the file, it was too large to verify, or no saved version holds those bytes. That is missing evidence, not proof that there was no dependency.",
     noInputs: "No inputs were recorded. This does not establish that there were no dependencies.",
     noLineage: "No lineage was recorded for this version.",
     otherNotebook: "This artifact belongs to another session. Its recorded source is available in Code and Review.",
@@ -68,6 +72,10 @@ const COPY = {
     noCode: "此记录未包含生产代码。",
     codeElsewhere: "已记录生产此版本的单元，但此面板未包含其源码。",
     inputs: "已记录输入",
+    readVersions: "已读取的版本",
+    unlinkedReads: "已观察到，未关联",
+    unlinkedNote:
+      "已观察到这些读取，但没有证据把它们对应到确切版本：单元改写过该文件、文件过大无法核对，或没有已保存的版本含有这些字节。这表示缺少证据，并不说明没有依赖。",
     noInputs: "未记录输入。这不能证明没有依赖。",
     noLineage: "此版本未记录溯源信息。",
     otherNotebook: "此产物属于其他会话。可在代码和审查中查看已记录来源。",

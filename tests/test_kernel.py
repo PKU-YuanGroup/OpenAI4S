@@ -117,6 +117,22 @@ def test_files_read_are_runtime_observations_not_source_guesses(tmp_path):
     assert (tmp_path / "write-only.txt").read_text(encoding="utf-8") == "output"
 
 
+def test_files_read_count_a_read_mode_open_that_reads_nothing(tmp_path):
+    """P0-3 D10: the observation is the read-mode open, as documented.
+
+    CPython exposes only the ``open`` audit event, so an open with no read is
+    observed the same way. The host links it only when the file is unchanged
+    across the Cell and its bytes verify against a version.
+    """
+    (tmp_path / "opened.txt").write_text("never read", encoding="utf-8")
+
+    with Kernel(dispatcher=_echo_dispatcher, cwd=str(tmp_path)) as kernel:
+        result = kernel.execute("handle = open('opened.txt')\nhandle.close()")
+
+    assert result["error"] is None
+    assert result["files_read"] == ["opened.txt"]
+
+
 def test_files_read_normalize_workspace_paths_and_exclude_external_reads(tmp_path):
     nested = tmp_path / "nested"
     nested.mkdir()

@@ -1798,9 +1798,46 @@ class HostDataService:
         project_id = scope.get("project_id")
         if not root_frame_id or not project_id:
             return None
-        return self._store().version_for_path(
+        version_id = self._store().version_for_path(
             path, root_frame_id=str(root_frame_id), project_id=str(project_id)
         )
+        if not version_id:
+            return None
+        return self._verified_path_version(path, str(version_id))
+
+    def _verified_path_version(self, path: str, version_id: str) -> str | None:
+        """P0-3: a live path is ``version_id`` only while it holds its bytes.
+
+        ``version_for_path`` says which version was last recorded at a path,
+        not what the path holds now. After a checkpoint revert the file holds
+        V1's bytes while V2 is still the newest row, and every read of it was
+        tagged V2, so a later write recorded an edge from a version nobody
+        read. An immutable snapshot is its version's bytes by construction and
+        stays exact. A live file must hash to the version's checksum through
+        the Notebook binder's bounded, non-following, non-blocking read, or the
+        read is untagged: unlinked, never attributed by path alone. Files over
+        the binder's per-file ceiling are unlinked too; this runs on every
+        read-mode ``open`` of a tracked path, so it may not read without bound.
+        """
+
+        meta = self._store().version_meta(version_id)
+        if not isinstance(meta, dict):
+            return None
+        snapshot_path = meta.get("snapshot_path")
+        if snapshot_path and str(snapshot_path) == str(path):
+            return version_id
+        expected = str(meta.get("checksum") or "")
+        if not expected or not os.path.isabs(str(path)):
+            return None
+        from openai4s.server.notebook_lineage import (
+            MAX_VERIFIED_READ_FILE_BYTES,
+            verified_file_digest,
+        )
+
+        digest, _reason, _spent = verified_file_digest(
+            path, max_bytes=MAX_VERIFIED_READ_FILE_BYTES
+        )
+        return version_id if digest == expected else None
 
     #: How much of a file is read at a time when checksumming it.
     _DIGEST_CHUNK = 1024 * 1024

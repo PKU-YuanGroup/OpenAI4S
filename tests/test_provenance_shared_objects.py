@@ -28,6 +28,7 @@ its tag, because "tag nothing" would also pass the refusals.
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
 import os
@@ -396,7 +397,8 @@ def test_real_kernel_reports_no_lineage_for_values_it_never_read(tmp_path):
             filename=filename,
             content_type="text/plain",
             size_bytes=len(text),
-            checksum=f"{filename}-checksum",
+            # The real digest: a read is tagged only when the live bytes verify.
+            checksum=hashlib.sha256(text.encode()).hexdigest(),
             frame_id=frame_id,
             project_id="default",
         )["version_id"]
