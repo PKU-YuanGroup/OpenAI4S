@@ -830,3 +830,272 @@ def test_the_kernel_route_reports_the_r_slot_of_an_r_only_session(tmp_path):
         }
     finally:
         later.close()
+
+
+# --------------------------------------------------------------------------
+# P0-2: manual Cell submission receipts -- the repository
+#
+# The key, the states and the reading rules are the plain-message receipts'
+# (tests/test_followup_admission.py pins those); what is pinned here is what
+# differs: the frozen language and branch, the correlation a refusal takes
+# back, and the one-shot Cell link that is exact evidence the Cell started.
+# --------------------------------------------------------------------------
+
+from openai4s.storage import message_admissions as _message_receipts  # noqa: E402
+from openai4s.storage import repl_admissions as repl_receipts  # noqa: E402
+
+
+def _crid(seed: str) -> str:
+    """A well-formed client id, distinct per test."""
+    import hashlib
+
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
+
+
+def _repl_repo(tmp_path):
+    from openai4s.store import get_store
+
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    fid = store.new_frame(kind="turn", project_id="proj-kernel", status="ready")
+    return store, store.repl_admissions, fid
+
+
+def _claim(repo, fid, crid, *, daemon="d1", branch=None, language="python", code="1"):
+    return repo.claim(
+        root_frame_id=fid,
+        initiator="",
+        client_request_id=crid,
+        request_digest=repl_receipts.request_digest(code=code, language=language),
+        language=language,
+        branch_id=branch or fid,
+        daemon_instance=daemon,
+    )
+
+
+def test_a_repl_receipt_is_claimed_once_with_its_language_and_branch_frozen(tmp_path):
+    store, repo, fid = _repl_repo(tmp_path)
+    try:
+        crid = _crid("claim-once")
+        created, row = _claim(repo, fid, crid, branch="branch-a", code="x = 1")
+        assert created and row["state"] == "pending"
+        assert row["language"] == "python" and row["branch_id"] == "branch-a"
+        # A second claim -- another language, branch and daemon -- changes nothing.
+        again, row2 = _claim(
+            repo, fid, crid, daemon="d2", branch="branch-b", language="r", code="y"
+        )
+        assert not again
+        assert row2["request_digest"] == row["request_digest"]
+        assert (row2["language"], row2["branch_id"], row2["daemon_instance"]) == (
+            "python",
+            "branch-a",
+            "d1",
+        )
+    finally:
+        store.close()
+
+
+def test_a_repl_receipt_only_moves_out_of_pending_and_a_refusal_takes_its_ids(
+    tmp_path,
+):
+    store, repo, fid = _repl_repo(tmp_path)
+    try:
+        key = {"root_frame_id": fid, "initiator": "", "client_request_id": _crid("cas")}
+        _claim(repo, fid, key["client_request_id"])
+        assert repo.correlate(**key, job_id="job-1", execution_id="repl-1")
+        # Once only: a correlated row is not re-pointed.
+        assert not repo.correlate(**key, job_id="job-2", execution_id="repl-2")
+        assert not repo.accept(**key, job_id="job-2")
+        assert repo.accept(**key, job_id="job-1")
+        assert not repo.refuse(**key, code="late", status=500)
+        assert not repo.accept(**key, job_id="job-1")
+        row = repo.get(**key)
+        assert row["state"] == "accepted" and row["execution_id"] == "repl-1"
+
+        refused = {**key, "client_request_id": _crid("refused")}
+        _claim(repo, fid, refused["client_request_id"], branch="branch-a")
+        assert repo.correlate(**refused, job_id="job-3", execution_id="repl-3")
+        assert repo.refuse(**refused, code="worker_not_started", status=500)
+        row = repo.get(**refused)
+        assert row["state"] == "refused"
+        assert row["job_id"] is None and row["execution_id"] is None, row
+        assert row["producing_cell_id"] is None
+        assert (row["refusal_code"], row["refusal_status"]) == (
+            "worker_not_started",
+            500,
+        )
+        # What was asked stays: the language and the branch it was frozen to.
+        assert row["language"] == "python" and row["branch_id"] == "branch-a"
+        assert not repo.correlate(**refused, job_id="job-4", execution_id="repl-4")
+    finally:
+        store.close()
+
+
+def test_the_cell_link_is_written_once_and_never_on_a_refused_or_foreign_row(
+    tmp_path,
+):
+    store, repo, fid = _repl_repo(tmp_path)
+    try:
+        other = store.new_frame(kind="turn", project_id="proj-kernel", status="ready")
+        key = {
+            "root_frame_id": fid,
+            "initiator": "",
+            "client_request_id": _crid("link"),
+        }
+        _claim(repo, fid, key["client_request_id"])
+        assert repo.correlate(**key, job_id="job-1", execution_id="repl-link")
+        # Another session's Cell with the same execution id matches nothing.
+        assert not repo.link_cell(
+            root_frame_id=other, execution_id="repl-link", producing_cell_id="c-x"
+        )
+        assert repo.link_cell(
+            root_frame_id=fid, execution_id="repl-link", producing_cell_id="c-1"
+        )
+        # A second Cell on the same ticket does not re-point it.
+        assert not repo.link_cell(
+            root_frame_id=fid, execution_id="repl-link", producing_cell_id="c-2"
+        )
+        assert repo.get(**key)["producing_cell_id"] == "c-1"
+        # A legacy ticket has no receipt at all.
+        assert not repo.link_cell(
+            root_frame_id=fid, execution_id="repl-legacy", producing_cell_id="c-3"
+        )
+
+        refused = {**key, "client_request_id": _crid("link-refused")}
+        _claim(repo, fid, refused["client_request_id"])
+        assert repo.correlate(**refused, job_id="job-2", execution_id="repl-gone")
+        assert repo.refuse(**refused, code="worker_not_started", status=500)
+        assert not repo.link_cell(
+            root_frame_id=fid, execution_id="repl-gone", producing_cell_id="c-4"
+        )
+        assert repo.get(**refused)["producing_cell_id"] is None
+    finally:
+        store.close()
+
+
+def test_a_linked_cell_is_exact_evidence_the_cell_started_across_a_restart():
+    """A previous daemon's `pending` row with a ticket is `indeterminate` for
+    a message. For a Cell the link is written inside the admitted lease, so
+    the same row carrying one started -- `accepted`, not a shrug."""
+    base = {
+        "state": "pending",
+        "daemon_instance": "daemon-before-the-restart",
+        "job_id": "job-1",
+        "execution_id": "repl-1",
+        "producing_cell_id": None,
+        "refusal_code": None,
+    }
+    now = {"current_instance": "daemon-after-the-restart"}
+    assert repl_receipts.repl_effective_state(base, **now) == ("indeterminate", None)
+    assert repl_receipts.repl_effective_state(
+        {**base, "producing_cell_id": "c-1"}, **now
+    ) == ("accepted", None)
+    assert repl_receipts.repl_effective_state({**base, "job_id": None}, **now) == (
+        "refused",
+        repl_receipts.NOT_STARTED_CODE,
+    )
+    # This daemon's own row, mid-claim; and this daemon's record of a start.
+    mine = {"current_instance": "daemon-before-the-restart"}
+    assert repl_receipts.repl_effective_state(base, **mine) == ("pending", None)
+    assert repl_receipts.repl_effective_state(
+        base, **mine, local={"phase": repl_receipts.LocalOutcomes.STARTED}
+    ) == ("accepted", None)
+    # Terminal rows pass through untouched.
+    assert repl_receipts.repl_effective_state(
+        {**base, "state": "refused", "refusal_code": "queue_full"}, **now
+    ) == ("refused", "queue_full")
+    # The same reading as messages wherever the Cell link is absent.
+    assert repl_receipts.effective_state is _message_receipts.effective_state
+
+
+def test_the_repl_receipt_repository_bounds_what_a_row_may_hold(tmp_path):
+    store, repo, fid = _repl_repo(tmp_path)
+    try:
+        for bad in ("Z" * 32, "a" * 31, "a" * 33):
+            with pytest.raises(ValueError):
+                _claim(repo, fid, bad)
+        with pytest.raises(ValueError):
+            repo.claim(
+                root_frame_id=fid,
+                initiator="u" * 129,
+                client_request_id=_crid("bound"),
+                request_digest="a" * 64,
+                language="python",
+                branch_id=fid,
+                daemon_instance="d",
+            )
+        for field, value in (("language", "julia"), ("branch_id", "")):
+            fields = {"language": "python", "branch_id": fid, field: value}
+            with pytest.raises(ValueError):
+                repo.claim(
+                    root_frame_id=fid,
+                    initiator="",
+                    client_request_id=_crid("bound"),
+                    request_digest="a" * 64,
+                    daemon_instance="d",
+                    **fields,
+                )
+        key = {
+            "root_frame_id": fid,
+            "initiator": "",
+            "client_request_id": _crid("bound"),
+        }
+        _claim(repo, fid, key["client_request_id"])
+        with pytest.raises(ValueError):
+            repo.correlate(**key, job_id="j" * 129, execution_id="e")
+        with pytest.raises(ValueError):
+            repo.correlate(**key, job_id="j", execution_id="")
+        assert repo.refuse(**key, code="c" * 500, status=400)
+        assert len(repo.get(**key)["refusal_code"]) == repl_receipts.MAX_CODE_CHARS
+    finally:
+        store.close()
+
+
+def test_the_repl_digest_is_over_the_code_exactly_and_the_language():
+    digest = repl_receipts.request_digest(code="x = 1\n", language="python")
+    assert digest == repl_receipts.request_digest(code="x = 1\n", language="python")
+    # Whitespace is meaning in Python: a changed indent is different code.
+    assert digest != repl_receipts.request_digest(code="x = 1", language="python")
+    assert digest != repl_receipts.request_digest(code=" x = 1\n", language="python")
+    assert digest != repl_receipts.request_digest(code="x = 1\n", language="r")
+    assert len(digest) == 64
+    with pytest.raises(ValueError):
+        repl_receipts.request_digest(code=1, language="python")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        repl_receipts.request_digest(code="1", language="Python")
+
+
+def test_a_repl_receipt_is_not_agent_readable(tmp_path):
+    store, _repo, _fid = _repl_repo(tmp_path)
+    try:
+        with pytest.raises(PermissionError):
+            store.query("SELECT * FROM repl_admissions")
+    finally:
+        store.close()
+
+
+def test_repl_receipts_go_with_their_session_and_with_their_project(tmp_path):
+    runner, _handler, _fid = _setup(tmp_path)
+    try:
+        store = runner.store
+        repo = store.repl_admissions
+        store.create_project(name="doomed", description="", context="")
+        store.create_project(name="kept", description="", context="")
+        projects = {p["name"]: p["project_id"] for p in store.list_projects()}
+        first = runner.create_session(projects["doomed"])
+        second = runner.create_session(projects["doomed"])
+        survivor = runner.create_session(projects["kept"])
+        for fid in (first, second, survivor):
+            _claim(repo, fid, _crid("cascade-" + fid))
+
+        def _rows(fid):
+            return store._conn.execute(
+                "SELECT COUNT(*) FROM repl_admissions WHERE root_frame_id=?", (fid,)
+            ).fetchone()[0]
+
+        runner.delete_session(first)
+        assert _rows(first) == 0 and _rows(second) == 1
+        runner.delete_project(projects["doomed"])
+        assert _rows(second) == 0
+        assert _rows(survivor) == 1, "another project's receipt was deleted"
+    finally:
+        runner.close()
