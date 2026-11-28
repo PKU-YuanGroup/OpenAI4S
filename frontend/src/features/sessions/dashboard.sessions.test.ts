@@ -13,6 +13,7 @@ type FakeEl = {
   removed: boolean;
   disabled: boolean;
   title?: string;
+  attrs: Record<string, string>;
   onclick: (() => void) | null;
   classList: { contains: (c: string) => boolean; add: (c: string) => void; remove: (c: string) => void };
   appendChild: (child: FakeEl) => FakeEl;
@@ -31,6 +32,7 @@ function fakeEl(tag = "div", cls: string | null = null, text = ""): FakeEl {
     children: [] as FakeEl[],
     removed: false,
     disabled: false,
+    attrs: {} as Record<string, string>,
     onclick: null,
     classList: {
       contains: (c: string) => classes.has(c),
@@ -45,7 +47,9 @@ function fakeEl(tag = "div", cls: string | null = null, text = ""): FakeEl {
       node.children.push(child);
       return child;
     },
-    setAttribute() {},
+    setAttribute(name: string, value: string) {
+      node.attrs[name] = value;
+    },
     remove() {
       node.removed = true;
     },
@@ -507,6 +511,8 @@ describe("the Running list is its own read", () => {
     expect(runningTitles()).toEqual(["Old long fit"]);
     expect(texts(dom["#dash-running"])).toContain(dashCopy("dash.running.stale", "just now"));
     expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 1));
+    // Painted again on every failed tick: a status, so it is not re-announced as an alert.
+    expect(byClass(dom["#dash-running"], "dash-empty")[0]!.attrs.role).toBe("status");
 
     running = () => PAGE([OLD]);
     const retry = byClass(dom["#dash-running"], "outline-btn small")[0]!;

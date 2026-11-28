@@ -705,10 +705,12 @@ export function runCardSubtitle(f: SessionLike, project?: ProjectLike | null): s
  * Above the Running cards when the last running read failed: what is shown is
  * the list last confirmed (and when), or, before any read succeeded, that the
  * list could not be read at all. A hidden section would say "nothing runs".
+ * A status, not an alert: every failed 4 s tick paints it again, and an alert
+ * would be announced again each time.
  */
 function runningNotice(): HTMLElement {
   const box = el("div", "dash-empty");
-  box.setAttribute("role", "alert");
+  box.setAttribute("role", "status");
   box.appendChild(
     el(
       "div",
