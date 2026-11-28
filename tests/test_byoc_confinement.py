@@ -1286,6 +1286,13 @@ def test_the_compute_doc_claims_no_more_than_the_allowlist_keeps_out():
     )
     assert "passed whole, userinfo included" in paragraph
     assert "userinfo included" in security.split("| proxies |", 1)[1].split("|")[1]
+    # The two other URL-valued names pass whole too, and both docs say so.
+    passed_whole = paragraph.split("passed whole, userinfo included", 1)[0]
+    docker_row = security.split("| docker CLI |", 1)[1].split("|")[1]
+    for name in ("CONTAINER_HOST", "DOCKER_CONTENT_TRUST_SERVER"):
+        assert name in manager_module._HELPER_ENV_ALLOWLIST
+        assert f"`{name}`" in passed_whole, name
+        assert f"`{name}`" in docker_row.split("userinfo included", 1)[0], name
 
     # The facts both docs state: the declared credential stays out, and an
     # authenticated proxy URL goes in unchanged.

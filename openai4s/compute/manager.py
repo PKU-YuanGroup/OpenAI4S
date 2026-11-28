@@ -231,9 +231,13 @@ _HELPER_ENV_ALLOWLIST = frozenset(
         # recognises a passphrase, so this exact list is all that keeps them
         # out, and the provider never signs an image.
         "DOCKER_CONTENT_TRUST",
+        # A URL, passed whole like the proxies: userinfo in it is sent to the
+        # notary as Basic auth, and that is the only channel it has.
         "DOCKER_CONTENT_TRUST_SERVER",
         # DOCKER_HOST's counterpart for a `docker` that is podman's
-        # docker-compatible CLI.
+        # docker-compatible CLI. Also a URL passed whole: podman honours a
+        # password in an ssh:// one, so a deployer who wrote it there gets it
+        # in the helper's environment, as an authenticated proxy does.
         "CONTAINER_HOST",
         # What that CLI hands on to the credential helper it starts for a
         # `credsStore` or `credHelpers` entry: `secretservice` finds the
