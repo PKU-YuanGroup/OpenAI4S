@@ -13645,6 +13645,9 @@ class SessionRunner:
         records ``language`` is read as written; rows without it (0.2.x) are
         read through their producing Cell by the Store."""
         rid = st.root_frame_id
+        # P0-3: the capture classification is the Notebook binder's, not part
+        # of the persisted step shape. A copy, so the binder still reads it.
+        saved = [self.artifacts.public_capture_record(a) for a in saved]
         files = [a["filename"] for a in saved]
         label = (
             title

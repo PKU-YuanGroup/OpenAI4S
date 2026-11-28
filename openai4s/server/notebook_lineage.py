@@ -13,6 +13,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from openai4s.storage.artifact_observations import CAPTURE_KIND_HEAD_CHECKSUM_REUSED
+
 _SKIP_PREFIXES = ("http://", "https://", "s3://", "ftp://")
 NOTEBOOK_OWNERS = ("agent", "user_repl", "repair", "review_scratch")
 #: The Settings switch for manual Notebook cells, persisted in the store.
@@ -68,6 +70,25 @@ def notebook_settings(config: Any, store: Any, *, can_change: bool) -> dict:
 
 def set_notebook_repl(store: Any, enabled: bool) -> None:
     store.set_setting(NOTEBOOK_REPL_SETTING, "1" if enabled else "0")
+
+
+def _output_version_ids(artifacts: Sequence[Mapping[str, Any]]) -> set[str]:
+    """The captured versions this Cell owns: the only ones that get edges.
+
+    ``version_created`` and ``same_cell_merge`` are this Cell's outputs. A
+    ``head_checksum_reused`` version belongs to the Cell that first produced
+    those bytes. A record without a kind comes from the default capture path,
+    which never reuses another Cell's head, so it is this Cell's own.
+    """
+
+    owned = {
+        str(item.get("version_id") or item.get("latest_version_id") or "")
+        for item in artifacts
+        if isinstance(item, Mapping)
+        and item.get("capture_kind") != CAPTURE_KIND_HEAD_CHECKSUM_REUSED
+    }
+    owned.discard("")
+    return owned
 
 
 def _resolve_input_version(
@@ -140,12 +161,12 @@ def bind_cell_lineage(
             continue
         if relative and relative not in reads:
             reads.append(relative)
-    output_ids = {
-        str(item.get("version_id") or item.get("latest_version_id") or "")
-        for item in artifacts
-        if isinstance(item, Mapping)
-    }
-    output_ids.discard("")
+    output_ids = _output_version_ids(artifacts)
+    if not output_ids:
+        # Nothing this Cell owns can receive an edge. A capture that reused
+        # another Cell's checksum-equal head is history: its observation row
+        # records this Cell's facts, and the version keeps its own edges.
+        return reads
     input_ids: list[str] = []
     for relative in reads:
         version_id = _resolve_input_version(

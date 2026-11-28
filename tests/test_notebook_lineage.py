@@ -422,6 +422,97 @@ def test_cell_lineage_is_recorded_without_the_stage8_flag(tmp_path):
         runner.close()
 
 
+def test_persisted_artifact_step_drops_the_binder_only_capture_keys(tmp_path):
+    """P0-3 D5: the step row and its live events keep their frozen shape.
+
+    ``_emit_artifact_step`` runs before the binder on the same list, so it must
+    strip a copy: the binder still needs the classification afterwards.
+    """
+
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        llm=LLMConfig(provider="deepseek", api_key="test-key"),
+    )
+    runner = gateway_mod.SessionRunner(cfg, _Hub(), start_idle_sweeper=False)
+    try:
+        fid = runner.store.new_frame(kind="turn", project_id="default", status="ready")
+        st = runner._state(fid, "default")  # noqa: SLF001
+        saved = [
+            {
+                "artifact_id": "a-1",
+                "version_id": "v-1",
+                "version_number": 1,
+                "filename": "a.csv",
+                "content_type": "text/csv",
+                "size_bytes": 4,
+                "checksum": "ab" * 32,
+                "storage_path": str(st.workspace / "a.csv"),
+                "capture_kind": "head_checksum_reused",
+                "version_created": False,
+            }
+        ]
+        events = []
+        runner._emit_artifact_step(  # noqa: SLF001
+            st, "Running analysis", saved, events.append
+        )
+
+        steps = [s for s in runner.store.list_steps(fid) if s.get("kind") == "artifact"]
+        assert len(steps) == 1
+        persisted = steps[0]["output"]["artifacts"]
+        streamed = [e for e in events if e.get("type") == "step_update"]
+        assert streamed and streamed[0]["output"]["artifacts"] == persisted
+        for record in persisted:
+            assert "capture_kind" not in record
+            assert "version_created" not in record
+            assert record["version_id"] == "v-1"
+        # The caller's list still classifies the capture for the binder.
+        assert saved[0]["capture_kind"] == "head_checksum_reused"
+    finally:
+        runner.close()
+
+
+def test_binder_gives_no_edge_when_every_capture_reused_another_cells_head(
+    tmp_path,
+):
+    """A Cell that only reused history owns no output, so nothing is written."""
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "a.csv").write_text("v\n1\n", encoding="utf-8")
+
+    class Store:
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, name):
+            def record(*args, **kwargs):
+                self.calls.append(name)
+                return None
+
+            return record
+
+    store = Store()
+    reads = bind_cell_lineage(
+        store,
+        workspace=workspace,
+        artifacts=[
+            {
+                "artifact_id": "a-1",
+                "version_id": "v-2",
+                "filename": "a.csv",
+                "capture_kind": "head_checksum_reused",
+                "version_created": False,
+            }
+        ],
+        root_frame_id="root",
+        project_id="project",
+        producing_cell_id="cell-3",
+        observed_reads=["a.csv"],
+    )
+    assert reads == ["a.csv"]
+    assert store.calls == []
+
+
 # ---------------------------------------------------------------------------
 # NV-07 · Notebook lineage when a Cell rewrites an Artifact with identical bytes
 # ---------------------------------------------------------------------------
@@ -596,11 +687,6 @@ def test_nv07_trusted_same_content_rewrite_reuses_v2_without_touching_it(
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="NV-07: register_file does not hand capture_kind to the capture result",
-)
 def test_nv07_capture_result_says_which_version_was_reused(nv07_world):
     world = nv07_world()
     _nv07_a_with_two_versions(world)
@@ -613,11 +699,6 @@ def test_nv07_capture_result_says_which_version_was_reused(nv07_world):
     assert out["b.csv"].get("capture_kind") == "version_created"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="NV-07: a reused V2 is excluded as this Cell's output; the read falls back to V1",
-)
 def test_nv07_same_content_rewrite_links_b_to_the_version_read(nv07_world):
     world = nv07_world()
     v1, v2 = _nv07_a_with_two_versions(world)
@@ -725,11 +806,6 @@ def test_nv07_restore_then_same_content_rewrite_reuses_the_restored_head(
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="NV-07: the reused restored head is excluded; the read falls back to V2",
-)
 def test_nv07_restore_then_same_content_rewrite_links_b_to_the_restored_head(
     nv07_world,
 ):
