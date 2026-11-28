@@ -764,6 +764,9 @@ _REAL_REQUIRED = (
     "DOCKER_CONFIG",
     "DOCKER_CERT_PATH",
     "DOCKER_TLS_VERIFY",
+    "DOCKER_CONTENT_TRUST",
+    "DOCKER_CONTENT_TRUST_SERVER",
+    "CONTAINER_HOST",
 )
 #: Names in the stand-in's environment (set below, or by conftest) that must not.
 _REAL_FORBIDDEN = (
@@ -816,6 +819,9 @@ def _daemon_environment(mode: str, **overrides: str) -> dict[str, str]:
         "DOCKER_CONFIG": "/synthetic/docker-config",
         "DOCKER_CERT_PATH": "/synthetic/docker-certs",
         "DOCKER_TLS_VERIFY": "1",
+        "DOCKER_CONTENT_TRUST": "1",
+        "DOCKER_CONTENT_TRUST_SERVER": "https://notary.synthetic.invalid",
+        "CONTAINER_HOST": "unix:///synthetic/run/podman/podman.sock",
         "OPENAI4S_COMPUTE_CONFINEMENT": mode,
         # The audit sink writes for real, so its output is checked too.
         "OPENAI4S_STRUCTURED_LOGS": "1",
@@ -1070,9 +1076,18 @@ def test_the_helper_is_not_execd_with_the_daemons_credentials(
 # the plain launch, the wrapped one, `auto`'s degraded fallback and the rerun
 # after the helper's own probe refuses with exit 71.
 
+#: Docker content trust's signing passphrases. Content trust itself is passed,
+#: and no deny rule recognises a passphrase, so the exact list is all that
+#: keeps these out: it must never name content trust by prefix or wildcard.
+_CONTENT_TRUST_PASSPHRASES = {
+    "DOCKER_CONTENT_TRUST_ROOT_PASSPHRASE": "synthetic-root-passphrase",
+    "DOCKER_CONTENT_TRUST_REPOSITORY_PASSPHRASE": "synthetic-repository-passphrase",
+}
+
 #: The daemon variables a helper must not be exec'd with, under synthetic values
 #: a failure message may name. The names are the assertion.
 _MUST_NOT_ARRIVE = {
+    **_CONTENT_TRUST_PASSPHRASES,
     _MARKER_NAME: _MARKER_VALUE,
     _DECLARED_NAME: _DECLARED_VALUE,
     "PGPASSWORD": "synthetic-pg-password",
@@ -1096,13 +1111,15 @@ _LOADER_INJECTION = {
 
 #: What the docker CLI hands on to the credential helper it starts for a
 #: `credsStore` or `credHelpers` entry: the session bus (secretservice),
-#: gpg-agent and a pinentry display (pass), WSL interop (Docker Desktop's
-#: `.exe` helper). Synthetic locations, none of them a credential.
+#: gpg-agent and a pinentry display with its X11 cookie file (pass), WSL
+#: interop (Docker Desktop's `.exe` helper). Synthetic locations, none of them
+#: a credential.
 _CREDENTIAL_HELPER_ENV = {
     "XDG_RUNTIME_DIR": "/synthetic/run/user",
     "DBUS_SESSION_BUS_ADDRESS": "unix:path=/synthetic/run/user/bus",
     "DISPLAY": ":99",
     "WAYLAND_DISPLAY": "wayland-synthetic",
+    "XAUTHORITY": "/synthetic/run/user/gdm/Xauthority",
     "GNUPGHOME": "/synthetic/gnupg",
     "WSL_INTEROP": "/synthetic/run/WSL/1_interop",
     "WSL_DISTRO_NAME": "synthetic-distro",
@@ -1135,6 +1152,9 @@ def _must_arrive(home: Path) -> dict[str, str]:
         "DOCKER_CONFIG": "/synthetic/docker-config",
         "DOCKER_CERT_PATH": "/synthetic/docker-certs",
         "DOCKER_TLS_VERIFY": "1",
+        "DOCKER_CONTENT_TRUST": "1",
+        "DOCKER_CONTENT_TRUST_SERVER": "https://notary.synthetic.invalid",
+        "CONTAINER_HOST": "unix:///synthetic/run/podman/podman.sock",
         **_CREDENTIAL_HELPER_ENV,
     }
 
@@ -1155,6 +1175,10 @@ def test_the_helper_env_is_an_exact_allowlist(tmp_path):
     env = manager_module._helper_exec_env(source, (_DECLARED_NAME,))
 
     assert source == before, "building the helper env mutated the daemon's mapping"
+    # Content trust arrives and its signing passphrases, which pass every deny
+    # rule, do not: only an exact list can tell them apart.
+    leaked = sorted(set(_CONTENT_TRUST_PASSPHRASES) & set(env))
+    assert not leaked, f"a signing passphrase reached the helper: {leaked}"
     assert env == keep, (
         f"dropped: {sorted(set(keep) - set(env))}; "
         f"admitted: {sorted(set(env) - set(keep))}"
@@ -1210,7 +1234,9 @@ def test_the_security_doc_lists_every_name_the_helper_is_execd_with():
     """docs/security.md says the helper gets only the names "listed below",
     and its table is where a deployer looks up which setting still reaches a
     provider and its `docker` children. A name the list passes and the table
-    leaves out is one nobody can find."""
+    leaves out is one nobody can find. Only the names column counts: the notes
+    mention names in passing, and a name a note mentions is not one the row
+    lists."""
     from openai4s.compute import manager as manager_module
 
     text = (Path(__file__).resolve().parents[1] / "docs" / "security.md").read_text(
@@ -1219,14 +1245,18 @@ def test_the_security_doc_lists_every_name_the_helper_is_execd_with():
     marker = "What the helper is exec'd with, by category:"
     assert marker in text, "docs/security.md lost the helper environment table"
     table = text.split(marker, 1)[1].lstrip("\n").split("\n\n", 1)[0]
+    # | category | names | note |, under the header and its separator row.
+    rows = table.splitlines()[2:]
+    assert rows and all(row.startswith("|") for row in rows), table
+    names = "\n".join(row.split("|")[2] for row in rows)
 
     def documented(name: str) -> bool:
-        if f"`{name}`" in table:
+        if f"`{name}`" in names:
             return True
         if name.startswith("LC_"):
-            return "the individual `LC_*` names" in table
+            return "the individual `LC_*` names" in names
         if name.islower():
-            return f"`{name.upper()}`" in table and "same names in lowercase" in table
+            return f"`{name.upper()}`" in names and "same names in lowercase" in names
         return False
 
     missing = sorted(
@@ -1264,6 +1294,62 @@ def test_the_compute_doc_claims_no_more_than_the_allowlist_keeps_out():
         (_DECLARED_NAME,),
     )
     assert env == {"PATH": os.defpath, "HTTPS_PROXY": _PROXY}
+
+
+def test_the_agent_guide_summarises_every_name_the_helper_is_execd_with():
+    """CLAUDE.md (AGENTS.md is a symlink to it) sums the list up in one
+    parenthetical, then says a daemon variable outside "that list" never
+    reaches the helper. When the list gained the docker credential helpers'
+    names the summary still stopped at `DOCKER_*`, so an agent reading it
+    concluded the session bus, the display, gpg and WSL interop never reach
+    the helper's docker children. Every listed name has to fall under a term
+    the summary uses, and a name with no term here has to be spelled out."""
+    from openai4s.compute import manager as manager_module
+
+    guide = " ".join(
+        (Path(__file__).resolve().parents[1] / "CLAUDE.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+    marker = "(`_HELPER_ENV_ALLOWLIST` in `compute/manager.py`:"
+    assert marker in guide, "CLAUDE.md lost its summary of the helper allowlist"
+    summary = guide.split(marker, 1)[1].split("with every deny rule", 1)[0]
+
+    def term(name: str) -> str:
+        if name.startswith(("LANG", "LC_")):
+            return "locale"
+        if name.lower().endswith("_proxy"):
+            return "proxies in both spellings"
+        if name.startswith("DOCKER_CONTENT_TRUST"):
+            return "content trust"
+        if name.startswith("DOCKER_"):
+            return "`DOCKER_*`"
+        if name.startswith("WSL_"):
+            return "WSL-interop"
+        return {
+            "USER": "identity",
+            "LOGNAME": "identity",
+            "TMPDIR": "temp dirs",
+            "TMP": "temp dirs",
+            "TEMP": "temp dirs",
+            "SSL_CERT_FILE": "CA bundles",
+            "SSL_CERT_DIR": "CA bundles",
+            "REQUESTS_CA_BUNDLE": "CA bundles",
+            "CURL_CA_BUNDLE": "CA bundles",
+            "XDG_RUNTIME_DIR": "session-bus",
+            "DBUS_SESSION_BUS_ADDRESS": "session-bus",
+            "DISPLAY": "display",
+            "WAYLAND_DISPLAY": "display",
+            "XAUTHORITY": "display",
+            "GNUPGHOME": "gpg",
+        }.get(name, name)
+
+    missing = sorted(
+        name
+        for name in manager_module._HELPER_ENV_ALLOWLIST
+        if term(name) not in summary
+    )
+    assert not missing, f"CLAUDE.md's helper allowlist summary leaves out {missing}"
 
 
 def _wrap_marked(argv, stage, **_kw):
@@ -1851,7 +1937,8 @@ def test_a_private_ca_and_an_authenticated_proxy_work_inside_the_helper(tmp_path
 
 #: A stand-in `docker` that answers the shipped nvidia provider's availability
 #: probe and its `ps`, reporting by name which settings reached it -- its own,
-#: and the ones it would hand on to a credential helper.
+#: and the ones it would hand on to a credential helper -- and, apart from
+#: those, which content-trust signing passphrases did.
 _FAKE_DOCKER = """\
 #!/bin/sh
 case "$1" in
@@ -1863,16 +1950,23 @@ case "$1" in
     [ -n "${DOCKER_CONFIG+set}" ] && seen="${seen}DOCKER_CONFIG+"
     [ -n "${DOCKER_CERT_PATH+set}" ] && seen="${seen}DOCKER_CERT_PATH+"
     [ -n "${DOCKER_TLS_VERIFY+set}" ] && seen="${seen}DOCKER_TLS_VERIFY+"
+    [ -n "${DOCKER_CONTENT_TRUST+set}" ] && seen="${seen}DOCKER_CONTENT_TRUST+"
+    [ -n "${DOCKER_CONTENT_TRUST_SERVER+set}" ] && seen="${seen}DOCKER_CONTENT_TRUST_SERVER+"
+    [ -n "${CONTAINER_HOST+set}" ] && seen="${seen}CONTAINER_HOST+"
     [ -n "${XDG_RUNTIME_DIR+set}" ] && seen="${seen}XDG_RUNTIME_DIR+"
     [ -n "${DBUS_SESSION_BUS_ADDRESS+set}" ] && seen="${seen}DBUS_SESSION_BUS_ADDRESS+"
     [ -n "${DISPLAY+set}" ] && seen="${seen}DISPLAY+"
     [ -n "${WAYLAND_DISPLAY+set}" ] && seen="${seen}WAYLAND_DISPLAY+"
+    [ -n "${XAUTHORITY+set}" ] && seen="${seen}XAUTHORITY+"
     [ -n "${GNUPGHOME+set}" ] && seen="${seen}GNUPGHOME+"
     [ -n "${WSL_INTEROP+set}" ] && seen="${seen}WSL_INTEROP+"
     [ -n "${WSL_DISTRO_NAME+set}" ] && seen="${seen}WSL_DISTRO_NAME+"
+    signing=""
+    [ -n "${DOCKER_CONTENT_TRUST_ROOT_PASSPHRASE+set}" ] && signing="${signing}DOCKER_CONTENT_TRUST_ROOT_PASSPHRASE+"
+    [ -n "${DOCKER_CONTENT_TRUST_REPOSITORY_PASSPHRASE+set}" ] && signing="${signing}DOCKER_CONTENT_TRUST_REPOSITORY_PASSPHRASE+"
     marker=absent
     [ -n "${@MARKER@+set}" ] && marker=present
-    printf 'synthetic-cid\\tdocker=%s,marker=%s\\n' "$seen" "$marker"
+    printf 'synthetic-cid\\tdocker=%s,signing=%s,marker=%s\\n' "$seen" "$signing" "$marker"
     exit 0 ;;
 esac
 echo "unexpected docker call: $1" >&2
@@ -1887,9 +1981,12 @@ def test_the_nvidia_providers_docker_cli_still_gets_its_settings(tmp_path, mode)
     what docker hands on to a configured credential helper: without the
     session bus a `secretservice` store fails `docker login` and `docker run`
     with "Cannot autolaunch D-Bus without X11 $DISPLAY", which the provider
-    reports as transient. This runs the real entrypoint and the real
-    provider.py (`reconcile` -> `docker ps`) against a stand-in CLI on PATH,
-    under the boundary where there is one.
+    reports as transient. So is content trust, which the CLI reads from no
+    config file: dropping DOCKER_CONTENT_TRUST let the provider pull images a
+    deployer's signing policy would have refused. Its signing passphrases are
+    not, though no deny rule recognises them. This runs the real entrypoint
+    and the real provider.py (`reconcile` -> `docker ps`) against a stand-in
+    CLI on PATH, under the boundary where there is one.
     """
     import stat
 
@@ -1913,6 +2010,7 @@ def test_the_nvidia_providers_docker_cli_still_gets_its_settings(tmp_path, mode)
             mode,
             PATH=str(bindir) + os.pathsep + os.environ.get("PATH", os.defpath),
             **_CREDENTIAL_HELPER_ENV,
+            **_CONTENT_TRUST_PASSPHRASES,
         ),
     )
 
@@ -1926,7 +2024,12 @@ def test_the_nvidia_providers_docker_cli_still_gets_its_settings(tmp_path, mode)
         "DOCKER_CONFIG",
         "DOCKER_CERT_PATH",
         "DOCKER_TLS_VERIFY",
+        "DOCKER_CONTENT_TRUST",
+        "DOCKER_CONTENT_TRUST_SERVER",
+        "CONTAINER_HOST",
         *_CREDENTIAL_HELPER_ENV,
     }
+    assert sandbox["tags"]["signing"] == "", sandbox["tags"]["signing"]
     assert sandbox["tags"]["marker"] == "absent"
     assert not [i for i, needle in enumerate(_NEEDLES) if needle in result["streams"]]
+    assert not _values_in(result["streams"], _CONTENT_TRUST_PASSPHRASES.values())

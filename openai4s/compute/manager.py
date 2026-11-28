@@ -223,19 +223,34 @@ _HELPER_ENV_ALLOWLIST = frozenset(
         "DOCKER_CONFIG",
         "DOCKER_CERT_PATH",
         "DOCKER_TLS_VERIFY",
+        # Content trust. The CLI has no config-file setting for it, so a
+        # deployer's DOCKER_CONTENT_TRUST=1 reaches the provider's pulls only
+        # this way; without it they ran unverified. Never its signing
+        # passphrases (DOCKER_CONTENT_TRUST_ROOT_PASSPHRASE and
+        # DOCKER_CONTENT_TRUST_REPOSITORY_PASSPHRASE): no name rule below
+        # recognises a passphrase, so this exact list is all that keeps them
+        # out, and the provider never signs an image.
+        "DOCKER_CONTENT_TRUST",
+        "DOCKER_CONTENT_TRUST_SERVER",
+        # DOCKER_HOST's counterpart for a `docker` that is podman's
+        # docker-compatible CLI.
+        "CONTAINER_HOST",
         # What that CLI hands on to the credential helper it starts for a
         # `credsStore` or `credHelpers` entry: `secretservice` finds the
         # session bus through the first two (GDBus autolaunch needs DISPLAY
-        # without them), `pass` reaches gpg-agent and a graphical pinentry,
-        # and Docker Desktop's WSL integration runs its `.exe` helper through
-        # WSL interop. Each names a location, a display or the distribution,
-        # never a credential. Under Linux confinement `/run` is masked, so the
-        # bus, the agent and the interop socket that live there stay out of
-        # reach anyway.
+        # without them), `pass` reaches gpg-agent and a graphical pinentry
+        # (an X11 one also needs the cookie file XAUTHORITY names when that is
+        # not ~/.Xauthority; GDM keeps it under /run/user/<uid>/gdm), and
+        # Docker Desktop's WSL integration runs its `.exe` helper through WSL
+        # interop. Each names a location, a display or the distribution, never
+        # a credential. Under Linux confinement `/run` is masked, so the bus,
+        # the agent and the interop socket that live there stay out of reach
+        # anyway.
         "XDG_RUNTIME_DIR",
         "DBUS_SESSION_BUS_ADDRESS",
         "DISPLAY",
         "WAYLAND_DISPLAY",
+        "XAUTHORITY",
         "GNUPGHOME",
         "WSL_INTEROP",
         "WSL_DISTRO_NAME",
