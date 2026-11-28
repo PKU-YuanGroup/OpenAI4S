@@ -169,6 +169,11 @@ def test_the_windows_host_acceptance_is_part_of_trusted_publication():
         "review comment",
         "OpenAI4S-X.Y.Z-windows-x86_64-validation.json",
         "Never attach it to the draft before `finalize`",
+        # Every later command runs from the extracted folder: the payload path
+        # and `.\OpenAI4S.cmd` are relative to it.
+        "Set-Location .\\OpenAI4S-X.Y.Z-windows-x86_64",
+        '"$PWD\\payload\\OpenAI4S-X.Y.Z-linux-x86_64.tar.gz"',
+        "Run `.\\OpenAI4S.cmd`.",
     ):
         assert needed in text, f"the Windows host acceptance no longer says {needed!r}"
     # Every step the verifier requires is a checklist item, by its record name.

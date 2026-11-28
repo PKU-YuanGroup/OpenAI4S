@@ -570,24 +570,32 @@ screenshot you keep.
    a draft needs push access) or from the run's `windows-package` artifact
    (`gh run download <run id> -n windows-package`). Both are the same bytes on
    a publish run. `Get-FileHash .\OpenAI4S-X.Y.Z-windows-x86_64.zip -Algorithm SHA256`
-   must equal the summary's SHA-256, ignoring case. Extract all files.
+   must equal the summary's SHA-256, ignoring case. Extract all files and work
+   from the extracted folder for the rest of the checklist:
+
+   ```powershell
+   Expand-Archive .\OpenAI4S-X.Y.Z-windows-x86_64.zip -DestinationPath .
+   Set-Location .\OpenAI4S-X.Y.Z-windows-x86_64
+   ```
+
 2. **Isolate the run** (`isolation`). Use a dedicated, throwaway WSL2
    distribution and Linux user, never your everyday ones: the bootstrap
    re-points `~/.local/bin/openai4s`, which lives outside the data directory.
-   Create the distribution with `wsl --install -d Ubuntu-24.04 --name openai4s-release-check`
+   Create the distribution with
+   `wsl --install -d Ubuntu-24.04 --name openai4s-release-check --no-launch`
    where your WSL supports `--name`, otherwise with `wsl --import` from a fresh
-   Ubuntu 24.04 root filesystem. Add a user as its default
-   (`useradd -m -s /bin/bash oa`, then `[user]` / `default=oa` in
-   `/etc/wsl.conf`) and install bubblewrap 0.8.0 or newer. Then, in
-   PowerShell:
+   Ubuntu 24.04 root filesystem. Then give it bubblewrap 0.8.0 or newer and a
+   default user. This preparation uses the network; the candidate does not:
 
    ```powershell
+   wsl -d openai4s-release-check -u root -- bash -lc 'apt-get update && apt-get install -y bubblewrap && useradd -m -s /bin/bash oa && printf "[user]\ndefault=oa\n" > /etc/wsl.conf'
+   wsl --terminate openai4s-release-check
    $env:OPENAI4S_WSL_DISTRO = 'openai4s-release-check'
    $env:OPENAI4S_WSL_DATA_DIR = '/home/oa/release-check'   # absolute, no spaces
    $env:OPENAI4S_PORT = '18760'                             # never the default 8760
    ```
 
-3. **Install and start** (`cmd_start`). Run the extracted `OpenAI4S.cmd`. It
+3. **Install and start** (`cmd_start`). Run `.\OpenAI4S.cmd`. It
    checks the payload digest inside WSL, installs, starts the daemon with
    `OPENAI4S_KERNEL_SANDBOX=enforce` and opens the Windows browser. It must
    exit 0, and `Invoke-RestMethod http://127.0.0.1:18760/health` must answer
@@ -608,7 +616,7 @@ screenshot you keep.
    own payload:
 
    ```powershell
-   $payload = (wsl -d openai4s-release-check --exec wslpath -a "$PWD\OpenAI4S-X.Y.Z-windows-x86_64\payload\OpenAI4S-X.Y.Z-linux-x86_64.tar.gz" | Out-String).Trim()
+   $payload = (wsl -d openai4s-release-check --exec wslpath -a "$PWD\payload\OpenAI4S-X.Y.Z-linux-x86_64.tar.gz" | Out-String).Trim()
    $app = '/home/oa/release-check/app/current'
    wsl -d openai4s-release-check --exec "$app/runtime/bin/python3" "$app/src/scripts/installed_runtime_smoke.py" --bundle $payload --report /home/oa/runtime-smoke-wsl.json
    ```
@@ -690,8 +698,9 @@ screenshot you keep.
 A failure keeps its stage and a redacted reason, for example
 `{"status": "failed", "detail": "the dashboard answered 401"}`. Such a record
 is refused, and the release waits for a fixed candidate: a new build is a new
-run, and its ZIP gets a new host check. Only `recorded_at` and `notes` are
-optional.
+run, and its ZIP gets a new host check. At the top level only `recorded_at`
+and `notes` are optional. Both files may be UTF-8, with or without a
+byte-order mark, or UTF-16 with one, as PowerShell writes them.
 
 **Verify, then approve.** From any checkout of `main` with Python 3.10 or
 newer, save the summary's block as `candidate.json` and run:
@@ -720,10 +729,11 @@ makes `finalize` refuse after PyPI already holds the version.
 
 **Early, non-binding run.** A tagless rehearsal
 (`gh workflow run release.yml --ref main`) states its Windows ZIP too, and its
-**Binding** row says **No**. Running the checklist on that ZIP before tagging finds product
-problems while a fix is still cheap. It cannot approve a publish run, because
-builds are not byte-reproducible: the publish run's ZIP has another digest and
-another run id, and the verifier refuses the rehearsal's record against it.
+**Binding** row says **No**. Running the checklist on that ZIP before tagging
+finds product problems while a fix is still cheap. It cannot approve a publish
+run, because builds are not byte-reproducible: the publish run's ZIP has
+another digest and another run id, and the verifier refuses the rehearsal's
+record against it.
 
 **`pypi_only`.** That mode publishes only the wheel and sdist for a release
 that is already public. `attach` does not run, nothing is staged and no Windows
