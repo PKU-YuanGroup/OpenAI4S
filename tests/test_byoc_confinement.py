@@ -1234,7 +1234,9 @@ def test_the_security_doc_lists_every_name_the_helper_is_execd_with():
     """docs/security.md says the helper gets only the names "listed below",
     and its table is where a deployer looks up which setting still reaches a
     provider and its `docker` children. A name the list passes and the table
-    leaves out is one nobody can find."""
+    leaves out is one nobody can find. Only the names column counts: the notes
+    mention names in passing, and a name a note mentions is not one the row
+    lists."""
     from openai4s.compute import manager as manager_module
 
     text = (Path(__file__).resolve().parents[1] / "docs" / "security.md").read_text(
@@ -1243,14 +1245,18 @@ def test_the_security_doc_lists_every_name_the_helper_is_execd_with():
     marker = "What the helper is exec'd with, by category:"
     assert marker in text, "docs/security.md lost the helper environment table"
     table = text.split(marker, 1)[1].lstrip("\n").split("\n\n", 1)[0]
+    # | category | names | note |, under the header and its separator row.
+    rows = table.splitlines()[2:]
+    assert rows and all(row.startswith("|") for row in rows), table
+    names = "\n".join(row.split("|")[2] for row in rows)
 
     def documented(name: str) -> bool:
-        if f"`{name}`" in table:
+        if f"`{name}`" in names:
             return True
         if name.startswith("LC_"):
-            return "the individual `LC_*` names" in table
+            return "the individual `LC_*` names" in names
         if name.islower():
-            return f"`{name.upper()}`" in table and "same names in lowercase" in table
+            return f"`{name.upper()}`" in names and "same names in lowercase" in names
         return False
 
     missing = sorted(
