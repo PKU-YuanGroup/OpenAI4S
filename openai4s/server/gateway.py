@@ -17261,14 +17261,15 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         meta, memory_limit=_STATIC_STREAM_BYTES
                     )
                 except ExactReadStagingError as error:
-                    # The daemon could not stage the copy a large read is
-                    # served from (a full or capped data volume, no free
-                    # descriptor). Nothing was learned about the snapshot, and
-                    # a later read can succeed: not the permanent unavailable.
+                    # The daemon could not prepare the read: no room to stage
+                    # the copy a large read is served from (a full or capped
+                    # data volume), or no free descriptor to open the snapshot.
+                    # Nothing was learned about the snapshot, and a later read
+                    # can succeed: not the permanent unavailable.
                     record_diagnostic(error, surface="artifact:exact_version_staging")
                     self._json(
                         {
-                            "error": "artifact version could not be staged for reading",
+                            "error": "artifact version could not be prepared for reading",
                             "code": "artifact_read_staging_failed",
                         },
                         503,

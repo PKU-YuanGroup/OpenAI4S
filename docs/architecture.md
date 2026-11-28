@@ -78,8 +78,8 @@ link, and an unavailable one says so and links the current file. One reader,
 `CompletionDeliveryService.open_verified_snapshot`, serves that namespace in
 both postures, so a link either resolves to bytes that match the version row
 or answers `404 artifact_version_unavailable`; it never reads the live
-workspace file. A large read the daemon cannot stage (a full data volume, no
-free descriptor) is neither: it answers a retryable
+workspace file. A read the daemon cannot prepare (no room to stage a large
+one, no free descriptor) is neither: it answers a retryable
 `503 artifact_read_staging_failed`.
 
 ### Auto Mode durable boundary after Stage 2

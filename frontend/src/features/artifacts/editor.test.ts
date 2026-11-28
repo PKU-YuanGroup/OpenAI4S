@@ -371,7 +371,7 @@ it("keeps Retry when the baseline read could not be staged, and a retry loads it
   setArtifactsFetch(async (url) => url.endsWith("/versions")
     ? new Response(JSON.stringify({ versions: [{ version_id: "v1", size_bytes: 4, checksum, is_latest: true }] }))
     : staging
-      ? new Response(JSON.stringify({ error: "artifact version could not be staged for reading", code: "artifact_read_staging_failed" }), {
+      ? new Response(JSON.stringify({ error: "artifact version could not be prepared for reading", code: "artifact_read_staging_failed" }), {
         status: 503,
         headers: { "content-type": "application/json; charset=utf-8" },
       })

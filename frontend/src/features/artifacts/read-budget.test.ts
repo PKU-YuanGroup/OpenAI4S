@@ -392,7 +392,7 @@ describe("an exact version whose snapshot is unavailable", () => {
     const { exactSnapshotGone, isSnapshotUnavailable } = await import("./api");
     setArtifactsFetch(async () =>
       new Response(
-        JSON.stringify({ error: "artifact version could not be staged for reading", code: "artifact_read_staging_failed", status: 503 }),
+        JSON.stringify({ error: "artifact version could not be prepared for reading", code: "artifact_read_staging_failed", status: 503 }),
         { status: 503, headers: { "content-type": "application/json; charset=utf-8" } },
       ),
     );
