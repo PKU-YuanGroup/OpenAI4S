@@ -22,8 +22,10 @@ invisible without running it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -581,7 +583,8 @@ _DECLARED_NAME = "ACMECLOUD_SESSION"
 _DECLARED_VALUE = "synthetic-declared-session-value"
 #: An authenticated proxy. It is passed whole, userinfo included: a proxy that
 #: needs a credential has no other channel to it.
-_PROXY = "http://synthetic-proxy-user:synthetic-proxy-pass@proxy.invalid:3128"
+_PROXY_USERINFO = "synthetic-proxy-user:synthetic-proxy-pass"
+_PROXY = f"http://{_PROXY_USERINFO}@proxy.invalid:3128"
 
 _PROCARGS_READER = r"""
 import ctypes, ctypes.util, hashlib, json, os, re, sys
@@ -1372,9 +1375,24 @@ def test_an_inherited_anchor_never_stands_in_for_the_synthesized_one(
 # one, and asserts the helper got through its probe rather than around it.
 
 _FACTS_PROVIDER = r"""
-import hashlib, os, re
+import hashlib, os, re, urllib.request
 
 # CONFIG is prepended by the test.
+
+
+def _fetch(url):
+    # Through the proxies in this process's environment and nothing else: an
+    # operating-system proxy setting is not what is under test, and with no
+    # proxy in the environment there is nothing to fetch through.
+    proxies = urllib.request.getproxies_environment()
+    if "https" not in proxies:
+        return "ERR:no https proxy in the helper environment"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+    try:
+        with opener.open(url, timeout=30) as response:
+            return "OK:" + response.read().decode("ascii", "replace")
+    except Exception as exc:
+        return "ERR:" + type(exc).__name__ + ": " + str(exc)[:300]
 
 
 def _facts(creds):
@@ -1387,7 +1405,7 @@ def _facts(creds):
         home = "ERR:" + type(exc).__name__
     text = "\0".join(f"{k}={v}" for k, v in os.environ.items())
     value = creds.get(CONFIG["declared"])
-    return {
+    facts = {
         # DENIED under Seatbelt, HIDDEN under the bwrap tmpfs, VISIBLE unconfined.
         "home": home,
         "home_env_is_the_fake_home": os.environ.get("HOME") == CONFIG["fake_home"],
@@ -1396,6 +1414,9 @@ def _facts(creds):
         "cred_on_stdin": isinstance(value, str)
         and hashlib.sha256(value.encode()).hexdigest() == CONFIG["declared_sha"],
     }
+    if CONFIG.get("fetch"):
+        facts["fetch"] = _fetch(CONFIG["fetch"])
+    return facts
 
 
 class _FactsProvider:
@@ -1475,3 +1496,254 @@ def test_the_confined_helper_still_passes_its_own_probe(tmp_path, mode):
     assert facts["home_env_is_the_fake_home"] is True, facts
     assert facts["seen"] == [], facts
     assert facts["cred_on_stdin"] is True, facts
+
+
+# --------------------------------------------------------------------------
+# a private CA and an authenticated proxy, used from inside the helper
+# --------------------------------------------------------------------------
+#
+# "The trust-store and proxy variables are in the helper's environment" is not
+# "TLS through the proxy works in there". So the helper -- the real entrypoint
+# and a real provider, under the real boundary where this host has one --
+# fetches an HTTPS URL through an authenticated proxy, from a server whose
+# certificate a CA minted for this test signed. Both servers are on loopback
+# and the proxy answers CONNECT only for the one name the certificate carries,
+# so nothing is resolved or reached beyond this machine. The CA and its key are
+# made at run time: a committed key, even a throwaway one, is what the source
+# secret scan exists to refuse.
+
+_PKI_CA_CNF = """\
+[req]
+distinguished_name = dn
+prompt = no
+x509_extensions = v3_ca
+[dn]
+CN = synthetic-test-ca
+[v3_ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+"""
+# The extensions Python's default context insists on since 3.13
+# (VERIFY_X509_STRICT): key identifiers both ways, a SAN, critical constraints.
+_PKI_LEAF_CNF = """\
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = upstream.invalid
+[leaf]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:upstream.invalid
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid, issuer
+"""
+
+
+def _private_pki(directory: Path) -> dict[str, Path]:
+    """A throwaway CA and a certificate for upstream.invalid it signed."""
+    directory.mkdir(parents=True)
+    (directory / "ca.cnf").write_text(_PKI_CA_CNF, encoding="utf-8")
+    (directory / "leaf.cnf").write_text(_PKI_LEAF_CNF, encoding="utf-8")
+    openssl = shutil.which("openssl") or "openssl"
+
+    def run(*args: str) -> None:
+        subprocess.run(
+            [openssl, *args], check=True, capture_output=True, cwd=directory, timeout=60
+        )
+
+    run(
+        *("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"),
+        *("-config", "ca.cnf", "-keyout", "ca-key.pem", "-out", "ca.pem"),
+    )
+    run(
+        *("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", "leaf.cnf"),
+        *("-keyout", "leaf-key.pem", "-out", "leaf.csr"),
+    )
+    run(
+        *("x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca-key.pem"),
+        *("-set_serial", "2", "-days", "2", "-extfile", "leaf.cnf"),
+        *("-extensions", "leaf", "-out", "leaf.pem"),
+    )
+    return {
+        "ca": directory / "ca.pem",
+        "cert": directory / "leaf.pem",
+        "key": directory / "leaf-key.pem",
+    }
+
+
+@contextlib.contextmanager
+def _https_upstream(pki: dict[str, Path]):
+    """An HTTPS server on loopback presenting the private CA's certificate."""
+    import http.server
+    import ssl
+    import threading
+
+    class Upstream(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"pong-synthetic"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(pki["cert"], pki["key"])
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@contextlib.contextmanager
+def _connect_proxy(upstream_port: int):
+    """A CONNECT proxy on loopback that demands `_PROXY_USERINFO`.
+
+    It tunnels `upstream.invalid:443` to the loopback upstream and answers 407
+    to anything else, so a request that did not carry the proxy's credential,
+    or went anywhere else, fails rather than finding another route. The log
+    records what was asked and whether it was authorised -- never the
+    credential.
+    """
+    import base64
+    import socket
+    import socketserver
+    import threading
+
+    expected = "Basic " + base64.b64encode(_PROXY_USERINFO.encode()).decode("ascii")
+    log: list[dict] = []
+
+    def pump(source, sink):
+        try:
+            while True:
+                data = source.recv(65536)
+                if not data:
+                    break
+                sink.sendall(data)
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                sink.shutdown(socket.SHUT_WR)
+
+    class Connect(socketserver.BaseRequestHandler):
+        def handle(self):
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = self.request.recv(4096)
+                if not chunk:
+                    return
+                head += chunk
+            head, _, rest = head.partition(b"\r\n\r\n")
+            request_line, *header_lines = head.decode("latin-1").split("\r\n")
+            headers = {
+                name.strip().lower(): value.strip()
+                for name, _, value in (line.partition(":") for line in header_lines)
+            }
+            method, _, remainder = request_line.partition(" ")
+            target = remainder.partition(" ")[0]
+            authorised = headers.get("proxy-authorization") == expected
+            log.append({"method": method, "target": target, "authorised": authorised})
+            if not authorised or (method, target) != (
+                "CONNECT",
+                "upstream.invalid:443",
+            ):
+                self.request.sendall(
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+                    b"Content-Length: 0\r\n\r\n"
+                )
+                return
+            upstream = socket.create_connection(
+                ("127.0.0.1", upstream_port), timeout=30
+            )
+            self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            if rest:
+                upstream.sendall(rest)
+            back = threading.Thread(target=pump, args=(upstream, self.request))
+            back.start()
+            pump(self.request, upstream)
+            back.join(timeout=30)
+            upstream.close()
+
+    class Server(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+
+    server = Server(("127.0.0.1", 0), Connect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield server.server_address[1], log
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(
+    shutil.which("openssl") is None,
+    reason="mints its throwaway CA with the openssl CLI",
+)
+@pytest.mark.parametrize("mode", ["off", "auto"])
+def test_a_private_ca_and_an_authenticated_proxy_work_inside_the_helper(tmp_path, mode):
+    """The trust store and the proxy survive the allowlist, and still work.
+
+    `auto` runs the helper under the boundary wherever this host has one, so
+    there the fetch is made from inside it: the CA file has to be readable in
+    there, which a path outside the user's home is.
+    """
+    import hashlib
+
+    pki = _private_pki(tmp_path / "pki")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "canary.txt").write_text("synthetic canary", encoding="utf-8")
+    config = {
+        "fake_home": str(home),
+        "canary": "canary.txt",
+        "declared": _DECLARED_NAME,
+        "declared_sha": hashlib.sha256(_DECLARED_VALUE.encode()).hexdigest(),
+        "needles": list(_NEEDLES),
+        "fetch": "https://upstream.invalid/ping",
+    }
+    with (
+        _https_upstream(pki) as upstream_port,
+        _connect_proxy(upstream_port) as (
+            proxy_port,
+            log,
+        ),
+    ):
+        proxy = f"http://{_PROXY_USERINFO}@127.0.0.1:{proxy_port}"
+        result = _run_the_real_helper_path(
+            tmp_path / "run",
+            mode,
+            provider=f"CONFIG = {config!r}\n" + _FACTS_PROVIDER,
+            op="reconcile",
+            env=_daemon_environment(
+                mode,
+                HOME=str(home),
+                HTTPS_PROXY=proxy,
+                https_proxy=proxy,
+                SSL_CERT_FILE=str(pki["ca"]),
+            ),
+        )
+
+    assert "error_kind" not in result, result.get("error")
+    facts = result["reply"]["sandboxes"][0]["facts"]
+    assert facts["fetch"] == "OK:pong-synthetic", facts["fetch"]
+    # One tunnel, authorised by the credential the proxy URL carried.
+    assert log == [
+        {"method": "CONNECT", "target": "upstream.invalid:443", "authorised": True}
+    ]
+    if mode == "auto" and result["available"]:
+        # Fetched from inside the boundary: the home it names is out of reach.
+        assert facts["home"] in ("DENIED", "HIDDEN"), facts
+    assert facts["seen"] == [], facts
+    assert not [i for i, needle in enumerate(_NEEDLES) if needle in result["streams"]]
