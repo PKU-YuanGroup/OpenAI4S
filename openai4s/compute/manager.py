@@ -223,6 +223,22 @@ _HELPER_ENV_ALLOWLIST = frozenset(
         "DOCKER_CONFIG",
         "DOCKER_CERT_PATH",
         "DOCKER_TLS_VERIFY",
+        # What that CLI hands on to the credential helper it starts for a
+        # `credsStore` or `credHelpers` entry: `secretservice` finds the
+        # session bus through the first two (GDBus autolaunch needs DISPLAY
+        # without them), `pass` reaches gpg-agent and a graphical pinentry,
+        # and Docker Desktop's WSL integration runs its `.exe` helper through
+        # WSL interop. Each names a location, a display or the distribution,
+        # never a credential. Under Linux confinement `/run` is masked, so the
+        # bus, the agent and the interop socket that live there stay out of
+        # reach anyway.
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "GNUPGHOME",
+        "WSL_INTEROP",
+        "WSL_DISTRO_NAME",
     }
 )
 
