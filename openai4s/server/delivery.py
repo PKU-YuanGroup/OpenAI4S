@@ -4,6 +4,11 @@ This service sits between Artifact capture and message persistence.  It accepts
 only exact version ids, verifies the immutable snapshot bytes against their
 durable metadata and ownership scope, and returns a path-free manifest suitable
 for :class:`openai4s.storage.delivery.CompletionDeliveryRepository`.
+
+It is also the one reader behind ``/api/v1/artifacts/versions/{version_id}`` in
+every posture (:meth:`CompletionDeliveryService.open_verified_snapshot`), so a
+link a delivery manifest verified and a link a default completion wrote can
+never disagree about which bytes, if any, the version has.
 """
 
 from __future__ import annotations
@@ -12,16 +17,31 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Iterable, Mapping
+import tempfile
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 from openai4s.artifact_restore import trusted_snapshot_roots
 from openai4s.server.urls import artifact_version_url
 from openai4s.storage.delivery import canonical_json
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_CHUNK_BYTES = 1024 * 1024
+_SNAPSHOT_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    # A FIFO where a snapshot should be would block `open` until some writer
+    # appeared, holding the request thread forever. Non-blocking, it opens at
+    # once and is refused as not a regular file; a regular file reads the same.
+    | getattr(os, "O_NONBLOCK", 0)
+)
+#: Large exact-version reads are staged here, under the data directory: the
+#: copy lands on the filesystem the snapshot already lives on, never in a
+#: system temp directory that may be RAM-backed.
+EXACT_READ_STAGING_DIR = "artifact-read-staging"
 
 
 class CompletionDeliveryStore(Protocol):
@@ -48,6 +68,34 @@ class VerifiedDeliveryManifest:
     sha256: str
 
 
+@dataclass
+class VerifiedSnapshot:
+    """One exact version's verified bytes, held for one response.
+
+    ``body`` holds a snapshot read into memory. A larger one is ``stream``: an
+    unnamed private file the bytes were copied into while they were hashed,
+    rewound to its start, so what is sent is exactly what matched the version
+    row -- never whatever the snapshot's name points at by the time a slow
+    client gets to the end. ``close`` (or leaving the ``with`` block) releases
+    the staged copy; being unnamed, it is also gone if the process dies.
+    """
+
+    size: int
+    sha256: str
+    body: bytes | None = None
+    stream: BinaryIO | None = None
+
+    def close(self) -> None:
+        if self.stream is not None:
+            self.stream.close()
+
+    def __enter__(self) -> VerifiedSnapshot:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
 class CompletionDeliveryService:
     """Build exact-version manifests after verifying persisted snapshot bytes."""
 
@@ -67,6 +115,8 @@ class CompletionDeliveryService:
         self.snapshot_roots = tuple(dict.fromkeys(path.resolve() for path in roots))
         if not self.snapshot_roots:
             raise ValueError("completion delivery needs a trusted snapshot root")
+        # Created on the first large read, not here: most daemons never stage.
+        self.staging_dir = Path(data_dir).expanduser() / EXACT_READ_STAGING_DIR
 
     def build_manifest(
         self,
@@ -312,12 +362,137 @@ class CompletionDeliveryService:
             raise DeliveryValidationError("completion Artifact snapshot is unavailable")
         return body
 
+    def snapshot_present(self, version: Mapping[str, Any] | None) -> bool:
+        """Whether ``version`` has a snapshot to read, decided without reading it.
+
+        The cheap half of the read's checks: a recorded SHA-256 and size, and a
+        snapshot inside trusted storage that is a regular file of that size.
+        It answers a caller that must choose before anyone asks for the bytes
+        -- a completion message picking an exact link or "unavailable", a
+        version list. Nothing is hashed, so a same-size corrupt copy still
+        passes here; :meth:`open_verified_snapshot` refuses it when it is read.
+        """
+        if not isinstance(version, Mapping):
+            return False
+        try:
+            _checksum, expected_size = self._expected_identity(version)
+            info = os.lstat(self._snapshot_path(version))
+        except (DeliveryValidationError, OSError):
+            return False
+        return stat.S_ISREG(info.st_mode) and info.st_size == expected_size
+
+    def open_verified_snapshot(
+        self, version: Mapping[str, Any], *, memory_limit: int
+    ) -> VerifiedSnapshot:
+        """The exact bytes recorded for ``version``, verified, ready to serve.
+
+        The checks are :meth:`verify_snapshot`'s -- trusted root, regular file,
+        recorded size and SHA-256, the descriptor unchanged across the read --
+        plus a bound: nothing past one byte over the recorded size is read, and
+        a descriptor that reports another size is refused before any byte is.
+        A snapshot of at most ``memory_limit`` bytes comes back as ``body``.
+        A larger one is copied, while it is hashed, into an unnamed temporary
+        file under :attr:`staging_dir`, and comes back as that rewound
+        ``stream`` -- so a large read never sits in memory, and the bytes sent
+        are the copy that was verified. Every refusal is a
+        :class:`DeliveryValidationError`; the staged copy is released on it.
+        """
+        expected_checksum, expected_size = self._expected_identity(version)
+        path = self._snapshot_path(version)
+        descriptor: int | None = None
+        staged: BinaryIO | None = None
+        try:
+            descriptor = os.open(path, _SNAPSHOT_OPEN_FLAGS)
+            before = os.fstat(descriptor)
+            if not stat.S_ISREG(before.st_mode):
+                raise DeliveryValidationError(
+                    "completion Artifact snapshot is not a regular file"
+                )
+            if before.st_size != expected_size:
+                raise DeliveryValidationError(
+                    "completion Artifact size verification failed"
+                )
+            chunks: list[bytes] = []
+            if expected_size > memory_limit:
+                staged = self._staging_file()
+                sink: Callable[[bytes], object] = staged.write
+            else:
+                sink = chunks.append
+            size, checksum = self._digest_descriptor(
+                descriptor, before, sink, limit=expected_size + 1
+            )
+            if size != expected_size:
+                raise DeliveryValidationError(
+                    "completion Artifact size verification failed"
+                )
+            if checksum != expected_checksum:
+                raise DeliveryValidationError(
+                    "completion Artifact checksum verification failed"
+                )
+            if staged is None:
+                return VerifiedSnapshot(
+                    size=size, sha256=checksum, body=b"".join(chunks)
+                )
+            staged.flush()
+            staged.seek(0)
+            verified = VerifiedSnapshot(size=size, sha256=checksum, stream=staged)
+            staged = None  # the caller owns it now
+            return verified
+        except DeliveryValidationError:
+            raise
+        except OSError as error:
+            raise DeliveryValidationError(
+                "completion Artifact snapshot is unavailable"
+            ) from error
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+            if staged is not None:
+                staged.close()
+
+    def _staging_file(self) -> BinaryIO:
+        """An unnamed temporary file in the daemon's private staging directory."""
+        directory = self.staging_dir
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = os.lstat(directory)
+            # A symlink planted here would put verified copies wherever it
+            # pointed; lstat sees the link itself, so it is refused.
+            if not stat.S_ISDIR(info.st_mode):
+                raise DeliveryValidationError(
+                    "exact-version staging directory is not a directory"
+                )
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                os.chmod(directory, 0o700)
+            return tempfile.TemporaryFile(dir=directory)
+        except OSError as error:
+            raise DeliveryValidationError(
+                "exact-version staging is unavailable"
+            ) from error
+
     def _verified_snapshot(
         self,
         version: Mapping[str, Any],
         *,
         capture_bytes: bool,
     ) -> tuple[int, str, bytes | None]:
+        expected_checksum, expected_size = self._expected_identity(version)
+        actual_size, actual_checksum, body = self._read_snapshot(
+            version,
+            capture_bytes=capture_bytes,
+        )
+        if actual_size != expected_size:
+            raise DeliveryValidationError(
+                "completion Artifact size verification failed"
+            )
+        if actual_checksum != expected_checksum:
+            raise DeliveryValidationError(
+                "completion Artifact checksum verification failed"
+            )
+        return actual_size, actual_checksum, body
+
+    @staticmethod
+    def _expected_identity(version: Mapping[str, Any]) -> tuple[str, int]:
         expected_checksum = version.get("checksum")
         if not isinstance(expected_checksum, str) or not _SHA256.fullmatch(
             expected_checksum
@@ -334,26 +509,9 @@ class CompletionDeliveryService:
             raise DeliveryValidationError(
                 "completion Artifact has no valid recorded size"
             )
-        actual_size, actual_checksum, body = self._read_snapshot(
-            version,
-            capture_bytes=capture_bytes,
-        )
-        if actual_size != expected_size:
-            raise DeliveryValidationError(
-                "completion Artifact size verification failed"
-            )
-        if actual_checksum != expected_checksum:
-            raise DeliveryValidationError(
-                "completion Artifact checksum verification failed"
-            )
-        return actual_size, actual_checksum, body
+        return expected_checksum, expected_size
 
-    def _read_snapshot(
-        self,
-        version: Mapping[str, Any],
-        *,
-        capture_bytes: bool,
-    ) -> tuple[int, str, bytes | None]:
+    def _snapshot_path(self, version: Mapping[str, Any]) -> Path:
         raw_path = version.get("snapshot_path")
         if not isinstance(raw_path, str) or not raw_path:
             raise DeliveryValidationError(
@@ -361,7 +519,8 @@ class CompletionDeliveryService:
             )
         try:
             path = Path(raw_path).expanduser().resolve(strict=True)
-        except OSError as error:
+        except (OSError, RuntimeError, ValueError) as error:
+            # RuntimeError: a symlink loop on Python < 3.13; ValueError: a NUL.
             raise DeliveryValidationError(
                 "completion Artifact snapshot is unavailable"
             ) from error
@@ -369,42 +528,33 @@ class CompletionDeliveryService:
             raise DeliveryValidationError(
                 "completion Artifact snapshot is outside trusted storage"
             )
+        return path
 
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    def _read_snapshot(
+        self,
+        version: Mapping[str, Any],
+        *,
+        capture_bytes: bool,
+    ) -> tuple[int, str, bytes | None]:
+        path = self._snapshot_path(version)
         descriptor: int | None = None
         try:
-            descriptor = os.open(path, flags)
+            descriptor = os.open(path, _SNAPSHOT_OPEN_FLAGS)
             before = os.fstat(descriptor)
             if not stat.S_ISREG(before.st_mode):
                 raise DeliveryValidationError(
                     "completion Artifact snapshot is not a regular file"
                 )
-            digest = hashlib.sha256()
-            size = 0
             chunks: list[bytes] | None = [] if capture_bytes else None
-            while True:
-                chunk = os.read(descriptor, 1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                digest.update(chunk)
-                if chunks is not None:
-                    chunks.append(chunk)
-            after = os.fstat(descriptor)
-            if (
-                before.st_dev != after.st_dev
-                or before.st_ino != after.st_ino
-                or before.st_size != after.st_size
-                or before.st_mtime_ns != after.st_mtime_ns
-                or before.st_ctime_ns != after.st_ctime_ns
-                or size != after.st_size
-            ):
-                raise DeliveryValidationError(
-                    "completion Artifact snapshot changed during verification"
-                )
+            size, checksum = self._digest_descriptor(
+                descriptor,
+                before,
+                chunks.append if chunks is not None else None,
+                limit=None,
+            )
             return (
                 size,
-                digest.hexdigest(),
+                checksum,
                 b"".join(chunks) if chunks is not None else None,
             )
         except DeliveryValidationError:
@@ -416,6 +566,45 @@ class CompletionDeliveryService:
         finally:
             if descriptor is not None:
                 os.close(descriptor)
+
+    @staticmethod
+    def _digest_descriptor(
+        descriptor: int,
+        before: os.stat_result,
+        sink: Callable[[bytes], object] | None,
+        *,
+        limit: int | None,
+    ) -> tuple[int, str]:
+        """Hash (and hand on) at most ``limit`` bytes of one open snapshot.
+
+        The descriptor's identity must be the same after the read as before
+        it, and the bytes read must be all it holds: a rewrite in place that
+        restored the mtime still moves the ctime.
+        """
+        digest = hashlib.sha256()
+        size = 0
+        while limit is None or size < limit:
+            want = _CHUNK_BYTES if limit is None else min(_CHUNK_BYTES, limit - size)
+            chunk = os.read(descriptor, want)
+            if not chunk:
+                break
+            size += len(chunk)
+            digest.update(chunk)
+            if sink is not None:
+                sink(chunk)
+        after = os.fstat(descriptor)
+        if (
+            before.st_dev != after.st_dev
+            or before.st_ino != after.st_ino
+            or before.st_size != after.st_size
+            or before.st_mtime_ns != after.st_mtime_ns
+            or before.st_ctime_ns != after.st_ctime_ns
+            or size != after.st_size
+        ):
+            raise DeliveryValidationError(
+                "completion Artifact snapshot changed during verification"
+            )
+        return size, digest.hexdigest()
 
     @staticmethod
     def _version_id(candidate: str | Mapping[str, Any]) -> str:
@@ -439,8 +628,10 @@ class CompletionDeliveryService:
 
 
 __all__ = [
+    "EXACT_READ_STAGING_DIR",
     "CompletionDeliveryService",
     "CompletionDeliveryStore",
     "DeliveryValidationError",
     "VerifiedDeliveryManifest",
+    "VerifiedSnapshot",
 ]
