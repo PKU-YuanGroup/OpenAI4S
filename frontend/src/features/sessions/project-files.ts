@@ -254,19 +254,19 @@ export async function importProjectFile(base: string, path: string, source: Proj
   } finally {
     stopWatching();
   }
+  // Opening the new session is a navigation of its own, caused by this
+  // upload. Note the view it leaves the moment it settles, which can be long
+  // before the upload ends: leaving that session and coming back meanwhile
+  // is then a later navigation, as it is for a session open at the click.
+  const opened = creation ? creation.opened.then(() => _openGen.value || 0) : null;
   const [result] = await uploading;
   if (!result || result.skipped) return;
   if (!result.ok) throw result.error instanceof Error ? result.error : new Error(String(result.error || ""));
   const frame = result.frameId;
   const artifactId = result.artifactId;
   if (!frame || !artifactId) return;
-  let generation = openGen;
-  if (creation) {
-    // Opening the new session is a navigation of its own, caused by this
-    // upload; continue in the view it left, if it is still on screen.
-    await creation.opened;
-    generation = _openGen.value || 0;
-  }
+  // Continue in the view that opening left, if it is still on screen.
+  const generation = opened ? await opened : openGen;
   // The session on screen is the one the bytes went to: the session open at
   // the click, or the first session this upload created and opened.
   const onScreen = (): boolean =>
@@ -336,21 +336,26 @@ export async function openProjectFiles(
   let request = 0;
   let directory = "";
   let parentPath: string | null = null;
-  const active = (version: number) => _modalMode.value === mode && request === version && !modal.classList.contains("hidden");
+  // The modal is shared: the viewer's Fullscreen, Ketcher and Context usage
+  // repaint and show it without a mode of their own. This dialog is open only
+  // while the pane it put there is still attached.
+  const open = () => _modalMode.value === mode && !modal.classList.contains("hidden") && body.isConnected;
+  const active = (version: number) => open() && request === version;
   const base = `/projects/${encodeURIComponent(projectId)}`;
   // ART-3: any project file opens in the Artifact viewer -- sheets, tables,
   // images, structures -- once it is an input of the session. The bytes are
   // read through the read-only project route and handed to the ordinary
   // upload; nothing is written to the project folder.
   const importButton = (path: string): HTMLButtonElement => {
+    // One status line per button: `after` moves it back into place, so a
+    // further refusal rewrites it rather than stacking another copy.
+    const status = el("p", "project-folder-note");
+    status.setAttribute("role", "status");
     const node = button(copy("importView"), () => {
       const version = request;
       node.disabled = true;
       node.textContent = copy("importing");
-      const status = el("p", "project-folder-note");
-      status.setAttribute("role", "status");
       // Leaving this dialog stops the import; browsing inside it does not.
-      const open = () => _modalMode.value === mode && !modal.classList.contains("hidden");
       void importProjectFile(base, path, { projectId, open }).then(
         () => { if (active(version)) closeModalEl(modal); },
         (error: unknown) => {

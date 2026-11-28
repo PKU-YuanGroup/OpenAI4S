@@ -76,14 +76,27 @@ class Node {
     },
   };
   parent: Node | null = null;
-  set innerHTML(_value: string) { this.children = []; this.textContent = ""; }
+  set innerHTML(_value: string) {
+    // The old children leave the tree, as Element.innerHTML does.
+    for (const child of this.children) child.parent = null;
+    this.children = [];
+    this.textContent = "";
+  }
+  /** Node.isConnected: still under one of the page's own nodes. */
+  get isConnected(): boolean {
+    let root: Node = this;
+    while (root.parent) root = root.parent;
+    return Object.values(nodes).includes(root);
+  }
   setAttribute(key: string, value: string) { this.attrs[key] = value; }
   removeAttribute(key: string) { delete this.attrs[key]; }
   appendChild(child: Node) { child.parent = this; this.children.push(child); return child; }
-  /** Element.after: the import's status line goes right after its button. */
+  /** Element.after: the import's status line goes right after its button, moved there if it was elsewhere. */
   after(sibling: Node) {
     const list = this.parent?.children;
     if (!list) return;
+    const from = sibling.parent?.children;
+    if (from?.includes(sibling)) from.splice(from.indexOf(sibling), 1);
     sibling.parent = this.parent;
     list.splice(list.indexOf(this) + 1, 0, sibling);
   }
@@ -622,6 +635,56 @@ describe("import and view keeps its destination (P0-1)", () => {
     expect(nodes["#modal-body"]!.all().some((node) => node.attrs.role === "status")).toBe(false);
   });
 
+  /**
+   * What the dock viewer's Fullscreen (openArtifact), Ketcher and Context
+   * usage do to the shared modal: clear its body, paint their own and show it,
+   * leaving `_modalMode` as the import dialog set it.
+   */
+  function openAnotherView(): Node {
+    const other = new Node("img");
+    nodes["#modal-body"]!.innerHTML = "";
+    nodes["#modal-body"]!.appendChild(other);
+    nodes["#modal"]!.classList.remove("hidden");
+    return other;
+  }
+
+  it("closing the dialog, then opening another view in the shared modal during the read, sends nothing and leaves that view alone", async () => {
+    await openImport();
+    const { answer, calls } = holdRawRead();
+    nodes["#modal-body"]!.click(copy("importView"));
+    // Escape or x hides the dialog; nothing resets _modalMode.
+    nodes["#modal"]!.classList.add("hidden");
+    const other = openAnotherView();
+    answer.resolve(rawFile());
+    await flush();
+    expect(uploadFiles).not.toHaveBeenCalled();
+    expect(calls[0]!.signal!.aborted).toBe(true);
+    expect(nodes["#modal"]!.classList.contains("hidden")).toBe(false);
+    expect(nodes["#modal-body"]!.children).toHaveLength(1);
+    expect(nodes["#modal-body"]!.children[0]).toBe(other);
+  });
+
+  it("an import handed over before the dialog was left does not close the view that took the modal since", async () => {
+    await openImport();
+    vi.stubGlobal("fetch", vi.fn(async () => rawFile()));
+    const upload = deferred();
+    vi.mocked(uploadFiles).mockImplementationOnce(() => upload.promise as ReturnType<typeof uploadFiles>);
+    const row = { id: "s1-plate", filename: "plate.xlsx" };
+    vi.mocked(loadArtifacts).mockImplementationOnce(async (fid) => listFor(fid, [row]));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(uploadFiles).toHaveBeenCalledOnce());
+    nodes["#modal"]!.classList.add("hidden");
+    const other = openAnotherView();
+    upload.resolve([{ ok: true, frameId: "S1", filename: "plate.xlsx", artifactId: "s1-plate" }]);
+    // The bytes went to the session still on screen, so its viewer opens there;
+    // closing the modal is the dialog's to do, and the modal is not the dialog.
+    await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledWith(row));
+    await flush();
+    expect(nodes["#modal"]!.classList.contains("hidden")).toBe(false);
+    expect(nodes["#modal-body"]!.children).toHaveLength(1);
+    expect(nodes["#modal-body"]!.children[0]).toBe(other);
+  });
+
   it("leaving while the file's bytes are still arriving sends nothing", async () => {
     await openImport();
     const { answer, calls } = holdRawRead();
@@ -677,6 +740,25 @@ describe("import and view keeps its destination (P0-1)", () => {
     expect(calls).toEqual([]);
     expect(uploadFiles).not.toHaveBeenCalled();
     expect(importNode().disabled).toBe(false);
+  });
+
+  it("a further refusal rewrites the button's one status line instead of stacking another", async () => {
+    await openImport();
+    navigate({ frameId: "S3", projectId: "q" });
+    const { calls } = holdRawRead();
+    const statusLines = () => nodes["#modal-body"]!.all().filter((node) => node.attrs.role === "status").map((node) => node.textContent);
+    for (let click = 0; click < 3; click += 1) {
+      nodes["#modal-body"]!.click(copy("importView"));
+      await vi.waitFor(() => expect(importNode().disabled).toBe(false));
+    }
+    expect(statusLines()).toEqual([copy("importOpenProject", "P")]);
+    expect(calls).toEqual([]);
+    // Another reason takes over that same line.
+    navigate({ frameId: "S1", projectId: "p" });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 413, json: async () => ({ error: "server text", code: "project_file_too_large" }) })));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(statusLines()).toEqual([copy("importTooLarge")]));
+    expect(uploadFiles).not.toHaveBeenCalled();
   });
 
   it("refuses on Home: no read, no new session, no upload", async () => {
@@ -860,6 +942,47 @@ describe("import and view keeps its destination (P0-1)", () => {
     await vi.waitFor(() => expect(presentViewer).toHaveBeenCalledWith(row));
     expect(requests.filter((request) => request === "POST /api/v1/frames")).toHaveLength(1);
     expect(uploads[0]!.frame_id).toBe("F");
+  });
+
+  it.each([
+    ["stays there", false],
+    ["leaves for another session and comes back (A→B→A)", true],
+  ])("an empty project's first session, opened while the upload still runs: a viewer only when the person %s", async (_how, away) => {
+    await realUploads();
+    currentId.value = null;
+    await openImport();
+    // The adoption opens F at once; the upload's answer is held.
+    vi.stubGlobal("window", {
+      loadSessions: async () => undefined,
+      openConversation: (fid: string) => {
+        _openGen.value += 1;
+        openedFrameId.value = fid;
+      },
+    });
+    const stored = deferred();
+    const { uploads } = stubDaemon((url) => {
+      if (url.includes("raw=1")) return rawFile();
+      if (url.endsWith("/frames")) return json({ id: "F" });
+      return stored.promise;
+    });
+    const row = { id: "a-new", filename: "plate.xlsx" };
+    vi.mocked(loadArtifacts).mockImplementation(async (fid) => listFor(fid, [row]));
+    nodes["#modal-body"]!.click(copy("importView"));
+    await vi.waitFor(() => expect(uploads).toHaveLength(1));
+    await flush();
+    expect(currentId.value).toBe("F");
+    expect(openedFrameId.value).toBe("F");
+    if (away) {
+      // openConversation's own steps: a new view generation, then the session it opened.
+      navigate({ frameId: "S2" });
+      openedFrameId.value = "S2";
+      navigate({ frameId: "F" });
+      openedFrameId.value = "F";
+    }
+    stored.resolve(json({ artifact_id: "a-new", id: "a-new", filename: "plate.xlsx" }));
+    await flush();
+    expect(uploads.map((body) => body.frame_id)).toEqual(["F"]);
+    expect(vi.mocked(presentViewer).mock.calls).toEqual(away ? [] : [[row]]);
   });
 });
 
