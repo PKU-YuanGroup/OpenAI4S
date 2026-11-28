@@ -354,10 +354,14 @@ class NotebookExportService:
             for cell in self._branch_cells(root_frame_id, branch_id or root_frame_id)
             if str(cell.get("language") or "python").lower() == language
         ]
+        read_versions = self._cell_read_versions(root_frame_id, source_cells)
         cells = [
             self._cell(
                 cell,
                 revision=self._state_revision(cell, fallback=index + 1),
+                read_versions=read_versions.get(
+                    str(cell.get("producing_cell_id") or ""), []
+                ),
             )
             for index, cell in enumerate(source_cells)
         ]
@@ -831,6 +835,54 @@ class NotebookExportService:
                 documents[name] = document
         return documents
 
+    def _cell_read_versions(
+        self, root_frame_id: str, cells: list[Mapping[str, Any]]
+    ) -> dict[str, list[dict[str, Any]]]:
+        """P0-3: per Cell, the exact input versions its own edges bind.
+
+        Read through every version the Cell produced or re-observed, scoped to
+        the Cell as producer. A store without lineage readers binds nothing,
+        which the export states as unlinked reads rather than guessing.
+        """
+
+        from openai4s.server.execution_sources import output_artifact_bindings
+
+        reader = getattr(self.store, "lineage_inputs", None)
+        cell_ids = {
+            str(cell.get("producing_cell_id"))
+            for cell in cells
+            if cell.get("producing_cell_id")
+        }
+        if not callable(reader) or not cell_ids:
+            return {}
+        bindings = output_artifact_bindings(
+            self.store,
+            root_frame_id,
+            producer_frame_id=root_frame_id,
+            cell_ids=cell_ids,
+        )
+        result: dict[str, list[dict[str, Any]]] = {}
+        for cell_id, outputs in bindings.items():
+            bound: list[dict[str, Any]] = []
+            for output in outputs:
+                for row in reader(output["version_id"], producing_cell_id=cell_id):
+                    version_id = str(row.get("version_id") or "")
+                    if version_id and all(
+                        item["version_id"] != version_id for item in bound
+                    ):
+                        bound.append(
+                            {
+                                "version_id": version_id,
+                                "filename": (
+                                    str(row["filename"])
+                                    if row.get("filename")
+                                    else None
+                                ),
+                            }
+                        )
+            result[cell_id] = bound
+        return result
+
     def _output_bindings(
         self, root_frame_id: str, cells: list[Mapping[str, Any]]
     ) -> dict[str, list[dict[str, str]]]:
@@ -973,7 +1025,13 @@ class NotebookExportService:
         )
 
     @classmethod
-    def _cell(cls, cell: Mapping[str, Any], *, revision: int) -> dict[str, Any]:
+    def _cell(
+        cls,
+        cell: Mapping[str, Any],
+        *,
+        revision: int,
+        read_versions: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         outputs: list[dict[str, Any]] = []
         for name in ("stdout", "stderr"):
             text = str(cell.get(name) or "")
@@ -1011,6 +1069,9 @@ class NotebookExportService:
                 }
             )
         cell_id = str(cell.get("producing_cell_id") or f"export-{revision}")
+        files_read = list(cell.get("files_read") or ())
+        bound = [dict(row) for row in read_versions or ()]
+        bound_names = {row.get("filename") for row in bound if row.get("filename")}
         metadata: dict[str, Any] = {
             "producing_cell_id": cell_id,
             "cell_index": cell.get("cell_index"),
@@ -1021,7 +1082,17 @@ class NotebookExportService:
             "generation_id": cell.get("generation_id"),
             "created_at": cell.get("created_at"),
             "figures": figures,
-            "files_read": list(cell.get("files_read") or ()),
+            "files_read": files_read,
+            # P0-3: the exact versions this Cell's edges bind, and the observed
+            # reads none does (absence of evidence, not of a dependency).
+            "read_versions": bound,
+            "unlinked_reads": list(
+                dict.fromkeys(
+                    str(name)
+                    for name in files_read
+                    if name and str(name) not in bound_names
+                )
+            ),
             "files_written": list(cell.get("files_written") or ()),
             "history_is_read_only": True,
         }

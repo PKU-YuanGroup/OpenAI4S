@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from typing import Callable, Protocol
+from typing import Any, Callable, Protocol
 
 from openai4s.agent.actions import is_completion_only_cell
 from openai4s.execution.dependencies import (
@@ -244,6 +244,8 @@ class ExecutionViewService:
         version = None
         edge_inputs: list[str] = []
         producer_edge_inputs: list[str] = []
+        # P0-3: the exact input versions an edge binds to this Cell's output.
+        read_versions: list[dict[str, Any]] = []
         capture_observations: list[dict] = []
         producer: dict | None = None
         if version_id:
@@ -276,6 +278,20 @@ class ExecutionViewService:
                     )
                     if label:
                         producer_edge_inputs.append(str(label))
+                    bound = str(item.get("version_id") or "")
+                    if bound and all(
+                        row["version_id"] != bound for row in read_versions
+                    ):
+                        read_versions.append(
+                            {
+                                "version_id": bound,
+                                "filename": (
+                                    str(item["filename"])
+                                    if item.get("filename")
+                                    else None
+                                ),
+                            }
+                        )
 
             producer_frame_id = (version or {}).get("frame_id")
             if producer_frame_id:
@@ -392,6 +408,12 @@ class ExecutionViewService:
             or str(cell_session) == str(artifact_session)
         )
         if cell_in_session:
+            bound_names = {row["filename"] for row in read_versions if row["filename"]}
+            unlinked_reads: list[str] = []
+            for filename in legacy_reads:
+                name = str(filename or "")
+                if name and name not in bound_names and name not in unlinked_reads:
+                    unlinked_reads.append(name)
             interactions.append(
                 {
                     "kind": "cell",
@@ -402,6 +424,13 @@ class ExecutionViewService:
                     "source": cell.get("code") or "",
                     "files_written": files_written,
                     "files_read": known_reads,
+                    # P0-3, additive: ``files_read`` keeps every observed read
+                    # (merged with edge labels, as old clients expect). These
+                    # split it: the exact versions this Cell's edges bind to
+                    # this output, and the reads no evidence binds -- absence
+                    # of evidence, not absence of a dependency.
+                    "read_versions": read_versions,
+                    "unlinked_reads": unlinked_reads,
                 }
             )
         interactions.append(

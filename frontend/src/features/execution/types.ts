@@ -32,9 +32,15 @@ export type LineageInteraction = {
   kernel_id?: string;
   files_written?: unknown;
   files_read?: unknown;
+  /** P0-3: the exact versions the producing Cell's edges bind to this output. */
+  read_versions?: unknown;
+  /** P0-3: observed reads no bound version covers. */
+  unlinked_reads?: unknown;
   at?: unknown;
   [key: string]: unknown;
 };
+
+export type LineageReadVersion = { version_id: string; filename: string | null };
 
 export type LineageCapture = {
   capture_kind?: string;
@@ -67,6 +73,9 @@ export type LineageReviewModel = {
   cell: LineageInteraction | null;
   mappedInputs: string[];
   cellInputs: string[];
+  /** Null for a record from a daemon that predates the split (P0-3). */
+  readVersions: LineageReadVersion[] | null;
+  unlinkedReads: string[] | null;
   captures: LineageCapture[];
   producer: LineageProducer | null;
   saveAt: unknown;

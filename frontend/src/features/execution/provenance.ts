@@ -34,6 +34,7 @@ import {
   envPythonChip,
   envSnapshotHonesty,
   lineageReviewModel,
+  readVersionLabel,
 } from "./lineage";
 import type { EnvSnapshot, LineageCapture, LineagePayload } from "./types";
 
@@ -565,7 +566,16 @@ export function renderProvReview(
     );
     const wrote = Array.isArray(cell.files_written) ? cell.files_written.map((f) => publicText(f, 160)).filter(Boolean) : [];
     if (wrote.length) card.appendChild(provRow("wrote", wrote));
-    if (cellInputs.length) card.appendChild(provRow(provenanceT("inputs"), cellInputs));
+    if (model.readVersions || model.unlinkedReads) {
+      // P0-3: only versions an edge binds are inputs; the rest were observed.
+      const bound = (model.readVersions || []).map(readVersionLabel);
+      if (bound.length) card.appendChild(provRow(provenanceT("readVersions"), bound));
+      const unlinked = model.unlinkedReads || [];
+      if (unlinked.length) {
+        card.appendChild(provRow(provenanceT("unlinkedReads"), unlinked));
+        card.appendChild(el("div", "prov-meta", provenanceT("unlinkedNote")));
+      }
+    } else if (cellInputs.length) card.appendChild(provRow(provenanceT("inputs"), cellInputs));
     const link = recordedCodeLink(a, producer);
     if (link) card.appendChild(link);
     if (producer?.frame_id) card.appendChild(el("div", "prov-meta", t("prov.review.producerFrame", producer.frame_kind || "unknown", producer.frame_id)));

@@ -14,6 +14,7 @@ import type {
   LineageInteraction,
   LineagePayload,
   LineageProducer,
+  LineageReadVersion,
   LineageReviewModel,
 } from "./types";
 
@@ -81,6 +82,34 @@ export function lineageCellWrites(cell: LineageInteraction | null): string[] {
 }
 
 /**
+ * P0-3: the exact versions the producing Cell's edges bind to this output.
+ * Null when the record predates the split, so the caller keeps the old
+ * merged "Recorded inputs" row instead of claiming nothing was bound.
+ */
+export function lineageReadVersions(cell: LineageInteraction | null): LineageReadVersion[] | null {
+  if (!cell || !Array.isArray(cell.read_versions)) return null;
+  return cell.read_versions
+    .map((item) => {
+      const row = asRecord(item);
+      const versionId = row ? publicText(row.version_id, 96) : "";
+      const filename = row && row.filename ? publicText(row.filename, 160) : "";
+      return { version_id: versionId, filename: filename || null };
+    })
+    .filter((row) => !!row.version_id);
+}
+
+/** P0-3: observed reads no bound version covers; null for an older record. */
+export function lineageUnlinkedReads(cell: LineageInteraction | null): string[] | null {
+  if (!cell || !Array.isArray(cell.unlinked_reads)) return null;
+  return textList(cell.unlinked_reads);
+}
+
+/** "a.csv · v-1a2b3c4d5e6f": the file and the exact version it read. */
+export function readVersionLabel(row: LineageReadVersion): string {
+  return row.filename ? `${row.filename} · ${row.version_id}` : row.version_id;
+}
+
+/**
  * app.js:10807. `head_checksum_reused` always listed; other captures only
  * when there is no producing cell (otherwise they duplicate the cell card).
  */
@@ -123,6 +152,8 @@ export function lineageReviewModel(payload: unknown): LineageReviewModel {
     cell,
     mappedInputs,
     cellInputs,
+    readVersions: lineageReadVersions(cell),
+    unlinkedReads: lineageUnlinkedReads(cell),
     captures,
     producer,
     saveAt: save && save.at,
