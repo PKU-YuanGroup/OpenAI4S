@@ -45,11 +45,39 @@ export function outstandingReplReceipts(fid: string): string[] {
   return outstandingStamps(REPL_RECEIPT_PREFIX(fid));
 }
 
-export function replReceiptWithinGrace(fid: string, id: string): boolean {
+/**
+ * Whether storage holds a stamp for this key at all, a corrupt one included:
+ * false when the write was refused (a full quota, blocked site data) or
+ * storage cannot be read.
+ */
+function stampStored(fid: string, id: string): boolean {
+  try {
+    const s = (globalThis as { localStorage?: Storage }).localStorage;
+    return !!s && s.getItem(REPL_RECEIPT_PREFIX(fid) + id) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Milliseconds left of the grace counted from a mint time kept in memory. */
+function mintGraceLeft(minted: number): number {
+  const now = Date.now();
+  if (!Number.isFinite(minted) || minted <= 0 || minted > now) return 0;
+  return Math.max(0, REPL_RECEIPT_GRACE_MS - (now - minted));
+}
+
+/**
+ * Inside the grace, by the stored stamp. `minted` is the mint time a page
+ * kept for its own submission; it stands in only when storage holds no stamp
+ * for the key, so the guard does not collapse where storage refused the write.
+ */
+export function replReceiptWithinGrace(fid: string, id: string, minted?: number): boolean {
+  if (minted !== undefined && !stampStored(fid, id)) return mintGraceLeft(minted) > 0;
   return stampWithinGrace(REPL_RECEIPT_PREFIX(fid), id, REPL_RECEIPT_GRACE_MS);
 }
 
-export function replReceiptGraceLeft(fid: string, id: string): number {
+export function replReceiptGraceLeft(fid: string, id: string, minted?: number): number {
+  if (minted !== undefined && !stampStored(fid, id)) return mintGraceLeft(minted);
   return stampGraceLeft(REPL_RECEIPT_PREFIX(fid), id, REPL_RECEIPT_GRACE_MS);
 }
 
@@ -107,9 +135,12 @@ export async function queryReplReceipt(fid: string, id: string): Promise<ReplRec
     return { kind: "accepted", record, active };
   }
   if (state === "refused" && record) return { kind: "refused", record };
+  // Only the server's own word is "indeterminate": that state is final, and
+  // the REPL forgets a key it reads. An answer this page cannot read (a
+  // proxy's page with a 200) settles nothing.
   return {
     kind: "unconfirmed",
-    reason: state === "pending" ? "pending" : "indeterminate",
+    reason: state === "pending" ? "pending" : state === "indeterminate" ? "indeterminate" : "unavailable",
     record: record || undefined,
   };
 }

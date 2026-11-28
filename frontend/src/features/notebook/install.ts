@@ -68,6 +68,9 @@ function assignWindow(target: WindowTarget): void {
   target.loadExecutionLog = loadExecutionLog;
   // P0-2: a reopened session asks its manual Cells' receipts (messages/open.ts).
   target.reconcileReplReceipts = reconcileReplReceipts;
+  // P0-2: once a session's subscription is in place (the end of an open, a
+  // replay_end), the Cell its REPL waits for is checked against the queue.
+  target.reconcilePendingRepl = reconcilePendingRepl;
 }
 
 let runEndWatch: (() => void) | null = null;

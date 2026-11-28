@@ -1937,4 +1937,488 @@ describe("P0-2 manual Cell submission receipts", () => {
     pendingReplIdentity.value = { frame_id: "frame-1", client_request_id: "e".repeat(32), accepted: true };
     expect(replInterruptible.value).toBe(false);
   });
+
+  /**
+   * The socket's replay_end calls the REPL re-check through the lane name the
+   * page's install assigns, as it calls every later lane.
+   */
+  function installReplLanes(): void {
+    const target: Record<string, unknown> = {};
+    installNotebook(target);
+    vi.stubGlobal("reconcilePendingRepl", target.reconcilePendingRepl);
+    registerBuiltinHandlers();
+  }
+
+  const subscribed = (fid: string): void => {
+    onEvent({ type: "replay_begin", root_frame_id: fid, from_seq: 0, to_seq: 0 });
+    onEvent({ type: "replay_end", root_frame_id: fid, to_seq: 0 });
+  };
+
+  it("a Cell restored from its receipt that ended before the page subscribed is settled once it has (B2-1)", async () => {
+    installReplLanes();
+    rememberReplReceipt("frame-1", "a".repeat(32));
+    let listed = true;
+    api({
+      receipt: () => ({
+        admission_state: "accepted",
+        language: "python",
+        execution_id: "repl-restored",
+        owner: { kind: "user_repl", id: "repl-restored" },
+      }),
+      "/execution-queue": () =>
+        listed ? { owner: { execution_id: "repl-restored" }, queue: [] } : { owner: null, queue: [] },
+    });
+    await reconcileReplReceipts("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-restored", confirmed: true });
+    // It ends before this page's view_session reaches the daemon, so its
+    // terminal event reaches nobody here; the receipt's key is already gone.
+    listed = false;
+    expect(keys()).toEqual([]);
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(replInterruptible.value).toBe(false);
+    expect(calls.some((c) => c.path.endsWith("/execution-log"))).toBe(true);
+    expect(posts()).toEqual([]);
+  });
+
+  it("a Cell adopted after the subscription, from a queue read taken before it, is asked again (B2-1)", async () => {
+    installReplLanes();
+    rememberReplReceipt("frame-1", "a".repeat(32));
+    let firstRead: (value: unknown) => void = () => undefined;
+    let queueReads = 0;
+    api({
+      receipt: () => ({
+        admission_state: "accepted",
+        execution_id: "repl-late",
+        owner: { kind: "user_repl", id: "repl-late" },
+      }),
+      "/execution-queue": () => {
+        queueReads += 1;
+        if (queueReads === 1) {
+          return new Promise((resolve) => {
+            firstRead = resolve;
+          });
+        }
+        return { owner: null, queue: [] };
+      },
+    });
+    const reopening = reconcileReplReceipts("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    // The subscription is in place while that read is out; nothing is adopted yet.
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    // The read was taken before the subscription and still lists the Cell,
+    // which then ended in between: its end reached nobody.
+    firstRead({ owner: { execution_id: "repl-late" }, queue: [] });
+    await reopening;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queueReads).toBe(2);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+  });
+
+  it("a Cell that ended while its session was off screen is settled on the way back (B2-2)", async () => {
+    installReplLanes();
+    let listed = true;
+    api({
+      "/kernel/execute": () => ({
+        status: "accepted",
+        admission_state: "accepted",
+        execution_id: "repl-away",
+        owner: { kind: "user_repl", id: "repl-away" },
+      }),
+      "/execution-queue": () =>
+        listed ? { owner: { execution_id: "repl-away" }, queue: [] } : { owner: null, queue: [] },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(true);
+    // Another session is opened (this one is unsubscribed), and the Cell ends.
+    currentId.value = "frame-2";
+    listed = false;
+    currentId.value = "frame-1";
+    await reconcileReplReceipts("frame-1");
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("a Cell still running when the page subscribes keeps the REPL until its end (B2-1)", async () => {
+    installReplLanes();
+    rememberReplReceipt("frame-1", "a".repeat(32));
+    api({
+      receipt: () => ({
+        admission_state: "accepted",
+        execution_id: "repl-still",
+        owner: { kind: "user_repl", id: "repl-still" },
+      }),
+      "/execution-queue": () => ({ owner: { execution_id: "repl-still" }, queue: [] }),
+    });
+    await reconcileReplReceipts("frame-1");
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-still", confirmed: true });
+    expect(replInterruptible.value).toBe(true);
+    // Its end now reaches this page.
+    rememberExecutionState({
+      type: "execution_state",
+      frame_id: "frame-1",
+      execution_id: "repl-still",
+      owner: { kind: "user_repl", id: "repl-still" },
+      status: "completed",
+    });
+    expect(pendingReplIdentity.value).toBeNull();
+    // Another session's replay never re-checks this one.
+    pendingReplIdentity.value = {
+      frame_id: "frame-1",
+      execution_id: "repl-next",
+      owner: { kind: "user_repl", id: "repl-next" },
+      accepted: true,
+    };
+    const before = calls.length;
+    currentId.value = "frame-2";
+    subscribed("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.length).toBe(before);
+  });
+
+  /** Storage that refuses every write, as with a full quota or blocked site data. */
+  const refuseWrites = (): void => {
+    store.setItem = () => {
+      throw Object.assign(new Error("The quota has been exceeded."), { name: "QuotaExceededError" });
+    };
+  };
+
+  it("without writable storage a lost answer still holds the REPL for the whole grace (B2-4)", async () => {
+    refuseWrites();
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        throw httpError(404);
+      },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    const sent = String(posts()[0]!.body.client_request_id);
+    expect(keys()).toEqual([]);
+    // The three re-asks are spent at 9 s; the grace runs from the mint time.
+    await vi.advanceTimersByTimeAsync(3000 * 3 + 100);
+    expect(receiptReads()).toHaveLength(4);
+    expect(replBusy.value).toBe(true);
+    expect(pendingReplIdentity.value).toEqual({ frame_id: "frame-1", client_request_id: sent, unconfirmed: true });
+    await vi.advanceTimersByTimeAsync(REPL_RECEIPT_GRACE_MS - (3000 * 3 + 100) - 200);
+    expect(replBusy.value).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(replBusy.value).toBe(false);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: sent });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("without writable storage a session switch during the re-asks does not strand them (B2-4)", async () => {
+    refuseWrites();
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        throw httpError(404);
+      },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    const sent = String(posts()[0]!.body.client_request_id);
+    // Another session within the first 3 s: the sweep comes due off screen and
+    // is dropped, and that session's own notice replaces this one's.
+    currentId.value = "frame-2";
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(receiptReads()).toHaveLength(1);
+    replNotice.value = { sid: "frame-2", text: "another session's notice" };
+    // Back: what opening the session asks, with no stored key to find.
+    currentId.value = "frame-1";
+    await reconcileReplReceipts("frame-1");
+    expect(receiptReads()).toHaveLength(2);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: sent });
+    await vi.advanceTimersByTimeAsync(3000 * 3 + 100);
+    expect(receiptReads()).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(REPL_RECEIPT_GRACE_MS);
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(replNotice.value && replNotice.value.receipt).toBe(sent);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("with storage the grace follows the stored stamp; the page's own mint time only stands in for a missing one (B2-4)", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        throw httpError(404);
+      },
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    const sent = String(posts()[0]!.body.client_request_id);
+    // A stored stamp is what every page goes by, this one included: aged, it
+    // gives no lease, and the REPL is released once the re-asks are spent.
+    store.setItem(REPL_RECEIPT_PREFIX("frame-1") + sent, String(Date.now() - 2 * REPL_RECEIPT_GRACE_MS));
+    await vi.advanceTimersByTimeAsync(3000 * 3 + 100);
+    expect(replBusy.value).toBe(false);
+    expect(keys()).toEqual([]);
+    expect(replNotice.value && replNotice.value.receipt).toBe(sent);
+  });
+
+  it("a reopened page whose receipt reads pending says so and holds the REPL until it is decided (B2-5)", async () => {
+    const id = "f".repeat(32);
+    // Just minted, so inside the grace: the server has claimed it but not
+    // admitted it (its POST waits behind a kernel Stop, say).
+    rememberReplReceipt("frame-1", id);
+    let answer: () => unknown = () => ({ admission_state: "pending", language: "python" });
+    api({
+      receipt: () => answer(),
+      "/execution-queue": () => ({ owner: { execution_id: "repl-claimed" }, queue: [] }),
+    });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
+    expect(pendingReplIdentity.value).toEqual({ frame_id: "frame-1", client_request_id: id, unconfirmed: true });
+    expect(replBusy.value).toBe(true);
+    expect(replInterruptible.value).toBe(false);
+    // Admitted: the next re-ask finds it running, and the REPL follows it.
+    answer = () => ({
+      admission_state: "accepted",
+      execution_id: "repl-claimed",
+      owner: { kind: "user_repl", id: "repl-claimed" },
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pendingReplIdentity.value).toMatchObject({ client_request_id: id, execution_id: "repl-claimed", confirmed: true });
+    expect(replInterruptible.value).toBe(true);
+    expect(replNotice.value).toBeNull();
+    expect(keys()).toEqual([]);
+    expect(posts()).toEqual([]);
+  });
+
+  it("a reopened receipt that stays pending releases the REPL as the page's own would (B2-5)", async () => {
+    const id = "f".repeat(32);
+    rememberReplReceipt("frame-1", id);
+    api({ receipt: () => ({ admission_state: "pending" }) });
+    await reconcileReplReceipts("frame-1");
+    expect(replBusy.value).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000 * 3 + 100);
+    expect(receiptReads()).toHaveLength(4);
+    // The re-asks are spent but the key is still inside its grace.
+    expect(replBusy.value).toBe(true);
+    await vi.advanceTimersByTimeAsync(REPL_RECEIPT_GRACE_MS);
+    expect(replBusy.value).toBe(false);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
+    // Pending is not "never claimed": the key stays for the next open to ask.
+    expect(keys()).toEqual([id]);
+    expect(posts()).toEqual([]);
+  });
+
+  it("inside the grace only a 404 is asked quietly; a claim it cannot read is said, without holding the REPL (B2-5)", async () => {
+    const id = "f".repeat(32);
+    rememberReplReceipt("frame-1", id);
+    api({
+      receipt: () => {
+        throw httpError(503);
+      },
+    });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
+    expect(replBusy.value).toBe(false);
+    expect(pendingReplIdentity.value).toBeNull();
+  });
+
+  it("a reopened pending receipt does not take over a REPL already waiting for another submission (B2-5)", async () => {
+    const id = "f".repeat(32);
+    rememberReplReceipt("frame-1", id);
+    const other = { frame_id: "frame-1", client_request_id: "1".repeat(32), unconfirmed: true };
+    pendingReplIdentity.value = other;
+    api({ receipt: () => ({ admission_state: "pending" }) });
+    await reconcileReplReceipts("frame-1");
+    expect(pendingReplIdentity.value).toEqual(other);
+  });
+
+  /** A key minted long enough ago that it is past its grace. */
+  const agedKey = (id: string): void => {
+    store.setItem(REPL_RECEIPT_PREFIX("frame-1") + id, String(Date.now() - 10 * REPL_RECEIPT_GRACE_MS));
+  };
+
+  it("an indeterminate receipt is said once and forgotten, not asked about on every open (B2-7)", async () => {
+    const id = "e".repeat(32);
+    agedKey(id);
+    // A previous daemon correlated the Cell and stopped before recording
+    // whether it started: final on the server.
+    api({ receipt: () => ({ admission_state: "indeterminate", execution_id: "repl-lost" }) });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.indeterminate") });
+    expect(keys()).toEqual([]);
+    expect(replBusy.value).toBe(false);
+    await vi.advanceTimersByTimeAsync(3 * REPL_RECEIPT_GRACE_MS);
+    expect(receiptReads()).toHaveLength(1);
+    // The next page to open the session has nothing to ask and nothing to say.
+    resetReplReceipts();
+    replNotice.value = null;
+    await reconcileReplReceipts("frame-1");
+    expect(receiptReads()).toHaveLength(1);
+    expect(replNotice.value).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+
+  it("a just-minted key whose receipt is indeterminate is said at once, not asked quietly (B2-7)", async () => {
+    const id = "e".repeat(32);
+    rememberReplReceipt("frame-1", id);
+    api({ receipt: () => ({ admission_state: "indeterminate" }) });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.indeterminate") });
+    expect(keys()).toEqual([]);
+  });
+
+  it("the page's own submission whose receipt is indeterminate lets the REPL go and keeps the draft (B2-7)", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => ({ admission_state: "indeterminate", execution_id: "repl-lost" }),
+    });
+    // False: the caller keeps the draft, and nothing is resent.
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.indeterminate") });
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(replBusy.value).toBe(false);
+    expect(keys()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2 * REPL_RECEIPT_GRACE_MS);
+    expect(receiptReads()).toHaveLength(1);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("an indeterminate answer that lands while the session is off screen is said on the next open (B2-7)", async () => {
+    const id = "e".repeat(32);
+    agedKey(id);
+    let held: (value: unknown) => void = () => undefined;
+    let asks = 0;
+    api({
+      receipt: () => {
+        asks += 1;
+        if (asks === 1) {
+          return new Promise((resolve) => {
+            held = resolve;
+          });
+        }
+        return { admission_state: "indeterminate" };
+      },
+    });
+    const reopening = reconcileReplReceipts("frame-1");
+    await vi.advanceTimersByTimeAsync(0);
+    currentId.value = "frame-2";
+    held({ admission_state: "indeterminate" });
+    await reopening;
+    // Nobody was told, so it is not forgotten yet.
+    expect(keys()).toEqual([id]);
+    expect(replNotice.value).toBeNull();
+    currentId.value = "frame-1";
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.indeterminate") });
+    expect(keys()).toEqual([]);
+  });
+
+  it("a receipt answer the page cannot read stays pending confirmation (B2-7)", async () => {
+    const id = "e".repeat(32);
+    agedKey(id);
+    // A 200 whose body is not the receipt (a proxy's page): nothing final.
+    api({ receipt: () => null });
+    await reconcileReplReceipts("frame-1");
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id });
+    expect(keys()).toEqual([id]);
+  });
+
+  /**
+   * The POST's answer and the first receipt read are lost; later reads say
+   * what `later` returns. The Cell is running when it is found accepted.
+   */
+  function lostThenLater(later: () => unknown): void {
+    let reads = 0;
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("Failed to fetch");
+      },
+      receipt: () => {
+        reads += 1;
+        if (reads === 1) throw new TypeError("Failed to fetch");
+        return later();
+      },
+      "/execution-queue": () => ({ owner: { execution_id: "repl-late" }, queue: [] }),
+    });
+  }
+  const acceptedLate = (): unknown => ({
+    admission_state: "accepted",
+    execution_id: "repl-late",
+    owner: { kind: "user_repl", id: "repl-late" },
+  });
+
+  it("a Cell found accepted on a later re-ask tells its caller, once, to let go of the code (B2-6)", async () => {
+    lostThenLater(acceptedLate);
+    const released = vi.fn();
+    expect(await executeNotebookCode("x = 1", "python", released)).toBe(false);
+    expect(released).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+    expect(released).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3 * REPL_RECEIPT_GRACE_MS);
+    expect(released).toHaveBeenCalledTimes(1);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("an answer accepted at once is the caller's to act on; a later refusal or indeterminate one releases nothing (B2-6)", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw httpError(502);
+      },
+      receipt: () => acceptedLate(),
+      "/execution-queue": () => ({ owner: { execution_id: "repl-late" }, queue: [] }),
+    });
+    const atOnce = vi.fn();
+    expect(await executeNotebookCode("x = 1", "python", atOnce)).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(atOnce).not.toHaveBeenCalled();
+    resetReplReceipts();
+    pendingReplIdentity.value = null;
+    for (const later of [
+      () => ({ admission_state: "refused", refusal: { code: "queue_full", status: 429 } }),
+      () => ({ admission_state: "indeterminate" }),
+    ]) {
+      lostThenLater(later);
+      const released = vi.fn();
+      expect(await executeNotebookCode("x = 1", "python", released)).toBe(false);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pendingReplIdentity.value).toBeNull();
+      expect(released).not.toHaveBeenCalled();
+    }
+  });
+
+  it("Check again, and a reopen of the session, that find it accepted let go of the code too (B2-6)", async () => {
+    // Check again.
+    lostThenLater(acceptedLate);
+    const byCheck = vi.fn();
+    expect(await executeNotebookCode("x = 1", "python", byCheck)).toBe(false);
+    const first = String(posts()[0]!.body.client_request_id);
+    recheckReplReceipt("frame-1", first);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(byCheck).toHaveBeenCalledTimes(1);
+    // A reopen: the session is left before the re-ask comes due, and opened again.
+    resetReplReceipts();
+    pendingReplIdentity.value = null;
+    calls = [];
+    lostThenLater(acceptedLate);
+    const byReopen = vi.fn();
+    expect(await executeNotebookCode("y = 2", "python", byReopen)).toBe(false);
+    currentId.value = "frame-2";
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(byReopen).not.toHaveBeenCalled();
+    currentId.value = "frame-1";
+    await reconcileReplReceipts("frame-1");
+    expect(byReopen).toHaveBeenCalledTimes(1);
+  });
 });

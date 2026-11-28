@@ -513,8 +513,18 @@ function languageLabel(language: unknown): string {
  * a failure -- the server may have taken the Cell -- so the receipt is asked
  * and the REPL says "Submission pending confirmation". Nothing is ever sent
  * again on the page's own initiative. True only when the Cell was accepted.
+ *
+ * `onLateAccept` is for a caller that lets go of the code on true (the REPL
+ * draft, the composer's block): when the first answer was unconfirmed and a
+ * later ask -- a re-ask, "Check again", a reopen of the session -- finds the
+ * Cell accepted, it runs once, so code that already ran is not left there to
+ * be run again. The caller lets go only of text that is still exactly what ran.
  */
-export async function executeNotebookCode(code: string, language: string): Promise<boolean> {
+export async function executeNotebookCode(
+  code: string,
+  language: string,
+  onLateAccept?: () => void,
+): Promise<boolean> {
   code = String(code || "");
   language = String(language || "python").toLowerCase() === "r" ? "r" : "python";
   if (!code.trim() || !currentId.value || replBusy.value) return false;
@@ -529,6 +539,8 @@ export async function executeNotebookCode(code: string, language: string): Promi
     return false;
   }
   pendingReplIdentity.value = { frame_id: frameId, client_request_id: clientRequestId } satisfies PendingRepl;
+  // Kept in memory too: the grace runs from it where storage refused the stamp.
+  const minted = Date.now();
   rememberReplReceipt(frameId, clientRequestId);
   let settled: "accepted" | "refused" | "unconfirmed" = "refused";
   try {
@@ -551,8 +563,9 @@ export async function executeNotebookCode(code: string, language: string): Promi
       }
       // No answer, or a 5xx: the server may have taken it.
       settled = "unconfirmed";
-      const first = await watchUnconfirmedRepl(frameId, clientRequestId, language);
+      const first = await watchUnconfirmedRepl(frameId, clientRequestId, language, minted);
       if (first && first.kind === "accepted") settled = "accepted";
+      else whenAcceptedLater(clientRequestId, onLateAccept);
       return settled === "accepted";
     }
     // Answered: there is nothing left to ask the receipt.
@@ -581,8 +594,9 @@ export async function executeNotebookCode(code: string, language: string): Promi
     // Anything else is not an answer this page can act on: ask the receipt.
     rememberReplReceipt(frameId, clientRequestId);
     settled = "unconfirmed";
-    const first = await watchUnconfirmedRepl(frameId, clientRequestId, language);
+    const first = await watchUnconfirmedRepl(frameId, clientRequestId, language, minted);
     if (first && first.kind === "accepted") settled = "accepted";
+    else whenAcceptedLater(clientRequestId, onLateAccept);
     return settled === "accepted";
   } finally {
     const pending = pendingRepl();
@@ -689,6 +703,13 @@ type ReplWatch = {
   reopened: boolean;
   language: string;
   lastReason?: string;
+  /**
+   * When this page minted the key, for its own submission: the grace runs
+   * from it where storage refused the stamp (a full quota, blocked site data).
+   */
+  minted?: number;
+  /** The caller's `onLateAccept`, once its first answer was unconfirmed. */
+  onAccepted?: () => void;
 };
 
 /** One watcher per receipt key, until it is decided either way. */
@@ -728,6 +749,7 @@ async function watchUnconfirmedRepl(
   frameId: string,
   clientRequestId: string,
   language: string,
+  minted: number,
 ): Promise<ReplReceiptOutcome | null> {
   replWatchers.set(clientRequestId, {
     fid: frameId,
@@ -735,7 +757,18 @@ async function watchUnconfirmedRepl(
     attempts: 0,
     reopened: false,
     language,
+    minted,
   });
+  holdUnconfirmedRepl(frameId, clientRequestId);
+  replNotice.value = { sid: frameId, text: nbT("nb.receipt.pending"), receipt: clientRequestId };
+  return checkReplReceipt(clientRequestId);
+}
+
+/**
+ * The REPL waits for this submission, whose execution nothing names yet:
+ * Run disabled, Interrupt hidden. Not over a different one it already waits for.
+ */
+function holdUnconfirmedRepl(frameId: string, clientRequestId: string): void {
   const pending = pendingRepl();
   if (!pending || pending.client_request_id === clientRequestId) {
     pendingReplIdentity.value = {
@@ -744,8 +777,12 @@ async function watchUnconfirmedRepl(
       unconfirmed: true,
     } satisfies PendingRepl;
   }
-  replNotice.value = { sid: frameId, text: nbT("nb.receipt.pending"), receipt: clientRequestId };
-  return checkReplReceipt(clientRequestId);
+}
+
+/** A later answer that finds this submission accepted runs `fn`, once. */
+function whenAcceptedLater(id: string, fn: (() => void) | undefined): void {
+  const watch = replWatchers.get(id);
+  if (watch && fn) watch.onAccepted = fn;
 }
 
 /** Ask now and act on the answer. Read-only: never a resend. */
@@ -773,7 +810,12 @@ export function recheckReplReceipt(fid: string, id: string): void {
 function applyReplReceipt(watch: ReplWatch, outcome: ReplReceiptOutcome): void {
   const { fid, id } = watch;
   const here = currentId.value === fid;
-  if (outcome.kind !== "unconfirmed") {
+  // Indeterminate is final on the server: a previous daemon correlated the
+  // Cell and stopped before recording whether it started, so asking again can
+  // only say so again. Decided once it can be said here; off screen, the key
+  // stays for the next open of the session to ask and say.
+  const indeterminate = outcome.kind === "unconfirmed" && outcome.reason === "indeterminate" && here;
+  if (outcome.kind !== "unconfirmed" || indeterminate) {
     replWatchers.delete(id);
     const release = replReleases.get(id);
     if (release) clearTimeout(release);
@@ -785,13 +827,28 @@ function applyReplReceipt(watch: ReplWatch, outcome: ReplReceiptOutcome): void {
     const pending = pendingRepl();
     if (outcome.active) {
       // Restored by its exact id: busy, and an exact target to interrupt.
-      if (adoptReplExecution(fid, id, outcome.record) && here) {
-        hint(t("nb.action.queued", languageLabel(outcome.record.language || watch.language)));
+      if (adoptReplExecution(fid, id, outcome.record)) {
+        if (here) hint(t("nb.action.queued", languageLabel(outcome.record.language || watch.language)));
+        // The queue read behind "active" can predate this page's subscription,
+        // and a Cell that ended between that read and the subscription told
+        // nobody here. Asked again now; the subscription's replay_end asks too
+        // (ws/handlers.ts), so one of the two comes after both.
+        void reconcilePendingRepl(fid);
       }
     } else {
       // Already finished (or never produced a Cell): history has what ran.
       if (pending && pending.client_request_id === id) pendingReplIdentity.value = null;
       settleReplHistory(fid);
+    }
+    // It ran (or is running): the caller lets go of the code it was run from.
+    const letGo = watch.onAccepted;
+    watch.onAccepted = undefined;
+    if (letGo) {
+      try {
+        letGo();
+      } catch {
+        /* the caller's own input; the REPL's state is already right */
+      }
     }
     if (here && dockIsNotebook()) nbRender();
     return;
@@ -809,14 +866,28 @@ function applyReplReceipt(watch: ReplWatch, outcome: ReplReceiptOutcome): void {
     if (here && dockIsNotebook()) nbRender();
     return;
   }
-  // Pending, indeterminate, 404, 5xx or offline: say so, never resend.
+  if (indeterminate) {
+    // Said once, with no "Check again": neither resent nor taken as run, and
+    // the draft is the user's (B2-7).
+    const pending = pendingRepl();
+    if (pending && pending.client_request_id === id) pendingReplIdentity.value = null;
+    replNotice.value = { sid: fid, text: nbT("nb.receipt.indeterminate") };
+    invalidateKernelCache();
+    if (dockIsNotebook()) nbRender();
+    return;
+  }
+  // Pending, indeterminate off screen, 404, 5xx or offline: say so, never resend.
   watch.lastReason = outcome.reason;
-  if (watch.reopened && replReceiptWithinGrace(fid, id)) {
+  if (watch.reopened && outcome.reason === "not_found" && replReceiptWithinGrace(fid, id)) {
     // Another tab's POST may still be on its way: re-ask quietly, bounded by
-    // the grace rather than by the count.
+    // the grace rather than by the count. Only a 404 says that much.
     watch.attempts = 0;
-  } else if (here) {
-    replNotice.value = { sid: fid, text: nbT("nb.receipt.pending"), receipt: id };
+  } else {
+    // Claimed and not yet admitted (its POST waits behind a kernel Stop, say):
+    // a reopened page waits for it as for its own submission (decision D4),
+    // and lets go the same way once the re-asks and the grace are spent.
+    if (watch.reopened && outcome.reason === "pending") holdUnconfirmedRepl(fid, id);
+    if (here) replNotice.value = { sid: fid, text: nbT("nb.receipt.pending"), receipt: id };
   }
   if (watch.attempts < REPL_RECEIPT_RETRIES) scheduleReplRetry(fid);
   else scheduleReplRelease(watch);
@@ -855,11 +926,11 @@ function scheduleReplRelease(watch: ReplWatch): void {
       if (pending && pending.client_request_id === watch.id && pending.unconfirmed) {
         pendingReplIdentity.value = null;
       }
-      if (watch.lastReason === "not_found" && !replReceiptWithinGrace(watch.fid, watch.id)) {
+      if (watch.lastReason === "not_found" && !replReceiptWithinGrace(watch.fid, watch.id, watch.minted)) {
         forgetReplReceipt(watch.fid, watch.id);
       }
       if (currentId.value === watch.fid && dockIsNotebook()) nbRender();
-    }, replReceiptGraceLeft(watch.fid, watch.id)),
+    }, replReceiptGraceLeft(watch.fid, watch.id, watch.minted)),
   );
 }
 
@@ -867,20 +938,23 @@ function scheduleReplRelease(watch: ReplWatch): void {
  * What a reopened page does with the keys it still holds for this session.
  * Accepted and still queued or running: the REPL follows that exact
  * execution again. Accepted and gone: history is read. Refused: said once.
- * Unconfirmed: inside the grace another tab's POST may be on its way, so it
- * is re-asked quietly; past it the notice goes up with "Check again". The
- * REPL is not held busy by a key it did not submit.
+ * Unconfirmed: inside the grace a 404 may be another tab's POST still on its
+ * way, so it is re-asked quietly; any other answer, or a 404 past the grace,
+ * puts the notice up with "Check again". The REPL is not held busy by a key
+ * it did not submit, unless the receipt reads pending: the server has claimed
+ * that Cell, and the REPL waits for it as for its own.
  */
 export async function reconcileReplReceipts(fid: string): Promise<void> {
-  for (const id of outstandingReplReceipts(fid)) {
-    if (replWatchers.has(id)) {
-      // This page is already watching it: one more ask, since its own
-      // re-asks stop while the session is off screen.
-      void checkReplReceipt(id).catch(() => {});
-      continue;
-    }
-    replWatchers.set(id, { fid, id, attempts: 0, reopened: true, language: "" });
-    await checkReplReceipt(id);
+  const ids = outstandingReplReceipts(fid);
+  // And the keys this page still watches for the session, which storage may
+  // have refused to keep: their re-asks were dropped while the session was off
+  // screen, and the answer to this one more ask schedules them again.
+  for (const watch of replWatchers.values()) {
+    if (watch.fid === fid && !ids.includes(watch.id)) ids.push(watch.id);
+  }
+  for (const id of ids) {
+    if (!replWatchers.has(id)) replWatchers.set(id, { fid, id, attempts: 0, reopened: true, language: "" });
+    await checkReplReceipt(id).catch(() => null);
     if (currentId.value !== fid) return;
   }
 }

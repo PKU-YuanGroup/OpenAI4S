@@ -104,6 +104,24 @@ const replState = () =>
     };
   });
 
+// The page asks an unconfirmed receipt once and then re-asks on its own
+// three times, three seconds apart. "Check again" is clicked only once those
+// are spent and the asks have gone quiet, so the ask that follows the click
+// can only be the click's: a Check again that did nothing must fail here,
+// not pass on the next automatic re-ask.
+const OWN_ASKS = 4;
+async function checkAgainAsks(what, count) {
+  await until(`${what}: the automatic re-asks to be spent`, async () => count() >= OWN_ASKS, 30000);
+  const spent = count();
+  await page.waitForTimeout(3500);
+  note(count() === spent, `${what}: the page stopped re-asking on its own after three`, `asks=${count()}`);
+  const before = count();
+  await page.locator(".nb-repl-notice button.nb-receipt-check").click();
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline && count() <= before) await page.waitForTimeout(50);
+  return count() > before;
+}
+
 async function newSession(projectId) {
   const frame = (await api("/api/v1/frames", { method: "POST", data: { project_id: projectId } })).body;
   return frame && (frame.id || frame.frame_id);
@@ -284,11 +302,9 @@ try {
     return state.notice && PENDING.test(state.notice) ? state : null;
   });
   note(proxyState.checkAgain && proxyState.interrupts === 0, "a 503 reads as pending confirmation, not failed", JSON.stringify(proxyState));
-  const asksBefore = proxyAsks.length;
-  await page.locator(".nb-repl-notice button.nb-receipt-check").click();
-  await until("Check again to ask", async () => proxyAsks.length > asksBefore);
+  const proxyAsked = await checkAgainAsks("the 503", () => proxyAsks.length);
   note(
-    proxyAsks.length >= 2 && proxyAsks.every((status) => status === 404),
+    proxyAsked && proxyAsks.every((status) => status === 404),
     "Check again asked the receipt again, and the daemon never heard of it",
     JSON.stringify(proxyAsks),
   );
@@ -316,9 +332,8 @@ try {
     return state.notice && PENDING.test(state.notice) ? state : null;
   });
   note(offlineState.checkAgain, "offline reads as pending confirmation", JSON.stringify(offlineState));
-  const offlineBefore = offlineAsks;
-  await page.locator(".nb-repl-notice button.nb-receipt-check").click();
-  await until("Check again to ask while offline", async () => offlineAsks > offlineBefore);
+  const offlineAsked = await checkAgainAsks("offline", () => offlineAsks);
+  note(offlineAsked, "Check again asked the receipt again while offline", `asks=${offlineAsks}`);
   const stillPending = await replState();
   note(stillPending.notice && PENDING.test(stillPending.notice), "and stays pending", JSON.stringify(stillPending));
   note(offlinePosts === 1, "nothing was resent while offline", `posts=${offlinePosts}`);
