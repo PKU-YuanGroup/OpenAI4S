@@ -3515,7 +3515,11 @@ def test_an_interrupted_stream_keeps_its_own_code(runner, monkeypatch):
 
 @pytest.mark.stubbed_backend
 def test_an_unknown_upstream_error_makes_no_settings_claim(runner, monkeypatch):
-    exc = _transport_failure(monkeypatch, _provider_answer(400, "context_length"))
+    # The same exact code as the P2-1 transport sample
+    # (tests/test_llm_transport_typed.py, "openai-chat-http-400-code").
+    exc = _transport_failure(
+        monkeypatch, _provider_answer(400, "context_length_exceeded")
+    )
     _fid, _accepted, result, messages = _run_failing_turn(runner, monkeypatch, exc)
     stored = [m for m in messages["messages"] if m.get("failure")]
 
@@ -3523,6 +3527,63 @@ def test_an_unknown_upstream_error_makes_no_settings_claim(runner, monkeypatch):
     assert stored[-1]["failure"]["code"] == "internal_error"
     for word in ("401", "403", "404", "refused", "no request was sent"):
         assert word not in result["error"]
+    _assert_no_canary(result, messages, runner.hub.events)
+
+
+# P2-1 · what a person reads when the input overflows the model's window. The
+# sample table and the acceptance design are in tests/test_llm_transport_typed.py
+# ("P2-1"). Rule 3 lives here: the sentence names the input size against the
+# model's context window and the two choices, reduce the input or use a model
+# with a larger window, and neither points at the API key nor offers Continue
+# or a resend. The baseline below and the twin above pin today's answer
+# (`internal_error`, the generic sentence), so the change moves them on purpose.
+
+
+@pytest.mark.stubbed_backend
+def test_p21_an_input_overflow_answer_gets_the_generic_sentence_today(
+    runner, monkeypatch
+):
+    exc = _transport_failure(
+        monkeypatch, _provider_answer(400, "context_length_exceeded")
+    )
+    _fid, _accepted, result, messages = _run_failing_turn(runner, monkeypatch, exc)
+    stored = [m for m in messages["messages"] if m.get("failure")]
+
+    assert result["code"] == "internal_error"
+    # Wrong on both counts: the key is fine, and the same request fails again.
+    assert (
+        "Check the model and API key in Settings → Models, then try again"
+        in result["error"]
+    )
+    assert stored[-1]["content"] == result["error"]
+    _assert_no_canary(result, messages, runner.hub.events)
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "P2-1: an input-overflow answer still gets internal_error and the "
+        "check-the-API-key sentence"
+    ),
+)
+def test_p21_an_input_overflow_answer_names_the_window_not_the_key(runner, monkeypatch):
+    exc = _transport_failure(
+        monkeypatch, _provider_answer(400, "context_length_exceeded")
+    )
+    _fid, _accepted, result, messages = _run_failing_turn(runner, monkeypatch, exc)
+    stored = [m for m in messages["messages"] if m.get("failure")]
+    text = result["error"].lower()
+
+    assert result["code"] != "internal_error", "no code of its own"
+    assert stored[-1]["failure"]["code"] == result["code"]
+    assert "api key" not in text, "the credential is not the problem"
+    for resend in ("try again", "send the message again", "continue"):
+        assert resend not in text, f"the same input fails again: {resend!r}"
+    assert "context window" in text
+    assert "input" in text or "attachment" in text
+    assert "larger" in text, "names the larger-window choice"
     _assert_no_canary(result, messages, runner.hub.events)
 
 
