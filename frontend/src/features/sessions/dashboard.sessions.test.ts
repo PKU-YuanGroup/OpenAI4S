@@ -536,6 +536,14 @@ describe("the Running list is its own read", () => {
     expect(texts(dom["#dash-running"])).toEqual([]);
   });
 
+  it("shows only running rows from a daemon that ignores running=1", async () => {
+    // An older daemon answers the running read with its history page.
+    running = () => PAGE([...HISTORY.slice(0, 3), OLD]);
+    await loadDashboard();
+    expect(runningTitles()).toEqual(["Old long fit"]);
+    expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 1));
+  });
+
   it("refuses a reply without its rows rather than reading it as empty", async () => {
     running = () => ({ error: "not a page" });
     await loadDashboard();
