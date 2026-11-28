@@ -3272,6 +3272,39 @@
         "type": "object"
       }
     },
+    "DELETE /frames/([^/]+)/kernel/admissions/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "DELETE /frames/([^/]+)/kernel/env [error]": {
       "schema": {
         "properties": {
@@ -5683,6 +5716,9 @@
                 "type": "integer"
               },
               "repair_runs": {
+                "type": "integer"
+              },
+              "repl_admissions": {
                 "type": "integer"
               },
               "review_findings": {
@@ -8380,8 +8416,14 @@
                 "language": {
                   "type": "string"
                 },
+                "read_versions": {
+                  "type": "array"
+                },
                 "source": {
                   "type": "string"
+                },
+                "unlinked_reads": {
+                  "type": "array"
                 }
               },
               "required": [
@@ -9283,6 +9325,9 @@
                 "size_bytes": {
                   "type": "integer"
                 },
+                "snapshot_available": {
+                  "type": "boolean"
+                },
                 "version_id": {
                   "type": "string"
                 }
@@ -9296,6 +9341,7 @@
                 "ordinal",
                 "producing_cell_id",
                 "size_bytes",
+                "snapshot_available",
                 "version_id"
               ],
               "type": "object"
@@ -17227,6 +17273,130 @@
           "trust_state",
           "turn_running",
           "view_only"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /frames/([^/]+)/kernel/admissions/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /frames/([^/]+)/kernel/admissions/([^/]+) [ok]": {
+      "schema": {
+        "properties": {
+          "admission_state": {
+            "type": "string"
+          },
+          "branch_id": {
+            "type": "string"
+          },
+          "client_request_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "execution_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "frame_id": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "language": {
+            "type": "string"
+          },
+          "owner": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
+          },
+          "producing_cell_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "refusal": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "status": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "code",
+              "status"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
+          },
+          "updated_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "admission_state",
+          "branch_id",
+          "client_request_id",
+          "created_at",
+          "execution_id",
+          "frame_id",
+          "job_id",
+          "language",
+          "owner",
+          "producing_cell_id",
+          "refusal",
+          "updated_at"
         ],
         "type": "object"
       }
@@ -29288,6 +29458,39 @@
         "type": "object"
       }
     },
+    "PATCH /frames/([^/]+)/kernel/admissions/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PATCH /frames/([^/]+)/kernel/env [error]": {
       "schema": {
         "properties": {
@@ -40990,6 +41193,39 @@
         "type": "object"
       }
     },
+    "POST /frames/([^/]+)/kernel/admissions/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "POST /frames/([^/]+)/kernel/env [ok]": {
       "schema": {
         "properties": {
@@ -41053,13 +41289,34 @@
     "POST /frames/([^/]+)/kernel/execute [ok]": {
       "schema": {
         "properties": {
-          "execution_id": {
+          "admission_state": {
             "type": "string"
+          },
+          "branch_id": {
+            "type": "string"
+          },
+          "client_request_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "execution_id": {
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "frame_id": {
             "type": "string"
           },
           "job_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "language": {
             "type": "string"
           },
           "owner": {
@@ -41075,13 +41332,49 @@
               "id",
               "kind"
             ],
-            "type": "object"
+            "type": [
+              "null",
+              "object"
+            ]
+          },
+          "producing_cell_id": {
+            "type": "null"
           },
           "queue_position": {
-            "type": "null"
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "refusal": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "status": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "code",
+              "status"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
+          },
+          "replayed": {
+            "type": "boolean"
           },
           "status": {
             "type": "string"
+          },
+          "updated_at": {
+            "type": "integer"
           }
         },
         "required": [
@@ -52717,6 +53010,39 @@
       }
     },
     "PUT /frames/([^/]+)/kernel [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PUT /frames/([^/]+)/kernel/admissions/([^/]+) [error]": {
       "schema": {
         "properties": {
           "code": {
