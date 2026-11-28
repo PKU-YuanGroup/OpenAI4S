@@ -19,7 +19,7 @@ import { currentId } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { setNotebookApi } from "./cells";
 import { nbT } from "./copy";
-import { kernelView } from "./kernel";
+import { kernelView, resetReplReceipts } from "./kernel";
 import { composerCodeBlock, renderComposerRun, runComposerCode, withoutCodeBlock } from "./pasted";
 import type { KernelStatus } from "./types";
 
@@ -219,7 +219,7 @@ describe("the Run in Notebook button", () => {
   it("leaves the composer as it was when the run is refused", async () => {
     kernel({ repl_enabled: true });
     setNotebookApi(async () => {
-      throw new Error("manual cells are off");
+      throw Object.assign(new Error("manual cells are off"), { status: 403 });
     });
     composer.value = PASTED;
     const opened = vi.fn();
@@ -228,6 +228,26 @@ describe("the Run in Notebook button", () => {
     expect(composer.inputs).toBe(0);
     // The Notebook says why beside its input.
     expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the block in the message while a lost answer is unconfirmed, and sends it once (P0-2)", async () => {
+    kernel({ repl_enabled: true });
+    const calls: Array<[string, string]> = [];
+    setNotebookApi(async (path, init) => {
+      calls.push([path, String(init?.method || "GET")]);
+      // The POST's answer is lost, and so is the page's question about it.
+      throw new TypeError("Failed to fetch");
+    });
+    composer.value = PASTED;
+    expect(await runComposerCode(() => undefined)).toBe(false);
+    expect(composer.value).toBe(PASTED);
+    expect(composer.inputs).toBe(0);
+    expect(calls.filter(([, method]) => method === "POST")).toHaveLength(1);
+    expect(calls.some(([path]) => /\/kernel\/admissions\/[0-9a-f]{32}$/.test(path))).toBe(true);
+    // The REPL stays busy until the receipt answers: no second run from here.
+    expect(await runComposerCode(() => undefined)).toBe(false);
+    expect(calls.filter(([, method]) => method === "POST")).toHaveLength(1);
+    resetReplReceipts();
   });
 
   it("runs nothing while manual cells are off", async () => {
