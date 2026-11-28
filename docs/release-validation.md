@@ -588,12 +588,21 @@ screenshot you keep.
    default user. This preparation uses the network; the candidate does not:
 
    ```powershell
-   wsl -d openai4s-release-check -u root -- bash -lc 'apt-get update && apt-get install -y bubblewrap && useradd -m -s /bin/bash oa && printf "[user]\ndefault=oa\n" > /etc/wsl.conf'
+   wsl -d openai4s-release-check -u root -- bash -lc 'apt-get update && apt-get install -y bubblewrap && useradd -m -s /bin/bash oa && printf ''[user]\ndefault=oa\n'' > /etc/wsl.conf'
    wsl --terminate openai4s-release-check
+   wsl -d openai4s-release-check -- id -un                 # must print oa
    $env:OPENAI4S_WSL_DISTRO = 'openai4s-release-check'
    $env:OPENAI4S_WSL_DATA_DIR = '/home/oa/release-check'   # absolute, no spaces
    $env:OPENAI4S_PORT = '18760'                             # never the default 8760
    ```
+
+   `id -un` must print `oa`. If it prints `root`, `/etc/wsl.conf` did not
+   take, and step 3 stops because the bootstrap refuses to run as root. The
+   first line has no double quote in it on purpose: Windows PowerShell 5.1,
+   and PowerShell 7.0 to 7.2, pass an argument to `wsl.exe` without escaping
+   the double quotes inside it, so a double-quoted `printf` format would reach
+   the shell unquoted and write `[user]ndefault=oan`. The doubled single quotes
+   reach Linux as single quotes in every PowerShell.
 
 3. **Install and start** (`cmd_start`). Run `.\OpenAI4S.cmd`. It
    checks the payload digest inside WSL, installs, starts the daemon with
@@ -616,14 +625,22 @@ screenshot you keep.
    own payload:
 
    ```powershell
+   $encoding = [Console]::OutputEncoding
+   [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)   # wslpath answers in UTF-8
    $payload = (wsl -d openai4s-release-check --exec wslpath -a "$PWD\payload\OpenAI4S-X.Y.Z-linux-x86_64.tar.gz" | Out-String).Trim()
+   [Console]::OutputEncoding = $encoding
    $app = '/home/oa/release-check/app/current'
    wsl -d openai4s-release-check --exec "$app/runtime/bin/python3" "$app/src/scripts/installed_runtime_smoke.py" --bundle $payload --report /home/oa/runtime-smoke-wsl.json
    ```
 
-   It must exit 0 with `status: passed`, and `restart_readback` among the
-   passed checks. It runs its own daemon on its own port and data directory,
-   and its `browser_open` is `not_run`, because step 4 covers the browser.
+   The encoding lines around the `wslpath` call do what the launcher does for
+   the same call. PowerShell decodes a native command's output with the
+   console's code page unless told otherwise, so a folder name outside ASCII,
+   such as a Chinese user name, would come back garbled, and the smoke would
+   not find the payload. The smoke must exit 0 with `status: passed`, and
+   `restart_readback` among the passed checks. It runs its own daemon on its
+   own port and data directory, and its `browser_open` is `not_run`, because
+   step 4 covers the browser.
 7. **Read-back after a relaunch** (`relaunch_readback`). Run
    `.\OpenAI4S.cmd stop`, then start `.\OpenAI4S.cmd` again in the same
    PowerShell session. Reopen the session: both Cells and both CSV versions
@@ -700,7 +717,12 @@ A failure keeps its stage and a redacted reason, for example
 is refused, and the release waits for a fixed candidate: a new build is a new
 run, and its ZIP gets a new host check. At the top level only `recorded_at`
 and `notes` are optional. Both files may be UTF-8, with or without a
-byte-order mark, or UTF-16 with one, as PowerShell writes them.
+byte-order mark, or UTF-16 with one. `Set-Content -Encoding utf8` and
+`Out-File` write one of those in Windows PowerShell 5.1 and in PowerShell 7,
+and so do PowerShell 7's defaults. A file in an ANSI code page is refused as
+unreadable once it holds a character outside ASCII, such as a Chinese Windows
+edition name; that is what Windows PowerShell 5.1's `Set-Content` and
+`Add-Content` write when no `-Encoding` is given.
 
 **Verify, then approve.** From any checkout of `main` with Python 3.10 or
 newer, save the summary's block as `candidate.json` and run:

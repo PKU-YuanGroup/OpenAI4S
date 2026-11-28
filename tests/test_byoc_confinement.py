@@ -1094,6 +1094,21 @@ _LOADER_INJECTION = {
 }
 
 
+#: What the docker CLI hands on to the credential helper it starts for a
+#: `credsStore` or `credHelpers` entry: the session bus (secretservice),
+#: gpg-agent and a pinentry display (pass), WSL interop (Docker Desktop's
+#: `.exe` helper). Synthetic locations, none of them a credential.
+_CREDENTIAL_HELPER_ENV = {
+    "XDG_RUNTIME_DIR": "/synthetic/run/user",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/synthetic/run/user/bus",
+    "DISPLAY": ":99",
+    "WAYLAND_DISPLAY": "wayland-synthetic",
+    "GNUPGHOME": "/synthetic/gnupg",
+    "WSL_INTEROP": "/synthetic/run/WSL/1_interop",
+    "WSL_DISTRO_NAME": "synthetic-distro",
+}
+
+
 def _must_arrive(home: Path) -> dict[str, str]:
     """What the helper does need, with values a test can recognise."""
     return {
@@ -1120,6 +1135,7 @@ def _must_arrive(home: Path) -> dict[str, str]:
         "DOCKER_CONFIG": "/synthetic/docker-config",
         "DOCKER_CERT_PATH": "/synthetic/docker-certs",
         "DOCKER_TLS_VERIFY": "1",
+        **_CREDENTIAL_HELPER_ENV,
     }
 
 
@@ -1188,6 +1204,66 @@ def test_every_deny_rule_still_wins_over_an_allowlist_edit(monkeypatch, name, ru
         {name: "synthetic-value", "PATH": os.defpath}, (_DECLARED_NAME,)
     )
     assert env == {"PATH": os.defpath}, f"{rule} let an allowlisted {name} through"
+
+
+def test_the_security_doc_lists_every_name_the_helper_is_execd_with():
+    """docs/security.md says the helper gets only the names "listed below",
+    and its table is where a deployer looks up which setting still reaches a
+    provider and its `docker` children. A name the list passes and the table
+    leaves out is one nobody can find."""
+    from openai4s.compute import manager as manager_module
+
+    text = (Path(__file__).resolve().parents[1] / "docs" / "security.md").read_text(
+        encoding="utf-8"
+    )
+    marker = "What the helper is exec'd with, by category:"
+    assert marker in text, "docs/security.md lost the helper environment table"
+    table = text.split(marker, 1)[1].lstrip("\n").split("\n\n", 1)[0]
+
+    def documented(name: str) -> bool:
+        if f"`{name}`" in table:
+            return True
+        if name.startswith("LC_"):
+            return "the individual `LC_*` names" in table
+        if name.islower():
+            return f"`{name.upper()}`" in table and "same names in lowercase" in table
+        return False
+
+    missing = sorted(
+        name for name in manager_module._HELPER_ENV_ALLOWLIST if not documented(name)
+    )
+    assert not missing, f"docs/security.md's helper env table omits {missing}"
+
+
+def test_the_compute_doc_claims_no_more_than_the_allowlist_keeps_out():
+    """docs/compute.md said the allowlist means "a credential is never in" the
+    helper's environment, while the proxy variables pass whole, userinfo
+    included -- docs/security.md's own proxies row calls that an authenticated
+    proxy's credential. A deployer with `user:pass@` in HTTPS_PROXY read that
+    nothing secret reaches a networked helper. What the list does keep out is
+    every credential a provider declares in `secret_env`."""
+    from openai4s.compute import manager as manager_module
+
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    compute = " ".join((docs / "compute.md").read_text(encoding="utf-8").split())
+    security = " ".join((docs / "security.md").read_text(encoding="utf-8").split())
+    marker = "The helper process itself is exec'd with"
+    assert marker in compute, "docs/compute.md lost its helper environment paragraph"
+    paragraph = compute.split(marker, 1)[1].split("[`docs/security.md`]", 1)[0]
+    assert "a credential is never in it" not in paragraph
+    assert "no credential a provider declares in `secret_env` is ever in it" in (
+        paragraph
+    )
+    assert "passed whole, userinfo included" in paragraph
+    assert "userinfo included" in security.split("| proxies |", 1)[1].split("|")[1]
+
+    # The facts both docs state: the declared credential stays out, and an
+    # authenticated proxy URL goes in unchanged.
+    env = manager_module._helper_exec_env(
+        {"PATH": os.defpath, "HTTPS_PROXY": _PROXY, _DECLARED_NAME: _DECLARED_VALUE},
+        (_DECLARED_NAME,),
+    )
+    assert env == {"PATH": os.defpath, "HTTPS_PROXY": _PROXY}
 
 
 def _wrap_marked(argv, stage, **_kw):
@@ -1774,7 +1850,8 @@ def test_a_private_ca_and_an_authenticated_proxy_work_inside_the_helper(tmp_path
 # --------------------------------------------------------------------------
 
 #: A stand-in `docker` that answers the shipped nvidia provider's availability
-#: probe and its `ps`, reporting by name which settings reached it.
+#: probe and its `ps`, reporting by name which settings reached it -- its own,
+#: and the ones it would hand on to a credential helper.
 _FAKE_DOCKER = """\
 #!/bin/sh
 case "$1" in
@@ -1786,6 +1863,13 @@ case "$1" in
     [ -n "${DOCKER_CONFIG+set}" ] && seen="${seen}DOCKER_CONFIG+"
     [ -n "${DOCKER_CERT_PATH+set}" ] && seen="${seen}DOCKER_CERT_PATH+"
     [ -n "${DOCKER_TLS_VERIFY+set}" ] && seen="${seen}DOCKER_TLS_VERIFY+"
+    [ -n "${XDG_RUNTIME_DIR+set}" ] && seen="${seen}XDG_RUNTIME_DIR+"
+    [ -n "${DBUS_SESSION_BUS_ADDRESS+set}" ] && seen="${seen}DBUS_SESSION_BUS_ADDRESS+"
+    [ -n "${DISPLAY+set}" ] && seen="${seen}DISPLAY+"
+    [ -n "${WAYLAND_DISPLAY+set}" ] && seen="${seen}WAYLAND_DISPLAY+"
+    [ -n "${GNUPGHOME+set}" ] && seen="${seen}GNUPGHOME+"
+    [ -n "${WSL_INTEROP+set}" ] && seen="${seen}WSL_INTEROP+"
+    [ -n "${WSL_DISTRO_NAME+set}" ] && seen="${seen}WSL_DISTRO_NAME+"
     marker=absent
     [ -n "${@MARKER@+set}" ] && marker=present
     printf 'synthetic-cid\\tdocker=%s,marker=%s\\n' "$seen" "$marker"
@@ -1799,9 +1883,13 @@ exit 1
 @pytest.mark.parametrize("mode", ["off", "auto"])
 def test_the_nvidia_providers_docker_cli_still_gets_its_settings(tmp_path, mode):
     """The shipped provider shells out to `docker`, which inherits the helper's
-    environment, so the DOCKER_* settings are on the allowlist for it. This
-    runs the real entrypoint and the real provider.py (`reconcile` -> `docker
-    ps`) against a stand-in CLI on PATH, under the boundary where there is one.
+    environment, so the DOCKER_* settings are on the allowlist for it. So is
+    what docker hands on to a configured credential helper: without the
+    session bus a `secretservice` store fails `docker login` and `docker run`
+    with "Cannot autolaunch D-Bus without X11 $DISPLAY", which the provider
+    reports as transient. This runs the real entrypoint and the real
+    provider.py (`reconcile` -> `docker ps`) against a stand-in CLI on PATH,
+    under the boundary where there is one.
     """
     import stat
 
@@ -1822,7 +1910,9 @@ def test_the_nvidia_providers_docker_cli_still_gets_its_settings(tmp_path, mode)
         provider=provider,
         op="reconcile",
         env=_daemon_environment(
-            mode, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", os.defpath)
+            mode,
+            PATH=str(bindir) + os.pathsep + os.environ.get("PATH", os.defpath),
+            **_CREDENTIAL_HELPER_ENV,
         ),
     )
 
@@ -1836,6 +1926,7 @@ def test_the_nvidia_providers_docker_cli_still_gets_its_settings(tmp_path, mode)
         "DOCKER_CONFIG",
         "DOCKER_CERT_PATH",
         "DOCKER_TLS_VERIFY",
+        *_CREDENTIAL_HELPER_ENV,
     }
     assert sandbox["tags"]["marker"] == "absent"
     assert not [i for i, needle in enumerate(_NEEDLES) if needle in result["streams"]]
