@@ -423,6 +423,208 @@ def test_the_linux_wrapper_does_not_claim_network_isolation():
     assert bc.network_isolated() is False
 
 
+def _route_layout(tmp_path, monkeypatch) -> dict[str, Path]:
+    """A uv-style interpreter under a synthetic home, with each kind of link::
+
+        <tmp>/outside/python -> <home>/code/proj/.venv/bin/python  (outside home)
+        <home>/code -> work                                         (a symlinked checkout)
+        <home>/work/proj/.venv/bin/python -> python3.14             (inside a bound tree)
+        <home>/work/proj/.venv/bin/python3.14 -> <home>/py/cpython-3.14-linux/bin/python3.14
+        <home>/work/proj/.venv/pyvenv.cfg: home = <home>/py/latest/bin
+        <home>/py/latest -> <home>/py/cpython-3.14-linux            (a chained alias, absolute)
+        <home>/py/cpython-3.14-linux -> cpython-3.14.7-linux        (uv's alias, relative)
+        <home>/py/cpython-3.14.7-linux/bin/python3.14               (the interpreter)
+
+    ``sys.prefix`` and ``sys.base_prefix`` are what Linux reports for that venv:
+    unresolved, through the checkout link and the alias.
+    """
+    root = Path(os.path.realpath(tmp_path))
+    home = root / "home"
+    versioned = home / "py" / "cpython-3.14.7-linux"
+    (versioned / "bin").mkdir(parents=True)
+    (versioned / "bin" / "python3.14").write_text("#!/bin/sh\n", encoding="utf-8")
+    alias = home / "py" / "cpython-3.14-linux"
+    alias.symlink_to("cpython-3.14.7-linux")
+    latest = home / "py" / "latest"
+    latest.symlink_to(alias)
+    venv = home / "work" / "proj" / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python3.14").symlink_to(alias / "bin" / "python3.14")
+    (venv / "bin" / "python").symlink_to("python3.14")
+    (venv / "pyvenv.cfg").write_text(f"home = {latest / 'bin'}\n", encoding="utf-8")
+    (home / "code").symlink_to("work")
+    (root / "outside").mkdir()
+    outside = root / "outside" / "python"
+    outside.symlink_to(home / "code" / "proj" / ".venv" / "bin" / "python")
+    (root / "stage").mkdir()
+    monkeypatch.setattr(bc.sys, "prefix", str(home / "code" / "proj" / ".venv"))
+    monkeypatch.setattr(bc.sys, "base_prefix", str(latest))
+    return {
+        "home": home,
+        "stage": root / "stage",
+        "argv0": outside,
+        "venv": venv,
+        "versioned": versioned,
+        "alias": alias,
+        "latest": latest,
+    }
+
+
+def _symlinks(argv: list[str]) -> list[tuple[str, str]]:
+    """The ``--symlink <target text> <link path>`` pairs, in argv order."""
+    return [
+        (argv[i + 1], argv[i + 2]) for i, part in enumerate(argv) if part == "--symlink"
+    ]
+
+
+def test_the_linux_wrapper_recreates_the_route_the_home_tmpfs_hides(
+    tmp_path, monkeypatch
+):
+    """CI-1: the binds are resolved trees, and nothing reaches them by that path.
+
+    A uv-managed venv reaches its interpreter through an alias symlink, and on
+    the CI runner both live under `$HOME`: the tmpfs hid the alias, bwrap's own
+    execvp failed with ENOENT and exited 1 before the helper existed, so the
+    real-spawn tests saw no spawn at all under `auto` and `enforce`. Every link
+    on the route under the masked home is recreated with its own text, after
+    the masks and the binds, and only those links: not one the root bind shows
+    already, not one inside a bound tree, not the same link reached through a
+    parent link.
+    """
+    layout = _route_layout(tmp_path, monkeypatch)
+    home = layout["home"]
+    read_paths = (str(layout["venv"]), str(layout["versioned"]))
+    argv = bc.build_bwrap_argv(
+        [str(layout["argv0"]), "-I", "helper"],
+        layout["stage"],
+        executable="/usr/bin/bwrap",
+        home=home,
+        read_paths=read_paths,
+    )
+
+    assert _symlinks(argv) == [
+        # The checkout link: its target is a directory bwrap creates on its way
+        # to the venv's bind, so it resolves in there.
+        ("work", str(home / "code")),
+        # uv's alias, still relative, and the absolute alias chained onto it.
+        ("cpython-3.14.7-linux", str(layout["alias"])),
+        (str(layout["alias"]), str(layout["latest"])),
+    ], argv
+    first = argv.index("--symlink")
+    masks = [i for i, part in enumerate(argv) if part == "--tmpfs"]
+    assert [argv[i + 1] for i in masks] == [str(home), "/run"]
+    binds = [
+        i for i, part in enumerate(argv) if part == "--ro-bind" and argv[i + 1] != "/"
+    ]
+    assert [argv[i + 1] for i in binds] == list(read_paths)
+    # Each link lands in the tmpfs and points into a tree already bound back.
+    assert max(masks + binds) < first < argv.index("--"), argv
+    assert argv[argv.index("--") + 1 :] == [str(layout["argv0"]), "-I", "helper"]
+
+
+def test_a_route_link_is_only_recreated_where_its_target_is_bound(
+    tmp_path, monkeypatch
+):
+    """A symlink grants nothing a bind did not, so the links follow the binds.
+
+    Bind the venv alone and the interpreter's aliases point at nothing this
+    sandbox shows: they would dangle, and nothing is bound to make them resolve,
+    so they are not recreated. The checkout link still is, because its target is
+    on the way to the venv's bind. And a link that already dangles on the host
+    is not recreated even where its target names a bound tree.
+    """
+    layout = _route_layout(tmp_path, monkeypatch)
+    home = layout["home"]
+    argv = bc.build_bwrap_argv(
+        [str(layout["argv0"])],
+        layout["stage"],
+        executable="/usr/bin/bwrap",
+        home=home,
+        read_paths=(str(layout["venv"]),),
+    )
+    assert _symlinks(argv) == [("work", str(home / "code"))], argv
+
+    gone = home / "py" / "gone"
+    gone.symlink_to("cpython-3.14.7-linux/retired")
+    argv = bc.build_bwrap_argv(
+        [str(gone / "bin" / "python3.14")],
+        layout["stage"],
+        executable="/usr/bin/bwrap",
+        home=home,
+        read_paths=(str(layout["versioned"]),),
+    )
+    links = [link for _text, link in _symlinks(argv)]
+    assert str(gone) not in links, argv
+    assert links == [str(layout["alias"]), str(layout["latest"])], argv
+
+
+def test_a_route_link_out_of_the_home_is_recreated_whatever_it_names(
+    tmp_path, monkeypatch
+):
+    """The root bind is a bind too: a link from inside the home to a path under
+    no mask resolves in there, even where nothing under that path is bound.
+
+    A directory of links on shared storage is the shape: the home link names it,
+    and it names the interpreter back under the home. Nothing binds it, because
+    nothing in it is the interpreter, and without the home link the route breaks
+    at its first hop."""
+    root = Path(os.path.realpath(tmp_path))
+    home = root / "home"
+    versioned = home / "real" / "cpython-3.14.7"
+    (versioned / "bin").mkdir(parents=True)
+    (versioned / "bin" / "python3.14").write_text("#!/bin/sh\n", encoding="utf-8")
+    shared = root / "shared" / "links"
+    shared.mkdir(parents=True)
+    (shared / "cpython-3.14").symlink_to(versioned)
+    (home / "py").symlink_to(shared)
+    (root / "stage").mkdir()
+    route = home / "py" / "cpython-3.14"
+    monkeypatch.setattr(bc.sys, "prefix", str(route))
+    monkeypatch.setattr(bc.sys, "base_prefix", str(route))
+
+    argv = bc.build_bwrap_argv(
+        [str(route / "bin" / "python3.14")],
+        root / "stage",
+        executable="/usr/bin/bwrap",
+        home=home,
+        read_paths=(str(versioned),),
+    )
+    # Only the home link: the one in the shared directory the root bind shows.
+    assert _symlinks(argv) == [(str(shared), str(home / "py"))], argv
+
+
+def test_the_route_includes_the_home_pyvenv_cfg_names(tmp_path, monkeypatch):
+    """Python's startup resolves pyvenv.cfg's `home` before it knows
+    sys.base_prefix. A venv made with `--copies` has a real binary in its bin
+    directory, so the exec'd path crosses no link, and where sys.base_prefix
+    arrives resolved (macOS reports it that way) the alias the venv was made
+    through is named by pyvenv.cfg alone. It is recreated all the same."""
+    root = Path(os.path.realpath(tmp_path))
+    home = root / "home"
+    versioned = home / "py" / "cpython-3.14.7-linux"
+    (versioned / "bin").mkdir(parents=True)
+    alias = home / "py" / "cpython-3.14-linux"
+    alias.symlink_to("cpython-3.14.7-linux")
+    venv = home / "proj" / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (venv / "pyvenv.cfg").write_text(
+        f"home = {alias / 'bin'}\nversion = 3.14.7\n", encoding="utf-8"
+    )
+    (root / "stage").mkdir()
+    monkeypatch.setattr(bc.sys, "prefix", str(venv))
+    monkeypatch.setattr(bc.sys, "base_prefix", str(versioned))
+
+    argv = bc.build_bwrap_argv(
+        [str(venv / "bin" / "python")],
+        root / "stage",
+        executable="/usr/bin/bwrap",
+        home=home,
+        read_paths=(str(venv), str(versioned)),
+    )
+    assert _symlinks(argv) == [("cpython-3.14.7-linux", str(alias))], argv
+
+
 def test_the_status_says_out_loud_that_the_network_is_not_isolated(
     tmp_path, monkeypatch
 ):

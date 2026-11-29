@@ -249,19 +249,45 @@ def traversal_metadata_paths(
     `$HOME` (a system python3 with a source checkout under `~/src`, say), the
     helper's own package is reached through components no interpreter chain
     passes, and omitting them fails exactly as loudly.
+
+    The walk itself is `_walk_route`, which the Linux builder shares: there the
+    same unresolved hops are what the `$HOME` tmpfs hides.
     """
     home_dir = _canonical(home if home is not None else Path.home())
     within = home_dir.rstrip(os.sep) + os.sep
-    pending = [
-        str(seed)
-        for seed in (
-            executable or sys.executable,
-            *(read_paths or runtime_read_paths()),
-        )
-        if seed
-    ]
+    route = _walk_route(
+        [
+            str(seed)
+            for seed in (
+                executable or sys.executable,
+                *(read_paths or runtime_read_paths()),
+            )
+            if seed
+        ]
+    )
+    found = {
+        component
+        for component in route
+        if component == home_dir or component.startswith(within)
+    }
+    # Sorted, so the profile a given host produces is byte-stable across runs
+    # and a diff of two profiles is about the boundary rather than dict order.
+    return sorted(found)
+
+
+def _walk_route(seeds: list[str]) -> dict[str, str | None]:
+    """Each path component the loader walks from ``seeds``, with its link text.
+
+    The walk `traversal_metadata_paths` describes: every component of a path,
+    and at each component that is a symlink, the remainder rewritten onto the
+    link's target and walked too, under `_MAX_TRAVERSAL_HOPS`. The value is
+    what ``readlink`` returned for a component that is a symlink, and None for
+    one that is not. One walker for both builders, so the route Seatbelt names
+    as metadata literals and the route bwrap recreates cannot drift apart.
+    """
+    pending = list(seeds)
     walked: set[str] = set()
-    found: set[str] = set()
+    route: dict[str, str | None] = {}
     hops = 0
     while pending and hops < _MAX_TRAVERSAL_HOPS:
         hops += 1
@@ -272,21 +298,20 @@ def traversal_metadata_paths(
         parts = Path(current).parts
         for depth in range(1, len(parts) + 1):
             component = str(Path(*parts[:depth]))
-            if component == home_dir or component.startswith(within):
-                found.add(component)
             try:
                 # `readlink` rather than `islink` + `readlink`: one syscall, and
                 # no window between the question and the answer. EINVAL (not a
                 # symlink) and ENOENT (raced away) are both "nothing to follow".
-                target = os.readlink(component)
+                text = os.readlink(component)
             except OSError:
+                route.setdefault(component, None)
                 continue
+            route[component] = text
+            target = text
             if not os.path.isabs(target):
                 target = os.path.join(os.path.dirname(component), target)
             pending.append(os.path.join(target, *parts[depth:]))
-    # Sorted, so the profile a given host produces is byte-stable across runs
-    # and a diff of two profiles is about the boundary rather than dict order.
-    return sorted(found)
+    return route
 
 
 def build_profile(
@@ -468,6 +493,24 @@ def build_bwrap_argv(
     macOS profile's shape: the helper's stage is writable, the user's files are
     not there at all, and everything the interpreter needs to run is.
 
+    **And the route to them.** The binds are resolved trees, and nothing
+    reaches the interpreter by its resolved path: the loader walks ``argv[0]``
+    component by component, and Python's startup walks the unresolved
+    ``sys.prefix``, ``sys.base_prefix`` and ``pyvenv.cfg``'s ``home``. A
+    uv-managed venv gets there through an alias symlink
+    (``cpython-3.13-linux-x86_64-gnu -> cpython-3.13.13-linux-x86_64-gnu``),
+    and when that alias lives under ``$HOME`` the tmpfs hides it: bwrap's own
+    ``execvp`` fails with ENOENT and exits 1 before the helper exists, which
+    ``auto`` does not degrade on and ``enforce`` cannot run through. So every
+    symlink on that route under the masked home and outside the bound trees is
+    recreated with ``--symlink``, carrying the same target text, so a relative
+    alias stays relative — after the tmpfs and the binds (`_route_symlinks`,
+    over the same walk the Seatbelt profile uses). That changes nothing
+    about the boundary: a symlink grants nothing a bind did not, since inside
+    the sandbox it resolves only to what is mounted there, and a link whose
+    target nothing here shows (it would dangle) is not recreated at all.
+    Symlinks outside ``$HOME`` need nothing; the root bind shows them.
+
     **No `--unshare-net`.** Network isolation is a separate capability with its
     own decision behind it (a helper whose job is calling a provider API cannot
     live in an empty netns without a host egress proxy), so it is deliberately
@@ -509,10 +552,16 @@ def build_bwrap_argv(
         "--tmpfs",
         "/run",
     ]
-    for path in list(read_paths) or runtime_read_paths():
+    binds = list(read_paths) or runtime_read_paths()
+    for path in binds:
         # Bound back *after* the tmpfs so the interpreter can still start; a
         # read-only bind, because nothing here needs to write to them.
         wrapped.extend(["--ro-bind", path, path])
+    # The route to those trees, which the home tmpfs hid: after the masks and
+    # the binds, so each link lands in the tmpfs and points into a bound tree.
+    wrapped.extend(
+        _route_symlinks(str(argv[0]) if argv else "", home_dir, [*binds, stage_dir])
+    )
     # Masking /run also hid the DNS resolver config: on systemd-resolved and
     # NetworkManager hosts /etc/resolv.conf symlinks to a file under /run, and
     # the helper's entire job is to reach a provider API. Rebind the resolved
@@ -522,6 +571,87 @@ def build_bwrap_argv(
     wrapped.extend(["--bind", stage_dir, stage_dir, "--chdir", stage_dir, "--"])
     wrapped.extend(str(part) for part in argv)
     return wrapped
+
+
+def _within(path: str, root: str) -> bool:
+    """Whether ``path`` is ``root`` or lies beneath it, by whole components."""
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _pyvenv_home(prefix: str) -> str | None:
+    """The ``home`` a venv's ``pyvenv.cfg`` names, which Python's startup walks.
+
+    It is how the venv was created, so it names the base interpreter's
+    directory through an alias where there is one, and it is read before
+    ``sys.base_prefix`` is known. Parsed as ``getpath`` parses it: the first
+    ``home`` key, case-insensitive, its value stripped.
+    """
+    try:
+        text = Path(prefix, "pyvenv.cfg").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    for line in text.splitlines():
+        key, equals, value = line.partition("=")
+        if equals and key.strip().lower() == "home":
+            return value.strip() or None
+    return None
+
+
+def _route_symlinks(executable: str, home_dir: str, bound: list[str]) -> list[str]:
+    """``--symlink`` args that put the interpreter's route back under the tmpfs.
+
+    The route is what the loader and Python's own startup walk: ``executable``
+    as the helper is exec'd with it, unresolved, then the unresolved
+    ``sys.prefix`` and ``sys.base_prefix`` and the venv's ``pyvenv.cfg`` home.
+    A link on it is recreated only where it is the one the kernel will meet,
+    and only where recreating it cannot widen anything:
+
+    * under the masked home, because the root bind already shows every link
+      outside it;
+    * at its physical location (no link above it), because that is where the
+      kernel looks it up once the links above it resolve; the same link seen
+      through a parent link is skipped, and the walk reaches it physically;
+    * not inside a bound tree, whose bind already shows it — and a
+      ``--symlink`` there would be a write into that read-only mount;
+    * only where it resolves on the host, to something this sandbox shows: a
+      bound tree, a directory bwrap creates on the way to one, or a path under
+      no mask at all. Anything else would dangle, so it is left out rather
+      than anything new being bound to make it resolve.
+
+    The text is ``readlink``'s, unchanged, so a relative link stays relative.
+    Sorted, so a given host's argv is byte-stable.
+    """
+    trees = [_canonical(path) for path in bound]
+    masks = (home_dir, "/run")
+
+    def shown(path: str) -> bool:
+        if any(_within(path, tree) or _within(tree, path) for tree in trees):
+            return True
+        return not any(_within(path, mask) for mask in masks)
+
+    seeds = [
+        seed
+        for seed in (
+            executable,
+            sys.prefix,
+            sys.base_prefix,
+            _pyvenv_home(sys.prefix),
+        )
+        if seed and os.path.isabs(seed)
+    ]
+    args: list[str] = []
+    for link, text in sorted(_walk_route(seeds).items()):
+        if text is None or not _within(link, home_dir):
+            continue
+        parent = os.path.dirname(link)
+        if _canonical(parent) != parent:
+            continue
+        if any(_within(link, tree) for tree in trees):
+            continue
+        if not os.path.exists(link) or not shown(_canonical(link)):
+            continue
+        args.extend(["--symlink", text, link])
+    return args
 
 
 def _runtime_dns_rebinds() -> list[str]:
