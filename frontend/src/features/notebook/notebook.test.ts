@@ -1036,11 +1036,15 @@ describe("F-14 Notebook", () => {
         expect(label("r")).toBe("Download notebook (.ipynb)");
         expect(label("python r")).toBe("Download notebooks (.zip: Python and R)");
         made.length = 0;
+        saved.flashes.length = 0;
+        saved.urls.length = 0;
         notebookExportLink("f-lang", "python");
         const primary = made.find((n) => n.className === "prov-dlbtn")!;
         let prevented = false;
         primary.onclick({ button: 0, preventDefault: () => (prevented = true) });
-        await vi.waitFor(() => expect(saved.flashes).toHaveLength(1));
+        // The download path imports `../sessions/package` lazily; on a busy CI
+        // worker that first import took longer than waitFor's 1 s default.
+        await vi.waitFor(() => expect(saved.flashes).toHaveLength(1), { timeout: 10000 });
         expect(prevented).toBe(true);
         expect(saved.urls).toEqual(["/api/v1/frames/f-lang/notebook/export?variant=clean"]);
         expect(saved.flashes[0]).toBe("Downloaded Growth assay.ipynb (2.0 KB)");
