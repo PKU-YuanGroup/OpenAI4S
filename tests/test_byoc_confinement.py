@@ -558,6 +558,41 @@ def test_a_route_link_is_only_recreated_where_its_target_is_bound(
     assert links == [str(layout["alias"]), str(layout["latest"])], argv
 
 
+def test_a_route_link_out_of_the_home_is_recreated_whatever_it_names(
+    tmp_path, monkeypatch
+):
+    """The root bind is a bind too: a link from inside the home to a path under
+    no mask resolves in there, even where nothing under that path is bound.
+
+    A directory of links on shared storage is the shape: the home link names it,
+    and it names the interpreter back under the home. Nothing binds it, because
+    nothing in it is the interpreter, and without the home link the route breaks
+    at its first hop."""
+    root = Path(os.path.realpath(tmp_path))
+    home = root / "home"
+    versioned = home / "real" / "cpython-3.14.7"
+    (versioned / "bin").mkdir(parents=True)
+    (versioned / "bin" / "python3.14").write_text("#!/bin/sh\n", encoding="utf-8")
+    shared = root / "shared" / "links"
+    shared.mkdir(parents=True)
+    (shared / "cpython-3.14").symlink_to(versioned)
+    (home / "py").symlink_to(shared)
+    (root / "stage").mkdir()
+    route = home / "py" / "cpython-3.14"
+    monkeypatch.setattr(bc.sys, "prefix", str(route))
+    monkeypatch.setattr(bc.sys, "base_prefix", str(route))
+
+    argv = bc.build_bwrap_argv(
+        [str(route / "bin" / "python3.14")],
+        root / "stage",
+        executable="/usr/bin/bwrap",
+        home=home,
+        read_paths=(str(versioned),),
+    )
+    # Only the home link: the one in the shared directory the root bind shows.
+    assert _symlinks(argv) == [(str(shared), str(home / "py"))], argv
+
+
 def test_the_route_includes_the_home_pyvenv_cfg_names(tmp_path, monkeypatch):
     """Python's startup resolves pyvenv.cfg's `home` before it knows
     sys.base_prefix. A venv made with `--copies` has a real binary in its bin
