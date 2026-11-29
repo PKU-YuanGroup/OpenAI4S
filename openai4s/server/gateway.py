@@ -931,9 +931,14 @@ def _resolve_static_file(rel: str) -> tuple[Path | None, int | None]:
     # that is right about separators and drive roots; the prefix comparison is
     # the form static analysis recognises as a path-injection barrier, and
     # without it every read below this function is reported as unguarded.
-    # Neither is load-bearing alone -- a path has to pass both.
+    # Neither is load-bearing alone -- a path has to pass both. The tree
+    # itself is answered first, on its own branch: folded into the prefix test
+    # as `real != base and ...`, a path equal to `base` skipped `startswith`,
+    # and CodeQL stopped counting the comparison as a barrier.
     prefix = base if base.endswith(os.sep) else base + os.sep
-    if real != base and not real.startswith(prefix):
+    if real == base:
+        return None, 404  # the directory itself, never a file to serve
+    if not real.startswith(prefix):
         return None, 403
     try:
         if os.path.commonpath((base, real)) != base:
