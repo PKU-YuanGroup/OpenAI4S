@@ -140,3 +140,80 @@ def test_a_superseded_start_returns_conflict(api, monkeypatch, path, body):
     sent = api("POST", path, body)
     assert sent["code"] == 409
     assert sent["body"]["code"] == "lab_start_superseded"
+
+
+@pytest.mark.parametrize(
+    ("backend", "via", "prepare", "code", "status"),
+    [
+        ("hardware", "mcp", "none", "invalid_backend", 400),
+        (1, "mcp", "none", "invalid_backend", 400),
+        (None, "mcp", "none", "invalid_backend", 400),
+        ("sim", "mcp", "no-sim", "sim_record_missing", 409),
+        ("sim", "mhs", "surface", "sim_surface_unavailable", 409),
+        ("sim", "mcp", "no-command", "sim_command_missing", 409),
+        ("sim", "mcp", "no-runtime", "sim_runtime_missing", 409),
+        ("sim", "mcp", "not-built", "sim_env_not_built", 409),
+    ],
+)
+def test_post_device_refuses_a_sim_backend_with_a_stable_code(
+    api, monkeypatch, tmp_path, backend, via, prepare, code, status
+):
+    from openai4s.mhs_lab import supervisor
+    from openai4s.server import mhs_lab_routes
+    from tests.test_mhs_lab_lifecycle import _arm_sim
+
+    monkeypatch.setattr(mhs_lab_routes, "_lab", lambda: object())
+    if prepare == "no-sim":
+        _arm_sim(monkeypatch, tmp_path, sim=False, runtime=False)
+    elif prepare == "surface":
+        _arm_sim(monkeypatch, tmp_path, help_ok=False, runtime=False)
+    elif prepare == "no-command":
+        _arm_sim(monkeypatch, tmp_path, help_ok=False, runtime=False)
+    elif prepare == "no-runtime":
+        monkeypatch.delenv("MHS_SIM_RUNTIME", raising=False)
+        _arm_sim(
+            monkeypatch,
+            tmp_path,
+            runtime=False,
+            which=lambda name: None,
+        )
+    elif prepare == "not-built":
+        _arm_sim(monkeypatch, tmp_path, listing=[])
+    sent = api(
+        "POST",
+        "/mhs-lab/devices",
+        {"package": "pump", "via": via, "backend": backend},
+    )
+    assert sent["code"] == status
+    assert sent["body"]["code"] == code
+    assert sent["body"]["status"] == status
+    assert sent["body"]["request_id"] == "req-lab"
+    assert sent["body"]["error"]
+    assert supervisor.installed_devices() == []
+
+
+@pytest.mark.stubbed_backend
+def test_post_device_stores_fake_by_default_and_sim_when_asked(
+    api, monkeypatch, tmp_path
+):
+    from openai4s.mhs_lab import supervisor
+    from openai4s.server import mhs_lab_routes
+    from tests.test_mhs_lab_lifecycle import _arm_sim
+
+    monkeypatch.setattr(mhs_lab_routes, "_lab", lambda: object())
+    monkeypatch.setattr(
+        supervisor,
+        "_start_endpoints",
+        lambda generation: ({}, {"endpoints": []}, None),
+    )
+    _arm_sim(monkeypatch, tmp_path, sim=False, runtime=False)
+    sent = api("POST", "/mhs-lab/devices", {"package": "pump"})
+    assert sent["code"] == 200
+    assert sent["body"]["device"]["backend"] == "fake"
+    assert "sim_env" not in sent["body"]["device"]
+    _arm_sim(monkeypatch, tmp_path)
+    sent = api("POST", "/mhs-lab/devices", {"package": "pump", "backend": "sim"})
+    assert sent["code"] == 200
+    assert sent["body"]["added"] is True
+    assert sent["body"]["device"]["backend"] == "sim"
+    assert sent["body"]["device"]["sim_runtime"]

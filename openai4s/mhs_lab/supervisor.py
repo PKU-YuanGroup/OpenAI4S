@@ -22,17 +22,25 @@ Kernel cells stay sandboxed (no sockets, no writes outside the workspace):
 device commands are control-plane JSON tool calls, the science runs in cells.
 Every endpoint runs with ``--state-dir`` so its evidence chain, e-stop latch and
 command journal persist; the Lab panel reads them from there.  Nothing here
-touches hardware: the instruments are simulators and the xArm is served on its
-fake backend.
+touches hardware: the built-in assay and reactor are simulators and the xArm
+is served on its fake backend.
 
-Any of the OpenMHS market's driver packages (``MHS/drivers/market.json``, 746
-simulation-ready packages) can be added with :func:`add_device`.  An added
-device runs on its fake backend through one of the two agent surfaces:
+Any of the OpenMHS market's driver packages (``MHS/drivers/market.json``: 799
+devices, of which 315 are hardware devices on fake backends and 484 are
+simulations) can be added with :func:`add_device`.  145 of the simulations can
+also run on their real upstream simulator in a container.  A pass on a fake
+backend or on a simulator is not a hardware qualification.  By default an
+added device runs on its fake backend through one of the two agent surfaces.
+``backend="sim"`` instead runs that package's recorded upstream simulator in a
+container (MCP only; build it first with ``python3 -m mhs sim build <id>``;
+see :mod:`openai4s.mhs_lab.sim`):
 
 * ``via="mcp"`` (default): an MCP connector row ``mhs-<id>`` whose ``mhs.mcp``
-  projection spawns ``mhs serve <driver> --stdio`` on demand (no port);
+  projection spawns ``mhs serve <driver> --stdio`` on demand (no port), or
+  ``mhs sim serve <driver> --stdio`` when the device's backend is ``sim``;
 * ``via="mhs"``: an HTTP endpoint the supervisor starts (ports from 7420),
-  reached by the native ``mhs_*`` tools.
+  reached by the native ``mhs_*`` tools. A simulator container has no network,
+  so this surface cannot host ``backend="sim"``.
 
 Two settings documents keep the surfaces apart: ``mhs.json`` (``MHS_CONFIG`` of
 the daemon; :mod:`openai4s.mhs_lab.openmhs` selects it automatically) lists the
@@ -63,6 +71,17 @@ from typing import Any
 
 from openai4s.mhs_lab import INSTRUMENTS_DIR, lab_dir
 from openai4s.mhs_lab.runtime import child_environment, mutation_lock, serialized
+from openai4s.mhs_lab.sim import LabRefused as LabRefused
+from openai4s.mhs_lab.sim import (
+    connector_env_for,
+    device_backend,
+    device_label,
+    device_provenance,
+    end_sim_containers,
+    release_sim_connectors,
+    require_backend,
+    require_sim,
+)
 
 ASSAY_PORT = int(os.environ.get("OPENAI4S_MHS_ASSAY_PORT", "7411"))
 REACTOR_PORT = int(os.environ.get("OPENAI4S_MHS_REACTOR_PORT", "7412"))
@@ -162,16 +181,18 @@ def _next_port(devices: list[dict[str, Any]]) -> int:
 
 
 def add_device(
-    package: str, via: str = "mcp", *, start_now: bool = True
+    package: str, via: str = "mcp", *, start_now: bool = True, backend: str = "fake"
 ) -> dict[str, Any]:
-    """Install one market package into the lab (fake backend) and, by default, start it.
+    """Install one market package and, by default, start the lab.
 
     ``package`` is a market id (``labs/owner__repo``) or any unique name
     ``mhs market show`` accepts.  ``via`` picks the agent surface: ``"mcp"``
-    (a connector row) or ``"mhs"`` (native tools over HTTP).
+    (a connector row) or ``"mhs"`` (native tools over HTTP).  ``backend`` is
+    ``"fake"`` (the pure-Python stand-in) or ``"sim"`` (the package's recorded
+    upstream simulator, MCP only).
     """
     with mutation_lock():
-        result = _install_device(package, via)
+        result = _install_device(package, via, backend)
         if start_now:
             startup = _start_endpoints(None)
     if start_now:
@@ -188,9 +209,10 @@ def add_device(
 
 
 @serialized
-def _install_device(package: str, via: str) -> dict[str, Any]:
+def _install_device(package: str, via: str, backend: str = "fake") -> dict[str, Any]:
     if via not in VIAS:
         raise ValueError(f"via must be one of {', '.join(VIAS)}")
+    backend = require_backend(backend)
     market = _market()
     entry = market.find(package)
     if entry is None:
@@ -199,13 +221,22 @@ def _install_device(package: str, via: str) -> dict[str, Any]:
         raise LookupError(f"no single market package named {package!r}{hint}")
     devices = installed_devices()
     for existing in devices:
+        if (
+            existing["package"] == entry["id"]
+            and existing.get("via") == via
+            and device_backend(existing) == backend
+        ):
+            # Same device, same surface, same backend: do not probe the
+            # runtime again. A later outage must not turn the no-op into a refusal.
+            return {
+                "added": False,
+                "device": existing,
+                "note": "already installed",
+            }
+    # Refuse before replacing an existing device, so a failed sim check leaves it.
+    sim_env = require_sim(entry, via) if backend == "sim" else None
+    for existing in devices:
         if existing["package"] == entry["id"]:
-            if existing.get("via") == via:
-                return {
-                    "added": False,
-                    "device": existing,
-                    "note": "already installed",
-                }
             devices = [d for d in devices if d is not existing]
             _remove_device(existing["id"], _quiet=True)
             break
@@ -213,6 +244,7 @@ def _install_device(package: str, via: str) -> dict[str, Any]:
         "id": _slug(entry["id"], {d["id"] for d in devices}),
         "package": entry["id"],
         "via": via,
+        "backend": backend,
         "name": entry["name"],
         "category": entry.get("category"),
         "mode": entry.get("mode"),
@@ -220,6 +252,9 @@ def _install_device(package: str, via: str) -> dict[str, Any]:
         "device_id": entry.get("device_id"),
         "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    if sim_env is not None:
+        device["sim_runtime"] = sim_env["MHS_SIM_RUNTIME"]
+        device["sim_env"] = sim_env
     if via == "mhs":
         device["port"] = _next_port(devices)
     devices.append(device)
@@ -247,6 +282,10 @@ def _remove_device(device_id: str, *, _quiet: bool) -> dict[str, Any]:
                 f"{device_id} is a built-in lab device and cannot be removed"
             )
         raise LookupError(f"no installed device {device_id!r}")
+    # Close the simulator's stdin before disconnecting its connector. Disconnect
+    # kills the connector's process group, which is also the container runtime.
+    end_sim_containers([target])
+    release_sim_connectors([target])
     pids = _read_pids()
     pid = pids.pop(device_id, None)
     if pid and _alive(pid):
@@ -307,16 +346,35 @@ def _device_argv(
     drivers = drivers_root()
     if drivers is None:
         return None
+    package_dir = str(drivers / device["package"])
+    state_dir = str(state / device["id"])
+    if device_backend(device) == "sim":
+        # Always stdio. A simulator container has no network, so it is not an
+        # HTTP endpoint the lab can start with ``--port``.
+        argv = [
+            _python(),
+            "-m",
+            "mhs",
+            "sim",
+            "serve",
+            package_dir,
+            "--state-dir",
+            state_dir,
+        ]
+        limits = example_limits(device)
+        if limits:
+            argv += ["--site-limits", limits]
+        return argv + ["--stdio"]
     argv = [
         _python(),
         "-m",
         "mhs",
         "serve",
-        str(drivers / device["package"]),
+        package_dir,
         "--backend",
         "fake",
         "--state-dir",
-        str(state / device["id"]),
+        state_dir,
     ]
     limits = example_limits(device)
     if limits:
@@ -329,9 +387,10 @@ def example_limits(device: dict[str, Any]) -> str | None:
 
     A driver whose limits only an operator can state (``operator_required``)
     refuses those writes with ``MHS.SAFETY.LIMITS_UNSET`` until a site overlay
-    supplies them. On the fake backend the lab uses the package's example
-    overlay, so the device is usable and its envelope still refuses values
-    outside it. Real hardware needs the operator's own overlay.
+    supplies them. The lab passes the package's example overlay on the fake
+    backend and on the recorded simulator, so the device is usable and its
+    envelope still refuses values outside it. Real hardware needs the
+    operator's own overlay.
     """
     drivers = drivers_root()
     if drivers is None:
@@ -350,10 +409,10 @@ def _device_endpoint(device: dict[str, Any], state: Path) -> dict[str, Any]:
         "risk": device.get("risk"),
         "builtin": False,
         "driver": str(drivers / device["package"]) if drivers else None,
-        "backend": "fake",
+        "backend": device_backend(device),
         "site_limits": "package example" if example_limits(device) else None,
         "state_dir": str(state / device["id"]),
-        "provenance": f"OpenMHS market package {device['package']} (fake backend)",
+        "provenance": device_provenance(device),
     }
     if device.get("via") == "mhs":
         return {
@@ -528,7 +587,7 @@ def native_settings() -> dict[str, Any]:
         {
             "id": d["id"],
             "url": f"http://127.0.0.1:{d['port']}",
-            "label": f"{d.get('name')} (fake backend)",
+            "label": device_label(d),
         }
         for d in installed_devices()
         if d.get("via") == "mhs" and d.get("port")
@@ -571,13 +630,15 @@ def connector_settings() -> dict[str, Any]:
             else None
         )
         if argv:
-            endpoints.append(
-                {
-                    "id": device["id"],
-                    "command": argv,
-                    "label": f"{device.get('name')} (fake backend)",
-                }
-            )
+            row: dict[str, Any] = {
+                "id": device["id"],
+                "command": argv,
+                "label": device_label(device),
+            }
+            # Only a sim device carries env. A fake row stays the historical shape.
+            if device_backend(device) == "sim":
+                row["env"] = connector_env_for(device)
+            endpoints.append(row)
     return {
         **_common_settings(),
         "endpoints": endpoints,
@@ -613,7 +674,7 @@ ALLOW_RULES = (
 
 
 def _device_rules(device: dict[str, Any]) -> list[tuple[str, str]]:
-    """Allow rules for one added device: it runs on its fake backend, so it is simulated."""
+    """Allow rules for one added device. It is not hardware, so the lab may allow it."""
     if device.get("via") == "mhs":
         # mhs_command's permission target is "<device id>/<capability>"; a fake backend
         # serves "<declared id>/fake", which the trailing wildcard covers.
@@ -667,9 +728,30 @@ def register_connectors(connector_settings_path: str) -> dict[str, Any]:
             ):
                 store.delete_permission_rule(rule["rule_id"])
         result["permission_rules"] = []
+        _publish_sim_connector_env(store)
     except Exception as exc:  # noqa: BLE001
         result["permission_error"] = f"{type(exc).__name__}: {exc}"
     return result
+
+
+def _publish_sim_connector_env(store: Any) -> None:
+    """Merge the install-time simulator env into the stored connector row.
+
+    ``openai4s_mhs.enable`` writes ``PYTHONPATH`` and does not copy an
+    endpoint's ``env``. The agent reaches the container runtime only through
+    the stored row, so the sim variables are patched on afterwards and the
+    row's existing names (``PYTHONPATH``) stay.
+    """
+    for device in installed_devices():
+        if device_backend(device) != "sim" or device.get("via") != "mcp":
+            continue
+        updates = connector_env_for(device)
+        if not updates:
+            continue
+        connector_id = f"mhs-{device['id']}"
+        if store.get_connector(connector_id) is None:
+            continue
+        store.patch_connector(connector_id, env_updates=updates)
 
 
 class LabStartSuperseded(RuntimeError):
@@ -857,6 +939,10 @@ def _kill(pid: int) -> None:
 
 @serialized
 def stop() -> dict[str, Any]:
+    devices = installed_devices()
+    # Before any ``killpg`` of an HTTP endpoint or a connector: the simulator
+    # runtime shares the connector's process group and exits on stdin EOF.
+    end_sim_containers(devices)
     stopped = []
     for name, pid in _read_pids().items():
         if _alive(pid):
@@ -870,6 +956,7 @@ def stop() -> dict[str, Any]:
         _pids_path().unlink()
     except OSError:
         pass
+    release_sim_connectors(devices)
     return {"stopped": stopped}
 
 

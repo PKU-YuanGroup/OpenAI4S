@@ -14,23 +14,28 @@ openai4s lab add labs/tiagocoutinho__julabo   # 任意设备 id，见 https://mh
 openai4s serve                               # 打开 Notebook 旁边的“实验室”标签页
 ```
 
-`--recursive` 会拉取 `third_party/OpenMHS` 子模块，固定在本版本测试过的 OpenMHS
-发行版。OpenAI4S 会自动找到它：不用设置 `PYTHONPATH`，也不用手写设置文件。
-`openai4s lab add` 以 fake 后端安装设备、启动实验室（3 台内置演示设备加上你安装的
-设备）、注册连接器，并为这些模拟设备预授权。
+`--recursive` 会拉取 `third_party/OpenMHS` 子模块，固定在 OpenMHS 提交
+`e99dfaedea1e04b86eb39bc7e5d2cba2c6dbf063`，即本版本测试过的提交。OpenAI4S
+会自动找到它：不用设置 `PYTHONPATH`，也不用手写设置文件。`openai4s lab add`
+以 fake 后端安装设备、启动实验室（3 台内置演示设备加上你安装的设备）、注册连接器。
+智能体的指令仍走平时的主机权限策略。
 
 已经不带 `--recursive` 克隆过？运行 `git submodule update --init third_party/OpenMHS`。
-用 `pip` 安装的 OpenAI4S？`openai4s lab setup` 会把同一个固定版本的 OpenMHS 下载到
+用 `pip` 安装的 OpenAI4S？`openai4s lab setup` 会把同一个提交下载到
 `~/.openai4s/openmhs`（实验室面板里的 **一键准备 OpenMHS** 按钮也一样）：下载约 35 MB，
-落盘约 150 MB。其他 `lab` 命令不会悄悄下载：`search`、`show`、`add` 和 `up` 在终端里先询问，
+落盘约 150 MB。没有 git 时，下载
+<https://github.com/PKU-YuanGroup/OpenMHS/archive/e99dfaedea1e04b86eb39bc7e5d2cba2c6dbf063.tar.gz>，
+解压后把 `OPENAI4S_OPENMHS` 指到那个目录。其他 `lab` 命令不会悄悄下载：`search`、`show`、`add` 和 `up` 在终端里先询问，
 在脚本里直接拒绝，只有加 `--yes` 才下载。在工作台里，其余都是一次点击：实验室标签页 →
 **设备市场** → **安装**。
 
-## 设备市场：746 台设备
+## 设备市场：799 台设备
 
-[OpenMHS 市场](https://mhs.openai4s.org/market/) 收录了所有在 fake 后端通过契约检查的
-驱动包：299 个硬件驱动（以 fake 后端提供，不需要真实仪器）和 447 个仿真环境。每个条目都有
-介绍、可读取/可设置/可执行的内容、上游仓库和许可证。
+[OpenMHS 市场](https://mhs.openai4s.org/market/) 收录了 799 台在 fake 后端通过契约检查的
+设备：315 台硬件设备（以 fake 后端提供，不需要真实仪器）和 484 个仿真。其中 145 个仿真还可以
+在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再
+`openai4s lab add <id> --backend sim`）。每个条目都有介绍、可读取/可设置/可执行的内容、
+上游仓库和许可证。
 
 ```bash
 openai4s lab search microscope        # 查找设备
@@ -58,6 +63,41 @@ openai4s lab up | down | reset        # 启动、停止、清空证据（保留�
 安装时用 `--via mhs|mcp` 或市场里的选择框为每台设备选一种。两者都经过同一个端点，
 限值、联锁、急停和回执完全一致。内置反应器用 MHS；内置酶抑制工作站（HTTP）和 xArm
 （stdio）用 MCP。
+
+## 一台设备跑在它的真实模拟器上
+
+市场条目可以带一个 `sim` 对象（`status`、`platform`、`python`、`checked_at`）：
+该包在真实上游模拟器上通过门禁时的环境，记在 `sim.lock.json` 里。这是在模拟器上的
+`contract_checked`，不是硬件资质认证。
+
+这个环境要自己构建。`openai4s lab add` 不会替你构建、下载或克隆。
+
+```bash
+python3 -m mhs sim build labs/tiagocoutinho__julabo
+python3 -m mhs sim list --json    # 列出该包，且 ok 与 matches 均为真
+```
+
+`mhs sim` 从 `$MHS_SIM_RUNTIME` 找容器运行时（名称或绝对路径；否则用 `docker`），环境放在
+`$MHS_SIM_HOME`（否则 `~/.mhs/sim`）。容器以 `--rm -i` 运行，没有网络。
+
+```bash
+openai4s lab add labs/tiagocoutinho__julabo --backend sim
+```
+
+`--backend` 默认为 `fake`，这条路径与原来一致。`--backend sim` 只能走 MCP。
+`--via mhs --backend sim` 会被拒绝：原生接入面提供的是实验室启动的 HTTP 端点，而模拟器容器没有网络，
+这个组合目前还不可用。
+
+各部分跑在哪里：连接器 `mhs-<id>` 拉起 `python -m mhs sim serve <包目录>
+--state-dir <实验室>/state/<id> --stdio`；包里若有 `site-limits.example.json`，还会加上
+`--site-limits`。连接器那份裁剪过的环境里，`MHS_SIM_RUNTIME` 是安装时找到的绝对路径；
+若当时设置了 `MHS_SIM_HOME`、`HOME`、`DOCKER_HOST`、`DOCKER_CONFIG`、`DOCKER_CONTEXT`，也会一并传入。
+不会加入供应商 Key。`openai4s lab down`、`openai4s lab reset` 和 `openai4s lab remove`
+会结束该设备的 `mhs sim serve` 进程，从而关闭运行时的标准输入，`--rm` 随即删掉容器。
+
+没有 `mhs sim` 的 OpenMHS SDK 会被拒绝，并写明找到的版本。找不到运行时，要先设置
+`$MHS_SIM_RUNTIME` 或把 `docker` 放到 `PATH` 上。环境没构建或记录已过期时，拒绝信息里是确切的
+`python3 -m mhs sim build <id>`。更早写入的 `devices.json` 没有 `backend` 键，含义是 `fake`。
 
 ## 进阶：使用自己的 OpenMHS 检出
 

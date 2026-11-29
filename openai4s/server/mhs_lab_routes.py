@@ -12,7 +12,7 @@ release.
 * ``GET    /mhs-lab/verify``        -- offline verification of each evidence chain and the host ledger
 * ``GET    /mhs-lab/card``          -- the device card given to the agent
 * ``GET    /mhs-lab/market``        -- search the OpenMHS market (``?q=&track=&mode=&category=&limit=&offset=``)
-* ``POST   /mhs-lab/devices``       -- install a market device ``{package, via: "mcp"|"mhs"}`` and start it
+* ``POST   /mhs-lab/devices``       -- install a market device ``{package, via?: "mcp"|"mhs", backend?: "fake"|"sim"}`` and start it
 * ``DELETE /mhs-lab/devices/<id>``  -- uninstall a device the operator added
 * ``POST   /mhs-lab/start|stop``    -- start or stop the lab's endpoints
 * ``POST   /mhs-lab/setup``         -- ``{confirm: true}``: download the pinned OpenMHS release when no checkout exists
@@ -193,6 +193,7 @@ def _market_page(q: dict) -> dict[str, Any] | str:
         "measures",
         "adjusts",
         "install",
+        "sim",
     )
     rows = []
     for entry in hits[offset : offset + limit]:
@@ -329,6 +330,7 @@ def handle(self: Any, method: str, sub: str, q: dict) -> bool:
         body = self._body()
         package = str(body.get("package") or "").strip()
         via = str(body.get("via") or "mcp")
+        backend = body["backend"] if "backend" in body else "fake"
         if not package:
             self._json({"error": "package is required", "code": "invalid_package"}, 400)
             return True
@@ -336,7 +338,10 @@ def handle(self: Any, method: str, sub: str, q: dict) -> bool:
             self._json({"error": "via must be mcp or mhs", "code": "invalid_via"}, 400)
             return True
         try:
-            result = supervisor.add_device(package, via=via)
+            result = supervisor.add_device(package, via=via, backend=backend)
+        except supervisor.LabRefused as exc:
+            self._json({"error": str(exc), "code": exc.code}, exc.status)
+            return True
         except LookupError as exc:
             self._json({"error": str(exc), "code": "unknown_package"}, 404)
             return True
