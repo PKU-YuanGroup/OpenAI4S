@@ -1750,6 +1750,57 @@ outputs now behave the same way. A child's durable copy under
 Canonical data directories, the default `~/.openai4s` included, are not
 affected. Both are follow-ups (decision 64).
 
+### CI on the pull request
+
+The first CI run on #282 failed six checks, from three causes that did not
+show on macOS:
+
+- **The confined BYOC helper could not start on Linux** (the three offline test
+  jobs and the response-shape job, three `tests/test_byoc_confinement.py`
+  cases). `build_bwrap_argv` masks `$HOME` and binds back only the resolved
+  interpreter trees, so a uv-managed venv under `$HOME`, whose interpreter is
+  reached through uv's minor-version alias symlink, had no such path inside the
+  sandbox: bwrap exited 1, `auto` did not degrade (only exit 71 does) and
+  `enforce` failed. The defect predates this release (`byoc_confinement.py` is
+  unchanged here); it surfaced because P1-3 made the real spawn path run in
+  Linux CI. The Linux builder now recreates, with bwrap's own
+  `--symlink` and the same link text, every link on the route to the
+  interpreter (the unresolved `argv[0]`, `sys.prefix`, `sys.base_prefix` and
+  `pyvenv.cfg`'s `home`) that lies under the masked home, at its physical
+  location, and resolves to something the sandbox already shows; the walk is
+  the macOS profile's, factored out, and the Seatbelt profile is byte-for-byte
+  unchanged. A link to anything the sandbox does not show is not recreated, so
+  the boundary is unchanged: in a Linux container, hostile links on the route to
+  `~/.ssh`, a secret file or a socket under `/run` were not recreated and read
+  as missing inside, and the argument list minus the new `--symlink` entries
+  equals the old one. In that container, with uv-style layouts under `$HOME`
+  (relative, absolute and chained aliases, a symlinked checkout), the three
+  cases failed before and pass after (`c5188be4`).
+- **The Stage 1 browser scene** opened each of its 100 exact links in a
+  background tab with a modified click and read that tab. In headless Chromium
+  on Linux the tab, its URL and its response body each arrived late or not at
+  all. The sweep now checks the two facts that navigation combined, for every
+  link: the workbench leaves a modified click to the browser, and the exact URL
+  the link names serves the link's bytes; plain clicks keep their real-click
+  check that they open the version pinned in the Viewer (`a33b2f09`,
+  `f29cd2c0`, `f3ce4709`; with `links.ts` taking modified clicks over, the
+  scene fails). A Notebook export test that predates this release waited 1 s
+  for a lazily imported module and failed once on a busy webkit worker; it now
+  waits up to 10 s (`29deacdb`).
+- **CodeQL** reported the `/static/` read in `_stream_file` as a new
+  `py/path-injection` (alert 207) because this release reworded that line; it is
+  the flow of alert 173, verified at runtime and dismissed before. The realpath
+  prefix test in `_resolve_static_file` now stands on its own branch, which
+  CodeQL counts as the barrier; every status is unchanged and the next
+  analysis reported no new alert (`e86896e3`).
+
+Found in passing while fixing the first: on Linux the boundary's self-test
+probes with `/bin/sh`, not with the interpreter, so a layout the route walk
+does not anticipate still reports the boundary available, and the helper then
+fails as `unknown_state` (rc 1) instead of `auto` degrading visibly or
+`enforce` refusing. macOS probes with the interpreter for this reason. It
+predates this release and is left for a follow-up.
+
 ### Decisions taken without the owner
 
 The owner declined the design interview for this report. Each line below is a
@@ -1954,6 +2005,19 @@ records this table changes only this file.
 | Upgrade read-back (source installs) | 1.0.2 (`git archive v1.0.2`) and the candidate, each a non-editable venv install, driven by `installed_runtime_smoke.UpgradeScenario` | passed all 14 checks (7.5 s): schema 45 → 46; the project, session, three Cells and both CSV versions byte-exact before and after a restart; the restored copy read by 1.0.2; no `openai4s.db.v45.bak` left. A receipted manual Cell on the migrated data reads accepted, its replay returns the same receipt and runs nothing (one run), and after a second restart it still reads accepted with the same execution id |
 | Rollback refusal | 1.0.2's `Store()` on the upgraded database | `future_schema`, database bytes unchanged |
 | Windows/WSL2 checklist | `chore/windows-host-check-dry-run` on a hosted `windows-2025` runner, published 1.0.2 ZIP | all 9 steps passed; record verified (run 46190480121; not binding) |
+
+After the CI round ("CI on the pull request" above), every local gate in
+this table ran again on `c5188be4`: the offline suite under the schema check
+passed 14486 (42 skipped, 4 xfailed) in 7 min 57 s with no breaking change to
+the frozen shapes; pre-commit, mypy, the scenario contracts (38/38), the
+directory READMEs, the secret scan, the CSS tokens, the route contract
+(251/251) and the crosswalk passed; Vitest 2932 in 198 files, the typecheck,
+the i18n check and a build with no `dist` diff passed; the Chromium browser set
+passed 13/13 with the token absent from the daemon logs; and the upgrade
+rehearsal passed 14/14 (8.2 s), its receipt replay naming the producing Cell.
+The round changed `openai4s/security/byoc_confinement.py`,
+`_resolve_static_file`, two tests and the security README pair. The Linux
+offline jobs and the Firefox and WebKit browser jobs are on CI.
 
 Not run here: the container smoke, both Linux bubblewrap smokes, the
 Firefox/WebKit browser matrix, the Skill installer checks, the single-cell
