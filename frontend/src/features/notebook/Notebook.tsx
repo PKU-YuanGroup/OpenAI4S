@@ -54,9 +54,11 @@ import {
   kernelLabel,
   nbSwitchEnv,
   promoteNotebookCell,
+  recheckReplReceipt,
   replBusy,
   replEnabled,
   replHistory,
+  replInterruptible,
   replLoad,
   replNotice,
   runtimeBadge,
@@ -76,7 +78,7 @@ import {
   setNotebookRenderImpl,
   takeJumpToLatest,
 } from "./scroll";
-import { bytes } from "../artifacts/api";
+import { bytes, exactSnapshotGone } from "../artifacts/api";
 import { filesT } from "../artifacts/copy";
 import { applyArtifactDeepLink } from "../artifacts/ui";
 import { openCustomize } from "../customize";
@@ -388,13 +390,19 @@ function OutputLinks({ artifact }: { artifact: NotebookOutputArtifact }) {
 }
 
 function ConfirmedFigure({ artifact }: { artifact: NotebookOutputArtifact }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<"" | "read" | "snapshot">("");
   const [attempt, setAttempt] = useState(0);
+  const onError = () => {
+    setFailed("read");
+    // An image cannot say why it failed. A version whose snapshot is gone
+    // (P1-2) says so once asked, and no retry can bring it back.
+    void exactSnapshotGone(artifact.url).then((gone) => { if (gone) setFailed("snapshot"); });
+  };
   return <figure>
     {failed ? <div class="nbc-artifact-error" role="status">
-      {filesT("nb.artifact.failed")}
-      <button class="nbc-action" onClick={() => { setFailed(false); setAttempt(attempt + 1); }}>{filesT("nb.artifact.retry")}</button>
-    </div> : <img key={attempt} class="nbc-fig" src={artifact.url} alt={artifact.filename} onError={() => setFailed(true)} />}
+      {filesT(failed === "snapshot" ? "nb.artifact.snapshotUnavailable" : "nb.artifact.failed")}
+      {failed === "snapshot" ? null : <button class="nbc-action" onClick={() => { setFailed(""); setAttempt(attempt + 1); }}>{filesT("nb.artifact.retry")}</button>}
+    </div> : <img key={attempt} class="nbc-fig" src={artifact.url} alt={artifact.filename} onError={onError} />}
     <OutputLinks artifact={artifact} />
   </figure>;
 }
@@ -639,7 +647,7 @@ function CellView({ cell }: { cell: NotebookCell }) {
         <TableMount key={f} fname={f} cell={cell} />
       ))}
       {live ? null : <CellIo cell={cell} />}
-      {live && cell.origin === "user" && !cell.draft ? <InterruptButton inCell /> : null}
+      {live && cell.origin === "user" && !cell.draft && replInterruptible.value ? <InterruptButton inCell /> : null}
       {live || cell.draft ? null : <CellActions cell={cell} />}
     </CellShell>
   );
@@ -1054,7 +1062,8 @@ function ReplPanel() {
             >
               {t("nb.repl.run")}
             </button>
-            {busy ? <InterruptButton /> : null}
+            {/* P0-2: only for a confirmed target, never while a submission is unconfirmed. */}
+            {busy && replInterruptible.value ? <InterruptButton /> : null}
           </div>
         </div>
         <textarea
@@ -1119,10 +1128,13 @@ function ReplPanel() {
     const box = inputRef.current;
     const currentLanguage = _replLanguage.value === "r" ? "r" : "python";
     const code = box ? box.value : drafts[currentLanguage] || "";
-    const ok = await executeNotebookCode(code, currentLanguage);
+    // P0-2: a run found accepted only on a later ask lets go of the code then.
+    const ok = await executeNotebookCode(code, currentLanguage, () => releaseRunDraft(currentLanguage, code));
     if (ok) {
-      drafts[currentLanguage] = "";
-      if (box) box.value = "";
+      // Only text that is still exactly what ran: a slow answer can come after
+      // the user opened another session and wrote there (the drafts are shared).
+      if (drafts[currentLanguage] === code) drafts[currentLanguage] = "";
+      if (box && box.value === code) box.value = "";
       history.current.reset();
     }
     requestAnimationFrame(() => {
@@ -1131,6 +1143,26 @@ function ReplPanel() {
       const dockBody = document.getElementById("dock-notebook")?.parentElement;
       if (ok && dockBody) dockBody.scrollTop = dockBody.scrollHeight;
     });
+  }
+}
+
+/**
+ * A manual run whose answer was lost and that a later ask found accepted
+ * (P0-2): the REPL input lets go of the code it ran, as an answered run does,
+ * so the next Run is not a second execution. Only while the draft and the
+ * input still hold exactly that code; text the user changed since stays.
+ */
+export function releaseRunDraft(language: "python" | "r", code: string): void {
+  const drafts = _replDrafts.value;
+  if (drafts && drafts[language] === code) drafts[language] = "";
+  const box =
+    typeof document !== "undefined" && typeof document.querySelector === "function"
+      ? (document.querySelector(".nb-repl-input") as HTMLTextAreaElement | null)
+      : null;
+  if (box && _replLanguage.value === language && box.value === code) {
+    box.value = "";
+    // The panel's own input handler resets the ↑/↓ walk and writes the draft.
+    box.dispatchEvent(new Event("input", { bubbles: true }));
   }
 }
 
@@ -1194,9 +1226,20 @@ export function NewCellsPill() {
 function ReplNotice() {
   const notice = replNotice.value;
   if (!notice || notice.sid !== currentId.value) return null;
+  const receipt = notice.receipt;
   return (
-    <div class="nb-repl-notice" role="alert">
+    <div class="nb-repl-notice" role="alert" data-receipt={receipt ? "unconfirmed" : undefined}>
       {notice.text}
+      {/* P0-2: a lost answer is asked about, never resent. */}
+      {receipt ? (
+        <button
+          type="button"
+          class="outline-btn small nb-receipt-check"
+          onClick={() => recheckReplReceipt(notice.sid, receipt)}
+        >
+          {nbT("nb.receipt.check")}
+        </button>
+      ) : null}
     </div>
   );
 }

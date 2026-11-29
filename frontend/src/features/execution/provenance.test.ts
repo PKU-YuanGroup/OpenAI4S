@@ -212,6 +212,69 @@ describe("record validation keeps legitimate historical evidence", () => {
   });
 });
 
+describe("the Review card lists only bound versions as inputs (P0-3)", () => {
+  const a = { id: "a", root_frame_id: "f" };
+  function rows(root: Node): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    for (const row of walk(root).filter((n) => n.className === "prov-row")) {
+      const label = row.children.find((n) => n.className === "prov-lbl")?.textContent || "";
+      out[label] = walk(row).filter((n) => n.className === "prov-pill").map((n) => n.textContent);
+    }
+    return out;
+  }
+  function review(cell: Record<string, unknown>): Node {
+    const root = new Node();
+    renderProvReview(root as unknown as HTMLElement, a, { ...empty, interactions: [{ kind: "cell", cell_index: 2, ...cell }] });
+    return root;
+  }
+
+  it("shows read versions and observed-but-unlinked reads as separate rows", () => {
+    const root = review({
+      files_read: ["a.csv", "notes.csv"],
+      read_versions: [{ version_id: "v-a1", filename: "a.csv" }],
+      unlinked_reads: ["notes.csv"],
+    });
+    const shown = rows(root);
+    expect(shown[provenanceT("readVersions")]).toEqual(["a.csv · v-a1"]);
+    expect(shown[provenanceT("unlinkedReads")]).toEqual(["notes.csv"]);
+    expect(shown[provenanceT("inputs")]).toBeUndefined();
+    expect(text(root)).toContain(provenanceT("unlinkedNote"));
+    expect(text(root)).not.toContain(provenanceT("noInputs"));
+  });
+
+  it("an all-bound Cell has no unlinked row or note", () => {
+    const root = review({
+      files_read: ["a.csv"],
+      read_versions: [{ version_id: "v-a1", filename: "a.csv" }],
+      unlinked_reads: [],
+    });
+    expect(rows(root)[provenanceT("unlinkedReads")]).toBeUndefined();
+    expect(text(root)).not.toContain(provenanceT("unlinkedNote"));
+  });
+
+  it("a record from an older daemon keeps the merged inputs row", () => {
+    const shown = rows(review({ files_read: ["in.csv"] }));
+    expect(shown[provenanceT("inputs")]).toEqual(["in.csv"]);
+    expect(shown[provenanceT("readVersions")]).toBeUndefined();
+    expect(shown[provenanceT("unlinkedReads")]).toBeUndefined();
+  });
+
+  it("a Cell that read nothing still says no inputs were recorded", () => {
+    expect(text(review({ files_read: [], read_versions: [], unlinked_reads: [] }))).toContain(provenanceT("noInputs"));
+  });
+
+  it("validation accepts the split and rejects malformed rows", () => {
+    const cell = { kind: "cell", files_read: ["a.csv"], read_versions: [{ version_id: "v-a1", filename: null }], unlinked_reads: [] };
+    expect(validateLineage({ ...empty, interactions: [cell] }, { id: "a" }).interactions).toHaveLength(1);
+    for (const bad of [
+      { ...cell, read_versions: [{ filename: "a.csv" }] },
+      { ...cell, read_versions: [{ version_id: "v", filename: 7 }] },
+      { ...cell, read_versions: "v-a1" },
+      { ...cell, unlinked_reads: [1] },
+    ]) expect(() => validateLineage({ ...empty, interactions: [bad] }, { id: "a" })).toThrow();
+  });
+});
+
 describe("recorded Cell links preserve identity", () => {
   const a = { id: "a", root_frame_id: "f" };
   const producer = { kind: "cell", producing_cell_id: "c-real", frame_id: "f", frame_kind: "session", cell_recorded: true };

@@ -19,7 +19,7 @@ OpenAI4S 有两个嵌套循环。[`agent/`](./agent/) 里的外层循环在每�
 | [`artifact_paths.py`](artifact_paths.py) | 共享产物捕获可见性规则与数据集目标预检。 |
 | [`__init__.py`](./__init__.py) | 声明包名与版本。导入它不会启动任何服务。 |
 | [`__main__.py`](./__main__.py) | 让 `python -m openai4s` 可用，转交给 CLI 入口。 |
-| [`artifact_restore.py`](./artifact_restore.py) | Artifact 恢复的唯一路径，原生控制平面和 Web 都走这里。它先校验历史快照，再把那些字节复制回工作区。落库的是一个新版本。历史不会被改写。受信任的快照根目录——daemon 自己写入不可变快照的每一个目录，包含会话导入在内——由一处统一推导：两份靠手工维护的清单，正是「某个目录写得进去、读的时候却被拒」的由来。这条边界管的是收容，不是完整性：每次读取时字节仍要与版本行记录的 sha256 和大小逐一比对。它的拒绝是带类型的，因此本模块自己写的那句话（「校验和不匹配」）能传到调用方，而从 OS 层逃出来、动辄带着绝对路径的异常文本则不能。 |
+| [`artifact_restore.py`](./artifact_restore.py) | Artifact 恢复的唯一路径，原生控制平面和 Web 都走这里。它先校验历史快照，再把那些字节复制回工作区。落库的是一个新版本。历史不会被改写。受信任的快照根目录——daemon 自己写入不可变快照的每一个目录，包含会话导入在内——由一处统一推导：两份靠手工维护的清单，正是「某个目录写得进去、读的时候却被拒」的由来。这条边界管的是收容，不是完整性：每次读取时字节仍要与版本行记录的 sha256 和大小逐一比对。版本落库之后补写的那份快照，也在这里命名，由同一个写入器写进 `artifact-versions/`：默认捕获、`protect_latest` 回填和被委派子 Agent 发布的输出都用它，所以导出、删除和恢复用同一种方式找到每一份这样的快照。它的拒绝是带类型的，因此本模块自己写的那句话（「校验和不匹配」）能传到调用方，而从 OS 层逃出来、动辄带着绝对路径的异常文本则不能。 |
 | [`bash_capability.py`](./bash_capability.py) | 保存语言无关的版本标记和命令摘要，短时、一次性的 shell capability 靠它们完成绑定。 |
 | [`capabilities.py`](./capabilities.py) | 通过仓储接口判定某个 capability 或 specialist profile 在给定作用域下是否启用。 |
 | [`config.py`](./config.py) | 零依赖加载 `.env`，并定义 `LLMConfig`、`SecurityConfig`、`ShareConfig` 和全局 `Config` 数据类。只有 LLM 的 key、base URL 和 model id 走分层解析：先按供应商的变量，再看通用的 `OPENAI4S_LLM_*`，再退到供应商的内置默认值；key 还会最后兜底到该供应商惯用的变量（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 等）。其余字段各按自己的默认值来：端口和回合上限读一个环境变量，读不到就用字面默认值；`data_dir` 和 `skills_dir` 退回算出来的路径（`~/.openai4s` 和仓库里的 `skills/`）；`egress_allowlist` 根本不读环境变量，它直接复制自 `egress.EGRESS_GROUPS`。`ensure_dirs()` 还会把数据目录以及它创建的每个子目录收紧成仅属主可访问：那里放着凭据数据库、artifact 和日志，而按进程 umask 创建的话，本机每个账号都读得到。 |

@@ -2,21 +2,30 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import itertools
 import json
 import os
+import signal
 import sqlite3
 import threading
 from pathlib import Path
 
 import pytest
 
+try:
+    import resource
+except ImportError:  # pragma: no cover - not POSIX
+    resource = None  # type: ignore[assignment]
+
 from openai4s.config import Config
 from openai4s.server.contract import API_ROOT
 from openai4s.server.delivery import (
     CompletionDeliveryService,
     DeliveryValidationError,
+    ExactReadStagingError,
 )
 from openai4s.server.urls import artifact_version_url, completion_artifact_url
 from openai4s.storage.artifacts import ArtifactDeliveryReferenceError
@@ -333,6 +342,306 @@ def test_manifest_rejects_mid_read_rewrite_with_restored_mtime(tmp_path, monkeyp
     assert mutated is True
     assert snapshot.stat().st_size == len(original)
     assert snapshot.stat().st_mtime_ns == snapshot_stat.st_mtime_ns
+
+
+# -- P1-2: the one exact-version reader behind /artifacts/versions/{vid} ------
+
+
+def _track_staging(monkeypatch):
+    """Every staged temp file the reader opens, to prove each is released."""
+    import tempfile
+
+    created: list = []
+    native = tempfile.TemporaryFile
+
+    def tracking(*args, **kwargs):
+        handle = native(*args, **kwargs)
+        created.append(handle)
+        return handle
+
+    monkeypatch.setattr("openai4s.server.delivery.tempfile.TemporaryFile", tracking)
+    return created
+
+
+def test_exact_read_keeps_a_small_snapshot_in_memory_and_stages_nothing(
+    tmp_path, monkeypatch
+):
+    created = _track_staging(monkeypatch)
+    service, _snapshot, version, _artifact = _service(tmp_path)
+
+    with service.open_verified_snapshot(version, memory_limit=64) as verified:
+        assert verified.body == b"measured-data"
+        assert verified.stream is None
+        assert (verified.size, verified.sha256) == (
+            13,
+            hashlib.sha256(b"measured-data").hexdigest(),
+        )
+    assert created == []
+    assert not service.staging_dir.exists()
+
+
+def test_exact_read_stages_a_large_snapshot_unnamed_private_and_verified(
+    tmp_path, monkeypatch
+):
+    created = _track_staging(monkeypatch)
+    content = os.urandom(3 * 1024 * 1024 + 17)
+    service, _snapshot, version, _artifact = _service(tmp_path, content=content)
+
+    with service.open_verified_snapshot(version, memory_limit=1024) as verified:
+        assert verified.body is None
+        assert verified.stream is not None
+        # The staged copy has no name: a crash cannot leave it behind, and no
+        # other reader of the directory can reach it.
+        assert os.listdir(service.staging_dir) == []
+        assert verified.stream.read() == content
+        assert verified.size == len(content)
+    assert service.staging_dir == tmp_path / "artifact-read-staging"
+    assert service.staging_dir.stat().st_mode & 0o777 == 0o700
+    assert len(created) == 1 and created[0].closed
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_exact_read_refuses_a_same_size_rewrite_and_releases_its_copy(
+    tmp_path, monkeypatch, staged
+):
+    created = _track_staging(monkeypatch)
+    service, snapshot, version, _artifact = _service(tmp_path)
+    snapshot.write_bytes(b"X" * version["size_bytes"])
+
+    with pytest.raises(
+        DeliveryValidationError, match="checksum verification failed"
+    ) as refused:
+        service.open_verified_snapshot(version, memory_limit=4 if staged else 64)
+
+    # Staging worked; the snapshot is what failed, so it is not staging's.
+    assert not isinstance(refused.value, ExactReadStagingError)
+    assert len(created) == (1 if staged else 0)
+    assert all(handle.closed for handle in created)
+
+
+def test_exact_read_refuses_another_size_before_reading_a_byte(tmp_path, monkeypatch):
+    created = _track_staging(monkeypatch)
+    service, snapshot, version, _artifact = _service(tmp_path)
+    snapshot.write_bytes(b"measured-data plus bytes nobody recorded")
+    reads = []
+    native_read = os.read
+    monkeypatch.setattr(
+        "openai4s.server.delivery.os.read",
+        lambda fd, size: reads.append(size) or native_read(fd, size),
+    )
+
+    with pytest.raises(DeliveryValidationError, match="size verification failed"):
+        service.open_verified_snapshot(version, memory_limit=4)
+
+    assert reads == []
+    assert created == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"snapshot_path": None}, "immutable snapshot"),
+        ({"checksum": None}, "valid recorded checksum"),
+        ({"checksum": "A" * 64}, "valid recorded checksum"),
+        ({"size_bytes": "13"}, "valid recorded size"),
+    ],
+)
+def test_exact_read_fails_closed_on_incomplete_version_metadata(
+    tmp_path, overrides, error
+):
+    service, _snapshot, version, _artifact = _service(tmp_path, **overrides)
+
+    with pytest.raises(DeliveryValidationError, match=error):
+        service.open_verified_snapshot(version, memory_limit=64)
+    assert service.snapshot_present(version) is False
+
+
+def test_exact_read_refuses_missing_untrusted_and_special_snapshots(tmp_path):
+    service, snapshot, version, _artifact = _service(tmp_path)
+
+    snapshot.unlink()
+    with pytest.raises(DeliveryValidationError, match="unavailable"):
+        service.open_verified_snapshot(version, memory_limit=64)
+    assert service.snapshot_present(version) is False
+
+    # A name in trusted storage that points out of it is judged by its target.
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.bin"
+    outside.write_bytes(b"measured-data")
+    snapshot.symlink_to(outside)
+    with pytest.raises(DeliveryValidationError, match="outside trusted storage"):
+        service.open_verified_snapshot(version, memory_limit=64)
+    assert service.snapshot_present(version) is False
+    snapshot.unlink()
+
+    # A FIFO would block a plain open() until a writer appeared; it must be
+    # refused at once instead of holding the request thread.
+    os.mkfifo(snapshot)
+    with pytest.raises(DeliveryValidationError, match="not a regular file"):
+        service.open_verified_snapshot(version, memory_limit=64)
+    assert service.snapshot_present(version) is False
+
+
+def test_exact_read_refuses_a_staging_directory_that_is_a_symlink(
+    tmp_path, monkeypatch
+):
+    created = _track_staging(monkeypatch)
+    service, _snapshot, version, _artifact = _service(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    service.staging_dir.symlink_to(elsewhere, target_is_directory=True)
+
+    with pytest.raises(ExactReadStagingError, match="staging"):
+        service.open_verified_snapshot(version, memory_limit=4)
+
+    assert created == []
+    assert os.listdir(elsewhere) == []
+
+
+def test_exact_read_refuses_a_mid_read_rewrite_while_staging(tmp_path, monkeypatch):
+    created = _track_staging(monkeypatch)
+    original = b"A" * (1024 * 1024 + 4096)
+    service, snapshot, version, _artifact = _service(tmp_path, content=original)
+    snapshot_stat = snapshot.stat()
+    identity = (snapshot_stat.st_dev, snapshot_stat.st_ino)
+    native_read = os.read
+    mutated = False
+
+    def rewrite_after_first_read(descriptor, size):
+        nonlocal mutated
+        chunk = native_read(descriptor, size)
+        opened = os.fstat(descriptor)
+        if chunk and not mutated and (opened.st_dev, opened.st_ino) == identity:
+            mutated = True
+            with snapshot.open("r+b", buffering=0) as stream:
+                stream.write(b"B" * len(original))
+                os.fsync(stream.fileno())
+            os.utime(
+                snapshot, ns=(snapshot_stat.st_atime_ns, snapshot_stat.st_mtime_ns)
+            )
+        return chunk
+
+    monkeypatch.setattr("openai4s.server.delivery.os.read", rewrite_after_first_read)
+
+    with pytest.raises(
+        DeliveryValidationError, match="changed during verification"
+    ) as refused:
+        service.open_verified_snapshot(version, memory_limit=1024)
+
+    assert not isinstance(refused.value, ExactReadStagingError)
+    assert mutated is True
+    assert len(created) == 1 and created[0].closed
+
+
+@contextlib.contextmanager
+def _file_size_limit(limit: int):
+    """A real RLIMIT_FSIZE: writes past ``limit`` fail with EFBIG.
+
+    SIGXFSZ is ignored meanwhile, or the kernel would end the process instead
+    of failing the write. Both are restored on the way out.
+    """
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    previous = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, previous)
+
+
+@contextlib.contextmanager
+def _no_free_descriptor():
+    """A real EMFILE: every descriptor below a lowered RLIMIT_NOFILE is taken."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    lowest = os.open(os.devnull, os.O_RDONLY)
+    os.close(lowest)
+    held: list[int] = []
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (lowest + 8, hard))
+        while True:
+            try:
+                held.append(os.open(os.devnull, os.O_RDONLY))
+            except OSError as error:
+                assert error.errno == errno.EMFILE, error
+                break
+        yield
+    finally:
+        for descriptor in held:
+            os.close(descriptor)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+@pytest.mark.skipif(
+    resource is None or not hasattr(signal, "SIGXFSZ"),
+    reason="POSIX resource limits",
+)
+@pytest.mark.parametrize("failure", ["write", "flush", "directory", "descriptors"])
+def test_exact_read_blames_staging_not_the_snapshot_when_staging_fails(
+    tmp_path, monkeypatch, failure
+):
+    """A large read the daemon cannot prepare is not a missing snapshot.
+
+    Each condition is a real OSError on the daemon's side: the staged copy's
+    write runs past a file-size limit (as ENOSPC or EDQUOT would), the last
+    buffered bytes fail at the flush (whose retry inside ``close`` must not
+    replace the refusal), the staging directory refuses a new file, or no
+    descriptor is free to open the snapshot with. Each is refused as
+    :class:`ExactReadStagingError` -- the route answers it 503, not
+    ``404 artifact_version_unavailable`` -- the staged copy is released, the
+    snapshot is untouched, and once the condition lifts the same read works.
+    """
+    if failure == "directory" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root writes through directory permissions")
+    mib = 1024 * 1024
+    # Two whole read chunks, then a tail small enough to wait in the buffer.
+    content = os.urandom(2 * mib + 100)
+    created = _track_staging(monkeypatch)
+    service, snapshot, version, _artifact = _service(tmp_path, content=content)
+    condition: contextlib.AbstractContextManager = contextlib.nullcontext()
+    if failure == "write":
+        condition = _file_size_limit(mib)  # the second chunk crosses it
+    elif failure == "flush":
+        condition = _file_size_limit(2 * mib)  # the chunks fit; the tail does not
+    elif failure == "directory":
+        service.staging_dir.mkdir(mode=0o700)
+        service.staging_dir.chmod(0o500)
+    else:
+        condition = _no_free_descriptor()
+
+    try:
+        with condition, pytest.raises(ExactReadStagingError):
+            service.open_verified_snapshot(version, memory_limit=1024)
+    finally:
+        if failure == "directory":
+            service.staging_dir.chmod(0o700)
+
+    assert all(handle.closed for handle in created)
+    assert snapshot.read_bytes() == content
+    with service.open_verified_snapshot(version, memory_limit=1024) as verified:
+        assert verified.stream is not None
+        assert verified.stream.read() == content
+
+
+def test_snapshot_presence_is_stat_only_and_matches_the_read_preconditions(
+    tmp_path, monkeypatch
+):
+    service, snapshot, version, _artifact = _service(tmp_path)
+    monkeypatch.setattr(
+        "openai4s.server.delivery.os.open",
+        lambda *_a, **_k: pytest.fail("presence must not open the snapshot"),
+    )
+
+    assert service.snapshot_present(version) is True
+    assert service.snapshot_present(None) is False
+    # Nothing is hashed: a same-size corrupt copy is "present" and is refused
+    # by the read instead.
+    snapshot.write_bytes(b"x" * version["size_bytes"])
+    assert service.snapshot_present(version) is True
+    snapshot.write_bytes(b"short")
+    assert service.snapshot_present(version) is False
+    snapshot.unlink()
+    snapshot.mkdir()
+    assert service.snapshot_present(version) is False
 
 
 def test_final_message_and_delivery_commit_are_atomic_and_idempotent():

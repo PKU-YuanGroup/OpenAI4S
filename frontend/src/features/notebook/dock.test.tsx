@@ -6,23 +6,26 @@
  * Not named Notebook.test.tsx: on a case-insensitive disk that shares a base
  * name with notebook.test.ts, and tsc then silently leaves one of them out.
  */
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** What components asked `setState` to become; the stubbed state itself never moves. */
+const { stateWrites } = vi.hoisted(() => ({ stateWrites: [] as unknown[] }));
 
 vi.mock("preact/hooks", () => ({
   useRef: (initial: unknown) => ({ current: initial }),
   useLayoutEffect: () => undefined,
   useEffect: () => undefined,
-  useState: (initial: unknown) => [initial, () => undefined],
+  useState: (initial: unknown) => [initial, (next: unknown) => { stateWrites.push(next); }],
 }));
 
 import { effect } from "@preact/signals";
 import { LANG, i18nReady, setLang, t } from "../../i18n/runtime";
-import { cells, liveCells, pendingReplIdentity } from "../../stores/notebook";
+import { _replDrafts, _replLanguage, cells, liveCells, pendingReplIdentity } from "../../stores/notebook";
 import { currentId } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { actionTimeline, branchState } from "../../stores/timeline";
 import { resetStoreFields } from "../../stores/signal-field";
-import { markNotebookSeen, notebookDisplayEntries } from "./cells";
+import { markNotebookSeen, notebookDisplayEntries, setNotebookApi } from "./cells";
 import { onNotebookScroll } from "./scroll";
 import type { NotebookCell } from "./types";
 import { activeTab, dock } from "../../stores/ui";
@@ -30,7 +33,10 @@ import {
   forkPending,
   invalidateKernelCache,
   kernelView,
+  reconcileReplReceipts,
+  recheckReplReceipt,
   replNotice,
+  resetReplReceipts,
   runtimeSummary,
   runtimeStatusText,
 } from "./kernel";
@@ -50,6 +56,7 @@ import {
   outputIsLong,
   outputLabel,
   cellIoFiles,
+  releaseRunDraft,
   writtenImages,
 } from "./Notebook";
 import { nbLabelT, nbT } from "./copy";
@@ -279,6 +286,88 @@ describe("Notebook cell actions", () => {
   });
 });
 
+/** The tree with every function component called, down to host elements. */
+function expand(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(expand);
+  if (!node || typeof node !== "object") return node;
+  const vnode = node as VNode;
+  if (typeof vnode.type === "function") {
+    return expand((vnode.type as (props: unknown) => unknown)(vnode.props || {}));
+  }
+  return { ...vnode, props: { ...vnode.props, children: expand(vnode.props?.children) } };
+}
+
+// P1-2: an exact figure whose snapshot is gone is a 404 an <img> cannot
+// explain. The figure asks once, and says so instead of offering a retry.
+describe("Notebook confirmed figure", () => {
+  it("asks why its exact version failed to load and records an unavailable snapshot", async () => {
+    const { setArtifactsFetch } = await import("../artifacts/api");
+    const asked: string[] = [];
+    setArtifactsFetch(async (url) => {
+      asked.push(url);
+      return new Response(
+        JSON.stringify({ error: "artifact version snapshot is unavailable", code: "artifact_version_unavailable" }),
+        { status: 404, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      const url = "/api/v1/artifacts/versions/v-plot-1";
+      const cell: NotebookCell = {
+        producing_cell_id: "fig-1",
+        cell_index: 1,
+        source: "plt.savefig('plot.png')",
+        status: "ok",
+        figures: ["plot.png"],
+        output_artifacts: [{ filename: "plot.png", artifact_id: "a-plot", version_id: "v-plot-1", url }],
+      };
+      const img = byClass(expand(CellList({ entries: [cell] })), "nbc-fig");
+      expect(img?.props?.src).toBe(url);
+      stateWrites.length = 0;
+      (img!.props!.onError as () => void)();
+      expect(stateWrites[0]).toBe("read");
+      await vi.waitFor(() => expect(stateWrites).toContain("snapshot"));
+      expect(asked).toEqual([url]);
+    } finally {
+      setArtifactsFetch(null);
+    }
+  });
+
+  // Review E-1: a read the daemon could not stage (503) is not a gone
+  // snapshot, so the figure keeps its Retry.
+  it("keeps Retry for an exact figure the daemon could not stage", async () => {
+    const { setArtifactsFetch } = await import("../artifacts/api");
+    const asked: string[] = [];
+    setArtifactsFetch(async (url) => {
+      asked.push(url);
+      return new Response(
+        JSON.stringify({ error: "artifact version could not be prepared for reading", code: "artifact_read_staging_failed" }),
+        { status: 503, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      const url = "/api/v1/artifacts/versions/v-plot-2";
+      const cell: NotebookCell = {
+        producing_cell_id: "fig-2",
+        cell_index: 1,
+        source: "plt.savefig('big.png')",
+        status: "ok",
+        figures: ["big.png"],
+        output_artifacts: [{ filename: "big.png", artifact_id: "a-big", version_id: "v-plot-2", url }],
+      };
+      const img = byClass(expand(CellList({ entries: [cell] })), "nbc-fig");
+      stateWrites.length = 0;
+      (img!.props!.onError as () => void)();
+      expect(stateWrites[0]).toBe("read");
+      await vi.waitFor(() => expect(asked).toEqual([url]));
+      // Longer than the unavailable case above takes to write "snapshot".
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(stateWrites).not.toContain("snapshot");
+    } finally {
+      setArtifactsFetch(null);
+    }
+  });
+});
+
 // M-54 / SCI-23: nearly every cell wore "Current"; a stale one said why only
 // in a tooltip, as "… superseded by c-4653d2c179b5 (S3)".
 describe("Notebook cell state", () => {
@@ -326,7 +415,311 @@ describe("Notebook cell state", () => {
     replNotice.value = { sid: "frame-2", text: "Execution failed: another session" };
     expect(textOf(NotebookDock({ entries: [] }))).not.toContain("another session");
   });
+
+  it("an unconfirmed submission's notice offers Check again, which asks the receipt (P0-2)", async () => {
+    currentId.value = "frame-1";
+    kernelView.value = { sid: "frame-1", st: { repl_enabled: false }, envs: null, cur: null };
+    const id = "a".repeat(32);
+    replNotice.value = { sid: "frame-1", text: nbT("nb.receipt.pending"), receipt: id };
+    const asked: Array<[string, string]> = [];
+    setNotebookApi(async (path, init) => {
+      asked.push([path, String(init?.method || "GET")]);
+      throw Object.assign(new Error("HTTP 404"), { status: 404 });
+    });
+    try {
+      const tree = expanded(NotebookDock({ entries: [] }));
+      expect(textOf(tree)).toContain(nbT("nb.receipt.pending"));
+      const again = byClass(tree, "nb-receipt-check");
+      expect(again && textOf(again)).toBe(nbT("nb.receipt.check"));
+      (again!.props as { onClick: () => void }).onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(asked).toEqual([[`/frames/frame-1/kernel/admissions/${id}`, "GET"]]);
+      // A refusal or a plain notice offers no such control.
+      replNotice.value = { sid: "frame-1", text: "Execution failed: refused" };
+      expect(byClass(expanded(NotebookDock({ entries: [] })), "nb-receipt-check")).toBeNull();
+    } finally {
+      setNotebookApi(null);
+      resetReplReceipts();
+    }
+  });
+
+  it("offers Interrupt on a running manual cell only for a confirmed target (P0-2)", () => {
+    currentId.value = "frame-1";
+    const cell = {
+      producing_cell_id: "c-live",
+      cell_index: 1,
+      origin: "user",
+      status: "running",
+      live: true,
+      source: "x = 1",
+    };
+    const interrupts = (): number => {
+      const memoed = listed(CellList({ entries: [cell] }))[0]!;
+      // `memo` wraps the cell view; unwrap it to the cell's own tree.
+      const inner = (memoed.type as unknown as (this: object, p: unknown) => VNode).call({}, memoed.props);
+      return countNamed((inner.type as (p: unknown) => unknown)(inner.props), "InterruptButton");
+    };
+    pendingReplIdentity.value = { frame_id: "frame-1", client_request_id: "b".repeat(32), unconfirmed: true };
+    expect(interrupts()).toBe(0);
+    pendingReplIdentity.value = {
+      frame_id: "frame-1",
+      client_request_id: "b".repeat(32),
+      execution_id: "repl-srv",
+      owner: { kind: "user_repl", id: "repl-srv" },
+      accepted: true,
+      confirmed: true,
+    };
+    expect(interrupts()).toBe(1);
+  });
 });
+
+describe("a manual run found accepted only on a later ask (P0-2, B2-6)", () => {
+  /** The REPL input as the panel mounts it, seen through `document.querySelector`. */
+  function replInput(value: string) {
+    const box = {
+      value,
+      inputs: 0,
+      dispatchEvent(event: { type: string }): boolean {
+        if (event.type === "input") box.inputs += 1;
+        return true;
+      },
+    };
+    vi.stubGlobal("document", {
+      querySelector: (selector: string) => (selector === ".nb-repl-input" ? box : null),
+      getElementById: () => null,
+    });
+    return box;
+  }
+
+  /** Run's answer and the first receipt read are lost; the 3 s re-ask finds the Cell accepted and running. */
+  function lostThenAccepted(): void {
+    let reads = 0;
+    setNotebookApi(async (path, init) => {
+      if (String(init?.method || "GET") === "POST") throw new TypeError("Failed to fetch");
+      if (path.includes("/kernel/admissions/")) {
+        reads += 1;
+        if (reads === 1) throw new TypeError("Failed to fetch");
+        return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+      }
+      if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+      return {};
+    });
+  }
+
+  /** Click Run in the REPL panel, as the user does. */
+  async function clickRun(): Promise<void> {
+    const actions = byClass(expanded(NotebookDock({ entries: [] })), "nb-live-input-actions");
+    const run = byClass(actions, "solid-btn");
+    (run!.props as { onClick: () => void }).onClick();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("hint", () => undefined);
+    currentId.value = "frame-1";
+    kernelView.value = { sid: "frame-1", st: { repl_enabled: true }, envs: null, cur: null };
+  });
+
+  afterEach(() => {
+    setNotebookApi(null);
+    resetReplReceipts();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("lets go of the draft and the input that still hold exactly the code it ran", async () => {
+    lostThenAccepted();
+    const box = replInput("x = 1");
+    _replDrafts.value.python = "x = 1";
+    await clickRun();
+    // Unconfirmed: the draft stays while the receipt is asked.
+    expect(_replDrafts.value.python).toBe("x = 1");
+    expect(box.value).toBe("x = 1");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+    expect(_replDrafts.value.python).toBe("");
+    expect(box.value).toBe("");
+    expect(box.inputs).toBe(1);
+  });
+
+  it("keeps text the user changed before the answer came", async () => {
+    lostThenAccepted();
+    const box = replInput("x = 1");
+    _replDrafts.value.python = "x = 1";
+    await clickRun();
+    _replDrafts.value.python = "x = 2";
+    box.value = "x = 2";
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+    expect(_replDrafts.value.python).toBe("x = 2");
+    expect(box.value).toBe("x = 2");
+    expect(box.inputs).toBe(0);
+  });
+
+  it("leaves the input alone while it shows the other language's draft", () => {
+    const box = replInput("summary(cars)");
+    _replDrafts.value.python = "x = 1";
+    _replDrafts.value.r = "summary(cars)";
+    _replLanguage.value = "r";
+    releaseRunDraft("python", "x = 1");
+    expect(_replDrafts.value.python).toBe("");
+    expect(_replDrafts.value.r).toBe("summary(cars)");
+    expect(box.value).toBe("summary(cars)");
+  });
+
+  /**
+   * Run's answer is lost and the first receipt read stays out until the test
+   * loses or answers it; every read that answers finds the Cell accepted --
+   * running, or already finished when `finished`.
+   */
+  function lostWithFirstReadOut(finished = false): { loseFirstRead: () => void; answerFirstRead: () => void } {
+    const accepted = { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+    let reads = 0;
+    let lose: () => void = () => undefined;
+    let answer: () => void = () => undefined;
+    setNotebookApi(async (path, init) => {
+      if (String(init?.method || "GET") === "POST") throw new TypeError("Failed to fetch");
+      if (path.includes("/kernel/admissions/")) {
+        reads += 1;
+        if (reads > 1) return accepted;
+        return new Promise<Record<string, unknown>>((resolve, reject) => {
+          lose = () => reject(new TypeError("Failed to fetch"));
+          answer = () => resolve(accepted);
+        });
+      }
+      if (path.endsWith("/execution-queue")) {
+        return finished ? { owner: null, queue: [] } : { owner: { execution_id: "repl-late" }, queue: [] };
+      }
+      return {};
+    });
+    return { loseFirstRead: () => lose(), answerFirstRead: () => answer() };
+  }
+
+  const askedWhileFirstReadOut: Array<[string, (id: string) => Promise<unknown>]> = [
+    [
+      "Check again",
+      (id) => {
+        recheckReplReceipt("frame-1", id);
+        return vi.advanceTimersByTimeAsync(0);
+      },
+    ],
+    [
+      "a reopen of the session",
+      async () => {
+        currentId.value = "frame-2";
+        await vi.advanceTimersByTimeAsync(3100);
+        currentId.value = "frame-1";
+        await reconcileReplReceipts("frame-1");
+      },
+    ],
+  ];
+  for (const [how, ask] of askedWhileFirstReadOut) {
+    it(`lets go of the draft and the input when ${how} finds it accepted while the first read is still out (B2-8)`, async () => {
+      const first = lostWithFirstReadOut();
+      const box = replInput("x = 1");
+      _replDrafts.value.python = "x = 1";
+      await clickRun();
+      const receipt = replNotice.value && replNotice.value.receipt;
+      expect(receipt).toMatch(/^[0-9a-f]{32}$/);
+      await ask(String(receipt));
+      expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+      expect(_replDrafts.value.python).toBe("");
+      expect(box.value).toBe("");
+      expect(box.inputs).toBe(1);
+      // The first read is lost after all; what ran stays out of the input.
+      first.loseFirstRead();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(_replDrafts.value.python).toBe("");
+      expect(box.value).toBe("");
+      expect(box.inputs).toBe(1);
+    });
+  }
+
+  it("keeps what the user wrote next when the first read answers accepted after Check again settled it (B2-8)", async () => {
+    const first = lostWithFirstReadOut(true);
+    const box = replInput("x = 1");
+    _replDrafts.value.python = "x = 1";
+    await clickRun();
+    recheckReplReceipt("frame-1", String(replNotice.value && replNotice.value.receipt));
+    await vi.advanceTimersByTimeAsync(0);
+    // It ran and is done: the code it ran left, and the REPL is free again.
+    expect(pendingReplIdentity.value).toBeNull();
+    expect(_replDrafts.value.python).toBe("");
+    expect(box.value).toBe("");
+    // The user writes the next Cell. Only then does the first read answer:
+    // the ask that decided the receipt let go already, so this answer is
+    // nobody's to act on again.
+    _replDrafts.value.python = "y = 2";
+    box.value = "y = 2";
+    first.answerFirstRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(_replDrafts.value.python).toBe("y = 2");
+    expect(box.value).toBe("y = 2");
+    expect(box.inputs).toBe(1);
+  });
+
+  // The answer that decides the run comes late, after the user opened another
+  // session -- where the REPL is free -- and wrote there; the drafts are not
+  // per session. The run's own letting go on true must find that text changed.
+  for (const slow of ["the first receipt read after a lost answer", "the 202"]) {
+    it(`keeps what the user wrote in another session when ${slow} comes back accepted late (B2-8)`, async () => {
+      const accepted = {
+        status: "accepted",
+        admission_state: "accepted",
+        execution_id: "repl-slow",
+        owner: { kind: "user_repl", id: "repl-slow" },
+      };
+      let answer: () => void = () => undefined;
+      const late = () =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          answer = () => resolve(accepted);
+        });
+      setNotebookApi(async (path, init) => {
+        if (String(init?.method || "GET") === "POST") {
+          if (slow === "the 202") return late();
+          throw new TypeError("Failed to fetch");
+        }
+        if (path.includes("/kernel/admissions/")) return late();
+        if (path.endsWith("/execution-queue")) return { owner: null, queue: [] };
+        return {};
+      });
+      const box = replInput("x = 1");
+      _replDrafts.value.python = "x = 1";
+      await clickRun();
+      currentId.value = "frame-2";
+      _replDrafts.value.python = "other = 2";
+      box.value = "other = 2";
+      answer();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(_replDrafts.value.python).toBe("other = 2");
+      expect(box.value).toBe("other = 2");
+      expect(box.inputs).toBe(0);
+    });
+  }
+});
+
+/** A tree with every function component called, as `textOf` reads one. */
+function expanded(node: unknown): unknown {
+  if (node == null || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map(expanded);
+  const vnode = node as VNode;
+  if (typeof vnode.type === "function") {
+    return expanded((vnode.type as (props: unknown) => unknown)(vnode.props || {}));
+  }
+  const children = vnode.props?.children;
+  return { ...vnode, props: { ...vnode.props, children: expanded(children) } };
+}
+
+/** How many vnodes of the function component named `name` a tree holds. */
+function countNamed(node: unknown, name: string): number {
+  if (node == null || typeof node !== "object") return 0;
+  if (Array.isArray(node)) return node.reduce((sum: number, child) => sum + countNamed(child, name), 0);
+  const vnode = node as VNode;
+  const own = typeof vnode.type === "function" && (vnode.type as { name?: string }).name === name ? 1 : 0;
+  return own + countNamed(vnode.props?.children, name);
+}
 
 describe("Notebook reading gate", () => {
   it("CellList paints the entries it is handed and subscribes to no cell store", () => {

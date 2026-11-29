@@ -227,6 +227,14 @@ function handleReplayEnd(m: WsMessage): void {
   } catch {
     /* a side effect never blocks the gap recovery below */
   }
+  try {
+    // P0-2: the subscription is in place, so the manual Cell the Notebook's
+    // REPL waits for reports its end from here on, or is no longer queued:
+    // one that ended before the subscription told nobody (F-14 checks).
+    tryLane("reconcilePendingRepl", fid);
+  } catch {
+    /* nor does the REPL's check */
+  }
   if (_replayGap.value === fid) {
     const gen = _openGen.value;
     if (replayRecovery?.fid !== fid || replayRecovery.gen !== gen) {

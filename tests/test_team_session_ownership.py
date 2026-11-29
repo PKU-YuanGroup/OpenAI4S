@@ -102,6 +102,46 @@ def test_enumeration_is_ownership_filtered(daemon):
     assert fid_a not in ids
 
 
+def test_the_running_list_is_ownership_filtered(daemon):
+    """P1-1: `running=1` takes its candidates from every user's live turns.
+    Which of them a caller may list is the listing's own SQL rule, so another
+    user's running session reaches neither the page nor `has_more`. The turns
+    are real `MessageJob`s, registered as `submit_message` registers one."""
+    from openai4s.server import gateway as gateway_mod
+
+    a = _login(daemon, "alice", "fake-pw-a")
+    b = _login(daemon, "bob", "fake-pw-b")
+    fid_a = _create_session(daemon, a)
+    fid_b = _create_session(daemon, b)  # newer than alice's
+    for fid in (fid_a, fid_b):
+        job = gateway_mod.MessageJob(f"job-{fid}", fid)
+        with daemon.runner._lock:
+            daemon.runner._jobs[job.job_id] = job
+    assert daemon.runner.running_frames() == {fid_a, fid_b}
+
+    def page(cookie, limit):
+        status, raw = _get(
+            daemon.port, f"/api/v1/frames?running=1&limit={limit}", cookie=cookie
+        )
+        assert status == 200, raw[:300]
+        return _body(raw)
+
+    for cookie, mine, theirs in ((a, fid_a, fid_b), (b, fid_b, fid_a)):
+        body = page(cookie, 1)
+        assert [f["id"] for f in body["frames"]] == [mine]
+        assert body["frames"][0]["running"] is True
+        assert theirs not in {f["id"] for f in page(cookie, 50)["frames"]}
+        # Two sessions run, one is visible: no next page to hint at the other.
+        assert body["has_more"] is False and body["next_cursor"] is None
+
+    # The positive control for has_more: the admin sees both, so a one-row
+    # page does have a next one.
+    root_cookie = _login(daemon, "root", "fake-pw-r")
+    assert {f["id"] for f in page(root_cookie, 50)["frames"]} == {fid_a, fid_b}
+    first = page(root_cookie, 1)
+    assert first["has_more"] is True and first["next_cursor"]
+
+
 def test_admin_sees_everything(daemon):
     a = _login(daemon, "alice", "fake-pw-a")
     fid_a = _create_session(daemon, a)

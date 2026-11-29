@@ -524,6 +524,31 @@ describe("versions modal ownership (AUDIT A29)", () => {
     } finally { setArtifactsFetch(null); vi.unstubAllGlobals(); resetStoreFields(); }
   });
 
+  // P1-2: the exact read serves only a verified snapshot, so a version
+  // without one gets a reason instead of a View link that would 404.
+  it("says 快照不可用 for a version whose snapshot cannot be served", async () => {
+    const { body, rows } = mountModal();
+    const list = listFor("A", 3);
+    list.versions[0] = { ...list.versions[0]!, snapshot_available: false } as (typeof list.versions)[number];
+    list.versions[1] = { ...list.versions[1]!, snapshot_available: true } as (typeof list.versions)[number];
+    setArtifactsFetch(async () => new Response(JSON.stringify(list)));
+    try {
+      const { showVersions } = await import("./viewer");
+      void showVersions({ id: "A", filename: "a.csv" });
+      await vi.waitFor(() => expect(rows()).toHaveLength(3));
+      const views = walk(body).filter((n) => n.textContent === translate("common.view") && n.href);
+      // v1 is unavailable; v2 says it is available; v3 comes from an older
+      // server that sends no flag and keeps its link.
+      expect(views.map((n) => n.href)).toEqual([
+        "/api/v1/artifacts/versions/A-v2",
+        "/api/v1/artifacts/versions/A-v3",
+      ]);
+      const notes = walk(body).filter((n) => n.textContent === filesT("versions.snapshotUnavailable"));
+      expect(notes).toHaveLength(1);
+      expect(walk(rows()[0]!).includes(notes[0]!)).toBe(true);
+    } finally { setArtifactsFetch(null); vi.unstubAllGlobals(); resetStoreFields(); }
+  });
+
   it("a restore publishes a new cache-bust map (AUDIT S04)", async () => {
     const { body, rows } = mountModal();
     let listReads = 0;

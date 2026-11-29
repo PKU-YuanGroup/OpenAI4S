@@ -28,6 +28,9 @@ class CellRequest:
 class CaptureResult:
     figures: list[str] = field(default_factory=list)
     files_written: list[str] = field(default_factory=list)
+    # Each entry may carry ``capture_kind`` / ``version_created`` exactly as
+    # the repository classified the capture. They are internal to the binder:
+    # outward projections drop them (``ArtifactManager.public_capture_record``).
     artifacts: list[dict] = field(default_factory=list)
     files_read: list[str] = field(default_factory=list)
 

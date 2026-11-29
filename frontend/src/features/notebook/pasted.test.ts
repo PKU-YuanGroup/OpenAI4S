@@ -19,7 +19,7 @@ import { currentId } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { setNotebookApi } from "./cells";
 import { nbT } from "./copy";
-import { kernelView } from "./kernel";
+import { kernelView, reconcileReplReceipts, recheckReplReceipt, resetReplReceipts } from "./kernel";
 import { composerCodeBlock, renderComposerRun, runComposerCode, withoutCodeBlock } from "./pasted";
 import type { KernelStatus } from "./types";
 
@@ -195,7 +195,9 @@ describe("the Run in Notebook button", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]!.path).toBe("/frames/frame-1/kernel/execute");
     expect(posts[0]!.body).toMatchObject({ code: "print(1 + 1)", language: "python" });
-    expect(String(posts[0]!.body.execution_id)).toMatch(/^repl-/);
+    // P0-2: a submission receipt key; the server mints the execution id.
+    expect(String(posts[0]!.body.client_request_id)).toMatch(/^[0-9a-f]{32}$/);
+    expect(posts[0]!.body).not.toHaveProperty("execution_id");
     expect(composer.value).toBe("What does this print?");
     expect(composer.inputs).toBe(1);
     expect(shown()).toBe(false);
@@ -217,7 +219,7 @@ describe("the Run in Notebook button", () => {
   it("leaves the composer as it was when the run is refused", async () => {
     kernel({ repl_enabled: true });
     setNotebookApi(async () => {
-      throw new Error("manual cells are off");
+      throw Object.assign(new Error("manual cells are off"), { status: 403 });
     });
     composer.value = PASTED;
     const opened = vi.fn();
@@ -226,6 +228,151 @@ describe("the Run in Notebook button", () => {
     expect(composer.inputs).toBe(0);
     // The Notebook says why beside its input.
     expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the block in the message while a lost answer is unconfirmed, and sends it once (P0-2)", async () => {
+    kernel({ repl_enabled: true });
+    const calls: Array<[string, string]> = [];
+    setNotebookApi(async (path, init) => {
+      calls.push([path, String(init?.method || "GET")]);
+      // The POST's answer is lost, and so is the page's question about it.
+      throw new TypeError("Failed to fetch");
+    });
+    composer.value = PASTED;
+    expect(await runComposerCode(() => undefined)).toBe(false);
+    expect(composer.value).toBe(PASTED);
+    expect(composer.inputs).toBe(0);
+    expect(calls.filter(([, method]) => method === "POST")).toHaveLength(1);
+    expect(calls.some(([path]) => /\/kernel\/admissions\/[0-9a-f]{32}$/.test(path))).toBe(true);
+    // The REPL stays busy until the receipt answers: no second run from here.
+    expect(await runComposerCode(() => undefined)).toBe(false);
+    expect(calls.filter(([, method]) => method === "POST")).toHaveLength(1);
+    resetReplReceipts();
+  });
+
+  it("takes the block out once a lost answer is found accepted, unless the composer changed (P0-2, B2-6)", async () => {
+    vi.useFakeTimers();
+    kernel({ repl_enabled: true });
+    let reads = 0;
+    setNotebookApi(async (path, init) => {
+      if (String(init?.method || "GET") === "POST") throw new TypeError("Failed to fetch");
+      if (/\/kernel\/admissions\/[0-9a-f]{32}$/.test(path)) {
+        reads += 1;
+        if (reads === 1) throw new TypeError("Failed to fetch");
+        return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+      }
+      if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+      return {};
+    });
+    try {
+      composer.value = PASTED;
+      expect(await runComposerCode(() => undefined)).toBe(false);
+      expect(composer.value).toBe(PASTED);
+      // The 3 s re-ask finds it accepted: the code already ran, so it leaves.
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+      expect(composer.value).toBe("What does this print?");
+      expect(composer.inputs).toBe(1);
+      // Another such run, whose message was edited before the answer came.
+      resetReplReceipts();
+      pendingReplIdentity.value = null;
+      reads = 0;
+      composer.value = PASTED;
+      expect(await runComposerCode(() => undefined)).toBe(false);
+      composer.value = PASTED + "\nAlso, why?";
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+      expect(composer.value).toBe(PASTED + "\nAlso, why?");
+      expect(composer.inputs).toBe(1);
+    } finally {
+      resetReplReceipts();
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes the block out when Check again or a reopen finds it accepted while the first read is still out (P0-2, B2-8)", async () => {
+    vi.useFakeTimers();
+    kernel({ repl_enabled: true });
+    const asks: Array<(id: string) => Promise<unknown>> = [
+      (id) => {
+        recheckReplReceipt("frame-1", id);
+        return vi.advanceTimersByTimeAsync(0);
+      },
+      async () => {
+        currentId.value = "frame-2";
+        await vi.advanceTimersByTimeAsync(3100);
+        currentId.value = "frame-1";
+        await reconcileReplReceipts("frame-1");
+      },
+    ];
+    try {
+      for (const ask of asks) {
+        resetReplReceipts();
+        pendingReplIdentity.value = null;
+        let reads = 0;
+        let posted = "";
+        let loseFirstRead: () => void = () => undefined;
+        setNotebookApi(async (path, init) => {
+          if (String(init?.method || "GET") === "POST") {
+            posted = String(JSON.parse(String(init?.body || "{}")).client_request_id);
+            throw new TypeError("Failed to fetch");
+          }
+          if (/\/kernel\/admissions\/[0-9a-f]{32}$/.test(path)) {
+            reads += 1;
+            if (reads > 1) {
+              return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+            }
+            return new Promise<Record<string, unknown>>((_resolve, reject) => {
+              loseFirstRead = () => reject(new TypeError("Failed to fetch"));
+            });
+          }
+          if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+          return {};
+        });
+        composer.value = PASTED;
+        composer.inputs = 0;
+        const run = runComposerCode(() => undefined);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(composer.value).toBe(PASTED);
+        await ask(posted);
+        expect(pendingReplIdentity.value).toMatchObject({ execution_id: "repl-late", confirmed: true });
+        expect(composer.value).toBe("What does this print?");
+        expect(composer.inputs).toBe(1);
+        // The first read is lost after all; the block that ran stays out.
+        loseFirstRead();
+        expect(await run).toBe(false);
+        expect(composer.value).toBe("What does this print?");
+        expect(composer.inputs).toBe(1);
+      }
+    } finally {
+      resetReplReceipts();
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes the block out once when the first receipt answer finds it accepted (P0-2, B2-8)", async () => {
+    kernel({ repl_enabled: true });
+    setNotebookApi(async (path, init) => {
+      if (String(init?.method || "GET") === "POST") throw Object.assign(new Error("bad gateway"), { status: 502 });
+      if (/\/kernel\/admissions\/[0-9a-f]{32}$/.test(path)) {
+        return { admission_state: "accepted", execution_id: "repl-late", owner: { kind: "user_repl", id: "repl-late" } };
+      }
+      if (path.endsWith("/execution-queue")) return { owner: { execution_id: "repl-late" }, queue: [] };
+      return {};
+    });
+    // Two blocks: letting go twice would show as a second input event, or as
+    // the second block taken out too.
+    const twoBlocks = PASTED + "\nAnd this?\n\n```python\nprint(2 + 2)\n```\n";
+    try {
+      composer.value = twoBlocks;
+      expect(await runComposerCode(() => undefined)).toBe(true);
+      expect(composer.value).toBe(withoutCodeBlock(twoBlocks, composerCodeBlock(twoBlocks)!));
+      expect(composer.value).toContain("print(2 + 2)");
+      expect(composer.value).not.toContain("print(1 + 1)");
+      expect(composer.inputs).toBe(1);
+    } finally {
+      resetReplReceipts();
+    }
   });
 
   it("runs nothing while manual cells are off", async () => {

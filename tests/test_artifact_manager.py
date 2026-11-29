@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import openai4s.server.artifacts as artifacts_mod
 from openai4s.config import Config, LLMConfig, RoadmapFeatureFlags
 from openai4s.host_dispatch import HostDispatcher
 from openai4s.kernel import Kernel
@@ -849,7 +853,8 @@ def test_capture_finalizes_provenance_version_without_duplicating_it(tmp_path):
         filename=source.name,
         content_type="text/plain",
         size_bytes=7,
-        checksum="source",
+        # The real digest: a read is tagged only when the live bytes verify.
+        checksum=hashlib.sha256(b"science").hexdigest(),
         frame_id=harness.frame_id,
         project_id="default",
     )
@@ -947,7 +952,8 @@ def test_explicit_save_merges_provenance_and_capture_into_one_complete_version(
         filename=source.name,
         content_type="text/plain",
         size_bytes=7,
-        checksum="source",
+        # The real digest: a read is tagged only when the live bytes verify.
+        checksum=hashlib.sha256(b"science").hexdigest(),
         frame_id=harness.frame_id,
         project_id="default",
     )
@@ -1844,6 +1850,66 @@ def test_promote_cell_reuses_one_artifact_and_versions_on_change(tmp_path):
     assert len(list((harness.workspace / "promoted").glob("*.md"))) == 1
 
 
+def test_register_file_hands_the_capture_kind_to_the_binder_only_when_classified(
+    tmp_path,
+):
+    """P0-3: the repository's classification reaches CaptureResult.artifacts.
+
+    The reuse-enabled (trusted) path classifies every capture; the default path
+    never reuses another Cell's head and keeps the repository's historical
+    return shape, so no kind is invented there.
+    """
+
+    trusted = ArtifactHarness(tmp_path / "trusted", trusted_delivery=True)
+    path = trusted.workspace / "a.csv"
+    path.write_text("v\n1\n", encoding="utf-8")
+    first = trusted.manager.register_file(
+        trusted.session, path, "cell-1", lambda e: None
+    )
+    reused = trusted.manager.register_file(
+        trusted.session, path, "cell-2", lambda e: None
+    )
+    merged = trusted.manager.register_file(
+        trusted.session, path, "cell-1", lambda e: None
+    )
+    assert (first["capture_kind"], first["version_created"]) == (
+        "version_created",
+        True,
+    )
+    assert reused["version_id"] == first["version_id"]
+    assert (reused["capture_kind"], reused["version_created"]) == (
+        CAPTURE_KIND_HEAD_CHECKSUM_REUSED,
+        False,
+    )
+    assert merged["capture_kind"] == "same_cell_merge"
+    assert merged["version_created"] is False
+
+    default = ArtifactHarness(tmp_path / "default", trusted_delivery=False)
+    path = default.workspace / "a.csv"
+    path.write_text("v\n1\n", encoding="utf-8")
+    plain = default.manager.register_file(
+        default.session, path, "cell-1", lambda e: None
+    )
+    assert "capture_kind" not in plain
+    assert "version_created" not in plain
+
+
+def test_promote_response_never_carries_the_internal_capture_keys(tmp_path):
+    """P0-3 D5: the promote route's frozen shape is unchanged in trusted mode."""
+
+    harness = ArtifactHarness(tmp_path, trusted_delivery=True)
+    cell = {"producing_cell_id": "cell-x", "cell_index": 1, "source": "x = 1"}
+
+    first = harness.manager.promote_cell(harness.session, cell, lambda event: None)
+    again = harness.manager.promote_cell(harness.session, cell, lambda event: None)
+
+    for meta in (first, again):
+        assert meta is not None
+        assert "capture_kind" not in meta
+        assert "version_created" not in meta
+    assert again["version_id"] == first["version_id"]
+
+
 def test_promote_cell_fences_longer_than_backtick_runs_in_output(tmp_path):
     harness = ArtifactHarness(tmp_path)
     # A cell whose output contains a Markdown fence must not break out of the
@@ -2270,6 +2336,131 @@ def test_verified_snapshot_bytes_reads_at_most_its_cap(tmp_path, monkeypatch):
         )
 
 
+#: An ordinary deep results tree: every segment short and legal, 243 in all.
+_DEEP_RELATIVE = "/".join(
+    [
+        "results",
+        "2026-11-28_rnaseq_cohort_A_vs_B",
+        "differential_expression_deseq2",
+        "condition_treated_vs_control",
+        "padj_0.05_lfc_1.0_shrinkage_apeglm",
+        "volcano_plots_by_cell_type_and_timepoint",
+        "replicate_3_seed_42",
+        "final",
+        "volcano_plot_cd4_naive_t_cells_day_14.csv",
+    ]
+)
+
+
+def test_snapshot_file_names_stay_one_directory_entry():
+    """Short names are unchanged; long ones keep the id, a digest and the tail.
+
+    ``{prefix}__{the whole relative path, "/" as "_"}`` ran past NAME_MAX for
+    a deep path, and the snapshot copy failed. Every name that fit the budget
+    is byte-for-byte what it always was.
+    """
+    from openai4s.artifact_restore import SNAPSHOT_NAME_MAX_BYTES, snapshot_file_name
+
+    def legacy(prefix, filename):
+        return f"{prefix}__{re.sub(r'[^A-Za-z0-9._-]+', '_', filename or 'artifact')}"
+
+    prefix = "v-0123456789ab"
+    fits = "a" * (SNAPSHOT_NAME_MAX_BYTES - len(prefix) - 2)
+    for filename in (
+        "result.csv",
+        "out/raw signal [v1].bin",
+        "图表/结果.png",
+        "",
+        None,
+        fits,
+    ):
+        assert snapshot_file_name(prefix, filename) == legacy(prefix, filename)
+    assert len(legacy(prefix, fits).encode("utf-8")) == SNAPSHOT_NAME_MAX_BYTES
+
+    for filename in (fits + "b", _DEEP_RELATIVE, "数据-" * 120 + "最终.csv"):
+        name = snapshot_file_name(prefix, filename)
+        assert len(name.encode("utf-8")) <= SNAPSHOT_NAME_MAX_BYTES
+        assert name.startswith(f"{prefix}__")
+        assert re.fullmatch(r"[A-Za-z0-9._-]+", name), name
+    deep = snapshot_file_name(prefix, _DEEP_RELATIVE)
+    assert deep.endswith("_volcano_plot_cd4_naive_t_cells_day_14.csv")
+    # Two long paths that end alike are still two names.
+    other = snapshot_file_name(prefix, "other/" + _DEEP_RELATIVE)
+    assert other != deep and other[-60:] == deep[-60:]
+    assert snapshot_file_name(prefix, _DEEP_RELATIVE) == deep  # deterministic
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_a_deep_relative_path_is_captured_with_a_snapshot(tmp_path, trusted):
+    """Default capture copies after recording, trusted capture freezes first.
+
+    Both named the copy after the whole relative path, so a 243-character
+    one never got a snapshot: by default the failed copy was swallowed and
+    the version kept ``snapshot_path`` NULL; trusted capture refused the
+    file outright.
+    """
+    from openai4s.artifact_restore import SNAPSHOT_NAME_MAX_BYTES
+
+    harness = ArtifactHarness(tmp_path, trusted_delivery=trusted)
+    path = harness.workspace / _DEEP_RELATIVE
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"gene,lfc\nA,1\n")
+
+    record = harness.manager.register_file(
+        harness.session, path, "cell-1", lambda _event: None
+    )
+
+    snapshot = Path(harness.store.version_meta(record["version_id"])["snapshot_path"])
+    assert snapshot.parent == harness.manager.versions_dir()
+    assert len(snapshot.name.encode("utf-8")) <= SNAPSHOT_NAME_MAX_BYTES
+    assert snapshot.name.endswith("_volcano_plot_cd4_naive_t_cells_day_14.csv")
+    assert snapshot.read_bytes() == b"gene,lfc\nA,1\n"
+
+
+def test_protect_latest_backfills_a_deep_path_and_a_failed_copy_is_reported(
+    tmp_path, monkeypatch
+):
+    """The backfill names its copy the same way, and a failure is not silent.
+
+    A version left without a snapshot (an older row, a copy that failed) is
+    backfilled from its live file before a later Cell can overwrite it. That
+    copy used the same over-long name and failed the same way, every time,
+    behind a bare ``pass``; a failure now leaves a diagnostic for the
+    operator.
+    """
+    from openai4s.server import artifacts as artifacts_module
+
+    harness = ArtifactHarness(tmp_path)
+    path = harness.workspace / _DEEP_RELATIVE
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"gene,lfc\nA,1\n")
+    record = harness.manager.register_file(
+        harness.session, path, "cell-1", lambda _event: None
+    )
+    Path(harness.store.version_meta(record["version_id"])["snapshot_path"]).unlink()
+    harness.store._conn.execute(  # noqa: SLF001 - a version without a snapshot
+        "UPDATE artifact_versions SET snapshot_path=NULL WHERE version_id=?",
+        (record["version_id"],),
+    )
+    harness.store._conn.commit()  # noqa: SLF001
+
+    harness.manager.protect_latest(harness.session)
+
+    backfilled = harness.store.version_meta(record["version_id"])["snapshot_path"]
+    assert backfilled and Path(backfilled).read_bytes() == b"gene,lfc\nA,1\n"
+
+    reported: list[tuple[type, str]] = []
+    monkeypatch.setattr(
+        artifacts_module,
+        "record_diagnostic",
+        lambda error, *, surface: reported.append((type(error), surface)),
+    )
+    harness.manager.write_version_snapshot(
+        "v-missing-source", "gone.csv", src_path=harness.workspace / "gone.csv"
+    )
+    assert reported == [(FileNotFoundError, "artifacts:version_snapshot")]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="mkfifo and mode bits are POSIX")
 def test_snapshot_survives_the_file_types_a_cell_can_leave_behind(
     tmp_path, monkeypatch
@@ -2364,6 +2555,216 @@ def test_the_content_digest_is_paid_only_where_the_ctime_can_lag(tmp_path, monke
     first = harness.manager.snapshot(harness.workspace)[str(path)]
     second = harness.manager.snapshot(harness.workspace)[str(path)]
     assert first == second
+
+
+# Review finding C-8: the live-digest memo trusts a file's ctime only on a
+# filesystem whose kernel owns it. These pin the lookup that decides that.
+
+
+@pytest.fixture
+def fresh_mount_tables():
+    """Read the per-process mount tables again, before and after the test.
+
+    A synthetic table left in the cache would classify every later test's
+    files, the capture snapshot's overlay check included.
+    """
+
+    artifacts_mod._mount_table.cache_clear()
+    artifacts_mod._darwin_mount_table.cache_clear()
+    yield
+    artifacts_mod._mount_table.cache_clear()
+    artifacts_mod._darwin_mount_table.cache_clear()
+
+
+def _file_in(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "series.csv"
+    path.write_bytes(b"t,y\n0,1\n")
+    real = os.path.realpath(path)
+    return real, os.stat(real).st_dev
+
+
+def test_darwin_mount_listing_parses_to_longest_mount_point_first():
+    listing = "\n".join(
+        [
+            "/dev/disk5s2s1 on / (apfs, sealed, local, read-only, journaled)",
+            "devfs on /dev (devfs, local, nobrowse)",
+            "/dev/disk5s1 on /System/Volumes/Data (apfs, local, journaled, nobrowse)",
+            "map auto_home on /System/Volumes/Data/home (autofs, automounted)",
+            "/dev/disk4s1 on /Volumes/USB STICK (msdos, local, nodev, nosuid)",
+            "/dev/disk6s1 on /Volumes/EXFAT (exfat, local, nodev, nosuid)",
+            "/dev/disk7s2 on /Volumes/Old Mac (hfs, local, journaled)",
+            "/dev/disk8s1 on /Volumes/Disk (2) (apfs, local, journaled)",
+            "//guest@nas/Notes on Disk on /Volumes/Notes on Disk (smbfs, nodev)",
+            "",
+            "this line is garbage",
+            "/dev/disk9s1 on relative/point (apfs, local)",
+            "/dev/disk9s2 on /no/options/parenthesis apfs",
+            "/dev/disk9s3 on /unclosed (apfs, local",
+        ]
+    )
+
+    assert artifacts_mod._parse_darwin_mounts(listing) == (
+        ("/System/Volumes/Data/home", "autofs"),
+        ("/Volumes/Notes on Disk", "smbfs"),
+        ("/System/Volumes/Data", "apfs"),
+        ("/Volumes/USB STICK", "msdos"),
+        ("/Volumes/Disk (2)", "apfs"),
+        ("/Volumes/Old Mac", "hfs"),
+        ("/Volumes/EXFAT", "exfat"),
+        ("/dev", "devfs"),
+        ("/", "apfs"),
+    )
+    assert artifacts_mod._parse_darwin_mounts("") == ()
+
+
+def test_darwin_mount_table_runs_mount_by_absolute_path_and_never_a_shell(
+    monkeypatch, fresh_mount_tables
+):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(
+            stdout=b"/dev/disk1s1 on / (apfs, local)\n"
+            b"/dev/disk4s1 on /Volumes/USB STICK (msdos, local, nodev)\n"
+        )
+
+    monkeypatch.setattr(artifacts_mod.subprocess, "run", run)
+    monkeypatch.setattr(artifacts_mod.sys, "platform", "darwin")
+    expected = (("/Volumes/USB STICK", "msdos"), ("/", "apfs"))
+
+    assert artifacts_mod._darwin_mount_table() == expected
+    assert artifacts_mod._darwin_mount_table() == expected
+    assert len(calls) == 1, "read once per process"
+    argv, kwargs = calls[0]
+    assert argv == ["/sbin/mount"]
+    assert not kwargs.get("shell")
+    assert 0 < kwargs["timeout"] <= 5
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    # The daemon's environment, with its credentials, stays out of mount(8).
+    assert kwargs["env"] == {"PATH": "/usr/bin:/bin"}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        FileNotFoundError("/sbin/mount"),
+        subprocess.TimeoutExpired(["/sbin/mount"], 5),
+        subprocess.CalledProcessError(1, ["/sbin/mount"]),
+    ],
+    ids=["missing", "slow", "failed"],
+)
+def test_a_failed_darwin_mount_listing_classifies_nothing(
+    failure, tmp_path, monkeypatch, fresh_mount_tables
+):
+    def run(argv, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(artifacts_mod.subprocess, "run", run)
+    monkeypatch.setattr(artifacts_mod.sys, "platform", "darwin")
+    real, device = _file_in(tmp_path / "workspace")
+
+    assert artifacts_mod._darwin_mount_table() == ()
+    assert artifacts_mod.ctime_is_kernel_owned(real, device) is False
+
+
+def test_darwin_classification_takes_the_mount_on_the_files_own_device(
+    tmp_path, monkeypatch
+):
+    root = Path(os.path.realpath(tmp_path)) / "root"
+    table = artifacts_mod._parse_darwin_mounts(
+        "\n".join(
+            [
+                f"/dev/disk1s1 on {root} (apfs, local, journaled)",
+                f"/dev/disk4s1 on {root}/Volumes/USB STICK (msdos, local, nodev)",
+                f"/dev/disk6s1 on {root}/Volumes/EXFAT (exfat, local, nodev)",
+                f"/dev/disk7s2 on {root}/Volumes/Old Mac (hfs, local, journaled)",
+            ]
+        )
+    )
+    monkeypatch.setattr(artifacts_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(artifacts_mod, "_darwin_mount_table", lambda: table)
+
+    def owned(*parts):
+        return artifacts_mod.ctime_is_kernel_owned(*_file_in(root.joinpath(*parts)))
+
+    assert owned("Volumes", "USB STICK", "ws") is False
+    assert owned("Volumes", "EXFAT") is False
+    assert owned("Volumes", "Old Mac") is True
+    assert owned("ws") is True
+    # A longer name is not inside the mount: its parent's type applies.
+    assert owned("Volumes", "USB STICKY") is True
+    real, device = _file_in(root / "ws")
+    # A table read before this volume was mounted names the parent mount,
+    # whose device is not the file's: unknown, never the parent's type.
+    assert artifacts_mod.ctime_is_kernel_owned(real, device + 1) is False
+    assert artifacts_mod.ctime_is_kernel_owned(*_file_in(tmp_path / "out")) is False
+
+
+def test_linux_classification_reads_proc_mounts(
+    tmp_path, monkeypatch, fresh_mount_tables
+):
+    """vfat, exfat and overlay hash every read; ext4 may keep a digest."""
+
+    names = ("vfat", "ex fat", "ext 4", "overlay", "stacked")
+    base = Path(os.path.realpath(tmp_path))
+    points = {name: base / name for name in names}
+    rows = [
+        ("/dev/sdb1", "vfat", "vfat"),
+        ("/dev/sdc1", "ex fat", "exfat"),
+        ("/dev/sda1", "ext 4", "ext4"),
+        ("overlay", "overlay", "overlay"),
+        # A later mount on the same point covers the earlier one.
+        ("/dev/sdd1", "stacked", "ext4"),
+        ("/dev/sde1", "stacked", "vfat"),
+    ]
+
+    def escaped(name):
+        # /proc/mounts writes a space in a mount point as \040.
+        return str(points[name]).replace(" ", "\\040")
+
+    proc_mounts = "".join(
+        f"{device} {escaped(name)} {fstype} rw,relatime 0 0\n"
+        for device, name, fstype in rows
+    )
+    real_open = open
+
+    def fake_open(file, *args, **kwargs):
+        if file == "/proc/mounts":
+            return io.StringIO(proc_mounts)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts_mod, "open", fake_open, raising=False)
+    monkeypatch.setattr(artifacts_mod.sys, "platform", "linux")
+    verdicts = {
+        name: artifacts_mod.ctime_is_kernel_owned(*_file_in(points[name]))
+        for name in names
+    }
+
+    assert verdicts == {
+        "vfat": False,
+        "ex fat": False,
+        "ext 4": True,
+        "overlay": False,
+        "stacked": False,
+    }
+    real, device = _file_in(points["ext 4"])
+    assert artifacts_mod.ctime_is_kernel_owned(real, device + 1) is False
+    assert artifacts_mod.ctime_is_kernel_owned(*_file_in(tmp_path / "out")) is False
+
+
+@pytest.mark.parametrize("platform", ["win32", "freebsd14", "cygwin"])
+def test_other_platforms_never_vouch_for_a_ctime(platform, tmp_path, monkeypatch):
+    monkeypatch.setattr(artifacts_mod.sys, "platform", platform)
+
+    assert artifacts_mod._platform_mounts() == ((), frozenset())
+    assert artifacts_mod.ctime_is_kernel_owned(*_file_in(tmp_path)) is False
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads this Mac's mount(8)")
+def test_this_macs_mount_listing_names_an_apfs_root(fresh_mount_tables):
+    assert ("/", "apfs") in artifacts_mod._darwin_mount_table()
 
 
 def test_a_background_cell_s_files_are_captured_when_it_finishes(tmp_path):

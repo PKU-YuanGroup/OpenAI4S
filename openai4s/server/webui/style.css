@@ -2797,6 +2797,9 @@ html[data-theme="dark"] .art:hover{box-shadow:none}
 .run-card .run-title{font:400 22px/1.25 var(--serif);letter-spacing:-.01em}
 .run-card .run-badge{padding:0;border-radius:0;background:transparent;color:var(--text-200);font-size:13px;font-weight:500}
 .run-card .run-badge .run-dot,.d-run .d-run-dot{width:10px;height:10px;border:1.5px solid var(--text-000);border-right-color:transparent;border-radius:50%;background:transparent;box-sizing:border-box;animation:spin 1s linear infinite}
+/* a running turn blocked on an approval request: not a spinner, a call to act (as the sidebar's .s-badge.run.approval) */
+.run-card .run-badge.approval{color:var(--warn-text)}
+.run-card .run-badge.approval .run-dot{border:0;background:var(--warn);animation:none}
 .dash-grid{gap:48px;padding:48px 0 0;background:var(--bg-100);box-shadow:0 0 0 100vmax var(--bg-100);clip-path:inset(0 -100vmax -100vmax)}
 .dash-col{gap:16px}
 .dash-col.sessions{order:-1;gap:16px}

@@ -875,6 +875,8 @@ _CAPTURE_RESERVATION = "resv-contractcapture000000001"
 #: NV-01: a plain-message submission receipt the capture holds, in the route's
 #: own shape (32 lowercase hex), so its GET is recorded answering a held key.
 _CAPTURE_CLIENT_REQUEST_ID = "c0ffee00c0ffee00c0ffee00c0ffee01"
+#: P0-2: the same for a manual Notebook Cell's receipt.
+_CAPTURE_REPL_CLIENT_REQUEST_ID = "c0ffee00c0ffee00c0ffee00c0ffee02"
 #: Fixed, so the resolved decision is byte-identical across runs.
 _CAPTURE_DECISION_ID = "dec-contractcapture0001"
 #: A connector row for the toggle route to find. Never spawned: enabling it
@@ -1333,6 +1335,20 @@ def _drive_session_surface(
         ),
         daemon_instance=runner._owner_instance_id,
     )
+    # And a claimed manual Cell receipt (P0-2), for the same reason.
+    from openai4s.storage import repl_admissions as repl_receipts
+
+    store.repl_admissions.claim(
+        root_frame_id=frame_id,
+        initiator="",
+        client_request_id=_CAPTURE_REPL_CLIENT_REQUEST_ID,
+        request_digest=repl_receipts.request_digest(
+            code="capture receipt", language="python"
+        ),
+        language="python",
+        branch_id=store.active_session_branch(frame_id),
+        daemon_instance=runner._owner_instance_id,
+    )
 
     # Two real coordinator tickets, so the execution projections describe a
     # session that is genuinely busy.
@@ -1442,6 +1458,10 @@ def _drive_session_surface(
         (
             r"/frames/([^/]+)/message-admissions/([^/]+)",
             f"{base}/message-admissions/{_CAPTURE_CLIENT_REQUEST_ID}",
+        ),
+        (
+            r"/frames/([^/]+)/kernel/admissions/([^/]+)",
+            f"{base}/kernel/admissions/{_CAPTURE_REPL_CLIENT_REQUEST_ID}",
         ),
         (r"/artifacts/([^/]+)/renderer", f"/artifacts/{artifact_id}/renderer"),
         (

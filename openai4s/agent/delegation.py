@@ -1937,6 +1937,7 @@ class DelegationRunner:
             store=self.store,
             child_frame_id=child_frame_id,
             root_frame_id=self.parent_frame_id,
+            data_dir=self.cfg.data_dir,
         )
         child.artifact_refs = refs
         return refs

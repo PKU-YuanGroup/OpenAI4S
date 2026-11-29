@@ -219,6 +219,71 @@ def _ref(name, version, **extra):
     return {"display_name": name, "version_id": version, **extra}
 
 
+def test_cell_metadata_lists_bound_read_versions_and_unlinked_reads(tmp_path):
+    """P0-3 D7: a Python and an R export say which reads were bound.
+
+    ``files_read`` stays the observed set. ``read_versions`` is what the
+    Cell's own edges bind; ``unlinked_reads`` is the rest. An edge another
+    Cell recorded onto the same output is not this Cell's evidence.
+    """
+
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default")
+
+    def version(name, payload, cell, inputs=None):
+        live = config.data_dir / name
+        live.write_bytes(payload)
+        return store.record_cell_artifact(
+            path=str(live),
+            filename=name,
+            content_type="text/csv",
+            size_bytes=len(payload),
+            checksum=hashlib.sha256(payload).hexdigest(),
+            producing_cell_id=cell,
+            frame_id=root,
+            input_version_ids=inputs,
+        )["version_id"]
+
+    table = version("table.csv", b"v\n1\n", "cell-r")
+    derived = version("table.json", b"{}", "cell-py", inputs=[table])
+    store.add_lineage_edge(
+        input_version_id=version("other.csv", b"o\n", "cell-other"),
+        output_version_id=derived,
+        producing_cell_id="cell-other",
+        frame_id=root,
+    )
+    for index, (cell, language, reads, writes) in enumerate(
+        (
+            ("cell-r", "r", ["in.csv"], ["table.csv"]),
+            ("cell-py", "python", ["table.csv", "notes.txt"], ["table.json"]),
+        ),
+        1,
+    ):
+        store.log_cell(
+            frame_id=root,
+            root_frame_id=root,
+            code=f"step_{index}()",
+            result={"id": cell, "stdout": "", "stderr": "", "error": None},
+            cell_index=index,
+            kernel_id=language,
+            language=language,
+            files_read=reads,
+            files_written=writes,
+        )
+
+    service = NotebookExportService(store)
+    python = service.notebook(root, "python")["cells"][0]["metadata"]["openai4s"]
+    r_cell = service.notebook(root, "r")["cells"][0]["metadata"]["openai4s"]
+    store.close()
+
+    assert python["files_read"] == ["table.csv", "notes.txt"]
+    assert python["read_versions"] == [{"version_id": table, "filename": "table.csv"}]
+    assert python["unlinked_reads"] == ["notes.txt"]
+    assert r_cell["files_read"] == ["in.csv"]
+    assert r_cell["read_versions"] == []
+    assert r_cell["unlinked_reads"] == ["in.csv"]
+
+
 def test_markdown_names_the_versions_the_real_store_recorded(tmp_path):
     """The production row shape, not a shape this test invented."""
     _config, store = _real_store(tmp_path)

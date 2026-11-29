@@ -352,3 +352,108 @@ describe("read failures that a retry cannot change", () => {
     setArtifactsFetch(null);
   });
 });
+
+// P1-2: an exact version that exists but whose snapshot is gone or corrupt is
+// a 404 like an unknown one; only the body's code tells them apart.
+describe("an exact version whose snapshot is unavailable", () => {
+  const unavailable = () =>
+    new Response(
+      JSON.stringify({ error: "artifact version snapshot is unavailable", code: "artifact_version_unavailable", status: 404 }),
+      { status: 404, headers: { "content-type": "application/json; charset=utf-8" } },
+    );
+
+  it("says so, offers no retry, and is told apart from a plain 404", async () => {
+    const { filesT, readFailureText, readRetryHelps } = await import("./copy");
+    const { isSnapshotUnavailable } = await import("./api");
+    setArtifactsFetch(async () => unavailable());
+    const error = await fetchArtifactText("/api/v1/artifacts/versions/v-1").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(404);
+    expect(isSnapshotUnavailable(error)).toBe(true);
+    expect(readFailureText(error)).toBe(filesT("files.version.snapshotUnavailable"));
+    expect(readRetryHelps(error)).toBe(false);
+
+    setArtifactsFetch(async () =>
+      new Response(JSON.stringify({ error: "artifact not found", code: "not_found" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const missing = await readArtifactBytes("/api/v1/artifacts/versions/v-2").catch((e: unknown) => e);
+    expect(isSnapshotUnavailable(missing)).toBe(false);
+    expect(readFailureText(missing)).toBe(filesT("viewer.read.failedStatus", 404));
+    expect(readRetryHelps(missing)).toBe(true);
+  });
+
+  // A large read the daemon could not stage (full data volume, no free
+  // descriptor) says nothing about the snapshot: Retry stays (review E-1).
+  it("keeps Retry for a read the daemon could not stage (503)", async () => {
+    const { filesT, readFailureText, readRetryHelps } = await import("./copy");
+    const { exactSnapshotGone, isSnapshotUnavailable } = await import("./api");
+    setArtifactsFetch(async () =>
+      new Response(
+        JSON.stringify({ error: "artifact version could not be prepared for reading", code: "artifact_read_staging_failed", status: 503 }),
+        { status: 503, headers: { "content-type": "application/json; charset=utf-8" } },
+      ),
+    );
+    const error = await readArtifactBytes("/api/v1/artifacts/versions/v-big").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(503);
+    expect((error as ApiError).code).toBe("artifact_read_staging_failed");
+    expect(isSnapshotUnavailable(error)).toBe(false);
+    expect(readRetryHelps(error)).toBe(true);
+    expect(readFailureText(error)).toBe(filesT("viewer.read.failedStatus", 503));
+    // The probe an <img> failure asks (Notebook figures) does not call it gone.
+    await expect(exactSnapshotGone("/api/v1/artifacts/versions/v-big")).resolves.toBe(false);
+  });
+
+  it("reads only a small JSON error body, and cancels any other unread", async () => {
+    const { isSnapshotUnavailable, responseError } = await import("./api");
+    let cancelled = 0;
+    const big = JSON.stringify({ code: "artifact_version_unavailable", padding: "x".repeat(20000) });
+    const large = new Response(streamed([encoded(big)], { onCancel: () => (cancelled += 1) }), {
+      status: 404,
+      headers: { "content-type": "application/json", "content-length": String(big.length) },
+    });
+    expect(isSnapshotUnavailable(await responseError(large))).toBe(false);
+    const html = new Response(streamed([encoded("<h1>gateway</h1>")], { onCancel: () => (cancelled += 1) }), {
+      status: 404,
+      headers: { "content-type": "text/html" },
+    });
+    expect(isSnapshotUnavailable(await responseError(html))).toBe(false);
+    expect(cancelled).toBe(2);
+    const garbled = new Response("{not json", {
+      status: 404,
+      headers: { "content-type": "application/json", "content-length": "9" },
+    });
+    expect(isSnapshotUnavailable(await responseError(garbled))).toBe(false);
+    // A body's own `status` field (a domain state, say) never replaces the
+    // status line a byte read answered with.
+    const domain = new Response(JSON.stringify({ error: "x", code: "c", status: "failed" }), {
+      status: 409,
+      headers: { "content-type": "application/json" },
+    });
+    const error = await responseError(domain);
+    expect([error.status, error.code]).toEqual([409, "c"]);
+  });
+
+  it("lets an image that failed ask why, without downloading a version that works", async () => {
+    const { exactSnapshotGone } = await import("./api");
+    let cancelled = 0;
+    setArtifactsFetch(async (url) =>
+      url.endsWith("/gone")
+        ? unavailable()
+        : new Response(streamed([new Uint8Array(4096)], { onCancel: () => (cancelled += 1) }), {
+            headers: { "content-length": "4096", "content-type": "image/png" },
+          }),
+    );
+    expect(await exactSnapshotGone("/api/v1/artifacts/versions/gone")).toBe(true);
+    expect(await exactSnapshotGone("/api/v1/artifacts/versions/fine")).toBe(false);
+    // Refused at its declared length: the working image's body is never read.
+    expect(cancelled).toBe(1);
+    setArtifactsFetch(async () => {
+      throw new TypeError("network down");
+    });
+    expect(await exactSnapshotGone("/api/v1/artifacts/versions/offline")).toBe(false);
+  });
+});

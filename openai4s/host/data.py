@@ -15,7 +15,9 @@ import re
 import shutil
 import stat
 import threading
+import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Protocol
 
@@ -24,8 +26,10 @@ from openai4s.artifact_restore import (
     ArtifactRestoreDenied,
     ArtifactRestoreRefused,
     ArtifactRestoreService,
+    snapshot_file_name,
     trusted_snapshot_roots,
 )
+from openai4s.storage.artifacts import same_file_path
 
 
 class HostDataStore(Protocol):
@@ -458,6 +462,8 @@ class HostDataService:
         self._restore_lock = threading.RLock()
         self._artifact_stage_lock = threading.RLock()
         self._artifact_stage_versions: dict[str, str] = {}
+        self._live_digest_lock = threading.Lock()
+        self._live_digests: OrderedDict[tuple[Any, ...], str] = OrderedDict()
 
     def _store(self) -> HostDataStore:
         source = self._store_source
@@ -1489,9 +1495,10 @@ class HostDataService:
         # takes the kernel's copy fast path, so the second read costs I/O, not
         # memory.
         version_stub = uuid.uuid4().hex[:12]
-        safe_filename = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "artifact")
         config = self._config()
-        destination = config.artifacts_dir / f"v-{version_stub}__{safe_filename}"
+        destination = config.artifacts_dir / snapshot_file_name(
+            f"v-{version_stub}", filename
+        )
         trusted_delivery = self._trusted_delivery_enabled()
         if trusted_delivery:
             checksum, size_bytes = self._freeze_snapshot(source, destination)
@@ -1798,9 +1805,127 @@ class HostDataService:
         project_id = scope.get("project_id")
         if not root_frame_id or not project_id:
             return None
-        return self._store().version_for_path(
+        version_id = self._store().version_for_path(
             path, root_frame_id=str(root_frame_id), project_id=str(project_id)
         )
+        if not version_id:
+            return None
+        return self._verified_path_version(path, str(version_id))
+
+    def _verified_path_version(self, path: str, version_id: str) -> str | None:
+        """P0-3: a live path is ``version_id`` only while it holds its bytes.
+
+        ``version_for_path`` says which version was last recorded at a path,
+        not what the path holds now. After a checkpoint revert the file holds
+        V1's bytes while V2 is still the newest row, and every read of it was
+        tagged V2, so a later write recorded an edge from a version nobody
+        read. An immutable snapshot is its version's bytes by construction and
+        stays exact. A live file must hash to the version's checksum through
+        the Notebook binder's bounded, non-following, non-blocking read, or the
+        read is untagged: unlinked, never attributed by path alone. Files over
+        the binder's per-file ceiling are unlinked too; this runs on every
+        read-mode ``open`` of a tracked path, so it may not read without bound.
+        """
+
+        meta = self._store().version_meta(version_id)
+        if not isinstance(meta, dict):
+            return None
+        snapshot_path = str(meta.get("snapshot_path") or "")
+        # The worker sends ``os.path.realpath`` of what it opened; the row keeps
+        # the data directory's own spelling. Compare the physical file, or a
+        # symlinked data directory sends every snapshot read to the live hash
+        # and its ceiling, and a large ``host.artifact_path`` read loses its
+        # tag. A snapshot is a regular file, so its basename survives the
+        # realpath: a live read with another name never pays for one.
+        if snapshot_path and (
+            snapshot_path == str(path)
+            or (
+                os.path.isabs(str(path))
+                and os.path.normcase(os.path.basename(snapshot_path))
+                == os.path.normcase(os.path.basename(str(path)))
+                and same_file_path(snapshot_path, str(path))
+            )
+        ):
+            return version_id
+        expected = str(meta.get("checksum") or "")
+        if not expected or not os.path.isabs(str(path)):
+            return None
+        digest = self._live_digest(str(path), version_id)
+        return version_id if digest is not None and digest == expected else None
+
+    #: Live digests kept per session (review finding C-3), least recent first out.
+    _LIVE_DIGEST_MEMO_ENTRIES = 256
+    #: A digest is kept only once its file's last change is this old. Within
+    #: one filesystem timestamp tick (a Linux jiffy, the 1-2 s of HFS+ or FAT)
+    #: a same-size rewrite can leave the whole identity unchanged.
+    _LIVE_DIGEST_SETTLE_NS = 2_000_000_000
+
+    def _live_digest(self, path: str, version_id: str) -> str | None:
+        """The bounded digest of a live file, hashed once while it is unchanged.
+
+        Every read-mode ``open`` of a tracked path lands here, so without a
+        memo N opens of one unchanged file cost N hashes of up to 8 MiB. The
+        key is the capture snapshot's own change authority -- device, inode,
+        size, mtime and the kernel-owned ctime -- plus the version asked about.
+        Where ctime is not that authority the file is hashed on every read as
+        before: WSL, overlayfs and the override that
+        ``ArtifactManager._content_fingerprints_required`` names, and every
+        filesystem ``ctime_is_kernel_owned`` does not vouch for (review finding
+        C-8: macOS reports a FAT mtime as the ctime, so a same-size rewrite
+        whose mtime was put back kept the whole key). So is a file too recently
+        changed for a rewrite to be sure to move its ctime. A hash that raced a
+        change is never kept.
+        """
+
+        from openai4s.server.artifacts import ArtifactManager, ctime_is_kernel_owned
+        from openai4s.server.notebook_lineage import (
+            MAX_VERIFIED_READ_FILE_BYTES,
+            verified_file_digest,
+        )
+
+        try:
+            status = os.stat(path, follow_symlinks=False)
+        except (OSError, ValueError):
+            return None
+        if (
+            not stat.S_ISREG(status.st_mode)
+            or int(status.st_size) > MAX_VERIFIED_READ_FILE_BYTES
+        ):
+            return None
+        real = os.path.realpath(path)
+        if ArtifactManager._content_fingerprints_required(
+            Path(real)
+        ) or not ctime_is_kernel_owned(real, int(status.st_dev)):
+            digest, _reason, _spent = verified_file_digest(
+                path, max_bytes=MAX_VERIFIED_READ_FILE_BYTES
+            )
+            return digest
+        identity = (
+            int(status.st_dev),
+            int(status.st_ino),
+            int(status.st_size),
+            int(status.st_mtime_ns),
+            int(status.st_ctime_ns),
+        )
+        key = (real, *identity, version_id)
+        with self._live_digest_lock:
+            digest = self._live_digests.get(key)
+            if digest is not None:
+                self._live_digests.move_to_end(key)
+                return digest
+        settled = time.time_ns() - identity[4] >= self._LIVE_DIGEST_SETTLE_NS
+        # ``expected`` pins the hash to exactly this identity: a file replaced
+        # or rewritten since the stat, or while it is read, gives no digest.
+        digest, _reason, _spent = verified_file_digest(
+            path, max_bytes=MAX_VERIFIED_READ_FILE_BYTES, expected=identity
+        )
+        if digest is not None and settled:
+            with self._live_digest_lock:
+                self._live_digests[key] = digest
+                self._live_digests.move_to_end(key)
+                while len(self._live_digests) > self._LIVE_DIGEST_MEMO_ENTRIES:
+                    self._live_digests.popitem(last=False)
+        return digest
 
     #: How much of a file is read at a time when checksumming it.
     _DIGEST_CHUNK = 1024 * 1024
@@ -1872,13 +1997,9 @@ class HostDataService:
         try:
             if trusted_delivery:
                 config = self._config()
-                safe_filename = re.sub(
-                    r"[^A-Za-z0-9._-]+",
-                    "_",
+                snapshot = config.artifacts_dir / snapshot_file_name(
+                    f"v-{uuid.uuid4().hex[:12]}",
                     str(spec.get("filename") or output.name or "artifact"),
-                )
-                snapshot = (
-                    config.artifacts_dir / f"v-{uuid.uuid4().hex[:12]}__{safe_filename}"
                 )
                 checksum, size_bytes = self._freeze_snapshot(output, snapshot)
             else:

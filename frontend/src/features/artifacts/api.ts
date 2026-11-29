@@ -396,6 +396,72 @@ function identityEncoding(response: Response): boolean {
   return encoding === "" || encoding === "identity";
 }
 
+/** The code an exact version answers with when its saved bytes are gone or corrupt. */
+export const SNAPSHOT_UNAVAILABLE = "artifact_version_unavailable";
+
+/** Only a small JSON envelope is read for its reason; anything else is cancelled unread. */
+const ERROR_BODY_MAX_BYTES = 16 * 1024;
+
+/** At most `limit` bytes of a body as text, or null past it (the rest is cancelled). */
+async function boundedText(response: Response, limit: number): Promise<string | null> {
+  const body = response.body;
+  if (!body || typeof body.getReader !== "function") {
+    // A minimal response object: read whole only when its length is known small.
+    const declared = parseContentLength(response);
+    return declared !== null && declared <= limit && typeof response.text === "function"
+      ? await response.text()
+      : null;
+  }
+  const reader = body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await cancelReader(reader);
+      return null;
+    }
+    parts.push(value.slice());
+  }
+  return new TextDecoder().decode(concatBytes(parts, total));
+}
+
+/**
+ * The ApiError for a failed byte read. A status alone cannot say that an
+ * exact version exists but its snapshot does not (P1-2: both are 404), so a
+ * small JSON error body is read for its `code`; any other body is cancelled.
+ */
+export async function responseError(response: Response): Promise<ApiError> {
+  const headers = response.headers as Headers | undefined;
+  const type = typeof headers?.get === "function" ? String(headers.get("content-type") || "") : "";
+  let body: unknown = null;
+  if (/^application\/json\b/i.test(type)) {
+    try {
+      const text = await boundedText(response, ERROR_BODY_MAX_BYTES);
+      body = text === null ? null : JSON.parse(text);
+    } catch {
+      body = null;
+    }
+  } else {
+    try {
+      await response.body?.cancel();
+    } catch {
+      /* already closed */
+    }
+  }
+  const error = new ApiError(body, response.status);
+  // The body lends its code and message; the status line stays the status.
+  error.status = response.status;
+  return error;
+}
+
+/** True for an exact version whose snapshot the server could not serve. */
+export function isSnapshotUnavailable(error: unknown): boolean {
+  return error instanceof ApiError && error.code === SNAPSHOT_UNAVAILABLE;
+}
+
 async function cancelReader(
   reader: ReadableStreamDefaultReader<Uint8Array> | null,
 ): Promise<void> {
@@ -477,15 +543,9 @@ async function readArtifactText(
       // as a failed read with whatever detail it has.
       throw error;
     }
-    // The HTTP status is checked before any body byte is interpreted.
-    if (!response.ok) {
-      try {
-        await response.body?.cancel();
-      } catch {
-        /* already closed */
-      }
-      throw new ApiError(null, response.status);
-    }
+    // The HTTP status is checked before any body byte is interpreted; only a
+    // small JSON error envelope is read, for its reason code.
+    if (!response.ok) throw await responseError(response);
     const declared = parseContentLength(response);
     if (!prefix && declared !== null && declared > maxBytes) {
       // Trusted headers may only reject early; the streamed count below still
@@ -645,6 +705,21 @@ export function readArtifactBytes(
   options: ArtifactReadOptions = {},
 ): Promise<Uint8Array> {
   return readArtifactText(url, options, false, true).then((read) => read.raw ?? new Uint8Array());
+}
+
+/**
+ * Whether an exact-version URL answers that its snapshot is unavailable, for
+ * an element (`<img>`) that cannot say why its load failed. The one-byte
+ * budget refuses a 200 at its headers, so a version that works is not
+ * downloaded a second time.
+ */
+export async function exactSnapshotGone(url: string): Promise<boolean> {
+  try {
+    await readArtifactBytes(url, { maxBytes: 1 });
+  } catch (error) {
+    return isSnapshotUnavailable(error);
+  }
+  return false;
 }
 
 const previewObjectUrls = new Map<Element, Set<string>>();

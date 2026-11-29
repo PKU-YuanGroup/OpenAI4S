@@ -21,7 +21,13 @@ function cellFields(row: Record<string, unknown>): void {
   textFields(row, ["kind", "source", "language", "environment", "exit_status", "status", "kernel_id", "frame_id", "frame_kind", "producing_cell_id", "capture_kind", "observation_id", "version_id", "at"]);
   if (row.cell_recorded != null && typeof row.cell_recorded !== "boolean") fail();
   if (row.cell_index != null && !(typeof row.cell_index === "number" && Number.isFinite(row.cell_index)) && typeof row.cell_index !== "string") fail();
-  for (const key of ["files_read", "files_written", "inputs"]) if (key in row) strings(row[key]);
+  for (const key of ["files_read", "files_written", "inputs", "unlinked_reads"]) if (key in row) strings(row[key]);
+  // P0-3: a bound read names its exact version; the filename may be unknown.
+  if ("read_versions" in row) for (const item of list(row.read_versions)) {
+    const version = record(item);
+    if (typeof version.version_id !== "string" || !version.version_id) fail();
+    textFields(version, ["filename"]);
+  }
 }
 
 export function validateLineage(value: unknown, target: ArtifactRow): LineagePayload {

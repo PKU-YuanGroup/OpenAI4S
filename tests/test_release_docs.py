@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import ast
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -106,6 +108,7 @@ def test_concrete_version_examples_match_the_tree_or_are_placeholders():
         r"verify_release_tag\.py v(\d+\.\d+\.\d+)",
         r"release_pipeline\.py --version (\d+\.\d+\.\d+)",
         r"openai4s-(\d+\.\d+\.\d+)-evidence\.zip",
+        r"OpenAI4S-(\d+\.\d+\.\d+)-windows-",
     )
     stale = [
         match.group(0)
@@ -117,6 +120,302 @@ def test_concrete_version_examples_match_the_tree_or_are_placeholders():
         f"docs/release-validation.md has version examples that are not "
         f"{version} and not a placeholder: {stale}"
     )
+
+
+# -- the pre-approval Windows host acceptance (P1-4) ---------------------------
+
+WINDOWS_ACCEPTANCE = "### Windows host acceptance before approval"
+
+
+def _windows_acceptance() -> str:
+    section = _section(RELEASE_VALIDATION, "## Trusted publication")
+    assert (
+        WINDOWS_ACCEPTANCE in section
+    ), "the Windows host acceptance left Trusted publication"
+    return section.split(WINDOWS_ACCEPTANCE, 1)[1]
+
+
+def test_the_windows_host_acceptance_is_part_of_trusted_publication():
+    """The checklist a maintainer follows during the `pypi` approval wait must
+    name what binds the ZIP to the run, the launcher's isolation settings and
+    every step the record verifier requires, and the publish step must send
+    the maintainer there before approving."""
+    import inspect
+
+    from scripts import release_pipeline, release_receipts
+
+    publication = " ".join(
+        _section(RELEASE_VALIDATION, "## Trusted publication").split()
+    )
+    assert (
+        "first run the [Windows host acceptance](#windows-host-acceptance-before-approval)"
+        in publication
+    )
+    text = " ".join(_windows_acceptance().split())
+    for needed in (
+        "same run",
+        "frozen source SHA",
+        "workflow run id",
+        "SHA-256",
+        "Windows build receipt",
+        "**Binding** row says **Yes** only on a publish run",
+        "**Binding** row says **No**",
+        "OpenAI4S.cmd",
+        "OPENAI4S_WSL_DISTRO",
+        "OPENAI4S_WSL_DATA_DIR",
+        "OPENAI4S_PORT",
+        "throwaway",
+        "R is not bundled",
+        "`pypi_only`",
+        "tagless rehearsal",
+        "review comment",
+        "OpenAI4S-X.Y.Z-windows-x86_64-validation.json",
+        "Never attach it to the draft before `finalize`",
+        # Every later command runs from the extracted folder: the payload path
+        # and `.\OpenAI4S.cmd` are relative to it.
+        "Set-Location .\\OpenAI4S-X.Y.Z-windows-x86_64",
+        '"$PWD\\payload\\OpenAI4S-X.Y.Z-linux-x86_64.tar.gz"',
+        "Run `.\\OpenAI4S.cmd`.",
+    ):
+        assert needed in text, f"the Windows host acceptance no longer says {needed!r}"
+    # Every step the verifier requires is a checklist item, by its record name.
+    for step in release_receipts.WINDOWS_HOST_STEPS:
+        assert f"(`{step}`)" in text, f"the checklist has no item for {step}"
+    # What it tells the maintainer to run exists: the flag the staging job
+    # passes, and the verifier command.
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8")
+    assert '--step-summary "$GITHUB_STEP_SUMMARY"' in text
+    assert '--step-summary "$GITHUB_STEP_SUMMARY"' in workflow
+    assert '"--step-summary"' in inspect.getsource(release_pipeline.main)
+    assert "python scripts/release_receipts.py verify-windows-host record.json" in text
+    assert '"verify-windows-host"' in inspect.getsource(release_receipts.main)
+
+
+def test_the_documented_host_record_is_one_the_verifier_accepts():
+    """The record shape is documented once, as an example. With the summary's
+    candidate block put in, that example must verify: a doc whose example the
+    verifier refuses teaches a maintainer to write records nothing accepts."""
+    import json
+
+    from scripts import release_receipts
+
+    body = _windows_acceptance().split("**The host record.**", 1)[1]
+    example = json.loads(body.split("```json\n", 1)[1].split("\n```", 1)[0])
+    assert set(example["steps"]) == set(release_receipts.WINDOWS_HOST_STEPS)
+    candidate = release_receipts.windows_candidate_document(
+        version="1.2.3",
+        source_sha="a" * 40,
+        workflow_run_id="7100",
+        zip_name="OpenAI4S-1.2.3-windows-x86_64.zip",
+        zip_sha256="b" * 64,
+        staged_on_draft=True,
+    )
+    example["candidate"] = candidate
+    verified = release_receipts.verify_windows_host_record(example, candidate=candidate)
+    assert verified["r_channel"] == "not_exercised"
+
+
+def _checklist_item(number: int) -> str:
+    """One numbered item of the checklist, up to the next one."""
+    text = _windows_acceptance()
+    start = text.index(f"\n{number}. **")
+    end = text.find(f"\n{number + 1}. **", start)
+    return text[start : end if end != -1 else len(text)]
+
+
+def _powershell_single_quoted(text: str) -> tuple[str, str]:
+    """The value of the single-quoted PowerShell string `text` opens with, and
+    what follows it. Inside one, `''` is a quote and nothing else is special."""
+    assert text.startswith("'"), text
+    value, start = "", 1
+    while True:
+        end = text.index("'", start)
+        value += text[start:end]
+        if text[end + 1 : end + 2] != "'":
+            return value, text[end + 1 :]
+        value += "'"
+        start = end + 2
+
+
+def _legacy_native_argument(value: str) -> str:
+    """One native-command argument as Windows PowerShell 5.1 (and 7.0-7.2,
+    Legacy passing) writes it: whitespace outside a pair of double quotes
+    wraps the value in quotes, and the quotes inside are not escaped."""
+    quotes, wrap, after_backslash = 0, False, False
+    for char in value:
+        if char == '"' and not after_backslash:
+            quotes += 1
+        elif char.isspace() and quotes % 2 == 0:
+            wrap = True
+        after_backslash = char == "\\"
+    return f'"{value}"' if wrap else value
+
+
+def _standard_native_argument(value: str) -> str:
+    """The same argument as PowerShell 7.3+ writes it (Standard and Windows
+    passing): the C runtime's rules, so a quote is escaped as \\"."""
+    if value and not re.search(r'[\s"]', value):
+        return value
+    escaped = re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', value)
+    return '"' + re.sub(r"(\\+)$", lambda m: m.group(1) * 2, escaped) + '"'
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="parses the line with bash")
+@pytest.mark.parametrize(
+    "passing",
+    [_legacy_native_argument, _standard_native_argument],
+    ids=["powershell-5.1", "powershell-7.3"],
+)
+def test_the_wsl_conf_line_writes_the_default_user_in_every_powershell(
+    tmp_path, passing
+):
+    """Step 2 writes `/etc/wsl.conf` through `wsl ... -- bash -lc '<script>'`,
+    and `wsl --` hands the rest of its command line to the distribution's
+    shell as it is. So what that shell parses is what PowerShell built from the
+    single-quoted script, and the two PowerShells build it differently. With a
+    double-quoted `printf` format, Windows PowerShell 5.1's line wrote
+    `[user]ndefault=oan`: the default user stayed root, which the bootstrap
+    refuses in step 3. This builds both lines from the documented one and runs
+    each through a real shell, with the installs stubbed and the file written
+    beside the test instead."""
+    lines = [line.strip() for line in _checklist_item(2).splitlines()]
+    [line] = [line for line in lines if line.endswith("/etc/wsl.conf'")]
+    options, dashdash, rest = line.partition(" -- ")
+    assert options == "wsl -d openai4s-release-check -u root" and dashdash, line
+    assert rest.startswith("bash -lc '"), rest
+    script, after = _powershell_single_quoted(rest[len("bash -lc ") :])
+    assert after == "", f"the script string ends before the line does: {after!r}"
+    assert script.count(" > /etc/wsl.conf") == 1, script
+    script = script.replace(" > /etc/wsl.conf", " > wsl.conf")
+
+    # What the distribution's shell is handed after `--`. `bash` stands for the
+    # inner shell and runs the script it is given; nothing else on PATH.
+    stubs = 'apt-get() { :; }; useradd() { :; }; bash() { shift; eval "$1"; }; '
+    done = subprocess.run(
+        [shutil.which("bash"), "-c", stubs + "bash -lc " + passing(script)],
+        cwd=tmp_path,
+        env={"PATH": str(tmp_path / "no-programs")},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    written = (tmp_path / "wsl.conf").read_bytes()
+    assert written == b"[user]\ndefault=oa\n", f"/etc/wsl.conf would be {written!r}"
+
+
+def test_the_isolation_step_checks_the_default_user_it_wrote():
+    """The 1.0.2 hosted run checked the default user after the restart; a
+    checklist without that check finds a root default only in step 3, where
+    the launcher's refusal points at bubblewrap instead."""
+    item = _checklist_item(2)
+    lines = [line.strip() for line in item.splitlines()]
+    terminate = lines.index("wsl --terminate openai4s-release-check")
+    check = [
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("wsl -d openai4s-release-check -- id -un")
+    ]
+    assert check and check[0] > terminate, "no `id -un` check after the restart"
+    assert "`id -un` must print `oa`" in " ".join(item.split())
+
+
+def test_the_payload_path_is_decoded_as_utf8_like_the_launchers():
+    """`wslpath` answers in UTF-8, and PowerShell 5.1 and 7 both decode a
+    native command's output with `[Console]::OutputEncoding`, the console's
+    code page unless the system UTF-8 option is on. A folder name outside
+    ASCII came back garbled -- `张三` decoded as cp936 is `寮犱笁` -- and the
+    smoke could not find the payload. The launcher switches the decoder around
+    this very capture; the checklist's command has to as well."""
+    lines = [line.strip() for line in _checklist_item(6).splitlines()]
+    [capture] = [i for i, line in enumerate(lines) if "--exec wslpath -a" in line]
+    assert lines[capture].startswith("$payload = (wsl "), lines[capture]
+    switched = [
+        i
+        for i, line in enumerate(lines[:capture])
+        if re.match(
+            r"\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(", line
+        )
+    ]
+    assert switched, "the wslpath answer is decoded with the console's code page"
+
+    # The fact the checklist mirrors: the launcher's own wslpath capture runs
+    # under the same UTF-8 decoder.
+    launcher = (ROOT / "scripts" / "windows" / "openai4s.ps1").read_text("utf-8")
+
+    def function(name: str) -> str:
+        return launcher.split(f"function {name}", 1)[1].split("\nfunction ", 1)[0]
+
+    assert "'wslpath'" in function("ConvertTo-WslPath")
+    assert "Invoke-WslCaptureNative" in function("ConvertTo-WslPath")
+    assert "Enter-Utf8NativeOutput" in function("Invoke-WslCaptureNative")
+    assert "UTF8Encoding($false)" in function("Enter-Utf8NativeOutput")
+
+
+def test_the_record_writers_the_checklist_names_are_ones_the_verifier_reads(
+    tmp_path, capsys
+):
+    """The checklist said the files may be written "as PowerShell writes them".
+    Windows PowerShell 5.1's `Set-Content` writes the ANSI code page, and the
+    verifier reads UTF-8 or BOM-marked UTF-16 only, so a record holding a
+    localized host fact was refused as unreadable with nothing in the doc to
+    say why. The doc names the writers that work and says ANSI is refused;
+    this feeds the real verifier what each of them writes."""
+    import codecs
+    import json
+
+    from scripts import release_receipts
+
+    text = " ".join(_windows_acceptance().split())
+    assert "as PowerShell writes them" not in text
+    for writer in ("`Set-Content -Encoding utf8`", "`Out-File`"):
+        assert writer in text, f"the checklist does not name {writer}"
+    assert "ANSI code page is refused as unreadable" in text
+
+    body = _windows_acceptance().split("**The host record.**", 1)[1]
+    record = json.loads(body.split("```json\n", 1)[1].split("\n```", 1)[0])
+    candidate = release_receipts.windows_candidate_document(
+        version="1.2.3",
+        source_sha="a" * 40,
+        workflow_run_id="7100",
+        zip_name="OpenAI4S-1.2.3-windows-x86_64.zip",
+        zip_sha256="b" * 64,
+        staged_on_draft=True,
+    )
+    record["candidate"] = candidate
+    record["host"]["windows"] = "Windows 11 专业版 24H2"  # as a Chinese Windows says
+    block, path = tmp_path / "candidate.json", tmp_path / "record.json"
+    block.write_text(json.dumps(candidate), encoding="utf-8")
+    argv = ["verify-windows-host", str(path), "--candidate", str(block)]
+    document = json.dumps(record, ensure_ascii=False, indent=2)
+    written = {
+        # Set-Content -Encoding utf8 in 5.1: UTF-8 with a byte-order mark.
+        "Set-Content -Encoding utf8": codecs.BOM_UTF8 + document.encode("utf-8"),
+        # Out-File (and `>`) in 5.1: UTF-16LE with one.
+        "Out-File": codecs.BOM_UTF16_LE + document.encode("utf-16-le"),
+        # PowerShell 7's Set-Content and Out-File: UTF-8 without one.
+        "PowerShell 7": document.encode("utf-8"),
+    }
+    for writer, data in written.items():
+        path.write_bytes(data)
+        code = release_receipts.main(argv)
+        captured = capsys.readouterr()
+        assert code == 0, f"{writer}: {captured.err}"
+    # Set-Content or Add-Content in 5.1 with no -Encoding, on a Chinese Windows.
+    path.write_bytes(document.encode("cp936"))
+    code = release_receipts.main(argv)
+    assert code == 2 and "cannot read the record" in capsys.readouterr().err
+
+
+def test_the_windows_guide_points_at_the_pre_approval_run_in_both_halves():
+    """`docs/windows-wsl.md` keeps its 1.0.2 facts and says what later releases
+    do, in both languages, linking the procedure rather than restating it."""
+    text = (ROOT / "docs" / "windows-wsl.md").read_text(encoding="utf-8")
+    chinese, english = text.split("\n## English\n", 1)
+    for half in (chinese, english):
+        assert "release-validation.md#windows-host-acceptance-before-approval" in half
+        assert "OpenAI4S-X.Y.Z-windows-x86_64-validation.json" in half
+    assert "1.0.2 之后的版本" in chinese and "For releases after 1.0.2" in english
 
 
 # -- upgrading from 0.2.x ------------------------------------------------------
@@ -398,6 +697,47 @@ def test_the_102_section_matches_the_migrations_it_describes():
         assert "cp -a ~/.openai4s ~/.openai4s-before-1.0.2" in text
         assert 'python -m pip install --upgrade "openai4s[science]==1.0.2"' in text
         assert 'python -m pip install "openai4s[science]==1.0.1"' in text
+    assert deletes == ("deletes that copy once it succeeds" in english)
+    assert deletes == ("迁移成功后会删除这份副本" in chinese)
+    assert "Downgrade is unsupported" in english
+    assert "不支持降级" in chinese
+
+
+# -- upgrading to the release after 1.0.2 (schema 45 → 46) ---------------------
+
+#: Written as "the release after 1.0.2" until that release is numbered.
+TO_NEXT_EN = "## Upgrading to the release after 1.0.2 (schema 45 → 46)"
+TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 46）"
+
+
+def test_the_46_section_matches_the_migration_it_describes():
+    """Each claim is read from the code that makes it true: the step name in
+    the table is the one the Store registers for 46, the migration still
+    deletes its copy on success, and 1.0.2 refuses the upgraded database with
+    `future_schema`. The receipt route the section names is a declared route."""
+    from openai4s.server import kernel_routes
+    from openai4s.storage.migrations import FutureSchemaError
+
+    registered = {
+        int(number): name
+        for number, name in re.findall(
+            r'^\s*(\d+): \(\s*"([a-z0-9_]+)"',
+            (ROOT / "openai4s" / "store.py").read_text("utf-8"),
+            re.M,
+        )
+    }
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    deletes = _migration_deletes_its_backup_on_success()
+    routes = {spec.pattern for spec in kernel_routes.ROUTES}
+    assert r"/frames/([^/]+)/kernel/admissions/([^/]+)" in routes
+    for text in (english, chinese):
+        assert f"| 46 | `{registered[46]}`" in text
+        assert "`openai4s.db.v45.bak`" in text
+        assert f"`{FutureSchemaError.code}`" in text
+        assert "cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2" in text
+        assert 'python -m pip install "openai4s[science]==1.0.2"' in text
+        assert "`GET /frames/{fid}/kernel/admissions/{client_request_id}`" in text
     assert deletes == ("deletes that copy once it succeeds" in english)
     assert deletes == ("迁移成功后会删除这份副本" in chinese)
     assert "Downgrade is unsupported" in english
