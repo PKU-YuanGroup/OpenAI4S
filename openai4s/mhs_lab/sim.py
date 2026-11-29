@@ -45,6 +45,10 @@ _DOCKER_STOP_GRACE_S = 10.0
 _RUNTIME_STOP_WAIT_S = _DOCKER_STOP_GRACE_S + 2.0
 _CONTAINER_WAIT_S = 5.0
 _RUNTIME_LIST_TIMEOUT_S = 5.0
+#: A list call that exceeds ``_RUNTIME_LIST_TIMEOUT_S``. Distinct from ``None``,
+#: which means the runtime never started. Callers can still read the lines the
+#: process wrote before it was killed.
+_RUNTIME_TIMEOUT_CODE = 124
 
 _SIM_RECORD_MISSING = (
     "The package has no simulator record; install it with --backend fake, "
@@ -303,6 +307,14 @@ def _runtime_for(devices: list[dict[str, Any]]) -> tuple[str, dict[str, str]] | 
 def _containers_mounted_at(
     runtime: str, env: dict[str, str], state_dirs: list[str]
 ) -> list[str]:
+    """Ids of containers whose bind-mount source is one of ``state_dirs``.
+
+    ``inspect`` of every id exits non-zero when any one id has already gone,
+    after it has printed a line for each id that remains. A timeout keeps the
+    lines written before the deadline. Ids that produced no line are inspected
+    on their own, inside one more list timeout, so one failure cannot drop the
+    containers this lab still has to stop.
+    """
     listed = _run_runtime(
         runtime, ["ps", "-aq", "--no-trunc"], env, timeout=_RUNTIME_LIST_TIMEOUT_S
     )
@@ -311,24 +323,44 @@ def _containers_mounted_at(
     ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
     if not ids:
         return []
-    inspected = _run_runtime(
+    wanted = {_dir_key(path) for path in state_dirs}
+    inspected = _inspect_mounts(runtime, env, ids, _RUNTIME_LIST_TIMEOUT_S)
+    if inspected is None:
+        return []
+    found, seen = _read_mount_inspect(inspected.stdout or "", wanted)
+    if inspected.returncode != _RUNTIME_TIMEOUT_CODE or len(ids) == 1:
+        return found
+    missing = [ident for ident in ids if ident not in seen]
+    if not missing:
+        return found
+    return _inspect_remaining(runtime, env, missing, wanted, found)
+
+
+def _inspect_mounts(
+    runtime: str, env: dict[str, str], ids: list[str], timeout: float
+) -> subprocess.CompletedProcess[str] | None:
+    return _run_runtime(
         runtime,
         ["inspect", "--format", "{{.Id}}\t{{json .Mounts}}", *ids],
         env,
-        timeout=_RUNTIME_LIST_TIMEOUT_S,
+        timeout=timeout,
     )
-    if inspected is None or inspected.returncode != 0:
-        return []
-    wanted = {_dir_key(path) for path in state_dirs}
+
+
+def _read_mount_inspect(stdout: str, wanted: set[str]) -> tuple[list[str], set[str]]:
+    """Matching ids, and every id whose mount JSON parsed, from inspect stdout."""
     found: list[str] = []
-    for line in inspected.stdout.splitlines():
+    seen: set[str] = set()
+    for line in stdout.splitlines():
         ident, sep, raw = line.partition("\t")
-        if not sep or not ident.strip():
+        ident = ident.strip()
+        if not sep or not ident:
             continue
         try:
             mounts = json.loads(raw)
         except ValueError:
             continue
+        seen.add(ident)
         if not isinstance(mounts, list):
             continue
         for mount in mounts:
@@ -336,8 +368,39 @@ def _containers_mounted_at(
                 continue
             source = mount.get("Source")
             if isinstance(source, str) and _dir_key(source) in wanted:
-                found.append(ident.strip())
+                found.append(ident)
                 break
+    return found, seen
+
+
+def _inspect_remaining(
+    runtime: str,
+    env: dict[str, str],
+    missing: list[str],
+    wanted: set[str],
+    found: list[str],
+) -> list[str]:
+    """Inspect ids a timed-out combined call never printed.
+
+    The shared deadline is one list timeout, not one timeout per id, so a hung
+    runtime cannot stall shutdown for every container on the daemon.
+    """
+    deadline = time.monotonic() + _RUNTIME_LIST_TIMEOUT_S
+    have = set(found)
+    for ident in missing:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        inspected = _inspect_mounts(runtime, env, [ident], remaining)
+        if inspected is None:
+            continue
+        # A one-id inspect that hits the deadline still names that container
+        # on stdout. Keep the line; the deadline stops the next id.
+        extra, _seen = _read_mount_inspect(inspected.stdout or "", wanted)
+        for container_id in extra:
+            if container_id not in have:
+                found.append(container_id)
+                have.add(container_id)
     return found
 
 
@@ -364,8 +427,26 @@ def _run_runtime(
                 check=False,
             )
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired as exc:
+        # The combined inspect is killed at the list timeout. The lines it
+        # already wrote still name containers this lab has to stop.
+        return subprocess.CompletedProcess(
+            [runtime, *args],
+            _RUNTIME_TIMEOUT_CODE,
+            _runtime_output(exc.stdout),
+            _runtime_output(exc.stderr),
+        )
+    except OSError:
         return None
+
+
+def _runtime_output(data: str | bytes | None) -> str:
+    """Text captured before a runtime call timed out. The pipe is still bytes."""
+    if not data:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", "replace")
+    return data
 
 
 def release_sim_connectors(devices: list[dict[str, Any]]) -> None:

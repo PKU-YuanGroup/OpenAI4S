@@ -1169,6 +1169,121 @@ def test_stop_removes_an_orphaned_container_the_process_table_cannot_see(
     assert removed == ["rm", "-f", "cid-pump"]
 
 
+def test_stop_reaps_when_inspect_exits_nonzero_for_a_vanished_id(monkeypatch, tmp_path):
+    """One id gone between ``ps`` and ``inspect`` must not drop the others.
+
+    ``docker inspect id1 id2`` exits non-zero if any id has disappeared and
+    still prints a line for each id that remains. That stdout is the only
+    record of an orphaned simulator once the host process table is empty.
+    """
+    commands = _reap_with_runtime(
+        monkeypatch,
+        tmp_path,
+        "if cmd == 'ps':\n"
+        "    print('cid-gone')\n"
+        "    print('cid-pump')\n"
+        "    print('cid-other')\n"
+        "elif cmd == 'inspect':\n"
+        "    print('cid-pump\\t' + json.dumps([{'Source': state, 'Destination': '/state'}]))\n"
+        "    print('cid-other\\t' + json.dumps([{'Source': '/elsewhere', 'Destination': '/state'}]))\n"
+        "    sys.stderr.write('Error: No such object: cid-gone\\n')\n"
+        "    raise SystemExit(1)\n",
+    )
+    inspects = [argv for argv in commands if argv and argv[0] == "inspect"]
+    assert len(inspects) == 1
+    stopped = next(argv for argv in commands if argv and argv[0] == "stop")
+    removed = next(argv for argv in commands if argv and argv[0] == "rm")
+    assert stopped == ["stop", "-t", "10", "cid-pump"]
+    assert removed == ["rm", "-f", "cid-pump"]
+
+
+def test_stop_reaps_when_inspect_times_out_before_every_id(monkeypatch, tmp_path):
+    """A combined inspect that exceeds the list timeout still stops matches.
+
+    Lines written before the kill stay in the match list. Ids that produced
+    no line are inspected alone, so the container past the deadline is not left
+    running when the process table is empty.
+    """
+    from openai4s.mhs_lab import sim as sim_mod
+
+    monkeypatch.setattr(sim_mod, "_RUNTIME_LIST_TIMEOUT_S", 0.5)
+    commands = _reap_with_runtime(
+        monkeypatch,
+        tmp_path,
+        "if cmd == 'ps':\n"
+        "    print('cid-early')\n"
+        "    print('cid-late')\n"
+        "elif cmd == 'inspect':\n"
+        "    if len(ids) != 1:\n"
+        "        print('cid-early\\t' + json.dumps([{'Source': state, 'Destination': '/state'}]), flush=True)\n"
+        "        time.sleep(30)\n"
+        "    elif ids == ['cid-late']:\n"
+        "        print('cid-late\\t' + json.dumps([{'Source': state, 'Destination': '/state'}]), flush=True)\n"
+        "    else:\n"
+        "        raise SystemExit(1)\n",
+    )
+    stopped = next(argv for argv in commands if argv and argv[0] == "stop")
+    removed = next(argv for argv in commands if argv and argv[0] == "rm")
+    assert stopped == ["stop", "-t", "10", "cid-early", "cid-late"]
+    assert removed == ["rm", "-f", "cid-early", "cid-late"]
+
+
+def test_run_runtime_keeps_stdout_when_the_call_times_out():
+    from openai4s.mhs_lab import sim as sim_mod
+
+    completed = sim_mod._run_runtime(
+        sys.executable,
+        [
+            "-c",
+            "import sys, time; sys.stdout.write('cid\\t[]\\n'); sys.stdout.flush(); time.sleep(30)",
+        ],
+        os.environ.copy(),
+        timeout=0.3,
+    )
+    assert completed is not None
+    assert completed.returncode == sim_mod._RUNTIME_TIMEOUT_CODE
+    assert completed.stdout == "cid\t[]\n"
+
+
+def _reap_with_runtime(monkeypatch, tmp_path, body: str) -> list[list[str]]:
+    from openai4s.mhs_lab import sim as sim_mod
+
+    state = Path(supervisor.lab_dir()) / "state" / "pump"
+    state.mkdir(parents=True)
+    log = tmp_path / "runtime.log"
+    runtime = tmp_path / "runtime"
+    runtime.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys, time\n"
+        "log = open(os.environ['MHS_TEST_RUNTIME_LOG'], 'a', encoding='utf-8')\n"
+        "log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "log.flush()\n"
+        "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+        "state = os.environ['MHS_TEST_STATE']\n"
+        "ids = sys.argv[4:] if cmd == 'inspect' else []\n" + body,
+        encoding="utf-8",
+    )
+    runtime.chmod(0o755)
+    monkeypatch.setenv("MHS_TEST_RUNTIME_LOG", str(log))
+    monkeypatch.setenv("MHS_TEST_STATE", str(state.resolve()))
+    monkeypatch.setattr(sim_mod, "_process_table", lambda: [])
+    supervisor._save_devices(
+        [
+            {
+                "id": "pump",
+                "package": _PACKAGE_ID,
+                "via": "mcp",
+                "backend": "sim",
+                "name": "Pump",
+                "sim_runtime": str(runtime),
+                "sim_env": {"MHS_SIM_RUNTIME": str(runtime)},
+            }
+        ]
+    )
+    sim_mod.end_sim_containers(supervisor.installed_devices())
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
 def test_stop_does_not_raise_when_the_process_table_cannot_be_read(monkeypatch):
     from openai4s.mhs_lab import sim as sim_mod
 
