@@ -219,17 +219,24 @@ def _install_device(package: str, via: str, backend: str = "fake") -> dict[str, 
         hits = market.search(package, limit=5)
         hint = ("; did you mean: " + ", ".join(h["id"] for h in hits)) if hits else ""
         raise LookupError(f"no single market package named {package!r}{hint}")
-    # Refuse before replacing an existing device, so a failed sim check leaves it.
-    sim_env = require_sim(entry, via) if backend == "sim" else None
     devices = installed_devices()
     for existing in devices:
+        if (
+            existing["package"] == entry["id"]
+            and existing.get("via") == via
+            and device_backend(existing) == backend
+        ):
+            # Same device, same surface, same backend: do not probe the
+            # runtime again. A later outage must not turn the no-op into a refusal.
+            return {
+                "added": False,
+                "device": existing,
+                "note": "already installed",
+            }
+    # Refuse before replacing an existing device, so a failed sim check leaves it.
+    sim_env = require_sim(entry, via) if backend == "sim" else None
+    for existing in devices:
         if existing["package"] == entry["id"]:
-            if existing.get("via") == via and device_backend(existing) == backend:
-                return {
-                    "added": False,
-                    "device": existing,
-                    "note": "already installed",
-                }
             devices = [d for d in devices if d is not existing]
             _remove_device(existing["id"], _quiet=True)
             break

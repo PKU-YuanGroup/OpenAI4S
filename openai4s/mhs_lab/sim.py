@@ -1,11 +1,11 @@
 """A market device on the simulator recorded for its package.
 
 ``--backend sim`` is the package's real upstream simulator, started by
-``python -m mhs sim serve`` inside a container. The container is started with
-``--rm -i`` and has no network, so the lab only accepts it on the MCP surface
-(a stdio process). Closing that process's stdin is what ends the container;
-signalling its whole process group would kill the runtime before the pipe
-closes, and the container would keep running.
+``python -m mhs sim serve``. That process replaces itself (``os.execvp``) with
+``<runtime> run --rm -i``, and the container has no network, so the lab only
+accepts it on the MCP surface (a stdio process). SIGTERM lets the client stop
+the container and ``--rm`` remove it. Killing the client before Docker's stop
+grace, or signalling its process group, leaves the container running.
 
 The lab never builds, downloads, or clones that environment. Install refuses,
 in one sentence, until the operator has built it.
@@ -37,8 +37,14 @@ SIM_ENV_NAMES = (
     "DOCKER_CONTEXT",
 )
 _PROBE_TIMEOUT_S = 30.0
-_SERVE_WAIT_S = 2.0
+#: Docker's default ``stop`` grace. ``run --rm`` removes the container only
+#: after that stop finishes.
+_DOCKER_STOP_GRACE_S = 10.0
+#: How long the runtime client may take to exit after SIGTERM. The wait
+#: returns as soon as the process is gone.
+_RUNTIME_STOP_WAIT_S = _DOCKER_STOP_GRACE_S + 2.0
 _CONTAINER_WAIT_S = 5.0
+_RUNTIME_LIST_TIMEOUT_S = 5.0
 
 _SIM_RECORD_MISSING = (
     "The package has no simulator record; install it with --backend fake, "
@@ -180,40 +186,186 @@ def is_sim_serve_command(command: str, state_dir: str) -> bool:
 
 
 def end_sim_containers(devices: list[dict[str, Any]]) -> None:
-    """End simulator containers for these devices by closing the serve process.
+    """End simulator containers for these devices.
 
-    The runtime is a child (``docker run --rm -i`` or the configured runtime).
-    Its stdin is the pipe from ``mhs sim serve``. Signalling only that serve
-    process, and not its process group, lets the pipe close so the runtime
-    exits and ``--rm`` removes the container. A failure to read the process
-    table is not an error: the HTTP endpoints are still stopped by the caller.
+    ``mhs sim serve`` replaces itself with ``<runtime> run --rm -i``, so the
+    matched pid is that client. SIGTERM is forwarded into the container and
+    the client removes it when the stop finishes. Docker's default stop grace
+    is 10s; killing the client sooner leaves the container on the daemon.
+    Descendants are not signalled: the container is not a child of the client,
+    and a runtime child that has not replaced the server exits when its stdin
+    closes. A container the process table cannot see is stopped through the
+    runtime. A failure here is not an error: the caller still stops HTTP
+    endpoints.
     """
     state_dirs = _sim_state_dirs(devices)
     if not state_dirs:
         return
+    rows: list[tuple[int, int, str]] = []
     try:
         rows = _process_table()
     except Exception:  # noqa: BLE001 - a missing process table still stops HTTP
-        return
-    if not rows:
-        return
+        rows = []
     own = {os.getpid(), os.getppid()}
     serve: list[int] = []
+    commands: dict[int, str] = {}
     for pid, _ppid, command in rows:
         if pid in own or pid in serve:
             continue
         if any(is_sim_serve_command(command, state_dir) for state_dir in state_dirs):
             serve.append(pid)
-    if not serve:
-        return
-    descendants = _descendants(rows, set(serve))
+            commands[pid] = command
+    descendants = _descendants(rows, set(serve)) if serve else []
     for pid in serve:
         _signal(pid, signal.SIGTERM)
-    _wait_until_dead(serve, _SERVE_WAIT_S)
+    if serve or descendants:
+        _wait_until_dead([*serve, *descendants], _RUNTIME_STOP_WAIT_S)
     for pid in serve:
-        if _alive(pid):
+        # ``docker run --rm`` is the client that removes the container. SIGKILL
+        # drops it before that removal. A server that has not exec'd yet is
+        # still ``mhs sim serve`` and can be killed once the grace has passed.
+        if _alive(pid) and not _is_runtime_client(commands.get(pid, "")):
             _signal(pid, signal.SIGKILL)
-    _wait_until_dead([*serve, *descendants], _CONTAINER_WAIT_S)
+    _reap_runtime_containers(devices, state_dirs)
+    if serve or descendants:
+        _wait_until_dead([*serve, *descendants], _CONTAINER_WAIT_S)
+
+
+def _is_runtime_client(command: str) -> bool:
+    """True when ``command`` is the runtime ``mhs sim serve`` replaced itself with."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    return not any(
+        tokens[index : index + 3] == ["mhs", "sim", "serve"]
+        for index in range(max(0, len(tokens) - 2))
+    )
+
+
+def _reap_runtime_containers(
+    devices: list[dict[str, Any]], state_dirs: list[str]
+) -> None:
+    """Stop and remove containers still mounted on these state directories.
+
+    The container runs under the daemon, not as a child of ``docker run``, so
+    the host process table does not name it once the client is gone. ``stop``
+    uses Docker's grace; ``rm -f`` removes one whose client died before
+    ``--rm``. A missing runtime, or a runtime that refuses the command, is
+    ignored.
+    """
+    chosen = _runtime_for(devices)
+    if chosen is None:
+        return
+    runtime, env = chosen
+    ids = _containers_mounted_at(runtime, env, state_dirs)
+    if not ids:
+        return
+    grace = str(int(_DOCKER_STOP_GRACE_S))
+    _run_runtime(
+        runtime,
+        ["stop", "-t", grace, *ids],
+        env,
+        timeout=_DOCKER_STOP_GRACE_S + 5.0,
+    )
+    _run_runtime(runtime, ["rm", "-f", *ids], env, timeout=_RUNTIME_LIST_TIMEOUT_S)
+
+
+def _runtime_for(devices: list[dict[str, Any]]) -> tuple[str, dict[str, str]] | None:
+    """The runtime recorded at install, or ``docker`` when that was not recorded."""
+    env = os.environ.copy()
+    runtime: str | None = None
+    for device in devices:
+        if device_backend(device) != "sim":
+            continue
+        raw = device.get("sim_env")
+        if isinstance(raw, dict):
+            for name in SIM_ENV_NAMES:
+                value = raw.get(name)
+                if isinstance(value, str) and value.strip():
+                    env[name] = value
+            chosen = raw.get("MHS_SIM_RUNTIME")
+            if isinstance(chosen, str) and chosen.strip():
+                runtime = chosen.strip()
+        if runtime is None:
+            chosen = device.get("sim_runtime")
+            if isinstance(chosen, str) and chosen.strip():
+                runtime = chosen.strip()
+        if runtime:
+            break
+    if runtime is None:
+        runtime = find_runtime()
+    if not runtime:
+        return None
+    return runtime, env
+
+
+def _containers_mounted_at(
+    runtime: str, env: dict[str, str], state_dirs: list[str]
+) -> list[str]:
+    listed = _run_runtime(
+        runtime, ["ps", "-aq", "--no-trunc"], env, timeout=_RUNTIME_LIST_TIMEOUT_S
+    )
+    if listed is None or listed.returncode != 0:
+        return []
+    ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if not ids:
+        return []
+    inspected = _run_runtime(
+        runtime,
+        ["inspect", "--format", "{{.Id}}\t{{json .Mounts}}", *ids],
+        env,
+        timeout=_RUNTIME_LIST_TIMEOUT_S,
+    )
+    if inspected is None or inspected.returncode != 0:
+        return []
+    wanted = {_dir_key(path) for path in state_dirs}
+    found: list[str] = []
+    for line in inspected.stdout.splitlines():
+        ident, sep, raw = line.partition("\t")
+        if not sep or not ident.strip():
+            continue
+        try:
+            mounts = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(mounts, list):
+            continue
+        for mount in mounts:
+            if not isinstance(mount, dict):
+                continue
+            source = mount.get("Source")
+            if isinstance(source, str) and _dir_key(source) in wanted:
+                found.append(ident.strip())
+                break
+    return found
+
+
+def _dir_key(path: str) -> str:
+    candidate = Path(path)
+    try:
+        candidate = candidate.resolve()
+    except OSError:
+        candidate = candidate.absolute()
+    return str(candidate).rstrip("/")
+
+
+def _run_runtime(
+    runtime: str, args: list[str], env: dict[str, str], *, timeout: float
+) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return (
+            subprocess.run(  # noqa: S603 - runtime path recorded at install, fixed args
+                [runtime, *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+                check=False,
+            )
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def release_sim_connectors(devices: list[dict[str, Any]]) -> None:
@@ -629,11 +781,41 @@ def _signal(pid: int, signum: int) -> None:
 
 
 def _alive(pid: int) -> bool:
+    """False once the process has exited, including a zombie nobody has reaped.
+
+    ``kill(pid, 0)`` still succeeds for a zombie. The runtime client becomes
+    one as soon as it finishes ``--rm``, and the stop wait must not sit out
+    the whole grace after that.
+    """
     try:
         os.kill(pid, 0)
     except OSError:
         return False
-    return True
+    return not _is_zombie(pid)
+
+
+def _is_zombie(pid: int) -> bool:
+    stat = Path(f"/proc/{pid}/stat")
+    try:
+        text = stat.read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    if text:
+        marker = text.rfind(")")
+        return marker >= 0 and marker + 2 < len(text) and text[marker + 2] == "Z"
+    if sys.platform != "darwin":
+        return False
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed ps invocation, one pid
+            ["ps", "-o", "state=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=1,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.stdout.strip().startswith("Z")
 
 
 def _wait_until_dead(pids: list[int], timeout: float) -> None:

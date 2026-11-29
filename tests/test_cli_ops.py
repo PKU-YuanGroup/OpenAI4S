@@ -329,6 +329,151 @@ def test_lab_setup_fetches_the_pinned_commit_not_a_tag(tmp_path, monkeypatch):
     )
 
 
+def _commit_openmhs_checkout(path):
+    """An OpenMHS-shaped git checkout at some commit other than the pin."""
+    import subprocess
+    from pathlib import Path
+
+    path = Path(path)
+    sdk = path / "MHS" / "sdk" / "src" / "mhs"
+    host = path / "integration" / "openai4s" / "openai4s_mhs"
+    sdk.mkdir(parents=True)
+    host.mkdir(parents=True)
+    (sdk / "__init__.py").write_text("", encoding="utf-8")
+    (host / "__init__.py").write_text("", encoding="utf-8")
+    git = ["git", "-C", str(path)]
+    subprocess.run([*git, "init", "--quiet"], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run(
+        [
+            *git,
+            "-c",
+            "user.email=dev@openai4s.local",
+            "-c",
+            "user.name=openai4s",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "old",
+        ],
+        check=True,
+    )
+    return subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+
+
+def test_fetch_replaces_a_checkout_that_is_not_the_pinned_commit(tmp_path, monkeypatch):
+    """``lab setup`` used to keep ~/.openai4s/openmhs once it contained any checkout."""
+    import subprocess
+    from pathlib import Path
+
+    from openai4s.mhs_lab import openmhs
+
+    dest = tmp_path / "openmhs"
+    old = _commit_openmhs_checkout(dest)
+    assert old != openmhs.PINNED_REF
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        args = list(argv)
+        if "rev-parse" in args:
+            return real_run(argv, **kwargs)
+        calls.append(args)
+        repo = None
+        if "-C" in args:
+            repo = Path(args[args.index("-C") + 1])
+        elif len(args) > 1 and args[1] in {"init", "clone"}:
+            repo = Path(args[-1])
+        if repo is not None and "checkout" in args:
+            sdk = repo / "MHS" / "sdk" / "src" / "mhs"
+            host = repo / "integration" / "openai4s" / "openai4s_mhs"
+            sdk.mkdir(parents=True, exist_ok=True)
+            host.mkdir(parents=True, exist_ok=True)
+            (sdk / "__init__.py").write_text("", encoding="utf-8")
+            (host / "__init__.py").write_text("", encoding="utf-8")
+        if "fetch" in args:
+            return subprocess.CompletedProcess(argv, 1, "", "network down")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(openmhs, "_git", lambda: "/usr/bin/git")
+    monkeypatch.setattr(openmhs.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="could not download"):
+        openmhs.fetch(dest=dest, quiet=True)
+    assert openmhs.is_checkout(dest)
+    assert (
+        subprocess.check_output(
+            ["git", "-C", str(dest), "rev-parse", "HEAD"], text=True
+        ).strip()
+        == old
+    )
+    assert any(openmhs.PINNED_REF in arg for call in calls for arg in call)
+
+    calls.clear()
+
+    def succeed(argv, **kwargs):
+        args = list(argv)
+        if "rev-parse" in args:
+            return real_run(argv, **kwargs)
+        calls.append(args)
+        repo = None
+        if "-C" in args:
+            repo = Path(args[args.index("-C") + 1])
+        if repo is not None and "checkout" in args:
+            sdk = repo / "MHS" / "sdk" / "src" / "mhs"
+            host = repo / "integration" / "openai4s" / "openai4s_mhs"
+            sdk.mkdir(parents=True, exist_ok=True)
+            host.mkdir(parents=True, exist_ok=True)
+            (sdk / "__init__.py").write_text("", encoding="utf-8")
+            (host / "__init__.py").write_text("", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(openmhs.subprocess, "run", succeed)
+    assert openmhs.fetch(dest=dest, quiet=True) == dest
+    assert openmhs.is_checkout(dest)
+    assert not (tmp_path / "openmhs.partial").exists()
+    assert not (tmp_path / "openmhs.previous").exists()
+    assert any(openmhs.PINNED_REF in arg for call in calls for arg in call)
+
+
+def test_ensure_refetches_only_a_stale_download(tmp_path, monkeypatch):
+    from openai4s.mhs_lab import openmhs
+
+    monkeypatch.delenv("OPENAI4S_OPENMHS", raising=False)
+    dest = tmp_path / "openai4s-data" / "openmhs"
+    head = _commit_openmhs_checkout(dest)
+    called: list[bool] = []
+
+    def fetch(*_args, **_kwargs):
+        called.append(True)
+        return dest
+
+    monkeypatch.setattr(openmhs, "fetch", fetch)
+    monkeypatch.setattr(openmhs, "bootstrap", lambda: dest)
+    monkeypatch.setattr(openmhs, "_importable", lambda _name: True)
+
+    assert openmhs.ensure(download=True, quiet=True) == dest
+    assert called == [True]
+
+    called.clear()
+    monkeypatch.setattr(openmhs, "PINNED_REF", head)
+    assert openmhs.ensure(download=True, quiet=True) == dest
+    assert called == []
+
+    called.clear()
+    monkeypatch.setattr(
+        openmhs, "PINNED_REF", "e177aad29ff2161079a4e1e5e74bd9a5f95b7723"
+    )
+    assert openmhs.ensure(download=False, quiet=True) == dest
+    assert called == []
+
+    called.clear()
+    monkeypatch.setenv("OPENAI4S_OPENMHS", str(dest))
+    assert openmhs.ensure(download=True, quiet=True) == dest
+    assert called == []
+
+
 def test_a_json_query_never_prompts(no_openmhs, monkeypatch, capsys):
     stdin = _Stdin(tty=True, answer="y\n")
     monkeypatch.setattr("sys.stdin", stdin)

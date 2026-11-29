@@ -194,14 +194,68 @@ def _clone(git: str, ref: str, target: Path) -> subprocess.CompletedProcess[str]
     )
 
 
+def _at_ref(path: Path, ref: str) -> bool:
+    """True when ``path`` is already ``ref``.
+
+    No git means a download cannot replace the tree either, so the checkout is
+    kept. A tree git cannot read (an unpacked archive) is not ``ref``.
+    """
+    git = _git()
+    if git is None:
+        return True
+    head = _git_run(git, ["-C", str(path), "rev-parse", "HEAD"])
+    if head.returncode != 0:
+        return False
+    head_id = head.stdout.strip().lower()
+    if _is_commit(ref):
+        return head_id == ref.lower()
+    resolved = _git_run(git, ["-C", str(path), "rev-parse", f"{ref}^{{commit}}"])
+    if resolved.returncode != 0:
+        return False
+    return head_id == resolved.stdout.strip().lower()
+
+
+def _replace_checkout(git: str, ref: str, target: Path) -> Path:
+    """Clone ``ref`` beside ``target`` and swap it in only after the clone is a checkout.
+
+    A failed download leaves the previous tree in place.
+    """
+    staging = target.with_name(target.name + ".partial")
+    backup = target.with_name(target.name + ".previous")
+    if staging.exists():
+        shutil.rmtree(staging)
+    result = _clone(git, ref, staging)
+    if result.returncode != 0 or not is_checkout(staging):
+        shutil.rmtree(staging, ignore_errors=True)
+        raise RuntimeError(
+            f"could not download OpenMHS {ref}: {result.stderr.strip()[:300] or 'git clone failed'}"
+        )
+    if backup.exists():
+        shutil.rmtree(backup)
+    os.replace(target, backup)
+    try:
+        os.replace(staging, target)
+    except OSError:
+        os.replace(backup, target)
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
+    return target
+
+
 def fetch(
     ref: str = PINNED_REF, dest: Path | None = None, *, quiet: bool = False
 ) -> Path:
-    """Clone the pinned OpenMHS commit into ``<data dir>/openmhs`` (shallow)."""
+    """Clone the pinned OpenMHS commit into ``<data dir>/openmhs`` (shallow).
+
+    A checkout already at ``ref`` is kept. Any other checkout at ``dest`` is
+    replaced, so ``lab setup`` moves a previous download onto this pin.
+    """
     target = Path(dest) if dest is not None else _data_base() / "openmhs"
-    if is_checkout(target):
+    replacing = is_checkout(target)
+    if replacing and _at_ref(target, ref):
         return target
-    if target.exists() and any(target.iterdir()):
+    if not replacing and target.exists() and any(target.iterdir()):
         raise RuntimeError(
             f"{target} exists but is not an OpenMHS checkout; move it away and retry"
         )
@@ -219,6 +273,8 @@ def fetch(
             file=sys.stderr,
             flush=True,
         )
+    if replacing:
+        return _replace_checkout(git, ref, target)
     result = _clone(git, ref, target)
     if result.returncode != 0 or not is_checkout(target):
         shutil.rmtree(target, ignore_errors=True)
@@ -229,8 +285,19 @@ def fetch(
 
 
 def ensure(*, download: bool = True, quiet: bool = False) -> Path:
-    """Find (or, if allowed, download) OpenMHS and bootstrap it; raise with a fix when impossible."""
+    """Find (or, if allowed, download) OpenMHS and bootstrap it; raise with a fix when impossible.
+
+    The copy ``lab setup`` downloaded is replaced when it is not the pinned
+    commit. An explicit checkout or the submodule is left alone.
+    """
     located = find_checkout()
+    if (
+        download
+        and located is not None
+        and located[0] == "downloaded"
+        and not _at_ref(located[1], PINNED_REF)
+    ):
+        located = None
     if located is None:
         if not download:
             raise RuntimeError(

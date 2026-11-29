@@ -862,6 +862,40 @@ def test_register_connectors_merges_sim_env_without_dropping_pythonpath(
     assert "ARK_API_KEY" not in env
 
 
+def test_adding_the_same_sim_device_again_does_not_probe(monkeypatch, tmp_path):
+    """A second ``lab add --backend sim`` is a no-op even when the runtime is down."""
+    from openai4s.mhs_lab import sim as sim_mod
+
+    first = _arm_sim(monkeypatch, tmp_path)
+    added = supervisor.add_device("pump", backend="sim", start_now=False)
+    assert added["added"] is True
+    probes: list[str] = []
+
+    def refuse_probe(*_args, **_kwargs):
+        probes.append("probe")
+        raise supervisor.LabRefused("runtime down", "sim_runtime_missing")
+
+    monkeypatch.setattr(sim_mod, "require_sim", refuse_probe)
+    again = supervisor.add_device("pump", backend="sim", start_now=False)
+    assert probes == []
+    assert again["added"] is False
+    assert again["note"] == "already installed"
+    assert again["device"]["added_at"] == added["device"]["added_at"]
+    assert supervisor.installed_devices() == [added["device"]]
+    assert first.runtime is not None
+
+
+def test_a_failed_sim_switch_keeps_the_installed_device(monkeypatch, tmp_path):
+    _arm_sim(monkeypatch, tmp_path, sim=False, runtime=False)
+    installed = supervisor.add_device("pump", start_now=False)
+    assert installed["device"]["backend"] == "fake"
+    _arm_sim(monkeypatch, tmp_path, help_ok=False, runtime=False)
+    with pytest.raises(supervisor.LabRefused) as exc:
+        supervisor.add_device("pump", backend="sim", start_now=False)
+    assert exc.value.code == "sim_command_missing"
+    assert [item["backend"] for item in supervisor.installed_devices()] == ["fake"]
+
+
 def test_switching_backend_replaces_the_installed_device(monkeypatch, tmp_path):
     _market(monkeypatch, sim=False)
     monkeypatch.setenv("OPENAI4S_MHS_DRIVERS", str(tmp_path / "drivers"))
@@ -1004,6 +1038,135 @@ def test_sim_serve_command_matcher_ignores_the_mcp_parent():
         )
         is False
     )
+
+
+def test_stop_does_not_sigkill_the_runtime_client(monkeypatch):
+    """``mhs sim serve`` has become ``docker run --rm``. SIGKILL drops ``--rm``."""
+    from openai4s.mhs_lab import sim as sim_mod
+
+    state = str(Path(supervisor.lab_dir()) / "state" / "pump")
+    command = (
+        f"docker run --rm -i --network none -v {state}:/state "
+        "img python -m mhs serve /pkg --backend sim --stdio --state-dir /state"
+    )
+    signals: list[tuple[int, int]] = []
+    waits: list[float] = []
+    monkeypatch.setattr(sim_mod, "_process_table", lambda: [(4242, 1, command)])
+    monkeypatch.setattr(
+        sim_mod, "_signal", lambda pid, signum: signals.append((pid, signum))
+    )
+    monkeypatch.setattr(sim_mod, "_alive", lambda pid: pid == 4242)
+    monkeypatch.setattr(
+        sim_mod, "_wait_until_dead", lambda _pids, timeout: waits.append(timeout)
+    )
+    reaped: list[list[str]] = []
+    monkeypatch.setattr(
+        sim_mod,
+        "_reap_runtime_containers",
+        lambda _devices, state_dirs: reaped.append(list(state_dirs)),
+    )
+    supervisor._save_devices(
+        [
+            {
+                "id": "pump",
+                "package": _PACKAGE_ID,
+                "via": "mcp",
+                "backend": "sim",
+                "name": "Pump",
+            }
+        ]
+    )
+    sim_mod.end_sim_containers(supervisor.installed_devices())
+    assert signals == [(4242, signal.SIGTERM)]
+    assert waits[0] == sim_mod._RUNTIME_STOP_WAIT_S
+    assert waits[0] >= sim_mod._DOCKER_STOP_GRACE_S
+    assert reaped and reaped[0]
+
+
+def test_a_stuck_sim_server_is_killed_only_after_the_stop_grace(monkeypatch):
+    from openai4s.mhs_lab import sim as sim_mod
+
+    state = str(Path(supervisor.lab_dir()) / "state" / "pump")
+    command = f"python -m mhs sim serve /pkg --state-dir {state} --stdio"
+    signals: list[int] = []
+    waits: list[float] = []
+    monkeypatch.setattr(sim_mod, "_process_table", lambda: [(4242, 1, command)])
+    monkeypatch.setattr(sim_mod, "_signal", lambda _pid, signum: signals.append(signum))
+    monkeypatch.setattr(sim_mod, "_alive", lambda _pid: True)
+    monkeypatch.setattr(
+        sim_mod, "_wait_until_dead", lambda _pids, timeout: waits.append(timeout)
+    )
+    monkeypatch.setattr(sim_mod, "_reap_runtime_containers", lambda *_args: None)
+    supervisor._save_devices(
+        [
+            {
+                "id": "pump",
+                "package": _PACKAGE_ID,
+                "via": "mcp",
+                "backend": "sim",
+                "name": "Pump",
+            }
+        ]
+    )
+    sim_mod.end_sim_containers(supervisor.installed_devices())
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
+    assert waits[0] >= sim_mod._DOCKER_STOP_GRACE_S
+
+
+def test_stop_removes_an_orphaned_container_the_process_table_cannot_see(
+    monkeypatch, tmp_path
+):
+    from openai4s.mhs_lab import sim as sim_mod
+
+    state = Path(supervisor.lab_dir()) / "state" / "pump"
+    state.mkdir(parents=True)
+    log = tmp_path / "runtime.log"
+    runtime = tmp_path / "runtime"
+    runtime.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "log = Path(os.environ['MHS_TEST_RUNTIME_LOG'])\n"
+        "with log.open('a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+        "state = os.environ['MHS_TEST_STATE']\n"
+        "if cmd == 'ps':\n"
+        "    print('cid-pump')\n"
+        "    print('cid-other')\n"
+        "elif cmd == 'inspect':\n"
+        "    print('cid-pump\\t' + json.dumps([{'Source': state, 'Destination': '/state'}]))\n"
+        "    print('cid-other\\t' + json.dumps([{'Source': '/elsewhere', 'Destination': '/state'}]))\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    runtime.chmod(0o755)
+    monkeypatch.setenv("MHS_TEST_RUNTIME_LOG", str(log))
+    monkeypatch.setenv("MHS_TEST_STATE", str(state.resolve()))
+    monkeypatch.setattr(sim_mod, "_process_table", lambda: [])
+    supervisor._save_devices(
+        [
+            {
+                "id": "pump",
+                "package": _PACKAGE_ID,
+                "via": "mcp",
+                "backend": "sim",
+                "name": "Pump",
+                "sim_runtime": str(runtime),
+                "sim_env": {"MHS_SIM_RUNTIME": str(runtime)},
+            }
+        ]
+    )
+    sim_mod.end_sim_containers(supervisor.installed_devices())
+    commands = [
+        json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert commands[0][:2] == ["ps", "-aq"]
+    stopped = next(argv for argv in commands if argv and argv[0] == "stop")
+    removed = next(argv for argv in commands if argv and argv[0] == "rm")
+    assert stopped == ["stop", "-t", "10", "cid-pump"]
+    assert "cid-other" not in stopped
+    assert removed == ["rm", "-f", "cid-pump"]
 
 
 def test_stop_does_not_raise_when_the_process_table_cannot_be_read(monkeypatch):
