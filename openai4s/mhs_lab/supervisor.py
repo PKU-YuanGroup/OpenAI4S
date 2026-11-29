@@ -22,14 +22,18 @@ Kernel cells stay sandboxed (no sockets, no writes outside the workspace):
 device commands are control-plane JSON tool calls, the science runs in cells.
 Every endpoint runs with ``--state-dir`` so its evidence chain, e-stop latch and
 command journal persist; the Lab panel reads them from there.  Nothing here
-touches hardware: the instruments are simulators and the xArm is served on its
-fake backend.
+touches hardware: the built-in assay and reactor are simulators and the xArm
+is served on its fake backend.
 
-Any of the OpenMHS market's driver packages (``MHS/drivers/market.json``, 746
-simulation-ready packages) can be added with :func:`add_device`.  By default an
+Any of the OpenMHS market's driver packages (``MHS/drivers/market.json``: 799
+devices, of which 315 are hardware devices on fake backends and 484 are
+simulations) can be added with :func:`add_device`.  136 of the simulations can
+also run on their real upstream simulator in a container.  A pass on a fake
+backend or on a simulator is not a hardware qualification.  By default an
 added device runs on its fake backend through one of the two agent surfaces.
 ``backend="sim"`` instead runs that package's recorded upstream simulator in a
-container (MCP only; see :mod:`openai4s.mhs_lab.sim`):
+container (MCP only; build it first with ``python3 -m mhs sim build <id>``;
+see :mod:`openai4s.mhs_lab.sim`):
 
 * ``via="mcp"`` (default): an MCP connector row ``mhs-<id>`` whose ``mhs.mcp``
   projection spawns ``mhs serve <driver> --stdio`` on demand (no port), or

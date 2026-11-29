@@ -8,9 +8,8 @@
     openai4s lab remove julabo
     openai4s lab up | down | reset | setup | card
 
-Everything runs on simulators or fake backends; ``--backend sim`` runs a market
-device on the upstream simulator recorded for its package. Nothing here drives
-hardware.
+A market device runs on its fake backend. ``--backend sim`` runs it on the
+upstream simulator recorded for its package. Nothing here drives hardware.
 """
 
 from __future__ import annotations
@@ -451,7 +450,7 @@ def build_parser() -> argparse.ArgumentParser:
     command(
         "setup",
         cmd_setup,
-        "make OpenMHS available (submodule, or download the pinned release)",
+        "make OpenMHS available (submodule, or download the pinned commit)",
     )
     command("card", cmd_card, "print the device card the agent reads")
     return parser
