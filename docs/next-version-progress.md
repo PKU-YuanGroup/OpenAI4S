@@ -1799,7 +1799,13 @@ probes with `/bin/sh`, not with the interpreter, so a layout the route walk
 does not anticipate still reports the boundary available, and the helper then
 fails as `unknown_state` (rc 1) instead of `auto` degrading visibly or
 `enforce` refusing. macOS probes with the interpreter for this reason. It
-predates this release and is left for a follow-up.
+predates this release and was left for a follow-up. That follow-up has the
+Linux probe run `sys.executable -I` too, with the same home `st_dev`
+comparison, so an interpreter that cannot start inside the boundary fails the
+self-test. In a Linux container, an interpreter copied to `$HOME/bin` with a
+venv made from it was reported active and failed as `unknown_state` before; now
+`auto` runs the helper unconfined with the posture `unavailable`, and `enforce`
+refuses with `confinement_unavailable`. The Seatbelt profile is unchanged.
 
 ### Decisions taken without the owner
 

@@ -917,6 +917,7 @@ mgr._audit = audit
 prov = {"provider_py": config["provider_py"], "meta": {"secret_env": config["declared"]}}
 result = {
     "available": byoc_confinement.available()[0],
+    "status": mgr.confinement_status(),
     "anchor": byoc_confinement.probe_environment(),
 }
 try:
@@ -1040,11 +1041,13 @@ def _run_the_real_helper_path(
     provider: str | None = None,
     op: str = "probe",
     env: dict[str, str] | None = None,
+    python: str = sys.executable,
 ) -> dict:
     """Drive `_run_helper` in a real daemon stand-in; return what it observed.
 
     With no `provider` the env reader stands in for the helper entrypoint.
-    With one, the real `__main__.py` runs it.
+    With one, the real `__main__.py` runs it. `python` is the interpreter the
+    stand-in runs under, and so the one it starts the helper with.
     """
     import hashlib
 
@@ -1085,7 +1088,7 @@ def _run_the_real_helper_path(
     daemon = tmp_path / "daemon.py"
     daemon.write_text(_DAEMON, encoding="utf-8")
     proc = subprocess.run(
-        [sys.executable, str(daemon), str(config)],
+        [python, str(daemon), str(config)],
         capture_output=True,
         text=True,
         env=env if env is not None else _daemon_environment(mode),
@@ -1264,6 +1267,92 @@ def test_the_helper_is_not_execd_with_the_daemons_credentials(
         # The control: this reader does find the markers where it can read them,
         # so ABSENT above is about the helper's block, not a blind reader.
         assert observed[0]["parent"]["verdict"] == "RECOVERED", observed[0]["parent"]
+
+
+# --------------------------------------------------------------------------
+# an interpreter the boundary hides: no boundary the helper can run in
+# --------------------------------------------------------------------------
+
+
+def _venv_from_home_bin(root: Path) -> tuple[Path, Path] | None:
+    """A home, and a checkout's venv made from an interpreter copied to its bin.
+
+    There is no link here for the wrapper to recreate: the venv's python leads
+    to a regular file in a directory no prefix covers, so the home tmpfs hides
+    it. A copy starts only where its standard library is found without it, as a
+    distribution's is (its prefix is compiled in) and a relocatable build's,
+    uv's among them, is not; hence the candidates.
+    """
+
+    def run(*argv) -> None:
+        subprocess.run(argv, check=True, capture_output=True, timeout=120)
+
+    repo = Path(bc.__file__).resolve().parent.parent.parent
+    candidates = (sys.executable, "/usr/bin/python3", "/usr/local/bin/python3")
+    for n, base in enumerate(candidates):
+        home = root / f"home-{n}"
+        (home / "bin").mkdir(parents=True)
+        venv = home / "work" / "checkout" / ".venv"
+        python = venv / "bin" / "python"
+        try:
+            copied = shutil.copy2(os.path.realpath(base), home / "bin")
+            run(copied, "-I", "-m", "venv", "--without-pip", venv)
+            [site_packages] = venv.glob("lib/python*/site-packages")
+            (site_packages / "repo.pth").write_text(f"{repo}\n", encoding="utf-8")
+            run(python, "-I", "-c", "import openai4s.compute.manager")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        return home, python
+    return None
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="bubblewrap is the Linux backend"
+)
+@pytest.mark.parametrize("mode", ["auto", "enforce"])
+def test_an_interpreter_the_boundary_hides_fails_the_self_test(tmp_path, mode):
+    """The layout the route walk does not cover, through the real spawn path.
+
+    The self-test ran `/bin/sh`, which starts inside the boundary whatever the
+    binds leave out, so it reported a boundary the helper's own interpreter could
+    not be exec'd in. bwrap then exited 1, which is not the 71 that says nothing
+    ran: `auto` did not degrade, `enforce` did not refuse, and the op failed as
+    `unknown_state`, a remote job that may exist.
+    """
+    bwrap = shutil.which("bwrap")
+    with tempfile.TemporaryDirectory() as stage:
+        shell = bwrap and bc.build_bwrap_argv(
+            ["/bin/sh", "-c", ":"], stage, executable=bwrap
+        )
+        if not shell or subprocess.run(shell, capture_output=True).returncode != 0:
+            pytest.skip("no working bubblewrap on this host")
+    layout = _venv_from_home_bin(tmp_path)
+    if layout is None:
+        pytest.skip("no interpreter here starts from a copy in $HOME/bin")
+    home, python = layout
+
+    result = _run_the_real_helper_path(
+        tmp_path / "run",
+        mode,
+        env=_daemon_environment(mode, HOME=str(home)),
+        python=str(python),
+    )
+
+    status = result["status"]
+    assert result["available"] is False, status
+    assert (status["state"], status["enforced"]) == ("unavailable", False), status
+    # For this reason and no other: bwrap built the boundary, around the home
+    # this interpreter is in.
+    assert "hides the interpreter itself" in status["detail"], status
+    assert str(python) in status["detail"], status
+    flags = [spawn["flag"] for spawn in result["observed"]]
+    if mode == "enforce":
+        assert result.get("error_kind") == "confinement_unavailable", result
+        assert flags == []
+    else:
+        assert "error_kind" not in result, result.get("error")
+        assert result["reply"]["ok"] is True, result
+        assert flags == ["0"]
 
 
 # --------------------------------------------------------------------------

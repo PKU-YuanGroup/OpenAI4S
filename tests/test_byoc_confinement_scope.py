@@ -36,6 +36,8 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +52,10 @@ _REPO = Path(bc.__file__).resolve().parent.parent.parent
 
 macos_only = pytest.mark.skipif(
     sys.platform != "darwin", reason="Seatbelt is the macOS backend"
+)
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or shutil.which("bwrap") is None,
+    reason="bubblewrap is the Linux backend",
 )
 
 _READ_PROBE = r"""
@@ -746,14 +752,21 @@ def test_the_metadata_allowance_is_literal_not_subpath(tmp_path):
     assert "(subpath " not in block, block
 
 
-def test_the_self_test_probe_execs_the_interpreter_not_a_shell(monkeypatch):
-    """`/bin/sh` lives outside $HOME and starts under any profile this module can
-    emit, so a shell probe passed on hosts where the interpreter could not start —
-    which is the single failure mode of the metadata enumeration. The self-test
-    has to exercise what the helper is actually launched with."""
-    monkeypatch.setattr(bc.sys, "platform", "darwin")
-    argv = bc._probe_argv("/usr/bin/sandbox-exec", "/tmp/stage", str(Path.home()))
-    assert sys.executable in argv, argv
+@pytest.mark.parametrize(
+    "platform, backend",
+    [("darwin", "/usr/bin/sandbox-exec"), ("linux", "/usr/bin/bwrap")],
+)
+def test_the_self_test_probe_execs_the_interpreter_not_a_shell(
+    monkeypatch, platform, backend
+):
+    """`/bin/sh` lives outside $HOME and starts under any boundary this module can
+    build, so a shell probe passed on hosts where the interpreter could not start —
+    which is the single failure mode of the metadata enumeration, and of the route
+    the Linux builder recreates. The self-test has to exercise what the helper is
+    actually launched with: `sys.executable -I`, as the command that is wrapped."""
+    monkeypatch.setattr(bc.sys, "platform", platform)
+    argv = bc._probe_argv(backend, "/tmp/stage", str(Path.home()))
+    assert argv[-4:-1] == [sys.executable, "-I", "-c"], argv
     assert "/bin/sh" not in argv, argv
 
 
@@ -777,6 +790,70 @@ def test_a_profile_that_blocks_the_interpreter_is_named_as_such(monkeypatch):
     assert ok is False
     assert "denies the interpreter itself" in reason, reason
     assert "every path component the loader walks" in reason, reason
+
+
+@pytest.mark.parametrize(
+    "returncode, stderr, says",
+    [
+        # bwrap could not exec the interpreter: the fault is its route.
+        pytest.param(
+            1,
+            "bwrap: execvp /x/python: No such file or directory",
+            "hides the interpreter itself",
+            id="execvp",
+        ),
+        # It was exec'd, and its loader or its startup wanted something hidden.
+        pytest.param(
+            127,
+            "/x/python: error while loading shared libraries: libz.so.1",
+            "in which the interpreter",
+            id="loader",
+        ),
+        pytest.param(
+            1,
+            "Fatal Python error: Failed to import encodings module",
+            "in which the interpreter",
+            id="startup",
+        ),
+        # It started and looked: the probe's own verdict.
+        pytest.param(
+            bc._PROBE_HOME_READABLE, "", "does not hold here", id="home-not-replaced"
+        ),
+        # bwrap itself, and a death that left nothing to attribute.
+        pytest.param(
+            1,
+            "bwrap: setting up uid map: Permission denied",
+            "did not establish a filesystem boundary",
+            id="backend",
+        ),
+        pytest.param(
+            159,
+            "",
+            "did not establish a filesystem boundary here: exit 159",
+            id="silent",
+        ),
+    ],
+)
+def test_a_failed_linux_probe_says_which_failure_it_is(
+    monkeypatch, returncode, stderr, says
+):
+    """An interpreter the mounts hide, one that fails among them, a boundary that
+    does not hold and a backend that cannot build one are four different repairs,
+    and none of them is a Seatbelt metadata allowance."""
+
+    def failing(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, returncode, b"", stderr.encode())
+
+    monkeypatch.setattr(bc.sys, "platform", "linux")
+    monkeypatch.setattr(bc.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(bc.subprocess, "run", failing)
+
+    ok, reason = bc.available()
+    assert ok is False
+    assert says in reason, reason
+    assert stderr in reason, reason
+    assert ("interpreter" in says) == (repr(sys.executable) in reason), reason
+    assert "metadata" not in reason, reason
 
 
 def test_the_entrypoint_does_not_put_its_parent_on_the_path():
@@ -853,6 +930,44 @@ def test_a_self_test_verdict_is_cached_but_not_across_a_change(monkeypatch):
     assert len(runs) == 2, "a changed backend must invalidate the cached verdict"
 
 
+def test_a_replaced_interpreter_invalidates_the_cached_verdict(tmp_path, monkeypatch):
+    """The probe runs the interpreter, so its verdict is about the interpreter.
+
+    A venv re-pointed while the daemon runs keeps `sys.executable`'s spelling,
+    and a copy of a binary can keep its mtime. A verdict that outlived either
+    would be an active boundary reported for an interpreter nobody has tried.
+    """
+    runs: list[int] = []
+
+    def probe(argv, **kwargs):
+        runs.append(1)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    for name in ("first", "second"):
+        (tmp_path / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        os.utime(tmp_path / name, ns=(1_000, 1_000))
+    python = tmp_path / "python"
+    python.symlink_to("first")
+    monkeypatch.setattr(bc.sys, "executable", str(python))
+    monkeypatch.setattr(bc.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(bc.subprocess, "run", probe)
+
+    assert bc.available()[0] is True
+    assert bc.available()[0] is True
+    assert len(runs) == 1, "the self-test is meant to be cached"
+
+    # Re-pointed at another binary, with the same mtime.
+    python.unlink()
+    python.symlink_to("second")
+    assert bc.available()[0] is True
+    assert len(runs) == 2, "a re-pointed interpreter must invalidate the verdict"
+
+    # Replaced in place.
+    os.utime(tmp_path / "second", ns=(2_000, 2_000))
+    assert bc.available()[0] is True
+    assert len(runs) == 3, "a replaced interpreter must invalidate the verdict"
+
+
 def test_a_self_test_that_hangs_is_a_failure_not_a_wait(monkeypatch):
     def hangs(argv, **kwargs):
         raise subprocess.TimeoutExpired(cmd=argv, timeout=bc.SELF_TEST_TIMEOUT_S)
@@ -871,6 +986,30 @@ def test_the_real_backend_passes_its_own_self_test():
     ok, reason = bc.self_test(force=True)
     assert ok is True, reason
     assert "Seatbelt" in reason
+
+
+@linux_only
+def test_the_linux_self_test_answers_for_the_interpreter():
+    """The same control for bubblewrap, in both directions.
+
+    Whether the helper can run confined here is whether this interpreter starts
+    inside the boundary, so that is measured on its own, with no probe in it, and
+    the self-test has to say the same. A probe that fails where it starts would
+    degrade every `auto` and refuse every `enforce`, with the rest of these tests
+    following its verdict; one that passes where it does not is the bug.
+    """
+    with tempfile.TemporaryDirectory() as stage:
+        started = subprocess.run(
+            bc.build_bwrap_argv(
+                [sys.executable, "-I", "-c", "pass"],
+                stage,
+                executable=shutil.which("bwrap"),
+            ),
+            capture_output=True,
+            timeout=60,
+        )
+    ok, reason = bc.self_test(force=True)
+    assert ok is (started.returncode == 0), (reason, started)
 
 
 # --------------------------------------------------------------------------
@@ -982,15 +1121,32 @@ def test_the_manager_and_doctor_describe_the_same_posture(tmp_path, monkeypatch)
     assert status["network_isolated"] == posture["network_isolated"]
 
 
-def test_the_linux_self_test_uses_mount_identity_not_emptiness(monkeypatch):
+def test_the_linux_self_test_uses_mount_identity_not_emptiness(tmp_path, monkeypatch):
     """The interpreter's runtime paths are bound back over the home tmpfs, and
     on a user install they live under $HOME — so the tmpfs is legitimately
     non-empty. An emptiness check would report a working boundary as broken;
-    the device-id comparison does not."""
-    monkeypatch.setattr(bc.sys, "platform", "linux")
-    argv = bc._probe_argv("/usr/bin/bwrap", "/tmp/stage", "/home/alice")
-    script = " ".join(argv)
-    assert (
-        "stat -c %d" in script
-    ), "the Linux self-test must compare mount identity, not list the home"
-    assert "ls -A" not in script, "the emptiness check misfires on a user install"
+    the device-id comparison does not.
+
+    Run, with no boundary around it, against a home that is not empty: where the
+    home's device is the host's the probe must say it was not replaced, and
+    where it is any other that it was.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "bound-back").write_text("x", encoding="utf-8")
+    device = os.stat(home).st_dev
+
+    def verdict(host_device: int) -> int:
+        with monkeypatch.context() as host:
+            host.setattr(bc.sys, "platform", "linux")
+            host.setattr(
+                bc.os,
+                "stat",
+                lambda *_a, **_k: types.SimpleNamespace(st_dev=host_device),
+            )
+            argv = bc._probe_argv("/usr/bin/bwrap", "/tmp/stage", str(home))
+        probe = argv[argv.index("--") + 1 :]
+        return subprocess.run(probe, capture_output=True, timeout=60).returncode
+
+    assert verdict(device) == bc._PROBE_HOME_READABLE
+    assert verdict(device + 1) == 0, "the emptiness check misfires on a user install"

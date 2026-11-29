@@ -500,8 +500,8 @@ def build_bwrap_argv(
     uv-managed venv gets there through an alias symlink
     (``cpython-3.13-linux-x86_64-gnu -> cpython-3.13.13-linux-x86_64-gnu``),
     and when that alias lives under ``$HOME`` the tmpfs hides it: bwrap's own
-    ``execvp`` fails with ENOENT and exits 1 before the helper exists, which
-    ``auto`` does not degrade on and ``enforce`` cannot run through. So every
+    ``execvp`` fails with ENOENT and exits 1 before the helper exists, so the
+    self-test fails, ``auto`` degrades and ``enforce`` refuses. So every
     symlink on that route under the masked home and outside the bound trees is
     recreated with ``--symlink``, carrying the same target text, so a relative
     alias stays relative — after the tmpfs and the binds (`_route_symlinks`,
@@ -687,11 +687,11 @@ def network_isolated() -> bool:
 #: directory; anything slower is a host problem, not a slow probe.
 SELF_TEST_TIMEOUT_S = 30.0
 
-#: The macOS probe's verdicts, so a failure names which invariant broke rather
-#: than reporting a bare exit code as "no filesystem boundary". Deliberately
-#: not 1 or 2: `sandbox-exec` failing to compile or apply the profile exits
-#: with small codes of its own, and a verdict must not be confused with the
-#: backend never having run.
+#: The probe's verdicts, so a failure names which invariant broke rather than
+#: reporting a bare exit code as "no filesystem boundary". Deliberately not 1
+#: or 2: `sandbox-exec` failing to compile or apply the profile exits with
+#: small codes of its own, and so do `bwrap` and an interpreter that fails to
+#: start, and a verdict must not be confused with the probe never having run.
 _PROBE_HOME_READABLE = 81
 _PROBE_KEYCHAIN_REACHABLE = 82
 _PROBE_FAILURES = {
@@ -713,16 +713,28 @@ _SELF_TEST_LOCK = threading.Lock()
 def _self_test_key(executable: str) -> tuple:
     """Everything a cached verdict is only valid for.
 
-    The binary and its mtime (an upgrade or a replacement changes the answer),
-    the home the boundary is built around, and the platform. A verdict cached
-    across a configuration change would be exactly the stale confidence this
-    self-test exists to remove.
+    The backend binary and the interpreter the probe runs under, each with its
+    mtime (an upgrade or a replacement changes the answer), the home the
+    boundary is built around, and the platform. The interpreter is the one its
+    links lead to now: a venv re-pointed at another keeps its path. A verdict
+    cached across a configuration change would be exactly the stale confidence
+    this self-test exists to remove.
     """
-    try:
-        stamp = os.stat(executable).st_mtime_ns
-    except OSError:
-        stamp = 0
-    return (sys.platform, executable, stamp, _canonical(Path.home()))
+
+    def stamp(path: str) -> int:
+        try:
+            return os.stat(path).st_mtime_ns
+        except OSError:
+            return 0
+
+    return (
+        sys.platform,
+        executable,
+        stamp(executable),
+        _canonical(sys.executable),
+        stamp(sys.executable),
+        _canonical(Path.home()),
+    )
 
 
 def _probe_argv(executable: str, stage: str, home: str) -> list[str]:
@@ -742,19 +754,31 @@ def _probe_argv(executable: str, stage: str, home: str) -> list[str]:
     compares the home's device id inside the sandbox against the host's real
     one, exactly as the resident helper does: a different device means the tmpfs
     is in place. On macOS the home is denied outright, so the read must fail.
+
+    Both are asked by ``sys.executable -I``, which is what the helper is launched
+    with, so an interpreter that cannot start in there fails the probe too.
     """
     if sys.platform.startswith("linux"):
         try:
             host_dev = str(os.stat(home).st_dev)
         except OSError:
             host_dev = ""
-        # A non-empty inside device that differs from the host's is the tmpfs.
+        # An inside device that differs from the host's is the tmpfs. Asked by
+        # the interpreter and not by `/bin/sh`, for the reason the macOS probe
+        # below gives. The shell answered "active" for an interpreter that bwrap
+        # could not exec, and bwrap's exit 1 is not the 71 that says nothing
+        # ran: `auto` did not degrade, `enforce` did not refuse, and the op was
+        # recorded as `unknown_state`.
         script = (
-            f'd="$(stat -c %d {home!r} 2>/dev/null)"; '
-            f'[ -n "$d" ] && [ "$d" != {host_dev!r} ]'
+            "import os, sys\n"
+            f"replaced = str(os.stat({home!r}).st_dev) != {host_dev!r}\n"
+            f"sys.exit(0 if replaced else {_PROBE_HOME_READABLE})\n"
         )
         return build_bwrap_argv(
-            ["/bin/sh", "-c", script], stage, executable=executable, home=home
+            [sys.executable, "-I", "-c", script],
+            stage,
+            executable=executable,
+            home=home,
         )
     # Two invariants on macOS, because the home denial only covers one of them.
     # `security list-keychains` succeeding means securityd is reachable, and a
@@ -812,9 +836,10 @@ def self_test(*, force: bool = False) -> tuple[bool, str]:
     helper started. That failure was then classified as an indeterminate remote
     operation: the worst available reading of a host that simply cannot sandbox.
 
-    The verdict is cached, and the key covers the backend binary, its mtime and
-    the home directory — so a configuration or environment change invalidates
-    it rather than being papered over by a stale success.
+    The verdict is cached, and the key covers the backend binary and the
+    interpreter, their mtimes and the home directory — so a configuration or
+    environment change invalidates it rather than being papered over by a stale
+    success.
     """
     executable = shutil.which(_BWRAP if sys.platform.startswith("linux") else _SEATBELT)
     if not executable:
@@ -845,13 +870,7 @@ def self_test(*, force: bool = False) -> tuple[bool, str]:
         if completed.returncode == 0:
             verdict = (True, backend)
         else:
-            # Only the macOS probe assigns meaning to its exit codes; the Linux
-            # one is a plain `[ … ]` test whose 1 means nothing more than false.
-            named = (
-                None
-                if sys.platform.startswith("linux")
-                else _PROBE_FAILURES.get(completed.returncode)
-            )
+            named = _PROBE_FAILURES.get(completed.returncode)
             if named:
                 verdict = (
                     False,
@@ -859,10 +878,9 @@ def self_test(*, force: bool = False) -> tuple[bool, str]:
                     f"hold here: {named}",
                 )
             else:
-                detail = (
-                    completed.stderr.decode("utf-8", "replace").strip()
-                    or f"exit {completed.returncode}"
-                )
+                said = completed.stderr.decode("utf-8", "replace").strip()
+                detail = said or f"exit {completed.returncode}"
+                linux = sys.platform.startswith("linux")
                 if "execvp" in detail:
                     # The profile compiled and applied, and then denied the
                     # interpreter itself — the one way the metadata enumeration
@@ -870,13 +888,29 @@ def self_test(*, force: bool = False) -> tuple[bool, str]:
                     # rather than on the machine it was written on, so it has to
                     # say which failure this is: "no boundary" would send
                     # someone looking at sandbox-exec, and the fault is a path.
+                    # bwrap says it of a path that its mounts do not show.
+                    denies, allowances = (
+                        ("built a boundary that hides", "binds and symlinks")
+                        if linux
+                        else ("applied a profile that denies", "metadata allowances")
+                    )
                     verdict = (
                         False,
-                        f"{backend} applied a profile that denies the "
+                        f"{backend} {denies} the "
                         f"interpreter itself, so the helper cannot start: the "
-                        f"metadata allowances built for this host do not cover "
+                        f"{allowances} built for this host do not cover "
                         f"every path component the loader walks to reach "
                         f"{sys.executable!r} ({detail})",
+                    )
+                elif linux and said and "bwrap: " not in said:
+                    # bwrap signs what it says, so the interpreter said this: it
+                    # was exec'd, and its loader or its startup then failed on
+                    # something the home mask hides.
+                    verdict = (
+                        False,
+                        f"{backend} built a boundary in which the interpreter "
+                        f"{sys.executable!r} fails, so the helper cannot "
+                        f"start: {detail}",
                     )
                 else:
                     verdict = (
