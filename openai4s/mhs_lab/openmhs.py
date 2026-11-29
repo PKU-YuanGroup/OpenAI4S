@@ -8,7 +8,7 @@ SDK ``mhs`` (``MHS/sdk/src``) and the reference host ``openai4s_mhs``
 1. ``$OPENAI4S_OPENMHS`` (an explicit checkout; ``off`` disables discovery);
 2. the ``third_party/OpenMHS`` git submodule of an OpenAI4S source checkout
    (``git clone --recursive`` or ``git submodule update --init``);
-3. ``<data dir>/openmhs``, where :func:`fetch` clones the pinned release with
+3. ``<data dir>/openmhs``, where :func:`fetch` clones the pinned commit with
    git for installations without the submodule (``openai4s lab setup``).
 
 :func:`bootstrap` puts the checkout's two source directories on ``sys.path``
@@ -28,8 +28,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-#: The OpenMHS release this OpenAI4S version is tested with (the submodule's tag).
-PINNED_REF = "v0.9.0.dev0"
+#: The OpenMHS commit this OpenAI4S version is tested with (the submodule gitlink).
+PINNED_REF = "e177aad29ff2161079a4e1e5e74bd9a5f95b7723"
 REPO_URL = "https://github.com/PKU-YuanGroup/OpenMHS"
 SUBMODULE = Path("third_party") / "OpenMHS"
 _SDK = Path("MHS") / "sdk" / "src"
@@ -137,10 +137,67 @@ def _git() -> str | None:
     return shutil.which("git")
 
 
+def _is_commit(ref: str) -> bool:
+    """True for a full commit id. ``git clone --branch`` cannot fetch one."""
+    return len(ref) == 40 and all(c in "0123456789abcdef" for c in ref)
+
+
+def _archive_url(ref: str) -> str:
+    """A tarball of ``ref``: a commit archive, or a tag archive for any other ref."""
+    if _is_commit(ref):
+        return f"{REPO_URL}/archive/{ref}.tar.gz"
+    return f"{REPO_URL}/archive/refs/tags/{ref}.tar.gz"
+
+
+def _git_run(git: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - fixed public repository, pinned ref
+        [git, *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _clone(git: str, ref: str, target: Path) -> subprocess.CompletedProcess[str]:
+    """Shallow-fetch ``ref`` into ``target``.
+
+    A 40-hex ref is a commit. ``git clone --branch`` rejects a raw commit, so
+    that path is ``git init``, one fetch of the commit, and a detached
+    checkout. Any other ref is a tag or a branch.
+    """
+    if _is_commit(ref):
+        target.mkdir(parents=True, exist_ok=True)
+        steps = (
+            ["init", "--quiet", str(target)],
+            ["-C", str(target), "remote", "add", "origin", REPO_URL + ".git"],
+            ["-C", str(target), "fetch", "--quiet", "--depth", "1", "origin", ref],
+            ["-C", str(target), "checkout", "--quiet", "--detach", "FETCH_HEAD"],
+        )
+        result = _git_run(git, steps[0])
+        for step in steps[1:]:
+            if result.returncode != 0:
+                return result
+            result = _git_run(git, step)
+        return result
+    return _git_run(
+        git,
+        [
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            "--branch",
+            ref,
+            REPO_URL + ".git",
+            str(target),
+        ],
+    )
+
+
 def fetch(
     ref: str = PINNED_REF, dest: Path | None = None, *, quiet: bool = False
 ) -> Path:
-    """Clone the pinned OpenMHS release into ``<data dir>/openmhs`` with git (shallow, one tag)."""
+    """Clone the pinned OpenMHS commit into ``<data dir>/openmhs`` (shallow)."""
     target = Path(dest) if dest is not None else _data_base() / "openmhs"
     if is_checkout(target):
         return target
@@ -151,8 +208,8 @@ def fetch(
     git = _git()
     if git is None:
         raise RuntimeError(
-            f"git is needed to download OpenMHS {ref}. Install git, or download {REPO_URL}/archive/refs/tags/"
-            f"{ref}.tar.gz, unpack it and set OPENAI4S_OPENMHS to that directory."
+            f"git is needed to download OpenMHS {ref}. Install git, or download "
+            f"{_archive_url(ref)}, unpack it and set OPENAI4S_OPENMHS to that directory."
         )
     target.parent.mkdir(parents=True, exist_ok=True)
     if not quiet:
@@ -162,22 +219,7 @@ def fetch(
             file=sys.stderr,
             flush=True,
         )
-    result = subprocess.run(  # noqa: S603 - fixed public repository, pinned ref
-        [
-            git,
-            "clone",
-            "--quiet",
-            "--depth",
-            "1",
-            "--branch",
-            ref,
-            REPO_URL + ".git",
-            str(target),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _clone(git, ref, target)
     if result.returncode != 0 or not is_checkout(target):
         shutil.rmtree(target, ignore_errors=True)
         raise RuntimeError(

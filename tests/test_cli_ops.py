@@ -268,6 +268,67 @@ def test_yes_and_setup_download_without_asking(no_openmhs, monkeypatch, argv):
     assert not stdin.asked
 
 
+def test_lab_setup_fetches_the_pinned_commit_not_a_tag(tmp_path, monkeypatch):
+    """``git clone --branch`` cannot take a raw commit, so the pin is fetched by id."""
+    import subprocess
+
+    from openai4s.mhs_lab import openmhs
+
+    calls: list[list[str]] = []
+
+    def run(argv, **_kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    checks = {"n": 0}
+
+    def is_checkout(_path):
+        checks["n"] += 1
+        return checks["n"] > 1
+
+    monkeypatch.setattr(openmhs, "_git", lambda: "/usr/bin/git")
+    monkeypatch.setattr(openmhs.subprocess, "run", run)
+    monkeypatch.setattr(openmhs, "is_checkout", is_checkout)
+    dest = tmp_path / "openmhs"
+
+    assert openmhs.fetch(dest=dest, quiet=True) == dest
+    assert openmhs.PINNED_REF == "e177aad29ff2161079a4e1e5e74bd9a5f95b7723"
+    assert openmhs._archive_url(openmhs.PINNED_REF).endswith(
+        "/archive/e177aad29ff2161079a4e1e5e74bd9a5f95b7723.tar.gz"
+    )
+    assert [call[1:] for call in calls] == [
+        ["init", "--quiet", str(dest)],
+        ["-C", str(dest), "remote", "add", "origin", openmhs.REPO_URL + ".git"],
+        [
+            "-C",
+            str(dest),
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "origin",
+            openmhs.PINNED_REF,
+        ],
+        ["-C", str(dest), "checkout", "--quiet", "--detach", "FETCH_HEAD"],
+    ]
+
+    calls.clear()
+    tag = tmp_path / "tag"
+    monkeypatch.setattr(openmhs, "is_checkout", lambda _path: calls and True)
+    assert openmhs.fetch("v0.9.0.dev0", dest=tag, quiet=True) == tag
+    assert calls[0][1:7] == [
+        "clone",
+        "--quiet",
+        "--depth",
+        "1",
+        "--branch",
+        "v0.9.0.dev0",
+    ]
+    assert openmhs._archive_url("v0.9.0.dev0").endswith(
+        "/archive/refs/tags/v0.9.0.dev0.tar.gz"
+    )
+
+
 def test_a_json_query_never_prompts(no_openmhs, monkeypatch, capsys):
     stdin = _Stdin(tty=True, answer="y\n")
     monkeypatch.setattr("sys.stdin", stdin)
