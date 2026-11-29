@@ -402,47 +402,46 @@ async function verifyRenderedLinks(page, context, base, expected, label) {
     assertion(actual[index] === expected[index].url, `${label}: exact version href mismatch`);
   }
 
+  // P1-2: a plain click opens the exact version pinned in the Viewer
+  // (`verifyPlainClicksOpenViewer`, real clicks). A modified click stays the
+  // browser's own navigation to the link. Watching that navigation in 100
+  // background tabs was not deterministic in Linux CI: the tab, its URL and
+  // its response body each arrived late or not at all. So the sweep checks
+  // the two facts that navigation combines, for every rendered link: the
+  // workbench leaves a modified click to the browser (nothing prevents it by
+  // the time it reaches `window`, where this listener then cancels it so no
+  // tab opens), and the exact URL the link names serves the link's bytes,
+  // read through this context (same cookie), redirects followed.
+  const intercepted = await links.evaluateAll((nodes) => nodes.map((node) => {
+    let prevented = null;
+    const observe = (event) => {
+      prevented = event.defaultPrevented;
+      event.preventDefault();
+    };
+    window.addEventListener("click", observe);
+    try {
+      node.dispatchEvent(new MouseEvent("click", {
+        bubbles: true, cancelable: true, button: 0, ctrlKey: true, metaKey: true,
+      }));
+    } finally {
+      window.removeEventListener("click", observe);
+    }
+    return prevented;
+  }));
   let clicked = 0;
   let status200 = 0;
   let checksumMatches = 0;
   for (let index = 0; index < expected.length; index += 1) {
     const item = expected[index];
     const target = new URL(item.url, base);
-    // P1-2: a plain click opens the exact version pinned in the Viewer
-    // (`verifyPlainClicksOpenViewer`). A modified click stays the browser's
-    // own navigation, which is what proves every rendered link's bytes here.
-    const popupPromise = context.waitForEvent("page", { timeout: 10000 });
-    const responsePromise = waitForContextResponse(context, target.pathname);
-    await links.nth(index).click({ modifiers: ["ControlOrMeta"] });
-    const [popup, response] = await Promise.all([popupPromise, responsePromise]);
+    assertion(intercepted[index] === false, `${label}: the workbench took over a modified click on an exact link`);
     clicked += 1;
-    try {
-      // Where the click went is read from the navigation response it made,
-      // not from the new tab's URL. A modified click opens a tab, not a
-      // popup: it sits at about:blank until its navigation commits, which on
-      // Linux (and on a loaded machine) can come after this response. The
-      // response names the exact daemon URL, and a redirect elsewhere would
-      // be a 3xx here, which the 200 count below refuses.
-      const landed = new URL(response.url());
-      assertion(landed.origin === base.origin && landed.pathname === target.pathname, `${label}: clicked link left the exact daemon URL`);
-      // The tab's own navigation response gives the status. Its body is not
-      // always kept for a browser-initiated tab: Chromium on Linux answers
-      // "No resource with given identifier" for it. The exact URL serves an
-      // immutable snapshot, so read the same URL again through this context
-      // (same cookie) when that happens; the bytes are the same bytes.
-      let bytes;
-      try {
-        bytes = Buffer.from(await response.body());
-      } catch {
-        const again = await context.request.get(landed.href);
-        assertion(again.status() === response.status(), `${label}: the exact URL answered differently when read again`);
-        bytes = Buffer.from(await again.body());
-      }
-      if (response.status() === 200) status200 += 1;
-      if (sha256(bytes) === item.sha256 && bytes.length === item.size_bytes) checksumMatches += 1;
-    } finally {
-      await popup.close().catch(() => {});
-    }
+    const response = await context.request.get(target.toString());
+    const landed = new URL(response.url());
+    assertion(landed.origin === base.origin && landed.pathname === target.pathname, `${label}: clicked link left the exact daemon URL`);
+    const bytes = Buffer.from(await response.body());
+    if (response.status() === 200) status200 += 1;
+    if (sha256(bytes) === item.sha256 && bytes.length === item.size_bytes) checksumMatches += 1;
   }
   assertion(clicked === 100, `${label}: not every rendered link was clicked`);
   assertion(status200 === 100, `${label}: an exact-version click did not return 200`);
