@@ -441,6 +441,9 @@ def test_ensure_refetches_only_a_stale_download(tmp_path, monkeypatch):
     from openai4s.mhs_lab import openmhs
 
     monkeypatch.delenv("OPENAI4S_OPENMHS", raising=False)
+    # A source tree with the submodule checked out would be found first and is
+    # never refetched; this test is about the downloaded copy.
+    monkeypatch.setattr(openmhs, "repo_root", lambda: tmp_path / "no-source-tree")
     dest = tmp_path / "openai4s-data" / "openmhs"
     head = _commit_openmhs_checkout(dest)
     called: list[bool] = []
@@ -462,9 +465,7 @@ def test_ensure_refetches_only_a_stale_download(tmp_path, monkeypatch):
     assert called == []
 
     called.clear()
-    monkeypatch.setattr(
-        openmhs, "PINNED_REF", "e177aad29ff2161079a4e1e5e74bd9a5f95b7723"
-    )
+    monkeypatch.setattr(openmhs, "PINNED_REF", "f" * 40)
     assert openmhs.ensure(download=False, quiet=True) == dest
     assert called == []
 
