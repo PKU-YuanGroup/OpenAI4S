@@ -8,7 +8,8 @@
     openai4s lab remove julabo
     openai4s lab up | down | reset | setup | card
 
-Everything runs on simulators or fake backends; nothing here drives hardware.
+A market device runs on its fake backend. ``--backend sim`` runs it on the
+upstream simulator recorded for its package. Nothing here drives hardware.
 """
 
 from __future__ import annotations
@@ -81,7 +82,12 @@ def _print_status(doc: dict[str, Any]) -> None:
             else:
                 state = "on demand"
             latch = "  E-STOP LATCHED" if ep.get("estop_latched") else ""
-            tag = "built-in" if ep.get("builtin") else (ep.get("package") or "")
+            if ep.get("builtin"):
+                tag = "built-in"
+            elif ep.get("backend") == "sim":
+                tag = f"{ep.get('package') or ''} · real simulator"
+            else:
+                tag = ep.get("package") or ""
             where = ep.get("connector") or ep.get("url") or ""
             print(
                 f"  {ep['id']:<16} {state:<10} {where:<28} {ep['title'][:48]}  [{tag}]{latch}"
@@ -275,7 +281,10 @@ def cmd_add(args: argparse.Namespace) -> int:
     _ensure(args)
     try:
         result = supervisor.add_device(
-            args.package, via=args.via, start_now=not args.no_start
+            args.package,
+            via=args.via,
+            start_now=not args.no_start,
+            backend=getattr(args, "backend", "fake"),
         )
     except (LookupError, ValueError) as exc:
         print(f"openai4s lab add: {exc}", file=sys.stderr)
@@ -290,7 +299,12 @@ def cmd_add(args: argparse.Namespace) -> int:
         else f"MCP connector mhs-{device['id']}"
     )
     verb = "Installed" if result["added"] else "Already installed"
-    print(f"✓ {verb} {device['name']} as `{device['id']}` ({surface}, fake backend).")
+    where = (
+        "real simulator in a container"
+        if device.get("backend") == "sim"
+        else "fake backend"
+    )
+    print(f"✓ {verb} {device['name']} as `{device['id']}` ({surface}, {where}).")
     if result.get("note"):
         print(f"  {result['note']}")
     for key in ("not_ready", "connector_error", "permission_error"):
@@ -326,8 +340,10 @@ def cmd_list(args: argparse.Namespace) -> int:
         print("Find one: openai4s lab search <words>    Install: openai4s lab add <id>")
         return 0
     for device in devices:
+        suffix = "  real simulator" if device.get("backend") == "sim" else ""
         print(
-            f"{device['id']:<16} {device['via'].upper():<4} {device['package']:<56} {device.get('name', '')[:40]}"
+            f"{device['id']:<16} {device['via'].upper():<4} "
+            f"{device['package']:<56} {device.get('name', '')[:40]}{suffix}"
         )
     return 0
 
@@ -385,6 +401,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="agent surface: mcp = MCP connector (default), mhs = native mhs_* tools over HTTP",
     )
     p.add_argument(
+        "--backend",
+        default="fake",
+        help="fake (default) or sim, the package's recorded upstream simulator "
+        "in a container (MCP only; build it first with `python3 -m mhs sim build`)",
+    )
+    p.add_argument(
         "--no-start",
         action="store_true",
         help="only record it; start later with `openai4s lab up`",
@@ -428,7 +450,7 @@ def build_parser() -> argparse.ArgumentParser:
     command(
         "setup",
         cmd_setup,
-        "make OpenMHS available (submodule, or download the pinned release)",
+        "make OpenMHS available (submodule, or download the pinned commit)",
     )
     command("card", cmd_card, "print the device card the agent reads")
     return parser
