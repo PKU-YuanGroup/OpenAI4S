@@ -800,7 +800,7 @@ def test_a_profile_that_blocks_the_interpreter_is_named_as_such(monkeypatch):
             1,
             "bwrap: execvp /x/python: No such file or directory",
             "hides the interpreter itself",
-            id="not-exec'd",
+            id="execvp",
         ),
         # It was exec'd, and its loader or its startup wanted something hidden.
         pytest.param(
