@@ -364,16 +364,16 @@ async function loadPlaywright() {
   }
 }
 
-function waitForContextResponse(context, expectedPath, timeoutMs = 10000) {
+function waitForContextResponse(context, expectedPath, timeoutMs = 10000, navigation = true) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       context.off("response", listener);
-      reject(new Error("clicked Artifact navigation response timed out"));
+      reject(new Error(`clicked Artifact ${navigation ? "navigation" : "read"} response timed out`));
     }, timeoutMs);
     const listener = (response) => {
       let target;
       try { target = new URL(response.url()); } catch { return; }
-      if (target.pathname !== expectedPath || !response.request().isNavigationRequest()) return;
+      if (target.pathname !== expectedPath || response.request().isNavigationRequest() !== navigation) return;
       clearTimeout(timer);
       context.off("response", listener);
       resolve(response);
@@ -402,31 +402,91 @@ async function verifyRenderedLinks(page, context, base, expected, label) {
     assertion(actual[index] === expected[index].url, `${label}: exact version href mismatch`);
   }
 
+  // P1-2: a plain click opens the exact version pinned in the Viewer
+  // (`verifyPlainClicksOpenViewer`, real clicks). A modified click stays the
+  // browser's own navigation to the link. Watching that navigation in 100
+  // background tabs was not deterministic in Linux CI: the tab, its URL and
+  // its response body each arrived late or not at all. So the sweep checks
+  // the two facts that navigation combines, for every rendered link: the
+  // workbench leaves a modified click to the browser (nothing prevents it by
+  // the time it reaches `window`, where this listener then cancels it so no
+  // tab opens), and the exact URL the link names serves the link's bytes,
+  // read through this context (same cookie), redirects followed.
+  const intercepted = await links.evaluateAll((nodes) => nodes.map((node) => {
+    let prevented = null;
+    const observe = (event) => {
+      prevented = event.defaultPrevented;
+      event.preventDefault();
+    };
+    window.addEventListener("click", observe);
+    try {
+      node.dispatchEvent(new MouseEvent("click", {
+        bubbles: true, cancelable: true, button: 0, ctrlKey: true, metaKey: true,
+      }));
+    } finally {
+      window.removeEventListener("click", observe);
+    }
+    return prevented;
+  }));
   let clicked = 0;
   let status200 = 0;
   let checksumMatches = 0;
   for (let index = 0; index < expected.length; index += 1) {
     const item = expected[index];
     const target = new URL(item.url, base);
-    const popupPromise = page.waitForEvent("popup", { timeout: 10000 });
-    const responsePromise = waitForContextResponse(context, target.pathname);
-    await links.nth(index).click();
-    const [popup, response] = await Promise.all([popupPromise, responsePromise]);
+    assertion(intercepted[index] === false, `${label}: the workbench took over a modified click on an exact link`);
     clicked += 1;
-    try {
-      const landed = new URL(popup.url());
-      assertion(landed.origin === base.origin && landed.pathname === target.pathname, `${label}: clicked link left the exact daemon URL`);
-      const bytes = Buffer.from(await response.body());
-      if (response.status() === 200) status200 += 1;
-      if (sha256(bytes) === item.sha256 && bytes.length === item.size_bytes) checksumMatches += 1;
-    } finally {
-      await popup.close().catch(() => {});
-    }
+    const response = await context.request.get(target.toString());
+    const landed = new URL(response.url());
+    assertion(landed.origin === base.origin && landed.pathname === target.pathname, `${label}: clicked link left the exact daemon URL`);
+    const bytes = Buffer.from(await response.body());
+    if (response.status() === 200) status200 += 1;
+    if (sha256(bytes) === item.sha256 && bytes.length === item.size_bytes) checksumMatches += 1;
   }
   assertion(clicked === 100, `${label}: not every rendered link was clicked`);
   assertion(status200 === 100, `${label}: an exact-version click did not return 200`);
   assertion(checksumMatches === 100, `${label}: an exact-version click returned wrong bytes`);
-  return { rendered: actual.length, clicked, status_200: status200, sha256_matches: checksumMatches };
+  const viewerPinned = await verifyPlainClicksOpenViewer(page, context, base, links, expected, label);
+  return {
+    rendered: actual.length,
+    clicked,
+    status_200: status200,
+    sha256_matches: checksumMatches,
+    viewer_pinned: viewerPinned,
+  };
+}
+
+/**
+ * P1-2: a plain click on an exact completion link stays in the workbench and
+ * opens that version pinned in the Viewer. Link 0 names a version whose file
+ * the fixture later moved past (resolved by its filename); link 1 is still
+ * its file's head (opened pinned at once). Both must read the link's bytes.
+ */
+async function verifyPlainClicksOpenViewer(page, context, base, links, expected, label) {
+  let pinned = 0;
+  for (const index of [0, 1]) {
+    const item = expected[index];
+    const target = new URL(item.url, base);
+    const pagesBefore = context.pages().length;
+    const read = waitForContextResponse(context, target.pathname, 10000, false);
+    await links.nth(index).click();
+    const response = await read;
+    const bytes = Buffer.from(await response.body());
+    const download = page.locator("#dock-viewer .viewer-head a[download]").first();
+    await waitUntil(
+      `${label}: the Viewer pinned to link ${index}`,
+      async () => (await download.getAttribute("href").catch(() => null)) === item.url,
+      10000,
+      50,
+    );
+    assertion(context.pages().length === pagesBefore, `${label}: a plain click left the workbench`);
+    assertion(
+      response.status() === 200 && sha256(bytes) === item.sha256 && bytes.length === item.size_bytes,
+      `${label}: the pinned Viewer read other bytes`,
+    );
+    pinned += 1;
+  }
+  return pinned;
 }
 
 async function openWorkspace(page, baseUrl, projectId, frameId) {

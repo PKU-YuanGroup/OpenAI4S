@@ -2,6 +2,9 @@
  * The dashboard's session lists (Running, Recent) and the example CTA shown
  * when there are no sessions yet.
  */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type FakeEl = {
@@ -12,8 +15,10 @@ type FakeEl = {
   children: FakeEl[];
   removed: boolean;
   disabled: boolean;
+  title?: string;
+  attrs: Record<string, string>;
   onclick: (() => void) | null;
-  classList: { contains: () => boolean; add: () => void; remove: () => void };
+  classList: { contains: (c: string) => boolean; add: (c: string) => void; remove: (c: string) => void };
   appendChild: (child: FakeEl) => FakeEl;
   setAttribute: (name: string, value: string) => void;
   remove: () => void;
@@ -21,6 +26,7 @@ type FakeEl = {
 };
 
 function fakeEl(tag = "div", cls: string | null = null, text = ""): FakeEl {
+  const classes = new Set<string>();
   const node = {
     tag,
     cls,
@@ -29,13 +35,24 @@ function fakeEl(tag = "div", cls: string | null = null, text = ""): FakeEl {
     children: [] as FakeEl[],
     removed: false,
     disabled: false,
+    attrs: {} as Record<string, string>,
     onclick: null,
-    classList: { contains: () => false, add: () => {}, remove: () => {} },
+    classList: {
+      contains: (c: string) => classes.has(c),
+      add: (c: string) => {
+        classes.add(c);
+      },
+      remove: (c: string) => {
+        classes.delete(c);
+      },
+    },
     appendChild(child: FakeEl) {
       node.children.push(child);
       return child;
     },
-    setAttribute() {},
+    setAttribute(name: string, value: string) {
+      node.attrs[name] = value;
+    },
     remove() {
       node.removed = true;
     },
@@ -65,10 +82,13 @@ import { t } from "../../i18n";
 import { api } from "./api";
 import { sessionCopy } from "./copy";
 import {
+  DASH_READ_TIMEOUT_MS,
   loadDashboard,
   onDashPoll,
+  refreshDashRunning,
   renderDashRecent,
   renderDashRunning,
+  resetDashboardReads,
   resetExampleRun,
   runCardSubtitle,
   startDashPoll,
@@ -76,6 +96,8 @@ import {
 } from "./dashboard";
 import { attentionCards } from "../attention/state";
 import type { AttentionCardModel } from "../attention/types";
+import { approvalCopy } from "../messages/approval";
+import { beginNavigation } from "./navigation";
 import { dashCopy, displayProjectName } from "./copy";
 import { LANG, setLang } from "../../i18n/runtime";
 
@@ -103,6 +125,8 @@ beforeEach(() => {
   vi.mocked(api).mockReset();
   for (const key of Object.keys(dom)) delete dom[key];
   dom["#dash-sessions"] = fakeEl();
+  // The dashboard is on screen: a read answering for a hidden one is dropped.
+  dom["#dashboard"] = fakeEl();
   intervals.clear();
   let next = 1;
   vi.stubGlobal("window", {
@@ -119,6 +143,7 @@ beforeEach(() => {
 
 afterEach(() => {
   stopDashPoll();
+  resetDashboardReads();
   resetExampleRun();
   attentionCards.value = [];
   vi.unstubAllGlobals();
@@ -168,7 +193,14 @@ describe("the dashboard poll", () => {
       expect(ticks).toHaveLength(1);
       ticks[0]!();
       expect(rider).toHaveBeenCalledTimes(2);
-      await vi.waitFor(() => expect(api).toHaveBeenCalledWith("/frames?limit=50"));
+      // The tick reads the running list on its own (P1-1), not the history page.
+      await vi.waitFor(() =>
+        expect(api).toHaveBeenCalledWith(
+          "/frames?running=1&limit=50",
+          expect.objectContaining({ signal: expect.anything() }),
+        ),
+      );
+      expect(vi.mocked(api).mock.calls.map(([path]) => path)).not.toContain("/frames?limit=50");
     } finally {
       leave();
     }
@@ -361,5 +393,320 @@ describe("the example run's notice", () => {
     await vi.waitFor(() => expect(texts(dom["#dash-sessions"])).toContain(expected()));
     expect(texts(dom["#dash-sessions"])).toContain(dashCopy("dash.example.open"));
     expect(intervals.size).toBe(0);
+  });
+});
+
+// P1-1: Running came out of `/frames?limit=50`, the 50 newest-created
+// sessions, so 50 later sessions pushed an older running one off the home
+// page, its count and its project's badge. Running is now its own read.
+describe("the Running list is its own read", () => {
+  type Row = Record<string, unknown>;
+  const PAGE = (frames: Row[], more = "") => ({
+    frames,
+    has_more: !!more,
+    next_cursor: more || null,
+  });
+  /** The history page: 50 newer sessions, none of them running. */
+  const HISTORY = Array.from({ length: 50 }, (_, i) => ({
+    id: `h${i}`,
+    name: `History ${i}`,
+    message_count: 2,
+    updated_at: `2026-11-18T08:${String(i).padStart(2, "0")}:00Z`,
+  }));
+  const OLD = { id: "f-old", name: "Old long fit", running: true, message_count: 4, updated_at: "2026-11-01T08:00:00Z" };
+
+  let history: () => unknown;
+  let running: (path: string) => unknown;
+
+  function byClass(node: FakeEl | null | undefined, cls: string): FakeEl[] {
+    const out: FakeEl[] = [];
+    const walk = (n: FakeEl) => {
+      if (n.cls === cls) out.push(n);
+      n.children.forEach(walk);
+    };
+    if (node) walk(node);
+    return out;
+  }
+  const runningTitles = () => byClass(dom["#dash-running"], "run-title").map((n) => n.text);
+  const recentNames = () => byClass(dom["#dash-sessions"], "d-name").map((n) => n.text);
+  const badges = () =>
+    byClass(dom["#dash-projects"], "d-run").map((n) => n.children.map((c) => c.text).join(""));
+  const paths = () => vi.mocked(api).mock.calls.map(([path]) => String(path));
+  const runningReads = () => paths().filter((p) => p.startsWith("/frames?running=1"));
+  const historyReads = () => paths().filter((p) => p === "/frames?limit=50");
+
+  beforeEach(() => {
+    dom["#dash-running"] = fakeEl();
+    dom["#dash-running-count"] = fakeEl();
+    dom["#dash-projects"] = fakeEl();
+    vi.stubGlobal("document", { hidden: false, createDocumentFragment: () => fakeEl("fragment") });
+    history = () => PAGE(HISTORY);
+    running = () => PAGE([OLD]);
+    vi.mocked(api).mockImplementation((async (path: string) => {
+      if (path.startsWith("/frames?running=1")) return running(path);
+      if (path === "/frames?limit=50") return history();
+      if (path.startsWith("/projects")) return { projects: [] };
+      if (path === "/example/session") return { running: false, seeded: true, error: null };
+      throw new Error(`unexpected request: ${path}`);
+    }) as never);
+  });
+
+  it("lists a running session the history page does not hold, once, and counts it", async () => {
+    await loadDashboard();
+    expect(runningReads()).toEqual(["/frames?running=1&limit=50"]);
+    expect(runningTitles()).toEqual(["Old long fit"]);
+    expect(recentNames()).not.toContain("Old long fit");
+    expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 1));
+    expect(dom["#dash-running"]!.classList.contains("hidden")).toBe(false);
+  });
+
+  it("trusts the running list over a history row's own flag", async () => {
+    // The history snapshot still says h49 runs; the running read says it ended.
+    history = () => PAGE(HISTORY.map((row, i) => (i === 49 ? { ...row, running: true } : row)));
+    await loadDashboard();
+    expect(runningTitles()).toEqual(["Old long fit"]);
+    expect(recentNames()).toContain("History 49");
+    // ...and Recent paints it as ended, not with a Running badge.
+    expect(texts(dom["#dash-sessions"])).not.toContain(t("dash.badge.running"));
+  });
+
+  it("polls only the running list, and the history again only when what runs changed", async () => {
+    await loadDashboard();
+    vi.mocked(api).mockClear();
+    await refreshDashRunning();
+    expect(paths()).toEqual(["/frames?running=1&limit=50"]);
+
+    // The old session's turn ended: it leaves Running and the history is read again.
+    running = () => PAGE([]);
+    vi.mocked(api).mockClear();
+    await refreshDashRunning();
+    expect(runningReads()).toHaveLength(1);
+    expect(historyReads()).toHaveLength(1);
+    expect(runningTitles()).toEqual([]);
+    expect(dom["#dash-running"]!.classList.contains("hidden")).toBe(true);
+    expect(dom["#dash-running-count"]!.classList.contains("hidden")).toBe(true);
+  });
+
+  it("lists a session waiting for a decision only under Needs attention", async () => {
+    running = () => PAGE([OLD, { id: "f-wait", name: "Waiting fit", running: true, awaiting_approval: true }]);
+    history = () => PAGE([...HISTORY.slice(0, 5), { id: "f-wait", name: "Waiting fit", running: true, message_count: 2 }]);
+    attentionCards.value = [{ frameId: "f-wait", sourceKind: "approval" } as AttentionCardModel];
+    await loadDashboard();
+    expect(runningTitles()).toEqual(["Old long fit"]);
+    expect(recentNames()).not.toContain("Waiting fit");
+    expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 1));
+  });
+
+  it("says a running session waits for approval when no attention card covers it", async () => {
+    // The attention stream reads only the newest sessions; this one is older.
+    running = () => PAGE([{ ...OLD, awaiting_approval: true }]);
+    await loadDashboard();
+    const card = texts(dom["#dash-running"]);
+    expect(card).toContain(approvalCopy("badge"));
+    expect(card).not.toContain(t("dash.badge.running"));
+    expect(byClass(dom["#dash-running"], "run-card")[0]!.title).toBe(approvalCopy("badgeTip"));
+  });
+
+  it("draws that approval badge as a call to act, not the running spinner", async () => {
+    running = () => PAGE([{ ...OLD, awaiting_approval: true }]);
+    await loadDashboard();
+    const [badge] = byClass(dom["#dash-running"], "run-badge approval");
+    expect(badge!.children.map((n) => n.cls)).toContain("run-dot");
+    // No rule matched `.run-badge.approval`: the card kept the running
+    // colours and the spinning dot, so only the word said it waits for you.
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../../../../openai4s/server/webui/style.css"),
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = (selector: string) =>
+      [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter((m) => m[1]!.split(",").some((s) => s.trim() === selector))
+        .flatMap((m) => m[2]!.split(";").map((d) => d.trim()));
+    expect(rule(".run-card .run-badge.approval")).toContain("color:var(--warn-text)");
+    const dot = rule(".run-card .run-badge.approval .run-dot");
+    expect(dot).toContain("animation:none");
+    expect(dot).toContain("background:var(--warn)");
+  });
+
+  it("keeps the last confirmed list with a notice and Retry when a refresh fails", async () => {
+    await loadDashboard();
+    running = () => {
+      throw new Error("daemon restarting");
+    };
+    await refreshDashRunning();
+    expect(runningTitles()).toEqual(["Old long fit"]);
+    expect(texts(dom["#dash-running"])).toContain(dashCopy("dash.running.stale", "just now"));
+    expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 1));
+    // Painted again on every failed tick: a status, so it is not re-announced as an alert.
+    expect(byClass(dom["#dash-running"], "dash-empty")[0]!.attrs.role).toBe("status");
+
+    running = () => PAGE([OLD]);
+    const retry = byClass(dom["#dash-running"], "outline-btn small")[0]!;
+    expect(retry.text).toBe(sessionCopy("retry"));
+    retry.onclick!();
+    await vi.waitFor(() =>
+      expect(texts(dom["#dash-running"])).not.toContain(dashCopy("dash.running.stale", "just now")),
+    );
+    expect(runningTitles()).toEqual(["Old long fit"]);
+  });
+
+  it("says the running list could not be read on a failed first load, not that nothing runs", async () => {
+    running = () => {
+      throw new Error("daemon restarting");
+    };
+    await loadDashboard();
+    expect(dom["#dash-running"]!.classList.contains("hidden")).toBe(false);
+    expect(texts(dom["#dash-running"])).toEqual([dashCopy("dash.running.error"), sessionCopy("retry")]);
+    // The history still answered: Recent is painted from it.
+    expect(recentNames()).toContain("History 49");
+  });
+
+  it("hides Running only after a read that answered with no running session", async () => {
+    running = () => PAGE([]);
+    await loadDashboard();
+    expect(dom["#dash-running"]!.classList.contains("hidden")).toBe(true);
+    expect(texts(dom["#dash-running"])).toEqual([]);
+  });
+
+  // The first running read failed, so what runs came from the history rows'
+  // own flag. The next read that answered listed nothing, and "never read"
+  // and "read, nothing runs" had the same key: X kept its project badge and
+  // was in neither Running nor Recent until the page was reloaded.
+  it.each([
+    ["the next poll", () => void refreshDashRunning()],
+    ["Retry", () => byClass(dom["#dash-running"], "outline-btn small")[0]!.onclick!()],
+  ])("ends the history-flag fallback at the first running read that answers, even an empty one (%s)", async (_label, reread) => {
+    const harness = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(((path: string, init?: RequestInit) =>
+      path.startsWith("/projects")
+        ? Promise.resolve({ projects: [{ project_id: "p1", name: "alpha lab" }], total: 1 })
+        : harness(path, init)) as never);
+    const X = { id: "f-x", project_id: "p1", name: "X fit", running: true, message_count: 2, updated_at: "2026-11-18T08:00:00Z" };
+    const Y = { id: "f-y", project_id: "p1", name: "Y fit", message_count: 2, updated_at: "2026-11-18T07:00:00Z" };
+    history = () => PAGE([X, Y]);
+    running = () => {
+      throw new Error("daemon busy");
+    };
+    await loadDashboard();
+    expect(runningTitles()).toEqual(["X fit"]);
+    expect(texts(dom["#dash-running"])).toContain(dashCopy("dash.running.error"));
+    expect(badges()).toEqual(["1"]);
+    expect(recentNames()).toEqual(["Y fit"]);
+
+    // X's turn ended; the read that answers lists nothing running.
+    running = () => PAGE([]);
+    const fresh = deferred<unknown>();
+    history = () => fresh.promise;
+    vi.mocked(api).mockClear();
+    reread();
+    // Running, its count, the badge and Recent follow it before the history read lands...
+    await vi.waitFor(() => expect(historyReads()).toHaveLength(1));
+    expect(runningTitles()).toEqual([]);
+    expect(dom["#dash-running"]!.classList.contains("hidden")).toBe(true);
+    expect(dom["#dash-running-count"]!.classList.contains("hidden")).toBe(true);
+    expect(badges()).toEqual([]);
+    expect(recentNames()).toEqual(["X fit", "Y fit"]);
+    // ...and the history read again repaints X as its turn left it.
+    fresh.resolve(PAGE([{ ...X, running: false, status: "done" }, Y]));
+    await vi.waitFor(() => expect(byClass(dom["#dash-sessions"], "d-dot done")).toHaveLength(1));
+    expect(recentNames()).toEqual(["X fit", "Y fit"]);
+    expect(badges()).toEqual([]);
+  });
+
+  it("shows only running rows from a daemon that ignores running=1", async () => {
+    // An older daemon answers the running read with its history page.
+    running = () => PAGE([...HISTORY.slice(0, 3), OLD]);
+    await loadDashboard();
+    expect(runningTitles()).toEqual(["Old long fit"]);
+    expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 1));
+  });
+
+  it("refuses a reply without its rows rather than reading it as empty", async () => {
+    running = () => ({ error: "not a page" });
+    await loadDashboard();
+    expect(texts(dom["#dash-running"])).toContain(dashCopy("dash.running.error"));
+  });
+
+  it("walks a running list longer than one page, and says N+ past four pages", async () => {
+    const rows = (page: number) =>
+      Array.from({ length: 50 }, (_, i) => ({ id: `r${page}-${i}`, name: `Run ${page}-${i}`, running: true }));
+    running = (path) => {
+      const page = Number(/cursor=c(\d)/.exec(path)?.[1] || 0);
+      return PAGE(rows(page), `c${page + 1}`);
+    };
+    await loadDashboard();
+    expect(runningReads()).toEqual([
+      "/frames?running=1&limit=50",
+      "/frames?running=1&limit=50&cursor=c1",
+      "/frames?running=1&limit=50&cursor=c2",
+      "/frames?running=1&limit=50&cursor=c3",
+    ]);
+    expect(runningTitles()).toHaveLength(200);
+    expect(dom["#dash-running-count"]!.textContent).toBe(dashCopy("dash.running.countMore", 200));
+
+    // Two pages, the second the last: every row, and an exact count.
+    running = (path) => (path.includes("cursor=") ? PAGE(rows(1).slice(0, 10)) : PAGE(rows(0), "c1"));
+    await loadDashboard();
+    expect(runningTitles()).toHaveLength(60);
+    expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 60));
+  });
+
+  it("lets the newest of two overlapping loads win, whichever answers first", async () => {
+    const replies = [deferred<unknown>(), deferred<unknown>()];
+    let call = 0;
+    running = () => replies[call++]!.promise;
+    const older = loadDashboard();
+    const newer = loadDashboard();
+    await vi.waitFor(() => expect(call).toBe(2));
+    replies[1]!.resolve(PAGE([{ id: "f-new", name: "Newer read", running: true }]));
+    await newer;
+    replies[0]!.resolve(PAGE([OLD]));
+    await older;
+    expect(runningTitles()).toEqual(["Newer read"]);
+    // The older reply was not kept for a later repaint either.
+    renderDashRunning([]);
+    expect(runningTitles()).toEqual(["Newer read"]);
+  });
+
+  it.each([
+    ["the view changed", () => void beginNavigation()],
+    ["the dashboard was left", () => dom["#dashboard"]!.classList.add("hidden")],
+  ])("drops a reply that arrives after %s", async (_label, leave) => {
+    await loadDashboard();
+    const late = deferred<unknown>();
+    running = () => late.promise;
+    const poll = refreshDashRunning();
+    await vi.waitFor(() => expect(runningReads()).toHaveLength(2));
+    leave();
+    late.resolve(PAGE([{ id: "f-late", name: "Late reply", running: true }]));
+    await poll;
+    expect(runningTitles()).toEqual(["Old long fit"]);
+    // Nothing of the late reply was kept for a later repaint either.
+    renderDashRunning([]);
+    expect(runningTitles()).toEqual(["Old long fit"]);
+  });
+
+  it("fails a read at its deadline, and polls nothing while one is in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      await loadDashboard();
+      running = () => new Promise(() => {}); // a daemon that never answers
+      const poll = refreshDashRunning();
+      await vi.advanceTimersByTimeAsync(4000);
+      void refreshDashRunning(); // the next tick, while that read is in flight
+      expect(runningReads()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(DASH_READ_TIMEOUT_MS);
+      // The deadline failed the read: the last confirmed list, said to be stale.
+      expect(texts(dom["#dash-running"])).toContain(dashCopy("dash.running.stale", "just now"));
+      expect(runningTitles()).toEqual(["Old long fit"]);
+      await poll;
+      // Settled, the next tick reads again.
+      running = () => PAGE([OLD]);
+      await refreshDashRunning();
+      expect(runningReads()).toHaveLength(3);
+      expect(texts(dom["#dash-running"])).not.toContain(dashCopy("dash.running.stale", "just now"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

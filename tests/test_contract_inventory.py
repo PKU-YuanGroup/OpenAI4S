@@ -99,6 +99,8 @@ def test_kernel_routes_declare_state_mutation_semantics():
     expected = {
         "kernel.execution": False,
         "kernel.execute": True,
+        # P0-2: reading a manual Cell's submission receipt never submits.
+        "kernel.admission": False,
         "kernel.restart": True,
         "kernel.stop": True,
         "kernel.interrupt": True,

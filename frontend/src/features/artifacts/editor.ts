@@ -1,5 +1,5 @@
 /** Conditional text edits. State outlives Viewer DOM and session navigation. */
-import { API, api, ApiError, artifactsFetch } from "./api";
+import { API, api, ApiError, artifactsFetch, isSnapshotUnavailable, responseError } from "./api";
 import type { ArtifactRow } from "./types";
 
 export const EDITOR_MAX_DRAFTS = 10;
@@ -18,7 +18,8 @@ function splitBom(text: string): { bom: boolean; body: string } {
   return text.charCodeAt(0) === 0xfeff ? { bom: true, body: text.slice(1) } : { bom: false, body: text };
 }
 export type EditorPhase = "loading" | "ready" | "saving" | "error";
-export type EditorProblem = "load" | "capacity" | "conflict" | "unknown" | "rejected" | null;
+/** `snapshot`: the baseline version's snapshot is unavailable (P1-2), so no read can prove it. */
+export type EditorProblem = "load" | "snapshot" | "capacity" | "conflict" | "unknown" | "rejected" | null;
 type Baseline = Readonly<{ sessionId: string; artifactId: string; versionId: string; original: string }>;
 type Head = { versionId: string; sizeBytes: number; checksum: string };
 type Saved = { ok: true; artifact_id: string; version_id: string; size_bytes: number; unchanged: boolean };
@@ -46,7 +47,7 @@ export async function readEditorHead(id: string, versionId?: string): Promise<He
 
 async function readEditorText(versionId: string, limit: number, checksum: string): Promise<string> {
   const response = await artifactsFetch(`${API}/artifacts/versions/${encodeURIComponent(versionId)}`);
-  if (!response.ok) throw new ApiError(null, response.status);
+  if (!response.ok) throw await responseError(response);
   if (!response.body) throw new Error("missing artifact body");
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -185,7 +186,7 @@ export class ArtifactEditor {
       this.phase = "ready";
     } catch (error) {
       this.phase = "error";
-      this.problem = error instanceof EditorCapacityError ? "capacity" : "load";
+      this.problem = error instanceof EditorCapacityError ? "capacity" : isSnapshotUnavailable(error) ? "snapshot" : "load";
       if (this.problem === "capacity" && !this.baseline && this.store.drafts.get(this.key) === this) {
         // Nothing was read, so there is no draft to protect, and the view
         // offers no retry for "capacity". Leaving the reservation registered

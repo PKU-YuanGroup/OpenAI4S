@@ -21,7 +21,7 @@
 
 import { pendingReplIdentity } from "../../stores/notebook";
 import { t } from "../../i18n/runtime";
-import { identityForOwner } from "../notebook/kernel";
+import { confirmedReplTarget, identityForOwner } from "../notebook/kernel";
 import { api, hint, optionalApi } from "./api";
 import { rememberExecutionQueue } from "./island";
 import { S } from "./s";
@@ -60,7 +60,13 @@ export async function exactExecutionIdentity(
     replPending.frame_id === frameId
       ? replPending
       : null;
-  if (pending && pending.owner && pending.owner.kind === ownerKind) return pending;
+  if (pending) {
+    // P0-2: a submission the server has not confirmed names no execution yet.
+    // Falling through to the first cached `user_repl` ticket could interrupt
+    // another tab's -- or another member's -- Cell, so nothing is named.
+    if (!confirmedReplTarget(pending)) return null;
+    if (pending.owner && pending.owner.kind === ownerKind) return pending;
+  }
   if (frameId === S.currentId) {
     const cached = identityForOwner(S.executionQueue, ownerKind ?? null);
     if (cached) return cached;

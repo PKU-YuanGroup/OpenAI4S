@@ -298,6 +298,10 @@ async function main() {
       (row) => row.version_id !== plot.versionId,
     )?.version_id;
     assertion(plotV2, "plot.png did not keep two immutable versions");
+    // P1-2: a file whose first version's snapshot will be removed, so its
+    // exact read must answer "unavailable" while the live file holds V2.
+    const gone = await upload("gone.csv", "text/csv", "state,value\nfirst,1\n");
+    await api(`/artifacts/${gone.artifactId}/edit`, { content: "state,value\nsecond,2\n" });
     const sibling = await api("/frames", { title: "artifact preview sibling", project_id: projectId });
     const elsewhere = await upload(
       "elsewhere.csv",
@@ -837,6 +841,95 @@ async function main() {
         release();
         await page.unroute(held);
       }
+    });
+
+    // P1-2: a completion links the exact version its turn produced. The
+    // answer is drawn by the workbench's own markdown renderer into this
+    // session's message list, and clicked like a reader would.
+    const answer = async (cls, markdown) => {
+      await page.evaluate(
+        ({ cls: name, md }) => {
+          const host = document.createElement("div");
+          host.className = "md " + name;
+          host.innerHTML = window.renderMd(md);
+          document.getElementById("messages").appendChild(host);
+        },
+        { cls, md: markdown },
+      );
+      return page.locator(`.${cls} a`).first();
+    };
+    const exactUrl = (versionId) => `/api/v1/artifacts/versions/${encodeURIComponent(versionId)}`;
+
+    await runCase(page, "an exact completion link opens its own version; Files opens the head", async () => {
+      const link = await answer(
+        "p12-old-answer",
+        `Artifacts:\n- [history.csv](${exactUrl(firstVersion.version_id)})`,
+      );
+      assertion(
+        (await link.getAttribute("href")) === exactUrl(firstVersion.version_id),
+        "the markdown renderer changed the exact link",
+      );
+      const tabs = context.pages().length;
+      await link.click();
+      await waitUntil("the answer's own version in the viewer", async () =>
+        (await viewerDownload()) === exactUrl(firstVersion.version_id));
+      const shown = await viewerText();
+      assertion(shown.includes("11") && !shown.includes("22"), `the old answer showed other bytes: ${shown}`);
+      assertion(context.pages().length === tabs, "the exact link left the workbench for a new tab");
+      await page.evaluate(() => window.setActiveTab("files"));
+      await page.locator(`#results-list .art[data-artifact-id="${history.artifactId}"]`).click();
+      await waitUntil("the head in the viewer", async () => (await viewerText()).includes("22"));
+      assertion(!String(await viewerDownload()).includes("/versions/"), "the Files card pinned a version");
+    });
+
+    await runCase(page, "an exact link to the head version opens it pinned", async () => {
+      const head = historyVersions.find((row) => row.is_latest === true)?.version_id;
+      assertion(head && head !== firstVersion.version_id, "history.csv has no distinct head");
+      const link = await answer("p12-head-answer", `- [history.csv](${exactUrl(head)})`);
+      await link.click();
+      await waitUntil("the pinned head", async () => (await viewerDownload()) === exactUrl(head));
+      assertion((await viewerText()).includes("22"), "the pinned head showed other bytes");
+    });
+
+    await runCase(page, "a version whose snapshot is gone says so and never shows the live bytes", async () => {
+      const goneVersions = (await api(`/artifacts/${gone.artifactId}/versions`)).versions || [];
+      const goneV1 = goneVersions.find((row) => row.is_latest === false)?.version_id;
+      assertion(goneV1 === gone.versionId, "gone.csv did not keep its first version");
+      const snapshots = path.join(dataDir, "artifact-versions");
+      const named = fs.readdirSync(snapshots).filter((name) => name.startsWith(`${goneV1}__`));
+      assertion(named.length === 1, `expected one snapshot for gone.csv v1, saw ${named.length}`);
+      fs.unlinkSync(path.join(snapshots, named[0]));
+
+      const response = await fetch(`${appOrigin}${exactUrl(goneV1)}`, { headers });
+      const body = await response.text();
+      assertion(response.status === 404, `the exact read answered ${response.status}`);
+      assertion(JSON.parse(body).code === "artifact_version_unavailable", `unexpected refusal: ${body}`);
+      assertion(!body.includes("second"), "the exact read answered with the live bytes");
+
+      const link = await answer("p12-gone-answer", `- [gone.csv](${exactUrl(goneV1)})`);
+      await link.click();
+      const card = page.locator("#dock-viewer .renderer-fallback");
+      await card.waitFor({ timeout: 30000 });
+      const reason = await card.innerText();
+      assertion(/snapshot is unavailable|快照不可用/.test(reason), `the pinned tab gave no reason: ${reason}`);
+      assertion(!reason.includes("second"), "the pinned tab showed the live bytes");
+      assertion(
+        (await card.locator("button", { hasText: /retry|重试/i }).count()) === 0,
+        "an unavailable snapshot still offers a Retry that can only be refused again",
+      );
+
+      await page.locator("#dock-viewer").getByTitle(/^(More|更多)$/).click();
+      await page.getByText(/^(Version history|版本历史)$/).click();
+      const rows = page.locator("#modal .ver-row");
+      await waitUntil("both versions in the history", async () => (await rows.count()) === 2);
+      const older = rows.nth(1);
+      assertion(
+        /Snapshot unavailable|快照不可用/.test(await older.innerText()),
+        `the history row gave no reason: ${await older.innerText()}`,
+      );
+      assertion((await older.locator("a").count()) === 0, "the history still links a version it cannot serve");
+      assertion((await rows.nth(0).locator("a").count()) >= 1, "the current version lost its View link");
+      await page.locator("#modal-close").click();
     });
 
     await runCase(page, "no page errors during the preview cases", async () => {

@@ -502,3 +502,110 @@ def test_a_refusal_whose_write_fails_is_still_reported_as_a_refusal(
     assert receipt["admission_state"] == "refused", receipt
     assert receipt["refusal"]["code"] == "worker_not_started"
     assert receipt["execution_id"] is None
+
+
+# --------------------------------------------------------------------------
+# P0-2: a manual Cell's submission receipt when its worker never starts
+# --------------------------------------------------------------------------
+
+
+def _claimed_repl_receipt(runner, frame_id, client_request_id):
+    branch = runner.store.active_session_branch(frame_id)
+    created, _row = runner.repl_receipts.claim(
+        frame_id,
+        "",
+        client_request_id,
+        digest="0" * 64,
+        language="python",
+        branch_id=branch,
+    )
+    assert created
+    return (frame_id, "", client_request_id), branch
+
+
+def _submit_receipted_repl(runner, frame_id, key, branch):
+    return runner.submit_repl(
+        frame_id,
+        "proj",
+        "1 + 1",
+        language="python",
+        on_admitted=lambda job: runner.repl_receipts.correlate(key, job),
+        expected_branch_id=branch,
+    )
+
+
+def test_a_receipted_cell_whose_worker_never_started_is_refused(
+    runner, frame_id, break_worker_start
+):
+    """Correlation is durable before `Thread.start`, which is what lets a
+    later reader trust an uncorrelated row as never started -- so the abort
+    must release the exact ticket, and the refusal take the correlation
+    back, or the client goes looking for an execution that never existed."""
+    key, branch = _claimed_repl_receipt(runner, frame_id, "e" * 32)
+    with pytest.raises(_StartFailed) as caught:
+        _submit_receipted_repl(runner, frame_id, key, branch)
+    row = runner.store.repl_admissions.get(
+        root_frame_id=frame_id, initiator="", client_request_id="e" * 32
+    )
+    assert (
+        row["job_id"] and row["execution_id"]
+    ), "the correlation was not durable before Thread.start"
+
+    runner.repl_receipts.refuse(key, caught.value, correlated=True)
+
+    assert break_worker_start, "the injection never fired"
+    assert_session_is_idle(runner, frame_id, where="receipted submit_repl")
+    receipt = runner.repl_receipts.receipt(frame_id, "", "e" * 32)
+    assert receipt["admission_state"] == "refused"
+    assert receipt["refusal"] == {"code": "worker_not_started", "status": 500}
+    assert receipt["job_id"] is None and receipt["execution_id"] is None
+    assert receipt["owner"] is None
+    assert runner.repl_receipts.local.get(key) is None, "nothing left to remember"
+
+
+def test_a_cell_refusal_whose_write_fails_is_still_reported_as_a_refusal(
+    runner, frame_id, break_worker_start, monkeypatch
+):
+    key, branch = _claimed_repl_receipt(runner, frame_id, "f" * 32)
+    with pytest.raises(_StartFailed) as caught:
+        _submit_receipted_repl(runner, frame_id, key, branch)
+
+    def _locked(**kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(runner.store.repl_admissions, "refuse", _locked)
+    runner.repl_receipts.refuse(key, caught.value, correlated=True)
+
+    assert_session_is_idle(runner, frame_id, where="cell refusal write failed")
+    receipt = runner.repl_receipts.receipt(frame_id, "", "f" * 32)
+    assert receipt["admission_state"] == "refused", receipt
+    assert receipt["refusal"] == {"code": "worker_not_started", "status": 500}
+    assert receipt["execution_id"] is None
+
+
+def test_a_cell_whose_correlation_cannot_be_written_never_starts(
+    runner, frame_id, monkeypatch
+):
+    """The correlation runs inside the same guard as `Thread.start`: a write
+    that fails aborts the unstarted job exactly like a failed start."""
+    key, branch = _claimed_repl_receipt(runner, frame_id, "0" * 32)
+    started: list = []
+    real_start = threading.Thread.start
+
+    def _watch(self, *args, **kwargs):
+        if str(self.name).startswith("openai4s-repl-"):
+            started.append(self.name)
+        return real_start(self, *args, **kwargs)
+
+    monkeypatch.setattr(threading.Thread, "start", _watch)
+    monkeypatch.setattr(
+        runner.store.repl_admissions, "correlate", lambda **kwargs: False
+    )
+    with pytest.raises(gateway_mod.GatewayError) as caught:
+        _submit_receipted_repl(runner, frame_id, key, branch)
+    assert caught.value.error_code == "admission_not_recorded"
+    assert started == [], "the worker started without a durable correlation"
+    runner.repl_receipts.refuse(key, caught.value, correlated=False)
+    assert_session_is_idle(runner, frame_id, where="correlation not written")
+    receipt = runner.repl_receipts.receipt(frame_id, "", "0" * 32)
+    assert receipt["refusal"] == {"code": "admission_not_recorded", "status": 500}

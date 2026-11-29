@@ -521,6 +521,65 @@ def test_lineage_merges_reads_deduplicates_and_filters_only_dependency_inputs():
     }
 
 
+def test_lineage_cell_splits_bound_read_versions_from_unlinked_reads():
+    """P0-3 D7: the UI and export list only bound versions as inputs.
+
+    ``files_read`` and ``dependency_mappings`` keep their old merged meaning.
+    ``read_versions`` is what the producing Cell's own edges bind to this
+    version; ``unlinked_reads`` is every observed read no bound version
+    covers. A later Cell's edge onto the same reused version is that Cell's
+    claim, not this one's.
+    """
+
+    class _ScopedStore(_Store):
+        def __init__(self):
+            super().__init__()
+            self.scoped = {}
+
+        def lineage_inputs(self, version_id, *, producing_cell_id=None):
+            if producing_cell_id is None:
+                return self.inputs.get(version_id, [])
+            return self.scoped.get((version_id, producing_cell_id), [])
+
+    store = _ScopedStore()
+    store.artifacts["artifact"] = {
+        "artifact_id": "artifact",
+        "filename": "b.csv",
+        "latest_version_id": "vb",
+        "created_at": 10,
+    }
+    store.versions["vb"] = {"producing_cell_id": "cell-3", "created_at": 20}
+    store.inputs["vb"] = [
+        {"version_id": "v1", "filename": "a.csv", "path": "/w/a.csv"},
+        {"version_id": "v9", "filename": "later.csv", "path": "/w/later.csv"},
+    ]
+    store.scoped[("vb", "cell-3")] = [
+        {"version_id": "v1", "filename": "a.csv", "path": "/w/a.csv"},
+        {"version_id": "v1", "filename": "a.csv", "path": "/w/a.csv"},
+        {"version_id": "vx", "filename": None, "path": None},
+    ]
+    store.cell_details["cell-3"] = {
+        "cell_index": 3,
+        "code": "derive()",
+        "files_written": ["b.csv"],
+        "files_read": ["a.csv", "notes.csv", "notes.csv", "b.csv"],
+    }
+
+    payload = _service(store).artifact_lineage("artifact")
+
+    cell = payload["interactions"][0]
+    assert cell["read_versions"] == [
+        {"version_id": "v1", "filename": "a.csv"},
+        {"version_id": "vx", "filename": None},
+    ]
+    assert cell["unlinked_reads"] == ["notes.csv", "b.csv"]
+    # The old merged fields are unchanged for old clients.
+    assert cell["files_read"] == ["a.csv", "notes.csv", "b.csv", "vx"]
+    assert payload["dependency_mappings"] == {
+        "inputs": ["a.csv", "notes.csv", "later.csv"]
+    }
+
+
 def test_lineage_unknown_and_save_only_shapes_use_artifact_timestamp():
     store = _Store()
     service = _service(store)
@@ -607,6 +666,9 @@ def test_lineage_unknown_and_save_only_shapes_use_artifact_timestamp():
         "source": "",
         "files_written": [],
         "files_read": [],
+        # P0-3: additive; a Cell with no reads binds nothing and observed none.
+        "read_versions": [],
+        "unlinked_reads": [],
     }
     assert service.artifact_lineage("minimal-cell")["producer"] == {
         "kind": "cell",

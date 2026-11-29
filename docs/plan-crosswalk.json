@@ -523,7 +523,7 @@
       "tests": "tests/test_public_exception_projector.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "ba2411482cdb2d7b38fd8a13c7028a4b72a03997dd688753bac39310487534e5"
+      "evidence_digest": "ec1b98d0cf1d339f8f7e5ac0a3ce218e4f130ee7f69850325cbc21798a61804c"
     },
     {
       "source": "R5",
@@ -537,7 +537,7 @@
       "tests": "tests/test_model_profile_identity.py,tests/test_model_revision_binding.py,tests/test_model_binding_recovery.py,tests/test_model_catalog.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "0ab6cbe6a300e8c0a3cb86415806ff0bf50c99aa2a73e5f31e2ff4c2b046dba3"
+      "evidence_digest": "5807528d13d5f4094311fde01bc572986d39541c6e71e71f57533c6c6f07d6be"
     },
     {
       "source": "R5",
@@ -717,7 +717,7 @@
       "tests": "tests/test_public_exception_projector.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "ba2411482cdb2d7b38fd8a13c7028a4b72a03997dd688753bac39310487534e5"
+      "evidence_digest": "ec1b98d0cf1d339f8f7e5ac0a3ce218e4f130ee7f69850325cbc21798a61804c"
     },
     {
       "source": "R7",
@@ -773,7 +773,7 @@
       "tests": "tests/test_notebook_export.py,tests/test_gateway_session_domain_routes.py",
       "browser_evidence": "tests/browser_smoke.mjs",
       "external_evidence": "",
-      "evidence_digest": "81118f5faa9cb143847ae7a6bb1a3d12fd55c0e8a3c1deac0bb6bd8c476f9834"
+      "evidence_digest": "ef6a9d760a52dc4b8ddd38243a42b71b25b58758ff5c041574381c48a9f17729"
     },
     {
       "source": "R7",

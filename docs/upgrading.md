@@ -2,8 +2,9 @@
 
 [中文说明](upgrading_zh.md)
 
-An install that is already on 1.0.1 reads "Upgrading to 1.0.2" before the
-first start of 1.0.2. An install that is already on 1.0.0 reads
+An install that is already on 1.0.2 reads "Upgrading to the release after
+1.0.2" before the first start of that release. An install that is already on
+1.0.1 reads "Upgrading to 1.0.2" before the first start of 1.0.2. An install that is already on 1.0.0 reads
 "Upgrading to 1.0.1" before the first start of 1.0.1; one that goes straight
 to 1.0.2 reads that section and "Upgrading to 1.0.2", and its first open
 migrates schema 36 to 45. An install that is already on 0.3.1 reads "Upgrading to 1.0.0"
@@ -20,6 +21,55 @@ stored judge rows (see "Upgrading to 0.3.1"). Each release after 1.0.1 is
 tested on one upgrade path before it is published; "How a release tests the
 upgrade" at the end of this page says which data and which channel that covers
 and how to roll back.
+
+## Upgrading to the release after 1.0.2 (schema 45 → 46)
+
+Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
+whole data directory while nothing is running, including any
+`openai4s.db-wal` or `openai4s.db-journal` file:
+
+```bash
+cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2
+```
+
+Where the data directory is, and what to back up for a container, is the same
+as in "Upgrading to 1.0.1" below.
+
+The first command that opens the database migrates it from schema 45 to 46.
+Migration 46 creates one table and its index, and the table starts empty; it
+records itself in `schema_migrations`, and no row that 1.0.2 stored is
+rewritten or removed:
+
+| Version | Adds |
+| --- | --- |
+| 46 | `repl_admissions`: submission receipts for manual Notebook Cells, so a browser whose `POST /frames/{fid}/kernel/execute` answer was lost asks what happened instead of running the Cell a second time |
+
+As in every upgrade, the migration first copies the database to a file named
+for the schema it is leaving (`openai4s.db.v45.bak` for a 1.0.2 database) and
+deletes that copy once it succeeds, so it is not a way back. Downgrade is
+unsupported: 1.0.2 refuses a schema 46 database with `future_schema` before it
+writes anything. To go back to 1.0.2, stop the new daemon, move the upgraded
+directory aside (keep it: it is the only copy of anything created after the
+upgrade) and restore the copy you made:
+
+```bash
+mv ~/.openai4s ~/.openai4s-after-upgrade
+cp -a ~/.openai4s-before-upgrade-from-1.0.2 ~/.openai4s
+```
+
+Install 1.0.2 again before anything opens the restored copy: for PyPI,
+`python -m pip install "openai4s[science]==1.0.2"`.
+
+What an API client sees change:
+
+- `POST /frames/{fid}/kernel/execute` accepts an optional `client_request_id`
+  (32 lowercase hex characters; not together with `execution_id`, and not
+  with `wait:true`). The server then assigns the execution id, and the 202
+  also carries `admission_state`, `client_request_id` and `branch_id`.
+  `GET /frames/{fid}/kernel/admissions/{client_request_id}` answers what
+  became of it. A request without the field gets the 1.0.2 response unchanged.
+- The workbench Notebook sends `client_request_id` and no longer supplies an
+  `execution_id` of its own.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
@@ -744,7 +794,7 @@ whose previous bundle could not be downloaded, did not match the pinned
 SHA-256, or failed a check, and each of these stops the release with its own
 error.
 
-The tested data is what the pinned previous release (1.0.1, schema 43) wrote,
+The tested data is what the pinned previous release (1.0.2, schema 45) wrote,
 opened by the release being published. The tested channel is the Linux x86_64
 bundle. This check does not cover the PyPI wheel, the container image, the
 Windows/WSL2 package or the macOS app, data written by a release older than the

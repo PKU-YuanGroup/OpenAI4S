@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { _openGen, currentId, project } from "../../stores/session";
+import { _openGen, currentId, project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { _resetAttachments, composerAttachments } from "./attachments";
 import {
@@ -12,6 +12,7 @@ import {
   uploadBatchMatches,
   uploadFailureMatches,
   uploadFiles,
+  uploadTarget,
   waitForPendingUploads,
   type UploadBatch,
 } from "./upload";
@@ -362,6 +363,75 @@ describe("F-20 composer uploads (app.js:11049-11199)", () => {
     expect(UPLOAD_WAIT_LIMIT_MS).toBe(120000);
   });
 
+  // P0-1: the project-file import freezes its destination at the click and
+  // checks it again after every await; it reads it through `uploadTarget`, so
+  // its check and the destination uploadFiles binds cannot disagree.
+  it("uploadTarget names the frame and project uploadFiles binds the bytes to", async () => {
+    stubReader((f) => `data:text/csv;base64,${f.name}`);
+    const calls = stubFetch(() => ({}));
+    expect(uploadTarget()).toEqual({ frameId: null, projectId: null });
+    // The project comes from the open session's row when none is selected.
+    currentId.value = "frame_a";
+    sessions.value = [{ id: "frame_a", project_id: "proj_row" }];
+    expect(uploadTarget()).toEqual({ frameId: "frame_a", projectId: "proj_row" });
+    await uploadFiles([file("a.csv")]);
+    project.value = "proj_open";
+    expect(uploadTarget()).toEqual({ frameId: "frame_a", projectId: "proj_open" });
+    await uploadFiles([file("b.csv")]);
+    expect(calls.filter((c) => c.path === "/uploads").map((c) => [c.body.frame_id, c.body.project_id])).toEqual([
+      ["frame_a", "proj_row"],
+      ["frame_a", "proj_open"],
+    ]);
+  });
+
+  describe("an upload names the Artifact it stored (P0-1)", () => {
+    beforeEach(() => {
+      _resetAttachments();
+      stubReader((f) => `data:text/csv;base64,${f.name}`);
+    });
+
+    it("a plain upload carries the artifact_id /uploads answered with", async () => {
+      stubFetch((path) => (path === "/uploads" ? { artifact_id: "art-7", id: "art-7", filename: "a.csv" } : {}));
+      currentId.value = "frame_a";
+      const [result] = await uploadFiles([file("a.csv")]);
+      expect(result).toEqual({ ok: true, frameId: "frame_a", filename: "a.csv", artifactId: "art-7" });
+    });
+
+    it("the first session's upload names the created frame and its Artifact", async () => {
+      const calls = stubFetch((path) =>
+        path === "/frames" ? { id: "frame_new" } : { artifact_id: "art-n", id: "art-n", filename: "a.csv" },
+      );
+      currentId.value = null;
+      project.value = "proj_1";
+      const [result] = await uploadFiles([file("a.csv")]);
+      expect(result).toEqual({ ok: true, frameId: "frame_new", filename: "a.csv", artifactId: "art-n" });
+      expect(calls.find((c) => c.path === "/uploads")?.body.frame_id).toBe("frame_new");
+      expect(composerAttachments().map((a) => [a.frameId, a.artifactId])).toEqual([["frame_new", "art-n"]]);
+    });
+
+    it("an answer without artifact_id leaves artifactId out, and the chip as it was", async () => {
+      stubFetch(() => ({ filename: "a.csv" }));
+      currentId.value = "frame_a";
+      const [result] = await uploadFiles([file("a.csv")]);
+      expect(result).toEqual({ ok: true, frameId: "frame_a", filename: "a.csv" });
+      expect(composerAttachments().map((a) => [a.state, a.artifactId])).toEqual([["ready", ""]]);
+    });
+
+    it("a failed upload names no Artifact", async () => {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve({
+          ok: false,
+          status: 413,
+          text: () => Promise.resolve(JSON.stringify({ error: "too large", code: "payload_too_large" })),
+        }),
+      );
+      currentId.value = "frame_a";
+      const [result] = await uploadFiles([file("a.csv")]);
+      expect(result?.ok).toBe(false);
+      expect(result).not.toHaveProperty("artifactId");
+    });
+  });
+
   describe("a taken name asks before anything is replaced (UP-3)", () => {
     function stubTakenName(stored: string): FetchCall[] {
       const calls: FetchCall[] = [];
@@ -406,12 +476,21 @@ describe("F-20 composer uploads (app.js:11049-11199)", () => {
       expect(UPLOAD_STATE.failures.size).toBe(0);
     });
 
+    // P0-1: the renamed copy is its own Artifact; a caller opens it by this id,
+    // not by a file name another row may also carry.
+    it("keep both names the renamed copy's Artifact", async () => {
+      conflict.answer = "rename";
+      stubTakenName("a-2.csv");
+      const [result] = await uploadFiles([file("a.csv")]);
+      expect(result).toEqual({ ok: true, frameId: "frame_a", filename: "a-2.csv", artifactId: "a-1" });
+    });
+
     it("replace re-sends as a new version", async () => {
       conflict.answer = "version";
       const calls = stubTakenName("unused");
       const [result] = await uploadFiles([file("a.csv")]);
       expect(calls.filter((c) => c.path === "/uploads").map((c) => c.body.if_exists)).toEqual(["error", "version"]);
-      expect(result).toMatchObject({ ok: true, filename: "a.csv" });
+      expect(result).toMatchObject({ ok: true, filename: "a.csv", artifactId: "a-1" });
     });
 
     it("M-10: each upload shows in the composer tray, named as stored, until the message is sent", async () => {
@@ -441,6 +520,7 @@ describe("F-20 composer uploads (app.js:11049-11199)", () => {
       const [result] = await uploadFiles([file("a.csv")]);
       expect(calls.filter((c) => c.path === "/uploads")).toHaveLength(1);
       expect(result).toMatchObject({ ok: true, skipped: true });
+      expect(result).not.toHaveProperty("artifactId");
       const ready = await waitForPendingUploads("frame_a", null, null);
       expect(ready.ok).toBe(true);
     });

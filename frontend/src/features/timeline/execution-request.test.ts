@@ -137,4 +137,46 @@ describe("exactExecutionIdentity", () => {
 
     expect(identity).toBeNull();
   });
+
+  // P0-2: a receipted submission names no execution until the server does.
+  // The first cached `user_repl` ticket may be another tab's or another
+  // member's Cell, so the fallback must not be taken while one is unconfirmed.
+  it.each([
+    ["in flight", { client_request_id: "a".repeat(32) }],
+    ["unconfirmed", { client_request_id: "a".repeat(32), unconfirmed: true }],
+    ["accepted without an id", { client_request_id: "a".repeat(32), accepted: true }],
+  ])("names nothing for a %s receipted submission, cached ticket or not", async (_label, shape) => {
+    S.currentId = "f1";
+    S.executionQueue = {
+      owner: { execution_id: "exec-other-tab", owner: { kind: "user_repl", id: "x" } },
+      queue: [],
+    };
+    routes["/frames/f1/execution-queue"] = S.executionQueue;
+    pendingReplIdentity.value = { frame_id: "f1", ...shape };
+
+    expect(await exactExecutionIdentity("f1", "user_repl")).toBeNull();
+    expect(calls).toEqual([]);
+
+    const sent = await scopedExecutionRequest("f1", "kernel/interrupt", "notebook interrupt", "user_repl");
+    expect(sent).toEqual({ ok: false, reason: "no_exact_owner" });
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  it("names a receipted submission's execution once the server confirmed it", async () => {
+    S.currentId = "f1";
+    pendingReplIdentity.value = {
+      frame_id: "f1",
+      client_request_id: "a".repeat(32),
+      execution_id: "repl-srv",
+      owner: { kind: "user_repl", id: "repl-srv" },
+      accepted: true,
+      confirmed: true,
+    };
+
+    const identity = await exactExecutionIdentity("f1", "user_repl");
+
+    expect(identity?.execution_id).toBe("repl-srv");
+    expect(identity?.owner).toEqual({ kind: "user_repl", id: "repl-srv" });
+    expect(calls).toEqual([]);
+  });
 });

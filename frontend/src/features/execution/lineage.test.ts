@@ -18,6 +18,7 @@ import {
   lineageCaptures,
   lineageCell,
   lineageReviewModel,
+  readVersionLabel,
 } from "./lineage";
 
 describe("provenance chain transforms (app.js:10631-10833)", () => {
@@ -54,6 +55,43 @@ describe("provenance chain transforms (app.js:10631-10833)", () => {
     expect(model.mappedInputs).toEqual(["mapped.parquet"]);
     expect(model.saveAt).toBe("2026-01-01T00:00:00Z");
     expect(model.empty).toBe(false);
+  });
+
+  it("splits bound read versions from observed-but-unlinked reads (P0-3)", () => {
+    const model = lineageReviewModel({
+      interactions: [
+        {
+          kind: "cell",
+          cell_index: 3,
+          files_read: ["a.csv", "notes.csv"],
+          read_versions: [
+            { version_id: "v-a1", filename: "a.csv" },
+            { version_id: "v-ghost", filename: null },
+            { version_id: "", filename: "dropped.csv" },
+          ],
+          unlinked_reads: ["notes.csv"],
+        },
+      ],
+      dependency_mappings: { inputs: ["a.csv", "notes.csv"] },
+    });
+    expect(model.readVersions).toEqual([
+      { version_id: "v-a1", filename: "a.csv" },
+      { version_id: "v-ghost", filename: null },
+    ]);
+    expect(model.unlinkedReads).toEqual(["notes.csv"]);
+    expect(model.cellInputs).toEqual(["a.csv", "notes.csv"]);
+    expect(readVersionLabel({ version_id: "v-a1", filename: "a.csv" })).toBe("a.csv · v-a1");
+    expect(readVersionLabel({ version_id: "v-ghost", filename: null })).toBe("v-ghost");
+  });
+
+  it("an older record without the split says nothing about binding", () => {
+    const model = lineageReviewModel({
+      interactions: [{ kind: "cell", cell_index: 1, files_read: ["in.csv"] }],
+      dependency_mappings: { inputs: [] },
+    });
+    expect(model.readVersions).toBeNull();
+    expect(model.unlinkedReads).toBeNull();
+    expect(model.cellInputs).toEqual(["in.csv"]);
   });
 
   it("keeps head_checksum_reused captures even when a cell card exists", () => {

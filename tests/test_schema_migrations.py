@@ -183,9 +183,61 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # Plain-message submission receipts. Additive: one empty table, keyed
         # on session root + initiating identity + client request id.
         "message_admissions",
+        # P0-2: the same receipt for a manual Notebook Cell. Additive: one
+        # empty table and its index, keyed the same way.
+        "repl_admissions",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0
+
+
+def test_v45_database_gets_repl_admissions_and_keeps_its_rows(tmp_path):
+    """Migration 46 against a real schema 45 database: the new table appears,
+    the version moves to 46, and what 1.0.2 stored -- a message receipt here
+    -- is read back unchanged."""
+    db = Config(data_dir=tmp_path).db_path
+    store = get_store(db)
+    frame_id = store.new_frame(kind="turn", project_id="default", status="ready")
+    store.message_admissions.claim(
+        root_frame_id=frame_id,
+        initiator="",
+        client_request_id="a" * 32,
+        request_digest="b" * 64,
+        daemon_instance="daemon-1.0.2",
+    )
+    store.close()
+    with sqlite3.connect(str(db)) as connection:
+        connection.execute("DROP INDEX ix_repl_admissions_execution")
+        connection.execute("DROP TABLE repl_admissions")
+        connection.execute("DELETE FROM schema_migrations WHERE version=46")
+        connection.execute("PRAGMA user_version = 45")
+
+    upgraded = get_store(db)
+    try:
+        state = upgraded.schema_state()
+        assert state["version"] == SCHEMA_VERSION == 46
+        assert state["applied"][-1]["name"] == "repl_admissions"
+        objects = {
+            (row[0], row[1])
+            for row in upgraded._conn.execute(
+                "SELECT type, name FROM sqlite_master WHERE name LIKE "
+                "'%repl_admissions%' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        assert objects == {
+            ("table", "repl_admissions"),
+            ("index", "ix_repl_admissions_execution"),
+        }
+        assert not upgraded._conn.execute(
+            "SELECT COUNT(*) FROM repl_admissions"
+        ).fetchone()[0], "the new table starts empty"
+        kept = upgraded.message_admissions.get(
+            root_frame_id=frame_id, initiator="", client_request_id="a" * 32
+        )
+        assert kept is not None and kept["request_digest"] == "b" * 64
+        assert kept["daemon_instance"] == "daemon-1.0.2"
+    finally:
+        upgraded.close()
 
 
 def test_v40_database_gets_resource_admission_tables_on_upgrade(tmp_path):

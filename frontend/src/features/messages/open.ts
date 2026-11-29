@@ -783,6 +783,8 @@ export async function openConversation(
   const result = await recoverConversation(fid, gen);
   if (!current(fid, gen)) return obsolete();
   callLane("loadArtifacts", fid); callLane("loadExecutionLog", fid); callLane("loadWorkbenchState", fid);
+  // P0-2: manual Cells whose answer was lost before this page (re)opened.
+  const replReceipts = Promise.resolve(callLane("reconcileReplReceipts", fid)).catch(() => {});
   void (async () => {
     try {
       await Promise.resolve(callLane("loadAnnotations", fid));
@@ -798,5 +800,12 @@ export async function openConversation(
   }
   if (!current(fid, gen)) return obsolete();
   try { sub(fid); } catch { /* no socket yet */ }
+  // P0-2: subscribed, and the receipts read: the manual Cell the REPL still
+  // waits for is checked against the queue. One that ended while this page
+  // was not subscribed (a reload, another session) told nobody here; the
+  // subscription's replay_end checks again (ws/handlers.ts).
+  void replReceipts
+    .then(() => (current(fid, gen) ? callLane("reconcilePendingRepl", fid) : undefined))
+    .catch(() => {});
   return result;
 }

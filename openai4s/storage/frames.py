@@ -8,7 +8,7 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, Callable
 
 from openai4s.execution.dependencies import (
@@ -27,6 +27,13 @@ from openai4s.storage.like import like_contains
 _CONTENT_SCAN_ROWS = 50_000
 _SNIPPET_LEAD = 40
 _SNIPPET_CHARS = 160
+
+#: Candidate ids one `browse_frames(frame_ids=...)` statement binds. A
+#: constant rather than `Connection.getlimit` (Python 3.11+, and the CI matrix
+#: starts at 3.10): with the fixed parameters -- project, status, visibility,
+#: cursor, limit -- it stays well under the 999 variables older SQLite builds
+#: allow.
+_FRAME_ID_CHUNK = 400
 
 
 def _inlined_script_json(value: Any) -> str | None:
@@ -1306,6 +1313,7 @@ class FrameRepository:
         limit: int = 50,
         before: tuple[int, str] | None = None,
         visible_to_user_id: str | None = None,
+        frame_ids: Iterable[str] | None = None,
     ) -> list[dict]:
         """Newest-first page of frames.
 
@@ -1320,16 +1328,30 @@ class FrameRepository:
         ordering by timestamp alone their relative order is undefined, so a
         cursor could land in the middle of a tie and silently drop the rest of
         it.
+
+        ``frame_ids`` restricts the page to those frames (the home page's
+        running sessions) and leaves every other rule as it is: the project,
+        root-only and visibility filters, the cursor and the order. The ids
+        are read in chunks of at most `_FRAME_ID_CHUNK` under one lock and
+        merged in the same order, so the page is the unfiltered page with the
+        other frames removed. An empty set is an empty page, read without SQL.
         """
+        # A candidate set, so the planner is held to the primary key. Without
+        # the unary `+` a few dozen ids already make SQLite prefer
+        # ix_frames_project or ix_frames_parent and read every root -- the
+        # whole-history scan the candidate set exists to avoid. The `+` keeps
+        # each conjunct and only takes it out of index selection; the history
+        # read below keeps its own spelling.
+        hint = "" if frame_ids is None else "+"
         clauses, params = [], []
         if project_id and project_id != "all":
-            clauses.append("project_id=?")
+            clauses.append(f"{hint}project_id=?")
             params.append(project_id)
         if status:
             clauses.append("status=?")
             params.append(status)
         if roots_only:
-            clauses.append("parent_id IS NULL")
+            clauses.append(f"{hint}parent_id IS NULL")
         if visible_to_user_id is not None:
             clause, clause_params = visible_session_clause(visible_to_user_id)
             clauses.append(clause)
@@ -1338,18 +1360,40 @@ class FrameRepository:
             before_created, before_id = before
             clauses.append("(created_at < ? OR (created_at = ? AND frame_id < ?))")
             params.extend([before_created, before_created, before_id])
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        select = (
+            "SELECT frame_id,parent_id,root_frame_id,project_id,folder_id,"
+            "kind,name,task_summary,model,model_profile_id,"
+            "model_profile_revision,status,depth,input_tokens,"
+            "output_tokens,cost_usd,created_at,updated_at FROM frames"
+        )
+        order = " ORDER BY created_at DESC, frame_id DESC LIMIT ?"
+        if frame_ids is None:
+            where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+            with self._lock:
+                rows = self._connection.execute(
+                    select + where + order, (*params, limit)
+                ).fetchall()
+            return [dict(row) for row in rows]
+
+        ids = sorted({str(fid) for fid in frame_ids if fid})
+        if not ids:
+            return []
+        found: list = []
         with self._lock:
-            rows = self._connection.execute(
-                "SELECT frame_id,parent_id,root_frame_id,project_id,folder_id,"
-                "kind,name,task_summary,model,model_profile_id,"
-                "model_profile_revision,status,depth,input_tokens,"
-                "output_tokens,cost_usd,created_at,updated_at FROM frames"
-                + where
-                + " ORDER BY created_at DESC, frame_id DESC LIMIT ?",
-                (*params, limit),
-            ).fetchall()
-        return [dict(row) for row in rows]
+            for start in range(0, len(ids), _FRAME_ID_CHUNK):
+                chunk = ids[start : start + _FRAME_ID_CHUNK]
+                where = " WHERE " + " AND ".join(
+                    [*clauses, "frame_id IN (" + ",".join("?" for _ in chunk) + ")"]
+                )
+                # Each chunk's own first `limit` rows: the page's rows are
+                # among them, whichever chunk they fall in.
+                found.extend(
+                    self._connection.execute(
+                        select + where + order, (*params, *chunk, limit)
+                    ).fetchall()
+                )
+        found.sort(key=lambda row: (row["created_at"], row["frame_id"]), reverse=True)
+        return [dict(row) for row in found[:limit]]
 
     def frame_detail(
         self,

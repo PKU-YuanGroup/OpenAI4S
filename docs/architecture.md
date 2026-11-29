@@ -71,7 +71,16 @@ With Stage 1 trusted delivery enabled, every Artifact link in that final
 projection names an exact immutable `version_id` through the shared server URL
 helper's reserved `/api/v1/artifacts/versions/{version_id}` namespace. The
 verified manifest and assistant message commit before the
-link-bearing `text_chunk` is emitted.
+link-bearing `text_chunk` is emitted. The default posture pins the same exact
+versions without a manifest: each produced row is annotated with whether its
+version's snapshot is present (stat only), an available one gets the exact
+link, and an unavailable one says so and links the current file. One reader,
+`CompletionDeliveryService.open_verified_snapshot`, serves that namespace in
+both postures, so a link either resolves to bytes that match the version row
+or answers `404 artifact_version_unavailable`; it never reads the live
+workspace file. A read the daemon cannot prepare (no room to stage a large
+one, no free descriptor) is neither: it answers a retryable
+`503 artifact_read_staging_failed`.
 
 ### Auto Mode durable boundary after Stage 2
 
@@ -191,11 +200,30 @@ credential bypass.
 execution path on the same kernel generation and FIFO coordinator. Agent, user
 REPL, repair, and review scratch remain distinct owners.
 
-Cell lineage does not need the flag. Host-side file reads (Python and R) map to
-Artifact versions; a later write in that Cell creates an input→output lineage
-edge. Reviewer snapshots cite those version ids. Until this was ungated, the
-default configuration erased every Cell's observed reads, so provenance showed
-no inputs even for a plain `read_csv` → `to_csv`.
+Cell lineage does not need the flag. Host-side file reads (Python and R) are
+kept on the Cell as `files_read`, and a read becomes an input→output lineage
+edge to that Cell's outputs only when the bytes it read are provably one
+version's ([`server/notebook_lineage.py`](../openai4s/server/notebook_lineage.py)):
+the file is unchanged across the Cell by the capture snapshot's own identity,
+the read named the file itself rather than a symlink to it, a bounded SHA-256
+(8 MiB per file, 32 MiB per Cell; opened `O_NOFOLLOW | O_NONBLOCK`, regular
+files only, re-checked after hashing) equals a version of this session's
+Artifact at that path, head first then newest. There is no fallback to a
+version by history order. Only versions the Cell owns (`version_created`,
+`same_cell_merge`, or no kind on the default path) receive edges; a
+`head_checksum_reused` version is another Cell's history. Everything else stays
+observed but unlinked: a path the Cell wrote (read-then-write and
+write-then-read alike), a file it created, an alias, an over-budget, unreadable
+or concurrently changed file, bytes no version in the session holds. That is
+absence of evidence, not absence of a dependency; a read-mode `open` counts as
+a read. A rewritten path still links through read-time evidence: Python's
+object provenance resolves a read when it happens (see *Object-level file
+lineage* below), and `host.save_artifact(input_version_ids=...)` declares
+inputs explicitly. The lineage route and the raw `.ipynb` export carry
+`read_versions` and `unlinked_reads` beside `files_read`, the Provenance card
+shows the two apart, and reviewer snapshots cite only edge-backed versions.
+Until this was ungated, the default configuration erased every Cell's observed
+reads, so provenance showed no inputs even for a plain `read_csv` → `to_csv`.
 
 #### Stage 9 Artifact workbench
 
@@ -277,7 +305,8 @@ these bytes on this occasion?”. When a flag-on capture has the same SHA-256 as
 the current head, it reuses that version rather than creating a fake new one,
 while appending a root/project-scoped observation for the new producing Cell,
 environment/source details, and input-version lineage. The reused version keeps
-its original producer and provenance. Stage 1 consumes these observations for
+its original producer and provenance; the Notebook binder never adds an edge
+onto it. Stage 1 consumes these observations for
 the local delivery delta and exposes the latest version's scope-checked,
 path-free observations/producer frame through the Artifact lineage projection.
 That lets the Provenance UI identify a delegated child without pretending it
@@ -891,7 +920,24 @@ relative path came from. Store lookup first matches an exact frozen
 `snapshot_path` -- what `host.artifact_path(version_id)` returns -- so a read
 of an older version keeps that version even after the live path moves on.
 Then it uses the exact live path, then a physical-path fallback (over live and
-snapshot paths) for legacy relative rows and symlink aliases.
+snapshot paths) for legacy relative rows. A path names the newest version
+recorded there, not what the file holds now, so `prov_resolve_path` returns a
+live-path match only while the file's bytes hash to that version's checksum,
+through the Notebook binder's bounded read (8 MiB, no follow, no block); a
+snapshot path or a session-staged copy stays exact, compared as the same
+physical file, so a symlinked data directory keeps it exact. Otherwise the read is
+untagged: after a checkpoint revert restores V1's bytes under a path whose
+newest row is V2, a read is not tagged V2, and a symlink alias is never
+followed. An unchanged live file is hashed once per session and identity
+(device, inode, size, mtime, ctime) only on a filesystem whose kernel owns the
+ctime: ext2/3/4, XFS, Btrfs, tmpfs, ZFS and F2FS on Linux, APFS and HFS+ on
+macOS. The type is the one listed for the longest mount point holding the
+file, in `/proc/mounts` or the `/sbin/mount` listing, each read once per
+process, and that mount must be on the file's own device. Everywhere else
+every read hashes the file again: FAT and exFAT (macOS reports their mtime as
+the ctime), network and FUSE mounts, other platforms, a failed lookup, WSL,
+overlayfs, `OPENAI4S_ARTIFACT_CONTENT_FINGERPRINT=1`, and within 2 s of the
+file's last change.
 
 Pandas object tags also follow `DataFrame.groupby` / `Series.groupby`, column
 selection, and `agg` / `aggregate` / `count` / `size` / `sum` / `mean` / `min` /

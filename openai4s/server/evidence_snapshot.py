@@ -38,10 +38,17 @@ def _artifact_version_id(item: Mapping[str, Any]) -> str:
 
 def _read_versions_for_cell(
     store: Any,
-    root_frame_id: str,
     cell: Mapping[str, Any],
     artifacts: Sequence[Mapping[str, Any]],
 ) -> list[str]:
+    """The input versions this Cell's recorded edges bind, and nothing else.
+
+    A ``files_read`` name without an edge is an observed but unlinked read
+    (P0-3). It used to be cited to the Reviewer as that file's *current*
+    head, which after a later overwrite or a revert is a version the Cell
+    never read: the guess the Notebook binder no longer makes.
+    """
+
     existing = [str(item) for item in (cell.get("read_versions") or []) if item]
     if existing:
         return existing[:16]
@@ -70,25 +77,7 @@ def _read_versions_for_cell(
             )
             if version_id and version_id not in versions:
                 versions.append(version_id)
-    if versions:
-        return versions[:16]
-    try:
-        listed = store.list_artifacts({"root_frame_id": root_frame_id})
-    except Exception:  # noqa: BLE001
-        listed = []
-    catalog = [
-        item for item in (*artifacts, *(listed or [])) if isinstance(item, Mapping)
-    ]
-    output_set = set(output_ids)
-    for name in list(cell.get("files_read") or [])[:16]:
-        hit = next(
-            (item for item in catalog if str(item.get("filename") or "") == str(name)),
-            None,
-        )
-        version_id = _artifact_version_id(hit or {})
-        if version_id and version_id not in versions and version_id not in output_set:
-            versions.append(version_id)
-    return versions
+    return versions[:16]
 
 
 def _ref(
@@ -451,9 +440,7 @@ def collect_turn_evidence(
                 "error": _text(cell.get("error"), 2_000),
                 "files_written": list(cell.get("files_written") or [])[:16],
                 "files_read": list(cell.get("files_read") or [])[:16],
-                "read_versions": _read_versions_for_cell(
-                    store, root_frame_id, cell, artifacts
-                ),
+                "read_versions": _read_versions_for_cell(store, cell, artifacts),
             }
         )
 

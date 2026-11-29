@@ -126,6 +126,7 @@ from openai4s.server import (
     project_folder_routes,
     project_history_routes,
     project_listing,
+    repl_receipts,
     retrieval_source,
     sandbox_grants,
     team_policy,
@@ -182,6 +183,7 @@ from openai4s.server.completions import (
 from openai4s.server.delivery import (
     CompletionDeliveryService,
     DeliveryValidationError,
+    ExactReadStagingError,
 )
 from openai4s.server.download_provenance import (
     DOWNLOAD_TOOL,
@@ -929,9 +931,14 @@ def _resolve_static_file(rel: str) -> tuple[Path | None, int | None]:
     # that is right about separators and drive roots; the prefix comparison is
     # the form static analysis recognises as a path-injection barrier, and
     # without it every read below this function is reported as unguarded.
-    # Neither is load-bearing alone -- a path has to pass both.
+    # Neither is load-bearing alone -- a path has to pass both. The tree
+    # itself is answered first, on its own branch: folded into the prefix test
+    # as `real != base and ...`, a path equal to `base` skipped `startswith`,
+    # and CodeQL stopped counting the comparison as a barrier.
     prefix = base if base.endswith(os.sep) else base + os.sep
-    if real != base and not real.startswith(prefix):
+    if real == base:
+        return None, 404  # the directory itself, never a file to serve
+    if not real.startswith(prefix):
         return None, 403
     try:
         if os.path.commonpath((base, real)) != base:
@@ -2941,6 +2948,9 @@ class SessionRunner:
         #: This daemon's own record of the submission receipts it is
         #: claiming, and of any outcome whose durable write failed.
         self.message_receipts_local = message_receipts.LocalOutcomes()
+        #: The same receipts for manual Notebook Cells (P0-2), claimed by the
+        #: kernel route and linked to their Cell by `_allocate_cell_attempt`.
+        self.repl_receipts = repl_receipts.ReplReceipts(self)
         #: Serializes every read-check-write of a session's model pin. The
         #: composer's re-pin and a send's first bind can arrive together; with
         #: no lock the send read "unpinned", the re-pin wrote the user's
@@ -9645,9 +9655,13 @@ class SessionRunner:
         the flag off (the default) every Cell's observed reads were erased and
         provenance said "no recorded inputs" even for read_csv -> to_csv.
         Stage 8 now gates only the official live Notebook.
+
+        ``before`` is the Cell-start capture snapshot: the evidence a read is
+        verified against (P0-3), so a read links only to the version whose
+        bytes it provably read.
         """
 
-        del request, before
+        del request
         return bind_cell_lineage(
             self.store,
             workspace=st.workspace,
@@ -9657,6 +9671,7 @@ class SessionRunner:
             producing_cell_id=cell_id,
             observed_reads=capture.files_read,
             frame_id=st.root_frame_id,
+            before=before,
         )
 
     def _capture(
@@ -11933,12 +11948,30 @@ class SessionRunner:
                         )
                 # NB-6: a file the turn wrote and then deleted is not one of
                 # its deliverables.
-                from openai4s.server.completions import without_removed_files
+                from openai4s.server.completions import (
+                    with_snapshot_state,
+                    without_removed_files,
+                )
 
                 produced_artifacts = without_removed_files(
                     produced_artifacts,
                     st.workspace,
                     lambda vid: (self.store.version_meta(vid) or {}).get("path"),
+                )
+                # P1-2: by default each link pins the version this turn
+                # produced where its snapshot is there to serve, and says
+                # "unavailable" where it is not. Stage 1 verifies a manifest
+                # instead, so its rows go through unannotated.
+                completion_rows = (
+                    produced_artifacts
+                    if self.stage1_trusted_delivery
+                    else with_snapshot_state(
+                        produced_artifacts,
+                        self.store.version_meta,
+                        CompletionDeliveryService(
+                            store=self.store, data_dir=self.cfg.data_dir
+                        ).snapshot_present,
+                    )
                 )
                 prior_text = "\n\n".join(
                     str(block.get("text") or "") for block in assistant_visible
@@ -11954,7 +11987,7 @@ class SessionRunner:
                 )
                 final_text = completion_message(
                     st.last_engine_completion or cell_output,
-                    produced_artifacts,
+                    completion_rows,
                     previous_text=prior_text,
                     language=response_language(user_text),
                     require_fallback=not bool(st.last_model_prose.strip()),
@@ -13569,6 +13602,16 @@ class SessionRunner:
             ),
             owner_instance_id=self._owner_instance_id,
         )
+        # P0-2 (D1): a receipted manual Cell's exact evidence that it ran, and
+        # where the execution log has it. Best-effort; never fails the Cell.
+        # By the ticket, not its execution id: only the receipt's own ticket
+        # links it, never a legacy one reusing that id (review finding B1-2).
+        try:
+            ticket = self.executions.current(st.root_frame_id)
+            if ticket is not None and ticket.owner.kind == repl_receipts.OWNER_KIND:
+                self.repl_receipts.link_cell(st.root_frame_id, ticket, cell_id)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         return attempt["attempt_id"]
 
     def _bind_cell_attempt_generation(
@@ -13645,6 +13688,9 @@ class SessionRunner:
         records ``language`` is read as written; rows without it (0.2.x) are
         read through their producing Cell by the Store."""
         rid = st.root_frame_id
+        # P0-3: the capture classification is the Notebook binder's, not part
+        # of the persisted step shape. A copy, so the binder still reads it.
+        saved = [self.artifacts.public_capture_record(a) for a in saved]
         files = [a["filename"] for a in saved]
         label = (
             title
@@ -14446,10 +14492,26 @@ class SessionRunner:
         *,
         language: str = "python",
         execution_id: str | None = None,
+        on_admitted: Callable[[MessageJob], None] | None = None,
+        expected_branch_id: str | None = None,
     ) -> MessageJob:
-        """Queue one Notebook Cell and return its durable execution identity."""
+        """Queue one Notebook Cell and return its durable execution identity.
+
+        ``on_admitted`` and ``expected_branch_id`` are passed only by the
+        receipt route (P0-2): the correlation runs before the worker thread
+        starts, and the Cell runs only on the branch its receipt froze --
+        refused here if the session moved before the Cell was queued, and
+        cancelled at admission if it moved while the Cell waited. Without
+        them this is the legacy submit, unchanged.
+        """
 
         st = self._state(root_frame_id, project_id)
+        if expected_branch_id is not None and st.branch_id != expected_branch_id:
+            raise GatewayError(
+                409,
+                repl_receipts.BRANCH_CHANGED_MESSAGE,
+                repl_receipts.BRANCH_CHANGED,
+            )
         execution_id = str(execution_id or f"repl-{uuid.uuid4().hex}")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", execution_id):
             raise ValueError("execution_id must be a portable identifier")
@@ -14464,6 +14526,7 @@ class SessionRunner:
         )
         job.execution_id = ticket.execution_id
         job.execution_owner = ticket.owner.as_dict()
+        job.branch_id = ticket.branch_id or st.branch_id or ""
         with self._lock:
             expired = [
                 job_id
@@ -14478,6 +14541,10 @@ class SessionRunner:
         def target() -> None:
             try:
                 with self.executions.admitted(ticket, cancel_event=st.cancel):
+                    if expected_branch_id is not None:
+                        self.repl_receipts.require_admitted_branch(
+                            root_frame_id, project_id, ticket
+                        )
                     result = self.run_repl(
                         root_frame_id,
                         project_id,
@@ -14507,6 +14574,13 @@ class SessionRunner:
                 job.finish(error=job.project(error, "web:repl"))
 
         try:
+            # Inside the guard, as `submit_message` does: a correlation that
+            # cannot be recorded aborts the unstarted job like a failed start.
+            if on_admitted is not None:
+                on_admitted(job)
+                # The receipt now names this job; only this ticket's Cell may
+                # write its Cell link (review finding B1-2).
+                self.repl_receipts.bind_ticket(ticket, job)
             thread = threading.Thread(
                 target=carry_context(target),
                 name=f"openai4s-repl-{root_frame_id}",
@@ -16888,13 +16962,27 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
 
         def _stream_file(
             self,
-            path: Path,
+            path: Path | None,
             ctype: str,
             extra: dict | None = None,
             security: dict[str, str] | None = None,
+            *,
+            source: Any = None,
+            size: int | None = None,
         ) -> None:
-            """Send a potentially large local file without loading it into RAM."""
+            """Send a potentially large local file without loading it into RAM.
+
+            ``source`` and ``size`` stream a binary handle the caller already
+            opened and verified -- an exact Artifact version's staged copy --
+            instead of opening ``path``, so the bytes sent are the ones that
+            were checked, not whatever the name points at by now. The handle
+            is closed here either way.
+            """
             extra = dict(extra or {})
+            if source is not None:
+                self._stream_body(source, int(size or 0), ctype, extra, security)
+                return
+            assert path is not None  # a path stream names its file
             try:
                 size = path.stat().st_size
             except OSError:
@@ -16925,10 +17013,21 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 self.end_headers()
                 return
             try:
-                source = path.open("rb")
+                opened = path.open("rb")
             except OSError:
                 self._json({"error": "not found"}, 404)
                 return
+            self._stream_body(opened, size, ctype, extra, security)
+
+        def _stream_body(
+            self,
+            source: Any,
+            size: int,
+            ctype: str,
+            extra: dict,
+            security: dict[str, str] | None,
+        ) -> None:
+            """Write a 200 of exactly ``size`` bytes from ``source``, then close it."""
             profile = security if security is not None else _default_security()
             cache_control = extra.pop(
                 "Cache-Control", profile.get("Cache-Control", "no-cache")
@@ -16951,11 +17050,30 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 for key, value in extra.items():
                     self.send_header(key, _sanitize_header_value(value))
                 self.end_headers()
-                while True:
-                    chunk = source.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
+                remaining = size
+                try:
+                    # Bounded by the promised length: a file that grew while
+                    # it streamed must not run past Content-Length into what
+                    # a keep-alive client reads as the next response.
+                    while remaining > 0:
+                        chunk = source.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                except Exception as error:  # noqa: BLE001 - headers already sent
+                    # The status line and part of the body are on the wire. A
+                    # JSON error now -- do_GET's catch-all would write one --
+                    # would be spliced into this response's body; closing the
+                    # connection is the only honest end left.
+                    if not isinstance(error, (BrokenPipeError, ConnectionResetError)):
+                        record_diagnostic(error, surface="http:stream_body")
+                    self.close_connection = True
+                    return
+                if remaining:
+                    # The file shrank under a path stream: the client was
+                    # promised more bytes, so this connection cannot be reused.
+                    self.close_connection = True
 
         # ---- artifact bytes --------------------------------------------
         def _serve_sandbox_grant(self, path: str) -> None:
@@ -17112,9 +17230,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # opaque origin even when someone navigates to it directly. Built
             # only on the two paths that actually send bytes; the 404 exits
             # below have no use for it.
-            # Canonical trusted-delivery URLs live below the reserved
-            # ``versions/`` sub-path.  They must resolve one exact version or
-            # 404; the compatible Artifact-id/filename fallbacks below are
+            # Canonical exact-version URLs (completion links in every posture)
+            # live below the reserved ``versions/`` sub-path.  They must
+            # resolve one exact version's verified snapshot or 404; the
+            # compatible Artifact-id/filename/live-path fallbacks below are
             # deliberately unreachable from this branch.
             exact_version = ident.startswith("versions/")
             encoded_ident = ident[len("versions/") :] if exact_version else ident
@@ -17129,43 +17248,84 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             ):
                 self._json({"error": "artifact not found"}, 404)
                 return
-            if exact_version and getattr(runner, "stage1_trusted_delivery", False):
+            if exact_version:
+                # P1-2: one strict reader in every posture. The exact version
+                # row is the only address -- never an Artifact id, a filename,
+                # or the mutable live path, which is how a snapshotless V1
+                # used to answer with the V2 bytes now at that path -- and only
+                # its verified snapshot bytes are served. Default completion
+                # links, pinned tabs, the editor's baseline read, `?version=`
+                # and `/preview/versions/` all land here, as do Stage 1 links.
                 meta = store.version_meta(decoded_ident)
-                delivery_service = getattr(runner, "completion_delivery", None)
-                if not isinstance(meta, dict) or delivery_service is None:
+                if not isinstance(meta, dict):
                     self._json({"error": "artifact not found"}, 404)
                     return
+                # Before any snapshot I/O, so a distinct "unavailable" cannot
+                # tell a team member that another session's version exists.
                 self._team_guard_served_artifact(meta)
                 try:
-                    body = delivery_service.read_verified_snapshot(meta)
+                    # Read at request time: the cut-over is the static one.
+                    snapshot = sandbox_delivery.open_verified_snapshot(
+                        meta, memory_limit=_STATIC_STREAM_BYTES
+                    )
+                except ExactReadStagingError as error:
+                    # The daemon could not prepare the read: no room to stage
+                    # the copy a large read is served from (a full or capped
+                    # data volume), or no free descriptor to open the snapshot.
+                    # Nothing was learned about the snapshot, and a later read
+                    # can succeed: not the permanent unavailable.
+                    record_diagnostic(error, surface="artifact:exact_version_staging")
+                    self._json(
+                        {
+                            "error": "artifact version could not be prepared for reading",
+                            "code": "artifact_read_staging_failed",
+                        },
+                        503,
+                    )
+                    return
                 except DeliveryValidationError as error:
                     record_diagnostic(error, surface="artifact:exact_version_read")
-                    self._json({"error": "artifact not found"}, 404)
+                    self._json(
+                        {
+                            "error": "artifact version snapshot is unavailable",
+                            "code": "artifact_version_unavailable",
+                        },
+                        404,
+                    )
                     return
-                ctype = _declare_text_charset(
-                    meta.get("content_type")
-                    or _guess_ctype(str(meta.get("filename") or decoded_ident))
-                )
-                if force_html:
-                    ctype = "text/html; charset=utf-8"
-                self._send(
-                    200,
-                    body,
-                    ctype,
-                    {
+                with snapshot:
+                    ctype = _declare_text_charset(
+                        meta.get("content_type")
+                        or _guess_ctype(str(meta.get("filename") or decoded_ident))
+                    )
+                    if force_html:
+                        ctype = "text/html; charset=utf-8"
+                    disposition = {
                         "Content-Disposition": artifact_content_disposition(
                             meta.get("filename") or decoded_ident
                         )
-                    },
-                    security=artifact_security_headers(),
-                )
+                    }
+                    if snapshot.stream is None:
+                        self._send(
+                            200,
+                            snapshot.body or b"",
+                            ctype,
+                            disposition,
+                            security=artifact_security_headers(),
+                        )
+                    else:
+                        self._stream_file(
+                            None,
+                            ctype,
+                            disposition,
+                            security=artifact_security_headers(),
+                            source=snapshot.stream,
+                            size=snapshot.size,
+                        )
                 return
             path = store.resolve_artifact_path(decoded_ident)
             meta = None
             if path is None:
-                if exact_version:
-                    self._json({"error": "artifact not found"}, 404)
-                    return
                 # Only when the name is unambiguous. This used to take the most
                 # recently created artifact with that filename *anywhere*, so
                 # `/artifacts/report.pdf` served whichever project last made a
@@ -17195,15 +17355,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             else:
                 # ident may be an artifact_id OR a version_id — fall back to the
                 # version row so a historical version serves its OWN content_type
-                meta = (
-                    store.version_meta(decoded_ident)
-                    if exact_version
-                    else store.get_artifact(decoded_ident)
-                    or store.version_meta(decoded_ident)
+                meta = store.get_artifact(decoded_ident) or store.version_meta(
+                    decoded_ident
                 )
-                if exact_version and not meta:
-                    self._json({"error": "artifact not found"}, 404)
-                    return
             if not path or not Path(path).is_file():
                 self._json({"error": "artifact not found"}, 404)
                 return
@@ -18406,7 +18560,44 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             400, "limit must be an integer", "invalid_limit"
                         )
                     cursor = _decode_frame_cursor((q.get("cursor") or [None])[0])
+                    # `running=1` lists only sessions with a live turn (P1-1:
+                    # the home page's Running list). Strict: a misspelt flag
+                    # answered with the whole history page, which the client
+                    # would then trust as the filtered one. Read with blank
+                    # values kept: `q` drops a bare `running` and an empty
+                    # `running=`, and only the first of repeated values was
+                    # checked, so each of those answered with the history page.
+                    # A handler driven with no request line (the contract
+                    # capture calls `_api` with only `_query` stubbed) has no
+                    # raw query, so it reads `q`.
+                    request_path = getattr(self, "path", None)
+                    flags = (
+                        parse_qs(
+                            urlparse(request_path).query, keep_blank_values=True
+                        ).get("running")
+                        if request_path is not None
+                        else q.get("running")
+                    ) or ["0"]
+                    # Given more than once, the flag has no one answer.
+                    flag = flags[0] if len(flags) == 1 else ""
+                    if flag not in ("1", "true", "yes", "0", "false"):
+                        raise GatewayError(
+                            400,
+                            "running must be given once, as 1, true, yes, 0 or false",
+                            "invalid_running",
+                        )
                     running = runner.running_frames()  # scan jobs ONCE, not per row
+                    # The candidates are every user's live turns. Which of them
+                    # this caller may see is the query's own visibility rule,
+                    # so no count, limit or has_more is taken from this set.
+                    candidates = None
+                    if flag in ("1", "true", "yes"):
+                        if not running:
+                            self._json(
+                                {"frames": [], "next_cursor": None, "has_more": False}
+                            )
+                            return
+                        candidates = sorted(running)
 
                     # Collect one MORE than the page size, then report
                     # has_more from that. The obvious version — fetch a batch,
@@ -18425,6 +18616,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             limit=limit * 2,
                             before=cursor,
                             visible_to_user_id=self._team_visibility_filter(),
+                            frame_ids=candidates,
                         )
                         if not batch:
                             break
@@ -20554,6 +20746,14 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 "checksum": v.get("checksum"),
                                 "producing_cell_id": v.get("producing_cell_id"),
                                 "created_at": _iso(v["created_at"]),
+                                # P1-2: whether the exact-version read can
+                                # serve this version (a recorded snapshot in
+                                # trusted storage, of the recorded size; not
+                                # hashed). History says so instead of offering
+                                # a View link that would only answer 404.
+                                "snapshot_available": sandbox_delivery.snapshot_present(
+                                    store.version_meta(v["version_id"])
+                                ),
                                 # Where retrieved data came from, allowlisted,
                                 # bounded and redacted. Stored since retrieval
                                 # provenance was added and never sent anywhere,

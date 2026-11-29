@@ -135,6 +135,59 @@ def test_artifact_bytes_by_version_id_are_scoped(daemon):
     assert b"VERSION-ADDRESSED" not in raw
 
 
+def test_exact_version_bytes_are_scoped_and_unavailable_is_no_oracle(daemon):
+    """P1-2: the exact route answers a non-member exactly as an unknown id.
+
+    Its distinct "snapshot unavailable" answer is produced only after the
+    team guard, so a member probing another session's version learns nothing
+    -- not that it exists, and not that its snapshot is gone.
+    """
+    import base64
+    from urllib.parse import quote
+
+    a = _login(daemon, "alice", "fake-pw-a")
+    b = _login(daemon, "bob", "fake-pw-b")
+    fid = _create_session(daemon, a)
+    status, raw = _post(
+        daemon.port,
+        "/api/v1/uploads",
+        {
+            "frame_id": fid,
+            "project_id": _pid(daemon),
+            "filename": "exact-private.txt",
+            "content_type": "text/plain",
+            "content_base64": base64.b64encode(b"EXACT-PRIVATE").decode("ascii"),
+        },
+        cookie=a,
+    )
+    assert status == 200, raw[:300]
+    artifact_id = _body(raw).get("artifact_id") or _body(raw).get("id")
+    version_id = daemon.store.get_artifact(artifact_id)["latest_version_id"]
+    exact = f"/api/v1/artifacts/versions/{quote(version_id, safe='')}"
+    unknown = "/api/v1/artifacts/versions/v-does-not-exist"
+
+    def shape(raw: bytes) -> dict:
+        body = _body(raw)
+        body.pop("request_id", None)
+        return body
+
+    status, raw = _get(daemon.port, exact, cookie=a)
+    assert status == 200 and raw.endswith(b"EXACT-PRIVATE"), raw[:300]
+    status, raw = _get(daemon.port, exact, cookie=b)
+    assert status == 404 and b"EXACT-PRIVATE" not in raw
+    hidden = shape(raw)
+    assert _get(daemon.port, unknown, cookie=b)[0] == 404
+    assert hidden == shape(_get(daemon.port, unknown, cookie=b)[1])
+
+    # With the snapshot gone the owner is told why; the stranger is not.
+    snapshot = daemon.store.version_meta(version_id)["snapshot_path"]
+    Path(snapshot).unlink()
+    status, raw = _get(daemon.port, exact, cookie=a)
+    assert status == 404 and _body(raw)["code"] == "artifact_version_unavailable"
+    status, raw = _get(daemon.port, exact, cookie=b)
+    assert status == 404 and shape(raw) == hidden
+
+
 def test_artifact_bytes_by_unique_filename_are_scoped(daemon):
     """Filename resolution is the third identifier the byte route accepts."""
     a = _login(daemon, "alice", "fake-pw-a")

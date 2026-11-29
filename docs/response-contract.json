@@ -1310,6 +1310,18 @@
         404
       ]
     },
+    "/frames/([^/]+)/kernel/admissions/([^/]+)": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        200,
+        404
+      ]
+    },
     "/frames/([^/]+)/kernel/env": {
       "content_types": [
         "application/json"

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import shutil
 import stat
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -91,6 +93,87 @@ def trusted_snapshot_roots(data_dir: Path | str) -> tuple[Path, ...]:
         root / "artifact-versions",
         root / "session-imports",
     )
+
+
+#: A snapshot's file name stays well under NAME_MAX (255 bytes on the
+#: filesystems the daemon writes to), leaving room for what writers add while
+#: a copy is in flight: ``.{name}.{32 hex}.part`` is 39 bytes more.
+SNAPSHOT_NAME_MAX_BYTES = 200
+_SNAPSHOT_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def snapshot_file_name(prefix: str, filename: str | None) -> str:
+    """``{prefix}__{filename}``, sanitized and short enough to be one name.
+
+    ``filename`` is an Artifact's whole relative path; every run of unsafe
+    characters (``/`` included) becomes ``_``. A deep results tree made that
+    longer than a directory entry can be, so the copy failed with
+    ENAMETOOLONG and the version never got a snapshot -- its exact link,
+    pinned tab and Notebook output all said the snapshot was unavailable.
+
+    A name within :data:`SNAPSHOT_NAME_MAX_BYTES` is returned unchanged. A
+    longer one keeps ``prefix``, 16 hex of the whole sanitized name's SHA-256
+    (two long paths with the same ending stay apart) and as much of its tail
+    -- the file's own name and extension -- as fits, cut on a UTF-8 boundary.
+    Nothing parses these names back: every reader takes the path recorded in
+    the version row.
+    """
+    safe = _SNAPSHOT_NAME_UNSAFE.sub("_", filename or "artifact")
+    name = f"{prefix}__{safe}"
+    if len(name.encode("utf-8")) <= SNAPSHOT_NAME_MAX_BYTES:
+        return name
+    encoded = safe.encode("utf-8")
+    head = f"{prefix}__{hashlib.sha256(encoded).hexdigest()[:16]}_"
+    room = max(0, SNAPSHOT_NAME_MAX_BYTES - len(head.encode("utf-8")))
+    # The budget is in bytes. The sanitizer leaves only ASCII, so the cut is
+    # on a character boundary; decoding drops any partial leading character,
+    # which keeps that true if the sanitizer ever passes more.
+    return head + encoded[len(encoded) - room :].decode("utf-8", errors="ignore")
+
+
+class VersionSnapshotStore(Protocol):
+    """Persistence surface required by :func:`backfill_version_snapshot`."""
+
+    def version_meta(self, version_id: str) -> dict | None: ...
+
+    def set_version_snapshot(self, version_id: str, snapshot_path: str) -> None: ...
+
+
+def backfill_version_snapshot(
+    store: VersionSnapshotStore,
+    data_dir: Path | str,
+    version_id: str,
+    filename: str | None,
+    *,
+    src_path: Path | None = None,
+    data: bytes | None = None,
+) -> None:
+    """Freeze one recorded version's bytes and bind them to its row.
+
+    The record-then-backfill writer: the version row already exists and its
+    ``path`` may stay live and mutable, so the copy is taken from ``data`` (or
+    ``src_path``) into ``<data_dir>/artifact-versions`` under
+    :func:`snapshot_file_name`, and only then named by the row. A row whose
+    snapshot file is already there keeps it. Default capture, the
+    ``protect_latest`` backfill and a delegated child's published outputs all
+    write here, so session-package export, deletion and restore find every
+    such snapshot the same way. An ``OSError`` reaches the caller, which
+    decides how to report it.
+    """
+    current = store.version_meta(version_id)
+    existing = (current or {}).get("snapshot_path")
+    if existing and Path(existing).is_file():
+        return
+    directory = Path(data_dir) / "artifact-versions"
+    directory.mkdir(parents=True, exist_ok=True)
+    snapshot = directory / snapshot_file_name(version_id, filename)
+    if data is not None:
+        snapshot.write_bytes(data)
+    elif src_path is not None:
+        shutil.copyfile(src_path, snapshot)
+    else:
+        return
+    store.set_version_snapshot(version_id, str(snapshot))
 
 
 class ArtifactRestoreService:

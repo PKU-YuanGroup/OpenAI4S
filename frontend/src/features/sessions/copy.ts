@@ -27,6 +27,8 @@ export const projectFilesCopy = copyLookup({
     importing: "Importing…",
     importFailed: "Could not import this file: {0}",
     importTooLarge: "This file is too large to import from here. Ask the agent to import it instead.",
+    importOpenProject: "This file belongs to the project “{0}”. Open that project, then import it.",
+    importTargetChanged: "Nothing was imported: the open session changed before the file was sent. Try again in the session you want it in.",
     back: "Back to folder",
     readOnly: "Source data stays read-only. OpenAI4S keeps conversation history and saved file versions in the dedicated .openai4s/ folder.",
     historyHelp: "History is saved automatically in <project folder>/.openai4s/: conversations, file versions, and project name, description and agent context. API credentials and global model configuration are not copied. Original data files stay unchanged.",
@@ -68,6 +70,8 @@ export const projectFilesCopy = copyLookup({
     importing: "正在导入…",
     importFailed: "无法导入这个文件：{0}",
     importTooLarge: "文件太大，无法从这里导入。可以让智能体导入它。",
+    importOpenProject: "这个文件属于项目「{0}」，请先打开该项目再导入。",
+    importTargetChanged: "没有导入：文件发送前，打开的会话已经切换。请在要导入文件的会话里重试。",
     back: "返回文件夹",
     readOnly: "源数据文件保持只读；OpenAI4S 在专用的 .openai4s/ 目录中保留对话历史和已保存的文件版本。",
     historyHelp: "自动保存到 <项目文件夹>/.openai4s/：对话、文件版本，以及项目名称、描述和智能体上下文。API 凭据及全局模型配置不会复制，也不修改原始数据文件。",
@@ -152,6 +156,9 @@ export const dashCopy = copyLookup({
     "dash.status.blocked_by_guardian.tip": "The last turn was blocked by a safety check",
     "dash.example.project": "Example project",
     "dash.example.tag": "Example",
+    "dash.running.error": "Could not read the running sessions.",
+    "dash.running.stale": "Could not refresh the running sessions. Showing the list last confirmed ({0}).",
+    "dash.running.countMore": "{0}+ running",
   },
   zh: {
     "dash.example.runningNote": "示例分析正在运行，通常不到一分钟即可完成。各步骤会在会话里陆续出现，单元在该会话的 Notebook 里。",
@@ -171,6 +178,9 @@ export const dashCopy = copyLookup({
     "dash.status.blocked_by_guardian.tip": "上一轮被安全检查拦截",
     "dash.example.project": "示例项目",
     "dash.example.tag": "示例",
+    "dash.running.error": "无法读取正在运行的会话。",
+    "dash.running.stale": "无法刷新正在运行的会话，下面是上次确认的列表（{0}）。",
+    "dash.running.countMore": "{0}+ 个运行中",
   },
 });
 

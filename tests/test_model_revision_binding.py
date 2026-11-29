@@ -310,3 +310,125 @@ def test_the_schema_version_matches_the_registered_migrations(tmp_path):
         ), f"SCHEMA_VERSION is {SCHEMA_VERSION} but the applied set is {sorted(applied)}"
     finally:
         store.close()
+
+
+# --------------------------------------------------------------------------
+# P2-1: the context window a session's projection reports is its pinned model's
+# --------------------------------------------------------------------------
+#
+# `SessionWorkbenchStateService.context` takes the window from
+# `llm_config_for(state)`. For a session with no loaded runtime state the
+# Gateway passes `state=None`, `_pinned_llm_config(None)` returns None, and the
+# window comes from the globally active profile, although the session is
+# pinned to another one and the runtime budgets against the pinned window once
+# the session loads. Reproduced at 9bfefac5: profile A (claude) pinned, then
+# profile B (gemini) activated. Cold, the projection reports B's window; after
+# `runner._state` loads the session, A's. The payload names no model either,
+# so the workbench cannot say which window it shows.
+#
+# Acceptance (decision D10, a later change): a cold session reports the pinned
+# model's window, resolved from the frame's recorded revision
+# (`ModelProfileService.revision_config`: provider, model and base_url), which
+# needs no usable credential. A model label and the loaded session's 409 on a
+# revoked credential are left to that change's interface; the baselines pin
+# today's behaviour so it moves them on purpose. The input-overflow samples
+# this bears on are in tests/test_llm_transport_typed.py ("P2-1").
+
+#: Fields that would say which model a window belongs to. None exists today.
+_P21_MODEL_FIELDS = frozenset(
+    {"model", "provider", "model_label", "model_profile_id", "window_source"}
+)
+
+
+def _p21_window(provider, model, base_url):
+    from openai4s.llm.capabilities import get_model_capabilities
+
+    capabilities = get_model_capabilities(provider, model, base_url=base_url)
+    return int(capabilities.usable_context_tokens or capabilities.context_window_tokens)
+
+
+def _p21_pinned_then_another_activated(tmp_path):
+    """A pinned to a session, then B made the global model.
+
+    Activated through `ModelProfileService.activate`, the path Settings takes:
+    it writes the `llm_*` settings the cold path resolves. The `_profile`
+    helper's `activate=True` sets only `active_model_profile`, which would
+    leave the global model at the daemon's own configuration.
+    """
+    cfg, store, service, runner = _setup(tmp_path)
+    pinned = _profile(store, service, "A", "claude", "https://a", "m1")
+    service.activate(pinned["id"])
+    frame_id = store.new_frame(kind="turn", project_id="p")
+    assert runner.bind_model_revision(frame_id)["model_profile_id"] == pinned["id"]
+    service.activate(_profile(store, service, "B", "gemini", "https://b", "m2")["id"])
+    windows = (
+        _p21_window("claude", "m1", "https://a"),
+        _p21_window("gemini", "m2", "https://b"),
+    )
+    assert windows[0] != windows[1], "the two profiles must have different windows"
+    return store, runner, frame_id, pinned, windows
+
+
+def test_p21_a_cold_session_reports_the_global_window_today(tmp_path):
+    store, runner, frame_id, _pinned, (pinned_window, global_window) = (
+        _p21_pinned_then_another_activated(tmp_path)
+    )
+    try:
+        context = runner.workbench.context(frame_id)
+        assert context["token_limit"] == global_window
+        assert context["token_limit"] != pinned_window
+        assert not _P21_MODEL_FIELDS & set(context), "a model label appeared"
+    finally:
+        runner.close()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "P2-1: a cold session's context projection resolves the globally active "
+        "model, not the session's pinned revision"
+    ),
+)
+def test_p21_a_cold_session_reports_its_pinned_window(tmp_path):
+    store, runner, frame_id, _pinned, (pinned_window, _global) = (
+        _p21_pinned_then_another_activated(tmp_path)
+    )
+    try:
+        assert runner.workbench.context(frame_id)["token_limit"] == pinned_window
+    finally:
+        runner.close()
+
+
+def test_p21_a_loaded_session_already_reports_its_pinned_window(tmp_path):
+    """The positive control: the gap is the cold path's, not the pin's."""
+    store, runner, frame_id, _pinned, (pinned_window, _global) = (
+        _p21_pinned_then_another_activated(tmp_path)
+    )
+    try:
+        runner._state(frame_id, "p")
+        assert runner.workbench.context(frame_id)["token_limit"] == pinned_window
+    finally:
+        runner.close()
+
+
+def test_p21_a_revoked_pin_is_not_read_cold_and_refuses_the_loaded_context(tmp_path):
+    """Today's two answers for one revoked credential: cold, the pin is never
+    consulted and the global window is shown; loaded, the projection itself
+    refuses with the same 409 the send path gives."""
+    store, runner, frame_id, pinned, (_pinned_window, global_window) = (
+        _p21_pinned_then_another_activated(tmp_path)
+    )
+    try:
+        row = next(p for p in store.list_model_profiles() if p["id"] == pinned["id"])
+        store.secrets.delete(row["api_key"])
+
+        assert runner.workbench.context(frame_id)["token_limit"] == global_window
+
+        runner._state(frame_id, "p")
+        with pytest.raises(gateway_mod.GatewayError) as refused:
+            runner.workbench.context(frame_id)
+        assert refused.value.code == 409
+        assert refused.value.error_code == "model_revision_unavailable"
+    finally:
+        runner.close()

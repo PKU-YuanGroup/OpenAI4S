@@ -137,7 +137,7 @@ inside the sandbox.
 | layer | env (default) | what it does |
 |---|---|---|
 | **OS kernel sandbox** | `OPENAI4S_KERNEL_SANDBOX` (`auto`) | Seatbelt/bubblewrap detection + write/network self-test; `enforce` fails closed, `auto` reports degradation |
-| **Child environment allowlist** | always on | rebuilds the Python/R environment from explicit runtime names; daemon LLM/API/cloud/OAuth secrets and loader-injection variables are not inherited |
+| **Child environment allowlist** | always on | rebuilds the Python/R environment from explicit runtime names; daemon LLM/API/cloud/OAuth secrets and loader-injection variables are not inherited. The BYOC provider helper is exec'd from its own exact list (see [BYOC provider import-time secret scrubbing](#byoc-provider-import-time-secret-scrubbing)) |
 | **Pre-exec classifier** | `OPENAI4S_SAFETY` (`heuristic`) | screens every *agent-authored* Python/R cell (`heuristic` / `llm` / `off`); an opted-in user's REPL Cell skips this classifier but still enters the worker sandbox and audit path |
 | **`dlopen` audit hook** | `OPENAI4S_SAFETY_AUDIT_HOOK` (on) | `sys.addaudithook` refuses `ctypes.dlopen` of a `.so` from an agent-writable path |
 | **Biosecurity screener** | `OPENAI4S_BIOSECURITY` (on) | trajectory screener (ALLOW / ESCALATE / BLOCK) on biosecurity-relevant content |
@@ -968,14 +968,33 @@ has a control that still dispatches.
 
 ### BYOC provider import-time secret scrubbing
 
-The remote-compute worker (`openai4s_compute_provider`) loads an untrusted-ish provider shim (`skills/remote-compute-<id>/provider.py`) by file path. To keep a provider's **top-level module code** from reading credential-shaped or known-prefix environment variables, scrubbing is two-staged. This is a **name-based heuristic** — a secret stored in a variable whose name matches neither rule below is **not** scrubbed:
+The remote-compute worker (`openai4s_compute_provider`) loads an untrusted-ish provider shim (`skills/remote-compute-<id>/provider.py`) by file path. To keep a provider's **top-level module code** from reading credential-shaped or known-prefix environment variables, scrubbing is two-staged. This is a **name-based heuristic** — a secret stored in a variable whose name matches neither rule below is **not** scrubbed (what keeps a daemon variable like that out of the helper in the first place is the host's exact allowlist, described after the list):
 
 - `openai4s_compute_provider/__main__.py` calls `scrub_secret_env()` — the provider-agnostic baseline — **before** `exec_module` imports `provider.py`. It removes every env var whose name matches a credential shape (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, …, via `CRED_KEY_RE`) or starts with a known provider/cloud secret prefix (`NGC_`, `NVIDIA_`, `HF_`, `AWS_`, `OPENAI_`, `ANTHROPIC_`, `OPENAI4S_LLM_`, … — `BASELINE_SECRET_PREFIXES`).
 - The resident prologue (`ByocResident._prologue`) re-scrubs with the *loaded* provider's own declared `secret_env_prefixes` before it reads the credential (from stdin for oneshot, fd-3 for repl). The credential itself is passed over that channel and is **never** placed in the process environment.
-- Both stages edit `os.environ`, the in-process copy. The exec-time environment block stays readable to the process itself (`sysctl(KERN_PROCARGS2)` on its own pid on macOS, `/proc/self/environ` on Linux), and no sandbox profile refuses a process its own arguments. So the host applies the same rule **before exec**: `ComputeManager` builds the oneshot helper's environment with `CRED_KEY_RE`, `BASELINE_SECRET_PREFIXES` and the provider's declared `secret_env` names already removed. Before this, only `NGC_`, `NVIDIA_` and `HF_` were stripped, so a daemon LLM key set by environment variable or `.env` sat in the helper's own block.
+- Both stages edit `os.environ`, the in-process copy. The exec-time environment block stays readable to the process itself (`sysctl(KERN_PROCARGS2)` on its own pid on macOS, `/proc/self/environ` on Linux), and no sandbox profile refuses a process its own arguments. So the host decides what is in that block **before exec**, and it decides by **exact name**: `ComputeManager` execs the oneshot helper with only the daemon variables in `_HELPER_ENV_ALLOWLIST` (`openai4s/compute/manager.py`, listed below). `CRED_KEY_RE`, `BASELINE_SECRET_PREFIXES`, the provider's declared `secret_env` and the kernel environment's `name_can_carry_a_secret` still apply on top of the list, so no later edit of it can admit a credential-shaped name or a loader or interpreter injection name. Nothing else in the daemon's environment is passed: not a setting a deployer put under an ordinary name, not `PGPASSWORD`, `PYTHONPATH` or `LD_*`/`DYLD_*`, not an inherited `OPENAI4S_*` anchor. Until this, the helper got the daemon's environment minus the names those rules matched, so whatever they did not recognise sat in its own block; before that, only `NGC_`, `NVIDIA_` and `HF_` were stripped.
 - The helper also cannot read the *daemon's* block. On Linux, `--unshare-pid` hides the daemon's `/proc` entry. On macOS the helper profile carries the kernel profile's process-info and `kern.proc` denies, and the helper is started with `start_new_session=True`, because Seatbelt enforces that gate only between different sessions. Measured on macOS 26.6: a confined helper in the daemon's session recovered the daemon's environment with both denies in place. `tests/test_byoc_confinement.py` drives the real `_run_helper` spawn path for both reads.
 
-Because stage 1 cannot know the provider's declared prefixes before importing it, the baseline is what enforces the name-based rule at provider import time; the provider-specific prefixes are folded in at stage 2, before the credential is read. Non-secret operational vars the worker needs (e.g. `OPENAI4S_HOST_NETNS_INO` for the confinement probe, `HTTP_PROXY`/`HTTPS_PROXY`) do not match either rule and survive. This is enforced by synthetic-secret import-time and prologue tests in `tests/test_compute_nvidia.py`.
+Because stage 1 cannot know the provider's declared prefixes before importing it, the baseline is what enforces the name-based rule at provider import time; the provider-specific prefixes are folded in at stage 2, before the credential is read. Non-secret operational vars the worker needs (e.g. `OPENAI4S_HOST_HOME_DEV`, the confinement probe's anchor, and `HTTP_PROXY`/`HTTPS_PROXY`) do not match either rule and survive. This is enforced by synthetic-secret import-time and prologue tests in `tests/test_compute_nvidia.py`.
+
+What the helper is exec'd with, by category:
+
+| category | names | note |
+|---|---|---|
+| command resolution and identity | `PATH`, `HOME`, `USER`, `LOGNAME` | `HOME` is load-bearing. The helper's own probe resolves `~` and checks it against the boundary the host built around its own `Path.home()`. Without `HOME` the helper probes the passwd home instead, finds it readable and exits 71, and `auto` answers that by rerunning it unconfined. `PATH` passes unchanged: the docker CLI below finds its `docker-credential-*` helpers through it |
+| locale and time | `LANG`, `LANGUAGE`, `LC_ALL`, the individual `LC_*` names, `TZ` | |
+| temporary directories | `TMPDIR`, `TMP`, `TEMP` | unchanged. Under confinement writes outside the stage are denied, so `tempfile` inside a confined helper still fails |
+| TLS trust stores | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | unchanged. Under confinement the file has to be readable inside the boundary, and a path under `$HOME` is not: keep a private CA bundle outside the home, or inside the interpreter's prefix |
+| proxies | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and the same names in lowercase | unchanged, userinfo included: urllib prefers the lowercase form, curl ignores an uppercase `HTTP_PROXY`, and an authenticated proxy has no other channel to its credential. Never logged |
+| docker CLI | `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `DOCKER_CONTENT_TRUST`, `DOCKER_CONTENT_TRUST_SERVER`, `CONTAINER_HOST` | for the shipped nvidia provider, whose `docker` children inherit the helper's environment. Under Linux confinement `/run` is masked, which hides the default daemon socket, so there the CLI needs a `DOCKER_HOST` it can still reach (in practice, TCP); `CONTAINER_HOST` is that setting for a `docker` that is podman's docker-compatible CLI. `CONTAINER_HOST` and `DOCKER_CONTENT_TRUST_SERVER` are URLs and pass whole, userinfo included, as the proxies do: podman honours a password in an `ssh://` `CONTAINER_HOST`, and userinfo in the notary URL is sent as Basic auth, so a password written into either is in the helper's environment and its children's. A `DOCKER_CONFIG` outside `$HOME` makes its registry credentials readable to the provider; the docker CLI needs them. The CLI has no config-file setting for content trust, so a deployer's `DOCKER_CONTENT_TRUST=1` reaches the provider's pulls only this way, and with it an image without trust data is refused. Its signing passphrases, `DOCKER_CONTENT_TRUST_ROOT_PASSPHRASE` and `DOCKER_CONTENT_TRUST_REPOSITORY_PASSPHRASE`, are never passed: no name rule recognises a passphrase, so the exact list is what keeps them out, and the provider never signs an image |
+| docker credential helpers | `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `GNUPGHOME`, `WSL_INTEROP`, `WSL_DISTRO_NAME` | what the docker CLI hands on to the helper it starts for a `credsStore` or `credHelpers` entry. `secretservice` finds the session bus through `DBUS_SESSION_BUS_ADDRESS` or `XDG_RUNTIME_DIR`, and without either GDBus tries to autolaunch one, which needs `DISPLAY`; `pass` reaches `gpg-agent` and a graphical pinentry, and an X11 pinentry also needs the cookie file `XAUTHORITY` names when that is not `~/.Xauthority`; Docker Desktop's WSL integration runs `docker-credential-desktop.exe` through WSL interop. Each names a location, a display or the distribution, never a credential. Under Linux confinement `/run` is masked, so what lives under `$XDG_RUNTIME_DIR` (the session bus, the `gpg-agent` and Wayland sockets, the X cookie file GDM keeps there) and the WSL interop socket stay out of reach there anyway: a store that needs them works where the helper runs unconfined (`off`, or `auto` on a host where no boundary can be built) |
+
+The confinement anchor `OPENAI4S_HOST_HOME_DEV` is never inherited: `probe_environment` synthesizes it after the filter, and only a wrapped spawn gets it. Every spawn path uses the same list: `off`, the wrapped launch, `auto`'s fallback when no boundary can be built, the unconfined rerun after the helper's probe answers exit 71, and `enforce`, which still refuses wherever no boundary holds. Nothing logs the narrowing. `tests/test_byoc_confinement.py` reads each spawn's own block back from inside it, by `KERN_PROCARGS2` on macOS and `/proc/self/environ` on Linux, so the Linux CI job runs it too, and checks that a synthetic sensitive value under an ordinary name reaches no environment, log or error; it also runs the real helper behind a private CA and an authenticated proxy.
+
+**A custom provider that read other variables from the daemon's environment no longer sees them**, and the symptom is a provider error that does not name the missing variable. Move each one to a channel that already exists:
+
+- A **secret** goes in `provider.json` `secret_env`. It reaches the helper on stdin, never in its environment, and every value received that way is substring-redacted from every log tail and error message the helper returns. That makes it the wrong place for a short non-secret value such as a region or a zone, whose every occurrence would be masked.
+- A **non-secret setting** goes in a config file inside the provider's own skill directory, read relative to `provider.py` (`Path(__file__).parent`). That directory is already a read root inside the boundary, so the file is readable in every mode, confined or not.
 
 ### Team mode: read scope and control authority are two different predicates
 
@@ -1019,6 +1038,25 @@ scope guard, over a real socket),
 control predicate would revoke, plus the owner taking it back), and
 `tests/test_team_governance.py` (the control-mutation list). See
 `docs/team-server.md` §2 for the policy those predicates implement.
+
+**One deliberate exception: a manual Cell's submission receipt.**
+`GET /frames/{id}/kernel/admissions/{client_request_id}` (P0-2) is a read
+route that *does* ask `team_policy.may_control_session`, inline in
+`openai4s/server/kernel_routes.py`, on top of the scope guard. A receipt is
+not session content a project member is granted: it names an execution the
+reader may interrupt and the branch it was frozen to, and only the session's
+controller could have created it. So it is readable only by the identity that
+sent it (the initiator is part of the key, as for plain-message receipts) and
+only while that identity may still control the session — an admin's own
+receipt stops answering when the admin is demoted, a former owner's when the
+session changes hands. Every refusal is the same `404
+repl_admission_not_found` the route gives a guessed key, never the `403
+owner_only` that `_require_session_control` raises, so the read discloses
+neither whether a receipt exists nor whose it is. The route is not gated by
+the manual-cells switch: a receipt recorded while the switch was on stays
+readable after it is turned off. Pinned by
+`tests/test_gateway_kernel_routes.py::test_only_the_initiator_who_still_controls_the_session_reads_its_receipt`
+over a real socket.
 
 ### Team mode: a member's own LLM key goes only to its provider's endpoint
 

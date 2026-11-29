@@ -469,11 +469,11 @@ def test_a_report_that_says_it_failed_while_status_is_passed_is_refused():
 # --------------------------------------------------------------------------
 
 _CANDIDATE = "OpenAI4S-1.1.0-linux-x86_64.tar.gz"
-#: The previous stable bundle the lead verified against v1.0.1's SHA256SUMS.
+#: The previous stable bundle the lead verified against v1.0.2's SHA256SUMS.
 _PINNED = {
-    "name": "OpenAI4S-1.0.1-linux-x86_64.tar.gz",
-    "version": "1.0.1",
-    "sha256": "026c753daf705a186dfc694e7c79f428e0395e27d9607c56d739746b4df4503b",
+    "name": "OpenAI4S-1.0.2-linux-x86_64.tar.gz",
+    "version": "1.0.2",
+    "sha256": "3c854a15c88f31756e22a555dfbc3ef64dd2ae14e5b57c301b9cca43cc11650f",
 }
 
 
@@ -665,7 +665,7 @@ def test_a_failed_upgrade_scenario_names_the_failed_check():
             {"baseline.sha256": _TARBALL_SHA}, "candidate itself", id="self-upgrade"
         ),
         pytest.param(
-            {"baseline.version": "1.0.2"}, "for that version", id="name-version-split"
+            {"baseline.version": "1.0.3"}, "for that version", id="name-version-split"
         ),
         pytest.param({"baseline.schema": None}, "no previous schema", id="no-schema"),
         pytest.param(
@@ -732,8 +732,20 @@ def test_a_same_version_rehearsal_is_kept_only_where_the_field_is_optional():
     """Rehearsing 1.0.1 against a rebuild of 1.0.1 proves the driver, not an
     upgrade: it may be recorded for 1.0.1 but cannot satisfy a later release."""
     rebuilt = "OpenAI4S-1.0.1-linux-x86_64.tar.gz"
-    upgrade = _upgrade(**{"candidate.name": rebuilt, "candidate.version": "1.0.1"})
-    assert _bind(upgrade, name=rebuilt)["upgrade_readback"]["status"] == "passed"
+    # The pin 1.0.1's own release ran under; the workflow's pin has moved on.
+    pin_101 = {
+        "name": rebuilt,
+        "version": "1.0.1",
+        "sha256": "026c753daf705a186dfc694e7c79f428e0395e27d9607c56d739746b4df4503b",
+    }
+    upgrade = _upgrade(
+        **{f"baseline.{key}": value for key, value in pin_101.items()},
+        **{"candidate.name": rebuilt, "candidate.version": "1.0.1"},
+    )
+    assert (
+        _bind(upgrade, name=rebuilt, pin=pin_101)["upgrade_readback"]["status"]
+        == "passed"
+    )
     later = "OpenAI4S-1.0.2-linux-x86_64.tar.gz"
     pin = {**_PINNED, "name": later, "version": "1.0.2"}
     same = _upgrade(
