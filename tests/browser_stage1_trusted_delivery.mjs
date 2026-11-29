@@ -417,6 +417,13 @@ async function verifyRenderedLinks(page, context, base, expected, label) {
     const [popup, response] = await Promise.all([popupPromise, responsePromise]);
     clicked += 1;
     try {
+      // A modified click opens a new tab, not a popup: it starts at
+      // about:blank and takes the link's URL only when the navigation
+      // commits, which on Linux can come after the response seen above.
+      // Wait for it to leave about:blank, so a redirect elsewhere still fails.
+      await popup
+        .waitForURL((url) => url.href !== "about:blank", { timeout: 10000, waitUntil: "commit" })
+        .catch(() => {});
       const landed = new URL(popup.url());
       assertion(landed.origin === base.origin && landed.pathname === target.pathname, `${label}: clicked link left the exact daemon URL`);
       const bytes = Buffer.from(await response.body());
