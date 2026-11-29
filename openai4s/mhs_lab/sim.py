@@ -289,7 +289,9 @@ def _probe_env() -> dict[str, str]:
     return env
 
 
-def _run_mhs(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str] | None:
+def _run_mhs(
+    args: list[str], env: dict[str, str]
+) -> subprocess.CompletedProcess[str] | None:
     try:
         return subprocess.run(  # noqa: S603 - fixed interpreter, fixed module args
             [sys.executable, "-m", "mhs", *args],
@@ -570,7 +572,10 @@ def _darwin_command(libc: Any, pid: int) -> str:
     # CTL_KERN=1, KERN_PROCARGS2=49: argc, the executable path, then argv.
     mib = (ctypes.c_int * 3)(1, 49, pid)
     size = ctypes.c_size_t(0)
-    if int(libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0)) != 0 or not size.value:
+    if (
+        int(libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0)) != 0
+        or not size.value
+    ):
         return ""
     buf = ctypes.create_string_buffer(size.value)
     if int(libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0)) != 0:
@@ -598,9 +603,7 @@ def _darwin_command(libc: Any, pid: int) -> str:
     return shlex.join(args)
 
 
-def _descendants(
-    rows: list[tuple[int, int, str]], roots: set[int]
-) -> list[int]:
+def _descendants(rows: list[tuple[int, int, str]], roots: set[int]) -> list[int]:
     children: dict[int, list[int]] = {}
     for pid, ppid, _command in rows:
         children.setdefault(ppid, []).append(pid)
