@@ -417,16 +417,27 @@ async function verifyRenderedLinks(page, context, base, expected, label) {
     const [popup, response] = await Promise.all([popupPromise, responsePromise]);
     clicked += 1;
     try {
-      // A modified click opens a new tab, not a popup: it starts at
-      // about:blank and takes the link's URL only when the navigation
-      // commits, which on Linux can come after the response seen above.
-      // Wait for it to leave about:blank, so a redirect elsewhere still fails.
-      await popup
-        .waitForURL((url) => url.href !== "about:blank", { timeout: 10000, waitUntil: "commit" })
-        .catch(() => {});
-      const landed = new URL(popup.url());
+      // Where the click went is read from the navigation response it made,
+      // not from the new tab's URL. A modified click opens a tab, not a
+      // popup: it sits at about:blank until its navigation commits, which on
+      // Linux (and on a loaded machine) can come after this response. The
+      // response names the exact daemon URL, and a redirect elsewhere would
+      // be a 3xx here, which the 200 count below refuses.
+      const landed = new URL(response.url());
       assertion(landed.origin === base.origin && landed.pathname === target.pathname, `${label}: clicked link left the exact daemon URL`);
-      const bytes = Buffer.from(await response.body());
+      // The tab's own navigation response gives the status. Its body is not
+      // always kept for a browser-initiated tab: Chromium on Linux answers
+      // "No resource with given identifier" for it. The exact URL serves an
+      // immutable snapshot, so read the same URL again through this context
+      // (same cookie) when that happens; the bytes are the same bytes.
+      let bytes;
+      try {
+        bytes = Buffer.from(await response.body());
+      } catch {
+        const again = await context.request.get(landed.href);
+        assertion(again.status() === response.status(), `${label}: the exact URL answered differently when read again`);
+        bytes = Buffer.from(await again.body());
+      }
       if (response.status() === 200) status200 += 1;
       if (sha256(bytes) === item.sha256 && bytes.length === item.size_bytes) checksumMatches += 1;
     } finally {
