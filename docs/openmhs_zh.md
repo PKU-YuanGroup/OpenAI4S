@@ -90,7 +90,9 @@ openai4s lab add labs/tiagocoutinho__julabo --backend sim
 
 各部分跑在哪里：连接器 `mhs-<id>` 拉起 `python -m mhs sim serve <包目录>
 --state-dir <实验室>/state/<id> --stdio`；包里若有 `site-limits.example.json`，还会加上
-`--site-limits`。连接器那份裁剪过的环境里，`MHS_SIM_RUNTIME` 是安装时找到的绝对路径；
+`--site-limits`；包的 reference 文件里若列有图像或点云采集能力，还会加上 `--artifacts`（端点
+于是持有一个私有的临时存储，采集可以完成，回执里带 artifact 引用；图像字节无法经 stdio 管道读取）。
+连接器那份裁剪过的环境里，`MHS_SIM_RUNTIME` 是安装时找到的绝对路径；
 若当时设置了 `MHS_SIM_HOME`、`HOME`、`DOCKER_HOST`、`DOCKER_CONFIG`、`DOCKER_CONTEXT`，也会一并传入。
 不会加入供应商 Key。`openai4s lab down`、`openai4s lab reset` 和 `openai4s lab remove`
 会结束该设备的 `mhs sim serve` 进程，从而关闭运行时的标准输入，`--rm` 随即删掉容器。

@@ -364,6 +364,8 @@ def _device_argv(
         limits = example_limits(device)
         if limits:
             argv += ["--site-limits", limits]
+        if publishes_artifacts(device):
+            argv.append("--artifacts")
         return argv + ["--stdio"]
     argv = [
         _python(),
@@ -379,7 +381,40 @@ def _device_argv(
     limits = example_limits(device)
     if limits:
         argv += ["--site-limits", limits]
+    if stdio and publishes_artifacts(device):
+        # ``mhs serve`` takes ``--artifacts`` with ``--stdio`` (and ``--mcp``), not with ``--port``.
+        argv.append("--artifacts")
     return argv + (["--stdio"] if stdio else ["--port", str(device["port"])])
+
+
+#: Capture classes whose output is an image artifact. Without an endpoint artifact
+#: store the capture answers ``MHS.CAPABILITY.NOT_BOUND``.
+ARTIFACT_CAPABILITIES = frozenset({"cap.sensing.image.v1", "cap.sensing.pointcloud.v1"})
+
+
+def publishes_artifacts(device: dict[str, Any]) -> bool:
+    """True when the package's reference file lists an image or point-cloud capture.
+
+    Such a device is served with ``--artifacts``: the endpoint then holds a private
+    temporary store, a capture completes and its receipt carries the artifact
+    reference, size and media type. The bytes are not readable over the stdio pipe;
+    OpenMHS defines no transport for them. A simulated world is served as before:
+    its ``cap.world.render.v1`` stays unbound in the lab.
+    """
+    drivers = drivers_root()
+    if drivers is None:
+        return False
+    try:
+        document = json.loads(
+            (drivers / device["package"] / "reference.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return False
+    actions = document.get("actions") if isinstance(document, dict) else None
+    return isinstance(actions, list) and any(
+        isinstance(action, dict) and action.get("cap_id") in ARTIFACT_CAPABILITIES
+        for action in actions
+    )
 
 
 def example_limits(device: dict[str, Any]) -> str | None:

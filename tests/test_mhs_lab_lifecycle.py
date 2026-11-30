@@ -748,6 +748,53 @@ def test_sim_refused_for_an_unknown_backend_name(monkeypatch):
     assert supervisor.installed_devices() == []
 
 
+def _reference(package: Path, cap_ids: list[str]) -> None:
+    (package / "reference.json").write_text(
+        json.dumps({"actions": [{"cap_id": cap_id} for cap_id in cap_ids]}),
+        encoding="utf-8",
+    )
+
+
+def test_sim_camera_is_served_with_an_artifact_store(monkeypatch, tmp_path):
+    """A device that publishes images needs ``--artifacts`` or its capture is NOT_BOUND."""
+    _clear_container_env(monkeypatch)
+    armed = _arm_sim(monkeypatch, tmp_path, limits=True)
+    device = supervisor.add_device("pump", backend="sim", start_now=False)["device"]
+    state = Path(supervisor.lab_dir()) / "state"
+    plain = supervisor._device_argv(device, state, stdio=True)
+    assert "--artifacts" not in plain  # no reference file: served as before
+
+    _reference(armed.package, ["cap.world.step.v1", "cap.world.render.v1"])
+    assert (
+        supervisor._device_argv(device, state, stdio=True) == plain
+    )  # a world: as before
+
+    _reference(armed.package, ["cap.sensing.image.v1"])
+    argv = supervisor._device_argv(device, state, stdio=True)
+    assert argv == plain[:-1] + ["--artifacts", "--stdio"]
+
+    _reference(armed.package, ["cap.sensing.pointcloud.v1"])
+    assert "--artifacts" in supervisor._device_argv(device, state, stdio=True)
+
+    (armed.package / "reference.json").write_text("not json", encoding="utf-8")
+    assert supervisor._device_argv(device, state, stdio=True) == plain
+
+
+def test_fake_camera_takes_the_store_over_stdio_only(monkeypatch, tmp_path):
+    """``mhs serve --artifacts`` is refused with ``--port``, so the HTTP argv never carries it."""
+    _clear_container_env(monkeypatch)
+    armed = _arm_sim(monkeypatch, tmp_path, limits=False)
+    _reference(armed.package, ["cap.sensing.image.v1"])
+    package = str(armed.package.relative_to(tmp_path / "drivers"))
+    device = {"id": "cam", "package": package, "backend": "fake", "port": 7411}
+    state = Path(supervisor.lab_dir()) / "state"
+    over_stdio = supervisor._device_argv(device, state, stdio=True)
+    assert over_stdio[-2:] == ["--artifacts", "--stdio"]
+    over_http = supervisor._device_argv(device, state, stdio=False)
+    assert "--artifacts" not in over_http
+    assert over_http[-2:] == ["--port", "7411"]
+
+
 def test_sim_device_argv_and_connector_environment(monkeypatch, tmp_path):
     from openai4s.mcp_client import connector_environment
 

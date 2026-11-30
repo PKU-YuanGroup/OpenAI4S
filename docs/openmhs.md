@@ -101,7 +101,10 @@ that combination is not available yet.
 
 What runs where: the connector `mhs-<id>` spawns `python -m mhs sim serve
 <package directory> --state-dir <lab>/state/<id> --stdio`, plus `--site-limits`
-when the package ships `site-limits.example.json`. From the connector's reduced
+when the package ships `site-limits.example.json` and `--artifacts` when its
+reference file lists an image or point-cloud capture (the endpoint then holds a
+private temporary store, so a capture completes and its receipt carries the
+artifact reference; the image bytes are not readable over the stdio pipe). From the connector's reduced
 environment the runtime is reached with `MHS_SIM_RUNTIME` set to the absolute
 path found at install time, `MHS_SIM_HOME` when it was set, and `HOME`,
 `DOCKER_HOST`, `DOCKER_CONFIG`, and `DOCKER_CONTEXT` when they were set. No
