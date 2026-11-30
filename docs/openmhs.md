@@ -101,7 +101,16 @@ that combination is not available yet.
 
 What runs where: the connector `mhs-<id>` spawns `python -m mhs sim serve
 <package directory> --state-dir <lab>/state/<id> --stdio`, plus `--site-limits`
-when the package ships `site-limits.example.json`. From the connector's reduced
+when the package ships `site-limits.example.json` and `--artifacts` when its
+reference file lists an image or point-cloud capture and the SDK takes the
+option (the pinned one does; the lab reads the command's own help). The endpoint
+then holds a private temporary store, so a capture completes and its receipt
+carries the artifact reference; the image bytes are not readable over the stdio
+pipe. A camera on the fake backend gets the same option on its MCP connector
+(`mhs serve --stdio`); the native HTTP endpoint of that device starts without
+it, because `mhs serve` refuses the option with `--port`, and a capture there is
+still refused. A lab that was set up before this option existed picks it up
+with `openai4s lab up` and a fresh connection of the connector. From the connector's reduced
 environment the runtime is reached with `MHS_SIM_RUNTIME` set to the absolute
 path found at install time, `MHS_SIM_HOME` when it was set, and `HOME`,
 `DOCKER_HOST`, `DOCKER_CONFIG`, and `DOCKER_CONTEXT` when they were set. No
