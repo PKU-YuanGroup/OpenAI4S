@@ -77,14 +77,19 @@ def credential_missing(cfg: LLMConfig, capabilities: Any = None) -> bool:
 
 def _guard_vision(provider: str, messages: list[dict], *, capabilities=None) -> None:
     """Raise a clear error if image parts are sent to a text-only provider."""
-    if (capabilities or get_model_capabilities(provider)).vision:
+    capabilities = capabilities or get_model_capabilities(provider)
+    if capabilities.vision:
         return
+    # A provider whose default model takes images can serve one that does not.
+    subject = f"provider {provider!r}"
+    if PROVIDERS.get(provider, {}).get("vision"):
+        subject = f"model {capabilities.model!r} of {subject}"
     for message in messages:
         if _is_parts(message.get("content")) and any(
             part.get("type") == "image" for part in message["content"]
         ):
             raise LLMError(
-                f"provider {provider!r} has no vision support; image parts are "
+                f"{subject} has no vision support; image parts are "
                 f"only accepted by: "
                 f"{', '.join(name for name in PROVIDERS if PROVIDERS[name]['vision'])}"
             )

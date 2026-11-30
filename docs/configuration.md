@@ -53,6 +53,9 @@ By environment: `OPENAI4S_LLM_PROVIDER=stepfun` and `STEP_API_KEY` (or
   from the first call. It runs the code as the same cell a fenced block would.
   Other providers are offered it only after they announce a cell twice without
   sending one.
+- **Images.** Switching a session that holds an annotated figure to a text-only
+  model keeps the conversation going: that model is told an image was left out,
+  and the history keeps it for the next model that can see it.
 - `OPENAI4S_LLM_REASONING_EFFORT` takes `low`, `medium` or `high`.
 - The [Step Plan service agreement](https://platform.stepfun.ai/docs/en/step-plan/paid-service-agreement)
   limits the plan to the subscriber's personal use and to access methods
@@ -73,6 +76,8 @@ By environment: `OPENAI4S_LLM_PROVIDER=stepfun` and `STEP_API_KEY` (or
 - **`run_cell`**：这些模型在有工具可用时会去调用工具，而不是写代码块，因此 Engine 从第一次
   调用起就把自己的 `run_cell` 与其余工具一并提供；它运行的单元与代码块完全相同。其他服务商
   仍只在连续两次宣布要运行代码却没有发出单元之后才会得到它。
+- **图片**：含有标注图片的会话切换到纯文本模型后可以继续对话；该模型会得知有图片未发送，
+  历史里仍保留图片，换回支持图片的模型即可再次看到。
 - `OPENAI4S_LLM_REASONING_EFFORT` 可取 `low`、`medium`、`high`。
 - Step Plan 服务协议把套餐限定为订阅者个人使用，且限于 StepFun 支持的接入方式；在团队服务器上
   共用一个 key 之前请先核对协议。

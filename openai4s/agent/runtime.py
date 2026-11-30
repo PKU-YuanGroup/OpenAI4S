@@ -404,6 +404,42 @@ class CompletionSignal:
         return self.read()
 
 
+_IMAGE_NOT_SENT = "[image not shown: this model does not accept images]"
+
+
+def _sendable_messages(
+    messages: Sequence[Mapping[str, Any]], cfg: Any
+) -> list[dict[str, Any]]:
+    """This request's copy of the history, without images it cannot carry.
+
+    A session whose history holds an image can be switched to a text-only
+    model. ``chat`` refuses image parts there, so every later turn failed; the
+    model reads that an image was left out instead. The history itself keeps
+    the image for a model that can see it.
+    """
+    copied = [dict(message) for message in messages]
+    try:
+        if request_capabilities(cfg).vision:
+            return copied
+    except Exception:  # noqa: BLE001 - an unknown model is refused by ``chat``
+        return copied
+    for message in copied:
+        parts = message.get("content")
+        if isinstance(parts, list) and any(
+            isinstance(part, Mapping) and part.get("type") == "image" for part in parts
+        ):
+            message["content"] = "\n".join(
+                (
+                    _IMAGE_NOT_SENT
+                    if part.get("type") == "image"
+                    else str(part.get("text") or "")
+                )
+                for part in parts
+                if isinstance(part, Mapping)
+            )
+    return copied
+
+
 @dataclass
 class ChatModel:
     """Adapt the blocking ``chat`` function to ``ModelPort``."""
@@ -517,7 +553,7 @@ class ChatModel:
             # Here, on the owning thread: this is the last point at which the
             # session state still describes the turn making this call.
             kwargs["call_context"] = dict(self.call_context())
-        copied_messages = [dict(message) for message in messages]
+        copied_messages = _sendable_messages(messages, self.cfg)
         # ``urllib`` cannot close a response which is blocked in another
         # thread. Running the provider call in a daemon thread still lets the
         # owning Agent turn stop immediately: a streaming request ends at its

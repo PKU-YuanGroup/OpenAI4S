@@ -113,6 +113,16 @@ def test_a_local_server_gets_none_of_a_vendor_models_facts():
     assert not (local.vision or local.tool_calling or local.cell_tool)
 
 
+def test_an_image_for_a_text_only_step_model_names_the_model(monkeypatch):
+    sent = []
+    monkeypatch.setattr(llm, "_post_json", lambda *a, **k: sent.append(a))
+    config = LLMConfig(provider="stepfun", model="step-3.5-flash", api_key=KEY)
+
+    with pytest.raises(llm.LLMError, match="model 'step-3.5-flash' of provider"):
+        llm.chat(IMAGE, config)
+    assert not sent
+
+
 def _stream(*chunks):
     def post_sse(url, payload, headers, timeout, on_event):
         post_sse.request = (url, payload, headers)
@@ -240,6 +250,39 @@ def test_stepfun_errors_tell_the_user_what_to_fix(status, error_type, kind):
     error = TransportError("refused", status=status, error_code=_error_code(body))
 
     assert llm_error_kind(error) == kind
+
+
+# ---- a session that switches to a text-only model -------------------------
+
+
+def _sent(model, messages):
+    sent = []
+
+    def chat(history, cfg, **kwargs):
+        del cfg, kwargs
+        sent.append(history)
+        return {"content": "ok", "assistant_message": {"role": "assistant"}}
+
+    config = LLMConfig(provider="stepfun", model=model, api_key=KEY)
+    ChatModel(config, chat).complete(messages, lambda text: None)
+    return sent[0]
+
+
+def test_earlier_images_do_not_fail_the_turn_after_a_switch_to_a_text_model():
+    # Seen live: a figure annotated under Step 5 Preview, then Step 3.5 Flash.
+    # Every later turn of that session failed in the vision guard.
+    history = [*IMAGE, {"role": "assistant", "content": "a chart"}]
+
+    first, answer = _sent("step-3.5-flash", history)
+
+    assert first["role"] == "user"
+    assert first["content"].startswith("what is this?")
+    assert "does not accept images" in first["content"]
+    assert answer == history[1]
+    # Only this request's copy: the history keeps the image for a model that
+    # can see it.
+    assert history[0]["content"][1]["data"] == "AAAA"
+    assert _sent("step-5-preview", history)[0]["content"] == IMAGE[0]["content"]
 
 
 # ---- model listing --------------------------------------------------------
