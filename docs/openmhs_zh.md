@@ -90,8 +90,12 @@ openai4s lab add labs/tiagocoutinho__julabo --backend sim
 
 各部分跑在哪里：连接器 `mhs-<id>` 拉起 `python -m mhs sim serve <包目录>
 --state-dir <实验室>/state/<id> --stdio`；包里若有 `site-limits.example.json`，还会加上
-`--site-limits`；包的 reference 文件里若列有图像或点云采集能力，还会加上 `--artifacts`（端点
-于是持有一个私有的临时存储，采集可以完成，回执里带 artifact 引用；图像字节无法经 stdio 管道读取）。
+`--site-limits`；包的 reference 文件里若列有图像或点云采集能力、且 SDK 支持该选项
+（固定的那个版本支持；实验室读取命令自身的帮助来判断），还会加上 `--artifacts`。端点于是持有一个
+私有的临时存储，采集可以完成，回执里带 artifact 引用；图像字节无法经 stdio 管道读取。fake 后端上的
+相机在它的 MCP 连接器（`mhs serve --stdio`）上同样带这个选项；该设备的原生 HTTP 端点启动时不带，
+因为 `mhs serve` 拒绝把它与 `--port` 同用，那里的采集仍会被拒绝。在这个选项出现之前建好的实验室，
+执行一次 `openai4s lab up` 并让连接器重新连接后生效。
 连接器那份裁剪过的环境里，`MHS_SIM_RUNTIME` 是安装时找到的绝对路径；
 若当时设置了 `MHS_SIM_HOME`、`HOME`、`DOCKER_HOST`、`DOCKER_CONFIG`、`DOCKER_CONTEXT`，也会一并传入。
 不会加入供应商 Key。`openai4s lab down`、`openai4s lab reset` 和 `openai4s lab remove`
