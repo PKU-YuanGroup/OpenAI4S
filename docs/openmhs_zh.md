@@ -15,7 +15,7 @@ openai4s serve                               # 打开 Notebook 旁边的“实�
 ```
 
 `--recursive` 会拉取 `third_party/OpenMHS` 子模块，固定在 OpenMHS 提交
-`92ddf0b15179fb24ee63c4b5ddc3f9e11b2ab089`，即本版本测试过的提交。OpenAI4S
+`46292ac3554fdfee13bef874b2afcfd41730abc9`，即本版本测试过的提交。OpenAI4S
 会自动找到它：不用设置 `PYTHONPATH`，也不用手写设置文件。`openai4s lab add`
 以 fake 后端安装设备、启动实验室（3 台内置演示设备加上你安装的设备）、注册连接器。
 智能体的指令仍走平时的主机权限策略。
@@ -24,7 +24,7 @@ openai4s serve                               # 打开 Notebook 旁边的“实�
 用 `pip` 安装的 OpenAI4S？`openai4s lab setup` 会把同一个提交下载到
 `~/.openai4s/openmhs`（实验室面板里的 **一键准备 OpenMHS** 按钮也一样）：下载约 35 MB，
 落盘约 150 MB。没有 git 时，下载
-<https://github.com/PKU-YuanGroup/OpenMHS/archive/92ddf0b15179fb24ee63c4b5ddc3f9e11b2ab089.tar.gz>，
+<https://github.com/PKU-YuanGroup/OpenMHS/archive/46292ac3554fdfee13bef874b2afcfd41730abc9.tar.gz>，
 解压后把 `OPENAI4S_OPENMHS` 指到那个目录。其他 `lab` 命令不会悄悄下载：`search`、`show`、`add` 和 `up` 在终端里先询问，
 在脚本里直接拒绝，只有加 `--yes` 才下载。在工作台里，其余都是一次点击：实验室标签页 →
 **设备市场** → **安装**。
@@ -32,7 +32,7 @@ openai4s serve                               # 打开 Notebook 旁边的“实�
 ## 设备市场：799 台设备
 
 [OpenMHS 市场](https://mhs.openai4s.org/market/) 收录了 799 台在 fake 后端通过契约检查的
-设备：315 台硬件设备（以 fake 后端提供，不需要真实仪器）和 484 个仿真。其中 159 个仿真还可以
+设备：315 台硬件设备（以 fake 后端提供，不需要真实仪器）和 484 个仿真。其中 175 个仿真还可以
 在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再
 `openai4s lab add <id> --backend sim`）。每个条目都有介绍、可读取/可设置/可执行的内容、
 上游仓库和许可证。
@@ -90,7 +90,13 @@ openai4s lab add labs/tiagocoutinho__julabo --backend sim
 
 各部分跑在哪里：连接器 `mhs-<id>` 拉起 `python -m mhs sim serve <包目录>
 --state-dir <实验室>/state/<id> --stdio`；包里若有 `site-limits.example.json`，还会加上
-`--site-limits`。连接器那份裁剪过的环境里，`MHS_SIM_RUNTIME` 是安装时找到的绝对路径；
+`--site-limits`；包的 reference 文件里若列有图像或点云采集能力、且 SDK 支持该选项
+（固定的那个版本支持；实验室读取命令自身的帮助来判断），还会加上 `--artifacts`。端点于是持有一个
+私有的临时存储，采集可以完成，回执里带 artifact 引用；图像字节无法经 stdio 管道读取。fake 后端上的
+相机在它的 MCP 连接器（`mhs serve --stdio`）上同样带这个选项；该设备的原生 HTTP 端点启动时不带，
+因为 `mhs serve` 拒绝把它与 `--port` 同用，那里的采集仍会被拒绝。在这个选项出现之前建好的实验室，
+执行一次 `openai4s lab up` 并让连接器重新连接后生效。
+连接器那份裁剪过的环境里，`MHS_SIM_RUNTIME` 是安装时找到的绝对路径；
 若当时设置了 `MHS_SIM_HOME`、`HOME`、`DOCKER_HOST`、`DOCKER_CONFIG`、`DOCKER_CONTEXT`，也会一并传入。
 不会加入供应商 Key。`openai4s lab down`、`openai4s lab reset` 和 `openai4s lab remove`
 会结束该设备的 `mhs sim serve` 进程，从而关闭运行时的标准输入，`--rm` 随即删掉容器。

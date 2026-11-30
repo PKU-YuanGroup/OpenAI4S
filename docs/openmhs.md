@@ -16,7 +16,7 @@ openai4s serve                               # open the Lab tab beside the Noteb
 ```
 
 `--recursive` fetches the `third_party/OpenMHS` submodule, pinned to OpenMHS
-commit `92ddf0b15179fb24ee63c4b5ddc3f9e11b2ab089`, the commit this version is
+commit `46292ac3554fdfee13bef874b2afcfd41730abc9`, the commit this version is
 tested with. OpenAI4S finds it on its own: no `PYTHONPATH`, no settings file to
 write. `openai4s lab add` installs the device on its fake backend, starts the
 lab (three built-in demo devices plus what you added), registers the connectors.
@@ -26,7 +26,7 @@ Already cloned without `--recursive`? Run `git submodule update --init third_par
 Installed OpenAI4S with `pip`? `openai4s lab setup` downloads that same commit
 into `~/.openai4s/openmhs` (or the Lab panel's **Set up OpenMHS** button does
 it): about 35 MB to download, about 150 MB on disk. Without git, download
-<https://github.com/PKU-YuanGroup/OpenMHS/archive/92ddf0b15179fb24ee63c4b5ddc3f9e11b2ab089.tar.gz>,
+<https://github.com/PKU-YuanGroup/OpenMHS/archive/46292ac3554fdfee13bef874b2afcfd41730abc9.tar.gz>,
 unpack it, and point `OPENAI4S_OPENMHS` at that directory. No other `lab`
 command downloads it silently: `search`, `show`, `add` and `up` ask first on a
 terminal, refuse in a script, and download only with `--yes`. In the workbench
@@ -36,7 +36,7 @@ everything else is one click: Lab tab → **Device market** → **Install**.
 
 The [OpenMHS market](https://mhs.openai4s.org/market/) lists 799 devices that
 passed their contract check on the fake backend: 315 hardware devices (served
-on fake backends, so no instrument is needed) and 484 simulations. 159 of the
+on fake backends, so no instrument is needed) and 484 simulations. 175 of the
 simulations can also run on their real upstream simulator in a container
 (`openai4s lab add <id> --backend sim` after `python3 -m mhs sim build <id>`).
 Each entry has an introduction, what it measures, adjusts and does, its
@@ -101,7 +101,16 @@ that combination is not available yet.
 
 What runs where: the connector `mhs-<id>` spawns `python -m mhs sim serve
 <package directory> --state-dir <lab>/state/<id> --stdio`, plus `--site-limits`
-when the package ships `site-limits.example.json`. From the connector's reduced
+when the package ships `site-limits.example.json` and `--artifacts` when its
+reference file lists an image or point-cloud capture and the SDK takes the
+option (the pinned one does; the lab reads the command's own help). The endpoint
+then holds a private temporary store, so a capture completes and its receipt
+carries the artifact reference; the image bytes are not readable over the stdio
+pipe. A camera on the fake backend gets the same option on its MCP connector
+(`mhs serve --stdio`); the native HTTP endpoint of that device starts without
+it, because `mhs serve` refuses the option with `--port`, and a capture there is
+still refused. A lab that was set up before this option existed picks it up
+with `openai4s lab up` and a fresh connection of the connector. From the connector's reduced
 environment the runtime is reached with `MHS_SIM_RUNTIME` set to the absolute
 path found at install time, `MHS_SIM_HOME` when it was set, and `HOME`,
 `DOCKER_HOST`, `DOCKER_CONFIG`, and `DOCKER_CONTEXT` when they were set. No

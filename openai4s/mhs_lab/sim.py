@@ -538,6 +538,36 @@ def _run_mhs(
         return None
 
 
+#: Whether the SDK the lab runs takes ``--artifacts``, per serve mode and probe environment.
+_ARTIFACT_SUPPORT: dict[tuple[bool, tuple[tuple[str, str], ...]], bool] = {}
+
+
+def serve_takes_artifacts(*, sim: bool) -> bool:
+    """True when the SDK this lab will run accepts ``--artifacts`` for that serve command.
+
+    ``sim`` asks about ``mhs sim serve``; otherwise about ``mhs serve --stdio``. The
+    pinned SDK takes both. An SDK from before that pin has no such option on
+    ``mhs sim serve`` and refuses it with ``--stdio`` (its help names ``--mcp`` only),
+    and the endpoint would not start, so the lab then serves the device as before.
+    Read from the command's own help, once per environment.
+    """
+    env = _probe_env()
+    key = (sim, tuple(sorted(env.items())))
+    if key not in _ARTIFACT_SUPPORT:
+        completed = _run_mhs(
+            ["sim", "serve", "--help"] if sim else ["serve", "--help"], env
+        )
+        text = (
+            completed.stdout
+            if completed is not None and completed.returncode == 0
+            else ""
+        )
+        _ARTIFACT_SUPPORT[key] = "--artifacts" in text and (
+            sim or "--stdio or --mcp" in text
+        )
+    return _ARTIFACT_SUPPORT[key]
+
+
 def _sim_command_available(env: dict[str, str]) -> bool:
     completed = _run_mhs(["sim", "--help"], env)
     return completed is not None and completed.returncode == 0

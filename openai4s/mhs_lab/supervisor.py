@@ -27,7 +27,7 @@ is served on its fake backend.
 
 Any of the OpenMHS market's driver packages (``MHS/drivers/market.json``: 799
 devices, of which 315 are hardware devices on fake backends and 484 are
-simulations) can be added with :func:`add_device`.  159 of the simulations can
+simulations) can be added with :func:`add_device`.  175 of the simulations can
 also run on their real upstream simulator in a container.  A pass on a fake
 backend or on a simulator is not a hardware qualification.  By default an
 added device runs on its fake backend through one of the two agent surfaces.
@@ -81,6 +81,7 @@ from openai4s.mhs_lab.sim import (
     release_sim_connectors,
     require_backend,
     require_sim,
+    serve_takes_artifacts,
 )
 
 ASSAY_PORT = int(os.environ.get("OPENAI4S_MHS_ASSAY_PORT", "7411"))
@@ -364,6 +365,8 @@ def _device_argv(
         limits = example_limits(device)
         if limits:
             argv += ["--site-limits", limits]
+        if publishes_artifacts(device) and serve_takes_artifacts(sim=True):
+            argv.append("--artifacts")
         return argv + ["--stdio"]
     argv = [
         _python(),
@@ -379,7 +382,50 @@ def _device_argv(
     limits = example_limits(device)
     if limits:
         argv += ["--site-limits", limits]
+    if stdio and publishes_artifacts(device) and serve_takes_artifacts(sim=False):
+        # ``mhs serve`` takes ``--artifacts`` with ``--stdio`` (and ``--mcp``), not with ``--port``.
+        argv.append("--artifacts")
     return argv + (["--stdio"] if stdio else ["--port", str(device["port"])])
+
+
+#: Capture classes whose output is an image artifact. Without an endpoint artifact
+#: store the capture answers ``MHS.CAPABILITY.NOT_BOUND``.
+ARTIFACT_CAPABILITIES = frozenset({"cap.sensing.image.v1", "cap.sensing.pointcloud.v1"})
+
+#: A reference file is a few hundred kilobytes at most; a larger one is not read.
+_REFERENCE_MAX_BYTES = 4 * 1024 * 1024
+
+
+def publishes_artifacts(device: dict[str, Any]) -> bool:
+    """True when the package's reference file lists an image or point-cloud capture.
+
+    Such a device is served with ``--artifacts`` when the SDK takes it: the endpoint
+    then holds a private temporary store, a capture completes and its receipt carries
+    the artifact reference, size and media type. The bytes are not readable over the
+    stdio pipe; OpenMHS defines no transport for them. A simulated world is served as
+    before: its ``cap.world.render.v1`` stays unbound in the lab.
+
+    A reference file that is missing, too large, not a regular file or not the
+    expected shape reads as "no": one bad package must not stop the lab.
+    """
+    drivers = drivers_root()
+    if drivers is None:
+        return False
+    path = drivers / device["package"] / "reference.json"
+    try:
+        if not path.is_file() or path.stat().st_size > _REFERENCE_MAX_BYTES:
+            return False
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    actions = document.get("actions") if isinstance(document, dict) else None
+    if not isinstance(actions, list):
+        return False
+    for action in actions:
+        cap_id = action.get("cap_id") if isinstance(action, dict) else None
+        if isinstance(cap_id, str) and cap_id in ARTIFACT_CAPABILITIES:
+            return True
+    return False
 
 
 def example_limits(device: dict[str, Any]) -> str | None:
