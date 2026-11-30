@@ -1,7 +1,9 @@
 """Logical-call deadlines and input bounds against real local HTTP peers."""
 
 import contextlib
+import http.client
 import json
+import socket
 import threading
 import time
 import urllib.request
@@ -15,6 +17,13 @@ from openai4s.llm import transport
 from openai4s.llm.models import LLMError, TransportError, llm_failure_code
 
 pytestmark = pytest.mark.stubbed_backend
+
+#: A client that ends an exchange by itself is back within ``_BACK_WITHIN_S``.
+#: ``_HOLD_S``, which has to be longer, is for a peer or a limit that must not be
+#: what ends it (``peer`` lets its handlers go at teardown). A passing test waits for
+#: neither; both are this long because a busy runner stretches every exchange.
+_HOLD_S = 10
+_BACK_WITHIN_S = 5
 
 
 @contextlib.contextmanager
@@ -67,13 +76,56 @@ def drip(handler, stopped, chunks):
             return
         handler.wfile.write(chunk)
         handler.wfile.flush()
-        stopped.wait(0.02)
+        # At this pace the shortest reply, 53 bytes, lasts past _HOLD_S.
+        stopped.wait(0.2)
+
+
+@pytest.fixture
+def armed(monkeypatch):
+    """The time limits the client gives its sockets.
+
+    How long a wait took says little about its limit on a busy runner. The client
+    runs on the test's own thread, where nothing else limits a socket.
+    """
+    limits, client = set(), threading.get_ident()
+    settimeout = socket.socket.settimeout
+
+    def record(sock, limit):
+        if threading.get_ident() == client:
+            limits.add(limit)
+        settimeout(sock, limit)
+
+    monkeypatch.setattr(socket.socket, "settimeout", record)
+    return limits
+
+
+def allow_slow_headers(monkeypatch):
+    """Keep the wait for response headers out of the idle timeout under test.
+
+    The transport gives both waits the same limit, and a header wait that expires
+    is another failure, which is never replayed. A busy runner can take longer to
+    answer a local request than the silence a test wants to time.
+    """
+    getresponse = http.client.HTTPConnection.getresponse
+    # Longer than the peer holds on: a body read left on this limit sees the peer
+    # hang up, and fails the test, instead of timing out.
+    patience = 2 * _HOLD_S
+
+    def patient_getresponse(connection):
+        connection.sock.settimeout(patience)
+        return getresponse(connection)
+
+    monkeypatch.setattr(http.client.HTTPConnection, "getresponse", patient_getresponse)
+    return patience
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_idle_slow_headers_are_typed_and_never_replayed(stream):
+def test_idle_slow_headers_are_typed_and_never_replayed(armed, stream):
+    reached = threading.Event()
+
     def respond(handler, stopped):
-        stopped.wait(1)
+        reached.set()
+        stopped.wait(_HOLD_S)
 
     with peer(respond) as (url, requests):
         started = time.monotonic()
@@ -82,49 +134,63 @@ def test_idle_slow_headers_are_typed_and_never_replayed(stream):
                 transport.post_sse(url, {}, {}, 0.1, lambda _: None)
             else:
                 transport.post_json(url, {}, {}, 0.1)
-        assert time.monotonic() - started < 0.6
+        assert time.monotonic() - started < _BACK_WITHIN_S
+        assert armed == {0.1}
         assert not caught.value.retryable
+        assert caught.value.retries_attempted == 0
         assert llm_failure_code(caught.value) is None
+        # A client on a busy runner can give up before the peer's thread ran.
+        assert reached.wait(_HOLD_S)
         assert len(requests) == 1
 
 
-def test_a_stream_that_opens_and_goes_silent_is_asked_again_over_a_real_socket():
+def test_a_stream_that_opens_and_goes_silent_is_asked_again_over_a_real_socket(
+    armed, monkeypatch
+):
     """M-30 against a real peer: 200 + SSE headers, then nothing at all.
 
     The first request stalls for longer than the idle timeout; the transport
     asks once more and the caller receives only the second attempt's events.
     """
+    patience = allow_slow_headers(monkeypatch)
 
     def respond(handler, stopped):
-        headers(handler, content_type="text/event-stream")
         if len(seen_requests) == 1:
+            headers(handler, content_type="text/event-stream")
             handler.wfile.flush()
-            stopped.wait(1)
+            stopped.wait(_HOLD_S)
             return
-        handler.wfile.write(b'data: {"delta": "ok"}\n\ndata: [DONE]\n\n')
-        handler.wfile.flush()
+        # One write: a pause between headers and events would be silence too.
+        handler.wfile.write(
+            b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+            b'data: {"delta": "ok"}\n\ndata: [DONE]\n\n'
+        )
 
     with peer(respond) as (url, seen_requests):
         events = []
         state = transport.CallState(max_delay=0.01)
         started = time.monotonic()
         transport.post_sse(url, {}, {}, 0.1, events.append, call_state=state)
-        assert time.monotonic() - started < 0.9
+        assert time.monotonic() - started < _BACK_WITHIN_S
+        assert armed == {0.1, patience}
         assert events == [{"delta": "ok"}]
         assert len(seen_requests) == 2
         assert state.silent_stream_replayed is True
 
 
-def test_a_stream_that_stays_silent_fails_after_one_more_request():
+def test_a_stream_that_stays_silent_fails_after_one_more_request(armed, monkeypatch):
+    patience = allow_slow_headers(monkeypatch)
+
     def respond(handler, stopped):
         headers(handler, content_type="text/event-stream")
         handler.wfile.flush()
-        stopped.wait(1)
+        stopped.wait(_HOLD_S)
 
     with peer(respond) as (url, seen_requests):
         state = transport.CallState(max_delay=0.01)
         with pytest.raises(TransportError) as caught:
             transport.post_sse(url, {}, {}, 0.1, lambda _: None, call_state=state)
+        assert armed == {0.1, patience}
         assert llm_failure_code(caught.value) == "llm_stream_timeout"
         assert not caught.value.retryable
         assert len(seen_requests) == 2
@@ -193,9 +259,9 @@ def test_cancellation_interrupts_a_dripping_unterminated_sse_line():
         started = time.monotonic()
         with pytest.raises(TransportError, match="cancelled"):
             transport.post_sse(
-                url, {}, {}, 1, lambda _: None, should_cancel=cancel.is_set
+                url, {}, {}, _HOLD_S, lambda _: None, should_cancel=cancel.is_set
             )
-        assert time.monotonic() - started < 0.6
+        assert time.monotonic() - started < _BACK_WITHIN_S
         assert len(requests) == 1
 
 
@@ -238,7 +304,7 @@ def test_native_terminal_returns_while_peer_keeps_connection_open(provider):
         for event in events:
             handler.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
         handler.wfile.flush()
-        stopped.wait(1.5)
+        stopped.wait(_HOLD_S)
 
     with peer(respond) as (url, requests):
         cfg = LLMConfig(
@@ -251,7 +317,7 @@ def test_native_terminal_returns_while_peer_keeps_connection_open(provider):
         reply = llm.chat(
             [{"role": "user", "content": "hi"}], cfg, on_delta=lambda _: None
         )
-        assert time.monotonic() - started < 0.7
+        assert time.monotonic() - started < _BACK_WITHIN_S
         assert reply["usage"]["total_tokens"] == 4
         assert len(requests) == 1
 
@@ -260,8 +326,6 @@ def test_native_terminal_returns_while_peer_keeps_connection_open(provider):
 def test_dns_return_cannot_start_an_expired_or_cancelled_connection(
     monkeypatch, expire
 ):
-    import socket
-
     from openai4s.agent import runtime
     from openai4s.agent.runtime import ChatModel
 
@@ -343,15 +407,22 @@ def test_one_deadline_bounds_slow_headers_body_error_and_heartbeat(kind):
 
     state = transport.CallState()
     with peer(respond) as (url, requests):
-        state.deadline = time.monotonic() + 0.25
+        # Opening the exchange is on this clock too and can take over a second on a
+        # busy runner: the test can fail if that takes longer than the deadline, or if
+        # the peer is silent for longer than the idle limit, the header wait's too.
+        # Every drip renews that limit, and one more drip fits between it and the
+        # deadline, so that a client that does not renew it gives up before that.
+        idle = 1.15
+        deadline = state.deadline = time.monotonic() + 1.5
         started = time.monotonic()
         with pytest.raises(LLMError) as caught:
             if kind == "heartbeat":
-                transport.post_sse(url, {}, {}, 0.15, lambda _e: None, call_state=state)
+                transport.post_sse(url, {}, {}, idle, lambda _e: None, call_state=state)
             else:
-                transport.post_json(url, {}, {}, 0.15, call_state=state)
+                transport.post_json(url, {}, {}, idle, call_state=state)
         assert llm_failure_code(caught.value) == "llm_deadline_exceeded"
-        assert time.monotonic() - started < 0.9
+        # Not early either; the 0.1 s is slack for the watchdog's timer.
+        assert deadline - 0.1 < time.monotonic() < started + _BACK_WITHIN_S
         assert len(requests) == 1
         if kind == "error":
             assert caught.value.status == 401
@@ -417,14 +488,14 @@ def test_done_ends_the_stream_without_waiting_for_connection_close():
         headers(handler, content_type="text/event-stream")
         handler.wfile.write(b'data: {"ok":true}\n\ndata: [DONE]\n\n')
         handler.wfile.flush()
-        stopped.wait(1.2)
+        stopped.wait(_HOLD_S)
 
     with peer(respond) as (url, _requests):
         seen = []
         started = time.monotonic()
-        transport.post_sse(url, {}, {}, 2, seen.append)
+        transport.post_sse(url, {}, {}, _HOLD_S, seen.append)
         assert seen == [{"ok": True}]
-        assert time.monotonic() - started < 0.6
+        assert time.monotonic() - started < _BACK_WITHIN_S
 
 
 @pytest.mark.parametrize("seconds", [1, 600, 3600])
