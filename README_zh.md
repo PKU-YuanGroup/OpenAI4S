@@ -95,7 +95,7 @@ host.save_artifact(plot(frames))             # ……上下文里只留 "<DataFr
 - **🤖 Agentic RL runtime** —— 外部 Trainer 可以把 OpenAI4S 当作 RL 环境：它负责采样策略，Agent 用真实工具与内核执行，`openai4s/rl` 把过程记录成只追加的 Science Trajectory。导出为确定性 JSON/JSONL/ATIF 并带字节哈希；reward 与 cost 是独立的版本化记录，重新打分不会改写执行历史，中断的 rollout 会被如实报告而不是重放。
 - **🐍 纯标准库核心** —— 引擎**和** Web 服务器都是纯标准库(`http.server` + 手写 WebSocket，无框架、无依赖)。LLM 客户端仅用 `urllib` 直接对接 OpenAI / Anthropic / Gemini。
 - **🔌 一行切换多供应商** —— `ark`（doubao · glm · kimi · deepseek）、官方 `chatgpt` · `openai_responses` · `claude` · `gemini`，以及 `ollama`（云端或本地），都由一个 `host.llm` 统一封装；在 UI 里即可切换。
-- **🔬 OpenMHS 模拟实验室** —— 实验室标签页面向 OpenMHS 市场的 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真，经原生 MHS 工具或 MCP 连接器接入，并受端点强制的限值、急停与哈希链回执约束。其中 185 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。安装、启停与急停始终由人操作。→ [OpenMHS 指南](docs/openmhs_zh.md)
+- **🔬 OpenMHS 模拟实验室** —— 实验室标签页面向 OpenMHS 市场的 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真，经原生 MHS 工具或 MCP 连接器接入，并受端点强制的限值、急停与哈希链回执约束。其中 187 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。安装、启停与急停始终由人操作。→ [OpenMHS 指南](docs/openmhs_zh.md)
 - **🖥️ 科研工作台** —— 实时流式事件、版本化 Artifact、溯源、Action Timeline，以及**默认只读的 Notebook**。只有显式开启开发标志后，才能对共享 Python/R 内核输入多行代码。
 - **🔐 分层本地执行防护** —— 严格子进程环境 allowlist、持久审批、与 generation 绑定的一次性 `host.bash` capability，以及 macOS Seatbelt/Linux bubblewrap 沙箱适配器；降级与 fail-closed 状态会显式呈现。
 - **🔬 612 个内置 Skill** —— 51 份由 OpenAI4S 筛选维护的 GPU/模型科学、科研工作流与平台操作配方，加上固定版本、MIT 许可的 GPTomics/bioSkills 全部 561 份配方。Skill 是**代码配方**,不是 JSON schema；大型第三方集合按需搜索，在常驻 prompt 中只占一行。用户自撰的 Skill 只落在数据目录里，无法顶替内置 Skill 的信任等级。
@@ -115,7 +115,7 @@ host.save_artifact(plot(frames))             # ……上下文里只留 "<DataFr
 | **控制与编排** | 基于类的原生 `Tool` · 追加式 Action Ledger · 带持久状态机的 plan/review · 会归档原始切片的上下文压缩 · 可中途叫停的并发子代理委派（fanout 48、depth 4）· 子代理无法自行放宽的 Specialist 白名单 · MCP 连接器 · 跨会话记忆 |
 | **科学执行** | 持久的 Python **与** R 内核 · cell 执行中途的同步 `host` RPC · 对象级数据血缘 · 版本化 Artifact · 按内核 *generation* 记录的环境溯源（绝不借用守护进程的）· 后台执行 · 612 个 Skill（51 个精选维护 + 561 个固定版本 bioSkills）· 带 ABA 安全看门狗恢复的 FIFO 执行协调器 |
 | **数据与检索** | 十个规范化公共数据库连接器（Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB），外加三个由开关管控的数据源（ClinVar · PubMed · ClinicalTrials.gov），记录自带来源与时间 · 覆盖其中三个的每日金丝雀 · 以 Agent Plan Key 授权的**豆包搜索 Custom 版**作为联网搜索主选 · 可调整顺序的备用引擎：Tavily、You.com、内置免密钥引擎，以及需手动开启的匿名 Parallel 和需 Key 的 SpecStream · 使用独立 Key 的 Ollama 联网搜索与抓取 · 托管的 DataPro 专业数据集检索 |
-| **实验室** | 自动发现的 OpenMHS 子模块 · 按 MHS/MCP 分组、带实时状态、急停锁存与回执图表的实验室标签页 · 799 台设备的设备市场（315 台硬件设备跑在 fake 后端上，484 个仿真；其中 185 个还可以跑在真实上游模拟器上）· `openai4s lab`（`setup`、`add`、`remove`、`search`、`show`、`list`、`status`、`up`、`down`、`reset`）· 自动维护的 **OpenMHS Lab** 项目 |
+| **实验室** | 自动发现的 OpenMHS 子模块 · 按 MHS/MCP 分组、带实时状态、急停锁存与回执图表的实验室标签页 · 799 台设备的设备市场（315 台硬件设备跑在 fake 后端上，484 个仿真；其中 187 个还可以跑在真实上游模拟器上）· `openai4s lab`（`setup`、`add`、`remove`、`search`、`show`、`list`、`status`、`up`、`down`、`reset`）· 自动维护的 **OpenMHS Lab** 项目 |
 | **工作台** | 实时流式 · Action Timeline · 默认只读的 Notebook · 分支 fork/激活/revert · 带明确 Partial/Failed 状态的验证式恢复 · 锁定到所指版本的 `@file` 引用 · 2D 化学/基因组/序列/MSA/LaTeX 渲染器 · Markdown 与 `.ipynb` 导出 |
 | **Agentic RL** | 外部 Trainer 驱动真实的 Agent 循环 · 只追加的 Science Trajectory 记录 · 确定性 JSON/JSONL/ATIF（Harbor ATIF-v1.8）导出并带字节哈希 · 逐决策训练样本（含 prompt token ID 与 loss mask）· verifier、cost、准入与预算账本与执行事实分离 |
 | **共享与可移植** | 经由你自己运行的 relay 的只读会话共享 · 隔离的可移植 Session 包 · 可选的、接到同一批内核上的 Jupyter KernelSpec 桥 |
@@ -243,7 +243,7 @@ openai4s lab add labs/tiagocoutinho__julabo   # 任意设备 id，见 https://mh
 openai4s serve                               # 实验室 → 设备市场 → 安装
 ```
 
-`third_party/OpenMHS` 子模块会被自动发现（无需 `PYTHONPATH`），固定在提交 `a2e8626a0123177e145256fa068cdac1ec62245b`。PyPI 与桌面安装包不内置 OpenMHS：需在装有 Git、能访问 GitHub 的环境里运行一次 `openai4s lab setup`，把同一个提交下载到 `~/.openai4s/openmhs`。市场有 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真。其中 185 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。在 fake 后端或模拟器上通过检查都不是硬件资质认证；驱动真实硬件仍需操作员明确决定。详见 [OpenMHS 指南](docs/openmhs_zh.md)。
+`third_party/OpenMHS` 子模块会被自动发现（无需 `PYTHONPATH`），固定在提交 `6a88b2c0ecf1ded1a6b12045b27ebacd72f5b8b4`。PyPI 与桌面安装包不内置 OpenMHS：需在装有 Git、能访问 GitHub 的环境里运行一次 `openai4s lab setup`，把同一个提交下载到 `~/.openai4s/openmhs`。市场有 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真。其中 187 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。在 fake 后端或模拟器上通过检查都不是硬件资质认证；驱动真实硬件仍需操作员明确决定。详见 [OpenMHS 指南](docs/openmhs_zh.md)。
 
 ### 🐳 Docker 与 Kubernetes
 
@@ -336,7 +336,7 @@ npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # 561 个固定
 - [x] 环境即事务（`openai4s env plan|apply|rollback`）：generation 全新构建、验证通过后
   才被原子地指向，因此 Artifact 的溯源可以指名一个不可变的环境。
 - [x] 模拟仪器实验室（`v1.0.0`）：OpenMHS 子模块、实验室标签页，以及 799 台设备的
-  市场（315 台硬件设备跑在 fake 后端上，484 个仿真）。其中 185 个仿真还可以在容器里
+  市场（315 台硬件设备跑在 fake 后端上，484 个仿真）。其中 187 个仿真还可以在容器里
   跑它们真实的上游模拟器，并受端点强制的限值、急停与哈希链回执约束。模拟器上的通过
   不是硬件资质认证。
 - [x] DuckDuckGo 之外的免密钥 `web_search`：You.com 免费档与需手动开启的匿名 Parallel
