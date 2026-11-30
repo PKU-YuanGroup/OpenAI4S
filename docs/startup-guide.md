@@ -134,8 +134,8 @@ For another provider, or to create a profile manually:
    (中文 UI: **设置 → 模型**).
 2. Under **Add model / API**, fill in:
    - **Name** — any label you like (e.g. `Doubao`, `My Claude`).
-   - **Protocol** — one of **Ark-compatible**, **OpenAI-compatible**,
-     **OpenAI Responses**, **Anthropic-compatible**, **Gemini-compatible**, or
+   - **Protocol** — one of **Ark-compatible**, **StepFun (Step Plan)**,
+     **OpenAI-compatible**, **OpenAI Responses**, **Anthropic-compatible**, **Gemini-compatible**, or
      **Ollama (cloud or local)** (see the table below).
    - **Base URL** — leave blank to use the protocol's default endpoint.
    - **Model id** — leave blank to use the protocol's default model.
@@ -149,6 +149,7 @@ That's it — the workbench now runs on your model.
 | Protocol in the UI | Provider it talks to | Where to get the key |
 |---|---|---|
 | **Ark-compatible** | Volcengine Ark (火山方舟) — one key serves **Doubao · GLM · Kimi · DeepSeek** | [console.volcengine.com/ark](https://console.volcengine.com/ark) — the entry **"Small" agent plan is ¥9.9 / month (≈ US$1.4)** |
+| **StepFun (Step Plan)** | StepFun's Step Plan subscription (`step-5-preview`, or `step-5` / `step-3.7-flash` / `step-3.5-flash`) | [platform.stepfun.ai/interface-key](https://platform.stepfun.ai/interface-key) — a key from `platform.stepfun.com` needs its own Base URL, see [Configuration](configuration.md) |
 | **OpenAI-compatible** | OpenAI (`gpt-5`) or any OpenAI-compatible endpoint | your OpenAI / vendor dashboard |
 | **OpenAI Responses** | OpenAI's Responses API (`gpt-5`) | your OpenAI dashboard |
 | **Anthropic-compatible** | Anthropic Claude (`claude-sonnet-4-5`) | [console.anthropic.com](https://console.anthropic.com) |
@@ -314,7 +315,7 @@ OpenAI4S 只复用 Ark CLI 已选定的 Project，不会假设账号一定存在
 1. 点右上角的 **设置**（齿轮）图标，打开 **模型** 标签页（Settings → Models）。
 2. 在 **新增模型 / API** 里填：
    - **名称** —— 任意标签（如 `豆包`、`我的 Claude`）。
-   - **协议** —— 选 **ark 兼容协议**、**OpenAI 兼容协议**、**OpenAI Responses 协议**、
+   - **协议** —— 选 **ark 兼容协议**、**阶跃星辰 StepFun（Step Plan）**、**OpenAI 兼容协议**、**OpenAI Responses 协议**、
      **Anthropic 兼容协议**、**Gemini 兼容协议** 或 **Ollama（云端或本地）**（见下表）。
    - **Base URL** —— 留空则用该协议默认接入点。
    - **模型 id** —— 留空则用该协议默认模型。
@@ -328,6 +329,7 @@ OpenAI4S 只复用 Ark CLI 已选定的 Project，不会假设账号一定存在
 | UI 里的协议 | 对接的供应商 | 在哪里拿 Key |
 |---|---|---|
 | **ark 兼容协议** | 火山方舟 Volcengine Ark —— 一个 Key 覆盖 **豆包 · GLM · Kimi · DeepSeek** | [console.volcengine.com/ark](https://console.volcengine.com/ark) —— 入门 **「Small」Agent 套餐仅 ¥9.9 / 月** |
+| **阶跃星辰 StepFun（Step Plan）** | 阶跃星辰 Step Plan 订阅（`step-5-preview`，或 `step-5` / `step-3.7-flash` / `step-3.5-flash`） | [platform.stepfun.ai/interface-key](https://platform.stepfun.ai/interface-key)；`platform.stepfun.com` 的 Key 需另设 Base URL，见[配置](configuration.md) |
 | **OpenAI 兼容协议** | OpenAI（`gpt-5`）或任何 OpenAI 兼容接入点 | 你的 OpenAI / 厂商控制台 |
 | **OpenAI Responses 协议** | OpenAI Responses API（`gpt-5`） | 你的 OpenAI 控制台 |
 | **Anthropic 兼容协议** | Anthropic Claude（`claude-sonnet-4-5`） | [console.anthropic.com](https://console.anthropic.com) |

@@ -94,7 +94,7 @@ host.save_artifact(plot(frames))             # ……上下文里只留 "<DataFr
 - **📒 Ledger-first 运行时** —— action group/event 和终止事实以追加方式记录；执行尝试、generation 生命周期、用量与 completion record 可持久和重建。
 - **🤖 Agentic RL runtime** —— 外部 Trainer 可以把 OpenAI4S 当作 RL 环境：它负责采样策略，Agent 用真实工具与内核执行，`openai4s/rl` 把过程记录成只追加的 Science Trajectory。导出为确定性 JSON/JSONL/ATIF 并带字节哈希；reward 与 cost 是独立的版本化记录，重新打分不会改写执行历史，中断的 rollout 会被如实报告而不是重放。
 - **🐍 纯标准库核心** —— 引擎**和** Web 服务器都是纯标准库(`http.server` + 手写 WebSocket，无框架、无依赖)。LLM 客户端仅用 `urllib` 直接对接 OpenAI / Anthropic / Gemini。
-- **🔌 一行切换多供应商** —— `ark`（doubao · glm · kimi · deepseek）、官方 `chatgpt` · `openai_responses` · `claude` · `gemini`，以及 `ollama`（云端或本地），都由一个 `host.llm` 统一封装；在 UI 里即可切换。
+- **🔌 一行切换多供应商** —— `ark`（doubao · glm · kimi · deepseek）、`stepfun`（阶跃星辰 Step Plan）、官方 `chatgpt` · `openai_responses` · `claude` · `gemini`，以及 `ollama`（云端或本地），都由一个 `host.llm` 统一封装；在 UI 里即可切换。
 - **🔬 OpenMHS 模拟实验室** —— 实验室标签页面向 OpenMHS 市场的 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真，经原生 MHS 工具或 MCP 连接器接入，并受端点强制的限值、急停与哈希链回执约束。其中 176 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。安装、启停与急停始终由人操作。→ [OpenMHS 指南](docs/openmhs_zh.md)
 - **🖥️ 科研工作台** —— 实时流式事件、版本化 Artifact、溯源、Action Timeline，以及**默认只读的 Notebook**。只有显式开启开发标志后，才能对共享 Python/R 内核输入多行代码。
 - **🔐 分层本地执行防护** —— 严格子进程环境 allowlist、持久审批、与 generation 绑定的一次性 `host.bash` capability，以及 macOS Seatbelt/Linux bubblewrap 沙箱适配器；降级与 fail-closed 状态会显式呈现。
@@ -197,7 +197,7 @@ openai4s serve                    # 启动守护进程，并用访问令牌打�
 
 **首次运行 —— 先配模型，再配搜索。** 启动不带任何 Key，所以打开工作台之后：
 
-1. **模型 API** —— **首次设置**向导会一步步引导；之后也可以在 **设置（⚙）→ 模型** 里修改。选协议（**ark 兼容协议** 对应豆包/GLM/Kimi/DeepSeek，或 **OpenAI 兼容协议**、**OpenAI Responses 协议**、**Anthropic 兼容协议**、**Gemini 兼容协议**，以及对应云端或本地模型的 **Ollama**），粘贴 **API Key**，保存并设为当前配置。在向导里点「从端点获取模型」，会列出你的接入点实际提供的模型 id。最省钱：用火山方舟 ¥9.9/月 套餐的 `ark` 协议。
+1. **模型 API** —— **首次设置**向导会一步步引导；之后也可以在 **设置（⚙）→ 模型** 里修改。选协议（**ark 兼容协议** 对应豆包/GLM/Kimi/DeepSeek，**阶跃星辰 StepFun** 对应 Step Plan，或 **OpenAI 兼容协议**、**OpenAI Responses 协议**、**Anthropic 兼容协议**、**Gemini 兼容协议**，以及对应云端或本地模型的 **Ollama**），粘贴 **API Key**，保存并设为当前配置。在向导里点「从端点获取模型」，会列出你的接入点实际提供的模型 id。最省钱：用火山方舟 ¥9.9/月 套餐的 `ark` 协议。
 2. **搜索 API** *（可选、推荐）* —— 打开 **设置（⚙）→ 网络**，保持 **允许联网** 打开，把火山方舟 **Agent Plan Key** 粘进主选的**豆包搜索**卡片 → **保存凭证**。当前模型是火山方舟 **Agent Plan** 时可以跳过这一步：OpenAI4S 会把它的 Key 自动设为豆包搜索和 DataPro 专业数据库的默认凭证，之后换用别的模型也无需重新设置。Tavily、You.com 与内置免密钥引擎仍是可调整顺序的备用引擎，匿名 Parallel 和需 Key 的 SpecStream 可以手动开启；豆包专用健康检查不会把备用结果冒充豆包成功。
 
 1.0.2 完整流程（安装 → 模型 → 搜索 → R 内核）见：**[上手指南](docs/startup-guide.md#zh)**。

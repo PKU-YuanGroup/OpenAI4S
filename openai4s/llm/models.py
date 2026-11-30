@@ -160,7 +160,7 @@ _QUOTA_EXHAUSTED_CODES = frozenset({"insufficient_quota"})
 #: available" (`llm_model_unavailable`). Deliberately an explicit allowlist:
 #: every other 404 -- a wrong base URL path, a proxy's own page, a provider
 #: code nobody listed here -- says only that the request target was not found.
-_MODEL_UNAVAILABLE_CODES = frozenset({"model_not_found"})
+_MODEL_UNAVAILABLE_CODES = frozenset({"model_not_found", "model_invalid"})
 
 
 def llm_error_kind(exc: BaseException) -> str | None:

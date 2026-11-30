@@ -16,7 +16,7 @@
 | --- | --- |
 | [`usage.py`](usage.py) | 内部原始用量证据与严格计量，保持公开 JSON 字段形状。 |
 | [`__init__.py`](./__init__.py) | 包的 facade，也是当初从单模块拆成包却没弄坏任何调用方的原因。它对外导出配置、能力、registry、`LLMError` 和 `chat`。`_post_json` 和 `_post_sse` 是有意留在模块全局的：离线测试和其他集成正是替换这两个名字来拦截 wire 的。它们会把一份调用上下文——这次在跟哪个 provider 说话、用户是否已经按下停止——经 `bind_call_context` 往下传，而后者只绑定目标真正接受的关键字参数，所以那些集成注入进来的四参数 transport 依旧照常工作，而不是让一次本该成功的调用抛 `TypeError`。 |
-| [`capabilities.py`](./capabilities.py) | 每个 provider 和模型被声明支持什么。provider 基线、部署级 override 和精确到模型的 override 会解析成一条带缓存的记录；`validate_model_request` 会直接拒掉那些模型根本没声明过的能力请求，而不是把它送到 wire 上等着失败。同一条记录还负责把各家的 usage 字段映射成统一的 token 计数，成本也由此估算。override 只存在于当前进程，这个模块不碰任何文件。 |
+| [`capabilities.py`](./capabilities.py) | 每个 provider 和模型被声明支持什么。provider 基线、部署级 override 和精确到模型的 override 会解析成一条带缓存的记录；`validate_model_request` 会直接拒掉那些模型根本没声明过的能力请求，而不是把它送到 wire 上等着失败。同一条记录还负责把各家的 usage 字段映射成统一的 token 计数，成本也由此估算。模型是否从第一次调用起就得到 Engine 的 `run_cell`（`cell_tool`）也记在这里。override 只存在于当前进程，这个模块不碰任何文件。 |
 | [`catalog.py`](./catalog.py) | 模型 profile preset，线程安全，只存在于当前进程。它不关心底层是哪种 wire。 |
 | [`client.py`](./client.py) | provider 中立的唯一入口。它把配置和 provider 定义合成出 base URL 与模型名，拦下发往纯文本 provider 的图片内容，然后把请求交给已注册的 wire adapter。如果解析出的模型没有声明工具调用能力，原生工具声明会被直接丢掉而不是发出去——这一轮退回 Code-as-Action 路径，而不是因为 schema 不受支持整轮失败。缺 API key 只对远端端点是致命的；本地端点的「鉴权」本来就是外面连不到它。`supports_vision_for` 回答的是一次调用真正会用到的 provider／端点／模型三元组，因为按 provider 给的答案说的是那个 provider 的*默认*模型：一个钉在纯文本模型上、provider 本身却支持 vision 的会话，会先通过预检，再被下面那道 guard 拒掉——本该优雅退回纯文本，结果整轮失败。回来时再把 usage 标准化。 |
 | [`messages.py`](./messages.py) | 会话历史的翻译，每种 wire 一个函数。OpenAI 把 `system` 当普通消息留在序列里；Anthropic、Gemini 和 Responses 则要求把它单独提出来，并把连续的工具结果并成一轮。原生调用、工具结果和 multipart 图片内容都从这里过一遍，原始参数不会丢。 |

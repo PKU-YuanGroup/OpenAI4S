@@ -25,7 +25,7 @@ _MAX_MODELS = 500
 _MAX_MODEL_ID_BYTES = 512
 _DEFAULT_TIMEOUT_S = 8.0
 _PROTOCOLS = frozenset(
-    {"ark", "chatgpt", "claude", "gemini", "ollama", "openai_responses"}
+    {"ark", "chatgpt", "claude", "gemini", "ollama", "openai_responses", "stepfun"}
 )
 
 
@@ -249,11 +249,15 @@ def _model_ids(payload: Any, provider: str) -> list[str]:
         candidates = payload.get("models")
     if not isinstance(candidates, list):
         return []
+    candidates = candidates[:_MAX_MODELS]
+    chat_only = provider == "stepfun" and any(_protocols(item) for item in candidates)
     result: list[str] = []
     seen: set[str] = set()
-    for item in candidates[:_MAX_MODELS]:
+    for item in candidates:
         if isinstance(item, dict):
             if provider == "gemini" and not _generates_content(item):
+                continue
+            if chat_only and "chat" not in _protocols(item):
                 continue
             value = next(
                 (
@@ -288,6 +292,17 @@ def _generates_content(item: dict[str, Any]) -> bool:
     """
     methods = item.get("supportedGenerationMethods")
     return not isinstance(methods, list) or "generateContent" in methods
+
+
+def _protocols(item: Any) -> list[Any]:
+    """The wire protocols StepFun's listing declares for one entry.
+
+    Its speech models are listed beside the language models, declare none, and
+    answer a chat request with 404 `model_invalid`. A listing that declares
+    protocols for no entry at all is left unfiltered.
+    """
+    value = item.get("supported_protocols") if isinstance(item, dict) else None
+    return value if isinstance(value, list) else []
 
 
 __all__ = ["EndpointModelError", "EndpointModelFetcher"]

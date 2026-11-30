@@ -86,6 +86,7 @@ _COPY: dict[str, dict[str, str]] = {
         ),
         "init.provider_line": "  {provider:<17} {name} ({what})",
         "init.what.ark": "Volcengine Ark: Doubao, GLM, Kimi, DeepSeek",
+        "init.what.stepfun": "Step Plan: Step 5, Step 3.7 / 3.5 Flash",
         "init.what.chatgpt": (
             "/chat/completions: OpenAI, DeepSeek, vLLM, OpenRouter, ..."
         ),
@@ -206,6 +207,7 @@ _COPY: dict[str, dict[str, str]] = {
         "init.providers": "服务商（输入左侧的 id，或它旁边的名称）：",
         "init.provider_line": "  {provider:<17} {name}（{what}）",
         "init.what.ark": "火山方舟 Ark：豆包、GLM、Kimi、DeepSeek",
+        "init.what.stepfun": ("阶跃星辰 Step Plan：Step 5、Step 3.7 / 3.5 Flash"),
         "init.what.chatgpt": (
             "/chat/completions：OpenAI、DeepSeek、vLLM、OpenRouter 等"
         ),

@@ -4,6 +4,8 @@ import { resetStoreFields } from "../../stores/signal-field";
 import { loadModels } from "./host";
 import { currentId } from "../../stores/session";
 import {
+  modelProtocolOptions,
+  modelT,
   readCapabilityReceipt,
   readEffectiveCapabilities,
   resetSessionModelState,
@@ -106,6 +108,17 @@ describe("composer model loading", () => {
     bootCustomize({});
     await vi.waitFor(() => expect(calls()).toContainEqual(["/api/v1/models", "GET"]));
     await vi.waitFor(() => expect((models.value as unknown[]).length).toBe(2));
+  });
+});
+
+describe("the protocol menu", () => {
+  it("names every protocol this module words itself, and keeps an unknown id", () => {
+    expect(modelProtocolOptions(["ollama", "stepfun", "vertex_experiment"])).toEqual([
+      { value: "ollama", label: modelT("model.ollama") },
+      { value: "stepfun", label: modelT("model.stepfun") },
+      { value: "vertex_experiment", label: "vertex_experiment" },
+    ]);
+    expect(modelT("model.stepfun")).toContain("StepFun");
   });
 });
 

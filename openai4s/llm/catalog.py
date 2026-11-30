@@ -47,6 +47,7 @@ _BUILTIN_PRESETS = (
         ModelPreset("ark", model, label, f"Ark · {label}", True)
         for model, label in _ARK_PLAN_PRESETS
     ),
+    ModelPreset("stepfun", "", "StepFun Step Plan", "StepFun Step Plan"),
     ModelPreset("chatgpt", "", "OpenAI GPT (official)", "OpenAI GPT (official)"),
     ModelPreset(
         "claude", "", "Anthropic Claude (official)", "Anthropic Claude (official)"

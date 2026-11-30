@@ -2388,6 +2388,7 @@ def _prompt_yes_no(question: str, say) -> bool:
 #: the same in every language.
 _INIT_PROVIDER_NAMES = {
     "ark": "Ark-compatible",
+    "stepfun": "StepFun",
     "chatgpt": "OpenAI-compatible",
     "openai_responses": "OpenAI Responses",
     "claude": "Anthropic-compatible",
@@ -2399,6 +2400,7 @@ _INIT_PROVIDER_ALIASES = {
     "openai": "chatgpt",
     "anthropic": "claude",
     "google": "gemini",
+    "step-plan": "stepfun",
 }
 
 
@@ -4156,8 +4158,8 @@ def build_parser() -> argparse.ArgumentParser:
     pi = sub.add_parser("init", help="guided first-run model configuration")
     pi.add_argument(
         "--provider",
-        help="provider id: ark, chatgpt, openai_responses, claude, gemini or "
-        "ollama; the web UI's name for one (OpenAI-compatible, "
+        help="provider id: ark, stepfun, chatgpt, openai_responses, claude, "
+        "gemini or ollama; the web UI's name for one (OpenAI-compatible, "
         "Anthropic-compatible, ...) is accepted too (default: current provider)",
     )
     pi.add_argument(

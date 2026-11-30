@@ -25,6 +25,7 @@ from openai4s.execution.attempts import (
     attempt_state_for_exception,
     attempt_state_for_result,
 )
+from openai4s.llm.client import request_capabilities
 from openai4s.llm.models import LLMDeadlineExceeded
 from openai4s.llm.transport import CallState, bind_call_context
 from openai4s.observability import carry_context
@@ -439,6 +440,14 @@ class ChatModel:
     #: budget then bounds how many such drains one session can stack.
     drain_cancelled_stream: bool = False
 
+    @property
+    def offers_run_cell(self) -> bool:
+        """Whether this model is offered ``run_cell`` from the first call."""
+        try:
+            return request_capabilities(self.cfg).cell_tool
+        except Exception:  # noqa: BLE001 - an unknown model gets the default
+            return False
+
     def complete(
         self,
         messages: Sequence[Mapping[str, Any]],
@@ -499,7 +508,8 @@ class ChatModel:
             source = self.tools
         declared = tuple(source)
         if extra_tools and declared:
-            # run_cell once the session has used it: beside the catalogue,
+            # run_cell once the session has used it, or always for a model
+            # that needs it: beside the catalogue,
             # never on a call that offers no tools (Web plan mode).
             declared = (*declared, *extra_tools)
         kwargs: dict[str, Any] = {"tools": declared}
