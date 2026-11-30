@@ -6,7 +6,7 @@ Source trees OpenAI4S pins as git submodules. They are not part of the `openai4s
 
 | Entry | What it is |
 | --- | --- |
-| [`OpenMHS`](OpenMHS) | [OpenMHS](https://mhs.openai4s.org), the open-source Model Hardware Standard: the SDK (`MHS/sdk/src`, import `mhs`), the OpenAI4S reference host (`integration/openai4s`, import `openai4s_mhs`) and the device market (`MHS/drivers`: 799 devices, 315 hardware devices on fake backends and 484 simulations, 175 of the simulations with a record of their real upstream simulator). Pinned to commit `46292ac3554fdfee13bef874b2afcfd41730abc9`, the commit this OpenAI4S version is tested with. `openai4s/mhs_lab/openmhs.py` finds it automatically, so no `PYTHONPATH` is needed. |
+| [`OpenMHS`](OpenMHS) | [OpenMHS](https://mhs.openai4s.org), the open-source Model Hardware Standard: the SDK (`MHS/sdk/src`, import `mhs`), the OpenAI4S reference host (`integration/openai4s`, import `openai4s_mhs`) and the device market (`MHS/drivers`: 799 devices, 315 hardware devices on fake backends and 484 simulations, 176 of the simulations with a record of their real upstream simulator). Pinned to commit `537033f9273be49c5f1e6ab5bf35e09269bbd26b`, the commit this OpenAI4S version is tested with. `openai4s/mhs_lab/openmhs.py` finds it automatically, so no `PYTHONPATH` is needed. |
 
 Fetch it with `git clone --recursive` or, in an existing checkout, `git submodule update --init third_party/OpenMHS`.
 Installations without the submodule run `openai4s lab setup`, which clones that same commit into
