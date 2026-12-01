@@ -3974,14 +3974,77 @@ def cmd_user(args) -> int:
     return 0
 
 
+#: `openai4s --help` lists every subcommand once, in one of three groups
+#: (G-1): what a scientist runs daily, what an operator runs to install and
+#: keep it healthy, and the rest. Each line is `help.cmd.<name>` in
+#: `openai4s.cli.lang`, so the overview follows the CLI's language.
+_COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("everyday", ("serve", "url", "status", "stop", "run")),
+    ("maintenance", ("init", "doctor", "setup", "env", "diagnostics")),
+    (
+        "advanced",
+        (
+            "share",
+            "cluster",
+            "user",
+            "lab",
+            "jupyter",
+            "verify-package",
+            "inspect-package",
+            "benchmark",
+            "relay",
+        ),
+    ),
+)
+
+#: (command line, `help.example.<key>`) for the overview's examples.
+_HELP_EXAMPLES = (
+    ("openai4s init", "init"),
+    ("openai4s serve --detached", "serve"),
+    ("openai4s url", "url"),
+    ('openai4s run "summarise data.csv"', "run"),
+)
+
+
+def _overview_description(say) -> str:
+    import textwrap
+
+    width = max(len(name) for _, names in _COMMAND_GROUPS for name in names) + 2
+    lines = [textwrap.fill(say("help.intro"), width=78), ""]
+    for group, names in _COMMAND_GROUPS:
+        lines.append(say(f"help.group.{group}"))
+        for name in names:
+            lines.append(
+                textwrap.fill(
+                    say(f"help.cmd.{name}"),
+                    width=78,
+                    initial_indent=f"  {name:<{width}}",
+                    subsequent_indent=" " * (width + 2),
+                )
+            )
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _overview_epilog(say) -> str:
+    width = max(len(line) for line, _ in _HELP_EXAMPLES) + 2
+    lines = [say("help.examples")]
+    for line, key in _HELP_EXAMPLES:
+        lines.append(f"  {line:<{width}}{say(f'help.example.{key}')}")
+    lines += ["", say("help.more")]
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
+    from openai4s.cli.lang import phrases
+
+    say = phrases()
     p = argparse.ArgumentParser(
         prog="openai4s",
-        description="OpenAI4S command line. A new installation goes: `openai4s "
-        "init` (choose the model) -> `openai4s doctor` (check the install) -> "
-        "`openai4s serve` or ./start.sh (the web UI) -> `openai4s url` (the "
-        "sign-in link). In a checkout set up by ./setup.sh, run it as `uv run "
-        "openai4s ...`.",
+        usage=say("help.usage"),
+        description=_overview_description(say),
+        epilog=_overview_epilog(say),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument(
         "-V",
@@ -3989,7 +4052,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"%(prog)s {__version__}",
     )
-    sub = p.add_subparsers(dest="cmd", required=True)
+    # The grouped overview above lists the commands; argparse's own flat
+    # `{serve,status,...}` list is suppressed so each one is said once.
+    sub = p.add_subparsers(
+        dest="cmd", required=True, metavar="<command>", help=argparse.SUPPRESS
+    )
 
     ps = sub.add_parser("serve", help="start the daemon")
     ps.add_argument("--host", help="listen host (default: OPENAI4S_HOST or 127.0.0.1)")

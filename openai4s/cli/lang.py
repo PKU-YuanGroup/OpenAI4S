@@ -1,7 +1,8 @@
 """The language the CLI speaks to a person: Chinese or English.
 
 ``openai4s init``, ``openai4s doctor`` and ``openai4s setup`` print their human
-prose in Chinese or English; every other subcommand stays English for now.
+prose in Chinese or English, and so does the grouped ``openai4s --help``
+overview; every other subcommand stays English for now.
 Only prose changes. ``--json`` output, exit codes, command names, flags,
 environment variable names, paths and package names are the same in both.
 
@@ -186,6 +187,57 @@ _COPY: dict[str, dict[str, str]] = {
             "done: {created} created, {updated} updated, {skipped} skipped, "
             "{failed} failed"
         ),
+        # `openai4s --help` (G-1): grouped, one plain line per command
+        "help.usage": "openai4s [-h] [-V] <command> [options]",
+        "help.intro": (
+            "OpenAI4S command line. A new installation goes: `openai4s init` "
+            "(choose the model) -> `openai4s doctor` (check the install) -> "
+            "`openai4s serve` or ./start.sh (the web UI) -> `openai4s url` (the "
+            "sign-in link). In a checkout set up by ./setup.sh, run it as `uv "
+            "run openai4s ...`."
+        ),
+        "help.group.everyday": "Everyday:",
+        "help.group.maintenance": "Setup and maintenance:",
+        "help.group.advanced": "Advanced:",
+        "help.cmd.serve": "start the daemon and the web UI (./start.sh does this)",
+        "help.cmd.url": "print the link that signs you in to the web UI",
+        "help.cmd.status": "say whether the daemon is running, and where",
+        "help.cmd.stop": "stop the daemon",
+        "help.cmd.run": (
+            "run one task in this terminal, without the daemon or the web UI"
+        ),
+        "help.cmd.init": "choose the model and save its API key (first run)",
+        "help.cmd.doctor": (
+            "check the install: model, runtime, sandbox, disk (no daemon needed)"
+        ),
+        "help.cmd.setup": (
+            "build the kernel conda envs (python, r, phylo, struct) in place; "
+            "`env` builds them as generations you can roll back"
+        ),
+        "help.cmd.env": (
+            "build the kernel envs as verified generations you can roll back; "
+            "`setup` builds them in place"
+        ),
+        "help.cmd.diagnostics": "write a redacted bundle to attach to a bug report",
+        "help.cmd.verify-package": ("check that an exported session package is intact"),
+        "help.cmd.inspect-package": "say how an exported session's run behaved",
+        "help.cmd.benchmark": (
+            "run the workflow benchmark against the real subsystems"
+        ),
+        "help.cmd.jupyter": "use the OpenAI4S kernels from Jupyter",
+        "help.cmd.share": "publish and manage read-only session shares",
+        "help.cmd.cluster": "submit and manage batch jobs through the daemon",
+        "help.cmd.user": "manage team-mode accounts (no daemon needed)",
+        "help.cmd.lab": "the simulated OpenMHS lab: install devices, start, stop",
+        "help.cmd.relay": (
+            "run the public share relay (on a server, not on this machine)"
+        ),
+        "help.examples": "Examples:",
+        "help.example.init": "choose the model; it asks, then saves",
+        "help.example.serve": "start the web UI in the background",
+        "help.example.url": "print the sign-in link",
+        "help.example.run": "one task in this terminal, no web UI",
+        "help.more": "`openai4s <command> --help` shows a command's options.",
     },
     "zh": {
         "error": "错误：{message}",
@@ -288,6 +340,44 @@ _COPY: dict[str, dict[str, str]] = {
             "完成：创建 {created} 个，更新 {updated} 个，跳过 {skipped} 个，"
             "失败 {failed} 个"
         ),
+        "help.usage": "openai4s [-h] [-V] <命令> [选项]",
+        "help.intro": (
+            "OpenAI4S 命令行。新装好后依次运行：`openai4s init`（选择模型）→ "
+            "`openai4s doctor`（检查安装）→ `openai4s serve` 或 ./start.sh"
+            "（网页界面）→ `openai4s url`（登录链接）。在用 ./setup.sh 装好的"
+            "源码目录里，写成 `uv run openai4s ...`。"
+        ),
+        "help.group.everyday": "日常：",
+        "help.group.maintenance": "安装与维护：",
+        "help.group.advanced": "高级：",
+        "help.cmd.serve": "启动守护进程和网页界面（./start.sh 做的就是这个）",
+        "help.cmd.url": "打印登录网页界面的链接",
+        "help.cmd.status": "守护进程是否在运行、在哪个地址",
+        "help.cmd.stop": "停止守护进程",
+        "help.cmd.run": "在这个终端里跑一个任务，不需要守护进程或网页界面",
+        "help.cmd.init": "选择模型并保存它的 API Key（首次使用）",
+        "help.cmd.doctor": "检查安装：模型、运行时、沙箱、磁盘（不需要守护进程）",
+        "help.cmd.setup": (
+            "就地构建内核用的 conda 环境（python、r、phylo、struct）；"
+            "`env` 则把它们建成可回滚的版本"
+        ),
+        "help.cmd.env": "把内核环境建成验证过、可回滚的版本；`setup` 则是就地构建",
+        "help.cmd.diagnostics": "写出一个已脱敏的诊断包，附在问题报告里",
+        "help.cmd.verify-package": "检查导出的会话包是否完整",
+        "help.cmd.inspect-package": "说明导出的会话当时是怎么运行的",
+        "help.cmd.benchmark": "用真实子系统跑工作流基准测试",
+        "help.cmd.jupyter": "在 Jupyter 里使用 OpenAI4S 的内核",
+        "help.cmd.share": "发布和管理只读的会话分享",
+        "help.cmd.cluster": "通过守护进程提交和管理批处理作业",
+        "help.cmd.user": "管理团队模式的账号（不需要守护进程）",
+        "help.cmd.lab": "模拟的 OpenMHS 实验室：安装设备、启动、停止",
+        "help.cmd.relay": "运行公网分享中继（在服务器上，不在本机）",
+        "help.examples": "示例：",
+        "help.example.init": "选择模型；先提问，再保存",
+        "help.example.serve": "在后台启动网页界面",
+        "help.example.url": "打印登录链接",
+        "help.example.run": "在这个终端里跑一个任务，不开网页界面",
+        "help.more": "`openai4s <命令> --help` 显示该命令的选项。",
     },
 }
 
