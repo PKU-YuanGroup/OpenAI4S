@@ -491,6 +491,14 @@ _WEBUI_NAMED_HOSTS = {
     "key is created, opened only by the user's click; never fetched",
     "aistudio.google.com": "the first-run wizard's link to where a Gemini API "
     "key is created, opened only by the user's click; never fetched",
+    # G-26: placeholder text of the Network page's proxy and mirror fields.
+    # Reserved example names (RFC 2606 `example.org`, and an `example.edu.cn`
+    # label); the client renders them as input placeholders and never requests
+    # them. A saved value is sent to the daemon, which uses it for installs.
+    "proxy.example.org:3128": "placeholder of the Network page's proxy field; "
+    "rendered as an input hint only, never requested by the client",
+    "mirrors.example.edu.cn": "placeholder of the Network page's conda and PyPI "
+    "mirror fields; rendered as an input hint only, never requested by the client",
 }
 
 #: Constructs that turn a URL into a request. An absolute URL on the same line
