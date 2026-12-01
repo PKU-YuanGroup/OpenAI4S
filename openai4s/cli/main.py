@@ -672,6 +672,26 @@ def _apply_serve_overrides(args, cfg) -> None:
     if port is not None:
         cfg.port = int(port)
         os.environ["OPENAI4S_PORT"] = str(port)
+    base = getattr(args, "base_path", None)
+    if base is not None:
+        # G-10: the gateway reads the base from the environment when it
+        # builds its handler; a detached child inherits it the same way.
+        from openai4s.server.base_path import ENV
+
+        os.environ[ENV] = base
+
+
+def _base_path_arg(value: str) -> str:
+    """`--base-path`: the normalized prefix (`/` is the root, ``""``)."""
+    from openai4s.server.base_path import normalize
+
+    try:
+        return normalize(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a path prefix: use plain segments such as /bio "
+            "or /lab/openai4s"
+        ) from exc
 
 
 def _tcp_port(value: str) -> int:
@@ -4495,6 +4515,19 @@ def build_parser() -> argparse.ArgumentParser:
         "first -- give that one its own data directory too, or both use the "
         "same sessions and settings. Ports below 1024 need root; do not run "
         "OpenAI4S as root.",
+    )
+    ps.add_argument(
+        "--base-path",
+        type=_base_path_arg,
+        metavar="PATH",
+        help="serve the web UI under a sub-path such as /bio, for a reverse "
+        "proxy that publishes it at https://<host>/bio/ (default: "
+        "OPENAI4S_BASE_PATH, else the root). The proxy must forward the "
+        "prefix unchanged (the daemon strips it itself) and pass WebSocket "
+        "upgrades through (the UI's socket is <prefix>/api/v1/ws). "
+        "Plain path segments only. No risk of its own: it relaxes no Host or "
+        "Origin check, and a proxy that rewrites Host still needs "
+        "OPENAI4S_TRUSTED_PROXY_ORIGINS (docs/configuration.md).",
     )
     ps.add_argument(
         "--no-open",

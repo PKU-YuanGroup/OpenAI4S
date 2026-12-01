@@ -360,34 +360,51 @@ login; the local access-token CLI path remains available while this setting is
 empty. See
 [Team Server](team-server.md#5-reaching-it-from-outside-the-lab).
 
-`OPENAI4S_BASE_PATH` (empty) — **server half only, the workbench does not run
-under a sub-path yet.** Set to a path such as `/bio` when a reverse proxy
-publishes the daemon at `https://host/bio/`. Unset, nothing changes. Set, the
-daemon takes the prefix off a request path before the Host allowlist, the
-Origin check and the token gate see it (a proxy that strips the prefix itself
-also works), answers `/bio` with a redirect to `/bio/`, scopes its cookies to
-`Path=/bio` and puts the prefix in front of its own redirects. A value that is
-not plain path segments (`..`, `//`, `%`, `?`) stops the daemon at start. It
-relaxes no Host or Origin check: a proxy that rewrites `Host` still needs
-`OPENAI4S_TRUSTED_PROXY_ORIGINS`, and executable HTML previews stay off
-behind a proxy. What is missing is the client half: the workbench, its
-satellite pages (sign-in, share, replay, Ketcher) and the artifact links
-stored in messages still build root-absolute `/api/v1`, `/static` and
-WebSocket URLs, so the page breaks under a prefix until they go through one
-base-aware helper. A proxy for when that lands (it must pass the WebSocket
-upgrade through):
+`OPENAI4S_BASE_PATH` (empty), or `openai4s serve --base-path /bio` — serve the
+web UI under a sub-path, for a reverse proxy that publishes the daemon at
+`https://host/bio/`. Unset, nothing changes: every page and every URL the
+client builds is what it was. Set:
+
+- The daemon takes the prefix off a request path before the Host allowlist,
+  the Origin check and the token gate see it, answers `/bio` with a redirect
+  to `/bio/`, scopes its cookies to `Path=/bio` and puts the prefix in front
+  of its own redirects.
+- The pages it serves itself (the workbench and every deep link, `/login`,
+  `/replay`, `/signin`, `/ketcher`) name the base in
+  `<meta name="openai4s-base" content="/bio">` and carry it in their own
+  `src`/`href`/`action` URLs. The workbench builds every API, WebSocket,
+  static, Ketcher, preview and address-bar URL from that meta through one
+  helper (`frontend/src/base-path.ts`), and the satellite scripts read it the
+  same way. Links stored in messages stay `/api/v1/artifacts/...` in the
+  database and get the prefix when they are drawn. The bundle loads its own
+  chunks, stylesheets and fonts relative to where it was served.
+- The proxy must forward the prefix unchanged (the daemon strips it itself;
+  a proxy that strips it also works) and pass WebSocket upgrades through: the
+  UI's socket is `/bio/api/v1/ws`.
+
+A value that is not plain path segments (`..`, an empty segment, `%`, `?`)
+stops the daemon at start. It relaxes no Host or Origin check: a proxy that
+rewrites `Host` still needs `OPENAI4S_TRUSTED_PROXY_ORIGINS`, and executable
+HTML previews stay off behind a proxy (they need the daemon's other loopback
+name; reached directly on `127.0.0.1`, they work under the prefix too). Not
+covered: the frozen legacy UI (`OPENAI4S_WEBUI=legacy`) is root-only, and a
+web share is served by the relay on its own host, not under this prefix.
 
 ```nginx
 location /bio/ {
     proxy_pass http://127.0.0.1:8760;          # forwards /bio/... as is
     proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;    # the /api/v1/ws socket
+    proxy_set_header Upgrade $http_upgrade;    # the /bio/api/v1/ws socket
     proxy_set_header Connection "upgrade";
     proxy_set_header Host 127.0.0.1:8760;      # a loopback Host the daemon allows
 }
-# with OPENAI4S_BASE_PATH=/bio and
+# with `openai4s serve --base-path /bio` (or OPENAI4S_BASE_PATH=/bio) and
 # OPENAI4S_TRUSTED_PROXY_ORIGINS=https://host
 ```
+
+Without a proxy the prefix works as is: `openai4s serve --base-path /bio`,
+then open `http://127.0.0.1:8760/bio/` (the sign-in link `openai4s url` prints
+lands there too).
 
 `OPENAI4S_SEED_DEMO` (`0`) — set to `1` to run the bundled example analysis at
 startup. **The default changed and the variable's sense reversed.** It used to
@@ -698,7 +715,8 @@ openai4s doctor    # can this install do the work? model, runtime, sandbox, disk
                    # --network: one small request verifies the API key and model, and
                    # each built-in science host gets one HEAD; without it nothing is sent
 openai4s serve     # daemon + web UI (foreground; --detached to background,
-                   # plus --host/--port/--no-browser; the detached parent waits
+                   # plus --host/--port/--no-browser, and --base-path /bio behind
+                   # a reverse proxy (OPENAI4S_BASE_PATH); the detached parent waits
                    # up to 60s for /health, OPENAI4S_DETACHED_READY_TIMEOUT overrides).
                    # Starts with three lines: sign-in, address, data dir. Notes such
                    # as missing optional packages are doctor's; --verbose (or
