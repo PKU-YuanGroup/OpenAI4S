@@ -426,6 +426,8 @@ artifact events from a previous session cannot replace the current cards.
 The Viewer menu's **Show in conversation** scrolls the transcript to the step
 that produced the shown version (opening its step group), or to the answer that
 links a file no Cell wrote; a file of another session opens that session first.
+A file a manual Notebook cell wrote (such a cell never appears in the
+conversation) is located in the Notebook instead.
 Clicking a file name in an answer opens it in the panel and also scrolls to the
 step that produced it. Open file tabs in the right panel reorder by dragging one
 onto another, or with Ctrl+Shift+← / → (on the focused tab, or on the active
@@ -454,7 +456,7 @@ Files 可组合文件名、按人能读懂的类型（表格、图片、报告�
 重命名会同时重命名工作区里的文件，未写扩展名时保留原扩展名，只能在原文件夹内改名，名称已被占用时拒绝（`409 artifact_exists`）。
 查看器只保留一个「复制链接」，复制的是完整 URL。
 上一会话的迟到响应和产物事件不能覆盖当前卡片。
-查看器菜单的「在对话中定位」会把对话滚动到生成当前版本的步骤（并展开它所在的步骤组）；没有单元写过的文件则定位到链接它的回答；其他会话的文件会先打开那个会话。
+查看器菜单的「在对话中定位」会把对话滚动到生成当前版本的步骤（并展开它所在的步骤组）；没有单元写过的文件则定位到链接它的回答；其他会话的文件会先打开那个会话；手动 Notebook 单元写出的文件（这类单元不出现在对话里）改为在 Notebook 中定位。
 点击回答里的文件名会在右侧打开文件，同时滚动到生成它的步骤。
 右侧打开的文件标签页可以拖到另一个标签页上重排，或按 Ctrl+Shift+← / →（在获得焦点的标签页上；焦点不在文本框时也作用于当前文件标签页）；固定标签页位置不变。
 溯源有「审阅」页签：列出检查过当前显示版本的自动或请求的审阅，先列提到该文件的发现，并显示每条发现的跟进结果（已修复 / 无法复现 / 未解决）；审阅之后生成的版本会把那次审阅列为对较早版本的审阅。

@@ -225,3 +225,21 @@ describe("G-110 a file name clicked in an answer", () => {
     expect(reads).toEqual([]);
   });
 });
+
+describe("G-110 a file a manual Notebook cell wrote", () => {
+  it("is found in the Notebook when the conversation never showed its cell", async () => {
+    vi.useRealTimers();
+    currentId.value = "f-1";
+    cells.value = [{ producing_cell_id: "cell-manual", origin: "user_repl", output_artifacts: [{ artifact_id: "a-report", version_id: "v-2" }] }];
+    const nbCell = new Node("DIV", "notebook-cell");
+    nbCell.attrs["data-producing-cell"] = "cell-manual";
+    const notebook = { querySelectorAll: () => [nbCell], classList: { toggle: () => undefined } };
+    const messages = { querySelectorAll: () => [] };
+    vi.stubGlobal("document", {
+      getElementById: (id: string) => (id === "dock-notebook" ? notebook : id === "messages" ? messages : null),
+    });
+    expect(await locateInConversation({ ...REPORT, root_frame_id: "f-1" })).toBe("notebook");
+    expect(nbCell.scrolled).toHaveLength(1);
+    expect(nbCell.classList.contains("flash")).toBe(true);
+  });
+});

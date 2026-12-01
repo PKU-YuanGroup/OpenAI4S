@@ -17,14 +17,14 @@
  */
 
 import { dockArtifact } from "../../stores/artifacts";
-import { cells, liveCells } from "../../stores/notebook";
+import { cells, kernelFilter, liveCells } from "../../stores/notebook";
 import { currentId } from "../../stores/session";
 import { cellCardOnScreen } from "../messages/cellCard";
 import { api, callWindow } from "./api";
 import { filesT } from "./copy";
 import "./locate.css";
 import type { ArtifactRow } from "./types";
-import { dockClose, presentViewer } from "./ui";
+import { dockClose, presentViewer, setActiveTab } from "./ui";
 
 type VersionStamp = { version_id?: unknown; producing_cell_id?: unknown; is_latest?: unknown };
 
@@ -157,7 +157,7 @@ function nextFrame(): Promise<void> {
 }
 
 /** Where a locate request ended. */
-export type LocateResult = "cell" | "answer" | "missing";
+export type LocateResult = "cell" | "answer" | "notebook" | "missing";
 
 /** Find the producing card, waiting a few frames for a just-opened transcript. */
 async function findCard(cellId: string, frames: number): Promise<HTMLElement | null> {
@@ -214,6 +214,38 @@ export async function locateInConversation(a: ArtifactRow): Promise<LocateResult
     revealInTranscript(link);
     return "answer";
   }
+  if (cellId && (await revealInNotebook(cellId))) return "notebook";
   callWindow("hint", filesT("artifact.locate.missing", a.filename || ""));
   return "missing";
+}
+
+/**
+ * A Cell the conversation never shows -- a manual Notebook cell -- is found
+ * in the Notebook instead: the dock switches to it and the Cell flashes, as
+ * Provenance's "View the code that produced it" does.
+ */
+export async function revealInNotebook(cellId: string): Promise<boolean> {
+  if (typeof document === "undefined") return false;
+  const entries = [...(liveCells.value as unknown[]), ...(cells.value as unknown[])] as NotebookEntry[];
+  if (!entries.some((cell) => cell && (cell.producing_cell_id || cell.cell_id) === cellId)) return false;
+  kernelFilter.value = null;
+  setActiveTab("notebook");
+  for (let i = 0; i <= PAINT_FRAMES; i += 1) {
+    const root = document.getElementById("dock-notebook");
+    const node = Array.from(root?.querySelectorAll<HTMLElement>(".notebook-cell[data-producing-cell]") || [])
+      .find((cell) => cell.getAttribute("data-producing-cell") === cellId);
+    if (node) {
+      let parent = node.parentElement;
+      while (parent && parent !== root) {
+        if (parent.tagName === "DETAILS") (parent as HTMLDetailsElement).open = true;
+        parent = parent.parentElement;
+      }
+      if (typeof node.scrollIntoView === "function") node.scrollIntoView({ block: "center" });
+      node.classList.add("flash");
+      setTimeout(() => node.classList.remove("flash"), FLASH_MS);
+      return true;
+    }
+    await nextFrame();
+  }
+  return false;
 }
