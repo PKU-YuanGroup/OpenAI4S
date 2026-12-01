@@ -87,6 +87,7 @@ import type { KernelEnvRow, KernelStatus, NotebookCell, NotebookOutputArtifact, 
 import { nbLabelT, nbT } from "./copy";
 import { ReplHistory, caretOnFirstLine, caretOnLastLine, indent, type EditorState } from "./editor";
 import { envLanguage, envSelectable, envSourceLabel } from "./envmenu";
+import { managedRProvides } from "./managedR";
 import "./notebook.css";
 
 function notebookCellState(cell: NotebookCell): {
@@ -341,6 +342,10 @@ function MissingPackageHint({ error }: { error: string }) {
   const miss = missingPackage(error);
   if (!miss) return null;
   if (miss.language === "r") {
+    // G-20: say whether the managed R environment would have it.
+    if (!managedRProvides(miss.pkg)) {
+      return <div class="nbc-missing">{nbT("nb.missing.rOther", miss.pkg)}</div>;
+    }
     return (
       <div class="nbc-missing">
         {nbT("nb.missing.r", miss.pkg)}{" "}

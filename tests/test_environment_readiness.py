@@ -70,6 +70,10 @@ R_REQUIREMENTS = (
     "r-rmarkdown",
     "r-knitr",
     "r-jsonlite",
+    "r-survival",
+    "r-survminer",
+    "r-lme4",
+    "r-broom",
     "pandoc",
 )
 
@@ -166,7 +170,7 @@ def test_shipped_manifests_are_the_authoritative_package_lists():
         "r": R_REQUIREMENTS,
     }
     assert len(requirements["python"]) == 40
-    assert len(requirements["r"]) == 8
+    assert len(requirements["r"]) == 12
     # Both conda and pip constraints are gone before matching package metadata,
     # and pip extras are stripped down to the distribution name.
     assert "python=3.11" not in requirements["python"]
@@ -178,7 +182,7 @@ def test_shipped_manifests_are_the_authoritative_package_lists():
 
     projection = standard_profile_readiness(enabled=True, discover=lambda: [])
     assert projection["requirements_digest"] == (
-        "sha256:d27be3f0e9b3f0381bfbe5bb139710a2cdb9ff83b94ad4c7143c24ae4fc339d4"
+        "sha256:77381cdabff9234be74c171a99677faf976c30a8148fd7f99c7a67e15a1d594c"
     )
 
 
@@ -236,7 +240,7 @@ def test_complete_standard_profile_is_ready_using_local_package_metadata(tmp_pat
     assert result["remediation"] is None
     assert [row["required_package_count"] for row in result["environments"]] == [
         40,
-        8,
+        12,
     ]
     assert all(row["state"] == READY for row in result["environments"])
     serialized = json.dumps(result, sort_keys=True)

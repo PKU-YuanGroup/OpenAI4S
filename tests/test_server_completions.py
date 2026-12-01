@@ -468,10 +468,19 @@ def test_a_cell_that_lacks_a_package_says_what_to_install_and_how():
     en, zh = failed(
         "r", "Error in library(Seurat) : there is no package called \u2018Seurat\u2019"
     )
-    assert "This R environment does not have the `Seurat` package." in en
-    assert "`openai4s setup`" in en and "cannot be installed from a session" in en
-    assert "Settings → Compute" not in en  # decision 12: no R installer
+    # G-20: which package, whether the managed R environment has it, and how
+    # to get it. Seurat is not in it; there is still no R package installer.
+    assert "This R environment does not have the `Seurat` package" in en
+    assert "the managed R environment does not include it either" in en
+    assert "not installed from a session" in en
+    assert "Build managed R environment" not in en
     assert "当前 R 环境没有 `Seurat` 包" in zh
+    en, zh = failed(
+        "r", "Error in library(ggplot2) : there is no package called ‘ggplot2’"
+    )
+    assert "The managed R environment includes it" in en
+    assert "“Build managed R environment” in Settings → Compute" in en
+    assert "托管的 R 环境自带它" in zh and "构建托管的 R 环境" in zh
 
     other, _ = failed("python", "ValueError: bad input")
     assert "will correct it from this error" in other

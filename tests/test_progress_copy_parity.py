@@ -134,6 +134,13 @@ def _templates(language: str) -> list[str]:
             "{1}", "`{1}`"
         )
     )
+    # G-20: a package the managed R environment ships has its own sentence.
+    r_managed = "Error in library(survminer) : there is no package called ‘survminer’"
+    out.append(
+        _template(
+            _failed(language, r_managed, "r"), [r_managed, "`survminer`"]
+        ).replace("{1}", "`{1}`")
+    )
     for reason in ("approval timed out", "denied by user"):
         out.append(
             _failed(

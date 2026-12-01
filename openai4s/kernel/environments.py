@@ -606,6 +606,68 @@ def default_kernel_environment() -> Environment | None:
     return environment
 
 
+#: What ``r-tidyverse`` brings with it (tidyverse 2.0.0's Imports), so a
+#: missing ``dplyr`` is known to be in the managed R environment although
+#: ``envs/r.yml`` only names the meta-package.
+TIDYVERSE_MEMBERS: tuple[str, ...] = (
+    "broom",
+    "conflicted",
+    "cli",
+    "dbplyr",
+    "dplyr",
+    "dtplyr",
+    "forcats",
+    "ggplot2",
+    "googledrive",
+    "googlesheets4",
+    "haven",
+    "hms",
+    "httr",
+    "jsonlite",
+    "lubridate",
+    "magrittr",
+    "modelr",
+    "pillar",
+    "purrr",
+    "ragg",
+    "readr",
+    "readxl",
+    "reprex",
+    "rlang",
+    "rstudioapi",
+    "rvest",
+    "stringr",
+    "tibble",
+    "tidyr",
+    "xml2",
+)
+
+
+def managed_r_packages() -> frozenset[str]:
+    """R packages the managed ``r`` environment ships, normalized (G-20).
+
+    The direct ``r-*`` entries of the shipped ``envs/r.yml`` plus the
+    tidyverse members. Not the whole solved tree: a package that only
+    arrives as somebody's dependency is not promised.
+    """
+    from openai4s.kernel.readiness import load_standard_profile_requirements
+
+    names: set[str] = {pkgscan.normalize_pkg(name) for name in TIDYVERSE_MEMBERS}
+    try:
+        direct = load_standard_profile_requirements()["r"]
+    except Exception:  # noqa: BLE001 - an unreadable spec promises nothing extra
+        direct = ()
+    for name in direct:
+        if name.startswith("r-") and name != "r-base":
+            names.add(pkgscan.normalize_pkg(name[2:]))
+    return frozenset(names)
+
+
+def managed_r_provides(package: str) -> bool:
+    """Whether the managed ``r`` environment ships ``package``."""
+    return pkgscan.normalize_pkg(str(package or "")) in managed_r_packages()
+
+
 def environment_name_for_bin(bin_dir: str | os.PathLike[str] | None) -> str:
     """The name of the environment whose ``bin`` directory this is.
 
