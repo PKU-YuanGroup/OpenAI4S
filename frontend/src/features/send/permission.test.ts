@@ -1004,3 +1004,80 @@ describe("G-93: the first card of a session points at Auto Mode", () => {
     expect(pointerOf("d-g93f")!.querySelector(".perm-automode-btn")!.textContent).toBe("打开自动模式设置");
   });
 });
+
+// G-21: `env_create_task` (lane VB) asked with the generic card: the server's
+// English title and the bare target. It is built like the install card now.
+describe("G-21: the task-environment card says what is built and where", () => {
+  const create = {
+    decision_id: "d-g21",
+    frame_id: "f-1",
+    tool: "env_create_task",
+    kind: "env",
+    title: "Creating environment task-ml-regression with scikit-learn>=1.5, pandas",
+    target: "task-ml-regression: python=3.11 scikit-learn>=1.5 pandas",
+    input: {
+      environment: "task-ml-regression",
+      target_env_name: "task-ml-regression",
+      packages: ["scikit-learn>=1.5", "pandas"],
+      python: "3.11",
+      channel: "conda-forge",
+      location: "OpenAI4S data folder",
+      target_is_app_env: false,
+      affects_all_sessions: false,
+      reason: "sklearn is not in any existing environment.",
+    },
+    scopes: ["once", "conversation", "project", "global"],
+  };
+
+  afterEach(async () => {
+    await setLang("en");
+  });
+
+  it("names the packages, the environment, Python, channel, place and the agent's reason", async () => {
+    const { permActionLine, permContext, permTitle } = await import("./permission");
+    expect(permTitle(create)).toBe("Create the task-ml-regression environment for this task");
+    expect(permActionLine(create)).toEqual({ mono: true, text: "scikit-learn>=1.5 pandas" });
+    expect(permContext(create).lines).toEqual([
+      "New environment: task-ml-regression",
+      "Python version: 3.11",
+      "Packages come only from the conda-forge channel.",
+      "Built in the OpenAI4S data folder; no existing environment changes.",
+      "Once it is built, this session's Python kernel switches to it from the next cell. The build can take minutes.",
+      "The agent's reason: sklearn is not in any existing environment.",
+      "Reason supplied by the agent, not checked by OpenAI4S.",
+      "Every new environment asks; this approval is not remembered.",
+    ]);
+  });
+
+  it("offers only once, even when an older request carries every scope", () => {
+    renderPermissionCard(create);
+    const node = messages.querySelectorAll(".perm-card").find((c) => c.dataset.decisionId === "d-g21")!;
+    expect(node.querySelectorAll(".perm-scope")).toHaveLength(0);
+    expect(node.querySelector(".perm-title")!.textContent).toBe("Create the task-ml-regression environment for this task");
+  });
+
+  it("claims only the fields it carries", async () => {
+    const { permContext, permTitle } = await import("./permission");
+    const bare = { decision_id: "d-g21b", frame_id: "f-1", tool: "env_create_task", input: { packages: "not-a-list" } };
+    expect(permTitle(bare)).toBe("Create a new environment for this task");
+    const lines = permContext(bare).lines;
+    expect(lines.join("\n")).not.toContain("New environment:");
+    expect(lines.join("\n")).not.toContain("Python version");
+    expect(lines.join("\n")).not.toContain("channel");
+    expect(lines.join("\n")).not.toContain("data folder");
+    expect(lines.join("\n")).not.toContain("agent's reason");
+    expect(lines[lines.length - 1]).toBe("Every new environment asks; this approval is not remembered.");
+    expect(() => renderPermissionCard(bare)).not.toThrow();
+    expect(() => renderPermissionCard({ decision_id: "d-g21c", frame_id: "f-1", tool: "env_create_task" })).not.toThrow();
+  });
+
+  it("says why a request it could not read is refused, and speaks Chinese", async () => {
+    const { permContext, permTitle } = await import("./permission");
+    const broken = { tool: "env_create_task", input: { error: "`python` must look like '3.11'" } };
+    expect(permContext(broken).lines[0]).toBe("The request is not valid: `python` must look like '3.11'");
+    expect(permContext(broken).lines.join("\n")).not.toContain("switches to it");
+    await setLang("zh");
+    expect(permTitle(create)).toBe("为这个任务新建环境 task-ml-regression");
+    expect(permContext(create).lines[3]).toBe("建在 OpenAI4S 数据目录里；不改动任何已有环境。");
+  });
+});

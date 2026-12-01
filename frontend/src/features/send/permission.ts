@@ -103,7 +103,7 @@ export function permActionLine(m: PermEvent): { mono: boolean; text: string } {
   if (tool === "web_search" || tool === SEARCH_FALLBACK) {
     return { mono: false, text: "“" + String(inp.query || m.target || "") + "”" };
   }
-  if (tool === "env_setup") {
+  if (tool === "env_setup" || tool === "env_create_task") {
     const packages = Array.isArray(inp.packages) ? inp.packages : [];
     return {
       mono: true,
@@ -140,6 +140,8 @@ const TITLE_COPY: Record<"en" | "zh", Record<string, string>> = {
     installOnly: "Install {0}",
     useLocal: "Switch to your local environment {0}",
     use: "Switch to the {0} environment",
+    createTask: "Create the {0} environment for this task",
+    createTaskOnly: "Create a new environment for this task",
   },
   zh: {
     download: "从 {1} 下载 {0}",
@@ -148,6 +150,8 @@ const TITLE_COPY: Record<"en" | "zh", Record<string, string>> = {
     installOnly: "安装 {0}",
     useLocal: "切换到本机环境 {0}",
     use: "切换到 {0} 环境",
+    createTask: "为这个任务新建环境 {0}",
+    createTaskOnly: "为这个任务新建一个环境",
   },
 };
 
@@ -194,6 +198,10 @@ export function permTitle(m: PermEvent): string {
   if (m.tool === "env_use" && inp.name) {
     return titleCopy(inp.local === true ? "useLocal" : "use", String(inp.name));
   }
+  if (m.tool === "env_create_task") {
+    const name = String(inp.environment || inp.target_env_name || "");
+    return name ? titleCopy("createTask", name) : titleCopy("createTaskOnly");
+  }
   return m.title ? stepTitleText(String(m.title)) : t("perm.title.run", m.tool);
 }
 
@@ -235,6 +243,15 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     agentSupplied: "Reason supplied by the agent, not checked by OpenAI4S.",
     networkOutside:
       "{0} is outside the allowlist categories switched on in {1}. Allowing it here does not switch a category on; a wider scope remembers this host only.",
+    taskEnvName: "New environment: {0}",
+    taskEnvPython: "Python version: {0}",
+    taskEnvChannel: "Packages come only from the {0} channel.",
+    taskEnvWhere: "Built in the OpenAI4S data folder; no existing environment changes.",
+    taskEnvWhereOther: "Built in: {0}; no existing environment changes.",
+    taskEnvSwitch:
+      "Once it is built, this session's Python kernel switches to it from the next cell. The build can take minutes.",
+    taskEnvOnce: "Every new environment asks; this approval is not remembered.",
+    taskEnvInvalid: "The request is not valid: {0}",
   },
   zh: {
     downloadTo: "保存到工作区：{0}",
@@ -269,6 +286,14 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     networkReason: "“{0}”",
     agentSupplied: "以上理由由智能体提供，OpenAI4S 未核实。",
     networkOutside: "{0} 不在 {1} 中已开启的白名单分类里。在这里允许不会开启任何分类；选择更大的范围只会记住这个域名。",
+    taskEnvName: "新环境：{0}",
+    taskEnvPython: "Python 版本：{0}",
+    taskEnvChannel: "包只从 {0} 频道获取。",
+    taskEnvWhere: "建在 OpenAI4S 数据目录里；不改动任何已有环境。",
+    taskEnvWhereOther: "建在：{0}；不改动任何已有环境。",
+    taskEnvSwitch: "构建完成后，这个会话的 Python 内核从下一个单元起切换到它。构建可能需要几分钟。",
+    taskEnvOnce: "每次新建环境都会询问；这次批准不会被记住。",
+    taskEnvInvalid: "请求无效：{0}",
   },
 };
 
@@ -341,6 +366,30 @@ export function permContext(m: PermEvent): {
         .filter(Boolean);
       if (names.length) details.push(ctx("installUndoCommand", `${interpreter} -m pip uninstall ${names.join(" ")}`));
     }
+  } else if (m.tool === "env_create_task") {
+    // G-21: built like the install card -- what is built, from where, where
+    // it lands and what happens next. Every field is optional: a card stored
+    // by an older daemon, or one whose arguments did not validate, claims
+    // only what it carries.
+    const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+    const invalid = text(inp.error);
+    if (invalid) lines.push(ctx("taskEnvInvalid", invalid));
+    const name = text(inp.environment) || text(inp.target_env_name);
+    if (name) lines.push(ctx("taskEnvName", name));
+    const python = text(inp.python);
+    if (python) lines.push(ctx("taskEnvPython", python));
+    const channel = text(inp.channel);
+    if (channel) lines.push(ctx("taskEnvChannel", channel));
+    const where = text(inp.location);
+    if (where === "OpenAI4S data folder") lines.push(ctx("taskEnvWhere"));
+    else if (where) lines.push(ctx("taskEnvWhereOther", where));
+    if (!invalid) lines.push(ctx("taskEnvSwitch"));
+    const reason = text(inp.reason).replace(/\s+/g, " ");
+    if (reason) {
+      lines.push(ctx("envReason", reason.length > 300 ? reason.slice(0, 300) + "…" : reason));
+      lines.push(ctx("agentSupplied"));
+    }
+    lines.push(ctx("taskEnvOnce"));
   } else if (m.tool === "request_network_access") {
     // G-89: the reason the agent gave for reaching this domain, quoted and
     // marked as the agent's own words: it is model text, not a verified fact.
@@ -409,7 +458,8 @@ const ALL_SCOPES = ["once", "conversation", "project", "global"];
  * "once" here as well.
  */
 export function rememberScopes(m: PermEvent): string[] {
-  if (m.tool === "env_setup") return ["once"];
+  // G-21: a task environment is built only on a fresh "once" too.
+  if (m.tool === "env_setup" || m.tool === "env_create_task") return ["once"];
   return m.scopes && m.scopes.length ? m.scopes : ALL_SCOPES;
 }
 
