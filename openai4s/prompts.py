@@ -563,7 +563,7 @@ def _cell_network_state(posture: Mapping[str, Any]) -> str:
 #: How many candidates the line names.
 SKILL_SUGGESTION_MAX = 3
 #: How many ranked search results are considered for those places.
-_SKILL_SUGGESTION_POOL = 12
+_SKILL_SUGGESTION_POOL = 40
 #: A shared word counts only with at least this inverse document frequency in
 #: the skill corpus ("the", "and", "data", "single" do not).
 _SKILL_SUGGESTION_MIN_TOKEN_WEIGHT = 0.5
@@ -619,6 +619,12 @@ def skill_suggestion_note(source: Any, request: str) -> str:
         query = loader_mod._query_tokens(text)
         picked: list[str] = []
         for row in rows:
+            # A member of a bundled collection (hundreds of narrow recipes) is
+            # never suggested unasked: on a plate-screen request the line named
+            # a CRISPR-screen QC recipe, and the model spent three searches
+            # ruling it out. `search_skills` still finds them on request.
+            if row.get("collection"):
+                continue
             skill = loader.get(str(row.get("name") or ""))
             if skill is None:
                 continue

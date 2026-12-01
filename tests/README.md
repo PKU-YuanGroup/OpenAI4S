@@ -32,6 +32,7 @@ per-turn operation receipts. Adapter tests also cover lost-response retrieval.
 | File | Responsibility |
 | --- | --- |
 | [`__init__.py`](__init__.py) | Makes the repository test helpers a regular package so the optional OpenMHS integration tree's separate `tests` package cannot shadow imports such as `tests._ports`. |
+| [`test_ark_run_cell_from_first_call.py`](test_ark_run_cell_from_first_call.py) | G-133: an Ark model is offered `run_cell` from the first call, and a reply that says it will use code but sends a tool draws the announced-cell note. |
 | [`test_project_folders.py`](test_project_folders.py) | Local project folder migration, binding, secure browsing and bounded preview over real HTTP; missing-root, traversal, secret, symlink, hardlink and non-local refusals. |
 | [`test_project_history.py`](test_project_history.py) | Real-Store portable history, file versions, branch projection, safe metadata writes, omissions, integrity checks, linear archive growth, no-op saves and reads that never wait behind a save. |
 | [`test_project_history_autosave.py`](test_project_history_autosave.py) | Durable-boundary saves without a browser (once per execution, not per cell), retry/failure persistence, restart recovery and archive-before-delete ordering. |

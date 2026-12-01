@@ -193,3 +193,23 @@ def test_the_cli_turn_carries_the_line(cfg, monkeypatch):
     first_user = [m for m in seen[0] if m.get("role") == "user"][0]
     assert SKILL_SUGGESTION_PREFIX in first_user["content"]
     assert "dose-response" in first_user["content"]
+
+
+def test_a_member_of_a_bundled_collection_is_never_suggested_unasked():
+    """On a plate-screen request the line named a CRISPR-screen QC recipe from
+    the 561-recipe collection, and the model spent three searches ruling it
+    out. Proactive suggestions come from curated and user skills only."""
+    loader = SkillLoader()
+    collection_members = {
+        row["name"]
+        for row in loader.search("screen quality control", limit=40)
+        if row.get("collection")
+    }
+    assert collection_members, "the bundled collection should match this query"
+    note = skill_suggestion_note(
+        loader,
+        "plate_screen.csv is a cell-viability screen: quality control, Z prime, "
+        "dose response curve fitting, IC50 and a quality control figure",
+    )
+    for name in collection_members:
+        assert name not in note

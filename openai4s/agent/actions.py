@@ -542,6 +542,8 @@ _ANNOUNCED_CELL = re.compile(
     rf"{_ZH_CLAUSE}{{0,6}}?(?:运行|执行|跑)"
     # 用 Python 读取… / 在 R 中…
     rf"|{_ZH_NOW}(?:用|使用|在)\s*(?:python|r(?![a-z0-9_²-]))"
+    # 现在用代码加载并检查数据 (but not 在代码中发现…, which reads code)
+    rf"|{_ZH_NOW}(?:用|使用)\s*代码"
     # 在一个单元里跑完整流程 / 放在一个 cell 里执行 (单元格 is a spreadsheet's)
     rf"|{_ZH_NOW}(?:用|在)\s*(?:同一个|一个|单个)\s*(?:cell(?![a-z_-])|单元(?!格))"
     # 写一段代码检查…

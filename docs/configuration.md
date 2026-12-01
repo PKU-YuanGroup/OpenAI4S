@@ -51,8 +51,9 @@ By environment: `OPENAI4S_LLM_PROVIDER=stepfun` and `STEP_API_KEY` (or
 - **`run_cell`.** Given tools, these models call one instead of writing a
   fenced code cell, so the Engine offers its own `run_cell` beside the tools
   from the first call. It runs the code as the same cell a fenced block would.
-  Other providers are offered it only after they announce a cell twice without
-  sending one.
+  Volcengine Ark models get the same standing offer (they showed the same
+  behaviour on a real data-analysis task). Other providers are offered it only
+  after they announce a cell twice without sending one.
 - **Images.** Switching a session that holds an annotated figure to a text-only
   model keeps the conversation going: that model is told an image was left out,
   and the history keeps it for the next model that can see it.
