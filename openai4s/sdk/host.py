@@ -883,9 +883,28 @@ class _Host:
         )
 
     def view_image(
-        self, version_id: str | None = None, *, path: str | None = None
+        self,
+        version_id: str | None = None,
+        *,
+        path: str | None = None,
+        crop: Any = None,
     ) -> dict:
-        """Render an image artifact in the host UI."""
+        """Show an image (an artifact version or a workspace file) to the user.
+
+        It renders a card in the host UI; the pixels are not returned to the
+        calling cell or the model. G-98: the bundled figure Skills call
+        ``host.view_image("figure.png", crop=box)``, which raised TypeError,
+        so a positional file name is taken as ``path`` and ``crop`` is
+        accepted (the card shows the whole image).
+        """
+        del crop
+        if (
+            path is None
+            and isinstance(version_id, str)
+            and ("/" in version_id or "." in version_id)
+        ):
+            # Version ids are bare hex/UUID strings; a dot or slash is a file.
+            path, version_id = version_id, None
         return self._call("view_image", [{"version_id": version_id, "path": path}])
 
     def artifact_marker(self, version_id: str) -> str:

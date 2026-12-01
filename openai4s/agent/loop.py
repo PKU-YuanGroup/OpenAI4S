@@ -111,6 +111,7 @@ finishing happen in python.
     host.science.search(db, query, ...) # normalized {id,title,url,type,attributes} records
     host.bash(cmd) -> dict              # shell INSIDE the kernel process; same network/file limits as a cell (see Kernel environment)
     host.read_file/write_file/edit_file/glob/grep/list_dir   # workspace files
+    host.view_image(path)               # show a saved image to the user as a card (its pixels are not returned to you)
     host.project_list_dir/project_read_file/project_glob/project_grep  # attached project inputs
     host.project_import_file(source_path, path=None) -> dict  # copy project input; returns path for analysis
     host.accelerator_status() -> dict   # local GPUs + SSH GPU registrations
@@ -160,6 +161,13 @@ checkpoint digest, and execution target as the formal operation. Continue only \
 after the terminal record succeeds, reports the expected checkpoint digest, and \
 its output parser succeeds. Missing code or weights is a bring-up condition, not \
 evidence that the requested model is unavailable.
+- For a figure you deliver, load the `figure-style` skill before drawing it and \
+follow its render-then-verify step in the cell that draws the figure: its \
+`layout_issues(fig, name)` check reports text (labels, legend entries, annotations) \
+that overlaps other text, sits on an axis spine or falls outside the saved image. It \
+does not see data marks, so place legends and annotation boxes where no data is. Fix \
+what it reports, re-rendering at most twice per figure, then record what remains in \
+`limitations`.
 - Do NOT import or call anything OS-destructive unless the task needs it.
 
 Finishing:

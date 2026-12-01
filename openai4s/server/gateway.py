@@ -2763,6 +2763,9 @@ cells do.
 - `host.read_file / host.write_file / host.edit_file / host.glob / host.grep / \
 host.list_dir` — file tools scoped to your working directory (edit_file does an exact \
 string replace; grep/glob search your files).
+- `host.view_image(path)` — show a saved image to the user as a card; its pixels are \
+not returned to you, so check a delivered figure with the `figure-style` skill's \
+`layout_issues` instead.
 - `host.accelerator_status()` — inspect local GPUs and SSH GPU registrations without \
 conflating either with model readiness; `host.remote_gpu_status()` — inspect configured \
 SSH GPU hosts and which real services are provisioned; \
