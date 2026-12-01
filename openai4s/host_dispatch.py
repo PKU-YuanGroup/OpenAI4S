@@ -2998,6 +2998,31 @@ class HostDispatcher:
                         }
                         ok = False
                         return result
+                # G-87: under egress mode `ask`, a page or download outside the
+                # enabled allowlist categories raises the domain card first.
+                from openai4s import egress as _egress
+
+                ask_host = _egress.ask_host_for_call(method, args)
+                if ask_host:
+                    network_gate = permission_broker.gate(
+                        **{
+                            **gate_arguments,
+                            "method": "request_network_access",
+                            "target": ask_host,
+                        }
+                    )
+                    permission_decision_id = (
+                        network_gate.get("decision_id")
+                        or network_gate.get("continuation_decision_id")
+                        or permission_decision_id
+                    )
+                    if not network_gate.get("allow", False):
+                        result = {
+                            "error": "Permission denied: "
+                            + _egress.ask_refusal(ask_host, network_gate.get("message"))
+                        }
+                        ok = False
+                        return result
                 gate = permission_broker.gate(**gate_arguments)
                 # Keep an alias approval when the main gate decided by rule.
                 permission_decision_id = (

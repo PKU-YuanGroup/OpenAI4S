@@ -142,12 +142,19 @@ inside the sandbox.
 | **`dlopen` audit hook** | `OPENAI4S_SAFETY_AUDIT_HOOK` (on) | `sys.addaudithook` refuses `ctypes.dlopen` of a `.so` from an agent-writable path |
 | **Biosecurity screener** | `OPENAI4S_BIOSECURITY` (on) | trajectory screener (ALLOW / ESCALATE / BLOCK) on biosecurity-relevant content |
 | **Injection detector** | `OPENAI4S_INJECTION_SCAN` (on) | annotates tool-returned content (web / PDF / MCP) so the model treats it as **data, not instructions** |
-| **Egress allowlist** | `OPENAI4S_EGRESS` (`off`) | application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
+| **Egress allowlist** | `OPENAI4S_EGRESS`, else the Settings → Network switch (`egress_mode` setting, read per request; default `ask`) | `ask` (G-87): the agent's `web_fetch` / `web_download` to a host outside the categories switched on in Settings → Network raises the domain approval card, and an unattended run is refused naming the host and the setting; loopback never asks, nothing is hard-blocked, Cells are unaffected. `allowlist`: application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
 | **Fake-IP DNS bridge** | `OPENAI4S_ALLOW_FAKE_IP_DNS` (`off`) | accepts RFC 2544 `198.18.0.0/15` proxy answers only for a hostname in the built-in/user-approved egress catalog; IP literals and every other private/metadata range remain blocked |
 | **Remote-compute confinement** | `OPENAI4S_COMPUTE_CONFINEMENT` (`auto`) | the provider helper runs inside a real OS boundary — Seatbelt on macOS, bubblewrap on Linux — that puts the user's home out of reach — a `tmpfs` over it on Linux; on macOS a denial of `file-read-data` *and* `file-read-xattr`, since an xattr on macOS routinely holds the file's own bytes and `getxattr` was serving what `open` refused — confines writes to the job's stage directory, and (macOS) denies the keychain services, because the credential is read *by securityd* and no file rule covers that. `available()` proves it by establishing a boundary and probing it from inside, with the interpreter the helper runs under, not by `which`; the helper re-checks from inside before reading a credential and exits 71 without acting if it does not hold. **The network is deliberately not isolated** (`network_isolated: false`) — calling a provider's REST API is the helper's whole job, so outbound egress is a separate capability and is not enabled. `enforce` refuses `byoc:*` ops only where no boundary can be established: no `bwrap`/`sandbox-exec` on `PATH`, a host that fails the self-test (e.g. unprivileged user namespaces disabled, or an interpreter under `$HOME` that cannot start inside the boundary), or a platform with no backend — and it refuses on *every* op, not just submit. `auto` degrades visibly in those same cases; `off` skips the wrapping entirely (see [`docs/compute.md`](compute.md)) |
 | **Secret store** | `OPENAI4S_SECRET_STORE` (`auto`) | credentials behind an opaque reference in the system keychain (after a real round-trip self-test) or the process environment; `auto` **fails closed** when neither is available. Plaintext is reachable only by asking for it by name, and no obfuscated-file fallback exists |
 | **Data-dir permissions** | always on | the data dir is `0700` and the database (plus any `-wal`/`-shm`) is `0600`; POSIX only — Windows needs an ACL, and the posture reports `supported: false` there rather than claiming a boundary |
 | **Browser response headers** | always on | the app shell permits only external same-origin scripts; the exact vendored Ketcher editor document additionally needs `unsafe-eval` for its upstream runtime. App-origin Artifact bytes remain script-free. Executable HTML previews require a scoped grant on the other loopback origin, with a response-level sandbox and closed fetch directives. `nosniff`, framing policy, and `Referrer-Policy` apply at the response boundary. `Permissions-Policy` denies camera, geolocation and microphone everywhere except one directive: the workbench document itself (the shell at `/` and its deep links) gets `microphone=(self)` so composer voice input can ask for the microphone; satellite pages, previews, the sandbox origin and the API keep `microphone=()`; see the preview limitations below |
+
+An optional contact email (Settings → Network) is added on the wire only to
+requests whose HTTPS host and path are NCBI E-utilities (`email`, `tool`),
+Crossref or OpenAlex (`mailto`) and Europe PMC REST (`email`), matched exactly
+(`network_prefs.CONTACT_RECIPIENTS`): a look-alike or child host, another path,
+plain HTTP or another port gets nothing. It is removed from the final URL and
+from a failure's message before either reaches the transcript.
 
 `web_fetch` rejects loopback and private-network targets by default to reduce
 SSRF risk. `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
@@ -236,7 +243,10 @@ This is guidance, not enforcement: what a Cell can actually read or reach is
 still decided only by the OS sandbox.
 
 That install route asks every time (`env_setup` defaults to `ask`), and the
-card names the packages and the environment they go into. An install is never
+card names the packages and the environment they go into, says when that is the
+environment OpenAI4S itself runs in and when other sessions using it see the
+packages (when the request carries `target_is_app_env` / `affects_all_sessions`),
+and says how to undo the install. An install is never
 remembered: its card offers only "once", an allow sent with a wider scope is
 recorded as once, the rules API refuses to save an allow rule for `env_setup`
 or for a `bash` pattern that installs packages (`pip install …`, `conda
@@ -257,7 +267,11 @@ would run as the daemon user outside the kernel sandbox. The install runs that e
 interpreter (its `.pth` files and sitecustomize first) and the build backends
 of what it fetches, so it gets the kernel's scrubbed child environment plus
 pip/uv settings (`PIP_*`, `UV_*`) and proxy variables — not the daemon's
-provider keys — and a fresh working directory. It is not run inside the OS
+provider keys — and a fresh working directory. The proxy, conda channel alias
+and PyPI index saved on Settings → Network are added as `HTTP(S)_PROXY`,
+`CONDA_CHANNEL_ALIAS` and `PIP_INDEX_URL` / `UV_INDEX_URL` where the server's
+environment does not already set them; a URL with a user name or password is
+refused there, because settings are stored in plain text. It is not run inside the OS
 kernel sandbox, because pip needs the network and write access to the
 environment's site-packages; it can still read what the daemon's user can
 read, which is why every install asks first.
@@ -279,6 +293,11 @@ command, a prefix of it (`python3 -c *`, `which *`) and `*` (never the default).
 A prefix is offered only for a single simple command (quote-aware: the `;` in
 `python3 -c "a; b"` is quoted), only from plain words, and never for a program
 whose arguments are themselves a command (`bash -c`, `env`, `sudo`, `xargs`, …).
+A two-word command (`Rscript analysis.R`) is proposed at its program
+(`Rscript *`). A prefix rule `<command> *` whose stem has no wildcard of its own
+also matches the bare `<command>`, so a rule saved as `Rscript analysis.R *`
+answers `Rscript analysis.R` itself and nothing else new (not
+`Rscript analysis.Rx`, not another program).
 Because `*` in a rule spans shell metacharacters, a wildcard `bash` allow rule
 authorizes only a target that is one simple command: `git *` allows
 `git push` but not `git x && curl … | sh`, which asks again unless a rule spells
@@ -304,7 +323,7 @@ passes and still reports `network_policy=blocked`. `enforce` is the mode that
 refuses to start a kernel instead of degrading. The projected reason says the
 same thing: proof is the three facts above, and `enforce` is how an operator
 chooses fail-closed startup. On a supported platform the remedy is macOS
-Seatbelt or Linux bubblewrap. `OPENAI4S_EGRESS=off`, the default, does not add
+Seatbelt or Linux bubblewrap. Neither `ask`, the default, nor `off` adds
 this gate. A Cell that is already running is left alone; the mode is read
 again at the next Cell. `host.bash` inside a Cell is a subprocess of that
 kernel, so it inherits the kernel's network block. The host process's own

@@ -118,7 +118,16 @@ def canonical_permission_action_digest(row: Any) -> str:
 
 
 def perm_match(text: str, pattern: str) -> bool:
-    """Match a permission target while preserving exact metacharacter text."""
+    """Match a permission target while preserving exact metacharacter text.
+
+    A prefix rule ``<command> *`` also matches the bare ``<command>`` (G-90):
+    the approval card remembers a command as its prefix plus `` *``, and the
+    glob alone needs a space after the prefix, so the very command that was
+    remembered asked again. The stem must be literal (no wildcard of its own,
+    ``[*]``-style escapes allowed), so this adds exactly one string per rule.
+    It is a match-time repair: rules already stored in that shape need no
+    migration.
+    """
     text = text or ""
     pattern = pattern or "*"
     if pattern in ("*", ""):
@@ -126,7 +135,25 @@ def perm_match(text: str, pattern: str) -> bool:
     if text == pattern:
         return True
     try:
-        return fnmatch.fnmatchcase(text, pattern)
+        if fnmatch.fnmatchcase(text, pattern):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return _matches_prefix_rule_stem(text, pattern)
+
+
+def _matches_prefix_rule_stem(text: str, pattern: str) -> bool:
+    """True when ``pattern`` is ``<literal stem> *`` and ``text`` is that stem."""
+
+    if not pattern.endswith(" *"):
+        return False
+    stem = pattern[:-2]
+    if not stem.strip() or not _is_literal_pattern(stem):
+        return False
+    if text == stem:
+        return True
+    try:
+        return fnmatch.fnmatchcase(text, stem)
     except Exception:  # noqa: BLE001
         return False
 

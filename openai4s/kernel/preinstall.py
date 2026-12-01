@@ -297,6 +297,14 @@ def _install_environment(interpreter: str | None) -> tuple[dict[str, str], str]:
             _INSTALL_PASSTHROUGH_PREFIXES
         ):
             env[name] = value
+    # G-26: the proxy and mirrors saved on Settings -> Network, where the
+    # server's own environment does not already set them.
+    try:
+        from openai4s import network_prefs
+
+        env.update(network_prefs.install_env_overrides())
+    except Exception:  # noqa: BLE001 - a preference must not stop an install
+        pass
     return env, workdir
 
 

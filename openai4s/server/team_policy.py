@@ -239,6 +239,9 @@ INSTANCE_CONFIG_PATHS = frozenset(
         #   `/memory/enabled` switches standing-context injection for every
         #     user's turns.
         "/network/status",
+        #   `/network/settings` switches the egress mode (and later the
+        #     proxy, mirrors and contact email) for every member's requests.
+        "/network/settings",
         "/share/settings",
         "/memory/enabled",
         #   `/notebook/settings` lets every member's sessions run arbitrary
