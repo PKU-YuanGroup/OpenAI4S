@@ -130,10 +130,14 @@ def override_path() -> str | None:
 
 
 def _opener(proxy: str | None) -> Callable[..., Any]:
+    """An opener that verifies TLS like every other client (``tls_trust``),
+    through the proxy Settings -> Network names when there is one."""
+    from openai4s import tls_trust
+
+    handlers: list[Any] = [tls_trust.https_handler()]
     if proxy:
-        handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-        return urllib.request.build_opener(handler).open
-    return urllib.request.build_opener().open
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    return urllib.request.build_opener(*handlers).open
 
 
 def ensure_micromamba(
