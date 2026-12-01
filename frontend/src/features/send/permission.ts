@@ -9,6 +9,7 @@
 import { LANG, t } from "../../i18n/runtime";
 import { permCards, running, stepEls } from "../../stores/stream";
 import { bytes } from "../artifacts/api";
+import { autoModeStatus } from "../automode/status";
 import { custTabLabel } from "../customize/tabs";
 import { syncPendingApproval } from "../messages/approval";
 import { el } from "../messages/dom";
@@ -529,6 +530,71 @@ export function rulePreview(tool: string, pattern: string, scope: string): strin
   return scopeCopy("preview", tool || "*", pattern || "*", scopeCopy(where), permissionsSettingsPath());
 }
 
+/**
+ * G-93: the first approval card of a session, while Auto Mode is off, points
+ * at Auto Mode with a button that opens where it is set (the session options
+ * menu). It never switches anything on: that stays the user's choice.
+ */
+const AUTOMODE_COPY: Record<"en" | "zh", Record<string, string>> = {
+  en: {
+    pointer: "Approving routine steps one by one? Auto Mode can review approvals for you.",
+    open: "Open Auto Mode settings",
+  },
+  zh: {
+    pointer: "需要逐条批准常规操作？自动模式可以替你审核审批。",
+    open: "打开自动模式设置",
+  },
+};
+
+function autoModeCopy(key: string): string {
+  return AUTOMODE_COPY[LANG === "zh" ? "zh" : "en"][key] || key;
+}
+
+/** Sessions whose first card already carried the pointer (this page's lifetime). */
+const autoModePointerShown = new Set<string>();
+
+/** Test support: forget which sessions were shown the pointer. */
+export function resetAutoModePointer(): void {
+  autoModePointerShown.clear();
+}
+
+/** True only when the session's Auto Mode is known to be on (a preset, or approvals it reviews). */
+export function autoModeIsOn(): boolean {
+  const status = autoModeStatus();
+  if (status.phase !== "ready") return false;
+  const selection = status.view.selection;
+  return selection.preset === "autonomous" || selection.approvals_reviewer === "auto_review";
+}
+
+function takeAutoModePointer(frameId: string): boolean {
+  if (!frameId || autoModePointerShown.has(frameId) || autoModeIsOn()) return false;
+  autoModePointerShown.add(frameId);
+  return true;
+}
+
+/** Open the session options menu, where Auto Mode is shown and set. */
+function openAutoModeSetting(): void {
+  const button = typeof document !== "undefined" ? document.getElementById("session-options-btn") : null;
+  if (button) (button as HTMLElement).click();
+}
+
+/** The one-line pointer and its button; `paint` re-says it in the current language. */
+function autoModePointer(): { node: HTMLElement; paint: () => void } {
+  const node = el("div", "perm-automode");
+  const text = el("span", "perm-automode-text");
+  const button = el("button", "perm-automode-btn") as HTMLButtonElement;
+  button.type = "button";
+  button.onclick = () => openAutoModeSetting();
+  node.appendChild(text);
+  node.appendChild(button);
+  const paint = (): void => {
+    text.textContent = autoModeCopy("pointer");
+    button.textContent = autoModeCopy("open");
+  };
+  paint();
+  return { node, paint };
+}
+
 /** Feature-local copy: `i18n/en.ts` / `zh.ts` are generated extracts of app.js. */
 const RESOLVING_COPY: Record<"en" | "zh", string> = {
   en: "Decision received; it is still being recorded.",
@@ -751,6 +817,16 @@ export function renderPermissionCard(m: PermEvent): void {
     st = null;
   }
   const handle = buildPermissionCard(m);
+  // G-93: the session's first live card, while Auto Mode is off.
+  if (takeAutoModePointer(String(m.frame_id || ""))) {
+    const pointer = autoModePointer();
+    handle.card.appendChild(pointer.node);
+    const relabel = handle.relabel;
+    handle.relabel = () => {
+      if (relabel) relabel();
+      pointer.paint();
+    };
+  }
   if (st && st.wrap) {
     // The prose before the request stays above the card and what follows it
     // starts below, matching the stored order (the card used to sit under

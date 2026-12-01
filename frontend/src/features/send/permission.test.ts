@@ -925,3 +925,82 @@ describe("G-87: the domain card a fetch outside the categories raises", () => {
     expect(lines.join("\n")).not.toContain("supplied by the agent");
   });
 });
+
+// G-93: Auto Mode's state as the session options menu last read it. Hoisted by
+// Vitest above the imports, like every `vi.mock`.
+const autoMode = vi.hoisted(() => ({ status: { phase: "idle" } as Record<string, unknown> }));
+vi.mock("../automode/status", () => ({ autoModeStatus: () => autoMode.status }));
+
+describe("G-93: the first card of a session points at Auto Mode", () => {
+  const ask = (id: string, frame = "f-g93") => ({
+    decision_id: id,
+    frame_id: frame,
+    tool: "bash",
+    target: "Rscript -e 'library(DESeq2)'",
+    input: { command: "Rscript -e 'library(DESeq2)'" },
+  });
+  const ready = (preset: string, approvals: string) => ({
+    phase: "ready",
+    frameId: "f-g93",
+    view: { selection: { preset, approvals_reviewer: approvals } },
+  });
+  const pointerOf = (id: string) =>
+    messages.querySelectorAll(".perm-card").find((c) => c.dataset.decisionId === id)!.querySelector(".perm-automode");
+
+  beforeEach(async () => {
+    const { resetAutoModePointer } = await import("./permission");
+    resetAutoModePointer();
+    autoMode.status = { phase: "idle" };
+  });
+
+  it("shows once per session, with a button that opens the setting and enables nothing", async () => {
+    const clicked: string[] = [];
+    const optionsButton = { click: () => clicked.push("session-options") };
+    const doc = document as unknown as { getElementById: (id: string) => unknown };
+    const original = doc.getElementById;
+    doc.getElementById = (id: string) => (id === "session-options-btn" ? optionsButton : original(id));
+    const writes: unknown[] = [];
+    vi.stubGlobal("fetch", (...args: unknown[]) => {
+      writes.push(args);
+      return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("{}") });
+    });
+    renderPermissionCard(ask("d-g93a"));
+    const pointer = pointerOf("d-g93a")!;
+    expect(pointer.querySelector(".perm-automode-text")!.textContent).toBe(
+      "Approving routine steps one by one? Auto Mode can review approvals for you.",
+    );
+    const button = pointer.querySelector(".perm-automode-btn")!;
+    expect(button.textContent).toBe("Open Auto Mode settings");
+    button.onclick!();
+    expect(clicked).toEqual(["session-options"]);
+    expect(writes).toEqual([]);
+    // The second card of the same session does not repeat it; another session's first does.
+    renderPermissionCard(ask("d-g93b"));
+    expect(pointerOf("d-g93b")).toBeNull();
+    renderPermissionCard(ask("d-g93c", "f-other"));
+    expect(pointerOf("d-g93c")).not.toBeNull();
+  });
+
+  it.each([
+    ["the autonomous preset", ready("autonomous", "auto_review")],
+    ["auto review of approvals", ready("off", "auto_review")],
+  ])("is not shown when Auto Mode is on (%s)", (_why, status) => {
+    autoMode.status = status;
+    renderPermissionCard(ask("d-g93d"));
+    expect(pointerOf("d-g93d")).toBeNull();
+  });
+
+  it("is shown when Auto Mode is read as off", () => {
+    autoMode.status = ready("off", "user");
+    renderPermissionCard(ask("d-g93e"));
+    expect(pointerOf("d-g93e")).not.toBeNull();
+  });
+
+  it("follows a language switch", async () => {
+    renderPermissionCard(ask("d-g93f"));
+    await setLang("zh");
+    const { relabelPermissionCards } = await import("./permission");
+    relabelPermissionCards();
+    expect(pointerOf("d-g93f")!.querySelector(".perm-automode-btn")!.textContent).toBe("打开自动模式设置");
+  });
+});
