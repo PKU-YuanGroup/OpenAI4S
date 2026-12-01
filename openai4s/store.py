@@ -5021,7 +5021,12 @@ class Store:
         )
 
     def set_plan_step_status(
-        self, plan_id: str, step_id: str, status: str, note: str | None = None
+        self,
+        plan_id: str,
+        step_id: str,
+        status: str,
+        note: str | None = None,
+        result: str | None = None,
     ) -> dict | None:
         """Merge one step's status into the plan's ``step_status`` JSON.
 
@@ -5034,7 +5039,9 @@ class Store:
         different function. A caller that believed it would read `steps[i]
         ["status"]`, find nothing, and conclude no step had progressed.
         """
-        return self._plans.set_step_status(plan_id, step_id, status, note)
+        return self._plans.set_step_status(
+            plan_id, step_id, status, note, result=result
+        )
 
     def delete_plans_for_frame(self, frame_id: str) -> None:
         self._plans.delete_for_frame(frame_id)

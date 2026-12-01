@@ -56,7 +56,7 @@ vi.mock("../messages/scroll", () => ({ down: () => {} }));
 import { t } from "../../i18n/runtime";
 import { _openGen, currentId } from "../../stores/session";
 import { planPending, planPendingTurn, planReady, planStatus, running } from "../../stores/stream";
-import { discardPlan, renderPlanCard } from "./plan";
+import { discardPlan, renderPlanCard, updatePlanProgress } from "./plan";
 import { noteForStop, takeStopCarry, turnDone } from "./turn";
 
 function walk(node: FakeNode, found: FakeNode[] = []): FakeNode[] {
@@ -293,5 +293,29 @@ describe("what a Stop said outlives the turn's teardown", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("a step's one-line result (G-63)", () => {
+  beforeEach(() => {
+    (fake.host as unknown as FakeNode).children = [];
+    currentId.value = "f-plan";
+  });
+
+  it("is shown under the step it belongs to", () => {
+    const p = plan(["completed", "in_progress"]);
+    (p.steps[0] as Record<string, unknown>).result = "Rejection sets match statsmodels; r = 0.0001/0.4999";
+    renderPlanCard(p, "executing");
+    const lines = byClass(lastCard(), "pc-step-r");
+    expect(lines.map((line) => line.textContent)).toEqual([
+      "Rejection sets match statsmodels; r = 0.0001/0.4999",
+    ]);
+  });
+
+  it("a live progress event records the result on the plan", () => {
+    renderPlanCard(plan(["in_progress", "pending"]), "executing");
+    updatePlanProgress({ step_id: "s1", status: "completed", result: "FDR 0.049" });
+    const ready = planReady.value as { steps: Array<{ status?: string; result?: string }> };
+    expect(ready.steps[0]).toMatchObject({ status: "completed", result: "FDR 0.049" });
   });
 });

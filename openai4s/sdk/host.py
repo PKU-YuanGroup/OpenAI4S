@@ -1592,14 +1592,24 @@ class _Host:
         """Read the current session task list."""
         return self._call("todo_read", [])
 
-    def plan_update(self, step_id: str, status: str, note: str | None = None) -> dict:
+    def plan_update(
+        self,
+        step_id: str,
+        status: str,
+        note: str | None = None,
+        *,
+        result: str | None = None,
+    ) -> dict:
         """Tick a step of the APPROVED plan on the review card, live. Call this
         during auto-execution: `host.plan_update("s1", "in_progress")` when you
-        start a step and `host.plan_update("s1", "completed")` once its
-        deliverables exist. status ∈ pending|in_progress|completed|failed|skipped.
+        start a step and `host.plan_update("s1", "completed", result="...")`
+        once its deliverables exist, with a one-line result (the key numbers
+        or finding) shown under the step.
+        status ∈ pending|in_progress|completed|failed|skipped.
         """
         return self._call(
-            "plan_update", [{"step_id": step_id, "status": status, "note": note}]
+            "plan_update",
+            [{"step_id": step_id, "status": status, "note": note, "result": result}],
         )
 
     def plan_read(self) -> dict:

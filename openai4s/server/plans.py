@@ -407,9 +407,11 @@ class PlanService:
                 '"in_progress") (this marks the step as in progress on the plan '
                 "card).\n"
                 "2. Once every deliverable file listed for the step is written, "
-                'call host.plan_update("<step_id>", "completed"). If a step '
-                'genuinely cannot be completed, call host.plan_update("<step_id>", '
-                '"failed", note="reason") and continue with the next step.\n'
+                'call host.plan_update("<step_id>", "completed"), adding '
+                'result="<one line with the key numbers or finding>" as a keyword '
+                "argument; it is shown under the step. If a step genuinely cannot "
+                'be completed, call host.plan_update("<step_id>", "failed", '
+                'note="reason") and continue with the next step.\n'
                 "3. Work through the steps in order, writing each step's result "
                 "files to the working directory (they become artifacts "
                 "automatically).\n"
@@ -427,7 +429,9 @@ class PlanService:
             '1. 每开始一个步骤前，先调用 host.plan_update("<step_id>", '
             '"in_progress")（这会把计划卡上的该步标记为进行中）。\n'
             "2. 该步骤列出的产物文件全部写好后，调用 "
-            'host.plan_update("<step_id>", "completed")。若某步确实无法完成，'
+            'host.plan_update("<step_id>", "completed")，并用关键字参数 '
+            'result="<一行关键数字或结论>" 写明结果（显示在该步骤下方）。'
+            "若某步确实无法完成，"
             '调用 host.plan_update("<step_id>", "failed", note="原因") 后继续下一步。\n'
             "3. 按顺序逐步推进，把每一步的结果文件写到工作目录（会自动成为产物）。\n"
             "4. 严格遵守我在原始任务中提出的所有约束（例如：最终总结里不要对大于约 "
@@ -542,9 +546,11 @@ class PlanService:
                 '1. Before starting each step, call host.plan_update("<step_id>", '
                 '"in_progress").\n'
                 "2. Once every deliverable file listed for the step is written, "
-                'call host.plan_update("<step_id>", "completed"). If a step '
-                'genuinely cannot be completed, call host.plan_update("<step_id>", '
-                '"failed", note="reason") and continue with the next step.\n'
+                'call host.plan_update("<step_id>", "completed"), adding '
+                'result="<one line with the key numbers or finding>" as a keyword '
+                "argument; it is shown under the step. If a step genuinely cannot "
+                'be completed, call host.plan_update("<step_id>", "failed", '
+                'note="reason") and continue with the next step.\n'
                 "3. Only work on the steps listed above; do not re-run steps that "
                 "already have a conclusion.\n"
                 "4. Strictly follow every constraint from my original task.\n"
@@ -568,7 +574,9 @@ class PlanService:
             '1. 每开始一个步骤前，先调用 host.plan_update("<step_id>", '
             '"in_progress")。\n'
             "2. 该步骤列出的产物文件全部写好后，调用 "
-            'host.plan_update("<step_id>", "completed")。若某步确实无法完成，'
+            'host.plan_update("<step_id>", "completed")，并用关键字参数 '
+            'result="<一行关键数字或结论>" 写明结果（显示在该步骤下方）。'
+            "若某步确实无法完成，"
             '调用 host.plan_update("<step_id>", "failed", note="原因") 后继续下一步。\n'
             "3. 只推进上面列出的步骤；已有结论的步骤不要重跑。\n"
             "4. 严格遵守我在原始任务中提出的所有约束。\n"
@@ -1046,11 +1054,11 @@ def public_plan(plan: dict[str, Any] | None) -> dict[str, Any] | None:
     steps = []
     for step in plan.get("steps") or []:
         public_step = dict(step)
-        public_step["status"] = (
-            (step_status.get(step.get("id")) or {}).get("status")
-            or step.get("status")
-            or "pending"
-        )
+        live = step_status.get(step.get("id")) or {}
+        public_step["status"] = live.get("status") or step.get("status") or "pending"
+        # G-63: the step's one-line result, shown under it.
+        if isinstance(live.get("result"), str) and live["result"]:
+            public_step["result"] = live["result"]
         steps.append(public_step)
     return {
         "plan_id": plan.get("plan_id"),

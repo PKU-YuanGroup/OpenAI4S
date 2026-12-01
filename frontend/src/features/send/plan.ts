@@ -6,6 +6,7 @@
  * POST so a terminal event that beats the 202 cannot be revived by the await.
  */
 
+import "./plan.css";
 import { LANG, t, tOptional } from "../../i18n/runtime";
 import { turnDone } from "./turn";
 import { _openGen, currentId } from "../../stores/session";
@@ -152,6 +153,8 @@ type PlanStep = {
   detail?: string;
   status?: string;
   deliverables?: unknown[];
+  /** G-63: one line on what the step found, shown under it. */
+  result?: string;
 };
 
 type Plan = {
@@ -222,6 +225,7 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
       el("div", "pc-step-t", i + 1 + ". " + (s.title || s.content || t("plan.step.default"))),
     );
     if (s.detail) body.appendChild(el("div", "pc-step-d", s.detail));
+    if (typeof s.result === "string" && s.result) body.appendChild(el("div", "pc-step-r", s.result));
     if ((s.deliverables || []).length) {
       const chips = el("div", "pc-chips");
       (s.deliverables || []).forEach((d) => {
@@ -293,9 +297,13 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
 
 export function updatePlanProgress(m: Record<string, unknown>): void {
   const ready = planReady.value as Plan | null;
+  const result = typeof m.result === "string" && m.result ? m.result : "";
   if (ready) {
     const s = (ready.steps || []).find((x) => x.id === m.step_id);
-    if (s) s.status = String(m.status || s.status);
+    if (s) {
+      s.status = String(m.status || s.status);
+      if (result) s.result = result;
+    }
   }
   const card = $("#plan-card-live");
   if (!card) return;
@@ -307,6 +315,7 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
     (row as HTMLElement).className = "pc-step " + (m.status || "pending");
     const chk = (row as HTMLElement).querySelector(".pc-check");
     if (chk) chk.innerHTML = icon(planStepIcon(m.status), 15);
+    if (result) showStepResult(row as HTMLElement, result);
   }
   const foot = card.querySelector(".pc-status.executing");
   if (foot && ready) {
@@ -315,6 +324,20 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
     foot.textContent = t("plan.status.executing", done, total);
   }
   down();
+}
+
+/** G-63: the step's one-line result under its title and detail, live. */
+function showStepResult(row: HTMLElement, result: string): void {
+  const body = row.querySelector(".pc-step-body");
+  if (!body) return;
+  let line = body.querySelector(".pc-step-r") as HTMLElement | null;
+  if (!line) {
+    line = el("div", "pc-step-r");
+    const chips = body.querySelector(".pc-chips");
+    if (chips) body.insertBefore(line, chips);
+    else body.appendChild(line);
+  }
+  line.textContent = result;
 }
 
 async function dispatchPlanTurn(

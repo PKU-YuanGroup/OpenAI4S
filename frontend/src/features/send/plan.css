@@ -1,0 +1,4 @@
+/* Plan card: feature-local additions to the `.plan-card` / `.pc-*` rules in style.css. */
+
+/* G-63: a step's one-line result, under its title and detail */
+.pc-step-r{margin-top:4px;font-size:12.5px;font-style:italic;line-height:1.45;color:var(--text-300);overflow-wrap:anywhere}

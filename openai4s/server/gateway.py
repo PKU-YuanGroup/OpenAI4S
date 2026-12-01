@@ -8127,6 +8127,8 @@ class SessionRunner:
                         "step_id": ev.get("step_id"),
                         "status": ev.get("status"),
                         "note": ev.get("note"),
+                        # G-63: the step's one-line result, shown under it.
+                        "result": ev.get("result"),
                     }
                 )
             except Exception:  # noqa: BLE001 — telemetry must never break a turn
