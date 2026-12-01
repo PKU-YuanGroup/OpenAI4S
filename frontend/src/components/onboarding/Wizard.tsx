@@ -38,7 +38,7 @@ import {
   type WizardState,
 } from "../../features/onboarding/machine";
 import type { OnboardingStatus } from "../../features/onboarding/status";
-import { displayProjectName } from "../../features/sessions/copy";
+import { displayProjectName, projectInstructionsCopy } from "../../features/sessions/copy";
 import { createProject, openProject } from "../../features/sessions/projects";
 import { loadProjects } from "../../features/sessions/load";
 import { projects } from "../../stores/session";
@@ -517,19 +517,23 @@ function PathStep({
   );
 }
 
-function ProjectStep({
+export function ProjectStep({
   busy,
   onOpen,
   onCreate,
 }: {
   busy: boolean;
   onOpen: (id: string) => void;
-  onCreate: (name: string) => void;
+  /** G-31: the optional description and instructions travel with the name. */
+  onCreate: (name: string, description: string, instructions: string) => void;
 }) {
   const [name, setName] = useState("");
   const [selected, setSelected] = useState("");
+  const [description, setDescription] = useState("");
+  const [instructions, setInstructions] = useState("");
   const list = projects.value as Array<{ project_id?: string; id?: string; name?: string }>;
-  const create = (typed: string) => onCreate(typed.trim() || t("palette.action.newProject"));
+  const create = (typed: string) =>
+    onCreate(typed.trim() || t("palette.action.newProject"), description.trim(), instructions.trim());
   return (
     <div class="onb-list">
       {list.length ? (
@@ -573,6 +577,35 @@ function ProjectStep({
         }}
         placeholder={t("projModal.name.placeholder")}
       />
+      {/* G-31: the dashboard's New Project dialog offers these two; the wizard
+          offered only the name. Optional, so they stay folded. */}
+      <details class="onb-more onb-project-more" data-onboarding-project-more="">
+        <summary>{projectInstructionsCopy("optional")}</summary>
+        <label class="skill-lbl" for="onb-project-desc">{t("skill.label.desc")}</label>
+        <textarea
+          id="onb-project-desc"
+          class="cust-input"
+          rows={2}
+          value={description}
+          disabled={busy}
+          onInput={(e) => setDescription((e.currentTarget as HTMLTextAreaElement).value)}
+          placeholder={t("projModal.desc.placeholder")}
+        />
+        <label class="skill-lbl" for="onb-project-instructions">{projectInstructionsCopy("label")}</label>
+        <textarea
+          id="onb-project-instructions"
+          class="cust-input"
+          rows={3}
+          value={instructions}
+          disabled={busy}
+          aria-describedby="onb-project-instructions-note"
+          onInput={(e) => setInstructions((e.currentTarget as HTMLTextAreaElement).value)}
+          placeholder={projectInstructionsCopy("placeholder")}
+        />
+        <div id="onb-project-instructions-note" class="ds onb-field-note">
+          {projectInstructionsCopy("note")}
+        </div>
+      </details>
       <button
         type="button"
         class="solid-btn"
@@ -973,14 +1006,14 @@ export function WizardHost() {
     }
   };
 
-  const onCreateProject = async (name: string) => {
+  const onCreateProject = async (name: string, description = "", instructions = "") => {
     if (!name) {
       dispatch({ type: "fail", message: ot("onboarding.project.needName"), requestId: "" });
       return;
     }
     setBusy(true);
     try {
-      await createProject(name, "", "");
+      await createProject(name, description, instructions);
       dispatch({ type: "markProjectOpened" });
       await onFinish();
     } catch (error) {
@@ -1115,7 +1148,9 @@ export function WizardHost() {
               <ProjectStep
                 busy={busy}
                 onOpen={(id) => void onOpenProject(id)}
-                onCreate={(name) => void onCreateProject(name)}
+                onCreate={(name, description, instructions) =>
+                  void onCreateProject(name, description, instructions)
+                }
               />
             ) : null}
           </>

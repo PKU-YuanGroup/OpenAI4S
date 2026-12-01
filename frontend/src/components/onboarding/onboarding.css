@@ -352,3 +352,21 @@
 #onboarding .onb-refresh-state.error {
   color: var(--danger, #c64545);
 }
+/* G-31: the project step's optional description and instructions, folded. */
+#onboarding .onb-project-more > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-300, inherit);
+}
+#onboarding .onb-project-more > summary:focus-visible {
+  outline: 2px solid var(--focus, var(--text-000, #141413));
+  outline-offset: 2px;
+}
+#onboarding .onb-project-more textarea {
+  display: block;
+  margin: 4px 0 8px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
