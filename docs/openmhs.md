@@ -16,7 +16,7 @@ openai4s serve                               # open the Lab tab beside the Noteb
 ```
 
 `--recursive` fetches the `third_party/OpenMHS` submodule, pinned to OpenMHS
-commit `2c33ce270f3d2e7bb24227bdfa47e7ad040e5f63`, the commit this version is
+commit `4bdd6ac7331e5f73ab6016950a4a86ba31bace3c`, the commit this version is
 tested with. OpenAI4S finds it on its own: no `PYTHONPATH`, no settings file to
 write. `openai4s lab add` installs the device on its fake backend, starts the
 lab (three built-in demo devices plus what you added), registers the connectors.
@@ -26,7 +26,7 @@ Already cloned without `--recursive`? Run `git submodule update --init third_par
 Installed OpenAI4S with `pip`? `openai4s lab setup` downloads that same commit
 into `~/.openai4s/openmhs` (or the Lab panel's **Set up OpenMHS** button does
 it): about 35 MB to download, about 150 MB on disk. Without git, download
-<https://github.com/PKU-YuanGroup/OpenMHS/archive/2c33ce270f3d2e7bb24227bdfa47e7ad040e5f63.tar.gz>,
+<https://github.com/PKU-YuanGroup/OpenMHS/archive/4bdd6ac7331e5f73ab6016950a4a86ba31bace3c.tar.gz>,
 unpack it, and point `OPENAI4S_OPENMHS` at that directory. No other `lab`
 command downloads it silently: `search`, `show`, `add` and `up` ask first on a
 terminal, refuse in a script, and download only with `--yes`. In the workbench
