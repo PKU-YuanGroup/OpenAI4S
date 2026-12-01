@@ -22,7 +22,8 @@ F-19 Customize 领域逻辑。Tab 状态机、定时器租约（unmount 清掉�
 | [`host.ts`](host.ts) | 经 `isReady` 调用 `hint` / `openViewer`；直接 re-export `models.ts` 里真正的 `loadModels`（不经 window 桥）；`effProject`，以及供渲染使用的 `customizeProject`（它的 computed，只在项目变化时通知）。 |
 | [`index.ts`](index.ts) | `installCustomize` / `bootCustomize` 与对外 re-export。`window.openCust` / `custTab` 先加载并挂载设置 UI（`ensureCustomizeMounted` / `openCustomize`）；加载失败会提示，下次打开时重试。 |
 | [`layout.ts`](layout.ts) | `os-layout` 密度。`setLayout` / `applyLayout`。 |
-| [`memory.ts`](memory.ts) | Memory 作用域 id 与名称。绝不发送字面 `"default"`。 每种类型都有名称和一句用途说明（`memoryBlockLabel`、`memoryBlockHint`）；`memoryAppliedText` 说明新会话会带上几条记忆，省略/继承/被取代的数量只在不为零时才写出（M-81）。 |
+| [`memory.ts`](memory.ts) | Memory 作用域 id 与名称。绝不发送字面 `"default"`。 每种类型都有名称和一句用途说明（`memoryBlockLabel`、`memoryBlockHint`）；`memoryAppliedText` 说明新会话会带上几条记忆，省略/继承/被取代的数量只在不为零时才写出（M-81）。 G-125：来源标签（`memorySourceLabel`）、搜索过滤（`filterMemories`）以及页面文案（`memoryPageT`：自动记忆、搜索、全部清空）。 |
+| [`memory-page.test.ts`](memory-page.test.ts) | G-125：每条记忆标出写入者（较早的行不标），搜索保留包含全部关键词（不分大小写）的行，“全部清空”的确认写明删除多少条且无法撤销。 |
 | [`notebook-sync.ts`](notebook-sync.ts) | SYNC-27：守护进程级的 Notebook 手动单元开关。`announceNotebookSwitch` 立刻通知同一浏览器的其他窗口（BroadcastChannel）；`watchNotebookSwitch`（由 `bootCustomize` 启动）在窗口回到前台时重新读取开关，只有与当前 Notebook 显示不一致时才刷新它（`recheckNotebookSwitch`）。Notebook 模块按需加载。 |
 | [`notebook-sync.test.ts`](notebook-sync.test.ts) | 开关与 Notebook 显示不一致时会让它重新读取；一致或读取失败时什么都不变；变更会发给其他窗口。 |
 | [`permissions.ts`](permissions.ts) | 设置 → 权限 的文案（`permT`）：每个工具名一句说明（`toolDescription`），以及 `globalRulesSummary`——从规则本身读出全局规则的实际效果（读取 / 写入 / 联网 / 装包 / 后台命令 / 连接器 / 技能）。`groupRules` / `groupDecision` 把一个作用域的规则归入设置页的类别并说明每类的实际效果（PERM-3）；`installRule` 与服务端「装包每次询问」的判断一致（PERM-1）。 |

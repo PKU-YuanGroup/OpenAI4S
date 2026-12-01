@@ -3955,7 +3955,10 @@ class HostDispatcher:
             pass
         try:
             rec = self.store.add_memory(
-                content=content, block=spec.get("block") or "general", project_id=pid
+                content=content,
+                block=spec.get("block") or "general",
+                project_id=pid,
+                source="agent",  # G-125: labelled as the agent's
             )
         except MemoryLimitError as error:
             # Soft-fail, so the cell gets a RuntimeError it can act on. Letting

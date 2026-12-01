@@ -1147,9 +1147,13 @@ kept is the tail; `output` is prefixed with a notice when anything was dropped.
 
 | Method & path | Behavior |
 | --- | --- |
-| `GET /memory/enabled` | `{"enabled":bool,"override":null}`. |
+| `GET /memory/enabled` | `{"enabled":bool,"override":null}`. G-125: on unless it was turned off (`memory_enabled` absent means on). |
 | `PUT|PATCH|POST /memory/enabled` | Body `{enabled}` → `{"enabled"}`. |
-| `GET /memory?project_id=` | `{"enabled","memories":[…]}` (`project_id` defaults to `all`). |
+| `GET /memory/auto` | G-125: automatic capture for the caller — `{"enabled","switch","server_off","calls_today","daily_cap"}`. After a completed turn at most one metered model call reads the user's message (never the answer, a file or tool output) and saves up to three short durable preferences/facts labelled `auto`; credential-shaped lines and repeats are dropped; at most `daily_cap` calls a day. `OPENAI4S_MEMORY_AUTO_CAPTURE=0` turns it off for the server. In team mode the switch and allowance are the person's own and captures land in the session's project. |
+| `PUT /memory/auto` | G-125: `{"enabled":bool}` sets the caller's capture switch → the GET body; a non-boolean is `400`. |
+| `GET /memory/search?project_id=&q=` | G-125 / G-126: the scope's effective memories holding every word of `q`, ranked, at most 20 → `{"query","memories":[…]}`. `project_id` is required (`400 memory_scope_required`). |
+| `POST /memory/clear` | G-125: `{"project_id": scope, "confirm": true}` deletes every memory in the scope (`all` for every scope) → `{"deleted":n,"project_id"}`. Without `"confirm": true` it is `400 memory_clear_unconfirmed` and nothing is deleted. Rows are deleted, not hidden. |
+| `GET /memory?project_id=` | `{"enabled","memories":[…]}` (`project_id` defaults to `all`). G-125: each row carries `source` — `user`, `agent` (`host.remember`), `auto`, or `null` for a row saved before sources were recorded (the source is the id's prefix, so no migration). |
 | `POST /memory` | Body `{content,block?("general"),project_id?}` → memory row. |
 | `GET /memory/categories?project_id=` | `{"categories":[…]}`. |
 | `GET /memory/context?project_id=` | `{"context":"- …\n- …"}`. |

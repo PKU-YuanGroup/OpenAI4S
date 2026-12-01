@@ -83,6 +83,38 @@ def _block_of(row: dict) -> str:
     return str(row.get("block") or "general")
 
 
+#: G-125: who wrote a memory -- the person on the Memory page, the agent
+#: (`host.remember`), or the automatic capture after a turn.
+MEMORY_SOURCES = ("user", "agent", "auto")
+
+#: The source travels in the id's prefix rather than a new column: it is
+#: fixed at write time, needs no migration, and a row written before sources
+#: were recorded (``mem_<hex>``) honestly has none.
+_SOURCE_PREFIX = {"user": "mem_u_", "agent": "mem_g_", "auto": "mem_a_"}
+
+
+def source_of(memory_id: str) -> str | None:
+    """The source a memory id records, or ``None`` for an older row."""
+
+    text = str(memory_id or "")
+    for source, prefix in _SOURCE_PREFIX.items():
+        if text.startswith(prefix):
+            return source
+    return None
+
+
+def _with_source(row: dict) -> dict:
+    return {**row, "source": source_of(row.get("memory_id", ""))}
+
+
+#: The most rows a memory search returns.
+MAX_SEARCH_RESULTS = 20
+
+
+def _terms(query: str) -> list[str]:
+    return [term for term in str(query or "").casefold().split() if term]
+
+
 class MemoryRepository:
     """CRUD and category projections for the ``memories`` table."""
 
@@ -103,6 +135,7 @@ class MemoryRepository:
         content: str,
         block: str = "general",
         project_id: str = "default",
+        source: str = "user",
     ) -> dict:
         """Insert one memory, or refuse before inserting anything.
 
@@ -132,8 +165,12 @@ class MemoryRepository:
                 "remember where it is",
                 code="memory_too_long",
             )
+        if source not in _SOURCE_PREFIX:
+            raise MemoryLimitError(
+                f"unknown memory source {source!r}", code="memory_source_invalid"
+            )
         now = self._clock_ms()
-        memory_id = f"mem_{uuid.uuid4().hex[:12]}"
+        memory_id = f"{_SOURCE_PREFIX[source]}{uuid.uuid4().hex[:12]}"
         cutoff = now - RETENTION_MS
         with self._lock:
             counts = self._connection.execute(
@@ -182,6 +219,7 @@ class MemoryRepository:
             "content": text,
             "created_at": now,
             "updated_at": None,
+            "source": source,
         }
 
     def list(
@@ -313,14 +351,16 @@ class MemoryRepository:
             ).fetchone()
         if row is None:  # pragma: no cover - deleted between UPDATE and SELECT
             return None
-        return {
-            "memory_id": row["memory_id"],
-            "project_id": row["project_id"],
-            "block": row["block"],
-            "content": row["content"],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-        }
+        return _with_source(
+            {
+                "memory_id": row["memory_id"],
+                "project_id": row["project_id"],
+                "block": row["block"],
+                "content": row["content"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+        )
 
     def delete(self, memory_id: str, project_id: str | None = None) -> bool:
         """Delete one memory *from a named scope*; True when a row went.
@@ -382,16 +422,71 @@ class MemoryRepository:
         with self._lock:
             rows = self._connection.execute(sql, params).fetchall()
         return [
-            {
-                "memory_id": row["memory_id"],
-                "project_id": row["project_id"],
-                "block": row["block"],
-                "content": row["content"],
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-            }
+            _with_source(
+                {
+                    "memory_id": row["memory_id"],
+                    "project_id": row["project_id"],
+                    "block": row["block"],
+                    "content": row["content"],
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                }
+            )
             for row in rows
         ]
 
+    def search(
+        self,
+        project_id: str | None,
+        query: str,
+        *,
+        limit: int = MAX_SEARCH_RESULTS,
+    ) -> list[dict]:
+        """The effective memories of a scope that match every word of ``query``.
 
-__all__ = ["ALL_PROJECTS", "GLOBAL_SCOPE", "MemoryLimitError", "MemoryRepository"]
+        G-125 / G-126: the Memory page's search and the agent's
+        ``memory_search`` read the same thing -- what a prompt in that scope
+        would carry -- ranked by how often the words occur, capped at
+        ``MAX_SEARCH_RESULTS``. An empty query matches nothing.
+        """
+        terms = _terms(query)
+        if not terms:
+            return []
+        cap = max(1, min(int(limit or MAX_SEARCH_RESULTS), MAX_SEARCH_RESULTS))
+        scored: list[tuple[int, int, dict]] = []
+        for index, row in enumerate(self.resolve(project_id)["memories"]):
+            text = f"{row.get('content') or ''} {row.get('block') or ''}".casefold()
+            if all(term in text for term in terms):
+                hits = sum(text.count(term) for term in terms)
+                scored.append((-hits, index, row))
+        scored.sort(key=lambda item: (item[0], item[1]))
+        return [row for _hits, _index, row in scored[:cap]]
+
+    def clear(self, project_id: str | None) -> int:
+        """Delete every memory in a scope; the number deleted.
+
+        G-125: a real ``DELETE``, not a hide. ``ALL_PROJECTS`` clears every
+        scope, which is what the Memory page's "Clear all" over the
+        all-projects view asks for after its confirmation step.
+        """
+        scope = _scope(project_id)
+        with self._lock:
+            if scope == ALL_PROJECTS:
+                cursor = self._connection.execute("DELETE FROM memories")
+            else:
+                cursor = self._connection.execute(
+                    "DELETE FROM memories WHERE project_id=?", (scope,)
+                )
+            self._connection.commit()
+            return int(cursor.rowcount or 0)
+
+
+__all__ = [
+    "ALL_PROJECTS",
+    "GLOBAL_SCOPE",
+    "MAX_SEARCH_RESULTS",
+    "MEMORY_SOURCES",
+    "MemoryLimitError",
+    "MemoryRepository",
+    "source_of",
+]

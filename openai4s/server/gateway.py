@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse
 
-from openai4s import datapro, execution_principal, memory_budget
+from openai4s import datapro, execution_principal, memory_budget, memory_prefs
 from openai4s.agent.actions import NO_NATIVE_COMPLETION_NUDGE
 from openai4s.agent.engine import AgentEngine
 from openai4s.agent.finalize import with_finalize_response
@@ -123,6 +123,7 @@ from openai4s.server import (
     governance_routes,
     kernel_routes,
     local_auth,
+    memory_routes,
     mhs_lab_routes,
     network_routes,
     onboarding_routes,
@@ -212,6 +213,7 @@ from openai4s.server.execution_coordinator import (
 )
 from openai4s.server.execution_views import ExecutionViewService
 from openai4s.server.global_views import GlobalResearchViewService
+from openai4s.server.memory_capture import MemoryAutoCapture
 from openai4s.server.model_discovery import LocalModelDiscoveryService
 from openai4s.server.model_profiles import (
     CREDENTIAL_SCOPE_MISMATCH as _CREDENTIAL_SCOPE_MISMATCH,
@@ -3258,6 +3260,24 @@ class SessionRunner:
                 if root_frame_id
                 else None
             ),
+        )
+        # G-125: post-turn memory capture, metered like a title call.
+        self.memory_capture = MemoryAutoCapture(
+            store=lambda: self.store,
+            chat_call=lambda messages, llm_cfg, **kwargs: chat(
+                messages, llm_cfg, **kwargs
+            ),
+            usage_sink=lambda root_frame_id, usage: (
+                record_session_llm_usage(
+                    self.store,
+                    root_frame_id,
+                    usage,
+                    unmeasured_kind="llm_overhead_unmeasured",
+                )
+                if root_frame_id
+                else None
+            ),
+            team_mode=lambda: bool(getattr(self.cfg, "team_mode", False)),
         )
         self.cells = CellExecutionService(
             CellExecutionPorts(
@@ -6352,7 +6372,7 @@ class SessionRunner:
         # long-term memory: inject saved memory blocks when the feature is on
         st.memories_applied = []
         try:
-            if self.store.get_setting("memory_enabled", "0") == "1":
+            if memory_prefs.memory_enabled(self.store):  # G-125: on by default
                 # This session's project plus the global tier it inherits, and
                 # never every project. `or "all"` here meant a session with a
                 # falsy project_id seeded its system prompt with the whole
@@ -12633,6 +12653,11 @@ class SessionRunner:
                 self.titles.regenerate_after_turn(
                     root_frame_id, lambda: self._llm_cfg(st)
                 )
+                # G-125: at most one metered call that keeps durable
+                # preferences from the user's message (background, bounded).
+                self.memory_capture.after_turn(
+                    root_frame_id, st.project_id, user_text, lambda: self._llm_cfg(st)
+                )
             if status in {"failed", "blocked_by_guardian"}:
                 # While the lease is still held. A turn that fails inside this
                 # method returns normally -- the handler above caught the
@@ -14745,7 +14770,7 @@ from openai4s.egress import EGRESS_GROUPS as _NETWORK_GROUPS
 
 
 def _memory_enabled(store) -> bool:
-    return store.get_setting("memory_enabled", "0") == "1"
+    return memory_prefs.memory_enabled(store)  # G-125: on unless turned off
 
 
 def _memory_scope(store, raw: Any) -> str:
@@ -17901,6 +17926,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # Settings -> Connectors: built-in science sources (G-115).
             if connector_routes.handle(self, method, sub, store):
+                return
+            # Settings -> Memory: capture switch, search, clear-all (G-125).
+            if memory_routes.handle(self, method, sub, q, store):
                 return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return
@@ -22073,7 +22101,14 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # will work"; it would not have, and the shape of the reply said it
             # would. Reserved names 404 like any unknown path.
             m = re.fullmatch(r"/memory/([^/]+)", sub)
-            if m and m.group(1) in ("categories", "context", "enabled"):
+            if m and m.group(1) in (
+                "categories",
+                "context",
+                "enabled",
+                "auto",
+                "search",
+                "clear",
+            ):
                 m = None
             if m and method == "PATCH":
                 # Scoped exactly like the DELETE below, and for the same

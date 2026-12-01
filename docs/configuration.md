@@ -316,6 +316,13 @@ the example analysis* when a session list is empty, and the button posts
 should come up pre-populated. Either way the seed runs at most once — the two
 paths share one seeder.
 
+`OPENAI4S_MEMORY_AUTO_CAPTURE` (unset) — set to `0` to turn automatic memory
+capture off for the whole server (G-125). Memory itself is on unless someone
+switches it off in Settings → Memory; automatic capture is on unless the person
+(or this variable) turns it off. After a completed turn it makes at most one
+small metered model call on the user's message, saves up to three short
+durable preferences or facts labelled `auto`, and stops at 20 calls a day.
+
 `OPENAI4S_DEMO_CONNECTOR` (`0`) — set to `1` to offer the bundled demo MCP
 server (`example`: echo / now / calc / random_int) in Settings → Connectors and
 seed it at startup. It is a developer affordance, so a user's Connectors page

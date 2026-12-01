@@ -21,8 +21,8 @@ F-19 Customize 模态。十一个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`UpdateCheck.test.tsx`](UpdateCheck.test.tsx) | Vitest（HTTP 替身）：挂载只发一次本地 GET、无 POST；两个按钮分别恰发一次 `{refresh:false}` / `{refresh:true}`；双击只发一次 POST；429 显示有界等待；`unknown` 显示原因与上次答案；`admin_only` 拒绝后隐藏按钮；畸形载荷降级为「无法读取」；refusal 命令可复制且不存在安装/下载/重启动作；卸载后到达的答复被丢弃。 |
 | [`DiagnosticsTab.tsx`](DiagnosticsTab.tsx) | 被动安全姿态、显式检查、脱敏支持包下载。位于「诊断与更新」页，在更新一行上方。安全姿态按 `security.resolved` 用文字说明（沙箱模式、后端与自检、网络出口、凭证存储），原始环境变量放在次要的一行（SET-3）。 |
 | [`DiagnosticsTab.test.tsx`](DiagnosticsTab.test.tsx) | 页面加载只发一次 status GET；检查与下载包要等点击；请求 id 在纯 http 下也能复制，没复制成功时如实提示。中英文的已解析安全姿态行，以及其下的环境变量行。 |
-| [`MemoryTab.tsx`](MemoryTab.tsx) | Memory 开关 / 添加 / 编辑 / 删除，作用域显式发送。团队成员看到的开关是锁定的并写明原因，也没有「所有项目」作用域。 类型按名称列出并附一句用途说明，上下文一行说明新会话会带上什么（M-81）。 |
-| [`MemoryTab.test.tsx`](MemoryTab.test.tsx) | 首次读取同时请求四项数据；写入进行中无论按几次保存，只添加一条记忆。 |
+| [`MemoryTab.tsx`](MemoryTab.tsx) | Memory 开关 / 添加 / 编辑 / 删除，作用域显式发送。团队成员看到的开关是锁定的并写明原因，也没有「所有项目」作用域。 类型按名称列出并附一句用途说明，上下文一行说明新会话会带上什么（M-81）。 G-125：自动记忆开关及每日额度说明、对已加载记忆的搜索框、每行的来源标签（你 / 智能体 / 自动），以及带页面内确认的“全部清空”——确认里写明删除多少条且无法撤销。 |
+| [`MemoryTab.test.tsx`](MemoryTab.test.tsx) | 首次读取同时请求四项数据；写入进行中无论按几次保存，只添加一条记忆。 G-125：首次读取时也会请求自动记忆开关。 |
 | [`ModelsTab.tsx`](ModelsTab.tsx) | 添加表单的「模型」输入框可以用「获取模型列表」（`POST /model-profiles/discover`，与向导同一个列表）给出候选，也仍可填写任意 id。配置档、本机扫描、probe、capability-receipt badge。没有激活的配置档时，把 `GET /config/llm` 的在用模型（环境变量或已保存设置）显示为当前行。团队成员只能查看列表（没有添加表单、key 输入框、服务商面板、本机扫描和行内操作，也不显示接口地址），并会看到自己的 key 该放在哪里。 |
 | [`ModelsTab.test.tsx`](ModelsTab.test.tsx) | 只靠 `.env` 配置、没有配置档的安装会显示在用模型，而不是「还没有配置模型」；已有激活配置档时不重复加行；读不到配置也不遮住配置档列表；靠环境变量密钥运行的配置档标成「密钥来自环境变量」，而不是「无密钥」；写入进行中无论按几次添加，本机模型只添加一次；新增、删除配置档或添加本机模型后，重新读取输入框旁 `#model-select` 的列表。NV-05：从失败轮次的「打开模型设置」进入时，这一页只读取本机设置（只发 GET，不 probe，不获取模型列表）。 |
 | [`NestedEditor.tsx`](NestedEditor.tsx) | Skill / specialist / connector / job 输出覆盖层。编辑表单要等第一次读取成功后才能保存。由「另存为技能」预填的 Skill 会把会话执行过的步骤列成复选框，勾选会重建正文，直到正文被手动修改（M-84）。 |
@@ -33,6 +33,7 @@ F-19 Customize 模态。十一个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`network-settings.css`](network-settings.css) | 网络页 `LearnMore` 折叠块的功能内样式（G-86）：可用键盘访问的摘要行，带可见的焦点框。 |
 | [`skills-tab.css`](skills-tab.css) | 技能页的功能内样式（VM 车道）：技能显示名旁边的 id（G-122）。 G-119/G-120：带数量的分组标题，以及可见的焦点框。 |
 | [`connectors-tab.css`](connectors-tab.css) | 连接器页的功能内样式（VM 车道）：同步来的目录条目将运行的命令，用等宽字并允许换行，长命令不会撑宽页面（G-117）。 |
+| [`memory-tab.css`](memory-tab.css) | 记忆页的功能内样式（VM 车道）：搜索框和页面内的“全部清空”确认（G-125）。 |
 | [`specialists-tab.css`](specialists-tab.css) | 专家页的功能内样式（VM 车道）：内置角色的“详情”折叠块（G-127），可用键盘访问，带可见焦点框。 |
 | [`NetworkSettings.test.tsx`](NetworkSettings.test.tsx) | G-26：三个输入框及其已存值、标签和优先的服务器变量；一次 PUT 发送去掉首尾空白的值；带凭据的地址得到“凭据该放哪里”的提示；团队成员只读；响应里没有 `install` 时按空值处理。G-96：联系邮箱输入框旁写明发送范围，保存去掉首尾空白的地址，团队成员只读。G-87：读取分类及其主机；一个开关只写自己的分类；团队成员锁定；`ask` 模式有名称和说明。G-86：每种模式只说一句话，其余放在默认折叠的 `LearnMore` 里。 |
 | [`PermissionsTab.tsx`](PermissionsTab.tsx) | 按作用域的审批规则。没有打开会话时读取 `GET /permissions`，只列出全局规则。每条规则写明工具的用途，标题下的摘要从全局规则读出。规则的决定是乐观更新，服务端拒绝时回到原值。团队成员看到全局规则被锁定、「恢复默认」不可用，并各自写明原因。PERM-3：每个作用域的规则按类别（读文件、写文件、联网、装包与环境……）分成可折叠的组，组标题写明这些规则的实际效果（全部允许 / 需要批准 / 全部拒绝 / 混合），工具名和模式在组内。PERM-1：装包规则不能设为允许，添加规则的表单会说明原因。 |
