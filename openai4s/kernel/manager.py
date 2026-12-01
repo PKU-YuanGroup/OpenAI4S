@@ -31,6 +31,7 @@ from openai4s.kernel.sink_drain import CAP_BYTES as _SINK_CAP
 from openai4s.kernel.sink_drain import SinkCapture, SinkDirectory
 from openai4s.kernel.transport import KernelTransport, PipeTransport
 from openai4s.observability import kernel_event as _kernel_event
+from openai4s.security.egress_proxy import owner_frame_scope
 from openai4s.security.sandbox import (
     KernelReadIsolation,
     KernelSandbox,
@@ -285,7 +286,12 @@ class Kernel:
                 _kernel_runtime_read_roots(self.python, self.argv, self.env_root)
             )
         self._sandbox = sandbox or create_kernel_sandbox(
-            self.cwd, read_isolation=read_isolation
+            self.cwd,
+            read_isolation=read_isolation,
+            # G-76: a local worker may reach the Host egress proxy; the
+            # sandbox decides whether it gets it. A remote worker never does.
+            egress_proxy=self.transport_factory is None,
+            egress_scope=owner_frame_scope(self),
         )
         # Exactly one host thread may write a request and consume worker frames
         # at a time.  ``inspect_variables`` deliberately acquires this lock

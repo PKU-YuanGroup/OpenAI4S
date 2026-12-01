@@ -1467,7 +1467,7 @@ def test_kernel_composes_source_and_interpreter_runtime_exceptions(
         def close(self):
             pass
 
-    def create(_workspace, *, read_isolation):
+    def create(_workspace, *, read_isolation, **_egress_proxy_options):
         captured["policy"] = read_isolation
         return FakeSandbox()
 

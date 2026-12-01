@@ -157,6 +157,14 @@ _DECLARED: dict[str, str] = {
         "with OPENAI4S_NO_BOOTSTRAP=1). The bytes are SHA-256-checked against "
         "a pinned table and size-capped before they are made executable."
     ),
+    "openai4s/security/egress_proxy.py": (
+        "G-76: the loopback forward proxy that is a sandboxed Cell's only "
+        "network path. It serves only a kernel's own token, only ports 80 and "
+        "443, only hosts on the egress allowlist (enabled categories plus "
+        "request_network_access grants; never in off mode), resolves each "
+        "allowed host once, refuses any non-public answer, and dials an "
+        "address from that same answer. No redirect is followed."
+    ),
 }
 
 
@@ -257,8 +265,15 @@ def test_the_surface_is_small_enough_to_review():
     SigV4-signed PUT of a verified Artifact version to the S3-compatible
     endpoint an operator configured. Both run `egress.check_url` first and
     never echo a credential.
+
+    It grew from nineteen for `security/egress_proxy.py` (G-76): the one path
+    through the kernel sandbox. It is unlike every other entry in that the
+    destination comes from a Cell, so it holds every destination to the egress
+    allowlist itself -- per kernel token, ports 80/443 only, one resolution
+    whose every answer must be public, the connection made to that answer,
+    no redirect followed -- and it is never handed to a kernel in off mode.
     """
-    assert len(_DECLARED) <= 19
+    assert len(_DECLARED) <= 20
 
 
 def test_the_scan_finds_a_planted_call():

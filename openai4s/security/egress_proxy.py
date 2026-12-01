@@ -916,6 +916,27 @@ def issue_lease(*, scope: Callable[[], str | None] | None = None) -> ProxyLease:
     return shared_proxy().issue(scope=scope)
 
 
+def owner_frame_scope(owner: Any) -> Callable[[], str | None]:
+    """The session a kernel serves, read late through its dispatcher.
+
+    A weak reference, so a lease never keeps its kernel alive. The CLI sets
+    ``dispatcher.frame_id`` after the kernel exists, which is why this is a
+    callable rather than a value.
+    """
+
+    import weakref
+
+    ref = weakref.ref(owner)
+
+    def scope() -> str | None:
+        kernel = ref()
+        dispatcher = getattr(kernel, "dispatcher", None) if kernel is not None else None
+        value = getattr(dispatcher, "frame_id", None)
+        return str(value) if value else None
+
+    return scope
+
+
 def proxy_environment(lease: ProxyLease | None) -> dict[str, str]:
     """The variables a worker and its children need to use ``lease``.
 
@@ -948,7 +969,7 @@ def reachable_summary() -> dict[str, Any]:
     }
 
 
-def _team_mode() -> bool:
+def team_mode() -> bool:
     try:
         from openai4s.execution_principal import team_mode_active
 
@@ -986,7 +1007,7 @@ def expected_cell_network(posture: Mapping[str, Any] | None = None) -> dict[str,
         return {"state": "none", "reason": "egress_off"}
     if _network_disabled():
         return {"state": "none", "reason": "network_disabled"}
-    if _team_mode():
+    if team_mode():
         return {"state": "none", "reason": "team_mode"}
     label = str(backend).lower()
     if "seatbelt" in label:
