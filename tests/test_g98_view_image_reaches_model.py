@@ -538,3 +538,50 @@ def test_compaction_drops_old_images_before_summarizing(tmp_path, monkeypatch):
     ] * 5 + [False]
     # The ledger-facing history is not rewritten: only this request's copy.
     assert all(not image.get("dropped") for image in messages[1]["images"])
+
+
+def test_a_real_kernel_cell_shows_its_view_to_the_next_cli_call(monkeypatch, tmp_path):
+    """The whole CLI path: a real Python kernel, the Host RPC, the next request."""
+    import dataclasses
+
+    import openai4s.agent.loop as loop_mod
+    from openai4s.agent import Agent
+    from openai4s.config import get_config
+
+    replies = [
+        "```python\n"
+        "from PIL import Image\n"
+        "Image.new('RGB', (64, 32), (255, 0, 0)).save('fig.png')\n"
+        "seen = host.view_image('fig.png', crop=[0, 0, 0.5, 1])\n"
+        "print('model_sees', seen['model_sees'])\n"
+        "```",
+        "```python\n"
+        "host.submit_output({'looked': True}, ['Looked at the figure'])\n"
+        "```",
+    ]
+    calls: list = []
+
+    def chat(messages, cfg, **kwargs):
+        calls.append(messages)
+        return {
+            "content": replies.pop(0),
+            "reasoning": None,
+            "usage": {},
+            "finish_reason": "stop",
+            "raw": {},
+        }
+
+    monkeypatch.setattr(loop_mod, "chat", chat)
+    monkeypatch.chdir(tmp_path)
+    cfg = dataclasses.replace(get_config(), llm=VISION)
+    agent = Agent(cfg=cfg, use_skills=False, allow_delegate=False, max_turns=3)
+
+    result = agent.run("look at the figure")
+
+    assert result["stop_reason"] == "submitted"
+    observation = calls[1][-1]
+    assert observation["role"] == "user"
+    texts = [part["text"] for part in observation["content"] if part["type"] == "text"]
+    assert "model_sees True" in texts[0]
+    image = next(part for part in observation["content"] if part["type"] == "image")
+    assert _decoded(image).size == (32, 32)

@@ -275,7 +275,7 @@
       "import": "import importlib; k = importlib.import_module(\"single-cell-rna-analysis.kernel\") # 'single-cell-rna-analysis' isn't a valid identifier; import * won't work",
       "name": "single-cell-rna-analysis",
       "origin": "openai4s",
-      "score": 11.88,
+      "score": 11.87,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -288,7 +288,7 @@
       "import": null,
       "name": "bio-single-cell-clustering",
       "origin": "openai4s",
-      "score": 10.87,
+      "score": 10.86,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -301,7 +301,7 @@
       "import": null,
       "name": "bio-atac-seq-single-cell-atac",
       "origin": "openai4s",
-      "score": 10.42,
+      "score": 10.41,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -314,7 +314,7 @@
       "import": null,
       "name": "bio-single-cell-multimodal-integration",
       "origin": "openai4s",
-      "score": 10.42,
+      "score": 10.41,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -327,7 +327,7 @@
       "import": null,
       "name": "bio-single-cell-cell-annotation",
       "origin": "openai4s",
-      "score": 10.19,
+      "score": 10.18,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -543,7 +543,7 @@
       "import": null,
       "name": "bio-single-cell-cell-annotation",
       "origin": "openai4s",
-      "score": 5.19,
+      "score": 5.18,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -556,7 +556,7 @@
       "import": null,
       "name": "bio-single-cell-markers-annotation",
       "origin": "openai4s",
-      "score": 5.19,
+      "score": 5.18,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -569,7 +569,7 @@
       "import": "import importlib; k = importlib.import_module(\"single-cell-rna-analysis.kernel\") # 'single-cell-rna-analysis' isn't a valid identifier; import * won't work",
       "name": "single-cell-rna-analysis",
       "origin": "openai4s",
-      "score": 4.45,
+      "score": 4.44,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -595,7 +595,7 @@
       "import": null,
       "name": "bio-machine-learning-atlas-mapping",
       "origin": "openai4s",
-      "score": 3.86,
+      "score": 3.85,
       "sidecar_gate": {
         "error": null,
         "ok": true
