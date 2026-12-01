@@ -7,6 +7,7 @@ import { projectFilesCopy } from "../../features/sessions/copy";
 import { browseTypedProjectFolder } from "../../features/sessions/projects";
 import { callLane } from "../../features/send/host";
 import { TeamChip } from "../../features/chrome/team-chip";
+import { ComputeSummary } from "../../features/compute/Summary";
 import { a11yT, skipToContent } from "../../features/chrome/a11y-copy";
 import { DashHeroText } from "./DashHero";
 import { ModelKeyNotice, ModelSelect } from "./ModelSelect";
@@ -201,6 +202,8 @@ export function Shell() {
               <span class="ic" data-icon="files" data-icon-size="16" />
               <span data-i18n="ws.nav.files">Files</span>
             </button>
+            {/* G-73: running kernels and their memory; opens the kernel monitor. */}
+            <ComputeSummary />
           </nav>
           <div id="session-list" class="session-list" />
           <div class="side-foot">

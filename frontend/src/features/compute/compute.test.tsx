@@ -14,6 +14,7 @@ vi.mock("./index", async (original) => ({
 
 import { KernelCard, MonitorBody, SessionBlock } from "./ComputePanel";
 import { openKernelMonitor } from "./index";
+import { ComputeSummary, summaryText } from "./Summary";
 import { computeT } from "./copy";
 import {
   formatBytes,
@@ -244,6 +245,27 @@ describe("G-72 kernel monitor panel", () => {
       expect(mountCompute).toHaveBeenCalled();
       expect(panes["dock-compute"]!.hidden.has("hidden")).toBe(false);
       expect(panes["dock-notebook"]!.hidden.has("hidden")).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("G-73: the sidebar line counts kernels and memory and opens the monitor", () => {
+    expect(summaryText(null)).toBeNull();
+    expect(summaryText(parseMonitor(view([]))!)).toBe(computeT("compute.summaryNone"));
+    const two = parseMonitor(view([row(), row({ key: "k2", rss_bytes: 100 * MIB })]))!;
+    expect(summaryText(two)).toBe(computeT("compute.summary", 2, "512.0 MB"));
+
+    kernelMonitor.value = parseMonitor(view([row({ growing: true })]));
+    const setActiveTab = vi.fn();
+    vi.stubGlobal("setActiveTab", setActiveTab);
+    try {
+      const button = ComputeSummary() as VNode;
+      expect(button.props!.id).toBe("compute-summary");
+      expect(String(button.props!.class)).toContain("growing");
+      expect(textOf(button)).toContain(computeT("compute.summary", 1, "412.0 MB"));
+      (button.props!.onClick as () => void)();
+      expect(setActiveTab).toHaveBeenCalledWith("compute");
     } finally {
       vi.unstubAllGlobals();
     }

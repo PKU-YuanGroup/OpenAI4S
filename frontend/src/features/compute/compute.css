@@ -157,3 +157,23 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* G-73: the sidebar line. The count and memory sit at the row's end and
+   are cut, not wrapped, when the sidebar is narrow. */
+.compute-summary {
+  min-width: 0;
+}
+.compute-summary-meta {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-300);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compute-summary.growing .compute-summary-meta {
+  color: var(--warn-text);
+}

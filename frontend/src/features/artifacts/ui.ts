@@ -127,7 +127,7 @@ export function renderDockTabs(): void {
   // the sidebar summary or Settings → Compute), as Files does.
   if (activeTab.value === "compute") computeTabShown = true;
   if (computeTabShown) {
-    const compute = tabBtn("button", "sliders", computeTabLabel());
+    const compute = tabBtn("button", "grid", computeTabLabel());
     if (compute.dataset) compute.dataset.dockTab = "compute";
     if (activeTab.value === "compute") compute.classList.add("active");
     compute.onclick = () => setActiveTab("compute");
