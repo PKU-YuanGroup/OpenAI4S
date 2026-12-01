@@ -27,7 +27,7 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`drafts.test.ts`](drafts.test.ts) | 新建会话不带走 A 的草稿且回到 A 能找回、刷新恢复、发送后内存与存储都清除、草稿随新建会话迁移、`@` 引用跟随草稿、存储被禁用、长度上限。 |
 | [`dom.ts`](dom.ts) | `$` / `el` / `icon` / `ago` / `localDateTime` / `localClock` / `hint` / `grow`。`icon` 取自共享的 `icons/paths.ts` 表。 `ago` / `agoMs` 按界面语言给出相对时间（刚刚 / 3 分钟前，just now / 3m）。 |
 | [`host.ts`](host.ts) | 用 `isReady` 查 window 能力。不 import `window-exports`。 G-39：命令面板引用时调用 `renderComposerRefChips`。 |
-| [`index.ts`](index.ts) | `bootChrome()`：window 赋值、快捷键、绑定、`bootTeam`。每一步相互隔离，某一步抛错不会让其余绑定落空。 |
+| [`index.ts`](index.ts) | `bootChrome()`：window 赋值、快捷键、绑定、`bootTeam`。每一步相互隔离，某一步抛错不会让其余绑定落空。 G-7：启动更新说明和更新提示行。 |
 | [`keys.ts`](keys.ts) | G-40：选择器和命令面板能响应的按键（`pickerKeyHints`、`paletteKeyHints`），以 `<kbd>` 行显示在底部（`keyHintRow`），以及快捷键列表使用的修饰键（`modKey`：Mac 上是 ⌘，其他系统是 Ctrl）。 |
 | [`keys.test.ts`](keys.test.ts) | 命令面板和输入框选择器底部的键位提示、⌘/Ctrl 判断、快捷键列表的条目，以及从命令面板打开一次、按 Esc 关闭的对话框。 |
 | [`layout.test.ts`](layout.test.ts) | `os-layout` 持久化、compact/wide 类、列宽钳制、站点存储被禁用，以及某一步抛错后 `bootChrome()` 仍绑定其后各步，且不再重复绑定归 artifacts 所有的 `#files-btn`。 |
@@ -52,3 +52,7 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`upload.ts`](upload.ts) | 文件选择 / 粘贴 / 拖放上传（每个文件从选中起就出现在附件条中）、`UPLOAD_STATE`、首个会话的单飞（带 `reuseEmpty` 时向 `POST /frames` 要项目中最新的未使用会话），以及 send 屏障用的 `waitForPendingUploads`。同名文件先被拒绝（`if_exists: "error"`），再按 `upload-conflict.ts` 的回答重发（UP-3）；被取消的文件记为 `skipped`，不算失败。多文件一次选中时逐个上传，每个文件都会等会话空闲（409 `trusted_capture_busy`）再发，期间显示逐个进度，最后给一条汇总（UP-1/UP-2）。 |
 | [`upload-conflict.ts`](upload-conflict.ts) | UP-3 同名上传提示：「保留两者」（`name-2.ext`）、「替换为新版本」或「取消」；并发上传的对话框排队逐个显示，「对本批其余同名文件执行相同操作」回答整批，Esc/点遮罩/其它关闭方式一律视为取消；功能内中英文案（`uploadT`）。 |
 | [`upload-conflict.test.ts`](upload-conflict.test.ts) | 编号规则与服务端一致、对话框按序逐个显示、按批记忆、无法显示时取消。 |
+| [`whats-new.ts`](whats-new.ts) | G-7：升级后（`/health` 的版本与本浏览器记录的不同）显示一次可关闭的更新说明（内置数据），之后在挪了位置的控件旁给一次性提示；全新浏览器只静默记录版本。`paintUpdateBanner` 读取缓存的 `GET /updates/status`，有新版本时给出 `openai4s update --apply`（源码检出或 venv）或该安装方式自己的步骤；网页从不自行更新。 |
+| [`whats-new-data.ts`](whats-new-data.ts) | G-7：按发布版本存放的内置更新说明，以及控件挪位置的提示。 |
+| [`whats-new.css`](whats-new.css) | G-7：更新说明弹窗、提示气泡和首页的更新提示行。 |
+| [`whats-new.test.ts`](whats-new.test.ts) | 版本比较与筛选、`/health`、全新浏览器不显示、升级后只显示一次、一次性提示、更新提示行的命令/复制/按版本关闭、其他安装方式和没有缓存结果的情况。 |

@@ -108,6 +108,8 @@ export function Shell() {
             <TeamChip placement="dash" />
           </div>
         </header>
+        {/* G-7: a newer release and the command that installs it (chrome/whats-new.ts). */}
+        <div id="update-banner" class="update-banner hidden" role="status" />
         {/* The attention stream (features/attention/boot.ts) mounts beside the
             headline, as the hero's second column. */}
         <section class="dash-hero">
