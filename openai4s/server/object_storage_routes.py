@@ -13,6 +13,7 @@ when done, the ``s3://`` URI and a presigned link.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from . import contract, object_storage, team_policy
@@ -30,7 +31,7 @@ _EXPORT = contract.RouteSpec(
 _STATUS = contract.RouteSpec(
     "object_storage.export.status",
     "GET",
-    r"/object-storage/exports/(exp-[0-9a-f]{16})",
+    r"/object-storage/exports/([^/]+)",
     mutates=False,
 )
 
@@ -94,7 +95,11 @@ def handle(self: Any, method: str, sub: str, store: Any, delivery: Any) -> bool:
         return True
     m = _STATUS.match(method, sub)
     if m:
-        view = object_storage.status(m.group(1))
+        view = (
+            object_storage.status(m.group(1))
+            if re.fullmatch(r"exp-[0-9a-f]{16}", m.group(1))
+            else None
+        )
         if view is None:
             raise GatewayError(404, "no such export", "export_not_found")
         self._json(view)

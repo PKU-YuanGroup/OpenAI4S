@@ -16,6 +16,7 @@ is the instance's, and every member's jobs would run with it.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from openai4s.compute import credentials
@@ -26,19 +27,19 @@ from .errors import GatewayError
 _GET = contract.RouteSpec(
     "compute.credentials.get",
     "GET",
-    r"/compute/providers/([a-z0-9][a-z0-9_-]{0,39})/credentials",
+    r"/compute/providers/([^/]+)/credentials",
     mutates=False,
 )
 _PUT = contract.RouteSpec(
     "compute.credentials.put",
     "PUT",
-    r"/compute/providers/([a-z0-9][a-z0-9_-]{0,39})/credentials",
+    r"/compute/providers/([^/]+)/credentials",
     mutates=True,
 )
 _TEST = contract.RouteSpec(
     "compute.credentials.test",
     "POST",
-    r"/compute/providers/([a-z0-9][a-z0-9_-]{0,39})/test",
+    r"/compute/providers/([^/]+)/test",
     mutates=True,
 )
 
@@ -52,8 +53,15 @@ def _require_operator(self: Any) -> None:
         )
 
 
+_PROVIDER_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+
 def _names(cfg: Any, provider: str) -> list[str]:
-    names = credentials.declared_secrets(cfg.skills_dir, provider)
+    names = (
+        credentials.declared_secrets(cfg.skills_dir, provider)
+        if _PROVIDER_ID.match(provider)
+        else []
+    )
     if not names:
         raise GatewayError(
             404,
