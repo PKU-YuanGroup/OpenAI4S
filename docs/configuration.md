@@ -592,7 +592,9 @@ openai4s serve     # daemon + web UI (foreground; --detached to background,
 openai4s url       # the sign-in URL; it carries the access token, so keep it out of logs
 openai4s open      # open the running daemon in your browser, signed in (ignores
                    # OPENAI4S_NO_OPEN; prints the link when no browser can start)
-openai4s status    # is it up? (plain URL, never the access token; --json for scripts)
+openai4s status    # is it up? (plain URL, never the access token; --json for scripts):
+                   # version, uptime, sandbox mode and whether it is active, memory,
+                   # sessions running a turn, data dir, port
 openai4s stop      # stop the daemon; waits up to --timeout (default 30s), --force to SIGKILL
 
 # work without the web UI

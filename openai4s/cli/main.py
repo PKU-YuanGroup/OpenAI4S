@@ -1410,13 +1410,16 @@ def cmd_status(args) -> int:
                     {
                         "running": True,
                         "pid": pid,
-                        "version": (state or {}).get("version"),
+                        "version": (state or {}).get("version")
+                        or health.get("version"),
                         "bundle_id": (state or {}).get("bundle_id"),
                         "url": _url(cfg, with_token=False, endpoint=endpoint),
                         "host": host,
                         "port": port,
                         "model": health.get("model"),
                         "data_dir": str(cfg.data_dir),
+                        # G-5: what the daemon reports about itself.
+                        **_status_runtime(health, state),
                     }
                 )
             )
@@ -1434,6 +1437,14 @@ def cmd_status(args) -> int:
             "OpenAI4S folder without it on PATH: `uv run openai4s url`)"
         )
         print(f"  model    : {health.get('model')}")
+        # G-5: the same facts `--json` carries, one short line each.
+        recorded_state = _recorded_state(cfg)
+        version = health.get("version") or (recorded_state or {}).get("version")
+        if version:
+            print(f"  version  : {version}")
+        runtime = _status_runtime(health, recorded_state)
+        for line in _status_runtime_lines(runtime):
+            print(line)
         from openai4s import doctor
 
         if doctor.credential_missing(cfg):
@@ -1456,6 +1467,44 @@ def cmd_status(args) -> int:
         # `ValueError`. Both used to escape as a traceback and exit 1.
         print(f"daemon: pid {pid} alive but /health unreachable")
         return 2
+
+
+def _status_runtime(health: dict, state: dict | None) -> dict:
+    """`uptime_s`, `sandbox`, `rss_mb`, `active_sessions` for `status` (G-5).
+
+    From the daemon's own `/health`; an older daemon without those fields
+    still gets an uptime from the statefile it wrote at start.
+    """
+    uptime = health.get("uptime_s")
+    if not isinstance(uptime, (int, float)) or isinstance(uptime, bool):
+        started = (state or {}).get("started_at")
+        uptime = (
+            max(0, int(time.time()) - started)
+            if isinstance(started, int) and not isinstance(started, bool)
+            else None
+        )
+    sandbox = health.get("sandbox")
+    return {
+        "uptime_s": uptime,
+        "sandbox": sandbox if isinstance(sandbox, dict) else None,
+        "rss_mb": health.get("rss_mb"),
+        "active_sessions": health.get("active_sessions"),
+    }
+
+
+def _status_runtime_lines(runtime: dict) -> list[str]:
+    from openai4s.server.health import format_uptime
+
+    lines = [f"  uptime   : {format_uptime(runtime.get('uptime_s'))}"]
+    sandbox = runtime.get("sandbox")
+    if isinstance(sandbox, dict):
+        state = "active" if sandbox.get("active") else "NOT active"
+        lines.append(f"  sandbox  : {sandbox.get('mode')} ({state})")
+    if runtime.get("rss_mb") is not None:
+        lines.append(f"  memory   : {runtime['rss_mb']} MB")
+    if runtime.get("active_sessions") is not None:
+        lines.append(f"  sessions : {runtime['active_sessions']} running a turn")
+    return lines
 
 
 def _wait_pid_exit(
@@ -4289,7 +4338,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="machine-readable: running, pid, version, url, host, port, model, "
-        "data_dir",
+        "data_dir, uptime_s, sandbox (mode, active), rss_mb, active_sessions",
     )
     pstatus.set_defaults(fn=cmd_status)
     pdoc = sub.add_parser(

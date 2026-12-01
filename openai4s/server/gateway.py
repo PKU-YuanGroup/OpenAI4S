@@ -16668,12 +16668,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     return
                 self._prepare_request_body(path, method)
                 if path == "/health" and method == "GET":
-                    self._json(
-                        {
-                            "status": "ok",
-                            "model": cfg.llm.model,
-                        }
-                    )
+                    # G-5: liveness plus the safe operational facts
+                    # (server/health.py); unauthenticated, so no path or id.
+                    from openai4s.server.health import health_payload
+
+                    self._json(health_payload(cfg, runner))
                     return
                 if method == "GET" and path == "/login":
                     # The team login page. Served in both modes (its script
@@ -23661,6 +23660,9 @@ def run_server(httpd: ThreadingHTTPServer) -> None:
         pass
     # G-4: the daemon's start and stop in the always-on event log.
     _served_since = time.monotonic()
+    from openai4s.server.health import mark_started
+
+    mark_started()  # G-5: `/health`'s uptime counts from here
     log_event("daemon.start", port=getattr(httpd, "server_address", (None, None))[1])
     try:
         httpd.serve_forever()

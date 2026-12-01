@@ -699,7 +699,9 @@ def test_status_json_carries_the_address_model_and_data_dir(
     assert cli.cmd_status(type("A", (), {"json": True})()) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload == {
+    # G-5 added uptime_s / sandbox / rss_mb / active_sessions (None here: this
+    # stub /health predates them); the address fields are unchanged.
+    assert {k: v for k, v in payload.items() if k not in _G5_RUNTIME_KEYS} == {
         "running": True,
         "pid": 4321,
         "version": "9.9",
@@ -710,6 +712,10 @@ def test_status_json_carries_the_address_model_and_data_dir(
         "model": "demo-model",
         "data_dir": str(tmp_path),
     }
+    assert set(payload) >= _G5_RUNTIME_KEYS
+
+
+_G5_RUNTIME_KEYS = {"uptime_s", "sandbox", "rss_mb", "active_sessions"}
 
 
 def test_status_json_when_not_running_is_still_json(tmp_path, monkeypatch, capsys):
