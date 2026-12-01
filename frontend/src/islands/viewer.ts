@@ -37,6 +37,7 @@ import { ago } from "../features/sessions/dom";
 import { $, el, ghostIconBtn, icon } from "./dom";
 import { callWindow, translate } from "./host";
 import { molTeardown } from "./mol";
+import { cloudT, exportToCloud } from "../features/cloud/export";
 
 type DiffPanel = HTMLElement & { _diffRequest?: number };
 
@@ -367,6 +368,8 @@ function artifactMenu(anchor: Element, a: ArtifactRow): void {
     },
     { label: translate("folder.menu.rename"), icon: "pencil", onClick: () => void renameArtifact(a) },
     { label: translate("menu.exportMetadata"), icon: "file-text", onClick: () => void exportMetadata(a) },
+    // G-84: this exact version to the S3-compatible bucket set up in Settings → Storage.
+    { label: cloudT("cloud.export"), icon: "cloud-upload", onClick: () => void exportToCloud(a, hint) },
     { sep: true },
     { label: translate("common.delete"), icon: "trash-2", danger: true, onClick: () => void deleteArtifact(a) },
   ];

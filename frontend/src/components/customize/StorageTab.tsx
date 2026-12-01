@@ -4,6 +4,7 @@ import { api, apiErrorText } from "../../features/customize/api";
 import { formatBytes } from "../../features/compute/monitor";
 import { useTabRead } from "./hooks";
 import { LearnMore } from "./NetworkSettings";
+import { CloudStorageSettings } from "./CloudStorageSettings";
 import { ActionStatus, CustRow, Hdr, type ActionNote } from "./ui";
 import "./storage.css";
 
@@ -230,6 +231,8 @@ export function StorageTab() {
         </div>
       ) : null}
       <ActionStatus note={note} />
+      {/* G-84: the bucket an artifact export goes to. */}
+      <CloudStorageSettings />
     </div>
   );
 }

@@ -8,6 +8,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 
 | 文件 | 职责 |
 | --- | --- |
+| [`CloudStorageSettings.tsx`](CloudStorageSettings.tsx) | G-84：设置 → 存储 底部的「云存储（S3 兼容）」（`GET`/`PUT /object-storage/settings`）：服务地址、区域、存储桶、路径前缀、路径式地址，以及 Access key ID 和 Secret access key 两个密码框——只有输入了才发送，之后不再显示；是否可以导出；对象如何命名。 |
 | [`ClusterProfilesForm.tsx`](ClusterProfilesForm.tsx) | G-83：「其他远程算力」下的集群配置表单（`GET`/`PUT /cluster/config`），默认折叠：集群名称、作业名前缀，每个配置一组字段（名称、分区、QoS、CPU、内存 MB、GPU、最长运行时间（小时）、节点数、说明），可添加和删除，然后保存。它说明写入哪个文件、原文件会保留、重启后正在运行的服务才会使用，以及这里没有存放密钥的字段。 |
 | [`ClusterProfilesForm.test.tsx`](ClusterProfilesForm.test.tsx) | 按缺省处理读取管理员视图；运行时间按小时输入、按秒保存；文件位置和无密钥说明有中英文。 |
 | [`cluster-profiles.css`](cluster-profiles.css) | 表单字段按可用宽度分列并换行。 |

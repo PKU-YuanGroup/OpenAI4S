@@ -126,6 +126,7 @@ from openai4s.server import (
     local_auth,
     mhs_lab_routes,
     network_routes,
+    object_storage_routes,
     onboarding_routes,
     orchestration_routes,
     package_runtime,
@@ -17912,6 +17913,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # Settings -> Compute: the cluster profiles form (G-83).
             if cluster_config_routes.handle(self, method, sub, runner, cfg):
+                return
+            # Export an Artifact version to S3-compatible storage (G-84).
+            if object_storage_routes.handle(self, method, sub, store, sandbox_delivery):
                 return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return

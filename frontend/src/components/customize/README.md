@@ -8,6 +8,7 @@ F-19 Customize modal. Twelve tabs, a nested editor overlay, and `vendors/` cards
 
 | File | Responsibility |
 | --- | --- |
+| [`CloudStorageSettings.tsx`](CloudStorageSettings.tsx) | G-84: "Cloud storage (S3-compatible)" at the bottom of Settings → Storage (`GET`/`PUT /object-storage/settings`): endpoint, region, bucket, key prefix, path-style addressing, and the access key id and secret as password fields that are sent only when typed and never shown again; whether exports can run; how objects are named. |
 | [`ClusterProfilesForm.tsx`](ClusterProfilesForm.tsx) | G-83: the cluster profiles as a form under "Other remote compute" (`GET`/`PUT /cluster/config`), collapsed by default: cluster name, job prefix and one fieldset per profile (name, partition, QoS, CPUs, memory in MB, GPUs, wall time in hours, nodes, description), add and remove, Save. It says which file it writes and that the old one is kept, that a restart applies it to the running server, and that there is no field for a secret. |
 | [`ClusterProfilesForm.test.tsx`](ClusterProfilesForm.test.tsx) | The operator's view is read defensively; wall time is entered in hours and stored as seconds; the file and the no-secret note are said in both languages. |
 | [`cluster-profiles.css`](cluster-profiles.css) | The form's fields wrap into as many columns as fit. |

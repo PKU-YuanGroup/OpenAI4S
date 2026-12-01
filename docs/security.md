@@ -813,7 +813,9 @@ used by DataPro and Doubao Search, `ollama_web_api_key` (scope `ollama_web`),
 model profile, every connector `env` value, and a BYOC provider's declared
 `secret_env` saved from Settings → Compute (scope `compute`, row
 `compute_secret_<name>`; the daemon's environment still wins, and the value
-reaches the provider helper only over its stdin credential channel).
+reaches the provider helper only over its stdin credential channel), and the
+object-storage access key id and secret used by "Export to cloud storage"
+(scope `object_storage`; they sign the upload and are never returned).
 
 Legacy v1 system-keychain references contain no Store ownership evidence. They
 are never read, claimed, or deleted automatically; the UI reports the
