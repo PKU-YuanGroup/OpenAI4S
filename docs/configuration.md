@@ -344,6 +344,20 @@ atomically moves either environment's `current` pointer. A build or
 verification failure leaves the previous pointer unchanged. The UI only copies
 these commands; it never runs them automatically.
 
+### One-click managed builds / 一键构建受管环境
+
+The first-run wizard and Settings → Compute can build the managed `python` and `r` environments in the data
+directory in the background. Three variables tune that job. `OPENAI4S_AUTO_PROVISION_ENVS=1` starts the build once,
+at the first daemon start of a data directory, without the click. When no conda-family tool is on `PATH`, the job
+downloads the official micromamba release into `<data_dir>/bin/` and runs it only after its SHA-256 matches the value
+pinned in the repository; `OPENAI4S_MICROMAMBA=<path>` uses your own binary instead, and `OPENAI4S_NO_BOOTSTRAP=1`
+forbids the download (the job then fails with a message that names the missing tool).
+
+首次向导和“设置 → 算力”可以在后台把受管的 `python` 与 `r` 环境构建到数据目录里。有三个变量可以调整这个任务。
+`OPENAI4S_AUTO_PROVISION_ENVS=1` 会在一个数据目录第一次启动守护进程时自动开始构建一次，不需要点击。`PATH` 上找不到
+conda 系工具时，任务会把官方 micromamba 下载到 `<data_dir>/bin/`，只有 SHA-256 与仓库里钉住的值一致才会运行；
+`OPENAI4S_MICROMAMBA=<path>` 改用你自己的可执行文件，`OPENAI4S_NO_BOOTSTRAP=1` 禁止下载（此时任务失败，并说明缺少哪个工具）。
+
 ## Ports & data
 
 `OPENAI4S_HOST` (`127.0.0.1`) · `OPENAI4S_PORT` (`8760`) · `OPENAI4S_DATA_DIR` (`~/.openai4s`, holds the SQLite db, artifacts, logs, pidfile). See [Security](security.md) for remote / SSH-tunnel access.
@@ -507,6 +521,27 @@ its saved on/off state, and it stays behind the engines that outranked it.
 `OPENAI4S_KERNEL_SANDBOX` (`auto`) — `enforce` fails closed when Seatbelt or bubblewrap cannot prove the boundary; `auto` warns and continues unsandboxed; `off` disables the OS boundary. Under `OPENAI4S_EGRESS=allowlist`, Cell admission needs the enforced, self-tested, `network_policy=blocked` posture. `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` reports `raw_allowed` and is refused while allowlist is on.
 
 `OPENAI4S_WEBUI` — unset (the default) serves the committed Vite workbench (`openai4s/server/webui/dist/index.html`) as the SPA shell at `/` and at deep links such as `/projects/{pid}/frames/{fid}`. Set to exactly `legacy` to serve the frozen `webui/index.html` + `app.js` escape hatch. Any other value (including `1` / `next` / `true`) keeps the new UI, so a typo cannot silently fall back. `/static/dist/` is ordinary static files under `WEBUI_DIR` either way. The retired `OPENAI4S_WEBUI_NEXT` name is ignored.
+
+### Event log and long turns / 事件日志与长回合
+
+The daemon writes `<data_dir>/logs/events.log` by default: one JSON line per event (daemon start and stop, each
+model-call attempt with its duration and retry or timeout reason, tool errors, approval waits, kernel start and
+exit, kernel-proxy decisions), rotated at 5 MiB with three backups. It records ids, durations and reason codes
+only, never prompts, message content, commands or secrets. `openai4s logs` reads it; `OPENAI4S_LOG_FILE=0` turns
+it off.
+
+A turn that keeps going gets one advisory note asking the model to check whether the request is already satisfied
+and to finish with the evidence it has, and a second note at twice the threshold. The thresholds are
+`OPENAI4S_TURN_SOFT_BUDGET_CALLS` (default `60` model calls) and `OPENAI4S_TURN_SOFT_BUDGET_INPUT_TOKENS` (default
+`1200000`); `0` switches one off. The note never stops a turn.
+
+守护进程默认写 `<data_dir>/logs/events.log`：每个事件一行 JSON（守护进程启动与停止、每次模型调用及其耗时和重试或超时原因、
+工具错误、审批等待、内核启动与退出、内核代理的放行决定），5 MiB 轮转并保留三份。它只记录 ID、时长和原因码，不记录提示词、
+消息内容、命令或密钥。`openai4s logs` 读取它；`OPENAI4S_LOG_FILE=0` 可以关闭。
+
+一轮持续不结束时，模型会收到一条提示，要求它检查请求是否已经满足并用已有证据收尾；达到两倍阈值时再提示一次。阈值由
+`OPENAI4S_TURN_SOFT_BUDGET_CALLS`（默认 `60` 次模型调用）和 `OPENAI4S_TURN_SOFT_BUDGET_INPUT_TOKENS`（默认 `1200000`）
+设定，设为 `0` 可关闭其中一个。这条提示不会让回合停止。
 
 ## Auto Mode rollout flags
 
