@@ -9,6 +9,7 @@
 import { LANG, t } from "../../i18n/runtime";
 import { permCards, running, stepEls } from "../../stores/stream";
 import { bytes } from "../artifacts/api";
+import { custTabLabel } from "../customize/tabs";
 import { syncPendingApproval } from "../messages/approval";
 import { el } from "../messages/dom";
 import { down } from "../messages/scroll";
@@ -19,6 +20,7 @@ import { callLane } from "./host";
 import { iconEl } from "./icon";
 import { foldDownloadDecision } from "./step";
 import { stepTitleText } from "./step-title";
+import "./permission.css";
 
 const PERM_SCOPE_KEYS: Record<string, string> = {
   once: "perm.scope.once",
@@ -402,6 +404,63 @@ function ruleNote(m: PermEvent, pattern: string): string {
   return "";
 }
 
+/**
+ * G-91: feature-local copy for what each remember scope means -- how long it
+ * lasts and what it covers -- and for the preview of the rule a widened scope
+ * saves. The card used to offer four bare labels.
+ */
+const SCOPE_COPY: Record<"en" | "zh", Record<string, string>> = {
+  en: {
+    once: "Only this call. Nothing is saved.",
+    conversation: "Until this conversation ends.",
+    project: "Remembered for this project, in all its conversations.",
+    global: "Remembered across all projects.",
+    whereConversation: "this conversation",
+    whereProject: "this project",
+    whereGlobal: "all projects",
+    preview: "Rule to save: {0} · {1} · for {2}. Allow saves it as allow, Deny as deny; change it any time in {3}.",
+  },
+  zh: {
+    once: "只这一次，不保存规则。",
+    conversation: "到这个对话结束为止。",
+    project: "在这个项目的所有对话中记住。",
+    global: "在所有项目中记住。",
+    whereConversation: "这个对话",
+    whereProject: "这个项目",
+    whereGlobal: "所有项目",
+    preview: "将保存的规则：{0} · {1} · 适用于{2}。点“允许”存为允许，点“拒绝”存为拒绝；随时可在 {3} 中修改。",
+  },
+};
+
+function scopeCopy(key: string, ...args: string[]): string {
+  let text = SCOPE_COPY[LANG === "zh" ? "zh" : "en"][key] ?? "";
+  args.forEach((value, index) => {
+    text = text.split("{" + index + "}").join(value);
+  });
+  return text;
+}
+
+/** One line on how long a remember scope lasts and what it covers ("" for an unknown scope). */
+export function scopeDescription(scope: string): string {
+  return ["once", "conversation", "project", "global"].includes(scope) ? scopeCopy(scope) : "";
+}
+
+/** Where a standing rule is changed: "Settings → Permissions", in the UI language. */
+function permissionsSettingsPath(): string {
+  return t("common.settings") + " → " + custTabLabel("permissions");
+}
+
+/**
+ * The rule a decision with a widened scope saves, as one sentence: tool,
+ * pattern, the scope it applies to and where to change it. "" for "once",
+ * which saves nothing.
+ */
+export function rulePreview(tool: string, pattern: string, scope: string): string {
+  const where = { conversation: "whereConversation", project: "whereProject", global: "whereGlobal" }[scope];
+  if (!where) return "";
+  return scopeCopy("preview", tool || "*", pattern || "*", scopeCopy(where), permissionsSettingsPath());
+}
+
 /** Feature-local copy: `i18n/en.ts` / `zh.ts` are generated extracts of app.js. */
 const RESOLVING_COPY: Record<"en" | "zh", string> = {
   en: "Decision received; it is still being recorded.",
@@ -724,6 +783,8 @@ function buildPermissionCard(m: PermEvent): PermHandle {
 
   const choices = (m.choices || []).filter((c) => c && c.id);
   let choice = choices.length ? String(choices[0]?.id) : "";
+  // Assigned below once the preview exists; a choice repaints it.
+  let paintPreview: () => void = () => undefined;
   if (choices.length) {
     card.appendChild(el("div", "perm-lbl", choiceCopy("choose")));
     const choiceRow = el("div", "perm-scope perm-choices");
@@ -736,6 +797,7 @@ function buildPermissionCard(m: PermEvent): PermHandle {
         choice = id;
         choiceSegs.forEach((x) => x.classList.remove("active"));
         b.classList.add("active");
+        paintPreview();
       };
       choiceSegs.push(b);
       choiceRow.appendChild(b);
@@ -748,21 +810,31 @@ function buildPermissionCard(m: PermEvent): PermHandle {
   // With "once" the only choice there is nothing to remember: no row at all.
   const remember = scopes.length > 1;
   if (remember) card.appendChild(labelEl("div", "perm-lbl", "perm.lbl.rememberScope"));
-  const scRow = el("div", "perm-scope");
+  const scRow = el("div", "perm-scope perm-scope-described");
   const segs: Record<string, HTMLElement> = {};
+  // G-91: each scope says how long it lasts and what it covers.
+  const scopeDescs: Array<[string, HTMLElement]> = [];
   const patWrap = el("div", "perm-pat");
+  const preview = el("div", "perm-preview");
   scopes.forEach((s) => {
+    const option = el("div", "perm-opt");
     const b = PERM_SCOPE_KEYS[s]
       ? labelEl("button", "perm-seg" + (s === scope ? " active" : ""), PERM_SCOPE_KEYS[s])
       : el("button", "perm-seg" + (s === scope ? " active" : ""), permScopeCn(s));
+    b.dataset.scope = s;
     b.onclick = () => {
       scope = s;
       Object.values(segs).forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       patWrap.style.display = scope === "once" || choices.length ? "none" : "";
+      paintPreview();
     };
     segs[s] = b;
-    scRow.appendChild(b);
+    option.appendChild(b);
+    const desc = el("div", "perm-seg-desc", scopeDescription(s));
+    scopeDescs.push([s, desc]);
+    option.appendChild(desc);
+    scRow.appendChild(option);
   });
   if (remember) card.appendChild(scRow);
   // With choices the remembered rule's pattern IS the choice, so no free text.
@@ -775,6 +847,17 @@ function buildPermissionCard(m: PermEvent): PermHandle {
   patWrap.appendChild(patIn);
   const ruleChips: HTMLElement[] = [];
   const note = el("div", "perm-note");
+  // What a widened scope will save, exactly as `submit` sends it.
+  const savedPattern = (): string => {
+    if (choices.length) {
+      const picked = choices.find((c) => String(c.id) === choice);
+      return String(picked?.label || choice);
+    }
+    return patIn.value.trim() || defaultRememberPattern(m) || "*";
+  };
+  paintPreview = (): void => {
+    preview.textContent = remember ? rulePreview(String(m.tool || ""), savedPattern(), scope) : "";
+  };
   const paintRule = (): void => {
     const value = patIn.value.trim();
     ruleChips.forEach((chip) => {
@@ -782,6 +865,10 @@ function buildPermissionCard(m: PermEvent): PermHandle {
       chip.textContent = ruleChipLabel(m, String(chip.dataset.pattern || ""));
     });
     note.textContent = ruleNote(m, value);
+    scopeDescs.forEach(([s, desc]) => {
+      desc.textContent = scopeDescription(s);
+    });
+    paintPreview();
   };
   if (m.suggested_patterns && m.suggested_patterns.length > 1) {
     const chips = el("div", "perm-chips");
@@ -803,6 +890,7 @@ function buildPermissionCard(m: PermEvent): PermHandle {
   patWrap.appendChild(note);
   paintRule();
   if (remember) card.appendChild(patWrap);
+  if (remember) card.appendChild(preview);
 
   const fb = el("input", "perm-fb") as HTMLInputElement;
   fb.type = "text";

@@ -658,3 +658,86 @@ describe("G-90: a remembered command is proposed so it comes back answered", () 
     ).toBe("a b");
   });
 });
+
+describe("G-91: each scope says what it means, and the card previews the rule", () => {
+  const command = "/opt/R/bin/Rscript analysis_R.R";
+  const rscriptCard = {
+    decision_id: "d-g91",
+    frame_id: "f-1",
+    tool: "bash",
+    target: command,
+    input: { command },
+    suggested_patterns: [command, command + " *", "/opt/R/bin/Rscript *", "*"],
+  };
+
+  function scopeRow(node: El): El {
+    return node.querySelectorAll(".perm-scope").find((row) => !row.classes.has("perm-choices"))!;
+  }
+
+  function scopeSeg(node: El, scope: string): El {
+    return scopeRow(node)
+      .querySelectorAll(".perm-seg")
+      .find((b) => b.dataset.scope === scope)!;
+  }
+
+  it("every scope option carries one line on how long it lasts", () => {
+    renderPermissionCard(rscriptCard);
+    const descs = scopeRow(card().card).querySelectorAll(".perm-seg-desc").map((d) => d.textContent);
+    expect(descs).toEqual([
+      "Only this call. Nothing is saved.",
+      "Until this conversation ends.",
+      "Remembered for this project, in all its conversations.",
+      "Remembered across all projects.",
+    ]);
+    // The option's own label is unchanged (the browser gates find it by text).
+    expect(scopeSeg(card().card, "project").textContent).toBe(t("perm.scope.project"));
+  });
+
+  it("previews the rule a widened scope saves, and nothing for once", () => {
+    renderPermissionCard({ ...rscriptCard, decision_id: "d-g91b" });
+    const node = card().card;
+    expect(node.querySelector(".perm-preview")!.textContent).toBe("");
+    scopeSeg(node, "project").onclick!();
+    const text = node.querySelector(".perm-preview")!.textContent;
+    expect(text).toContain("bash · /opt/R/bin/Rscript * · for this project");
+    expect(text).toContain("Settings → Permissions");
+    // Editing the rule repaints the preview with what will be sent.
+    const input = node.querySelector(".perm-in")!;
+    input.value = command;
+    (input as unknown as { oninput: () => void }).oninput();
+    expect(node.querySelector(".perm-preview")!.textContent).toContain(`bash · ${command} · for this project`);
+    scopeSeg(node, "once").onclick!();
+    expect(node.querySelector(".perm-preview")!.textContent).toBe("");
+  });
+
+  it("says it in Chinese after a language switch", async () => {
+    renderPermissionCard({ ...rscriptCard, decision_id: "d-g91c" });
+    const node = card().card;
+    scopeSeg(node, "global").onclick!();
+    await setLang("zh");
+    const { relabelPermissionCards } = await import("./permission");
+    relabelPermissionCards();
+    expect(scopeRow(node).querySelectorAll(".perm-seg-desc")[3]!.textContent).toBe("在所有项目中记住。");
+    expect(node.querySelector(".perm-preview")!.textContent).toContain("适用于所有项目");
+    expect(node.querySelector(".perm-preview")!.textContent).toContain("设置 → 权限");
+  });
+
+  it("a pick-one card previews the chosen option", () => {
+    renderPermissionCard({
+      decision_id: "d-g91d",
+      frame_id: "f-1",
+      tool: "web_search_fallback",
+      input: { query: "crispr" },
+      choices: [
+        { id: "you", label: "You.com" },
+        { id: "builtin", label: "DuckDuckGo / Bing / Mojeek" },
+      ],
+    });
+    const node = card().card;
+    scopeSeg(node, "conversation").onclick!();
+    node.querySelector(".perm-choices")!.querySelectorAll(".perm-seg")[1]!.onclick!();
+    expect(node.querySelector(".perm-preview")!.textContent).toContain(
+      "web_search_fallback · DuckDuckGo / Bing / Mojeek · for this conversation",
+    );
+  });
+});

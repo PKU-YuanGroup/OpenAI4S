@@ -1,0 +1,12 @@
+/* Permission gate cards: feature-local additions to the `.perm-*` rules in style.css. */
+
+/* G-91: each remember scope carries one line on how long it lasts and what it covers */
+.perm-scope.perm-scope-described{display:flex;flex-wrap:wrap;gap:8px}
+.perm-opt{display:flex;flex:1 1 140px;flex-direction:column;gap:2px;min-width:0}
+.perm-opt>.perm-seg{align-self:flex-start}
+.perm-seg-desc{padding:0 12px;font-size:12px;line-height:1.4;color:var(--text-300);overflow-wrap:anywhere}
+.perm-seg-desc:empty{display:none}
+/* the rule a widened scope saves */
+.perm-preview{margin-top:10px;font-size:12.5px;line-height:1.45;color:var(--text-200);overflow-wrap:anywhere}
+.perm-preview:empty{display:none}
+.perm-card.resolved .perm-preview{display:none}
