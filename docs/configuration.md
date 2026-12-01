@@ -9,6 +9,7 @@ One `OPENAI4S_LLM_PROVIDER` selects a wire adapter; each ships a default `base_u
 | provider | name in the UI | wire | default model | vision |
 |---|---|---|---|:---:|
 | `ark` | Ark-compatible | openai | `doubao-seed-2.1-pro` (+11 more via plan/v3) | ✅ |
+| `stepfun` | StepFun (Step Plan) | openai | `step-5-preview` | ✅ (not `step-3.5-flash*`) |
 | `chatgpt` | OpenAI-compatible | openai | `gpt-5` | ✅ |
 | `openai_responses` | OpenAI Responses | responses | `gpt-5` | — |
 | `claude` | Anthropic-compatible | anthropic | `claude-sonnet-4-5` | ✅ |
@@ -22,6 +23,64 @@ The provider id is what `OPENAI4S_LLM_PROVIDER` and `openai4s init --provider` t
 Each of api_key / base_url / model resolves **per-provider var → generic var → provider default** (e.g. `OPENAI4S_CLAUDE_API_KEY` → `OPENAI4S_LLM_API_KEY` → default). **A saved setting wins over all three:** whatever Settings → Models or `openai4s init` stored in the settings database (provider, model, base URL, key) is used before any environment variable is read, so editing `.env` does not change a model that was saved once — change it where it was saved, or run `openai4s init --model <id>`. `openai4s doctor` says where the model it reports came from and names an environment variable that a saved value overrides. The `openai_responses` provider uses the stateless Responses API wire and preserves function-call/reasoning output items across turns; its current adapter is text/tool-only.
 
 The `openai` and `anthropic` wires stream token by token whenever the caller supplies a delta callback, and allow one blocking compatibility request only after HTTP 400/422 explicitly reports `streaming_not_supported`, or `unsupported_parameter` / `unknown_parameter` with structured `param: "stream"`. Authentication failures, empty streams, timeouts and uncertain read failures do not trigger compatibility requests. All transports share one send ceiling (`OPENAI4S_LLM_MAX_RETRIES` + 1, never below two, three by default) and one backoff budget per logical call; the compatibility POST itself is attempted only once, and because it is a fallback rather than a retry, `OPENAI4S_LLM_MAX_RETRIES=0` still leaves room for it. Cancellation before a send prevents it, and received text, reasoning, tool fragments or usage veto transparent replay. `responses` is always SSE; `gemini` is always blocking. `OPENAI4S_LLM_STREAM=0` (also `false`/`no`/`off`) forces the blocking path on the two that choose — worth reaching for behind a proxy that mishandles SSE, at the cost of the reply arriving as one blob per turn.
+
+### StepFun Step Plan / 阶跃星辰 Step Plan
+
+`stepfun` is StepFun's [Step Plan](https://platform.stepfun.ai/docs/en/step-plan/overview)
+subscription. In **Settings → Models** (or First-run setup) choose **StepFun
+(Step Plan)**, leave Base URL and model empty, and paste a key from
+[platform.stepfun.ai/interface-key](https://platform.stepfun.ai/interface-key).
+By environment: `OPENAI4S_LLM_PROVIDER=stepfun` and `STEP_API_KEY` (or
+`STEPFUN_API_KEY` / `OPENAI4S_STEPFUN_API_KEY`).
+
+| model | context | images |
+|---|---|:---:|
+| `step-5-preview` (default), `step-5` | 1M | ✅ |
+| `step-3.7-flash` | 256K | ✅ |
+| `step-3.5-flash`, `step-3.5-flash-2603` | 256K | — |
+
+- **Channel.** The default Base URL is the subscription channel,
+  `https://api.stepfun.ai/step_plan/v1`. Pay-as-you-go is
+  `https://api.stepfun.ai/v1`: it bills a separate quota, and a plan-only
+  account is answered HTTP 402 `quota_exceeded` there.
+- **Site.** A key belongs to one site. For a key from `platform.stepfun.com`,
+  set Base URL to `https://api.stepfun.com/step_plan/v1`; the other site
+  answers it with HTTP 401.
+- **Fetch models** lists the ids that can chat; the plan's speech models, which
+  the endpoint lists beside them, are left out.
+- **`run_cell`.** Given tools, these models call one instead of writing a
+  fenced code cell, so the Engine offers its own `run_cell` beside the tools
+  from the first call. It runs the code as the same cell a fenced block would.
+  Other providers are offered it only after they announce a cell twice without
+  sending one.
+- **Images.** Switching a session that holds an annotated figure to a text-only
+  model keeps the conversation going: that model is told an image was left out,
+  and the history keeps it for the next model that can see it.
+- `OPENAI4S_LLM_REASONING_EFFORT` takes `low`, `medium` or `high`.
+- The [Step Plan service agreement](https://platform.stepfun.ai/docs/en/step-plan/paid-service-agreement)
+  limits the plan to the subscriber's personal use and to access methods
+  StepFun supports. Check it before sharing one key across a team server.
+
+`stepfun` 对应阶跃星辰的 Step Plan 订阅。在 **设置 → 模型**（或首次设置）选择
+**阶跃星辰 StepFun（Step Plan）**，Base URL 和模型留空，粘贴在
+[platform.stepfun.ai/interface-key](https://platform.stepfun.ai/interface-key)
+创建的 key 即可。环境变量写法：`OPENAI4S_LLM_PROVIDER=stepfun` 加 `STEP_API_KEY`
+（或 `STEPFUN_API_KEY` / `OPENAI4S_STEPFUN_API_KEY`）。
+
+- **通道**：默认 Base URL 是订阅通道 `https://api.stepfun.ai/step_plan/v1`。按量付费是
+  `https://api.stepfun.ai/v1`，额度独立；只买了套餐的账号在那里会收到 402
+  `quota_exceeded`。
+- **站点**：key 只属于一个站点。`platform.stepfun.com` 的 key 请把 Base URL 设为
+  `https://api.stepfun.com/step_plan/v1`，用错站点会收到 401。
+- **从端点获取模型**：只列出能对话的模型，接口一并返回的语音模型会被过滤。
+- **`run_cell`**：这些模型在有工具可用时会去调用工具，而不是写代码块，因此 Engine 从第一次
+  调用起就把自己的 `run_cell` 与其余工具一并提供；它运行的单元与代码块完全相同。其他服务商
+  仍只在连续两次宣布要运行代码却没有发出单元之后才会得到它。
+- **图片**：含有标注图片的会话切换到纯文本模型后可以继续对话；该模型会得知有图片未发送，
+  历史里仍保留图片，换回支持图片的模型即可再次看到。
+- `OPENAI4S_LLM_REASONING_EFFORT` 可取 `low`、`medium`、`high`。
+- Step Plan 服务协议把套餐限定为订阅者个人使用，且限于 StepFun 支持的接入方式；在团队服务器上
+  共用一个 key 之前请先核对协议。
 
 ### Ollama models and web tools / Ollama 模型与网页工具
 

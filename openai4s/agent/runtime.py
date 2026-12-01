@@ -25,6 +25,7 @@ from openai4s.execution.attempts import (
     attempt_state_for_exception,
     attempt_state_for_result,
 )
+from openai4s.llm.client import request_capabilities
 from openai4s.llm.models import LLMDeadlineExceeded
 from openai4s.llm.transport import CallState, bind_call_context
 from openai4s.observability import carry_context
@@ -403,6 +404,42 @@ class CompletionSignal:
         return self.read()
 
 
+_IMAGE_NOT_SENT = "[image not shown: this model does not accept images]"
+
+
+def _sendable_messages(
+    messages: Sequence[Mapping[str, Any]], cfg: Any
+) -> list[dict[str, Any]]:
+    """This request's copy of the history, without images it cannot carry.
+
+    A session whose history holds an image can be switched to a text-only
+    model. ``chat`` refuses image parts there, so every later turn failed; the
+    model reads that an image was left out instead. The history itself keeps
+    the image for a model that can see it.
+    """
+    copied = [dict(message) for message in messages]
+    try:
+        if request_capabilities(cfg).vision:
+            return copied
+    except Exception:  # noqa: BLE001 - an unknown model is refused by ``chat``
+        return copied
+    for message in copied:
+        parts = message.get("content")
+        if isinstance(parts, list) and any(
+            isinstance(part, Mapping) and part.get("type") == "image" for part in parts
+        ):
+            message["content"] = "\n".join(
+                (
+                    _IMAGE_NOT_SENT
+                    if part.get("type") == "image"
+                    else str(part.get("text") or "")
+                )
+                for part in parts
+                if isinstance(part, Mapping)
+            )
+    return copied
+
+
 @dataclass
 class ChatModel:
     """Adapt the blocking ``chat`` function to ``ModelPort``."""
@@ -438,6 +475,14 @@ class ChatModel:
     #: unbilled against the very ledger ``quota_gate`` reads. The detached-call
     #: budget then bounds how many such drains one session can stack.
     drain_cancelled_stream: bool = False
+
+    @property
+    def offers_run_cell(self) -> bool:
+        """Whether this model is offered ``run_cell`` from the first call."""
+        try:
+            return request_capabilities(self.cfg).cell_tool
+        except Exception:  # noqa: BLE001 - an unknown model gets the default
+            return False
 
     def complete(
         self,
@@ -499,7 +544,8 @@ class ChatModel:
             source = self.tools
         declared = tuple(source)
         if extra_tools and declared:
-            # run_cell once the session has used it: beside the catalogue,
+            # run_cell once the session has used it, or always for a model
+            # that needs it: beside the catalogue,
             # never on a call that offers no tools (Web plan mode).
             declared = (*declared, *extra_tools)
         kwargs: dict[str, Any] = {"tools": declared}
@@ -507,7 +553,7 @@ class ChatModel:
             # Here, on the owning thread: this is the last point at which the
             # session state still describes the turn making this call.
             kwargs["call_context"] = dict(self.call_context())
-        copied_messages = [dict(message) for message in messages]
+        copied_messages = _sendable_messages(messages, self.cfg)
         # ``urllib`` cannot close a response which is blocked in another
         # thread. Running the provider call in a daemon thread still lets the
         # owning Agent turn stop immediately: a streaming request ends at its

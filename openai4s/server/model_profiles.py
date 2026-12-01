@@ -70,6 +70,7 @@ PROFILE_PROTOCOLS = (
     "chatgpt",
     "claude",
     "ark",
+    "stepfun",
     "gemini",
     "openai_responses",
     "ollama",

@@ -145,6 +145,7 @@ def test_init_lists_what_each_provider_id_means(wizard):
     assert "DeepSeek" in listed["chatgpt"] and "vLLM" in listed["chatgpt"]
     assert "Anthropic-compatible" in listed["claude"]
     assert "Ark-compatible" in listed["ark"]
+    assert "Step Plan" in listed["stepfun"]
     assert "Gemini-compatible" in listed["gemini"]
     assert "OpenAI Responses" in listed["openai_responses"]
     assert "ollama" in listed
@@ -162,6 +163,7 @@ def test_init_lists_what_each_provider_id_means(wizard):
         ("OpenAI Responses", "openai_responses"),
         ("openai-responses", "openai_responses"),
         ("Ark-compatible", "ark"),
+        ("step plan", "stepfun"),
     ],
 )
 def test_init_accepts_the_name_the_readme_uses_for_a_provider(wizard, typed, provider):

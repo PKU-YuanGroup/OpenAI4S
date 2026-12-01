@@ -273,7 +273,8 @@ def _run_cell_problem(call: NativeToolCall) -> str | None:
 
 def run_cell_tool_spec() -> ToolSpec:
     """The declaration offered alone on the call where every other tool is
-    withheld, and beside them once a session has called it.
+    withheld, and beside them once a session has called it or from the first
+    call for a model that needs it.
 
     Engine-owned like ``finalize_response``: it is never registered in the
     control-tool registry, and ``route_action`` turns a valid call into a
@@ -557,7 +558,7 @@ def announced_cell_note(
     ``streak`` is how many replies in a row before this one drew the note.
     The reply that brings it to ``ANNOUNCED_CELL_WITHHOLD_AFTER`` is also told
     that its next call offers ``run_cell`` and nothing else; otherwise
-    ``run_cell_on_offer`` (the session has used it) adds that it may call it.
+    ``run_cell_on_offer`` (it is on standing offer) adds that it may call it.
     """
     if not isinstance(action, NativeToolBatch):
         return ""

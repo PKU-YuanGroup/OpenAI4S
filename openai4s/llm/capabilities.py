@@ -149,6 +149,9 @@ class ProviderCapabilities:
     cost: CostMetadata = CostMetadata()
     custom_endpoint: bool = False
     local_endpoint: bool = False
+    #: Offer the Engine's ``run_cell`` beside the tools from the first call:
+    #: given tools, this model calls one rather than writing a fenced cell.
+    cell_tool: bool = False
 
     @property
     def context_limit(self) -> int | None:
@@ -185,6 +188,9 @@ class ModelCapabilities:
     cost: CostMetadata = CostMetadata()
     custom_endpoint: bool = False
     local_endpoint: bool = False
+    #: Offer the Engine's ``run_cell`` beside the tools from the first call:
+    #: given tools, this model calls one rather than writing a fenced cell.
+    cell_tool: bool = False
 
     @property
     def context_limit(self) -> int | None:
@@ -289,6 +295,34 @@ _BUILTIN_PROVIDERS: dict[str, ProviderCapabilities] = {
         streaming=True,
         usage_mapping=_OPENAI_USAGE,
     ),
+    # StepFun's Step Plan (subscription) channel. The pay-as-you-go channel is
+    # the same host under `/v1` and bills a separate quota: a plan key sent
+    # there is answered 402 `quota_exceeded`, so the default has to be the plan.
+    # The limits are the Step 3.x ones; `_BUILTIN_MODELS` has Step 5's window.
+    #
+    # `cell_tool`: asked for a computation on the Agent's own first request,
+    # the plan's text models sent a cell on 4 replies of 42 (the rest were
+    # write_file, filler and background calls, or a finalize_response with
+    # numbers no cell produced) and on 42 of 42 with run_cell declared.
+    # `tool_choice` cannot stand in for it: the endpoint accepts a forced
+    # choice, and "none", and ignores both.
+    "stepfun": ProviderCapabilities(
+        provider="stepfun",
+        wire="openai",
+        default_base_url="https://api.stepfun.ai/step_plan/v1",
+        default_model="step-5-preview",
+        context_window_tokens=256_000,
+        max_output_tokens=64_000,
+        tool_calling=True,
+        parallel_tool_calls=True,
+        strict_tool_schema=False,
+        vision=True,
+        audio=False,
+        reasoning=True,
+        streaming=True,
+        usage_mapping=_OPENAI_USAGE,
+        cell_tool=True,
+    ),
     "chatgpt": ProviderCapabilities(
         provider="chatgpt",
         wire="openai",
@@ -378,7 +412,13 @@ _BUILTIN_PROVIDERS: dict[str, ProviderCapabilities] = {
 # Exact-model entries only contain facts that differ from their provider
 # defaults.  Prefix/fuzzy matching is intentionally avoided: dated model ids
 # must never silently inherit a capability merely because their names look alike.
-_BUILTIN_MODELS: dict[tuple[str, str], dict[str, Any]] = {}
+_BUILTIN_MODELS: dict[tuple[str, str], dict[str, Any]] = {
+    ("stepfun", "step-5-preview"): {"context_window_tokens": 1_000_000},
+    ("stepfun", "step-5"): {"context_window_tokens": 1_000_000},
+    # An image part is HTTP 400 `model_incompatible` on these two.
+    ("stepfun", "step-3.5-flash"): {"vision": False},
+    ("stepfun", "step-3.5-flash-2603"): {"vision": False},
+}
 
 _LOCK = threading.RLock()
 _LEGACY_REGISTRY: Mapping[str, Mapping[str, Any]] | None = None
@@ -479,6 +519,7 @@ _CAPABILITY_FIELDS = {
     "streaming",
     "usage_mapping",
     "cost",
+    "cell_tool",
 }
 
 
@@ -501,6 +542,7 @@ def _validated_changes(changes: Mapping[str, Any]) -> dict[str, Any]:
         "audio",
         "reasoning",
         "streaming",
+        "cell_tool",
     ):
         if key in result and not isinstance(result[key], bool):
             raise CapabilityError(f"{key} must be a boolean")
@@ -1046,6 +1088,7 @@ def get_provider_capabilities(
                 "vision": False,
                 "audio": False,
                 "reasoning": False,
+                "cell_tool": False,
                 "cost": CostMetadata(source="local endpoint; capabilities unknown"),
             }
             conservative.update(_PROVIDER_OVERRIDES.get(name, {}))
@@ -1116,7 +1159,12 @@ def _resolve_model_capabilities(
         catalogue: dict[str, Any] = {
             field: getattr(provider_caps, field) for field in _CAPABILITY_FIELDS
         }
-        catalogue.update(_BUILTIN_MODELS.get((provider_caps.provider, model_key), {}))
+        if not provider_caps.local_endpoint:
+            # A local server using the vendor's model id proves no more about
+            # that model than one using the vendor's protocol does.
+            catalogue.update(
+                _BUILTIN_MODELS.get((provider_caps.provider, model_key), {})
+            )
         overrides = dict(_PROVIDER_OVERRIDES.get(provider_caps.provider, {}))
         overrides.update(_MODEL_OVERRIDES.get((provider_caps.provider, model_key), {}))
         values = _apply_positive_overlay(catalogue, overlay, skip=frozenset(overrides))

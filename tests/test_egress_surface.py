@@ -458,6 +458,8 @@ _WEBUI_NAMED_HOSTS = {
     # docs/startup-guide.md names. A link the user opens; nothing is fetched.
     "console.anthropic.com": "the first-run wizard's link to where a Claude "
     "API key is created, opened only by the user's click; never fetched",
+    "platform.stepfun.ai": "the first-run wizard's link to where a StepFun API "
+    "key is created, opened only by the user's click; never fetched",
     "aistudio.google.com": "the first-run wizard's link to where a Gemini API "
     "key is created, opened only by the user's click; never fetched",
 }

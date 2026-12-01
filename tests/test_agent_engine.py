@@ -883,6 +883,45 @@ def test_without_the_run_cell_call_the_same_model_spends_the_whole_budget(
     assert result.stop_reason == "max_turns"
 
 
+def test_a_model_known_to_need_run_cell_is_offered_it_from_the_first_call():
+    # Step 5 Preview: 32 turns of filler on a two-line computation, its
+    # promises never two in a row, so the withheld call never came round.
+    model = PromisingModel()
+    model.offers_run_cell = True
+
+    result, executor, kinds = _promising_run(model, max_turns=2)
+
+    assert model.offered == [_STICKY, _STICKY]
+    assert kinds == ["cell", "cell"]
+    assert executor.calls[0]["action"] == CodeCell("python", _CODE)
+    answer = model.seen[1][-1]
+    assert (answer["role"], answer["tool_call_id"]) == ("tool", "call_0")
+    assert answer["content"] == _OBSERVATION
+
+
+def test_a_standing_offer_is_named_by_the_note_and_yields_to_the_withheld_call():
+    model = PromisingModel(sticky=_FILLER)
+    model.offers_run_cell = True
+
+    _, _, kinds = _promising_run(model, max_turns=3)
+
+    assert model.offered == [_STICKY, _STICKY, _RUN_CELL_ONLY]
+    assert kinds == ["tools", "tools", "cell"]
+    notes = [m["content"] for m in model.seen[2] if m.get("role") == "tool"]
+    assert "Or call run_cell(language, code)" in notes[0]
+    assert "the only tool offered for it is run_cell" in notes[1]
+
+
+def test_a_truthy_stand_in_is_not_a_declaration():
+    # A mock model answers every attribute; only a real True is the offer.
+    model = PromisingModel()
+    model.offers_run_cell = object()
+
+    _promising_run(model, max_turns=1)
+
+    assert model.offered == [_CATALOGUE]
+
+
 def test_a_note_free_batch_between_two_notes_resets_the_count():
     # Reply 1 searches without promising a cell: no note, so the two notes
     # around it are not in a row.
