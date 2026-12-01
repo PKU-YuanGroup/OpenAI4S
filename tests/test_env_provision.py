@@ -298,6 +298,11 @@ def test_auto_provision_needs_the_flag_and_runs_once(tmp_path, monkeypatch):
     monkeypatch.delenv(ep.AUTO_PROVISION_ENV, raising=False)
     assert ep.auto_provision_at_start(data) is False
     monkeypatch.setenv(ep.AUTO_PROVISION_ENV, "1")
+    # The suite's own pin: with daemon-started builds off, the flag alone
+    # starts nothing and leaves no record behind.
+    assert ep.auto_provision_at_start(data) is False
+    assert not (data / "env-provision").exists()
+    monkeypatch.delenv(ep.DAEMON_BUILDS_ENV)
     assert ep.auto_provision_at_start(data) is True
     assert started == [(("python", "r"), "auto")]
     # A recorded job (finished, failed or running) is never auto-restarted.
@@ -331,6 +336,8 @@ def test_routes_report_and_start_the_job(tmp_path, monkeypatch):
     monkeypatch.setattr(
         env_provision_routes, "_provisioner", lambda cfg, store: provisioner
     )
+    # The suite pins daemon-started builds off; this one has an injected runner.
+    monkeypatch.delenv(ep.DAEMON_BUILDS_ENV)
     cfg = SimpleNamespace(data_dir=tmp_path / "data")
 
     handler = _Handler()
@@ -383,6 +390,108 @@ def test_a_team_member_cannot_start_a_build(tmp_path, monkeypatch):
     assert handler.sent[0] == 403
     assert handler.sent[1]["code"] == "admin_only"
     assert not (tmp_path / "data" / "env-provision").exists()
+
+
+def test_the_switch_refuses_a_build_before_anything_is_touched(tmp_path, monkeypatch):
+    """`OPENAI4S_ENV_PROVISION=off`: the POST is refused, the read still works."""
+    from openai4s.server import env_provision_routes
+
+    calls: list = []
+    provisioner = _provisioner(tmp_path, calls)
+    monkeypatch.setattr(
+        env_provision_routes, "_provisioner", lambda cfg, store: provisioner
+    )
+    cfg = SimpleNamespace(data_dir=tmp_path / "data")
+
+    for value in ("off", "0", "false", "OFF"):
+        monkeypatch.setenv(ep.DAEMON_BUILDS_ENV, value)
+        handler = _Handler({"environments": ["r"]})
+        assert env_provision_routes.handle(
+            handler, "POST", "/environments/provision", {}, store=None, cfg=cfg
+        )
+        assert handler.sent[0] == 403, value
+        assert handler.sent[1]["code"] == "provision_disabled"
+        assert "openai4s setup" in handler.sent[1]["error"]
+    assert calls == []
+    assert not provisioner.has_record()
+
+    handler = _Handler()
+    env_provision_routes.handle(
+        handler, "GET", "/environments/provision", {}, store=None, cfg=cfg
+    )
+    assert handler.sent[0] == 200 and handler.sent[1]["state"] == ep.IDLE
+
+
+def test_driving_the_whole_surface_starts_no_build(tmp_path, monkeypatch):
+    """The response-contract prober POSTs to every route. This one answered by
+    running the real package manager: about a thousand packages downloaded
+    into the machine's cache per capture, and a temp dir the capture could not
+    remove. The drive must refuse it whatever the caller's environment says,
+    and hand that environment back unchanged."""
+    from openai4s.config import Config, LLMConfig
+    from openai4s.server import contract
+    from openai4s.server import gateway as gateway_mod
+    from openai4s.server import response_capture
+
+    class _Hub:
+        def emitter(self, root_frame_id):
+            return lambda event: None
+
+        def broadcast(self, root_frame_id, event):
+            return None
+
+        def has_subscriber(self, root_frame_id):
+            return False
+
+        def drop_frame(self, root_frame_id):
+            return None
+
+    started: list = []
+
+    class _NoBuild(ep.Provisioner):
+        def start(self, *args, **kwargs):
+            started.append((args, kwargs))
+            raise AssertionError("the drive started an environment build")
+
+    monkeypatch.setattr(ep, "Provisioner", _NoBuild)
+    monkeypatch.setattr(ep, "_PROVISIONERS", {})
+    route = r"/environments/provision"
+    assert route in contract.http_routes()
+    monkeypatch.setattr(contract, "http_routes", lambda: {route})
+    monkeypatch.setattr(
+        response_capture, "_drive_seeded_downloads", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        response_capture, "_drive_environment_states", lambda *args, **kwargs: None
+    )
+    # A caller that has builds on: the drive may not rely on the suite's pin.
+    monkeypatch.setenv(ep.DAEMON_BUILDS_ENV, "on")
+
+    config = Config(
+        data_dir=tmp_path, llm=LLMConfig(provider="deepseek", api_key="test-key")
+    )
+    recorder = response_capture.Recorder()
+    with response_capture.drive_process_config(config):
+        runner = gateway_mod.SessionRunner(config, _Hub(), start_idle_sweeper=False)
+        try:
+            response_capture.drive_all_routes(
+                recorder, gateway_mod.make_handler, config, runner
+            )
+        finally:
+            runner.close()
+
+    assert started == []
+    assert recorder.drive_failures == {}
+    assert not (tmp_path / "env-provision").exists()
+    assert not (tmp_path / "environments").exists()
+    statuses = {
+        status
+        for key, record in recorder.contracts().items()
+        if key.startswith("POST ")
+        for status in record["statuses"]
+    }
+    assert 403 in statuses and 202 not in statuses, statuses
+    assert os.environ[ep.DAEMON_BUILDS_ENV] == "on"
 
 
 def test_shipped_specs_never_take_the_defaults_channel():

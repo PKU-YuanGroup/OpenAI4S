@@ -138,6 +138,12 @@ os.environ["OPENAI4S_MEMORY_AUTO_CAPTURE"] = "0"
 # make a reviewer model call, which offline means a request to the fake
 # provider. The suite pins the old default; tests of the new one delete it.
 os.environ["OPENAI4S_AUTO_REVIEW_DEFAULT"] = "off"
+# G-16 added `POST /environments/provision`, which starts a real conda build.
+# Anything in the suite that drives the whole route surface reached it and
+# downloaded gigabytes into the developer's package cache. The suite turns
+# daemon-started builds off; tests of the route turn them back on around an
+# injected runner.
+os.environ["OPENAI4S_ENV_PROVISION"] = "off"
 # Keep the suite out of the developer's real login keychain, for the same
 # reason ~/.openai4s is redirected below. Left on `auto`, every Store that
 # touched a credential would write to it — and the broker's resolution
@@ -451,6 +457,8 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI4S_EGRESS", "off")
     # Re-applied per test — see the module-level default (G-102).
     monkeypatch.setenv("OPENAI4S_AUTO_REVIEW_DEFAULT", "off")
+    # Re-applied per test — see the module-level default (G-16).
+    monkeypatch.setenv("OPENAI4S_ENV_PROVISION", "off")
     # Never the developer's real keychain — see the module-level default.
     monkeypatch.setenv("OPENAI4S_SECRET_STORE", "plaintext")
     # Never the developer's real Ark CLI — see the module-level default.

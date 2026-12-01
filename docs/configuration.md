@@ -348,14 +348,18 @@ these commands; it never runs them automatically.
 ### One-click managed builds / 一键构建受管环境
 
 The first-run wizard and Settings → Compute can build the managed `python` and `r` environments in the data
-directory in the background. Three variables tune that job. `OPENAI4S_AUTO_PROVISION_ENVS=1` starts the build once,
-at the first daemon start of a data directory, without the click. When no conda-family tool is on `PATH`, the job
+directory in the background. Four variables tune that job. `OPENAI4S_AUTO_PROVISION_ENVS=1` starts the build once,
+at the first daemon start of a data directory, without the click. `OPENAI4S_ENV_PROVISION=off` is the opposite: the
+daemon then starts no build at all — the button is refused with `provision_disabled` and the first-start hook does
+nothing — while `openai4s setup` in a terminal keeps working. When no conda-family tool is on `PATH`, the job
 downloads the official micromamba release into `<data_dir>/bin/` and runs it only after its SHA-256 matches the value
 pinned in the repository; `OPENAI4S_MICROMAMBA=<path>` uses your own binary instead, and `OPENAI4S_NO_BOOTSTRAP=1`
 forbids the download (the job then fails with a message that names the missing tool).
 
-首次向导和“设置 → 算力”可以在后台把受管的 `python` 与 `r` 环境构建到数据目录里。有三个变量可以调整这个任务。
-`OPENAI4S_AUTO_PROVISION_ENVS=1` 会在一个数据目录第一次启动守护进程时自动开始构建一次，不需要点击。`PATH` 上找不到
+首次向导和“设置 → 算力”可以在后台把受管的 `python` 与 `r` 环境构建到数据目录里。有四个变量可以调整这个任务。
+`OPENAI4S_AUTO_PROVISION_ENVS=1` 会在一个数据目录第一次启动守护进程时自动开始构建一次，不需要点击。
+`OPENAI4S_ENV_PROVISION=off` 则相反：守护进程完全不启动构建（按钮被 `provision_disabled` 拒绝，首次启动的钩子也不做任何事），
+终端里的 `openai4s setup` 不受影响。`PATH` 上找不到
 conda 系工具时，任务会把官方 micromamba 下载到 `<data_dir>/bin/`，只有 SHA-256 与仓库里钉住的值一致才会运行；
 `OPENAI4S_MICROMAMBA=<path>` 改用你自己的可执行文件，`OPENAI4S_NO_BOOTSTRAP=1` 禁止下载（此时任务失败，并说明缺少哪个工具）。
 

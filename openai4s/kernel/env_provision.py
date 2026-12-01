@@ -57,6 +57,13 @@ STANDARD_ENVIRONMENTS: tuple[str, ...] = ("python", "r")
 #: Opt-in: start the build at the serving daemon's first start.
 AUTO_PROVISION_ENV = "OPENAI4S_AUTO_PROVISION_ENVS"
 
+#: ``off`` stops the daemon from ever starting a build: the browser's button
+#: is refused and the first-start hook does nothing. ``openai4s setup`` in a
+#: terminal is unaffected. The offline suite and the response-contract prober
+#: pin it, because a build is a real package-manager run that downloads
+#: gigabytes into the machine's package cache.
+DAEMON_BUILDS_ENV = "OPENAI4S_ENV_PROVISION"
+
 #: Settings written by Settings -> Network and read by every build.
 SETTING_PROXY = "network_proxy_url"
 SETTING_CHANNEL_ALIAS = "network_conda_channel_alias"
@@ -129,6 +136,12 @@ _ENV_ALLOWLIST = frozenset(
         "PIP_TRUSTED_HOST",
     }
 )
+
+
+def daemon_builds_enabled() -> bool:
+    """False when ``OPENAI4S_ENV_PROVISION`` turns daemon-started builds off."""
+    value = os.environ.get(DAEMON_BUILDS_ENV, "").strip().lower()
+    return value not in {"off", "0", "false", "no"}
 
 
 class ProvisionBusy(RuntimeError):
@@ -876,6 +889,8 @@ def auto_provision_at_start(
     """
     if os.environ.get(AUTO_PROVISION_ENV, "").strip() != "1" or not data_dir:
         return False
+    if not daemon_builds_enabled():
+        return False
     provisioner = provisioner_for(data_dir, settings=settings)
     if provisioner.has_record():
         return False
@@ -902,6 +917,7 @@ def shutdown_provisioning() -> None:
 
 __all__ = [
     "AUTO_PROVISION_ENV",
+    "DAEMON_BUILDS_ENV",
     "FAILED",
     "IDLE",
     "INTERRUPTED",

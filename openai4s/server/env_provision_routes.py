@@ -5,6 +5,8 @@ succeeded, failed or interrupted) with a tail of its log; it is a read and
 starts nothing. ``POST /environments/provision`` starts the job for
 ``{"environments": ["python", "r"], "repair": false}`` (both optional) and
 answers ``202`` with the new status, or ``409`` while a build is running.
+With ``OPENAI4S_ENV_PROVISION=off`` the daemon starts no build and the
+``POST`` answers ``403`` (``provision_disabled``) before anything is touched.
 Building writes an instance-global environment every session may run in, so
 in team mode it is an admin's action, like the model setup.
 
@@ -53,10 +55,28 @@ def handle(self: Any, method: str, sub: str, q: dict, *, store: Any, cfg: Any) -
         return True
 
     if _START.match(method, sub):
-        from openai4s.kernel.env_provision import ProvisionBusy, ProvisionRefused
+        from openai4s.kernel.env_provision import (
+            DAEMON_BUILDS_ENV,
+            ProvisionBusy,
+            ProvisionRefused,
+            daemon_builds_enabled,
+        )
 
         if not team_policy.may_change_instance_config(self):
             self._json({"error": "admin only", "code": "admin_only"}, 403)
+            return True
+        if not daemon_builds_enabled():
+            self._json(
+                {
+                    "error": (
+                        "building environments from the browser is turned off "
+                        f"on this server ({DAEMON_BUILDS_ENV}=off); run "
+                        "`openai4s setup` in a terminal instead"
+                    ),
+                    "code": "provision_disabled",
+                },
+                403,
+            )
             return True
         # A malformed body is the gateway's 400 (`_body` raises it).
         body = self._body() or {}
