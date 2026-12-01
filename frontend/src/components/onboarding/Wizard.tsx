@@ -110,6 +110,28 @@ export function defaultPath(status: OnboardingStatus): PathChoice | null {
   return env || pathFromProfile(status.profiles[0] as Profile);
 }
 
+/**
+ * G-28: the model the wizard may test by itself, without a click. Only the
+ * choice step 1 would start on anyway (`defaultPath`), and only when it has
+ * a credential to test with: the environment's model (its key is set by
+ * construction), or a saved profile with a key of its own, a keyless local
+ * endpoint, or the environment's key for its provider at the default
+ * endpoint (the server's credential rule). Anything else waits for the user.
+ */
+export function autoTestPath(status: OnboardingStatus): PathChoice | null {
+  const path = defaultPath(status);
+  if (!path) return null;
+  if (!path.profileId) return path;
+  const row = status.profiles.find((p) => asString(p.id) === path.profileId);
+  if (!row) return null;
+  const baseUrl = asString(row.base_url).trim();
+  const keyed =
+    row.has_api_key === true ||
+    !!loopbackModelBase(row.base_url) ||
+    (status.has_api_key && asString(row.provider).trim() === status.provider.trim() && !baseUrl);
+  return keyed ? path : null;
+}
+
 /** The env model is the path: chosen but not saved yet (its profile id is still empty). */
 function isEnvironmentPath(path: PathChoice | null, status: OnboardingStatus | null): boolean {
   const env = environmentPath(status);
@@ -647,6 +669,9 @@ export function WizardHost() {
   wasReadinessShown.current = readinessShown;
   // ONB-2: the search card's pending choice, which Continue applies.
   const searchPending: SearchSetupHandle = useRef<SearchSetupHandle["current"]>(null);
+  // G-28: the wizard is testing a model it found configured, on its own.
+  // Last, so the hooks above keep their order.
+  const [autoTesting, setAutoTesting] = useState(false);
 
   useEffect(() => {
     alive.current = true;
@@ -657,6 +682,8 @@ export function WizardHost() {
 
   const load = async () => {
     setBusy(true);
+    let detected: PathChoice | null = null;
+    let snapshot: OnboardingStatus | null = null;
     try {
       const next = await fetchOnboarding();
       if (!alive.current) return;
@@ -681,6 +708,10 @@ export function WizardHost() {
         // hidden until the single radio was clicked.
         const preset = defaultPath(next);
         if (preset) dispatch({ type: "choosePath", path: preset });
+        if (next.can_configure && !next.complete) {
+          detected = autoTestPath(next);
+          snapshot = next;
+        }
       }
     } catch (error) {
       if (!alive.current) return;
@@ -692,6 +723,52 @@ export function WizardHost() {
       });
     } finally {
       if (alive.current) setBusy(false);
+    }
+    // After `busy` is released: the probe must leave Skip usable.
+    if (detected && snapshot && alive.current) await autoAdvance(detected, snapshot);
+  };
+
+  /**
+   * G-28: a model is already configured (the environment's, or the one saved
+   * profile that has a key). Instead of asking for Continue, Test and Continue
+   * again, the wizard saves/activates it as Continue would, tests the
+   * connection itself, and moves on only when the endpoint answered. A failed
+   * probe stays on the Test step with its error and no tick; Skip, Back and
+   * the step rail retire a probe still waiting, so its answer moves nothing.
+   */
+  const autoAdvance = async (path: PathChoice, snapshot: OnboardingStatus) => {
+    setAutoTesting(true);
+    try {
+      let id = path.profileId;
+      setBusy(true);
+      try {
+        if (!id) {
+          id = await saveProfile(path, "", snapshot);
+          if (!alive.current || !id) return;
+          dispatch({ type: "choosePath", path: { ...path, profileId: id }, saved: true });
+          const refreshed = await fetchOnboarding();
+          if (!alive.current) return;
+          setStatus(refreshed);
+        } else {
+          if (snapshot.active_id !== id) {
+            const refreshed = await activateExistingModelProfile(id);
+            void loadModels();
+            if (!alive.current) return;
+            setStatus(refreshed);
+          }
+          dispatch({ type: "choosePath", path, saved: true });
+        }
+      } catch (error) {
+        if (alive.current) fail(error);
+        return;
+      } finally {
+        if (alive.current) setBusy(false);
+      }
+      if (!alive.current) return;
+      dispatch({ type: "next" });
+      if (await runProbe(id)) dispatch({ type: "next" });
+    } finally {
+      if (alive.current) setAutoTesting(false);
     }
   };
 
@@ -793,7 +870,13 @@ export function WizardHost() {
   };
 
   /** Save (or update) the profile for `path`, activate it, and return its id. */
-  const saveProfile = async (path: PathChoice, apiKey: string): Promise<string> => {
+  const saveProfile = async (
+    path: PathChoice,
+    apiKey: string,
+    // The status this save is decided against; the first load's is not in
+    // `status` yet when it saves (G-28).
+    snapshot: OnboardingStatus | null = status,
+  ): Promise<string> => {
     const body: Record<string, unknown> = {
       name: path.name.trim(),
       provider: path.provider,
@@ -802,7 +885,7 @@ export function WizardHost() {
     };
     if (apiKey.trim()) body.api_key = apiKey.trim();
     let id = "";
-    const known = savedProfiles.current[path.kind] || sameProfileId(status, body);
+    const known = savedProfiles.current[path.kind] || sameProfileId(snapshot, body);
     if (known) {
       try {
         await updateModelProfile(known, body);
@@ -818,7 +901,7 @@ export function WizardHost() {
       // Saved, not yet activated or tested: from here a reload would read the
       // install as `complete` and hide the remaining steps. Only a daemon that
       // can tell "finished" from "configured" gets a marker to resume from.
-      if (status?.completed_explicitly === false) writeResumeMarker(id);
+      if (snapshot?.completed_explicitly === false) writeResumeMarker(id);
       await activateModelProfile(id);
     }
     // The composer's `#model-select` lists saved profiles and marks the active one.
@@ -903,13 +986,22 @@ export function WizardHost() {
       dispatch({ type: "fail", message: ot("onboarding.test.needProfile"), requestId: "" });
       return;
     }
+    await runProbe(id);
+  };
+
+  /**
+   * Probe `id` and file the answer under the selected path. True only when the
+   * endpoint answered and this probe is still the wizard's current one: Skip,
+   * Back, the rail and a new Test retire it.
+   */
+  const runProbe = async (id: string): Promise<boolean> => {
     const run = (probeRun.current += 1);
     const current = () => alive.current && probeRun.current === run;
     dispatch({ type: "startTest" });
     setTesting(true);
     try {
       const result = await probeModelProfile(id);
-      if (!current()) return;
+      if (!current()) return false;
       const detail = publicText(result.detail, 240);
       dispatch({
         type: "testResult",
@@ -925,8 +1017,9 @@ export function WizardHost() {
           requestId: asString(result.request_id),
         });
       }
+      return result.reachable === true;
     } catch (error) {
-      if (!current()) return;
+      if (!current()) return false;
       const next = wizardErrorFromUnknown(error);
       dispatch({ type: "fail", message: next.message, requestId: next.requestId });
       dispatch({
@@ -936,6 +1029,7 @@ export function WizardHost() {
         reachable: false,
         profileId: id,
       });
+      return false;
     } finally {
       if (current()) setTesting(false);
     }
@@ -1113,6 +1207,11 @@ export function WizardHost() {
                 <div class="onb-warn">{ot("onboarding.test.warning")}</div>
                 {state.providerRequests === 0 ? (
                   <div class="ds">{ot("onboarding.test.idle")}</div>
+                ) : null}
+                {autoTesting && testing ? (
+                  <div class="ds" role="status" data-onboarding-auto-test="">
+                    {ot("onboarding.test.auto", state.path?.name || state.path?.model || "")}
+                  </div>
                 ) : null}
                 {state.testClicked && !testing && state.receipt?.reachable === true ? (
                   <div class="onb-ok" role="status" data-onboarding-test-ok="">

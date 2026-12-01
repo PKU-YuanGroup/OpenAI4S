@@ -10,7 +10,7 @@ const COPY: CopyTable = {
   zh: {
     "onboarding.title": "首次设置",
     "onboarding.subtitle":
-      "四步：选择模型、测试连接、检查环境与联网、创建或打开项目。除非你点「获取模型列表」或「测试连接」，向导不会联系模型服务。可以随时暂时跳过，之后在「设置」里修改。",
+      "四步：选择模型、测试连接、检查环境与联网、创建或打开项目。已经配置好模型时，向导会自己测试连接（1–2 条很小的请求），通过后直接进入下一步；其他情况下，只有你点「获取模型列表」或「测试连接」时才会联系模型服务。可以随时暂时跳过，之后在「设置」里修改。",
     "onboarding.skip": "暂时跳过",
     "onboarding.checklist.title": "首次设置清单",
     "onboarding.next": "继续",
@@ -62,6 +62,8 @@ const COPY: CopyTable = {
       "「测试连接」会向模型服务发 1–2 条很小的请求，确认 Key 和模型可用。只消耗极少量额度，不会运行任何工具。",
     "onboarding.test.idle": "还没有联系过模型服务。",
     "onboarding.test.needProfile": "先在第 1 步选择或添加一个模型，才能测试连接。",
+    // G-28: a configured model is tested without a click.
+    "onboarding.test.auto": "已找到配置好的模型 {0}，正在自动测试连接…",
     "onboarding.readiness.network": "联网",
     "onboarding.readiness.appNetwork":
       "应用联网（OpenAI4S 替智能体发出的请求：网页搜索、读取网页、科学数据库）：{0}。调用模型服务不受这个开关影响。",
@@ -141,7 +143,7 @@ const COPY: CopyTable = {
   en: {
     "onboarding.title": "First-run setup",
     "onboarding.subtitle":
-      "Four steps: choose a model, test the connection, check the environment and network, and create or open a project. The wizard contacts the model service only when you press Fetch model list or Test connection. You can skip for now and change everything later in Settings.",
+      "Four steps: choose a model, test the connection, check the environment and network, and create or open a project. When a model is already configured, the wizard tests its connection by itself (one or two tiny requests) and moves on once it works; otherwise it contacts the model service only when you press Fetch model list or Test connection. You can skip for now and change everything later in Settings.",
     "onboarding.skip": "Skip for now",
     "onboarding.checklist.title": "First-run checklist",
     "onboarding.next": "Continue",
@@ -196,6 +198,8 @@ const COPY: CopyTable = {
       "Test connection sends 1–2 tiny requests to the model service to check that the key and model work. It uses a negligible amount of quota and runs no tools.",
     "onboarding.test.idle": "The model service has not been contacted yet.",
     "onboarding.test.needProfile": "Choose or add a model in step 1 before testing the connection.",
+    // G-28: a configured model is tested without a click.
+    "onboarding.test.auto": "Found the configured model {0}; testing the connection…",
     "onboarding.readiness.network": "Network access",
     "onboarding.readiness.appNetwork":
       "App networking (requests OpenAI4S makes for the agent: web search, reading web pages, science databases): {0}. Calls to the model service are not affected by this switch.",
