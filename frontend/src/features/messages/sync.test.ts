@@ -2385,3 +2385,71 @@ describe("a turn's process", () => {
     expect(hidden.every((node) => node.getAttribute("hidden") === null)).toBe(true);
   });
 });
+
+// --------------------------------------------------------------------------
+// G-54 (follow-up): a status line before the answer is not part of the answer
+// --------------------------------------------------------------------------
+
+describe("the server's status line before an answer", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+  });
+
+  const FAILED = PROGRESS_COPY.en.failed.replace("{0}", "ValueError: bad shape");
+  const ANSWER = "The fit failed on the shape; the slope from the first run is 2.1.";
+
+  function shape(): string[] {
+    const wrap = messages().querySelector(":scope > .msg.assistant") as HTMLElement;
+    return Array.from(wrap.children).map((node) => {
+      const el = node as HTMLElement;
+      if (el.classList.contains("turn-process-head")) return processRow(el);
+      const hidden = el.classList.contains("tp-hidden") ? " [hidden]" : "";
+      if (el.classList.contains("md")) return "md" + hidden + " :: " + (el.textContent || "").trim();
+      if (el.classList.contains("activity")) return "cell" + hidden;
+      return bareClasses(el).join(".") + hidden;
+    });
+  }
+
+  it("goes into the process, and the answer is its own block, live and reopened", async () => {
+    renderStored({ role: "user", content: "Fit it", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(chunk("Fitting.\n\n"));
+    streamCell("c-1", 1, "Fit", "fit()", "", "ValueError: bad shape");
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-1", cell_index: 1, status: "error", error: "ValueError: bad shape" });
+    onEvent(chunk(FAILED + "\n\n"));
+    onEvent(chunk(ANSWER));
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    const live = shape();
+    expect(live).toEqual([
+      "process(closed)",
+      "md [hidden] :: Fitting.",
+      "cell [hidden]",
+      // Rendered: the backticks are code formatting.
+      "md [hidden] :: " + FAILED.replace(/`/g, ""),
+      "md :: " + ANSWER,
+      "msg-actions",
+    ]);
+    const copied = turnTexts();
+
+    messages().replaceChildren();
+    await paintHistory(interleaveHistory(
+      [
+        { role: "user", content: "Fit it", message_id: "m-1", created_at: at(0) },
+        { role: "assistant", content: "Fitting.", message_id: "m-2", created_at: at(1) },
+        { role: "assistant", content: FAILED, message_id: "m-3", created_at: at(3) },
+        { role: "assistant", content: ANSWER, message_id: "m-4", created_at: at(4) },
+      ],
+      [],
+      [],
+      [
+        {
+          producing_cell_id: "c-1", cell_index: 1, origin: "agent", title: "Fit", source: "fit()",
+          stdout: "", stderr: "", error: "ValueError: bad shape", status: "error",
+          started_at: Date.parse(at(2)), finished_at: Date.parse(at(2)) + 300,
+        },
+      ],
+    ));
+    expect(shape()).toEqual(live);
+    expect(turnTexts()).toEqual(copied);
+  });
+});

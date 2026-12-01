@@ -48,7 +48,7 @@ import { embedArtifactFigures } from "./figures";
 import { rememberCandidateIdentity, setMessageReviewBadge } from "./identity";
 import { cancelFrame, scheduleFrame } from "./raf";
 import { isPlanModeRequest, planModeRequestText, planSeed, planSeedMarker } from "./planPrompt";
-import { resayProgress } from "./progress";
+import { isProgressLine, resayProgress } from "./progress";
 import { cancelledIdentity, stoppedMarker } from "./stopped";
 import { cellCardOnScreen, chatCells, renderStoredCell, type StoredCell } from "./cellCard";
 import { foldCellNote } from "./cellNote";
@@ -789,6 +789,13 @@ export function historyTurns(): HistoryTurns {
     if (!run.length && foldCellNote(g.wrap, text)) {
       prose.push(text);
       return;
+    }
+    // G-54: the model's words after rows of the server's progress lines start
+    // a block of their own, as the live stream starts one.
+    if (run.length && runRaw.every(isProgressLine) && !isProgressLine(text)) {
+      flush();
+      g.md = el("div", "md");
+      g.wrap.appendChild(g.md);
     }
     // Decision 30: shown in the UI language; the rating key and Copy read the
     // stored row, so they do not change with the language.

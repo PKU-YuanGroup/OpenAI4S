@@ -35,7 +35,7 @@ import { cancelFrame, scheduleFrame } from "./raf";
 import { down } from "./scroll";
 import { appendLiveStoppedMarker, cancelledIdentity } from "./stopped";
 import { embedArtifactFigures } from "./figures";
-import { resayProgress } from "./progress";
+import { isProgressLine, resayProgress } from "./progress";
 import { _messagesFollow } from "../../stores/ui";
 import { dropTurnGroupIfEmpty, openTurnGroup, placeCardInTurn } from "./turnGroup";
 import { noteModelText } from "./turnStatus";
@@ -372,6 +372,16 @@ export function feed(
       st.full += chunk;
       noteModelText(chunk);
       return;
+    }
+    // G-54: the model's words after a block of the server's progress lines
+    // start a block of their own (a reload draws them so too), so a final
+    // answer is never one block with a status line on top of it.
+    if (st.md.dataset.progress === "1" && chunk.trim() && !isProgressLine(chunk)) {
+      sealText(st);
+      const md = el("div", "md");
+      st.wrap.insertBefore(md, st.md.nextSibling);
+      st.md = md;
+      st.text = "";
     }
     // Decision 30: a server progress line arrives as one chunk, in the
     // turn's language; it is shown in the UI language. `full` keeps what was
