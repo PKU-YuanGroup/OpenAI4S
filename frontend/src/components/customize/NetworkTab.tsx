@@ -15,7 +15,12 @@ import { Hdr, Note, Pill, Toggle } from "./ui";
 import { DoubaoSearchCard } from "./vendors/doubao";
 import { OllamaWebCard } from "./vendors/ollama";
 import { SearchEngines } from "./SearchEngines";
-import { EgressModeSetting, readNetworkSettings, type NetworkSettings } from "./NetworkSettings";
+import {
+  EgressModeSetting,
+  InstallSourcesSetting,
+  readNetworkSettings,
+  type NetworkSettings,
+} from "./NetworkSettings";
 
 /**
  * The allowlist section's words: what the domain groups are, when they apply,
@@ -193,6 +198,11 @@ export function NetworkTab() {
       ) : null}
       <EgressModeSetting
         state={settings ? settings.egress : null}
+        readOnly={readOnly}
+        onSaved={setSettings}
+      />
+      <InstallSourcesSetting
+        state={settings ? settings.install : null}
         readOnly={readOnly}
         onSaved={setSettings}
       />

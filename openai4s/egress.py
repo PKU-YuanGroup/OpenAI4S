@@ -217,7 +217,12 @@ def attach_settings_store(store: Any) -> None:
     _SETTINGS_STORE = weakref.ref(store) if store is not None else None
 
 
-def _settings_store() -> Any:
+def settings_store() -> Any:
+    """The attached Store whose settings the network policy reads, or ``None``.
+
+    Shared with :mod:`openai4s.network_prefs` (proxy, mirrors, contact email),
+    so the daemon attaches one Store for every Network-page setting.
+    """
     ref = _SETTINGS_STORE
     store = ref() if ref is not None else None
     if store is None or getattr(store, "_closed", False):
@@ -228,7 +233,7 @@ def _settings_store() -> Any:
 def stored_egress_mode() -> str | None:
     """The mode saved on the Network page, or ``None`` when none is saved."""
 
-    store = _settings_store()
+    store = settings_store()
     if store is None:
         return None
     try:

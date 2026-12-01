@@ -260,7 +260,11 @@ would run as the daemon user outside the kernel sandbox. The install runs that e
 interpreter (its `.pth` files and sitecustomize first) and the build backends
 of what it fetches, so it gets the kernel's scrubbed child environment plus
 pip/uv settings (`PIP_*`, `UV_*`) and proxy variables — not the daemon's
-provider keys — and a fresh working directory. It is not run inside the OS
+provider keys — and a fresh working directory. The proxy, conda channel alias
+and PyPI index saved on Settings → Network are added as `HTTP(S)_PROXY`,
+`CONDA_CHANNEL_ALIAS` and `PIP_INDEX_URL` / `UV_INDEX_URL` where the server's
+environment does not already set them; a URL with a user name or password is
+refused there, because settings are stored in plain text. It is not run inside the OS
 kernel sandbox, because pip needs the network and write access to the
 environment's site-packages; it can still read what the daemon's user can
 read, which is why every install asks first.

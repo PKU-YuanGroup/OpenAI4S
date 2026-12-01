@@ -10,8 +10,14 @@ fields its body names and answers with the same object as the GET.
   would change the mode is refused with ``409 egress_mode_env_locked`` rather
   than saved and silently overridden, and the GET says where the mode comes
   from (``source``: ``env`` / ``setting`` / ``default``).
+* ``proxy_url`` / ``conda_channel_alias`` / ``pypi_index_url`` (G-26): what
+  package installs and environment builds use (``openai4s.network_prefs``),
+  reported under ``install`` with ``env_overrides`` naming a server variable
+  that wins over a stored value. A URL with credentials is
+  ``400 credentials_in_url``; any other bad URL ``400 invalid_network_url``.
 
-Writes are instance-wide, so in team mode they are an administrator's
+A PUT validates every field it names before it writes any. Writes are
+instance-wide, so in team mode they are an administrator's
 (``team_policy.INSTANCE_CONFIG_PATHS``); members keep the read.
 """
 
@@ -19,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openai4s import egress
+from openai4s import egress, network_prefs
 from openai4s.server import contract
 from openai4s.server.errors import GatewayError
 
@@ -38,31 +44,47 @@ _PATH = "/network/settings"
 def settings_body(store: Any) -> dict[str, Any]:
     """The GET body: every network setting the page shows."""
 
-    del store  # the egress mode is read through the attached settings store
-    return {"egress": egress.egress_mode_state()}
+    return {
+        "egress": egress.egress_mode_state(),
+        "install": network_prefs.state(store),
+    }
+
+
+def _egress_mode(body: dict[str, Any]) -> str | None:
+    """The validated mode a PUT asks for, or ``None`` when it names none."""
+
+    if "egress_mode" not in body:
+        return None
+    requested = body.get("egress_mode")
+    parsed = egress.parse_egress_mode(requested) if isinstance(requested, str) else None
+    if parsed is None or parsed not in egress.EGRESS_MODES:
+        raise GatewayError(
+            400,
+            "egress_mode must be one of " + ", ".join(egress.EGRESS_MODES),
+            "invalid_egress_mode",
+        )
+    forced = egress.env_egress_mode()
+    if forced is not None and forced != parsed:
+        raise GatewayError(
+            409,
+            f"OPENAI4S_EGRESS={forced} is set for this server and wins over "
+            "the Network page; unset it and restart to choose here",
+            "egress_mode_env_locked",
+        )
+    return parsed
 
 
 def _apply(store: Any, body: dict[str, Any]) -> None:
-    if "egress_mode" in body:
-        requested = body.get("egress_mode")
-        parsed = (
-            egress.parse_egress_mode(requested) if isinstance(requested, str) else None
-        )
-        if parsed is None or parsed not in egress.EGRESS_MODES:
-            raise GatewayError(
-                400,
-                "egress_mode must be one of " + ", ".join(egress.EGRESS_MODES),
-                "invalid_egress_mode",
-            )
-        forced = egress.env_egress_mode()
-        if forced is not None and forced != parsed:
-            raise GatewayError(
-                409,
-                f"OPENAI4S_EGRESS={forced} is set for this server and wins over "
-                "the Network page; unset it and restart to choose here",
-                "egress_mode_env_locked",
-            )
-        egress.set_stored_egress_mode(store, parsed)
+    """Validate every field the body names, then write them all (or none)."""
+
+    mode = _egress_mode(body)
+    try:
+        staged = network_prefs.validate(body)
+    except network_prefs.NetworkPrefError as exc:
+        raise GatewayError(400, str(exc), exc.code) from exc
+    if mode is not None:
+        egress.set_stored_egress_mode(store, mode)
+    network_prefs.save(store, staged)
 
 
 def handle(self: Any, method: str, sub: str, store: Any) -> bool:

@@ -1,8 +1,10 @@
 import { useState } from "preact/hooks";
+import { t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
 import { api, apiErrorText } from "../../features/customize/api";
 import { asList, asRecord, asString, hint } from "../../features/customize/host";
 import { roleT } from "../../features/customize/roles";
+import { ActionStatus, type ActionNote } from "./ui";
 
 /**
  * Settings -> Network values that change while the daemon runs
@@ -20,6 +22,18 @@ export const netT = copyLookup({
     "egress.env": "由服务器上的 OPENAI4S_EGRESS={0} 决定，它优先于这一页。要在这里选择，请去掉这个变量并重启服务器。",
     "egress.saved": "出网白名单：{0}",
     "egress.failed": "没有保存出网白名单设置：{0}",
+    "install.name": "代理与软件包镜像",
+    "install.desc": "用于安装软件包和构建环境。留空表示使用默认地址。",
+    "install.proxy_url": "代理地址",
+    "install.proxy_url.ph": "http://proxy.example.org:3128",
+    "install.conda_channel_alias": "Conda 镜像（channel alias）",
+    "install.conda_channel_alias.ph": "https://mirrors.example.edu.cn/anaconda",
+    "install.pypi_index_url": "PyPI 索引地址",
+    "install.pypi_index_url.ph": "https://mirrors.example.edu.cn/pypi/simple",
+    "install.env": "服务器环境里设置了 {0}，安装时以它为准。",
+    "install.credentials": "带用户名或密码的地址不会保存在这里；凭据请放进密钥存储或服务器的环境变量。",
+    "install.saved": "代理与镜像已保存",
+    "install.failed": "没有保存：{0}",
   },
   en: {
     "egress.name": "Outbound allowlist",
@@ -32,6 +46,19 @@ export const netT = copyLookup({
       "Set by OPENAI4S_EGRESS={0} on this server, which wins over this page. To choose here, unset it and restart the server.",
     "egress.saved": "Outbound allowlist: {0}",
     "egress.failed": "The outbound allowlist setting was not saved: {0}",
+    "install.name": "Proxy and package mirrors",
+    "install.desc": "Used by package installs and environment builds. Leave a field empty for the default.",
+    "install.proxy_url": "Proxy address",
+    "install.proxy_url.ph": "http://proxy.example.org:3128",
+    "install.conda_channel_alias": "Conda mirror (channel alias)",
+    "install.conda_channel_alias.ph": "https://mirrors.example.edu.cn/anaconda",
+    "install.pypi_index_url": "PyPI index URL",
+    "install.pypi_index_url.ph": "https://mirrors.example.edu.cn/pypi/simple",
+    "install.env": "{0} is set on this server and is used instead.",
+    "install.credentials":
+      "A URL with a user name or password is not saved here; keep credentials in the secret store or the server's environment.",
+    "install.saved": "Proxy and mirrors saved",
+    "install.failed": "Not saved: {0}",
   },
 });
 
@@ -43,8 +70,30 @@ export type EgressState = {
   modes: string[];
 };
 
+/** G-26: the URL fields package installs and environment builds read. */
+export const INSTALL_FIELDS = ["proxy_url", "conda_channel_alias", "pypi_index_url"] as const;
+export type InstallField = (typeof INSTALL_FIELDS)[number];
+
+export type InstallState = {
+  values: Record<InstallField, string>;
+  /** Per field, the server variable that wins over the stored value. */
+  envOverrides: Partial<Record<InstallField, string>>;
+};
+
 /** The whole `GET /network/settings` body, as the page uses it. */
-export type NetworkSettings = { egress: EgressState };
+export type NetworkSettings = { egress: EgressState; install: InstallState };
+
+function readInstall(raw: unknown): InstallState {
+  const rec = asRecord(raw);
+  const overrides = asRecord(rec.env_overrides);
+  const values = {} as Record<InstallField, string>;
+  const envOverrides: Partial<Record<InstallField, string>> = {};
+  for (const field of INSTALL_FIELDS) {
+    values[field] = asString(rec[field]);
+    if (typeof overrides[field] === "string" && overrides[field]) envOverrides[field] = String(overrides[field]);
+  }
+  return { values, envOverrides };
+}
 
 /** `null` for a body without the egress object (an older daemon, a stub). */
 export function readNetworkSettings(body: unknown): NetworkSettings | null {
@@ -59,7 +108,16 @@ export function readNetworkSettings(body: unknown): NetworkSettings | null {
       envValue: typeof egress.env_value === "string" && egress.env_value ? egress.env_value : null,
       modes: modes.length ? modes : ["off", "allowlist"],
     },
+    install: readInstall(asRecord(body).install),
   };
+}
+
+/** One PUT of `/network/settings`; the answer as the page reads it. */
+async function putSettings(body: Record<string, unknown>): Promise<NetworkSettings> {
+  const answer = await api("/network/settings", { method: "PUT", body: JSON.stringify(body) });
+  const next = readNetworkSettings(answer);
+  if (!next) throw new Error(String(asRecord(answer).error || "unexpected response"));
+  return next;
 }
 
 function modeLabel(mode: string): string {
@@ -100,12 +158,7 @@ export function EgressModeSetting({
     if (locked || mode === state.mode) return;
     setBusy(true);
     try {
-      const body = await api("/network/settings", {
-        method: "PUT",
-        body: JSON.stringify({ egress_mode: mode }),
-      });
-      const next = readNetworkSettings(body);
-      if (!next) throw new Error(String(asRecord(body).error || "unexpected response"));
+      const next = await putSettings({ egress_mode: mode });
       onSaved(next);
       hint(netT("egress.saved", modeLabel(next.egress.mode)));
     } catch (error) {
@@ -139,6 +192,111 @@ export function EgressModeSetting({
             {modeLabel(mode)}
           </button>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * G-26: proxy address, conda channel alias and PyPI index, saved together.
+ * Package installs and environment builds read them; a variable the server
+ * already sets wins and is named under its field.
+ */
+export function InstallSourcesSetting({
+  state,
+  readOnly,
+  onSaved,
+}: {
+  state: InstallState | null;
+  readOnly: boolean;
+  onSaved: (next: NetworkSettings) => void;
+}) {
+  const [drafts, setDrafts] = useState<Record<string, string> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<ActionNote>(null);
+  if (!state) return null;
+  const value = (field: InstallField): string => (drafts && field in drafts ? drafts[field]! : state.values[field]);
+  const save = async (): Promise<void> => {
+    if (readOnly || busy) return;
+    const body: Record<string, string> = {};
+    for (const field of INSTALL_FIELDS) body[field] = value(field).trim();
+    setBusy(true);
+    try {
+      const next = await putSettings(body);
+      setDrafts(null);
+      onSaved(next);
+      setNote({ text: netT("install.saved") });
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      setNote({
+        text: netT("install.failed", code === "credentials_in_url" ? netT("install.credentials") : apiErrorText(error)),
+        err: true,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="cust-row net-install" data-network-install="">
+      <div class="info">
+        <div class="nm">{netT("install.name")}</div>
+        <div class="ds">{netT("install.desc")}</div>
+        {INSTALL_FIELDS.map((field) => {
+          const id = "network-" + field.replace(/_/g, "-");
+          const override = state.envOverrides[field];
+          return (
+            <div class="datapro-field" key={field}>
+              <label class="skill-lbl" for={id}>
+                {netT("install." + field)}
+              </label>
+              <div class="datapro-input-row">
+                <input
+                  id={id}
+                  class="cust-input"
+                  type="url"
+                  inputMode="url"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck={false}
+                  disabled={readOnly || busy}
+                  value={value(field)}
+                  placeholder={netT("install." + field + ".ph")}
+                  onInput={(event) => {
+                    const next = (event.target as HTMLInputElement).value;
+                    setDrafts((prev) => ({ ...(prev || {}), [field]: next }));
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void save();
+                    }
+                  }}
+                />
+              </div>
+              {override ? (
+                <div class="ds" data-env-override={override}>
+                  {netT("install.env", override)}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+        {readOnly ? (
+          <div class="ds">{roleT("role.adminOnly")}</div>
+        ) : (
+          <div class="datapro-input-row">
+            <button
+              type="button"
+              class="solid-btn small"
+              data-action="network-install-save"
+              disabled={busy}
+              onClick={() => void save()}
+            >
+              {t(busy ? "common.saving" : "common.save")}
+            </button>
+          </div>
+        )}
+        <ActionStatus note={note} />
       </div>
     </div>
   );
