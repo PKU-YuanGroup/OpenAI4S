@@ -192,6 +192,49 @@ A positive server-sent `Retry-After` is honoured exactly: it is never shortened 
 
 JSON / 错误体分别上限 32 MiB / 64 KiB；SSE 单行 / 单事件 / 总输入分别为 1 MiB / 4 MiB / 64 MiB，心跳也计入总输入；文本队列最多 1 MiB UTF-8 字节。错误码分别为 `llm_deadline_exceeded` 与 `llm_response_too_large`。原始完整用量独立于显示补零保留，缺失或畸形计量按未知处理。Auto Mode 保留未知预算预留；现有接入团队 token 配额的调用路径记录未知调用，受影响的配额窗口到期前拒绝继续调用。未启用团队配额的安装不受这一配额限制影响。停止后的计费排空仍受原期限限制，晚到用量只记一次且归属原调用。
 
+### Reasoning effort / 推理强度
+
+A session's **Reasoning effort** (session options menu: Default, Low, Medium, High) wins over the instance default `default_reasoning_effort` (Settings → General → Model, `PUT /settings/model-defaults`), which wins over `OPENAI4S_LLM_REASONING_EFFORT`. The choice is sent only where the model's capability entry says it reasons, mapped per wire (`openai4s/llm/reasoning.py`): OpenAI-compatible Chat `reasoning_effort`; Volcengine Ark `thinking.type` (`disabled` / `auto` / `enabled`); OpenAI Responses `reasoning.effort`; Anthropic `output_config.effort` (Opus 4.5, Claude 4.6 and later) or a thinking budget of 2k / 8k / 16k tokens (older Claude models; not with a forced tool choice); Gemini 3 `thinkingLevel`, Gemini 2.5 `thinkingBudget`. A local Ollama server, a model not marked as reasoning, or a Claude or Gemini id the mapping cannot place shows the control disabled with the reason, and nothing is sent. The environment variable still reaches only the two wires it always did (Chat and Responses).
+
+会话的 **推理强度**（会话选项菜单：默认、低、中、高）优先于实例默认值 `default_reasoning_effort`（设置 → 通用 → 模型，`PUT /settings/model-defaults`），后者优先于 `OPENAI4S_LLM_REASONING_EFFORT`。只有模型能力表标记为推理模型时才发送，并按协议映射（`openai4s/llm/reasoning.py`）：OpenAI 兼容 Chat 用 `reasoning_effort`；火山方舟用 `thinking.type`（`disabled` / `auto` / `enabled`）；OpenAI Responses 用 `reasoning.effort`；Anthropic 用 `output_config.effort`（Opus 4.5、Claude 4.6 及以后），较早的 Claude 模型用 2k / 8k / 16k token 的思考预算（强制指定工具时不发送）；Gemini 3 用 `thinkingLevel`，Gemini 2.5 用 `thinkingBudget`。本地 Ollama 服务、未标记为推理的模型，或无法确定参数的 Claude / Gemini 模型，会把该选项显示为不可用并说明原因，且不发送任何设置。环境变量仍只作用于它原本生效的两种协议（Chat 与 Responses）。
+
+### Model defaults / 模型默认值
+
+Settings → General → **Model** shows the instance's model defaults together
+(`GET`/`PUT /settings/model-defaults`; writes are admin-only in team mode):
+the default model (chosen on the Models page, linked from there), the default
+reasoning effort (`default_reasoning_effort`, above), the sub-agent model
+(`subagent_model`: the model a delegated sub-agent uses when its task names
+none; empty means the main model), the review model (`reviewer_model`; empty
+means the agent's model) and the title model (`title_model`). A session can
+override its reasoning effort, sub-agent model and review model from its
+options menu.
+
+The title model is a cheaper model on each session's own provider, endpoint
+and key, used only to write session titles. `OPENAI4S_TITLE_MODEL` sets it
+from the environment; a value saved in Settings wins over the variable, and
+with neither the session's own model writes the title.
+
+设置 → 通用 → **模型** 集中显示实例的模型默认值（`GET`/`PUT /settings/model-defaults`；团队模式下仅管理员可写）：默认模型（在「模型」页选择，此处提供链接）、默认推理强度（`default_reasoning_effort`，见上节）、子智能体模型（`subagent_model`：委派的子智能体在任务未指定模型时使用；留空即主模型）、审阅模型（`reviewer_model`；留空即智能体的模型）和标题模型（`title_model`）。会话可以在会话选项菜单里覆盖自己的推理强度、子智能体模型和审阅模型。
+
+标题模型是在每个会话自己的服务商、端点和密钥上运行、只用于生成会话标题的更便宜的模型。`OPENAI4S_TITLE_MODEL` 从环境变量设置它；在设置中保存的值优先于该变量，两者都没有时由会话自己的模型生成标题。
+
+### Fallback model / 备用模型
+
+Each saved profile on Settings → Models can name another saved profile as its
+fallback ("If it declines or fails"; `PATCH /model-profiles/{id}` with
+`fallback_profile_id`, `""` clears it). When a Web turn's model call is
+declined for safety (`refusal`, `content_filter`, Gemini `SAFETY` and the
+like), stops with an empty reply, or the transport gives up after its own
+retries without having streamed anything, the turn continues once on the
+fallback for the rest of that turn. The transcript says so in one plain
+sentence, the declined reply's tokens are metered, the fallback uses its own
+credential (in team mode the member's own key for that provider), and the
+fallback's own fallback is never followed. The same call is never retried by
+this. The CLI does not switch models.
+
+模型页上每个已保存的配置都可以指定另一个已保存的配置作为备用（「拒答或失败时」；`PATCH /model-profiles/{id}`，字段 `fallback_profile_id`，传 `""` 即清除）。Web 回合中的模型调用因安全原因被拒绝（`refusal`、`content_filter`、Gemini 的 `SAFETY` 等）、返回空回复，或传输层在自身重试后仍失败且尚未输出任何内容时，本轮余下的调用改由备用模型继续一次。对话中会用一句话说明这一点，被拒回复的 token 照常计量，备用模型使用它自己的凭据（团队模式下使用成员自己为该服务商配置的密钥），且不会再跟随备用模型的备用模型。这不会重试同一个调用。CLI 不切换模型。
+
 ### Extending the provider catalog
 
 Provider identity, model presets, capabilities, and wire transport are separate.

@@ -33,6 +33,7 @@ import { useAlive } from "./use-timer-lease";
 import { useTabRead } from "./hooks";
 import { ModelPrices } from "./ModelPrices";
 import { CredentialsLink } from "./CredentialsTab";
+import { ProfileFallback } from "./ProfileFallback";
 import { Empty, Hdr, IconGhost, Note, Pill, Subhead } from "./ui";
 import { VolcenginePanel } from "./vendors/volcengine";
 
@@ -612,6 +613,8 @@ export function ProfileRow({
           effective={effective}
         />
         {probe != null ? <div class={probeClass}>{probe}</div> : null}
+        {/* G-53: which saved profile continues a turn this one declines. */}
+        {readOnly ? null : <ProfileFallback p={p} />}
       </div>
       {readOnly ? null : (
       <>

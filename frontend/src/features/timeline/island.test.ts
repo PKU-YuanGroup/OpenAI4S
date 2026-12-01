@@ -41,7 +41,7 @@ import {
 } from "./island";
 import { timelineLocalClock, timelineOverviewExactTime } from "./model";
 import { queueT, timelineT, workbenchT } from "./copy";
-import { noteQueuedTurnStarted, queuedFollowUpCount, renderQueueStrip } from "./queue";
+import { noteQueuedTurnStarted, noteSteeringDelivered, queuedFollowUpCount, renderQueueStrip } from "./queue";
 import { installTimeline } from "./index";
 import { S } from "./s";
 import {
@@ -1967,5 +1967,81 @@ describe("kernel networking through the egress proxy", () => {
       expect(text).toContain(workbenchT("wb.security.net.blocked"));
       expect(text).not.toContain(workbenchT("wb.security.net.proxy"));
     }
+  });
+});
+
+// G-48: a queued message can join the running turn at its next step.
+describe("Insert at next step (G-48)", () => {
+  it("offers the action only beside a running agent turn, and posts the exact execution", async () => {
+    const doc = mountDocument();
+    const calls = stubApi(() => ({ ok: true, steer: true }));
+    vi.stubGlobal("hint", vi.fn());
+    const running = { ...queued("exec-run"), status: "running" };
+    S.currentId = "frame-a";
+    S.executionQueue = {
+      owner: running,
+      queue: [
+        queued("exec-a", "add error bars"),
+        { ...queued("exec-b", "with a file"), metadata: { preview: "with a file", steerable: false } },
+        { ...queued("exec-c", "log scale"), metadata: { preview: "log scale", steer: true } },
+      ],
+    };
+    renderQueueStrip();
+    const rows = doc.querySelectorAll("#queue-strip .queue-row");
+    const steer = rows[0]!.querySelector(".queue-steer") as unknown as HTMLButtonElement;
+    expect(steer.textContent).toBe(queueT("queueRow.steer"));
+    expect(steer.disabled).toBe(false);
+    // Files or pins: still shown, disabled, and the title says why.
+    const unsupported = rows[1]!.querySelector(".queue-steer") as unknown as HTMLButtonElement;
+    expect(unsupported.disabled).toBe(true);
+    expect(unsupported.title).toBe(queueT("queueRow.steerUnsupported"));
+    // Already marked: a badge, not a second request.
+    expect(rows[2]!.querySelector(".queue-steer")).toBeNull();
+    expect(rows[2]!.querySelector(".queue-steer-badge")!.textContent).toBe(queueT("queueRow.steerBadge"));
+    // "Stop and send now" stays, beside it.
+    expect(doc.querySelector("#queue-strip .queue-send-now")).not.toBeNull();
+
+    steer.click();
+    await flush();
+    expect(calls.map((call) => [call.method, call.path])).toEqual([
+      ["POST", "/frames/frame-a/execution-queue/exec-a/steer"],
+    ]);
+
+    // Nothing running: nothing to join, so no action.
+    S.executionQueue = { owner: null, queue: [queued("exec-a")] };
+    renderQueueStrip();
+    expect(doc.querySelector("#queue-strip .queue-steer")).toBeNull();
+  });
+
+  it("a delivered message stops being queued, moves to where the turn took it, and is not a drop", () => {
+    const doc = mountDocument();
+    const host = doc.createElement("div");
+    host.id = "messages";
+    doc.body.appendChild(host);
+    vi.stubGlobal("hint", vi.fn());
+    const bubble = doc.createElement("div");
+    bubble.className = "msg user queued";
+    bubble.dataset.executionId = "exec-a";
+    const badge = doc.createElement("span");
+    badge.className = "msg-queued";
+    bubble.appendChild(badge);
+    host.appendChild(bubble);
+    const later = doc.createElement("div");
+    later.className = "msg assistant";
+    host.appendChild(later);
+    const running = { ...queued("exec-run"), status: "running" };
+    S.currentId = "frame-a";
+    S.executionQueue = { owner: running, queue: [queued("exec-a")] };
+    renderQueueStrip();
+
+    noteSteeringDelivered("exec-a");
+    expect(host.lastElementChild).toBe(bubble);
+    expect(bubble.classList.contains("queued")).toBe(false);
+    expect(bubble.classList.contains("steered")).toBe(true);
+    expect(bubble.querySelector(".msg-steered")!.textContent).toBe(queueT("queueRow.steeredBadge"));
+    // The queue then drops it (its ticket was the claim): not a dropped message.
+    S.executionQueue = { owner: running, queue: [] };
+    renderQueueStrip();
+    expect(bubble.classList.contains("cancelled")).toBe(false);
   });
 });

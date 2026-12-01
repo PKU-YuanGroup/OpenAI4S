@@ -972,6 +972,7 @@ class _DelegationTree:
         trusted_capture_lease: Callable[[], Any] | None = None,
         destination_credential: CredentialResolver | None = None,
         clock: Callable[[], float] = time.time,
+        default_model: Callable[[], Any] | None = None,
     ) -> None:
         self.lock = threading.RLock()
         # Stage 1 Web Artifact capture brackets a delegated Cell with a shared
@@ -997,6 +998,9 @@ class _DelegationTree:
         # a grandchild's nested runner -- which an Agent builds without it --
         # is judged by the same owner. None: the process environment answers.
         self.destination_credential = destination_credential
+        # G-51: the session's sub-agent model, for a spec that names none.
+        # Read at each delegation, so a change applies to the next child.
+        self.default_model = default_model
         self.clock = clock
 
     def allocate(
@@ -1292,6 +1296,7 @@ class DelegationRunner:
         cancelled: Callable[[], bool] | None = None,
         destination_credential: CredentialResolver | None = None,
         rl_context: Mapping[str, Any] | None = None,
+        default_model: Callable[[], Any] | None = None,
     ) -> None:
         if depth < 0 or depth > MAX_DEPTH:
             raise ValueError(f"delegation depth must be between 0 and {MAX_DEPTH}")
@@ -1404,6 +1409,8 @@ class DelegationRunner:
         )
         if destination_credential is not None:
             self._tree.destination_credential = destination_credential
+        if default_model is not None:
+            self._tree.default_model = default_model
         if trusted_capture_admission is not None:
             self._tree.trusted_capture_admission = trusted_capture_admission
         if trusted_capture_lease is not None:
@@ -2115,7 +2122,10 @@ class DelegationRunner:
     ) -> Any:
         """Spawn after trusted-capture admission has become exclusive."""
 
-        child_specs = [_normalize_item(item, spec) for item in items]
+        child_specs = [
+            _with_default_model(_normalize_item(item, spec), self._tree.default_model)
+            for item in items
+        ]
         # The enclosing call's value is dispatcher-owned: _m_delegate strips a
         # caller-supplied one before attaching the bound RL context. Dropping
         # it too would leave an RL-bound root's children without a parent.
@@ -3201,6 +3211,24 @@ def _apply_trusted_capture_ceiling(spec: Mapping[str, Any]) -> dict[str, Any]:
     permissions["background"] = "deny"
     merged["permissions"] = permissions
     return merged
+
+
+def _with_default_model(
+    spec: dict[str, Any], default_model: Callable[[], Any] | None
+) -> dict[str, Any]:
+    """G-51: the sub-agent model the session (or instance) chose, for a spec
+    that names no model or provider. It goes through the same
+    ``child_llm_config`` checks as a model the spec named itself."""
+
+    if default_model is None or "model" in spec or "provider" in spec:
+        return spec
+    try:
+        chosen = default_model()
+    except Exception:  # noqa: BLE001 - an unreadable setting keeps the parent's
+        return spec
+    if not chosen:
+        return spec
+    return {**spec, "model": chosen}
 
 
 def _child_config(

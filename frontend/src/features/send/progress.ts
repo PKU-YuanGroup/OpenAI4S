@@ -10,13 +10,16 @@
  * its card (`messages/cardState.ts`).
  */
 
+import "./composer.css";
 import { effect, untracked } from "@preact/signals";
 import { LANG, onLanguageChange } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { actionTimeline } from "../../stores/timeline";
-import { api } from "../sessions/api";
+import { api, apiErrorText } from "../sessions/api";
+import { hint } from "../sessions/chrome";
 import { S } from "../timeline/s";
+import { composerT } from "./copy";
 
 const COPY: Record<"en" | "zh", Record<string, string>> = {
   en: {
@@ -260,6 +263,7 @@ export function paintUsageTitle(): void {
   } else {
     node.textContent = text;
   }
+  paintWrapUp(node, heavy);
   const heavyLine = heavy ? copy("heavyTurn", formatTokens(HEAVY_TURN_TOKENS)) + " " : "";
   node.title = heavyLine + (parts
     ? copy(
@@ -270,6 +274,64 @@ export function paintUsageTitle(): void {
         parts.reasoning ? copy("usageReasoning", parts.reasoning.toLocaleString()) : "",
       )
     : copy("usageTitle", totals.input.toLocaleString(), totals.output.toLocaleString())) + latest;
+}
+
+/** The running agent execution, when one owns the session. */
+function runningAgentExecution(): string {
+  const owner = (S.executionQueue || {}).owner;
+  return owner && owner.owner && owner.owner.kind === "agent" ? String(owner.execution_id || "") : "";
+}
+
+/** The execution "Wrap up now" was already asked in: one request per turn. */
+let wrapUpAskedIn: string | null = null;
+
+/**
+ * G-60: the one action beside the amber chip. The chip keeps its own design
+ * (inline reason, hover card, no cost, no per-turn budget); this asks the
+ * running turn, at its next step and without stopping it, to finish with the
+ * evidence it has -- a steering message through the G-48 path.
+ */
+function paintWrapUp(chip: HTMLElement, heavy: boolean): void {
+  let button = document.getElementById("usage-wrapup") as HTMLButtonElement | null;
+  if (!heavy) {
+    button?.classList.add("hidden");
+    return;
+  }
+  if (!button) {
+    const created = document.createElement("button");
+    created.id = "usage-wrapup";
+    created.type = "button";
+    created.className = "usage-wrapup";
+    created.onclick = () => void wrapUpNow(created);
+    chip.parentElement?.insertBefore(created, chip.nextSibling);
+    button = created;
+  }
+  button.textContent = composerT("composer2.wrapUp");
+  button.title = composerT("composer2.wrapUpTitle");
+  button.classList.remove("hidden");
+  const execution = runningAgentExecution();
+  button.disabled = !!execution && wrapUpAskedIn === execution;
+}
+
+/** Queue the wrap-up request already marked to join the running turn. */
+export async function wrapUpNow(button?: HTMLButtonElement): Promise<boolean> {
+  const fid = currentId.value;
+  if (!fid || (button && button.disabled)) return false;
+  const execution = runningAgentExecution();
+  if (button) button.disabled = true;
+  try {
+    await api(`/frames/${encodeURIComponent(fid)}/message`, {
+      method: "POST",
+      body: JSON.stringify({ request: composerT("composer2.wrapUpRequest"), wait: false, steer: true }),
+    });
+    wrapUpAskedIn = execution || null;
+    hint(composerT("composer2.wrapUpSent"));
+    return true;
+  } catch (e) {
+    if (button) button.disabled = false;
+    hint(composerT("composer2.wrapUpFailed", apiErrorText(e)), true);
+    return false;
+  }
 }
 
 let usageSeq = 0;

@@ -6,6 +6,7 @@ from typing import Any
 
 from ..messages import _gemini_contents
 from ..models import LLMError
+from ..reasoning import apply_gemini
 from ..tooling import _apply_gemini_tools, _assistant_message, _normalized_tool_call
 
 
@@ -43,6 +44,8 @@ def _chat_gemini(
     if stop:
         payload["generationConfig"]["stopSequences"] = stop
     _apply_gemini_tools(payload, tools or [], tool_choice, parallel_tool_calls)
+    # G-44: the thinking level or budget the session chose.
+    apply_gemini(payload, cfg, model)
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": cfg.api_key,

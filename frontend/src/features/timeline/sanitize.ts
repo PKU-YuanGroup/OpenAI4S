@@ -335,6 +335,9 @@ export function queueMetadata(raw: unknown): QueueMetadata {
     request_id: publicText(m.request_id, 96),
     model_profile_id: publicText(m.model_profile_id, 96),
     model_profile_revision: Number.isFinite(rev) && rev > 0 ? rev : null,
+    // G-48: absent (an older server) reads as steerable; only `false` refuses.
+    steerable: m.steerable !== false,
+    steer: m.steer === true,
   };
 }
 

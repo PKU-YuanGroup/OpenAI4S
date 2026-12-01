@@ -357,3 +357,75 @@ describe("turn progress", () => {
     vi.useRealTimers();
   });
 });
+
+// G-60: one action beside the amber chip, through the G-48 steering path.
+describe("Wrap up now (G-60)", () => {
+  it("appears only while the chip is amber and asks the running turn to finish, once per turn", async () => {
+    await setLang("en");
+    const header = new Node() as Node & { insertBefore?: (child: Node, ref: unknown) => Node };
+    const placed: Record<string, Node> = {};
+    header.insertBefore = (child: Node) => {
+      header.children.push(child);
+      placed[(child as Node & { id?: string }).id || ""] = child;
+      return child;
+    };
+    (usage as Node & { parentElement?: unknown }).parentElement = header;
+    vi.stubGlobal("document", {
+      getElementById: (id: string) =>
+        id === "turn-clock" ? clock : id === "session-usage" ? usage : placed[id] || null,
+      createElement: () => new Node(),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    });
+    const posts: Array<{ url: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        if (init?.method === "POST") posts.push({ url: String(url), body: JSON.parse(init.body || "{}") });
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ id: "f-w", input_tokens: 400_000, output_tokens: 1_000, status: "accepted" }),
+        };
+      }),
+    );
+    currentId.value = "f-w";
+    S.executionQueue = {
+      owner: { execution_id: "exec-run", owner: { kind: "agent", id: "job-1" } },
+      queue: [],
+    } as never;
+    const call = (input: number) => ({ turn_id: "turn-1", kind: "code", usage: { input_tokens: input, output_tokens: 100 } });
+    actionTimeline.value = { root_frame_id: "f-w", has_earlier: false, groups: [{ turn_id: "turn-1", kind: "user" }, call(100_000)] };
+    running.value = true;
+    await refreshSessionUsage();
+    // Under the line: no action.
+    expect(placed["usage-wrapup"]).toBeUndefined();
+
+    actionTimeline.value = { root_frame_id: "f-w", has_earlier: false, groups: [{ turn_id: "turn-1", kind: "user" }, call(250_000)] };
+    paintUsageTitle();
+    const button = placed["usage-wrapup"] as Node & { disabled?: boolean; onclick?: () => void };
+    expect(button).toBeDefined();
+    expect(button.textContent).toBe("Wrap up now");
+    expect(button.classList.contains("hidden")).toBe(false);
+    // The chip keeps its own words and adds no cost or budget.
+    expect(usage.title).not.toMatch(/\$|¥|budget/i);
+
+    button.onclick!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const asked = posts.filter((post) => post.url.endsWith("/frames/f-w/message"));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.body).toEqual({
+      request: "Please wrap up now: finish with the evidence you already have, and say plainly what is left undone.",
+      wait: false,
+      steer: true,
+    });
+    // Asked once for this turn: the next paint keeps it disabled.
+    paintUsageTitle();
+    expect(button.disabled).toBe(true);
+
+    // The turn over: the chip is not amber and the action goes with it.
+    running.value = false;
+    paintUsageTitle();
+    expect(button.classList.contains("hidden")).toBe(true);
+  });
+});

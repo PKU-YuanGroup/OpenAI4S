@@ -432,6 +432,15 @@ export function Shell() {
                         data-icon="arrow-up"
                         data-icon-size="16"
                       />
+                      {/* G-46: "Plan first" and "Ask a side question"; Send
+                          itself is unchanged (send/sendMenu.ts). */}
+                      <button
+                        id="send-menu-btn"
+                        class="nb-send-more"
+                        type="button"
+                        data-icon="chevron-down"
+                        data-icon-size="14"
+                      />
                     </div>
                   </div>
                 </div>

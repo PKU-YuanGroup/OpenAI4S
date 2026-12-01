@@ -1,0 +1,7 @@
+/* G-49: the @ file picker's section headings (composer.ts). */
+.composer-ac .ac-section{padding:6px 10px 2px;font-size:11px;font-weight:600;color:var(--text-400)}
+.composer-ac .ac-section:first-child{padding-top:2px}
+.composer-ac .ac-keys{padding:4px 10px 6px;font-size:11px;color:var(--text-400)}
+/* G-50: a skill this machine cannot run, and the "Show all" row. */
+.composer-ac .ac-item.ac-dim{opacity:.55}
+.composer-ac .ac-item.ac-more .ac-lbl{color:var(--accent)}

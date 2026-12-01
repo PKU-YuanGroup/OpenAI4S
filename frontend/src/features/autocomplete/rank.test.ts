@@ -161,7 +161,8 @@ describe("composer candidate ranking", () => {
       root_frame_id: "other",
     });
     expect(item.sub).toContain("from another session");
-    expect(item.sub).toContain("abcdef".slice(0, 6));
+    // G-49: the version hash no longer stands in for what the row is.
+    expect(item.sub).not.toContain("abcdef");
   });
 
   it("a row without a version inserts the bare name and pins nothing", () => {

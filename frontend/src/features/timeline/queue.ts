@@ -9,6 +9,7 @@
  * into the composer to edit, or dropped.
  */
 
+import "./queue.css";
 import { t } from "../../i18n/runtime";
 import { keepStripsLast } from "../messages/dom";
 import { sendCopy } from "../send/copy";
@@ -85,8 +86,15 @@ function previewBubble(item: any): HTMLElement {
   // Replaced by the whole message when its turn starts (messages/list.ts).
   row.dataset.queuePreview = "1";
   row.appendChild(el("div", "bubble", meta.preview || t("queue.noPreview")));
-  row.appendChild(el("span", "msg-queued", item.held ? queueT("queueRow.heldBadge") : sendCopy("queuedBadge")));
+  row.appendChild(el("span", "msg-queued", queuedBadgeText(item)));
   return row;
+}
+
+/** On hold after a failed turn, marked to join the running turn (G-48), or waiting its turn. */
+function queuedBadgeText(item: any): string {
+  if (item.held) return queueT("queueRow.heldBadge");
+  if ((item.metadata || {}).steer) return queueT("queueRow.steerBadge");
+  return sendCopy("queuedBadge");
 }
 
 function hintText(): string {
@@ -123,7 +131,7 @@ export function syncQueuedBubbles(): void {
     const id = String(item.execution_id || "");
     // On hold after a failed turn, or waiting its turn: the badge says which.
     const badge = bubbleFor(id)?.querySelector(".msg-queued");
-    if (badge) badge.textContent = item.held ? queueT("queueRow.heldBadge") : sendCopy("queuedBadge");
+    if (badge) badge.textContent = queuedBadgeText(item);
     // Taken back by this tab (✕ or Edit): its bubble is already handled.
     if (!id || bubbleFor(id) || queueCancelPending.has(id)) return;
     const own = ownBubble(String((item.metadata || {}).request_id || ""));
@@ -226,6 +234,8 @@ export function renderQueueStrip(): void {
       el("span", "queue-preview", (item.metadata || {}).preview || t("queue.noPreview")),
     );
     const pending = queueCancelPending.has(item.execution_id);
+    const steer = steerControl(item, frameId, pending);
+    if (steer) row.appendChild(steer);
     const source = queuedText(item);
     const edit = el("button", "outline-btn small queue-edit", queueT("queueRow.edit")) as HTMLButtonElement;
     edit.type = "button";
@@ -249,6 +259,91 @@ export function renderQueueStrip(): void {
     row.appendChild(drop);
     box.appendChild(row);
   });
+}
+
+/** "Insert at next step" requests in flight, by execution id (G-48). */
+const steerPending = new Set<string>();
+
+/** Whether an agent turn owns the session now: the turn a steered message joins. */
+function agentTurnRunning(): boolean {
+  const owner = ((S.executionQueue || {}).owner || {}) as any;
+  return ((owner.owner || {}) as any).kind === "agent";
+}
+
+/**
+ * G-48: the row's third action, beside Edit and ✕. Send still queues and the
+ * strip keeps "Stop and send now"; this hands the message to the running turn
+ * at its next step without stopping it. A marked row says so instead.
+ */
+function steerControl(item: any, frameId: string | null, pending: boolean): HTMLElement | null {
+  const meta = item.metadata || {};
+  if (item.held) return null;
+  if (meta.steer) return el("span", "queue-steer-badge", queueT("queueRow.steerBadge"));
+  if (!agentTurnRunning()) return null;
+  const steerable = meta.steerable !== false;
+  const button = el("button", "outline-btn small queue-steer", queueT("queueRow.steer")) as HTMLButtonElement;
+  button.type = "button";
+  button.title = steerable ? queueT("queueRow.steerTitle") : queueT("queueRow.steerUnsupported");
+  button.disabled = pending || !steerable || steerPending.has(String(item.execution_id || ""));
+  button.onclick = () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    void requestSteer(String(item.execution_id || ""), frameId, button);
+  };
+  return button;
+}
+
+/** POST the mark; the queue event that follows repaints the row as marked. */
+export async function requestSteer(
+  executionId: string,
+  fid: string | null,
+  button?: HTMLButtonElement,
+): Promise<boolean> {
+  if (!fid || !executionId || steerPending.has(executionId)) return false;
+  steerPending.add(executionId);
+  try {
+    const r = (await api(
+      `/frames/${encodeURIComponent(fid)}/execution-queue/${encodeURIComponent(executionId)}/steer`,
+      { method: "POST", body: "{}" },
+    )) as { ok?: boolean };
+    if (!r || r.ok !== true) {
+      if (button) button.disabled = false;
+      return false;
+    }
+    hint(queueT("queueRow.steerAsked"));
+    return true;
+  } catch (e) {
+    if (button) button.disabled = false;
+    hint(queueT("queueRow.steerFailed", apiErrorText(e)), true);
+    return false;
+  } finally {
+    steerPending.delete(executionId);
+  }
+}
+
+/**
+ * A `steering_delivered` event: the queued message joined the running turn.
+ * Its bubble (adopted by the `user_message` before it) moves to where the
+ * turn received it, says so, and is not taken for a dropped one.
+ */
+export function noteSteeringDelivered(executionId: unknown): void {
+  if (typeof executionId !== "string" || !executionId) return;
+  noteExecutionStarted(executionId);
+  const bubble = bubbleFor(executionId);
+  if (bubble) {
+    bubble.classList.remove("queued", "cancelled");
+    bubble.classList.add("steered");
+    bubble.querySelector(".msg-queued")?.remove();
+    if (!bubble.querySelector(".msg-steered")) {
+      bubble.appendChild(el("span", "msg-steered", queueT("queueRow.steeredBadge")));
+    }
+    const host = bubble.parentElement;
+    if (host && host.lastElementChild !== bubble) {
+      host.appendChild(bubble);
+      keepStripsLast(host);
+    }
+  }
+  hint(queueT("queueRow.steered"));
 }
 
 /** "Run them": the messages held after a failed turn run, in their order (M-31). */

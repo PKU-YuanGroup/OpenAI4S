@@ -247,6 +247,9 @@ INSTANCE_CONFIG_PATHS = frozenset(
         #   `/notebook/settings` lets every member's sessions run arbitrary
         #     code from the Notebook panel.
         "/notebook/settings",
+        #   `/settings/model-defaults` sets every session's default reasoning
+        #     effort, sub-agent, review and title models (G-44, G-51, G-52).
+        "/settings/model-defaults",
         # First-run completion writes instance-global model settings.
         "/onboarding/complete",
         # Experimental judgment flags, disclosure ack, and TypeSafe key are

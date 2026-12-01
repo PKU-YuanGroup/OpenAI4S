@@ -502,7 +502,8 @@ describe("composer @ mentions use one artifact-index page", () => {
       ]),
     );
     await update;
-    expect(labels()).toEqual(["abc-indexed.txt", "abc-shown.txt"]);
+    // G-49: this conversation's own file is listed in its section first.
+    expect(labels()).toEqual(["abc-shown.txt", "abc-indexed.txt"]);
   });
 
   it("shows the searching line with this session's files while the page is in flight", async () => {
@@ -516,7 +517,8 @@ describe("composer @ mentions use one artifact-index page", () => {
     expect(labels()).toEqual(["abc-local.txt"]);
     pending[0]!.resolve(page([art({ id: "remote", filename: "abc-remote.txt", version_id: "v-remote" })]));
     await update;
-    expect(labels()).toEqual(["abc-remote.txt", "abc-local.txt"]);
+    // G-49: this conversation's own file first, then the project's.
+    expect(labels()).toEqual(["abc-local.txt", "abc-remote.txt"]);
     expect(hintText()).toBe("");
   });
 });
@@ -732,7 +734,8 @@ describe("applied rows stay up while the next @ search is in flight", () => {
     await update;
     expect(ac.items[ac.idx]?.insert).toBe("plan.md");
     expect(pinned(ac.idx)).toBe("v-plan");
-    expect(labels()[0]).toBe("pca.csv");
+    // G-49: this conversation's files first; the project's own pca.csv after.
+    expect(labels().at(-1)).toBe("pca.csv");
 
     type("@pl");
     const narrowed = acUpdate();
@@ -1143,7 +1146,9 @@ describe("the / skill picker", () => {
     type("/");
     await acUpdate();
     expect(ac.open).toBe(true);
-    expect(ac.items).toHaveLength(60);
+    // G-50: the /btw command leads, then sixty skill rows.
+    expect(ac.items[0]!.insert).toBe("btw");
+    expect(ac.items.filter((item) => item.kind !== "command")).toHaveLength(60);
     expect(hintText()).toBe(acT("ac.skills.allMore", 75, 60));
     type("/skill-7");
     await acUpdate();
@@ -1187,5 +1192,60 @@ describe("the / skill picker", () => {
     await acUpdate();
     expect(ac.open).toBe(false);
     expect(hintText()).toBe("");
+  });
+});
+
+// G-50: curated and recent skills first; the rest behind "Show all", what this
+// machine cannot run dimmed there with the reason; `/btw` offered as a command.
+describe("the / picker's curated view (G-50)", () => {
+  const rows = [
+    { name: "literature-review", description: "Find literature." },
+    { name: "gpu-fold", description: "Fold a protein.", readiness: { state: "needs_setup", missing: ["gpu"] } },
+    { name: "bio-align", description: "Align reads.", collection: "bioskills" },
+    { name: "figure-style", description: "Figure rules." },
+  ];
+
+  beforeEach(() => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ skills: rows })) }),
+    );
+  });
+
+  it("offers the command and the curated skills, the rest behind Show all", async () => {
+    type("/");
+    await acUpdate();
+    expect(ac.items.map((item) => item.insert || item.kind)).toEqual([
+      "btw",
+      "literature-review",
+      "figure-style",
+      "show-all",
+    ]);
+    expect(ac.items.at(-1)!.label).toBe(acT("ac.skills.showAll", 2));
+
+    acPick(ac.items.length - 1);
+    expect(composer.value).toBe("/");
+    const dim = ac.items.find((item) => item.insert === "gpu-fold")!;
+    expect(dim.dimmed).toBe(true);
+    expect(dim.sub.startsWith(acT("ac.skills.needs", "gpu"))).toBe(true);
+    expect(ac.items.some((item) => item.insert === "bio-align")).toBe(true);
+    expect(ac.items.some((item) => item.kind === "show-all")).toBe(false);
+  });
+
+  it("puts a skill picked here before the others next time", async () => {
+    type("/");
+    await acUpdate();
+    acPick(ac.items.findIndex((item) => item.insert === "figure-style"));
+    type("/");
+    await acUpdate();
+    expect(ac.items[1]!.insert).toBe("figure-style");
+    // A query keeps an unrunnable match out of the list until Show all.
+    type("/fold");
+    await acUpdate();
+    expect(ac.items.map((item) => item.kind || item.insert)).toEqual(["show-all"]);
   });
 });

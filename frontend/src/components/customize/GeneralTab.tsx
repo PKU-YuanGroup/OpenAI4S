@@ -3,6 +3,7 @@ import { t, LANG, langPreference, setLang, type LangPreference } from "../../i18
 import { getTheme, setTheme, type ThemeMode } from "../../features/theme/theme";
 import { getLayout, setLayout, type LayoutName } from "../../features/customize/layout";
 import { markCustomizeLoaded } from "../../features/customize/load";
+import { ModelDefaultsSection } from "./ModelDefaultsSection";
 import { NotebookReplSetting } from "./NotebookReplSetting";
 import { CustRow, Hdr, Seg, Subhead, Toggle } from "./ui";
 import { labCopy, labTabHidden, setLabTabHidden } from "../../features/lab";
@@ -180,6 +181,8 @@ export function GeneralTab() {
         <Subhead>{(LANG === "zh" ? COPY.zh : COPY.en).serverHead}</Subhead>
         <div class="cust-sub">{(LANG === "zh" ? COPY.zh : COPY.en).serverDesc}</div>
         <NotebookReplSetting />
+        {/* G-52: the model defaults together. */}
+        <ModelDefaultsSection />
       </div>
     </div>
   );
