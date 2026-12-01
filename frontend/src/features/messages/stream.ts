@@ -29,7 +29,7 @@ import {
   rememberCandidateIdentity,
   setLiveReviewBadge,
 } from "./identity";
-import { markCardRunning } from "./cardState";
+import { markCardRunning, showLiveTail } from "./cardState";
 import { cancelFrame, scheduleFrame } from "./raf";
 import { down } from "./scroll";
 import { appendLiveStoppedMarker, cancelledIdentity } from "./stopped";
@@ -292,6 +292,10 @@ function paintToolMeta(st: LiveStream): void {
   const card = head ? (head.parentNode as HTMLElement | null) : null;
   const running = !!(card && card.dataset && card.dataset.state === "running");
   st.toolMeta.textContent = toolMetaLabel(st.toolHandle.outputLines, running);
+  // G-58: a running cell shows its last lines without being opened, once it
+  // has printed something; the card closes again when the cell ends
+  // (`cardState.ts` `settle`).
+  if (card && running && st.toolHandle.outputLines > 0) showLiveTail(card);
 }
 
 /**

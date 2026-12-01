@@ -314,3 +314,15 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* G-58: the running cell's last lines of output, without opening its card
+   (cardState.ts `showLiveTail`). The column is bottom-aligned, so what does
+   not fit is clipped at the top and the newest line stays in view. */
+.activity.live-tail:not(.open) pre {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  line-height: 1.5;
+  max-height: 6em;
+  overflow: hidden;
+}

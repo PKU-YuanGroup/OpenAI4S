@@ -39,7 +39,7 @@ import type { LiveStream } from "./stream";
 import { turnTextKey } from "./turnGroup";
 import { bindTurnStatus, notePassingHint, noteResumingHint, resetTurnStatus } from "./turnStatus";
 import { reconcileFinishedTurn } from "./open";
-import { settleLiveCellCard } from "./cardState";
+import { settleLiveCellCard, showsLiveTail } from "./cardState";
 import { renderStoredCell } from "./cellCard";
 import { turnDone } from "../send/turn";
 import { t } from "../../i18n/runtime";
@@ -1783,3 +1783,40 @@ function turnMdText(): string {
     .map((node) => node.textContent || "")
     .join("\n");
 }
+
+// --------------------------------------------------------------------------
+// G-58: the running cell's output is in view without opening its card
+// --------------------------------------------------------------------------
+
+describe("a running cell's live output", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+  });
+
+  const card = (): HTMLElement => messages().querySelector(".activity") as HTMLElement;
+
+  it("shows its last lines while it runs and closes when it ends", () => {
+    renderStored({ role: "user", content: "Run it", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(toolChunk("⚙Fit\n", { cell_index: 1, producing_cell_id: "c-1" }));
+    onEvent(toolChunk("fit()\n----- output -----\n", { producing_cell_id: "c-1" }));
+    // Only code so far: nothing printed yet, nothing to show.
+    expect(card().classList.contains("live-tail")).toBe(false);
+    onEvent(toolChunk("epoch 1\nepoch 2\n", { producing_cell_id: "c-1" }));
+    expect(card().classList.contains("live-tail")).toBe(true);
+    expect(showsLiveTail(card())).toBe(true);
+    expect(card().classList.contains("open")).toBe(false);
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-1", cell_index: 1, status: "ok" });
+    expect(card().classList.contains("live-tail")).toBe(false);
+    expect(card().classList.contains("open")).toBe(false);
+  });
+
+  it("closes a card the turn's end or a Stop settles too", () => {
+    renderStored({ role: "user", content: "Run it", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    streamCell("c-1", 1, "Fit", "fit()", "epoch 1\nepoch 2\n");
+    expect(card().classList.contains("live-tail")).toBe(true);
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    expect(card().classList.contains("live-tail")).toBe(false);
+  });
+});

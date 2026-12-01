@@ -95,7 +95,23 @@ export function cardSettled(card: HTMLElement): boolean {
   return SETTLED.has(String(card.dataset.state || ""));
 }
 
+/**
+ * G-58: a running cell's last lines of output, shown on its card without
+ * opening it (messages.css `.activity.live-tail`). Output streamed into a
+ * card that stayed closed, so a long cell looked idle while it printed.
+ */
+export function showLiveTail(card: HTMLElement): void {
+  if (card.dataset.state === "running") card.classList.add("live-tail");
+}
+
+/** True while a card shows its running cell's last lines. */
+export function showsLiveTail(card: HTMLElement): boolean {
+  return card.classList.contains("live-tail") && !card.classList.contains("open");
+}
+
 function settle(card: HTMLElement, state: string, icon: string): void {
+  // The tail was the running cell's; the ended card is closed again.
+  card.classList.remove("live-tail");
   paintElapsed(card);
   // When it ended: the recorded end for a Cell the execution log has, so a
   // reopened turn's model wait counts from it (CHAT-7, `turnStatus.ts`).
