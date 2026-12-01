@@ -201,6 +201,12 @@ caption. Comparator series are labelled with what they *are*, not a role word.
 **5.7 Panel letters.** Bold, top-left, outside the axes box. Case follows the
 target venue's convention; `panel_letter(ax, 'a', case=...)` handles either.
 
+**5.8 CJK text.** Chinese, Japanese and Korean labels need a font with those
+glyphs, or every character renders as a box. `apply_figure_style()` adds the
+first installed CJK-capable family (`cjk_font()` names it) behind the primary
+font, so such labels need nothing else. With none installed, `layout_issues`
+warns once; install one (for example Noto Sans CJK) or label in English.
+
 ---
 
 ## 6. Chart-family guidance (by data shape)

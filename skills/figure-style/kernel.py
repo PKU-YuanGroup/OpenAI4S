@@ -1,4 +1,108 @@
+import sys
+
 META_GREY = "#888888"
+
+#: Families with CJK glyphs, probed in this order for the running platform and
+#: then for the others (a font copied from another system still counts).
+#: Nothing is downloaded: only fonts matplotlib already lists are used.
+CJK_FONT_CANDIDATES = {
+    "darwin": (
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "Heiti SC",
+        "STHeiti",
+        "Songti SC",
+        "Arial Unicode MS",
+    ),
+    "win32": (
+        "Microsoft YaHei",
+        "DengXian",
+        "SimHei",
+        "SimSun",
+        "Microsoft JhengHei",
+        "Yu Gothic",
+        "Malgun Gothic",
+    ),
+    "linux": (
+        "Noto Sans CJK SC",
+        "Noto Sans CJK JP",
+        "Noto Sans SC",
+        "Source Han Sans SC",
+        "Source Han Sans CN",
+        "WenQuanYi Zen Hei",
+        "WenQuanYi Micro Hei",
+        "Droid Sans Fallback",
+        "AR PL UMing CN",
+    ),
+}
+
+_CJK_WARNED = {}
+"""``{"warned": True}`` once the missing-CJK-font warning was given in this kernel."""
+
+
+def _platform_key():
+    if sys.platform == "darwin":
+        return "darwin"
+    return "win32" if sys.platform.startswith(("win", "cygwin")) else "linux"
+
+
+def cjk_font():
+    """The first installed CJK-capable font family, or None.
+
+    Reads matplotlib's own font list, so a font is found only when matplotlib
+    can draw with it.
+    """
+    import matplotlib.font_manager as fm
+
+    installed = {f.name for f in fm.fontManager.ttflist}
+    here = _platform_key()
+    order = list(CJK_FONT_CANDIDATES[here]) + [
+        name
+        for key, names in CJK_FONT_CANDIDATES.items()
+        if key != here
+        for name in names
+    ]
+    return next((name for name in order if name in installed), None)
+
+
+def has_cjk(text):
+    """Whether ``text`` holds a CJK ideograph, kana, hangul or full-width form."""
+    for ch in str(text or ""):
+        code = ord(ch)
+        if (
+            0x3000 <= code <= 0x30FF  # CJK punctuation, hiragana, katakana
+            or 0x3400 <= code <= 0x4DBF  # CJK extension A
+            or 0x4E00 <= code <= 0x9FFF  # CJK unified ideographs
+            or 0xAC00 <= code <= 0xD7AF  # hangul syllables
+            or 0xF900 <= code <= 0xFAFF  # CJK compatibility ideographs
+            or 0xFF00 <= code <= 0xFFEF  # half- and full-width forms
+        ):
+            return True
+    return False
+
+
+def warn_if_cjk_unrenderable(texts):
+    """Warn once per kernel when CJK text meets a kernel with no CJK font.
+
+    Without such a font every CJK character renders as a box, and matplotlib
+    prints one "missing from font" warning per distinct glyph.
+    """
+    if _CJK_WARNED.get("warned") or not any(has_cjk(t) for t in texts):
+        return False
+    if cjk_font() is not None:
+        return False
+    import warnings
+
+    _CJK_WARNED["warned"] = True
+    warnings.warn(
+        "This figure has CJK (Chinese, Japanese or Korean) text, but no "
+        "installed font has those glyphs, so they render as boxes. Install a "
+        "CJK font (for example Noto Sans CJK) and call apply_figure_style() "
+        "again, or label the figure in English.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return True
 
 
 def apply_figure_style(*, frame="open", font=None, sizes=(8, 7, 6), grid=False):
@@ -12,6 +116,10 @@ def apply_figure_style(*, frame="open", font=None, sizes=(8, 7, 6), grid=False):
     font  : sans-serif family name; None = system default sans-serif
     sizes : (base, secondary, tick) — titles/axis-labels, legend/annotation, ticks
     grid  : whether to draw axes.grid (default False)
+
+    An installed CJK-capable family (``cjk_font()``) is added behind the
+    primary one, so Chinese, Japanese and Korean labels draw with it through
+    matplotlib's per-glyph fallback while Latin text keeps the primary font.
     """
     import matplotlib as mpl
 
@@ -21,16 +129,16 @@ def apply_figure_style(*, frame="open", font=None, sizes=(8, 7, 6), grid=False):
     try:
         import glob
         import os
-        import sys
 
         import matplotlib.font_manager as fm
 
         fdir = os.path.join(os.environ.get("CONDA_PREFIX") or sys.prefix, "fonts")
         if os.path.isdir(fdir):
             known = {f.fname for f in fm.fontManager.ttflist}
-            for f in glob.glob(os.path.join(fdir, "*.ttf")):
-                if f not in known:
-                    fm.fontManager.addfont(f)
+            for ext in ("*.ttf", "*.otf", "*.ttc"):
+                for f in glob.glob(os.path.join(fdir, ext)):
+                    if f not in known:
+                        fm.fontManager.addfont(f)
     except Exception:
         pass
     base, secondary, tick = sizes
@@ -69,6 +177,15 @@ def apply_figure_style(*, frame="open", font=None, sizes=(8, 7, 6), grid=False):
     }
     if font:
         rc["font.sans-serif"] = [font, "DejaVu Sans"]
+    # matplotlib falls back glyph by glyph across the *families* listed in
+    # font.family ('sans-serif' resolves to one font), so the CJK family goes
+    # there, behind the primary one.
+    try:
+        cjk = cjk_font()
+    except Exception:
+        cjk = None
+    if cjk:
+        rc["font.family"] = ["sans-serif", cjk]
     mpl.rcParams.update(rc)
 
 
@@ -464,6 +581,7 @@ def layout_issues(fig, name, *, bbox_inches=None, pad_inches=None):
         for t in fig.findobj(mpl.text.Text)
         if t.get_text().strip() and t.get_visible() and t not in undrawn
     ]
+    warn_if_cjk_unrenderable(t.get_text() for t, _ in texts)
     spines = [
         (s, s.get_window_extent())
         for ax in fig.axes
