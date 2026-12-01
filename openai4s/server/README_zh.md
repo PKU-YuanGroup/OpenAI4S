@@ -141,7 +141,7 @@ gateway.py
 | [`text_decoding.py`](text_decoding.py) | UP-4 产物预览的标准库文本解码：按 BOM 判定 UTF-16，再严格 UTF-8（去 BOM），再严格 GB18030 且读起来是中文文本时才采用，否则 UTF-8 加替换字符；支持只读前缀。工作台 `/table` 经它解码并返回 `encoding`。规则与前端 `text-encoding.ts` 相同。 |
 | [`team_routes.py`](team_routes.py) | 认证路由（`/auth/login`、`/auth/logout`、`/auth/me`），按 `kernel_routes` 的形态组织：一张经校验的 `RouteSpec` 表，运行时分发和契约清单读同一份。两种模式下都确定性应答——团队模式关闭时返回稳定的"已禁用"形状，契约捕获冻结的正是它。Set-Cookie 走 `_send` 带消毒的 header 通道；原始会话 token 只存在于该头和客户端 cookie jar 里。 |
 | [`titles.py`](titles.py) | 在后台根据第一条消息生成会话标题。模型配置延迟绑定，持久化和广播都做了防竞态处理。 |
-| [`turn_context.py`](turn_context.py) | Web 用户轮次在用户原话之外附带的、只给模型看的上下文：只追加到发给模型的那份消息里，从不写进存储的消息行。内容是本条消息所附文件的清单（相对工作目录的路径、大小、类型；小表格或文本文件再给最多五行预览和行数，读取走文件工具的校验打开路径），并说明一次：数据文件在内核里读取，不要用读文件工具分页翻（G-133）。 |
+| [`turn_context.py`](turn_context.py) | Web 用户轮次在用户原话之外附带的、只给模型看的上下文：只追加到发给模型的那份消息里，从不写进存储的消息行。内容是本条消息所附文件的清单（相对工作目录的路径、大小、类型；小表格或文本文件再给最多五行预览和行数，读取走文件工具的校验打开路径），并说明一次：数据文件在内核里读取，不要用读文件工具分页翻（G-133）；以及自上一轮以来用户在共享内核里运行了 Notebook 单元的提示，附上执行日志记录的被赋值或删除的变量（G-75）。 |
 | [`trusted_capture.py`](trusted_capture.py) | 管理 Stage 1 会话级前台 Artifact 捕获、独立后台内核与面向用户的外部工作区变更三者之间的准入边界。同一线程的捕获和外部变更均可在各自类别内嵌套；另一所有者或任何跨类别重叠都会在工作区动作开始前失败即关闭。 |
 | [`urls.py`](urls.py) | 服务端统一拥有的持久资源 URL。trusted completion 只接受非空的精确 version id，把它百分号编码到保留的 `/api/v1/artifacts/versions/{version_id}` 命名空间；该路径不会回退为 Artifact id 或文件名，flag-off 的旧 helper 也被隔离在这里，不再散落在 completion 文案中。 |
 | [`variable_inspector.py`](variable_inspector.py) | 通过一个很窄的 manager 协议请求，读取活着且空闲的 Python/R 命名空间，返回有界、净化过的变量预览。它不会创建会话，也不会创建 worker，更不会进入 Cell 事务。 |

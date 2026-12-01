@@ -222,11 +222,125 @@ def attachment_manifest(
     return "\n".join(lines)
 
 
+# --- G-75: the user changed the shared kernel ---------------------------------
+# With the Notebook's REPL on, the user can run code in the kernel the agent
+# works in. The agent's next turn heard nothing of it and went on from the
+# state it remembered. The next user turn now says that the user ran code
+# since then and, where the execution log knows, which variables it changed.
+
+#: Origin the execution log records for a cell the user ran in the Notebook.
+USER_CELL_ORIGIN = "user"
+#: Variable names listed per note; the rest are counted.
+MAX_NOTED_VARIABLES = 20
+
+USER_KERNEL_NOTE_PREFIX = "[System note: since your last action the user ran "
+
+
+def _names(cells: list[Mapping[str, Any]], key: str) -> list[str]:
+    seen: dict[str, None] = {}
+    for cell in cells:
+        values = cell.get(key)
+        if isinstance(values, (list, tuple)):
+            for value in values:
+                if isinstance(value, str) and value:
+                    seen.setdefault(value, None)
+    return list(seen)
+
+
+def _listed(names: list[str]) -> str:
+    shown = ", ".join(names[:MAX_NOTED_VARIABLES])
+    extra = len(names) - MAX_NOTED_VARIABLES
+    return shown + (f" and {extra} more" if extra > 0 else "")
+
+
+def user_kernel_note(
+    store: Any,
+    root_frame_id: str,
+    *,
+    branch_id: str | None,
+    since_ms: int | None,
+) -> str:
+    """The note for Notebook cells the user ran after ``since_ms``, or ``""``.
+
+    ``since_ms`` is the previous user message's time. An agent turn and a
+    Notebook cell never run at once (one FIFO execution queue per session),
+    so a cell recorded after the previous turn began ran after that turn's
+    last action, and one recorded before it was reported to that turn.
+    """
+
+    try:
+        try:
+            cells = store.list_cells(root_frame_id, branch_id=branch_id)
+        except TypeError:
+            cells = store.list_cells(root_frame_id)
+    except Exception:  # noqa: BLE001 - a note never fails a turn
+        return ""
+    ran = [
+        cell
+        for cell in cells or ()
+        if isinstance(cell, Mapping)
+        and cell.get("origin") == USER_CELL_ORIGIN
+        and (since_ms is None or int(cell.get("created_at") or 0) > int(since_ms))
+    ]
+    if not ran:
+        return ""
+    languages = sorted({str(cell.get("language") or "python").lower() for cell in ran})
+    count = len(ran)
+    parts = [
+        f"{count} cell{'s' if count != 1 else ''} of their own in the shared "
+        f"kernel ({', '.join(languages)}), so its state may differ from what "
+        "you last saw."
+    ]
+    writes = _names(ran, "variable_writes")
+    deletes = _names(ran, "variable_deletes")
+    if writes:
+        parts.append(f"They assigned: {_listed(writes)}.")
+    if deletes:
+        parts.append(f"They deleted: {_listed(deletes)}.")
+    if any(cell.get("mutation_uncertain") for cell in ran) or not (writes or deletes):
+        parts.append("Which variables changed is not fully known.")
+    failed = sum(1 for cell in ran if cell.get("error") or cell.get("interrupted"))
+    if failed:
+        parts.append(f"{failed} of them ended with an error or an interrupt.")
+    parts.append(
+        "Re-check the variables, files and models you rely on before using "
+        "them, and rebuild what changed."
+    )
+    return USER_KERNEL_NOTE_PREFIX + " ".join(parts) + "]"
+
+
+def previous_user_message_ms(
+    store: Any, root_frame_id: str, *, branch_id: str | None, before_seq: Any
+) -> int | None:
+    """When the user message before ``before_seq`` was stored, or ``None``."""
+
+    try:
+        rows = store.list_messages(
+            root_frame_id,
+            branch_id=branch_id,
+            before_seq=before_seq,
+            newest_first=True,
+            limit=200,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    for row in rows or ():
+        if isinstance(row, Mapping) and row.get("role") == "user":
+            try:
+                return int(row.get("created_at") or 0)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
 __all__ = [
     "MANIFEST_HEADING",
     "MANIFEST_LOAD_NOTE",
     "MAX_MANIFEST_FILES",
     "MAX_PREVIEW_BYTES",
     "MAX_PREVIEW_LINES",
+    "USER_KERNEL_NOTE_PREFIX",
     "attachment_manifest",
+    "previous_user_message_ms",
+    "user_kernel_note",
 ]

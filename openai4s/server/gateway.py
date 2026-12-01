@@ -272,7 +272,11 @@ from openai4s.server.trusted_capture import (
     TRUSTED_CAPTURE_BUSY,
     TrustedCaptureCoordinator,
 )
-from openai4s.server.turn_context import attachment_manifest
+from openai4s.server.turn_context import (
+    attachment_manifest,
+    previous_user_message_ms,
+    user_kernel_note,
+)
 from openai4s.server.variable_inspector import VariableInspectorService
 from openai4s.server.volcengine_arkcli import ArkCliError
 from openai4s.server.volcengine_connector import VolcengineConnectorService
@@ -11507,6 +11511,21 @@ class SessionRunner:
             suggestion = skill_suggestion_note(self._skills_for(st), title_text)
             if suggestion:
                 resolved = (resolved + "\n\n" + suggestion).strip()
+            # G-75: Notebook cells the user ran in the shared kernel since the
+            # previous turn, and the variables they changed.
+            kernel_note = user_kernel_note(
+                self.store,
+                root_frame_id,
+                branch_id=st.branch_id,
+                since_ms=previous_user_message_ms(
+                    self.store,
+                    root_frame_id,
+                    branch_id=st.branch_id,
+                    before_seq=stored_user_message.get("seq"),
+                ),
+            )
+            if kernel_note:
+                resolved = (resolved + "\n\n" + kernel_note).strip()
             if message_refs:
                 # Stamped after the row exists, not passed at INSERT: resolving
                 # can materialise a sibling session's file into this workspace,
