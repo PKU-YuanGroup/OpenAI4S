@@ -151,6 +151,15 @@ export const connectorsT = copyLookup({
     "conn.science.serverOff": "本服务器已关闭这个数据源（{0}=0），这里的开关无法打开它。",
     "conn.science.failed": "无法读取内置数据源：{0}",
     "conn.mcp.head": "MCP 连接器",
+    "conn.dir.urlLabel": "目录地址（可选）",
+    "conn.dir.urlHint":
+      "一个 https:// 地址，指向 MCP 服务器的 JSON 列表。其中的条目显示在内置条目之后；未设置时不会联网获取。",
+    "conn.dir.save": "保存",
+    "conn.dir.saved": "已保存。",
+    "conn.dir.statusOk": "已从目录同步 {0} 个条目。",
+    "conn.dir.statusError": "无法读取目录：{0}",
+    "conn.dir.remoteBadge": "你的目录",
+    "conn.dir.runs": "添加后会运行：{0}",
   },
   en: {
     "conn.science.head": "Built-in science sources",
@@ -158,6 +167,15 @@ export const connectorsT = copyLookup({
     "conn.science.serverOff": "Turned off for this server ({0}=0); this switch cannot turn it on.",
     "conn.science.failed": "Could not read the built-in sources: {0}",
     "conn.mcp.head": "MCP connectors",
+    "conn.dir.urlLabel": "Directory URL (optional)",
+    "conn.dir.urlHint":
+      "An https:// address of a JSON list of MCP servers. Its entries appear after the built-in ones; nothing is fetched until one is set.",
+    "conn.dir.save": "Save",
+    "conn.dir.saved": "Saved.",
+    "conn.dir.statusOk": "Synced {0} entries from the directory.",
+    "conn.dir.statusError": "Could not read the directory: {0}",
+    "conn.dir.remoteBadge": "your directory",
+    "conn.dir.runs": "Adding it runs: {0}",
   },
 });
 

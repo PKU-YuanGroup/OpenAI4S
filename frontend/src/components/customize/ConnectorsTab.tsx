@@ -20,6 +20,7 @@ import { markCustomizeLoaded } from "../../features/customize/load";
 import { useOptimisticToggle, useTabRead } from "./hooks";
 import { ActionStatus, Hdr, IconGhost, Pill, Subhead, Toggle, type ActionNote } from "./ui";
 import { DataProCard } from "./vendors/datapro";
+import "./connectors-tab.css";
 
 export function ConnectorsTab() {
   const [err, setErr] = useState<string | null>(null);
@@ -35,6 +36,9 @@ export function ConnectorsTab() {
     env: "",
     error: null,
   });
+  // G-117: the optional directory URL and what its last sync said.
+  const [remote, setRemote] = useState<Record<string, unknown>>({ status: "off" });
+  const [dirUrl, setDirUrl] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [cmd, setCmd] = useState("");
   // SCI-04: adding from the directory and adding a custom server answer here.
@@ -62,9 +66,18 @@ export function ConnectorsTab() {
         const dir = await api("/connectors/directory");
         if (!current()) return;
         setDirectory(asList(dir.directory) as Record<string, unknown>[]);
+        setRemote(dir.remote && typeof dir.remote === "object" ? (dir.remote as Record<string, unknown>) : { status: "off" });
       } catch {
         if (!current()) return;
         setDirectory([]);
+      }
+      try {
+        const settings = await api("/connectors/directory/settings");
+        if (!current()) return;
+        setDirUrl(asString(settings.url));
+      } catch {
+        if (!current()) return;
+        setDirUrl(null);
       }
     },
     setErr,
@@ -97,6 +110,7 @@ export function ConnectorsTab() {
           />
         ))}
       <Subhead>{t("cust.connectors.fromDirectory")}</Subhead>
+      {dirUrl !== null ? <DirectoryUrlRow initial={dirUrl} remote={remote} /> : null}
       <ActionStatus note={dirNote} />
       {directory.map((item) => {
         if (
@@ -105,11 +119,23 @@ export function ConnectorsTab() {
         ) {
           return null;
         }
+        const fromRemote = item.source === "remote";
         return (
           <div class="cust-row" key={asString(item.id)}>
             <div class="info">
-              <div class="nm">{asString(item.name)}</div>
-              <div class="ds">{connectorDescription(item.id, item.description)}</div>
+              <div class="nm">
+                <span>{asString(item.name)}</span>
+                {fromRemote ? <> <Pill>{connectorsT("conn.dir.remoteBadge")}</Pill></> : null}
+              </div>
+              <div class="ds">
+                {fromRemote ? asString(item.description) : connectorDescription(item.id, item.description)}
+              </div>
+              {fromRemote ? (
+                // A synced entry runs a command someone else wrote: show it before Add.
+                <div class="ds conn-dir-cmd">
+                  {connectorsT("conn.dir.runs", asList(item.command).concat(asList(item.args)).map(String).join(" "))}
+                </div>
+              ) : null}
             </div>
             <button
               type="button"
@@ -185,6 +211,66 @@ export function ConnectorsTab() {
           </div>
           <ActionStatus note={customNote} />
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** G-117: what the directory's last sync said, in a sentence (or null). */
+export function directoryStatusText(remote: Record<string, unknown>): { text: string; err: boolean } | null {
+  const status = asString(remote.status);
+  if (status === "ok" || status === "cached") {
+    return { text: connectorsT("conn.dir.statusOk", Number(remote.count) || 0), err: false };
+  }
+  if (status === "error") return { text: connectorsT("conn.dir.statusError", asString(remote.error)), err: true };
+  return null;
+}
+
+/**
+ * G-117: the optional directory URL. Nothing is fetched until one is saved;
+ * the server fetches it through the egress check, validates it and merges it
+ * after the built-in entries.
+ */
+function DirectoryUrlRow({ initial, remote }: { initial: string; remote: Record<string, unknown> }) {
+  const [url, setUrl] = useState(initial);
+  const [note, setNote] = useState<ActionNote>(null);
+  const status = directoryStatusText(remote);
+  return (
+    <div class="cust-row">
+      <div class="info">
+        <div class="nm">{connectorsT("conn.dir.urlLabel")}</div>
+        <div class="ds">{connectorsT("conn.dir.urlHint")}</div>
+        <div class="job-submit">
+          <input
+            class="cust-input"
+            type="url"
+            placeholder="https://"
+            aria-label={connectorsT("conn.dir.urlLabel")}
+            value={url}
+            onInput={(e) => setUrl((e.target as HTMLInputElement).value)}
+          />
+          <button
+            type="button"
+            class="outline-btn small"
+            disabled={url.trim() === initial}
+            onClick={async () => {
+              try {
+                await api("/connectors/directory/settings", {
+                  method: "PUT",
+                  body: JSON.stringify({ url: url.trim() }),
+                });
+                setNote({ text: connectorsT("conn.dir.saved") });
+                refreshCustTab("connectors");
+              } catch (e) {
+                setNote({ text: apiErrorText(e), err: true });
+              }
+            }}
+          >
+            {connectorsT("conn.dir.save")}
+          </button>
+        </div>
+        {status ? <div class={"ds" + (status.err ? " prof-warn" : "")}>{status.text}</div> : null}
+        <ActionStatus note={note} />
       </div>
     </div>
   );

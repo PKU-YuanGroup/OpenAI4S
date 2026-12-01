@@ -1,0 +1,8 @@
+/* Settings -> Connectors: feature-local rules for ConnectorsTab.tsx. */
+
+/* G-117: the command a synced directory entry runs, shown before Add. */
+#cust .conn-dir-cmd {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

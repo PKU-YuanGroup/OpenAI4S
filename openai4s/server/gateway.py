@@ -21496,12 +21496,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             if sub == "/connectors/directory" and method == "GET":
                 # G-118: the demo server is a developer's, not a user's.
+                # G-117: entries from an optional directory URL follow.
                 self._json(
-                    {
-                        "directory": connector_catalog.visible_directory(
-                            _CONNECTOR_DIRECTORY
-                        )
-                    }
+                    connector_catalog.directory_body(store, _CONNECTOR_DIRECTORY)
                 )
                 return
             m = re.fullmatch(r"/connectors/([^/]+)/enabled", sub)

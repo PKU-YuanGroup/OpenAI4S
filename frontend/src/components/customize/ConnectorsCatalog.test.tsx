@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { setLang } from "../../i18n/runtime";
 import { scienceSourceDescription } from "../../features/customize/copy";
-import { scienceSourcesState } from "./ConnectorsTab";
+import { directoryStatusText, scienceSourcesState } from "./ConnectorsTab";
 
 // Lane VM: what Settings -> Connectors lists beside the MCP connector rows.
 
@@ -38,5 +38,22 @@ describe("the built-in science sources (G-115)", () => {
     expect(scienceSourceDescription({ id: "pubmed", description: "Biomedical citations." })).toBe(
       "Biomedical citations.",
     );
+  });
+});
+
+describe("the directory's sync status (G-117)", () => {
+  it("says how many entries a sync brought, why one failed, and nothing when none is set", async () => {
+    expect(directoryStatusText({ status: "ok", count: 3 })).toEqual({
+      text: "Synced 3 entries from the directory.",
+      err: false,
+    });
+    expect(directoryStatusText({ status: "cached", count: 1 })?.err).toBe(false);
+    expect(directoryStatusText({ status: "error", error: "EgressBlocked: not allowed" })).toEqual({
+      text: "Could not read the directory: EgressBlocked: not allowed",
+      err: true,
+    });
+    expect(directoryStatusText({ status: "off", url: "" })).toBeNull();
+    await setLang("zh");
+    expect(directoryStatusText({ status: "ok", count: 3 })?.text).toBe("已从目录同步 3 个条目。");
   });
 });
