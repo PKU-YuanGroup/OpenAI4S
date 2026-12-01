@@ -216,10 +216,6 @@ class LLMConfig:
     # `finish_reason: length` and nothing to act on, and the turn looped.
     max_tokens: int = int(os.environ.get("OPENAI4S_LLM_MAX_TOKENS", "16384"))
     temperature: float = float(os.environ.get("OPENAI4S_LLM_TEMPERATURE", "0.7"))
-    #: G-44: ``low`` / ``medium`` / ``high`` chosen for a session (or as the
-    #: instance default); ``""`` leaves it to the provider and to
-    #: ``OPENAI4S_LLM_REASONING_EFFORT``. Mapped per wire by ``llm/reasoning.py``.
-    reasoning_effort: str = ""
     timeout_s: float = float(os.environ.get("OPENAI4S_LLM_TIMEOUT", "120"))
     # Left unparsed on purpose: a ``float()`` here runs inside ``__init__``,
     # before ``__post_init__`` can turn a bad environment value into the
@@ -245,6 +241,11 @@ class LLMConfig:
     retry_max_delay_s: float = field(
         default_factory=lambda: os.environ.get("OPENAI4S_LLM_RETRY_MAX_DELAY", "8")
     )
+    #: G-44: ``low`` / ``medium`` / ``high`` chosen for a session (or as the
+    #: instance default); ``""`` leaves it to the provider and to
+    #: ``OPENAI4S_LLM_REASONING_EFFORT``. Mapped per wire by ``llm/reasoning.py``.
+    #: Last, so the positional prefix callers rely on stays as it was.
+    reasoning_effort: str = ""
 
     def __post_init__(self) -> None:
         # ``timeout_s`` reaches ``HTTPExchangeDeadline(idle_timeout=...)``,

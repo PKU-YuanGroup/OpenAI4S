@@ -17,11 +17,11 @@
 
 from __future__ import annotations
 
+import copy
 import os
-from dataclasses import replace
 from typing import Any
 
-from openai4s.llm import reasoning
+import openai4s.llm.reasoning as reasoning
 from openai4s.server.errors import GatewayError
 
 #: The instance default for sessions that chose no effort.
@@ -124,10 +124,15 @@ def with_effort(llm_cfg: Any, store: Any, frame_id: str | None) -> Any:
     effort = session_effort(store, frame_id) or default_effort(store)
     if not effort or getattr(llm_cfg, "reasoning_effort", None) == effort:
         return llm_cfg
+    # A copy, not ``dataclasses.replace``: replace re-runs ``__post_init__``,
+    # which refills an empty key, endpoint or model from the environment --
+    # another provider's generic key included.
+    carried = copy.copy(llm_cfg)
     try:
-        return replace(llm_cfg, reasoning_effort=effort)
-    except TypeError:  # pragma: no cover - a non-dataclass test double
+        carried.reasoning_effort = effort
+    except (AttributeError, TypeError):  # pragma: no cover - a frozen double
         return llm_cfg
+    return carried
 
 
 def _validated_effort(value: Any) -> str:

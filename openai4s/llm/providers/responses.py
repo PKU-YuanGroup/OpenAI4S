@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from .. import reasoning
 from ..messages import _responses_input
 from ..models import LLMError
+from ..reasoning import responses_effort
 from ..tooling import _apply_responses_tools, _assistant_message, _normalized_tool_call
 from ..transport import _BROWSER_UA, emit_reasoning
 from ..usage import RawUsage
@@ -38,7 +38,7 @@ def _chat_responses(
         input_items.append(
             {"role": "user", "content": [{"type": "input_text", "text": ""}]}
         )
-    effort = reasoning.responses_effort(cfg)
+    effort = responses_effort(cfg)
     payload: dict[str, Any] = {
         "model": model,
         "input": input_items,

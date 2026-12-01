@@ -237,3 +237,33 @@ def test_session_choice_and_instance_default_reach_the_turn_config(
         assert replace(_cfg("claude"), reasoning_effort="x").reasoning_effort == "x"
     finally:
         runner.close()
+
+
+def test_adding_the_effort_never_refills_the_credential_or_endpoint(
+    tmp_path, monkeypatch
+):
+    """``dataclasses.replace`` re-runs ``LLMConfig.__post_init__``, which fills
+    an empty key, endpoint or model from the environment -- the generic key of
+    another provider included. Carrying the effort must change nothing else."""
+
+    from openai4s.server import model_options
+    from openai4s.store import Store
+
+    monkeypatch.setenv("OPENAI4S_LLM_API_KEY", "sk-environment-generic")
+    monkeypatch.setenv("OPENAI4S_LLM_BASE_URL", "https://env.invalid/v1")
+    keyless = LLMConfig(provider="ollama", api_key="", model="llama-local")
+    keyless.api_key = ""
+    keyless.base_url = ""
+    store = Store(tmp_path / "effort.db")
+    try:
+        store.set_setting(model_options.DEFAULT_EFFORT_KEY, "high")
+        carried = model_options.with_effort(keyless, store, None)
+        assert carried.reasoning_effort == "high"
+        assert (carried.api_key, carried.base_url, carried.model) == (
+            "",
+            "",
+            "llama-local",
+        )
+        assert keyless.reasoning_effort == ""
+    finally:
+        store.close()
