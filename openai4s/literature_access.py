@@ -62,6 +62,14 @@ def proxy_link(prefix: str, doi: str) -> str:
     return prefix + target
 
 
+#: What `fetch_publisher_fulltext` hands back per publisher (the Skill's
+#: `kernel.py` is the implementation; this is what the agent is told).
+_ANSWERS = {
+    "Elsevier": "the text for Elsevier",
+    "Wiley": "the article PDF saved in the workspace for Wiley",
+}
+
+
 def prompt_line(store: Any) -> str:
     """One line for the agent's context when literature access is set up.
 
@@ -87,9 +95,11 @@ def prompt_line(store: Any) -> str:
         parts.append(
             "the user saved text-mining keys for "
             + " and ".join(publishers)
-            + "; OpenAI4S adds them itself when host.web_fetch reads those publishers' "
-            "TDM APIs (the literature-review helper fetch_publisher_fulltext(doi) does "
-            "this), so never ask for a key"
+            + "; OpenAI4S adds them itself when host.web_fetch or host.web_download "
+            "reads those publishers' TDM APIs (the literature-review helper "
+            "fetch_publisher_fulltext(doi) does this and returns "
+            + " and ".join(_ANSWERS[label] for label in publishers)
+            + "), so never ask for a key"
         )
     if prefix:
         parts.append(

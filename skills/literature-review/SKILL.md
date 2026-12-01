@@ -34,6 +34,12 @@ capabilities:
       - bing.com
       - mojeek.com
       - export.arxiv.org
+      # G-95: the publisher text-and-data-mining APIs `fetch_publisher_fulltext`
+      # asks. Without them the helper was refused by this very list before it
+      # reached the publisher. The key the user saved on Settings →
+      # Credentials is added by the daemon for exactly these two hosts.
+      - api.elsevier.com
+      - api.wiley.com
 metadata:
   # Non-biomodel: sends user's query (and contact email when configured) to
   # Crossref and OpenAlex for literature lookup.
@@ -58,6 +64,17 @@ metadata:
       name: TypeSafe
       info_url: https://docs.typesafe.ai/
       privacy_url: https://typesafe.ai/legal/privacy-policy
+    # fetch_publisher_fulltext: only when the user saved the publisher's own
+    # key on Settings → Credentials. Sends the article DOI and that key to
+    # the publisher's text-and-data-mining API. info_url. verified 2026-12-01
+    - kind: service
+      name: Elsevier
+      info_url: https://dev.elsevier.com/tecdoc_text_mining.html
+      privacy_url: https://www.elsevier.com/legal/privacy-policy
+    - kind: service
+      name: Wiley
+      info_url: https://onlinelibrary.wiley.com/library-info/resources/text-and-datamining
+      privacy_url: https://www.wiley.com/privacy
 ---
 
 # Literature review

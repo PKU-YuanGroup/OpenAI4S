@@ -1734,6 +1734,7 @@ class HostDispatcher:
             dispatch_host=lambda method, args: self(method, args, _record=False),
             search_web=self._search_web,
             fetch_web=self._fetch_web,
+            bound_headers_for=self._bound_headers_for,
             get_download_cancelled=self._current_download_cancellation,
             get_project_files=self._project_files,
         )
@@ -2615,6 +2616,15 @@ class HostDispatcher:
                 timeout=timeout,
                 engines=fallback_engines,
             )
+
+    def _bound_headers_for(self, url: str) -> dict[str, dict[str, str]] | None:
+        """G-95: the key saved for exactly this API host, for a download.
+
+        `_fetch_web` binds it for a read. A publisher API that answers with a
+        PDF (Wiley's) is fetched as a download, and went without the key."""
+        from openai4s import credentials_inventory
+
+        return credentials_inventory.headers_for_fetch(self.store, url)
 
     def _fetch_web(self, url: str, **options: Any) -> dict[str, Any]:
         from openai4s import credentials_inventory, webtools

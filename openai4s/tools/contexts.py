@@ -72,6 +72,9 @@ class ControlToolContext:
         dispatch_host: Callable[[str, list[Any]], Any] | None = None,
         search_web: Callable[..., dict[str, Any]] | None = None,
         fetch_web: Callable[..., dict[str, Any]] | None = None,
+        bound_headers_for: (
+            Callable[[str], dict[str, dict[str, str]] | None] | None
+        ) = None,
         get_download_cancelled: Callable[[], Callable[[], bool] | None] | None = None,
         get_project_files: Callable[[], WorkspaceToolContext] | None = None,
     ) -> None:
@@ -85,6 +88,7 @@ class ControlToolContext:
         self._dispatch_host = dispatch_host
         self._search_web = search_web
         self._fetch_web = fetch_web
+        self._bound_headers_for = bound_headers_for
         self._get_download_cancelled = get_download_cancelled
         self._get_project_files = get_project_files
 
@@ -208,6 +212,13 @@ class ControlToolContext:
         from openai4s import webtools
 
         return (self._fetch_web or webtools.web_fetch)(url, **options)
+
+    def bound_headers_for(self, url: str) -> dict[str, dict[str, str]] | None:
+        """The headers the Host adds for exactly this URL's host, or None.
+
+        A key saved on Settings -> Credentials for one API host. `fetch_web`
+        binds it itself; a download is made by the tool, which asks here."""
+        return self._bound_headers_for(url) if self._bound_headers_for else None
 
     def stage10_enabled(self) -> bool:
         """Expose only the feature decision, never the full daemon config."""

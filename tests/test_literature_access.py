@@ -190,3 +190,131 @@ def test_the_literature_helper_reports_a_refusal_instead_of_guessing(monkeypatch
         "reason": "HTTP 401 Unauthorized",
     }
     assert calls and calls[0].startswith("https://api.elsevier.com/")
+
+
+def test_every_publisher_api_host_is_one_the_skill_may_reach_and_a_key_is_for():
+    """Found by running the helper through a real kernel and Host: the Skill's
+    own network list did not name api.elsevier.com or api.wiley.com, so
+    `fetch_publisher_fulltext` was refused by that list before any request
+    left the machine. The tests above replace the Host, so they never saw it."""
+    from urllib.parse import urlsplit
+
+    from openai4s.skills_loader import SkillLoader
+
+    declared = set(SkillLoader().get("literature-review").network.domains)
+    keyed = {preset.get("host") for preset in credentials_inventory.PRESETS.values()}
+    hosts = {
+        urlsplit(template).hostname for _n, _p, template in _sidecar()._PUBLISHER_TDM
+    }
+    assert hosts == {"api.elsevier.com", "api.wiley.com"}
+    assert hosts <= declared
+    assert hosts <= keyed
+
+
+def test_wiley_answers_with_a_pdf_that_is_saved_not_decoded_as_text(monkeypatch):
+    """Wiley's TDM API sends the article PDF. Read through web_fetch it came
+    back as a string of replacement marks under `ok: True`."""
+    kernel = _sidecar()
+    calls = []
+
+    class _Host:
+        def web_fetch(self, url, **options):
+            raise AssertionError("a PDF API must not be read as text")
+
+        def web_download(self, url, path, **options):
+            calls.append((url, path))
+            return {"path": path, "bytes": 48213, "sha256": "ab" * 32}
+
+    monkeypatch.setattr(kernel, "lr_sdk", lambda: _Host())
+    result = kernel.fetch_publisher_fulltext("https://doi.org/10.1002/ANIE.202000001")
+    assert result == {
+        "ok": True,
+        "publisher": "wiley",
+        "path": "fulltext/wiley-10.1002_anie.202000001.pdf",
+        "format": "pdf",
+        "bytes": 48213,
+    }
+    assert calls == [
+        (
+            "https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1002/anie.202000001",
+            "fulltext/wiley-10.1002_anie.202000001.pdf",
+        )
+    ]
+
+    class _Refusing(_Host):
+        def web_download(self, url, path, **options):
+            raise RuntimeError("host.web_download error: HTTP Error 403: Forbidden")
+
+    monkeypatch.setattr(kernel, "lr_sdk", lambda: _Refusing())
+    refused = kernel.fetch_publisher_fulltext("10.1111/nph.16000")
+    assert refused["ok"] is False and refused["publisher"] == "wiley"
+    assert "403" in refused["reason"] and "path" not in refused
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"content": "%PDF-1.7\n\ufffd\ufffd\ufffd", "content_type": "text/plain"},
+        {"content": "\ufffd\ufffd binary", "content_type": "application/pdf"},
+    ],
+)
+def test_a_pdf_body_is_never_handed_back_as_text(monkeypatch, response):
+    kernel = _sidecar()
+
+    class _Host:
+        def web_fetch(self, url, **options):
+            return response
+
+    monkeypatch.setattr(kernel, "lr_sdk", lambda: _Host())
+    result = kernel.fetch_publisher_fulltext("10.1016/j.cell.2020.01.001")
+    assert result == {
+        "ok": False,
+        "publisher": "elsevier",
+        "reason": "the publisher answered with a PDF, not text",
+    }
+
+
+def test_a_download_from_a_publisher_api_carries_the_key_saved_for_that_host(
+    tmp_path, monkeypatch
+):
+    """Found against the live API: the download reached Wiley and came back
+    "No TDM Client Token was found in the request". `web_fetch` bound the
+    saved key; `web_download`, which makes its own request, did not."""
+    from openai4s import webtools
+    from openai4s.config import Config, LLMConfig
+    from openai4s.host import download as download_module
+    from openai4s.host_dispatch import HostDispatcher
+    from openai4s.tools.web_download import WebDownloadTool
+
+    cfg = Config(
+        data_dir=tmp_path, llm=LLMConfig(provider="deepseek", api_key="test-key")
+    )
+    store = get_store(cfg.db_path)
+    credentials_inventory.save(store, "wiley_tdm_token", KEY)
+    frame = store.new_frame(kind="turn", project_id="default", status="ready")
+    dispatcher = HostDispatcher(cfg=cfg, frame_id=frame)
+    context = dispatcher._tool_context
+    wiley = "https://api.wiley.com/onlinelibrary/tdm/v1/articles/10.1002/x"
+    assert context.bound_headers_for(wiley) == {
+        "api.wiley.com": {"Wiley-TDM-Client-Token": KEY}
+    }
+    assert context.bound_headers_for("https://example.org/file.pdf") is None
+
+    seen = []
+
+    def fake_download(workspace, url, relative, **options):
+        seen.append((url, webtools._BOUND_HEADERS.get()))
+        return {"path": relative, "bytes": 1}
+
+    monkeypatch.setattr(download_module, "download_into_workspace", fake_download)
+    tool = WebDownloadTool()
+    tool.execute(context, {"url": wiley, "path": "fulltext/x.pdf"})
+    tool.execute(
+        context, {"url": "https://example.org/file.pdf", "path": "fulltext/y.pdf"}
+    )
+    assert seen == [
+        (wiley, {"api.wiley.com": {"Wiley-TDM-Client-Token": KEY}}),
+        ("https://example.org/file.pdf", None),
+    ]
+    # The binding ends with the call.
+    assert webtools._BOUND_HEADERS.get() is None

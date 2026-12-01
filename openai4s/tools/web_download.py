@@ -116,16 +116,23 @@ class WebDownloadTool(Tool):
         # The owning execution's Stop, when the context carries one; the
         # WorkspaceFileService compatibility path does not.
         cancellation = getattr(workspace, "download_cancellation", None)
+        url = str(arguments.get("url") or "")
+        # G-95: a key saved for exactly this API host travels with the request
+        # (and with no other hop), as it does for `web_fetch`. Without it a
+        # publisher API that answers with a PDF refused the download.
+        lookup = getattr(workspace, "bound_headers_for", None)
+        bound = lookup(url) if callable(lookup) else None
         try:
-            return download_into_workspace(
-                workspace,
-                str(arguments.get("url") or ""),
-                arguments.get("path", ""),
-                timeout=float(arguments.get("timeout") or 60),
-                max_bytes=int(arguments.get("max_bytes") or DEFAULT_MAX_BYTES),
-                user_agent=arguments.get("user_agent") or None,
-                cancelled=cancellation() if callable(cancellation) else None,
-            )
+            with webtools.bound_headers(bound):
+                return download_into_workspace(
+                    workspace,
+                    url,
+                    arguments.get("path", ""),
+                    timeout=float(arguments.get("timeout") or 60),
+                    max_bytes=int(arguments.get("max_bytes") or DEFAULT_MAX_BYTES),
+                    user_agent=arguments.get("user_agent") or None,
+                    cancelled=cancellation() if callable(cancellation) else None,
+                )
         except (
             webtools.NetworkDisabled,
             webtools.SSRFBlocked,

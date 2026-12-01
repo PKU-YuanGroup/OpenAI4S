@@ -137,6 +137,10 @@ _PUBLISHER_TDM = (
         "https://api.wiley.com/onlinelibrary/tdm/v1/articles/{doi}",
     ),
 )
+#: What each API answers with. Elsevier honours ``httpAccept=text/plain``;
+#: Wiley's TDM API sends the article PDF, which is not text and is saved to
+#: the workspace instead of being decoded into a string of replacement marks.
+_PUBLISHER_ANSWERS_PDF = frozenset({"wiley"})
 
 
 def publisher_fulltext_url(doi: str) -> tuple[str, str] | None:
@@ -151,9 +155,12 @@ def publisher_fulltext_url(doi: str) -> tuple[str, str] | None:
 def fetch_publisher_fulltext(doi: str, timeout: float = 30) -> dict:
     """Full text through the publisher's TDM API, when the user saved its key.
 
-    Returns ``{"ok": True, "publisher", "text"}`` or ``{"ok": False,
-    "publisher", "reason"}``. A refusal (no key saved, or the key does not
-    cover the article) is reported as such; never a guessed text."""
+    Elsevier answers in text: ``{"ok": True, "publisher", "text"}``. Wiley
+    answers with the article PDF, saved in the workspace: ``{"ok": True,
+    "publisher", "path", "format": "pdf", "bytes"}`` (read it with the PDF
+    helpers). Otherwise ``{"ok": False, "publisher", "reason"}``. A refusal
+    (no key saved, or the key does not cover the article) is reported as
+    such; never a guessed text, and never a PDF decoded as if it were text."""
     target = publisher_fulltext_url(doi)
     if target is None:
         return {
@@ -162,6 +169,32 @@ def fetch_publisher_fulltext(doi: str, timeout: float = 30) -> dict:
             "reason": "no publisher API for this DOI",
         }
     publisher, url = target
+    if publisher in _PUBLISHER_ANSWERS_PDF:
+        clean = doi.strip().removeprefix("https://doi.org/").lower()
+        name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in clean)
+        try:
+            saved = lr_sdk().web_download(
+                url, f"fulltext/{publisher}-{name}.pdf", timeout=max(timeout, 60)
+            )
+        except Exception as exc:  # the Host's soft errors arrive as RuntimeError
+            return {
+                "ok": False,
+                "publisher": publisher,
+                "reason": f"{type(exc).__name__}: {exc}",
+            }
+        if saved.get("error") or not saved.get("path"):
+            return {
+                "ok": False,
+                "publisher": publisher,
+                "reason": str(saved.get("error") or "the publisher returned no file"),
+            }
+        return {
+            "ok": True,
+            "publisher": publisher,
+            "path": str(saved["path"]),
+            "format": "pdf",
+            "bytes": saved.get("bytes") or saved.get("size_bytes"),
+        }
     try:
         response = lr_sdk().web_fetch(
             url, format="text", timeout=timeout, max_chars=LITREV_MAX_CHARS
@@ -175,6 +208,15 @@ def fetch_publisher_fulltext(doi: str, timeout: float = 30) -> dict:
     if response.get("error"):
         return {"ok": False, "publisher": publisher, "reason": str(response["error"])}
     text = str(response.get("content") or "")
+    if (
+        "pdf" in str(response.get("content_type") or "").lower()
+        or text.lstrip()[:5] == "%PDF-"
+    ):
+        return {
+            "ok": False,
+            "publisher": publisher,
+            "reason": "the publisher answered with a PDF, not text",
+        }
     if not text.strip():
         return {
             "ok": False,
