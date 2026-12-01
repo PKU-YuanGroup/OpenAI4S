@@ -88,6 +88,11 @@ def test_summarize_late_binds_chat_and_preserves_prompt_contract(monkeypatch):
     assert messages[1] == {"role": "user", "content": "study protein folding"}
     assert "at most 16 characters" in messages[0]["content"]
     # Room for a reasoning model to think first (G-33); it was 64.
+    # Streamed with the chunks dropped: a request that is not streamed has
+    # no header until a reasoning model finishes thinking, and a real title
+    # call waited out its whole timeout.
+    on_delta = kwargs.pop("on_delta")
+    assert callable(on_delta) and on_delta("chunk") is None
     assert kwargs == {"max_tokens": 1024, "temperature": 0.3}
 
 

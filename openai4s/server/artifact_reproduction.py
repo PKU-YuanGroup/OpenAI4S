@@ -486,7 +486,15 @@ def generate(
             str(p.language), p.filename, p.inputs, p.cells, p.truncated
         )
         try:
-            reply = chat_call(messages, cfg, max_tokens=MAX_TOKENS, temperature=0.1)
+            reply = chat_call(
+                messages,
+                cfg,
+                max_tokens=MAX_TOKENS,
+                temperature=0.1,
+                # Streamed with the chunks dropped, so a reasoning model that
+                # thinks for minutes is not timed out waiting for a header.
+                on_delta=lambda *_args, **_kwargs: None,
+            )
         except BaseException as error:
             charge_call(usage_sink, error)
             raise ReproductionError(

@@ -43,6 +43,10 @@ _CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯]")
 _EDGE_NOISE = " \t,，、:：-—*#>`\"'“”‘’"
 
 
+def _discard_delta(*_args: Any, **_kwargs: Any) -> None:
+    """A title is read whole; the stream only keeps the request answering."""
+
+
 def heuristic_title(text: str) -> str:
     """A short title from the message's first sentence.
 
@@ -60,9 +64,14 @@ def heuristic_title(text: str) -> str:
     if not first:
         return ""
     letters = first.replace(" ", "")
-    if 2 * len(_CJK.findall(first)) >= len(letters):
+    cjk = len(_CJK.findall(first))
+    # A sentence written in Chinese that names methods or files in Latin
+    # letters ("做一个小型模拟研究：比较 Bonferroni、Benjamini–Hochberg…") is
+    # still a CJK sentence: counting letters called it English, and its
+    # "first 8 words" were the first 60 characters of the prompt again.
+    if 2 * cjk >= len(letters) or (cjk >= 4 and _CJK.match(first)):
         # A long CJK sentence reads best cut at its first clause.
-        clause = re.split(r"[，,、]", first, maxsplit=1)[0].strip(_EDGE_NOISE)
+        clause = re.split(r"[，,、：:；;]", first, maxsplit=1)[0].strip(_EDGE_NOISE)
         if len(first) > 20 and len(clause) >= 4:
             first = clause
         if len(first) > 20:
@@ -177,6 +186,10 @@ class SessionTitleService:
                 llm_cfg,
                 max_tokens=max_tokens,
                 temperature=0.3,
+                # Streamed with the chunks dropped: a reasoning model can think for
+                # minutes, and a request that is not streamed has no header to send
+                # until it has finished (a real title call waited out its whole timeout).
+                on_delta=_discard_delta,
             )
         except BaseException as error:
             charge_call(sink, error)

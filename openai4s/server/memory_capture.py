@@ -224,7 +224,13 @@ class MemoryAutoCapture:
         ]
         try:
             result = chat(
-                messages, llm_cfg, max_tokens=CAPTURE_MAX_TOKENS, temperature=0
+                messages,
+                llm_cfg,
+                max_tokens=CAPTURE_MAX_TOKENS,
+                temperature=0,
+                # Streamed with the chunks dropped, so a reasoning model that
+                # thinks for minutes is not timed out waiting for a header.
+                on_delta=lambda *_args, **_kwargs: None,
             )
         except BaseException as error:
             charge_call(sink, error)

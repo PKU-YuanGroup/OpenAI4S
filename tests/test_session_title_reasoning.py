@@ -269,3 +269,19 @@ def test_the_gateway_asks_again_when_a_turn_completes(monkeypatch, tmp_path):
     assert result["status"] == "completed"
     assert store.get_frame(fid)["task_summary"] == "细胞活力质控"
     assert len(title_calls) == 3
+
+
+def test_a_chinese_request_that_names_methods_in_latin_letters_gets_a_short_title():
+    """The fallback counted letters, called this sentence English and kept the
+    first 60 characters of the prompt as its "8 words"."""
+    from openai4s.server.titles import heuristic_title
+
+    text = (
+        "做一个小型模拟研究：比较 Bonferroni、Benjamini–Hochberg、Benjamini–Yekutieli "
+        "三种多重检验校正，在三种检验统计量相关结构下的 FDR 控制与检出力。"
+    )
+    assert heuristic_title(text) == "做一个小型模拟研究"
+    # An English sentence with one CJK name in it stays on the word rule.
+    assert heuristic_title("Compare the 北京 and Shanghai cohorts by age.") == (
+        "Compare the 北京 and Shanghai cohorts by age"
+    )

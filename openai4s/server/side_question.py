@@ -178,6 +178,9 @@ def ask(
                 request_messages(history, question),
                 llm_cfg,
                 max_tokens=MAX_ANSWER_TOKENS,
+                # Streamed with the chunks dropped, so a reasoning model that
+                # thinks for minutes is not timed out waiting for a header.
+                on_delta=lambda *_args, **_kwargs: None,
             )
         except MissingCredentialError as error:
             raise GatewayError(
