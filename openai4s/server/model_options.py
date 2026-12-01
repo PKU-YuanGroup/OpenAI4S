@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from typing import Any
 
@@ -29,6 +30,12 @@ DEFAULT_EFFORT_KEY = "default_reasoning_effort"
 SUBAGENT_MODEL_KEY = "subagent_model"
 #: A session override meaning "the main model", whatever the default says.
 SAME_AS_MAIN = "__main__"
+#: G-52: the review model's instance default (``server/reviews.py`` reads it)
+#: and the title model (``server/titles.py``; ``OPENAI4S_TITLE_MODEL`` stands
+#: behind it).
+REVIEWER_MODEL_KEY = "reviewer_model"
+TITLE_MODEL_KEY = "title_model"
+TITLE_MODEL_ENV = "OPENAI4S_TITLE_MODEL"
 _MAX_MODEL_ID = 512
 
 
@@ -193,14 +200,27 @@ def patch_session(store: Any, frame_id: str, body: dict[str, Any]) -> None:
 
 
 def instance_defaults(store: Any) -> dict[str, Any]:
-    """``GET /settings/model-defaults``."""
+    """``GET /settings/model-defaults``.
+
+    G-52: the instance's model defaults in one place -- the active model (as
+    the Models page sets it), reasoning effort, sub-agent model, review model
+    and title model -- with the environment values that stand behind them.
+    """
 
     legacy = reasoning.normalize_effort(reasoning.env_effort())
     return {
+        "default_model": str(
+            store.get_setting("active_model_profile")
+            or store.get_setting("llm_model")
+            or ""
+        ),
         "default_reasoning_effort": default_effort(store),
         "efforts": list(reasoning.EFFORTS),
         "env_reasoning_effort": legacy,
         "subagent_model": str(store.get_setting(SUBAGENT_MODEL_KEY) or ""),
+        "reviewer_model": str(store.get_setting(REVIEWER_MODEL_KEY) or ""),
+        "title_model": str(store.get_setting(TITLE_MODEL_KEY) or ""),
+        "env_title_model": os.environ.get(TITLE_MODEL_ENV, "").strip(),
     }
 
 
@@ -217,14 +237,23 @@ def put_instance_defaults(store: Any, body: dict[str, Any]) -> None:
     )
     if subagent == SAME_AS_MAIN:
         subagent = ""
+    named = {
+        key: _validated_model_id(body.get(key), key)
+        for key in (REVIEWER_MODEL_KEY, TITLE_MODEL_KEY)
+        if key in body
+    }
     if effort is not None:
         store.set_setting(DEFAULT_EFFORT_KEY, effort)
     if subagent is not None:
         store.set_setting(SUBAGENT_MODEL_KEY, subagent)
+    for key, value in named.items():
+        store.set_setting(key, value)
 
 
 __all__ = [
     "DEFAULT_EFFORT_KEY",
+    "REVIEWER_MODEL_KEY",
+    "TITLE_MODEL_KEY",
     "SAME_AS_MAIN",
     "SUBAGENT_MODEL_KEY",
     "default_effort",

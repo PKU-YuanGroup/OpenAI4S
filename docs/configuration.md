@@ -198,6 +198,27 @@ A session's **Reasoning effort** (session options menu: Default, Low, Medium, Hi
 
 会话的 **推理强度**（会话选项菜单：默认、低、中、高）优先于实例默认值 `default_reasoning_effort`（设置 → 通用 → 模型，`PUT /settings/model-defaults`），后者优先于 `OPENAI4S_LLM_REASONING_EFFORT`。只有模型能力表标记为推理模型时才发送，并按协议映射（`openai4s/llm/reasoning.py`）：OpenAI 兼容 Chat 用 `reasoning_effort`；火山方舟用 `thinking.type`（`disabled` / `auto` / `enabled`）；OpenAI Responses 用 `reasoning.effort`；Anthropic 用 `output_config.effort`（Opus 4.5、Claude 4.6 及以后），较早的 Claude 模型用 2k / 8k / 16k token 的思考预算（强制指定工具时不发送）；Gemini 3 用 `thinkingLevel`，Gemini 2.5 用 `thinkingBudget`。本地 Ollama 服务、未标记为推理的模型，或无法确定参数的 Claude / Gemini 模型，会把该选项显示为不可用并说明原因，且不发送任何设置。环境变量仍只作用于它原本生效的两种协议（Chat 与 Responses）。
 
+### Model defaults / 模型默认值
+
+Settings → General → **Model** shows the instance's model defaults together
+(`GET`/`PUT /settings/model-defaults`; writes are admin-only in team mode):
+the default model (chosen on the Models page, linked from there), the default
+reasoning effort (`default_reasoning_effort`, above), the sub-agent model
+(`subagent_model`: the model a delegated sub-agent uses when its task names
+none; empty means the main model), the review model (`reviewer_model`; empty
+means the agent's model) and the title model (`title_model`). A session can
+override its reasoning effort, sub-agent model and review model from its
+options menu.
+
+The title model is a cheaper model on each session's own provider, endpoint
+and key, used only to write session titles. `OPENAI4S_TITLE_MODEL` sets it
+from the environment; a value saved in Settings wins over the variable, and
+with neither the session's own model writes the title.
+
+设置 → 通用 → **模型** 集中显示实例的模型默认值（`GET`/`PUT /settings/model-defaults`；团队模式下仅管理员可写）：默认模型（在「模型」页选择，此处提供链接）、默认推理强度（`default_reasoning_effort`，见上节）、子智能体模型（`subagent_model`：委派的子智能体在任务未指定模型时使用；留空即主模型）、审阅模型（`reviewer_model`；留空即智能体的模型）和标题模型（`title_model`）。会话可以在会话选项菜单里覆盖自己的推理强度、子智能体模型和审阅模型。
+
+标题模型是在每个会话自己的服务商、端点和密钥上运行、只用于生成会话标题的更便宜的模型。`OPENAI4S_TITLE_MODEL` 从环境变量设置它；在设置中保存的值优先于该变量，两者都没有时由会话自己的模型生成标题。
+
 ### Extending the provider catalog
 
 Provider identity, model presets, capabilities, and wire transport are separate.
