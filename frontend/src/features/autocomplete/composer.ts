@@ -27,6 +27,7 @@ import { filesT } from "../artifacts/copy";
 import { effProject } from "../customize/host";
 import { $, el, grow } from "../sessions/dom";
 import { renderComposerRefChips } from "../sessions/transcript";
+import { keyHintRow, pickerKeyHints } from "../chrome/keys";
 import { loadSkillsCatalog } from "./catalog";
 import { acT } from "./copy";
 import { acDetectFrom, type ComposerDetect } from "./detect";
@@ -498,6 +499,8 @@ export function acRender(): void {
   box.appendChild(list);
   if (acNotice) box.appendChild(el("div", "ac-hint", filesT(NOTICE_KEY[acNotice])));
   if (acFooter) box.appendChild(el("div", "ac-hint", acFooter));
+  // G-40: the keys the picker answers to, at its bottom.
+  if (ac.items.length) box.appendChild(keyHintRow(pickerKeyHints(), "ac-keys", (tag) => el(tag as "div")));
   box.classList.remove("hidden");
   placeAboveComposer(box);
   // The list is rebuilt each render; keep the highlighted row in view.

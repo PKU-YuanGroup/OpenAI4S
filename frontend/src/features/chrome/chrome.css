@@ -102,3 +102,19 @@ body.sidebar-collapsed .col-resizer-side{display:none}
 .app-dialog .app-dialog-msg{margin:0;font-size:14px;font-weight:400;line-height:1.5;color:var(--text-000);white-space:pre-line;overflow-wrap:anywhere}
 .app-dialog .app-dialog-input{margin-top:8px}
 .app-dialog .solid-btn.danger{background:var(--danger)}
+
+/* G-40: the keys a picker or the palette answers to, at its bottom
+   ("↑↓ navigate · ↵ select · esc close"). Wraps on a narrow screen. */
+.palette-foot,.composer-ac .ac-keys{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;font-size:12px;line-height:1.4;color:var(--text-400,#6c6a64)}
+.palette-foot{padding:8px 16px;border-top:1px solid var(--line-soft,#ebe6df)}
+.composer-ac .ac-keys{flex:0 0 auto;padding:6px 8px 2px;border-top:1px solid var(--line-soft,#ebe6df);margin-top:4px}
+.palette-foot kbd,.composer-ac .ac-keys kbd,.shortcuts-list kbd{display:inline-block;min-width:1.4em;padding:0 5px;border:1px solid var(--border,#e6dfd8);border-radius:4px;background:var(--bg-100,#f5f0e8);color:var(--text-200,#3d3d3a);font:500 11px/1.6 var(--sans);text-align:center}
+/* G-40: the shortcuts list (chrome/shortcuts.ts). */
+.shortcuts-modal{z-index:1100}
+.shortcuts-modal .modal-box{height:auto;max-height:86vh;overflow:auto}
+.shortcuts-modal .modal-head{display:flex;align-items:center;justify-content:space-between}
+.shortcuts-body{padding:4px 20px 20px}
+.shortcuts-group{margin:16px 0 6px;font-size:13px;font-weight:500;color:var(--text-400,#6c6a64)}
+.shortcuts-list{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:8px 16px;margin:0;align-items:baseline}
+.shortcuts-list dt{display:flex;flex-wrap:wrap;gap:4px;margin:0}
+.shortcuts-list dd{margin:0;font-size:14px;color:var(--text-000,#141413);overflow-wrap:anywhere}

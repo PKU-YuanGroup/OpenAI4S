@@ -13,7 +13,7 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`api.ts`](api.ts) | 同源 JSON 助手（`/api/v1`、`ApiError`）。 |
 | [`attachments.ts`](attachments.ts) | M-10 输入框附件条（`#composer-attachments`）：每个选中的文件是一个 chip，显示文件名、大小或状态，以及撤回用的 ×（本次上传新建的文件从会话中删除；已有文件的新版本只从附件条移除），上方一行说明这些文件随下一条消息发送。发送时取走本会话已上传完的条目，消息被拒绝则放回。 |
 | [`attachments.test.ts`](attachments.test.ts) | 各状态的 chip、按输入框归属显示（首次上传的文件跟随新建的会话）、× 只删除本次上传新建的 Artifact、删除被拒时 chip 保留、上传中按 ×、发送时取走与放回。 |
-| [`chrome.css`](chrome.css) | 本车道样式：palette / team / resizer / 输入框附件类名。 |
+| [`chrome.css`](chrome.css) | 本车道样式：palette / team / resizer / 输入框附件类名。 G-40：`.palette-foot` / `.composer-ac .ac-keys` 键位提示行和快捷键对话框。 |
 | [`clipboard.test.ts`](clipboard.test.ts) | 异步 API 以方法形式调用；被拒时退回选区复制；两条路都不可用时返回 false。 |
 | [`clipboard.ts`](clipboard.ts) | `copyText()`：所有复制按钮共用的剪贴板写入，只有确认写入成功才返回 `true`。 |
 | [`commands-copy.ts`](commands-copy.ts) | 导航命令的本地文案：文档入口（G-43）、键位提示和快捷键列表（G-40）、命令面板的新命令、结果按键和范围（G-39）。 |
@@ -26,6 +26,8 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`dom.ts`](dom.ts) | `$` / `el` / `icon` / `ago` / `localDateTime` / `localClock` / `hint` / `grow`。`icon` 取自共享的 `icons/paths.ts` 表。 `ago` / `agoMs` 按界面语言给出相对时间（刚刚 / 3 分钟前，just now / 3m）。 |
 | [`host.ts`](host.ts) | 用 `isReady` 查 window 能力。不 import `window-exports`。 |
 | [`index.ts`](index.ts) | `bootChrome()`：window 赋值、快捷键、绑定、`bootTeam`。每一步相互隔离，某一步抛错不会让其余绑定落空。 |
+| [`keys.ts`](keys.ts) | G-40：选择器和命令面板能响应的按键（`pickerKeyHints`、`paletteKeyHints`），以 `<kbd>` 行显示在底部（`keyHintRow`），以及快捷键列表使用的修饰键（`modKey`：Mac 上是 ⌘，其他系统是 Ctrl）。 |
+| [`keys.test.ts`](keys.test.ts) | 命令面板和输入框选择器底部的键位提示、⌘/Ctrl 判断、快捷键列表的条目，以及从命令面板打开一次、按 Esc 关闭的对话框。 |
 | [`layout.test.ts`](layout.test.ts) | `os-layout` 持久化、compact/wide 类、列宽钳制、站点存储被禁用，以及某一步抛错后 `bootChrome()` 仍绑定其后各步，且不再重复绑定归 artifacts 所有的 `#files-btn`。 |
 | [`layout.ts`](layout.ts) | `applyLayout` / `setLayout`。键 `os-layout`。 |
 | [`mic.ts`](mic.ts) | SpeechRecognition 把口述写进 `#composer`。识别出错时显示发生了什么、该怎么办（`micErrorText`：麦克风被禁止时指向站点设置），不再直接显示原始错误码；用户自己停止（`aborted`）时不提示。为此工作台页面以 `microphone=(self)` 下发。 |
@@ -33,9 +35,10 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`modal.test.ts`](modal.test.ts) | 陷阱栈、Tab 循环、Esc、焦点恢复、团队 fallback 选择器、在遮罩上松开的拖选不会关闭弹窗，以及延后一帧的初始聚焦不会抢走弹窗内已获得焦点的控件。 |
 | [`modal.ts`](modal.ts) | 逐字焦点陷阱（栈 / Tab / Esc / 恢复）。初始聚焦延后一帧等内容渲染；若焦点在此之前已进入弹窗内部，则不再改动。只有按下也发生在遮罩上时，点击遮罩才会关闭。 |
 | [`palette.test.ts`](palette.test.ts) | M-03 Artifact 命中、M-47 每条结果的项目 / 会话 / 时间、stub 安全的 `isReady`、乱序 `PAL.gen`、技能目录读取失败时不缓存而是下次重试、会话打开失败被处理而不是留下未处理的 rejection、`/search` 未返回时回车作用于当前输入的查询、空查询时先列出最近的会话和本会话的文件、技能放在最后（VIEW-5）。 |
-| [`palette.ts`](palette.ts) | ⌘K palette。Artifact 命中先开会话再 exact version。每条会话和文件结果都标出所属项目、会话和时间（M-47）。查询的本地命令立即显示；回车不会作用于上一次查询的列表。没有输入时先列出侧栏里最近的会话（不含当前会话）和当前会话最新的结果文件，然后是命令，最后是技能；这些不发任何请求（VIEW-5）。 |
+| [`palette.ts`](palette.ts) | ⌘K palette。Artifact 命中先开会话再 exact version。每条会话和文件结果都标出所属项目、会话和时间（M-47）。查询的本地命令立即显示；回车不会作用于上一次查询的列表。没有输入时先列出侧栏里最近的会话（不含当前会话）和当前会话最新的结果文件，然后是命令，最后是技能；这些不发任何请求（VIEW-5）。 G-43/G-40：“文档”和“键盘快捷键”命令；底部有键位提示。 |
 | [`resizer.ts`](resizer.ts) | 侧栏 / dock 列宽拖拽。键 `os-side-w` / `os-dock-w`。拖拽柄的提示是静态 `data-i18n-title` 标签，字典加载后和切换语言时随之重绘。 |
 | [`resizer.i18n.test.ts`](resizer.i18n.test.ts) | 列宽拖拽柄的提示不会是裸键 `resizer.drag`，并随字典加载和语言切换更新。 |
+| [`shortcuts.ts`](shortcuts.ts) | G-40：`openShortcuts()`，基于共享模态焦点陷阱的对话框，列出工作台绑定的所有按键（`shortcutGroups`）；命令面板的“键盘快捷键”命令打开它。 |
 | [`team-account.ts`](team-account.ts) | 当前登录者自己的账号对话框，从用户菜单打开：修改密码（`POST /auth/me/password`，需要当前密码）与我的模型 key（`GET`/`PUT`/`DELETE /auth/me/llm-key`；保存后不再显示 key）。另有 `teamDialog`：带真实关闭图标的团队小模态。 |
 | [`team-admin.ts`](team-admin.ts) | 团队管理面板的「用户」小节：添加用户（自动生成的密码只显示一次），以及每行的停用 / 启用 / 重置密码，破坏性操作在原位二次确认而不弹原生对话框；管理员自己的那一行不提供这些操作。另有共享标签：`auditActionLabel`、`userLabel`。 |
 | [`team-chip.tsx`](team-chip.tsx) | `TeamChip`：当前登录者（点击打开用户菜单）与「团队文件」入口，由 Shell 渲染在首页顶栏和工作台侧栏底部。单用户模式且没有数据根目录时不渲染任何内容。 |

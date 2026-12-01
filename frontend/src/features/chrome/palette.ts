@@ -22,6 +22,8 @@ import { anyModalOpen } from "./modal";
 import { loadSkillsCatalog } from "../autocomplete/catalog";
 import { cmdT } from "./commands-copy";
 import { openDocs } from "./docs";
+import { keyHintRow, paletteKeyHints } from "./keys";
+import { openShortcuts } from "./shortcuts";
 
 export type PaletteItem = {
   group: string;
@@ -323,6 +325,18 @@ export function palActions(): PaletteItem[] {
         openDocs();
       },
     },
+    {
+      // G-40: every shortcut in one list.
+      group: t("palette.group.commands"),
+      label: cmdT("cmd.shortcuts"),
+      sub: cmdT("cmd.shortcutsTip"),
+      icon: "terminal",
+      run: () => {
+        // Focus goes back where it was first, so closing the list returns there.
+        dismissPalette();
+        openShortcuts();
+      },
+    },
   ];
 }
 
@@ -339,6 +353,8 @@ export function openPalette(): void {
   const list = el("div", "palette-list");
   box.appendChild(inp);
   box.appendChild(list);
+  // G-40: the keys the palette answers to, at its bottom.
+  box.appendChild(keyHintRow(paletteKeyHints(), "palette-foot", (tag) => el(tag)));
   ov.appendChild(box);
   document.body.appendChild(ov);
   PAL.el = ov;
