@@ -251,7 +251,10 @@ export function mountReproduction(body: HTMLElement, a: ArtifactRow): HTMLElemen
   body.insertBefore(card, raw);
   cards.set(key, card);
   paint(card, key, a);
-  if (!states.has(key)) void load(key, a);
+  // A version waiting for a model asks again on every visit: the reader may
+  // have added one in Settings since.
+  const known = states.get(key);
+  if (!known || (known.reason === "no_model" && !running.has(key))) void load(key, a);
   return card;
 }
 

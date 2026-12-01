@@ -172,3 +172,24 @@ describe("G-108 the reproduction script in Provenance -> Code", () => {
     expect(reproReasonText("reproduction_in_progress")).toContain("already being generated");
   });
 });
+
+describe("G-108 a model added later", () => {
+  it("asks again on the next visit while the version waits for a model", async () => {
+    let ready = false;
+    const reads: string[] = [];
+    setArtifactsFetch(async (url) => {
+      reads.push(url);
+      return jsonResponse(ready ? STATE : { ...STATE, available: false, reason: "no_model" });
+    });
+    const first = new FakeNode();
+    const card = mountReproduction(first as unknown as HTMLElement, A) as unknown as FakeNode;
+    await vi.waitFor(() => expect(text(card)).toContain("No model is configured"));
+    ready = true;
+    const again = new FakeNode();
+    const next = mountReproduction(again as unknown as HTMLElement, A) as unknown as FakeNode;
+    await vi.waitFor(() =>
+      expect(buttons(next).find((b) => b.dataset.action === "generate-reproduction")!.disabled).toBe(false),
+    );
+    expect(reads).toHaveLength(2);
+  });
+});
