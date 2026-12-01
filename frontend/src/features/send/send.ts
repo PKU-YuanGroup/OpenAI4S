@@ -110,6 +110,7 @@ import {
 } from "./ticket";
 import { turnDone } from "./turn";
 import { sendCopy } from "./copy";
+import { askSideQuestion, sideQuestionText } from "./sideQuestion";
 
 type Annotation = {
   id?: string;
@@ -241,6 +242,15 @@ export async function send(text?: string | null, opts?: { execute?: boolean }): 
   if (!text && !anns.length) return;
   const composerAtStart = $("#composer") as HTMLTextAreaElement | null;
   const composerDraft = composerAtStart ? composerAtStart.value : "";
+  // G-47: `/btw <question>` is a side question, never a message to the session.
+  const side = sideQuestionText(text);
+  if (side !== null) {
+    if ((await askSideQuestion(side)) && composerAtStart && composerDraft.trim() === text) {
+      composerAtStart.value = "";
+      grow();
+    }
+    return;
+  }
   // The `@` pins this draft carries, read with the draft (ART-16). Only the
   // composer's own text takes them: a programmatic send has its own words.
   const sentMentions = composerDraft.trim() === text ? composerMentions(text) : [];

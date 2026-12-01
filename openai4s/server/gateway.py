@@ -143,6 +143,7 @@ from openai4s.server import (
     repl_receipts,
     retrieval_source,
     sandbox_grants,
+    side_question_routes,
     signin_codes,
     skill_import_routes,
     steering,
@@ -20615,6 +20616,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # G-48: "Insert at next step" on a queued message.
             if steering_routes.handle(self, method, sub, runner, store):
+                return
+            # G-47: a side question, answered without touching the session.
+            if side_question_routes.handle(
+                self, method, sub, runner, store, lambda *a, **k: chat(*a, **k)
+            ):
                 return
             m = re.fullmatch(r"/frames/([^/]+)/context", sub)
             if m and method == "GET":

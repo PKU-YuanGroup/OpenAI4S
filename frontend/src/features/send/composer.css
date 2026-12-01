@@ -5,3 +5,14 @@
 .usage-wrapup:disabled{opacity:.55;cursor:default}
 /* The chip is hidden on a phone, and its action with it. */
 @media (max-width:480px){.usage-wrapup{display:none}}
+/* G-47: the side question's card, above the queue strip (sideQuestion.ts). */
+.side-card{width:min(var(--col),calc(100% - 48px));margin:0 auto 6px;padding:8px 10px;border:.5px solid var(--border-btn);border-radius:var(--radius-card);background:var(--bg-000);font-size:13px;box-sizing:border-box}
+.side-card-head{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.side-card-title{flex:1 1 auto;min-width:0;font-size:11px;color:var(--text-400)}
+.side-card-close{flex:none;width:24px;height:24px;line-height:1}
+.side-card-close:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.side-card-q{color:var(--text-300);font-style:italic;overflow-wrap:anywhere;margin-bottom:4px}
+.side-card-a{color:var(--text-100);white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow-y:auto}
+.side-card[data-state="thinking"] .side-card-a{color:var(--text-400)}
+.side-card[data-state="error"] .side-card-a{color:var(--warn-text)}
+@media (max-width:480px){.side-card{width:calc(100% - 32px)}}
