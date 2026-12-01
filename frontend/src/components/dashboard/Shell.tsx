@@ -9,6 +9,8 @@ import { callLane } from "../../features/send/host";
 import { TeamChip } from "../../features/chrome/team-chip";
 import { ComputeSummary } from "../../features/compute/Summary";
 import { a11yT, skipToContent } from "../../features/chrome/a11y-copy";
+import { cmdT } from "../../features/chrome/commands-copy";
+import { DOCS_URL } from "../../features/chrome/docs";
 import { DashHeroText } from "./DashHero";
 import { DashComputeCount } from "./DashCounts";
 import { ModelKeyNotice, ModelSelect } from "./ModelSelect";
@@ -222,6 +224,18 @@ export function Shell() {
               type="button"
             />
             <TeamChip placement="side" />
+            {/* G-43: the documentation, in a new tab. */}
+            <a
+              id="ws-docs"
+              class="icon-ghost"
+              href={DOCS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={cmdT("cmd.docsTip")}
+              aria-label={cmdT("cmd.docs")}
+              data-icon="book"
+              data-icon-size="20"
+            />
             <div class="lang-seg" role="group" aria-label="Language / 语言">
               <button class="lang-btn" data-lang="zh" type="button">
                 中文

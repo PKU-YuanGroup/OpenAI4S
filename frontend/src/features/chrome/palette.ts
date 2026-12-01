@@ -20,6 +20,8 @@ import { $, agoMs, el, grow, icon } from "./dom";
 import { hostFn, invokeHost, isReady } from "./host";
 import { anyModalOpen } from "./modal";
 import { loadSkillsCatalog } from "../autocomplete/catalog";
+import { cmdT } from "./commands-copy";
+import { openDocs } from "./docs";
 
 export type PaletteItem = {
   group: string;
@@ -308,6 +310,17 @@ export function palActions(): PaletteItem[] {
       icon: "arrow-left",
       run: () => {
         invokeHost(hostFn("showDashboard"));
+      },
+    },
+    {
+      // G-43: the documentation, as the sidebar footer offers it.
+      group: t("palette.group.commands"),
+      label: cmdT("cmd.docs"),
+      sub: cmdT("cmd.docsTip"),
+      icon: "book",
+      run: () => {
+        closePalette();
+        openDocs();
       },
     },
   ];
