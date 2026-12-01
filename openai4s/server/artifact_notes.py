@@ -95,6 +95,9 @@ def completion_deliverables(completion: Any) -> list[dict[str, Any]]:
         text = clean_description(item.get("description"))
         if text:
             entry["description"] = text
+        if isinstance(item.get("primary"), bool):
+            # G-106: the model's mark of a file the answer leads with.
+            entry["primary"] = item["primary"]
         entries.append(entry)
     return entries
 
@@ -159,6 +162,8 @@ def annotate_completion_rows(
         text = text or description(store, version_id)
         if text:
             row["description"] = text
+        if "primary" in entry:
+            row["primary"] = entry["primary"]
     return rows
 
 

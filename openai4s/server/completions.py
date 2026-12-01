@@ -789,6 +789,9 @@ def completion_message(
     # deliverables. They stay linked, on one line after the deliverables.
     deliverables = [item for item in artifact_lines if item[0] != "process"]
     process = [line for kind, line in artifact_lines if kind == "process"]
+    # G-106: twelve files, ten of them CSVs, were listed flat. The primary
+    # deliverables stay in the list; the rest fold under "Other files (n)".
+    deliverables, others = _primary_split(deliverables, artifacts)
     if deliverables:
         heading = "产物：" if zh else "Artifacts:"
         # ART-1: the list was flat and newest-first, so the report sat among
@@ -809,6 +812,11 @@ def completion_message(
         else:
             body = "\n".join(f"- {link}" for _kind, link in deliverables)
         parts.append(heading + "\n" + body)
+    if others:
+        heading = (
+            f"其他文件（{len(others)} 个）：" if zh else f"Other files ({len(others)}):"
+        )
+        parts.append(heading + "\n" + "\n".join(f"- {link}" for _k, link in others))
     if process:
         heading = (
             f"过程文件（脚本、日志、输入副本，{len(process)} 个）："
@@ -1149,6 +1157,44 @@ _DELIVERABLE_GROUPS = (
     ("table", "Tables and data", "表与数据"),
     ("other", "Other", "其他"),
 )
+
+
+#: G-106: with at most this many deliverables nothing is folded away.
+_FOLD_ABOVE = 5
+
+
+def _primary_split(
+    deliverables: list[tuple[str, str]], artifacts: Iterable[dict]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """``(primary, other)``: the files the answer leads with, and the rest.
+
+    Primary is what the model marked (``deliverables[].primary``, carried on
+    the rows as ``primary``), else the reports and figures. Nothing is folded
+    when that leaves no primary, no other, or at most :data:`_FOLD_ABOVE`
+    files in all.
+    """
+
+    if len(deliverables) <= _FOLD_ABOVE:
+        return deliverables, []
+    marks: dict[str, bool] = {}
+    for artifact in artifacts:
+        if isinstance(artifact, dict) and isinstance(artifact.get("primary"), bool):
+            label = str(artifact.get("filename") or "artifact")
+            marks[label.replace("[", "\\[").replace("]", "\\]")] = artifact["primary"]
+
+    def named(line: str) -> str:
+        return (
+            line[1 : line.index("]")] if line.startswith("[") and "]" in line else line
+        )
+
+    if any(marks.values()):
+        primary = [item for item in deliverables if marks.get(named(item[1])) is True]
+    else:
+        primary = [item for item in deliverables if item[0] in {"report", "image"}]
+    other = [item for item in deliverables if item not in primary]
+    if not primary or not other:
+        return deliverables, []
+    return primary, other
 
 
 def _deliverable_group(name: str) -> str:

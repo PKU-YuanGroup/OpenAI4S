@@ -22,6 +22,9 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | [`figureCheck.test.ts`](figureCheck.test.ts) | 没有检查结果时不显示；无问题时显示无问题；按类别计数；把标签放进提示框；已达重画上限时会说明。 |
 | [`figureCheck.ts`](figureCheck.ts) | G-99：单元结束后对图的几何检查（标签重叠、标签超出图片、图例遮挡数据、有中日韩文字但没有相应字体），随产物记录以 `figure_check` 传来，在保存步骤卡片的缩略图下方显示为一行（功能内文案）。 |
 | [`figures.test.ts`](figures.test.ts) | 只有指向本守护进程、且文件名是图片的制品链接才会附图；数量有上限，同一项不会重复附图。 |
+| [`otherFiles.css`](otherFiles.css) | G-106：完成回答里折叠的“其他文件”块，摘要行有可见的键盘焦点。 |
+| [`otherFiles.test.ts`](otherFiles.test.ts) | 两种语言的标题都能识别；Markdown 渲染后它是紧跟列表的段落；这一对变成一个收起的 details，摘要就是标题。 |
+| [`otherFiles.ts`](otherFiles.ts) | G-106：完成回答渲染之后，服务端写的“其他文件（n 个）：”段落和其下的列表变成一个收起的 `<details>`（存储的文本不变）。`figures.ts` 先运行它，折叠列表里的图片不嵌入。 |
 | [`figures.ts`](figures.ts) | ART-8：消息渲染后，指向本守护进程图像制品（`/api/v1/artifacts/...`）的链接下方会显示该图，每条消息最多三张，让完成总结直接展示关键图，而不只是给链接。 |
 | [`copy.ts`](copy.ts) | 当前UI所属的双语历史恢复、“会话不存在”与反馈文案（评价保存在哪里、点踩原因框）；不改自动提取的语言文件。这里的键会覆盖生成词典中的同名条目：文献起始卡片写作「在网上检索…」，不再出现内部工具名 `web_search`（SET-4）。 步骤分组摘要文案（`stepGroup.*`，G-54）与并入卡片的单元说明中的 stderr 行数（`cellNote.*`，G-57）。 |
 | [`declined.ts`](declined.ts) | 拒绝不是失败：识别被拒绝的 Host 调用（步骤的 `output.error` "Permission denied: …"，或单元最后抛出的 "bash: / host.X error: Permission denied: …"，从不把系统 `PermissionError` 算进来），区分你拒绝的、规则拒绝的、等待批准时被「停止」取消的和审批超时的，并用界面语言给出状态与原因（功能内文案）。 |

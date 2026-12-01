@@ -219,6 +219,7 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                         "minLength": 1,
                         "maxLength": 200,
                     },
+                    "primary": {"type": "boolean"},
                 },
                 "required": ["path"],
                 "additionalProperties": False,
@@ -227,7 +228,10 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "description": (
                 "Optional: per delivered file (workspace path), one line on "
                 "what it holds, e.g. 'all fitted parameters, one row per "
-                "compound'. Shown beside the file in the answer and in Files."
+                "compound'. Shown beside the file in the answer and in Files. "
+                "Mark the files the answer is for `primary: true`; the rest "
+                "are folded under 'Other files' (by default reports and "
+                "figures lead)."
             ),
         },
         "limitations": {
