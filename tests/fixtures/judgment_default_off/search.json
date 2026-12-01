@@ -275,7 +275,7 @@
       "import": "import importlib; k = importlib.import_module(\"single-cell-rna-analysis.kernel\") # 'single-cell-rna-analysis' isn't a valid identifier; import * won't work",
       "name": "single-cell-rna-analysis",
       "origin": "openai4s",
-      "score": 11.9,
+      "score": 11.89,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -288,7 +288,7 @@
       "import": null,
       "name": "bio-single-cell-clustering",
       "origin": "openai4s",
-      "score": 10.88,
+      "score": 10.87,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -569,7 +569,7 @@
       "import": "import importlib; k = importlib.import_module(\"single-cell-rna-analysis.kernel\") # 'single-cell-rna-analysis' isn't a valid identifier; import * won't work",
       "name": "single-cell-rna-analysis",
       "origin": "openai4s",
-      "score": 4.46,
+      "score": 4.45,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -582,7 +582,7 @@
       "import": null,
       "name": "bio-imaging-mass-cytometry-interactive-annotation",
       "origin": "openai4s",
-      "score": 4.31,
+      "score": 4.3,
       "sidecar_gate": {
         "error": null,
         "ok": true
@@ -595,7 +595,7 @@
       "import": null,
       "name": "bio-machine-learning-atlas-mapping",
       "origin": "openai4s",
-      "score": 3.87,
+      "score": 3.86,
       "sidecar_gate": {
         "error": null,
         "ok": true
