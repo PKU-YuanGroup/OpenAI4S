@@ -337,6 +337,11 @@ fig.savefig("figure.png")
 for letter, box in panel_crops(fig).items():
     host.view_image("figure.png", crop=box)
 ```
+Each crop is attached to this cell's result, so you look at it when the cell
+finishes; fix what you see in the next cell. A call that returns
+`model_sees: False` (a text-only model, or more crops than one cell may carry)
+gave you no pixels: rely on section 9.1, and say in `limitations` that the
+figure was not checked by eye.
 For each crop: Is every glyph and mark legible against its background? Does the
 smallest plotted element have a stroke or stub? Do any leaders cross? Could any
 series colour be mistaken for another? Does the legend sit beside what it keys?

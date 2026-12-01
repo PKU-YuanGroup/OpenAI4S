@@ -84,6 +84,20 @@ def bind_call_context(fn, **context):
     return functools.partial(fn, **accepted) if accepted else fn
 
 
+def emit_reasoning(sink: Any, text: Any) -> None:
+    """Hand one streamed reasoning delta to ``sink`` (G-59).
+
+    A listener showing the model's thinking must never break the stream that
+    carries the answer, so anything it raises is dropped here.
+    """
+    if sink is None or not isinstance(text, str) or not text:
+        return
+    try:
+        sink(text)
+    except Exception:  # noqa: BLE001 - a status line never kills a reply
+        pass
+
+
 # The defaults below are also ``LLMConfig``'s (``OPENAI4S_LLM_MAX_RETRIES`` /
 # ``_RETRY_BUDGET`` / ``_RETRY_MAX_DELAY``); every call made through
 # ``client.chat`` or the Agent runtime uses the configured values instead.
@@ -189,6 +203,11 @@ class CallState:
     #: backoff wait so the caller can show "retrying" instead of a silent
     #: pause. It runs on the thread making the call and must not raise.
     on_retry: Any = None
+    #: Optional ``on_reasoning(text)``, called with each streamed reasoning
+    #: or thinking delta (G-59), so the caller can show what the model is
+    #: thinking while the reply has no text yet. Streaming calls only; it
+    #: runs on the thread reading the stream and must not raise.
+    on_reasoning: Any = None
     deadline: float = field(init=False)
 
     def __post_init__(self) -> None:

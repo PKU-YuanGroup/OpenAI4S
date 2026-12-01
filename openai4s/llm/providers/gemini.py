@@ -23,7 +23,12 @@ def _chat_gemini(
     tool_choice=None,
     parallel_tool_calls=None,
     post_json,
+    on_reasoning=None,
 ) -> dict:
+    # ``on_reasoning`` (G-59) is accepted and unused: this adapter is a
+    # blocking ``generateContent`` call, so there is no stream to summarize
+    # while the model thinks, and non-streaming calls are left unchanged.
+    del on_reasoning
     url = f"{base.rstrip('/')}/v1beta/models/{model}:generateContent"
     system_txt, contents = _gemini_contents(messages, model=model)
     payload: dict[str, Any] = {

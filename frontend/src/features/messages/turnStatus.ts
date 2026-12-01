@@ -38,6 +38,7 @@ import { down } from "./scroll";
 const COPY: Record<"en" | "zh", Record<string, string>> = {
   en: {
     thinking: "Waiting for the model",
+    reasoning: "The model is thinking",
     generating: "The model is writing",
     retrying: "Retrying (attempt {0})",
     retryingOf: "Retrying (attempt {0} of {1})",
@@ -59,6 +60,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
   },
   zh: {
     thinking: "等待模型响应",
+    reasoning: "模型正在思考",
     generating: "正在生成",
     retrying: "正在重试（第 {0} 次）",
     retryingOf: "正在重试（第 {0} 次，共 {1} 次）",
@@ -132,6 +134,8 @@ let label: HTMLElement | null = null;
 let detail: HTMLElement | null = null;
 let note: HTMLElement | null = null;
 let shownNote = "";
+let summary: HTMLElement | null = null;
+let shownSummary = "";
 let shown: TurnPhase | null = null;
 let shownWords = "";
 let since = 0;
@@ -148,6 +152,10 @@ let activityOrder = 0;
 /** The latest retry: its attempt, and from a `model_wait` event how many in all and why. */
 type Retry = { attempt: number; order: number; of?: number; reason?: string; status?: number };
 let retry: Retry | null = null;
+/** G-59: the latest line of the model's streamed reasoning, from a `model_wait` "thinking" event. */
+let thought: { summary: string; order: number } | null = null;
+/** The longest reasoning line the row shows (the server already truncates). */
+const THOUGHT_CHARS = 200;
 
 /** After this long waiting for a model with no retry, the row says the request is out (G-59). */
 export const LONG_WAIT_MS = 30_000;
@@ -182,7 +190,18 @@ export function noteModelText(chunk: string): void {
  * language. The prose notice that follows it keeps these details.
  */
 export function noteModelWait(event: Record<string, unknown> | null | undefined): void {
-  if (!event || event.state !== "retrying") return;
+  if (!event) return;
+  if (event.state === "thinking") {
+    // G-59: what the model is thinking while it has no reply yet. The model's
+    // own words, in its language; shown, never stored.
+    const summary = typeof event.summary === "string" ? event.summary.replace(/\s+/g, " ").trim() : "";
+    if (!summary) return;
+    order += 1;
+    thought = { summary: summary.length > THOUGHT_CHARS ? summary.slice(0, THOUGHT_CHARS - 1) + "…" : summary, order };
+    if (shown) syncTurnStatus();
+    return;
+  }
+  if (event.state !== "retrying") return;
   const attempt = Number(event.attempt);
   if (!Number.isFinite(attempt) || attempt < 2) return;
   const of = Number(event.attempts);
@@ -224,13 +243,23 @@ function modelPhaseSince(now: number): number {
 
 /** The retry the model phase is in: the latest thing the turn did was to send a request again. */
 function currentRetry(): Retry | null {
-  return retry && retry.order > Math.max(textOrder, activityOrder) ? retry : null;
+  return retry && retry.order > Math.max(textOrder, activityOrder, thought ? thought.order : 0) ? retry : null;
 }
 
-/** What the model phase is: waiting, writing, or retrying a request. */
+/**
+ * The reasoning line the model phase is in: the latest thing the turn did was
+ * the model thinking (no reply text, cell, step or retry since).
+ */
+function currentThought(): string {
+  const latest = Math.max(textOrder, activityOrder, retry ? retry.order : 0);
+  return thought && thought.order > latest ? thought.summary : "";
+}
+
+/** What the model phase is: waiting, thinking, writing, or retrying a request. */
 function modelPhaseWords(): string {
   const again = currentRetry();
   if (again) return again.of ? copy("retryingOf", again.attempt, again.of) : copy("retrying", again.attempt);
+  if (currentThought()) return copy("reasoning");
   return textOrder > activityOrder ? copy("generating") : copy("thinking");
 }
 
@@ -246,7 +275,7 @@ function modelPhaseNote(waited: number): string {
     if (!words) return "";
     return again.status ? copy("httpStatus", words, again.status) : words;
   }
-  if (again || textOrder > activityOrder) return "";
+  if (again || textOrder > activityOrder || currentThought()) return "";
   return waited >= LONG_WAIT_MS ? copy("noReply") : "";
 }
 
@@ -320,10 +349,15 @@ function build(): void {
   // Why the wait is long (G-59): rewritten only when it changes, so the
   // polite region reads it once.
   note = el("span", "ts-note");
+  // G-59: the model's latest reasoning line. It changes every second or so,
+  // so it is kept out of the polite region's announcements.
+  summary = el("span", "ts-summary");
+  summary.setAttribute("aria-live", "off");
   row.appendChild(dot);
   row.appendChild(label);
   row.appendChild(detail);
   row.appendChild(note);
+  row.appendChild(summary);
 }
 
 /** After the live turn, or at the end while its first event is still to come. */
@@ -344,10 +378,12 @@ function stop(): void {
   shown = null;
   shownWords = "";
   shownNote = "";
+  shownSummary = "";
   passing = null;
   resuming = "";
   localTurnStart = 0;
   retry = null;
+  thought = null;
 }
 
 /** Another session opened: what this one's cards ended at says nothing about it. */
@@ -355,6 +391,7 @@ function forgetSessionActivity(): void {
   lastActivityEnd = 0;
   textOrder = activityOrder = 0;
   retry = null;
+  thought = null;
 }
 
 /** Bring the row in line with the turn. Cheap; called on every relevant event. */
@@ -394,6 +431,14 @@ export function syncTurnStatus(now: number = Date.now()): void {
     if (why !== shownNote) {
       note.textContent = why;
       shownNote = why;
+    }
+  }
+  if (summary) {
+    const line = model ? currentThought() : "";
+    if (line !== shownSummary) {
+      summary.textContent = line;
+      summary.title = line;
+      shownSummary = line;
     }
   }
   place();
@@ -447,4 +492,5 @@ export function resetTurnStatus(): void {
   label = null;
   detail = null;
   note = null;
+  summary = null;
 }

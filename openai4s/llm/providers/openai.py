@@ -10,7 +10,12 @@ from ..messages import _openai_messages
 from ..models import LLMError, TransportError, status_is_retryable
 from ..resolve import keyless_endpoint
 from ..tooling import _apply_chat_tools, _assistant_message, _normalized_tool_call
-from ..transport import _BROWSER_UA, bind_call_context, streaming_refused
+from ..transport import (
+    _BROWSER_UA,
+    bind_call_context,
+    emit_reasoning,
+    streaming_refused,
+)
 from ..usage import RawUsage
 
 
@@ -29,6 +34,7 @@ def _chat_openai(
     tools=None,
     tool_choice=None,
     parallel_tool_calls=None,
+    on_reasoning=None,
 ) -> dict:
     url = f"{base.rstrip('/')}/chat/completions"
     payload: dict[str, Any] = {
@@ -86,6 +92,7 @@ def _chat_openai(
                 cfg,
                 on_delta,
                 post_sse=post_sse,
+                on_reasoning=on_reasoning,
             )
         except _StreamStartError:
             post_json = bind_call_context(post_json, max_attempts=1)
@@ -212,7 +219,9 @@ def _fragment_index(fragment: dict, calls: dict[int, dict]) -> int:
     return latest
 
 
-def _chat_openai_stream(url, payload, headers, cfg, on_delta, *, post_sse) -> dict:
+def _chat_openai_stream(
+    url, payload, headers, cfg, on_delta, *, post_sse, on_reasoning=None
+) -> dict:
     payload["stream"] = True
     # Ask for a usage row on the terminal chunk (ignored by proxies that don't
     # grok it; harmless when unsupported).
@@ -289,6 +298,8 @@ def _chat_openai_stream(url, payload, headers, cfg, on_delta, *, post_sse) -> di
         if rc:
             state["output_committed"] = True
             reasoning.append(rc)
+            # G-59: what the model is thinking, while it has no text yet.
+            emit_reasoning(on_reasoning, rc)
         for fragment in delta.get("tool_calls") or ():
             state["output_committed"] = True
             index = _fragment_index(fragment, state["tool_calls"])

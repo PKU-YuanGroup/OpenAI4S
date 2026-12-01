@@ -889,15 +889,18 @@ class _Host:
         path: str | None = None,
         crop: Any = None,
     ) -> dict:
-        """Show an image (an artifact version or a workspace file) to the user.
+        """Show an image (an artifact version or a workspace file).
 
-        It renders a card in the host UI; the pixels are not returned to the
-        calling cell or the model. G-98: the bundled figure Skills call
-        ``host.view_image("figure.png", crop=box)``, which raised TypeError,
-        so a positional file name is taken as ``path`` and ``crop`` is
-        accepted (the card shows the whole image).
+        It renders a card in the host UI. When the session's model accepts
+        images, the image is also attached to this cell's result, so the model
+        sees it when the cell finishes; ``crop=[x0, y0, x1, y1]`` narrows that
+        to one region (fractions of the width and height when all four are at
+        most 1, else pixels of the saved file -- what ``panel_crops`` returns).
+        The result's ``model_sees`` says whether the pixels go to the model,
+        and ``note`` why not (a text-only model, a per-cell cap).
+
+        A positional file name is taken as ``path``.
         """
-        del crop
         if (
             path is None
             and isinstance(version_id, str)
@@ -905,7 +908,11 @@ class _Host:
         ):
             # Version ids are bare hex/UUID strings; a dot or slash is a file.
             path, version_id = version_id, None
-        return self._call("view_image", [{"version_id": version_id, "path": path}])
+        if isinstance(crop, tuple):
+            crop = list(crop)
+        return self._call(
+            "view_image", [{"version_id": version_id, "path": path, "crop": crop}]
+        )
 
     def artifact_marker(self, version_id: str) -> str:
         """Build a `{{artifact:VID}}` marker literal for a version id.

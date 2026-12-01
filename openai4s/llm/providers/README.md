@@ -24,3 +24,4 @@ Wire adapters are leaves under [`../client.py`](../client.py). Endpoint shapes, 
 - Raise [`LLMError`](../models.py) for normalized failures, and keep the provider detail attached but bounded, so a failure can be diagnosed without dumping a whole response body into the log.
 - Streaming and non-streaming paths must produce the same normalized semantic result.
 - Provider-specific behavior belongs here; reusable HTTP mechanics belong in [`../transport.py`](../transport.py).
+- A streaming adapter accepts `on_reasoning=None` and hands each streamed reasoning or thinking delta to it through `transport.emit_reasoning` (G-59): OpenAI-compatible `reasoning_content`, Anthropic thinking deltas, Responses reasoning-summary and reasoning-text deltas. `client.chat` binds it only when the call's `CallState.on_reasoning` is set. The blocking Gemini adapter accepts the keyword and has nothing to stream.

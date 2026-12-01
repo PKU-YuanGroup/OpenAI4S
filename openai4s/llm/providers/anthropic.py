@@ -10,7 +10,7 @@ from typing import Any
 from ..messages import _anthropic_messages
 from ..models import LLMError, TransportError, status_is_retryable
 from ..tooling import _apply_anthropic_tools, _assistant_message, _normalized_tool_call
-from ..transport import bind_call_context, streaming_refused
+from ..transport import bind_call_context, emit_reasoning, streaming_refused
 from ..usage import RawUsage
 
 _ANTHROPIC_VERSION = "2023-06-01"
@@ -31,6 +31,7 @@ def _chat_anthropic(
     parallel_tool_calls=None,
     post_json,
     post_sse,
+    on_reasoning=None,
 ) -> dict:
     url = f"{base.rstrip('/')}/v1/messages"
     # Anthropic takes a top-level `system` string, not a system message.
@@ -58,7 +59,13 @@ def _chat_anthropic(
     if want_stream:
         try:
             return _chat_anthropic_stream(
-                url, dict(payload), headers, cfg, on_delta, post_sse=post_sse
+                url,
+                dict(payload),
+                headers,
+                cfg,
+                on_delta,
+                post_sse=post_sse,
+                on_reasoning=on_reasoning,
             )
         except _StreamStartError:
             post_json = bind_call_context(post_json, max_attempts=1)
@@ -114,7 +121,9 @@ class _StreamStartError(Exception):
     """An endpoint explicitly refused streaming before semantic output."""
 
 
-def _chat_anthropic_stream(url, payload, headers, cfg, on_delta, *, post_sse) -> dict:
+def _chat_anthropic_stream(
+    url, payload, headers, cfg, on_delta, *, post_sse, on_reasoning=None
+) -> dict:
     payload["stream"] = True
     headers = {**headers, "Accept": "text/event-stream"}
     state: dict[str, Any] = {
@@ -190,6 +199,8 @@ def _chat_anthropic_stream(url, payload, headers, cfg, on_delta, *, post_sse) ->
                     "type": "thinking",
                     "thinking": [initial],
                 }
+                # G-59: a new thinking block starts a new line of thought.
+                emit_reasoning(on_reasoning, "\n" + initial)
             elif kind in (None, "text"):
                 initial = raw.get("text") or ""
                 state["blocks"][index] = {"type": "text", "text": [initial]}
@@ -220,7 +231,9 @@ def _chat_anthropic_stream(url, payload, headers, cfg, on_delta, *, post_sse) ->
                     delta.get("partial_json") or ""
                 )
             elif kind == "thinking_delta":
-                block.setdefault("thinking", []).append(delta.get("thinking") or "")
+                piece = delta.get("thinking") or ""
+                block.setdefault("thinking", []).append(piece)
+                emit_reasoning(on_reasoning, piece)
             elif kind == "signature_delta" and delta.get("signature"):
                 block["signature"] = delta["signature"]
             return

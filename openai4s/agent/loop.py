@@ -117,7 +117,7 @@ finishing happen in python.
     host.science.search(db, query, ...) # normalized {id,title,url,type,attributes} records
     host.bash(cmd) -> dict              # shell INSIDE the kernel process; same network/file limits as a cell (see Kernel environment)
     host.read_file/write_file/edit_file/glob/grep/list_dir   # workspace files
-    host.view_image(path)               # show a saved image to the user as a card (its pixels are not returned to you)
+    host.view_image(path, crop=None)    # show a saved image to the user; a model that accepts images also sees it (crop=[x0,y0,x1,y1] zooms) with the cell's result; result["model_sees"] False means its pixels are not returned to you
     host.project_list_dir/project_read_file/project_glob/project_grep  # attached project inputs
     host.project_import_file(source_path, path=None) -> dict  # copy project input; returns path for analysis
     host.accelerator_status() -> dict   # local GPUs + SSH GPU registrations
