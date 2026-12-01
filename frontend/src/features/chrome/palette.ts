@@ -12,7 +12,8 @@ import { cycleTheme, themeIsDark } from "../theme/theme";
 import { LANG, t } from "../../i18n/runtime";
 import { artifacts, artifactsFrameId } from "../../stores/artifacts";
 import { skillsCatalog } from "../../stores/customize";
-import { currentId, projects, sessions } from "../../stores/session";
+import { currentId, project, projects, sessions } from "../../stores/session";
+import type { ComposerMention } from "../autocomplete/mentions";
 import { displayProjectName } from "../sessions/copy";
 import { recentDashboardSessions, type SessionLike } from "../sessions/paging";
 import { api } from "./api";
@@ -22,6 +23,7 @@ import { anyModalOpen } from "./modal";
 import { loadSkillsCatalog } from "../autocomplete/catalog";
 import { cmdT } from "./commands-copy";
 import { openDocs } from "./docs";
+import { artifactHref, cycleDockTab, mentionInComposer, openInNewTab, sessionHref } from "./commands";
 import { keyHintRow, paletteKeyHints } from "./keys";
 import { openShortcuts } from "./shortcuts";
 
@@ -33,7 +35,16 @@ export type PaletteItem = {
   mark?: string;
   icon?: string;
   run: () => void;
+  /** G-39: ⇧↵ puts this token into the message (`#session`, `@file`). */
+  mention?: string;
+  /** The file version an `@` mention keeps beside its text. */
+  pin?: ComposerMention | null;
+  /** G-39: ⌘↵ / Ctrl+↵ opens this address in a new tab, beside the current view. */
+  href?: string;
 };
+
+/** What Enter does with a row: open it, mention it in the message, or open it in a new tab. */
+export type PickMode = "run" | "mention" | "beside";
 
 /** Feature-local copy (EXP-2): where in a session the query was found. */
 const FOUND_IN: Record<"en" | "zh", Record<string, string>> = {
@@ -85,6 +96,8 @@ export type PaletteState = {
   pending: Promise<void> | null;
   /** SYNC-9: what had focus when the palette opened; Escape and the scrim give it back. */
   returnFocus?: Element | null;
+  /** G-39: search every project, or only the open one. Kept while the page lives. */
+  scope: "all" | "project";
 };
 
 /** app.js:10940 */
@@ -96,6 +109,7 @@ export const PAL: PaletteState = {
   listEl: null,
   gen: 0,
   pending: null,
+  scope: "all",
 };
 
 export function isPaletteOpen(): boolean {
@@ -337,7 +351,71 @@ export function palActions(): PaletteItem[] {
         openShortcuts();
       },
     },
+    {
+      // G-39: the kernel monitor (G-72) in the right panel.
+      group: t("palette.group.commands"),
+      label: cmdT("cmd.compute"),
+      sub: cmdT("cmd.computeTip"),
+      icon: "grid",
+      run: () => {
+        closePalette();
+        invokeHost(hostFn("setActiveTab"), "compute");
+      },
+    },
+    {
+      group: t("palette.group.commands"),
+      label: cmdT("cmd.nextTab"),
+      icon: "chevron-right",
+      run: () => {
+        closePalette();
+        cycleDockTab(1);
+      },
+    },
+    {
+      group: t("palette.group.commands"),
+      label: cmdT("cmd.prevTab"),
+      icon: "arrow-left",
+      run: () => {
+        closePalette();
+        cycleDockTab(-1);
+      },
+    },
   ];
+}
+
+/** G-39: in "this project" scope, a hit of another project is left out. */
+export function inScope(projectId: string | null | undefined): boolean {
+  if (PAL.scope !== "project") return true;
+  const here = project.value;
+  return !here || projectId === here;
+}
+
+function scopeLabel(): string {
+  return cmdT("scope.label", cmdT(PAL.scope === "project" ? "scope.project" : "scope.all"));
+}
+
+/**
+ * G-39: search every project or only the open one. Offered while a project is
+ * open; a keyboard user reaches it with Tab from the search box, and the
+ * search runs again in the new scope with the focus back in the box.
+ */
+function scopeButton(input: HTMLInputElement): HTMLElement | null {
+  if (!project.value) {
+    PAL.scope = "all";
+    return null;
+  }
+  const btn = el("button", "palette-scope", scopeLabel()) as HTMLButtonElement;
+  btn.type = "button";
+  btn.title = cmdT("scope.tip");
+  btn.setAttribute("aria-pressed", PAL.scope === "project" ? "true" : "false");
+  btn.onclick = () => {
+    PAL.scope = PAL.scope === "project" ? "all" : "project";
+    btn.textContent = scopeLabel();
+    btn.setAttribute("aria-pressed", PAL.scope === "project" ? "true" : "false");
+    void palSearch(input.value);
+    input.focus();
+  };
+  return btn;
 }
 
 /** app.js:11041 */
@@ -353,8 +431,12 @@ export function openPalette(): void {
   const list = el("div", "palette-list");
   box.appendChild(inp);
   box.appendChild(list);
-  // G-40: the keys the palette answers to, at its bottom.
-  box.appendChild(keyHintRow(paletteKeyHints(), "palette-foot", (tag) => el(tag)));
+  // G-40: the keys the palette answers to, at its bottom; G-39: the scope.
+  const foot = el("div", "palette-foot");
+  foot.appendChild(keyHintRow(paletteKeyHints(), "palette-keys", (tag) => el(tag)));
+  const scope = scopeButton(inp);
+  if (scope) foot.appendChild(scope);
+  box.appendChild(foot);
   ov.appendChild(box);
   document.body.appendChild(ov);
   PAL.el = ov;
@@ -380,7 +462,7 @@ export function openPalette(): void {
       palRender();
     } else if (e.key === "Enter") {
       e.preventDefault();
-      void palEnter();
+      void palEnter(pickMode(e));
     }
   });
   void palSearch("");
@@ -391,13 +473,20 @@ export function openPalette(): void {
  * Enter acts on the current query's list. When the query has no local match
  * yet, wait for its own results rather than pick from an older list.
  */
-export async function palEnter(): Promise<void> {
+export async function palEnter(mode: PickMode = "run"): Promise<void> {
   const gen = PAL.gen;
   if (!PAL.items.length && PAL.pending) {
     await PAL.pending;
     if (!PAL.open || gen !== PAL.gen) return;
   }
-  palPick(PAL.idx);
+  palPick(PAL.idx, mode);
+}
+
+/** G-39: ⇧ mentions the row in the message; ⌘ / Ctrl opens it in a new tab. */
+export function pickMode(e: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean } | null | undefined): PickMode {
+  if (e && e.shiftKey) return "mention";
+  if (e && (e.metaKey || e.ctrlKey)) return "beside";
+  return "run";
 }
 
 /** app.js:11062 */
@@ -477,6 +566,8 @@ function recentSessionItems(): PaletteItem[] {
       label: publicText(row.name || row.task_summary, 140) || t("conv.title.default"),
       sub: hitPlace(row.project_id, null, epochMs(row.updated_at)) || undefined,
       icon: "message-square",
+      mention: "#" + (row.name || row.task_summary || ""),
+      href: sessionHref(String(row.id), row.project_id || null),
       run: () => {
         closePalette();
         invokeHost(hostFn("openConversation"), row.id, row.project_id || null);
@@ -487,12 +578,31 @@ function recentSessionItems(): PaletteItem[] {
 type FileRow = {
   id?: string;
   artifact_id?: string;
+  version_id?: string | null;
   filename?: string | null;
   content_type?: string | null;
   project_id?: string | null;
   created_at?: unknown;
   role?: string | null;
 };
+
+/** G-39: a file row's ⇧↵ (`@name`, its version kept) and ⌘↵ (its session with the file open). */
+function fileActions(
+  artifactId: string,
+  filename: string,
+  frameId: string | null | undefined,
+  projectId: string | null,
+  versionId?: string | null,
+): Pick<PaletteItem, "mention" | "pin" | "href"> {
+  return {
+    mention: filename ? "@" + filename : undefined,
+    pin:
+      filename && versionId
+        ? { filename, version_id: versionId, artifact_id: artifactId, root_frame_id: frameId || "" }
+        : null,
+    href: frameId ? artifactHref(frameId, projectId, artifactId, versionId) : undefined,
+  };
+}
 
 /** VIEW-5: the open session's newest result files (its process files are not results). */
 function recentFileItems(): PaletteItem[] {
@@ -507,6 +617,7 @@ function recentFileItems(): PaletteItem[] {
       label: publicText(row.filename, 140),
       sub: row.content_type || undefined,
       icon: "file",
+      ...fileActions(String(row.id || row.artifact_id), row.filename || "", fid, row.project_id || null, row.version_id),
       run: () =>
         openPaletteArtifact({
           id: String(row.id || row.artifact_id),
@@ -563,29 +674,39 @@ async function palSearchRemote(
         artifacts?: ArtifactHit[];
         datapro?: DataproHit[];
       };
-      (r.sessions || []).slice(0, 8).forEach((s) =>
+      // G-39: "This project" scope keeps the open project's hits only.
+      (r.sessions || []).filter((s) => inScope(s.project_id)).slice(0, 8).forEach((s) =>
         items.push({
           group: t("conv.title.default"),
           label: s.name || s.task_summary || t("conv.title.default"),
           sub: [hitPlace(s.project_id, null, s.updated_at), sessionHitSub(s)].filter(Boolean).join(" · ") || undefined,
           mark: q,
           icon: "message-square",
+          mention: "#" + (s.name || s.task_summary || ""),
+          href: sessionHref(s.id, s.project_id || null),
           run: () => {
             closePalette();
             invokeHost(hostFn("openConversation"), s.id, s.project_id || null);
           },
         }),
       );
-      (r.artifacts || []).slice(0, 8).forEach((a) =>
+      (r.artifacts || []).filter((a) => inScope(a.project_id)).slice(0, 8).forEach((a) =>
         items.push({
           group: t("palette.group.artifacts"),
           label: a.filename || "",
           sub: [hitPlace(a.project_id, a.session_name, a.updated_at), a.content_type || ""].filter(Boolean).join(" · "),
           icon: "file",
+          ...fileActions(
+            String(a.id || a.artifact_id || ""),
+            a.filename || "",
+            a.root_frame_id,
+            a.project_id || null,
+            a.version_id || a.latest_version_id,
+          ),
           run: () => openPaletteArtifact(a),
         }),
       );
-      (r.datapro || []).slice(0, 8).forEach((hit) =>
+      (r.datapro || []).filter((hit) => inScope(hit && hit.project_id)).slice(0, 8).forEach((hit) =>
         items.push({
           group: t("palette.group.datapro"),
           label: publicText((hit && hit.query) || t("palette.datapro.result"), 140),
@@ -643,15 +764,27 @@ export function palRender(): void {
       [...list.querySelectorAll(".palette-item")].forEach((x) => x.classList.remove("on"));
       row.classList.add("on");
     };
-    row.onclick = () => palPick(i);
+    row.onclick = (e: MouseEvent) => palPick(i, pickMode(e));
     list.appendChild(row);
   });
 }
 
 /** app.js:11057 */
-export function palPick(i: number): void {
+export function palPick(i: number, mode: PickMode = "run"): void {
   const it = PAL.items[i];
-  if (it && it.run) it.run();
+  if (!it) return;
+  // G-39. A row without that action (a command, a skill) just opens; so does a
+  // mention while no session's composer is open.
+  if (mode === "mention" && it.mention && currentId.value) {
+    closePalette();
+    if (mentionInComposer(it.mention, it.pin)) return;
+  }
+  if (mode === "beside" && it.href) {
+    closePalette();
+    openInNewTab(it.href);
+    return;
+  }
+  if (it.run) it.run();
 }
 
 /** app.js:13370-13373 — ⌘K / Ctrl-K. */

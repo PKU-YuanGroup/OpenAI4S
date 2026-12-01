@@ -28,11 +28,13 @@ export function pickerKeyHints(): KeyHint[] {
   ];
 }
 
-/** The ⌘K palette. */
-export function paletteKeyHints(): KeyHint[] {
+/** The ⌘K palette; ⇧↵ and ⌘↵ are G-39's mention and open-in-a-new-tab. */
+export function paletteKeyHints(mod = modKey()): KeyHint[] {
   return [
     { keys: "↑↓", label: cmdT("keys.navigate") },
     { keys: "↵", label: cmdT("keys.open") },
+    { keys: "⇧↵", label: cmdT("keys.mention") },
+    { keys: `${mod}↵`, label: cmdT("keys.beside") },
     { keys: "esc", label: cmdT("keys.close") },
   ];
 }

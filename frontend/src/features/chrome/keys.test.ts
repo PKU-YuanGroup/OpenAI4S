@@ -127,9 +127,13 @@ describe("key hints", () => {
     const box = made.find((node) => node.className === "palette")!;
     const foot = box.children.at(-1)!;
     expect(foot.className).toBe("palette-foot");
-    const keys = foot.children.map((item) => item.children[0]!);
+    const row = foot.children[0]!;
+    expect(row.attrs["aria-hidden"]).toBe("true");
+    const keys = row.children.map((item) => item.children[0]!);
     expect(keys.every((key) => key.tagName === "KBD")).toBe(true);
-    expect(keys.map((key) => key.textContent)).toEqual(["↑↓", "↵", "esc"]);
+    expect(keys.map((key) => key.textContent)[0]).toBe("↑↓");
+    expect(keys.map((key) => key.textContent)).toContain("↵");
+    expect(keys.map((key) => key.textContent).at(-1)).toBe("esc");
     expect(text(foot)).toContain(cmdT("keys.navigate"));
     expect(text(foot)).toContain(cmdT("keys.close"));
     closePalette();

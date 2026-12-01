@@ -28,6 +28,7 @@ export type ChromeHost = {
   setSidebar?: (collapsed: boolean) => void;
   grow?: () => void;
   hint?: (message: string, err?: boolean, spin?: boolean) => void;
+  renderComposerRefChips?: () => void;
   ac?: AutocompleteState;
 };
 

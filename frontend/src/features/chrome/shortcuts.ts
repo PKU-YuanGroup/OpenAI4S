@@ -43,6 +43,8 @@ export function shortcutGroups(mod = modKey()): ShortcutGroup[] {
       rows: [
         { keys: ["↑", "↓"], label: cmdT("shortcuts.pickerMove") },
         { keys: ["↵"], label: cmdT("shortcuts.paletteOpen") },
+        { keys: ["⇧", "↵"], label: cmdT("shortcuts.paletteMention") },
+        { keys: [mod, "↵"], label: cmdT("shortcuts.paletteBeside") },
       ],
     },
     {
