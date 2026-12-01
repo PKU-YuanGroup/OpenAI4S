@@ -243,7 +243,7 @@ openai4s lab add labs/tiagocoutinho__julabo   # 任意设备 id，见 https://mh
 openai4s serve                               # 实验室 → 设备市场 → 安装
 ```
 
-`third_party/OpenMHS` 子模块会被自动发现（无需 `PYTHONPATH`），固定在提交 `11344416b9a0582df70c2dcc3440e14521970efd`。PyPI 与桌面安装包不内置 OpenMHS：需在装有 Git、能访问 GitHub 的环境里运行一次 `openai4s lab setup`，把同一个提交下载到 `~/.openai4s/openmhs`。市场有 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真。其中 191 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。在 fake 后端或模拟器上通过检查都不是硬件资质认证；驱动真实硬件仍需操作员明确决定。详见 [OpenMHS 指南](docs/openmhs_zh.md)。
+`third_party/OpenMHS` 子模块会被自动发现（无需 `PYTHONPATH`），固定在提交 `2c33ce270f3d2e7bb24227bdfa47e7ad040e5f63`。PyPI 与桌面安装包不内置 OpenMHS：需在装有 Git、能访问 GitHub 的环境里运行一次 `openai4s lab setup`，把同一个提交下载到 `~/.openai4s/openmhs`。市场有 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真。其中 191 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。在 fake 后端或模拟器上通过检查都不是硬件资质认证；驱动真实硬件仍需操作员明确决定。详见 [OpenMHS 指南](docs/openmhs_zh.md)。
 
 ### 🐳 Docker 与 Kubernetes
 
