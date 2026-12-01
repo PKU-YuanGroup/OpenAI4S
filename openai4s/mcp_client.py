@@ -55,6 +55,41 @@ MAX_TIMEOUT_S = 600.0
 #: that was not there. A documented control that does not exist is worse than an
 #: undocumented one, because someone sets it and believes the deadline moved.
 DEADLINE_ENV = "OPENAI4S_MCP_DEADLINE_S"
+#: How long the `initialize` handshake may take when the caller left `timeout`
+#: unset. A server's first reply comes after its start, and some servers start
+#: a container or a simulator first: an OpenMHS `mhs.mcp` connector connects to
+#: its endpoint before it answers, and a simulator endpoint can take minutes to
+#: build its scene. A server that exits fails the handshake at once; only a live
+#: server that never answers waits this long, and connecting is single-flighted
+#: per connector, so no other connector waits with it. `STARTUP_ENV` replaces
+#: the value (0 for none, at most `MAX_TIMEOUT_S`); an explicit `timeout` bounds
+#: the handshake as it always did, unless `startup_timeout` is passed as well.
+DEFAULT_STARTUP_TIMEOUT_S = 600.0
+STARTUP_ENV = "OPENAI4S_MCP_STARTUP_S"
+
+
+def _seconds(value: object) -> float | None:
+    """A finite, non-negative number of seconds, or None (bools and text are not numbers here)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _startup_default(startup_timeout: float | None, timeout: float | None) -> float:
+    """The least wait for the `initialize` reply: `startup_timeout` when given;
+    nothing beyond `timeout` when the caller set `timeout`; else the
+    environment's value or `DEFAULT_STARTUP_TIMEOUT_S`."""
+    if startup_timeout is not None:
+        return min(max(0.0, float(startup_timeout)), MAX_TIMEOUT_S)
+    if timeout is not None:
+        return 0.0
+    raw = str(os.environ.get(STARTUP_ENV) or "").strip()
+    try:
+        value = _seconds(float(raw)) if raw else None
+    except ValueError:
+        value = None
+    return DEFAULT_STARTUP_TIMEOUT_S if value is None else min(value, MAX_TIMEOUT_S)
 
 
 def _deadline_default() -> float:
@@ -337,12 +372,16 @@ class MCPConnection:
         cwd: str | None = None,
         *,
         timeout: float | None = None,
+        startup_timeout: float | None = None,
     ):
         self.command = command
         self._id = 0
         self._lock = threading.Lock()
         # An explicit argument still wins; the env only supplies the default.
         self._timeout = float(timeout) if timeout is not None else _deadline_default()
+        #: The least wait for the `initialize` reply (DEFAULT_STARTUP_TIMEOUT_S
+        #: says why); every later request gets `_timeout`.
+        self._startup_timeout = _startup_default(startup_timeout, timeout)
         #: id -> the waiter that asked for it. A dedicated reader thread routes
         #: replies here instead of every caller racing on `readline`.
         self._pending: dict[int, "queue.Queue[dict]"] = {}
@@ -542,8 +581,11 @@ class MCPConnection:
             # ends with it and the next call reconnects on a new pid.
             self._terminate()
 
-    def _request(self, method: str, params: dict | None = None) -> dict:
-        deadline = time.monotonic() + self._timeout
+    def _request(
+        self, method: str, params: dict | None = None, *, timeout: float | None = None
+    ) -> dict:
+        wait = self._timeout if timeout is None else float(timeout)
+        deadline = time.monotonic() + wait
         sent_at = 0.0
         with self._lock:
             if self._closed.is_set():
@@ -598,9 +640,7 @@ class MCPConnection:
                     f"than the {_MAX_FRAME_BYTES:,}-byte limit; the reply was "
                     "refused, not lost"
                 ) from None
-            raise MCPTimeout(
-                f"MCP request {method!r} exceeded {self._timeout:g}s"
-            ) from None
+            raise MCPTimeout(f"MCP request {method!r} exceeded {wait:g}s") from None
         if "__closed__" in msg:
             raise MCPError(str(msg["__closed__"]))
         if "error" in msg and msg["error"] is not None:
@@ -622,6 +662,7 @@ class MCPConnection:
                 "capabilities": {},
                 "clientInfo": {"name": "openai4s", "version": "1.0.0"},
             },
+            timeout=max(self._timeout, self._startup_timeout),
         )
         try:
             self._notify("notifications/initialized")
@@ -906,11 +947,14 @@ class MCPManager:
         # leaving an attempt directory with no terminal record. An explicit
         # timeout is deliberately not re-clamped; the connector's own bound is
         # what limits the work, and this only has to outlive it.
+        # A row may also allow its server a longer start (DEFAULT_STARTUP_TIMEOUT_S).
+        startup = _seconds(config.get("startup_timeout"))
         return MCPConnection(
             self._argv(config),
             env=env,
             cwd=config.get("cwd"),
             timeout=config.get("timeout"),
+            **({} if startup is None else {"startup_timeout": startup}),
         )
 
     def _evict(
