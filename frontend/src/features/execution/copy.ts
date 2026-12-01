@@ -64,6 +64,10 @@ const COPY = {
     envVersion: "Version",
     execNote:
       "Code actually run by this session and its delegated sub-agents — failed and interrupted cells included. This is execution history, not Artifacts / deliverables.",
+    // G-56: the Messages tab's role labels were English in every UI language.
+    roleUser: "User",
+    roleAssistant: "Assistant",
+    roleSystem: "System",
   },
   zh: {
     invalid: "响应未包含有效的溯源记录。",
@@ -126,6 +130,9 @@ const COPY = {
     envVersion: "版本",
     // I18N-4: the generated dictionary's nb.exec.note says 子代理.
     execNote: "这是主会话与被委派子智能体实际执行过的代码——含失败与中断的单元。这是执行记录，不是产物或交付物。",
+    roleUser: "用户",
+    roleAssistant: "助手",
+    roleSystem: "系统",
   },
 };
 
