@@ -13720,6 +13720,7 @@ class SessionRunner:
             "figures": executed.capture.figures,
             "files_written": executed.capture.files_written,
             "files_read": executed.capture.files_read,
+            "figure_checks": executed.capture.figure_checks,
             "saved": executed.capture.artifacts,
             # Whether a kernel really ran the cell (False for safety-refused /
             # runtime-unavailable soft errors, whose result dict is identical

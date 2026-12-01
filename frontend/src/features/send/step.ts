@@ -16,6 +16,7 @@ import { mdHighlight } from "../md/highlight";
 import { renderMd } from "../md/render";
 import { declinedMeta, declinedReason, declinedStep } from "../messages/declined";
 import { el } from "../messages/dom";
+import { figureCheckNote } from "../messages/figureCheck";
 import { down } from "../messages/scroll";
 import { adoptIntoLiveStream, ensure, placeInLiveStream, type LiveStream } from "../messages/stream";
 import { regroupCardTurn } from "../messages/stepGroup";
@@ -707,6 +708,8 @@ function figureThumb(a: Record<string, unknown>): HTMLElement {
     fig.appendChild(el("div", "s-note s-fig-note", filesT("files.version.unrecorded")));
   }
   if (a.filename) fig.appendChild(el("figcaption", "s-fig-cap", String(a.filename)));
+  const check = figureCheckNote(a.figure_check);
+  if (check) fig.appendChild(check);
   if (typeof a.size_bytes === "number") fig.title += " · " + bytes(a.size_bytes);
   fig.onclick = (event?: Event) => {
     // The strip sits outside the head: a thumbnail opens its figure, never toggles the card.

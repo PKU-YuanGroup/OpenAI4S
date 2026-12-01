@@ -329,6 +329,11 @@ outside the *saved* image: under `bbox_inches='tight'` (what
 not a finding. Pass `layout_issues` the `bbox_inches=`/`pad_inches=` you gave
 `savefig`, if you gave any.
 
+The platform also runs this check by itself after every Cell, on each figure
+the Cell left open, before it saves and closes them: the result is one
+`[figure check]` line in the Cell's observation and a line under the figure's
+thumbnail. It counts toward the same cap.
+
 **Cap: at most 2 geometry re-renders per figure.** Fix (move, shorten, stagger)
 and re-render only while `report["rerender"]` is True. After the second
 re-render, keep the saved figure and write what is left into the completion's
