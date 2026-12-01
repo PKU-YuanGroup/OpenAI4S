@@ -26,7 +26,7 @@ import { hint } from "../sessions/chrome";
 import { enableComposer } from "../sessions/dom";
 import { callLane, setCancelHidden } from "./host";
 import { icon, iconEl } from "./icon";
-import { paintPlanChip } from "./planChip";
+import { notePlanTick, openPlan } from "./planChip";
 import {
   commitTurnTicket,
   openTurnTicket,
@@ -164,7 +164,7 @@ type PlanStep = {
   parallel_group?: string;
 };
 
-type Plan = {
+export type Plan = {
   title?: string;
   confidence?: unknown;
   /** G-66: what the plan covers and what limits its conclusions. */
@@ -195,10 +195,24 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
   }
   const card = el("div", "plan-card rich");
   card.id = "plan-card-live";
+  const labels = planCardLabels(p.steps || [], st);
+  card.appendChild(planHead(p, labels.eyebrow));
+  card.appendChild(planStepsList(p, st));
+  const scope = planScopeSection(p);
+  if (scope) card.appendChild(scope);
+  appendPlanControls(card, st, labels);
+  const host = $("#messages");
+  if (host) host.appendChild(card);
+  // G-64/G-62: the header chip and the plan's document tab follow the card.
+  notePlanTick();
+  down();
+}
+
+/** The plan's eyebrow, title and confidence badge (card and document tab). */
+export function planHead(p: Plan, eyebrow: string): HTMLElement {
   const head = el("div", "pc-head");
   const tt = el("div", "pc-title-wrap");
-  const labels = planCardLabels(p.steps || [], st);
-  tt.appendChild(el("div", "pc-eyebrow", labels.eyebrow));
+  tt.appendChild(el("div", "pc-eyebrow", eyebrow));
   tt.appendChild(el("div", "pc-title", p.title || t("plan.title.default")));
   head.appendChild(tt);
   if (p.confidence) {
@@ -218,7 +232,11 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
     );
     head.appendChild(badge);
   }
-  card.appendChild(head);
+  return head;
+}
+
+/** The plan's steps, live status and results included (card and document tab). */
+export function planStepsList(p: Plan, st: string): HTMLElement {
   const steps = el("div", "pc-steps");
   // G-65: consecutive steps of one parallel group sit side by side in a box
   // that says so; `.pc-step` rows keep their ids for live progress.
@@ -271,9 +289,14 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
     row.appendChild(body);
     place(row, typeof s.parallel_group === "string" ? s.parallel_group : "");
   });
-  card.appendChild(steps);
-  const scope = planScopeSection(p);
-  if (scope) card.appendChild(scope);
+  return steps;
+}
+
+function appendPlanControls(
+  card: HTMLElement,
+  st: string,
+  labels: { status: string; statusCls: string },
+): void {
   if (st === "draft") {
     const rev = el("div", "pc-revise");
     const ta = el("textarea", "pc-revise-input") as HTMLTextAreaElement;
@@ -324,9 +347,6 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
       card.appendChild(pa);
     }
   }
-  const host = $("#messages");
-  if (host) host.appendChild(card);
-  down();
 }
 
 export function updatePlanProgress(m: Record<string, unknown>): void {
@@ -339,6 +359,9 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
       if (result) s.result = result;
     }
   }
+  // G-64/G-62: the header chip and the plan's document tab follow the tick,
+  // whether or not the inline card is on screen.
+  notePlanTick();
   const card = $("#plan-card-live");
   if (!card) return;
   let row: HTMLElement | null = null;
@@ -357,8 +380,6 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
     const total = (ready.steps || []).length;
     foot.textContent = t("plan.status.executing", done, total);
   }
-  // G-64: the header chip follows the step in progress.
-  paintPlanChip();
   down();
 }
 
@@ -426,6 +447,9 @@ export async function approvePlan(): Promise<void> {
     planMode.value = false;
     const pt = $("#plan-toggle");
     if (pt) pt.classList.remove("on");
+    // G-62: the approved plan opens as a document in the right panel and
+    // stays there while it runs; the card stays in the conversation.
+    openPlan({ approved: true });
   }
 }
 

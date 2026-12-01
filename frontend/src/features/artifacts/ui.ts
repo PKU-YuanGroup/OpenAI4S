@@ -70,6 +70,20 @@ export function dockTabLabel(a: ArtifactRow): { label: string; title: string } {
   };
 }
 
+/**
+ * A pane another feature adds to the dock (G-62: the plan's document tab).
+ * `tab` builds its tab button, or returns null while there is nothing to
+ * show; `render` paints `#dock-<id>` when the tab is selected. Registered
+ * from the feature, so this module imports none of them.
+ */
+export type DockPane = { id: string; tab: () => HTMLElement | null; render: () => void };
+
+const extraPanes: DockPane[] = [];
+
+export function registerDockPane(pane: DockPane): void {
+  if (!extraPanes.some((known) => known.id === pane.id)) extraPanes.push(pane);
+}
+
 function tabBtn(kind: "div" | "button", iconName: string, label: string): HTMLElement {
   const node = el(kind, "dock-tab");
   const ic = el("span", "ic");
@@ -122,6 +136,13 @@ export function renderDockTabs(): void {
   if (activeTab.value === "timeline") timeline.classList.add("active");
   timeline.onclick = () => setActiveTab("timeline");
   bar.appendChild(timeline);
+  for (const pane of extraPanes) {
+    const tab = pane.tab();
+    if (!tab) continue;
+    if (activeTab.value === pane.id) tab.classList.add("active");
+    tab.onclick = () => setActiveTab(pane.id);
+    bar.appendChild(tab);
+  }
   // ART-15: Files stays a tab once the dock has shown it, so opening a file
   // from the list no longer makes the way back disappear.
   if (activeTab.value === "files") filesTabShown = true;
@@ -145,7 +166,7 @@ let filesTabShown = false;
 
 export function showDockPane(pane: string): void {
   if (typeof document === "undefined") return;
-  ["viewer", "notebook", "lab", "timeline", "files"].forEach((p) => {
+  ["viewer", "notebook", "lab", "timeline", "files", ...extraPanes.map((x) => x.id)].forEach((p) => {
     const n = document.getElementById("dock-" + p);
     if (n) n.classList.toggle("hidden", p !== pane);
   });
@@ -198,8 +219,10 @@ export function setActiveTab(tab: string, selectArtifact = true): void {
   }
   dockOpen();
   renderDockTabs();
-  const pane =
-    tab === "notebook"
+  const extra = extraPanes.find((known) => known.id === tab);
+  const pane = extra
+    ? extra.id
+    : tab === "notebook"
       ? "notebook"
       : tab === "lab"
         ? "lab"
@@ -210,7 +233,8 @@ export function setActiveTab(tab: string, selectArtifact = true): void {
             : "viewer";
   if (pane !== "viewer") abortPreviewReads(viewerEl());
   showDockPane(pane);
-  if (tab === "notebook") callWindow("renderNotebook");
+  if (extra) extra.render();
+  else if (tab === "notebook") callWindow("renderNotebook");
   else if (tab === "lab") mountLab();
   else if (tab === "timeline") {
     callWindow("loadWorkbenchState", currentId.value);

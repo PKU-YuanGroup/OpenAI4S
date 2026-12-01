@@ -9,7 +9,7 @@
  * `updatePlanProgress` after it ticks a step in place.
  */
 
-import { effect } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import { LANG, onLanguageChange } from "../../i18n/runtime";
 import { planReady, planStatus } from "../../stores/stream";
 
@@ -77,15 +77,36 @@ export function planChipLabel(
   return { long: planChipCopy("step", k, total), short: planChipCopy("stepShort", k, total) };
 }
 
-let opener: () => void = () => {
+/**
+ * Bumped when a plan step changes in place (`updatePlanProgress`), which the
+ * `planReady` signal cannot see; the chip and the plan's document tab both
+ * repaint on it.
+ */
+export const planTick = signal(0);
+
+export function notePlanTick(): void {
+  planTick.value += 1;
+}
+
+export type PlanOpenOptions = { approved?: boolean };
+
+/** Scroll the inline plan card into view (the default way to open a plan). */
+export function scrollToPlanCard(): void {
   if (typeof document === "undefined") return;
   const card = document.getElementById("plan-card-live");
   if (card && typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "start", behavior: "smooth" });
-};
+}
 
-/** What a click on the chip does (G-62 opens the plan's document tab). */
-export function setPlanChipOpener(open: () => void): void {
+let opener: (options: PlanOpenOptions) => void = () => scrollToPlanCard();
+
+/** What opening the plan does (G-62: its document tab in the right panel). */
+export function setPlanChipOpener(open: (options: PlanOpenOptions) => void): void {
   opener = open;
+}
+
+/** Open the plan: from the header chip, and once a plan is approved. */
+export function openPlan(options: PlanOpenOptions = {}): void {
+  opener(options);
 }
 
 /** Paint `#plan-chip` from the current plan state. */
@@ -111,7 +132,7 @@ export function paintPlanChip(): void {
   chip.title = planChipCopy("open");
   chip.setAttribute("aria-label", label.long + " — " + planChipCopy("open"));
   chip.dataset.planStatus = String(planStatus.value || "");
-  chip.onclick = () => opener();
+  chip.onclick = () => openPlan();
 }
 
 let installed = false;
@@ -123,6 +144,7 @@ export function installPlanChip(): void {
   effect(() => {
     void planReady.value;
     void planStatus.value;
+    void planTick.value;
     paintPlanChip();
   });
   onLanguageChange(() => paintPlanChip());

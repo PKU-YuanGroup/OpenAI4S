@@ -442,6 +442,8 @@ export function Shell() {
             <div id="dock-notebook" class="dock-pane hidden" />
             <div id="dock-lab" class="dock-pane hidden" />
             <div id="dock-timeline" class="dock-pane hidden" aria-live="polite" />
+            {/* G-62: the approved plan as a document (send/planDoc.ts). */}
+            <div id="dock-plan" class="dock-pane hidden" />
             <div id="dock-files" class="dock-pane hidden">
               <div class="files-head">
                 <span data-i18n="dock.files.heading">Files · Artifacts</span>
