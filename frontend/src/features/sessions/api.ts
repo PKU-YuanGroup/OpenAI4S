@@ -1,6 +1,9 @@
 /** Versioned API root, ApiError, and the stdlib-style `api()` helper. app.js:84-119. */
 
-export const API = "/api/v1";
+// G-10: the one base-aware API root (base-path.ts).
+import { API } from "../../base-path";
+
+export { API };
 
 export class ApiError extends Error {
   name = "ApiError";

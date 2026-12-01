@@ -3,7 +3,15 @@
  * scripts, so an inline <script> here would be blocked. */
 (function () {
   "use strict";
-  var API = "/api/v1";
+  // G-10: the path this daemon is served under ("" at the root), named by the
+  // <meta name="openai4s-base"> the gateway writes into this page. The same
+  // rule as frontend/src/base-path.ts: plain path segments, else the root.
+  var BASE = (function () {
+    var meta = document.querySelector('meta[name="openai4s-base"]');
+    var value = meta ? String(meta.getAttribute("content") || "").trim().replace(/\/+$/, "") : "";
+    return /^(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$/.test(value) ? value : "";
+  })();
+  var API = BASE + "/api/v1";
 
   // The page's words in both interface languages (TEAM-1). Kept JSON-shaped
   // -- quoted keys, no trailing commas -- so tests/test_team_auth_routes.py
@@ -134,6 +142,8 @@
   // here because anybody can hand out a `/login?next=` link: one leading
   // "/" (never "//" or "/\"), printable ASCII only (browsers drop tabs and
   // newlines, which turns "/<TAB>/host" into "//host"), no backslash.
+  // `next` is an app path (G-10): the server writes it without the base path,
+  // and `go()` puts the base back in front.
   function nextPath() {
     var raw = null;
     try { raw = new URLSearchParams(location.search).get("next"); } catch (e) { return "/"; }
@@ -148,11 +158,15 @@
     return raw;
   }
 
+  function go() {
+    location.replace(BASE + nextPath());
+  }
+
   // Already signed in, or team mode off? Go on.
   fetch(API + "/auth/me")
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (me) {
-      if (me && (me.team_mode === false || me.user)) location.replace(nextPath());
+      if (me && (me.team_mode === false || me.user)) go();
     })
     .catch(function () {});
 
@@ -180,7 +194,7 @@
       }),
     })
       .then(function (r) {
-        if (r.ok) { location.replace(nextPath()); return null; }
+        if (r.ok) { go(); return null; }
         return r.json().catch(function () { return null; }).then(function (body) {
           showError(failureKey(r.status, body), r.status);
         });

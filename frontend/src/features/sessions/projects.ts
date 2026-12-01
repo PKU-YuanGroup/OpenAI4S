@@ -13,6 +13,7 @@ import {
   projectsQuery,
 } from "../../stores/session";
 import { _modalMode } from "../../stores/ui";
+import { API } from "../../base-path";
 import { api, apiErrorText } from "./api";
 import { binds } from "./binds";
 import { hint, reportFailure } from "./chrome";
@@ -326,7 +327,7 @@ export function renderProjMenu(): void {
     item(t("proj.menu.downloadArtifacts"), "download", () => {
       try {
         downloadArtifactBundle(
-          `/api/v1/projects/${encodeURIComponent(project.value as string)}/artifacts.zip`,
+          `${API}/projects/${encodeURIComponent(project.value as string)}/artifacts.zip`,
           `${projName(project.value)}-artifacts.zip`,
         );
       } catch (error) {

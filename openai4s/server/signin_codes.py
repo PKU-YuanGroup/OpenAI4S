@@ -239,14 +239,16 @@ def _same_origin(handler: Any) -> bool:
     return urlparse(origin).netloc == (handler.headers.get("Host") or "")
 
 
-def respond(handler: Any, *, method: str, query: str, auth_token: str) -> None:
+def respond(
+    handler: Any, *, method: str, query: str, auth_token: str, base: str = ""
+) -> None:
     """Answer ``/signin`` on the gateway's request ``handler``.
 
     ``GET`` shows the page (never consumes); ``POST`` redeems the form's code
     and, once, trades it for the same browser cookie the ``/?token=``
     bootstrap sets, then sends the browser to ``/``.
     """
-    from openai4s.server import local_auth
+    from openai4s.server import base_path, local_auth
 
     language = handler.headers.get("Accept-Language", "")
     html_type = "text/html; charset=utf-8"
@@ -255,9 +257,10 @@ def respond(handler: Any, *, method: str, query: str, auth_token: str) -> None:
     # below must refuse. The code still never leaves the origin in a Referer.
     private = {"Cache-Control": "no-store", "Referrer-Policy": "same-origin"}
     if method == "GET":
-        handler._send(
-            200, landing_page(code_from_query(query), language), html_type, private
-        )
+        # G-10: under a base path the form posts to `<base>/signin`; unset
+        # (`base=""`), the page is unchanged.
+        page = base_path.page(landing_page(code_from_query(query), language), base)
+        handler._send(200, page, html_type, private)
         return
     if method != "POST":
         handler._send(405, b"", "text/plain", {"Allow": "GET, POST"})

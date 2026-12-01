@@ -1,10 +1,12 @@
 import { effect } from "@preact/signals";
+// G-10: the API root, and so the WebSocket URL, carry the base path.
+import { API } from "../../base-path";
 import { currentId, project } from "../../stores/session";
 import { _seqSeen, _streamEpoch, ws as wsSignal } from "../../stores/stream";
 import { onEvent } from "./registry";
 import type { WsMessage } from "./types";
 
-export const API = "/api/v1";
+export { API };
 export const WS_PING_MS = 25000;
 export const WS_RECONNECT_MS = 1500;
 /**

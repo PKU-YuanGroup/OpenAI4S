@@ -12,6 +12,7 @@
  * Do not static-import 3Dmol. Do not add a CDN fallback.
  */
 
+import { withBase } from "../base-path";
 import { _molView, _molViewer } from "../stores/artifacts";
 import { ArtifactReadError, bytes, fetchArtifactText, isArtifactReadAborted, previewReadSignal } from "../features/artifacts/api";
 import { filesT, readFailureText, readRetryHelps } from "../features/artifacts/copy";
@@ -40,7 +41,8 @@ import {
   type StructureHeader,
 } from "./mol-facts";
 
-export const MOL_VENDOR_SRC = "/static/vendor/3Dmol-min.js";
+/** The vendored copy, under the base path when there is one (G-10). */
+export const MOL_VENDOR_SRC = withBase("/static/vendor/3Dmol-min.js");
 
 type MolModel = {
   selectedAtoms?: (sel: Record<string, never>) => MolAtom[];
