@@ -122,6 +122,8 @@ const WORKBENCH: CopyTable = {
     "wb.security.network": "内核联网",
     "wb.security.net.blocked": "已阻止：单元里的代码不能直接上网",
     "wb.security.net.allowed": "已放开：单元里的代码可以直接上网",
+    // G-76: raw network blocked, allowlisted HTTP(S) through the egress proxy.
+    "wb.security.net.proxy": "仅限允许的主机：单元里的代码经出网代理访问白名单主机（80/443 端口），其余一律阻止",
     "wb.security.net.unproven": "没有确认被阻止",
     "wb.security.net.unknown": "运行第一个单元后才能确认",
     "wb.security.approvals": "待批准",
@@ -164,6 +166,9 @@ const WORKBENCH: CopyTable = {
     "wb.security.network": "Kernel networking",
     "wb.security.net.blocked": "Blocked: code in cells cannot go online directly",
     "wb.security.net.allowed": "Open: code in cells can go online directly",
+    // G-76: raw network blocked, allowlisted HTTP(S) through the egress proxy.
+    "wb.security.net.proxy":
+      "Allowed hosts only: code in cells reaches allowlisted hosts (ports 80/443) through the egress proxy; everything else is blocked",
     "wb.security.net.unproven": "Not confirmed as blocked",
     "wb.security.net.unknown": "Confirmed once the first cell runs",
     "wb.security.approvals": "Approvals",

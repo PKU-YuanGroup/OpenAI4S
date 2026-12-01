@@ -139,6 +139,44 @@ _INJECTION_NAMES = frozenset(
 )
 
 
+#: The proxy variables a kernel worker gets when its sandbox hands it the
+#: Host's egress proxy (G-76). Never inherited from the daemon: an operator's
+#: own proxy URL can carry a credential, and a worker that kept it would also
+#: route around the egress proxy. Both spellings, because the clients
+#: disagree -- curl (and so git and R's ``download.file``) reads only the
+#: lowercase ``http_proxy``, urllib prefers lowercase, and pip, conda and
+#: ``requests`` accept either.
+EGRESS_PROXY_NAMES = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+)
+_NO_PROXY_LOOPBACK = "localhost,127.0.0.1,::1"
+
+
+def egress_proxy_variables(proxy_url: str) -> dict[str, str]:
+    """The environment that routes a worker's HTTP(S) through ``proxy_url``.
+
+    Loopback is excluded so a local URL fails at the sandbox, the way it does
+    today, instead of being sent to the proxy, which refuses it anyway.
+    ``ALL_PROXY`` is left unset: a SOCKS-only client gets no network, which is
+    the posture it had before.
+    """
+
+    url = str(proxy_url)
+    return {
+        "HTTP_PROXY": url,
+        "HTTPS_PROXY": url,
+        "http_proxy": url,
+        "https_proxy": url,
+        "NO_PROXY": _NO_PROXY_LOOPBACK,
+        "no_proxy": _NO_PROXY_LOOPBACK,
+    }
+
+
 def name_can_carry_a_secret(name: str) -> bool:
     """Public spelling of `_forbidden_name`, for callers outside the kernel.
 
@@ -270,4 +308,9 @@ def build_kernel_environment(
     return env
 
 
-__all__ = ["build_kernel_environment", "name_can_carry_a_secret"]
+__all__ = [
+    "EGRESS_PROXY_NAMES",
+    "build_kernel_environment",
+    "egress_proxy_variables",
+    "name_can_carry_a_secret",
+]

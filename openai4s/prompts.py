@@ -455,12 +455,74 @@ WEB_NETWORK_HOST_ONLY = (
 )
 
 
+#: G-76: how many approved domains the proxy paragraph names before "and N more".
+_PROXY_GRANTS_NAMED = 10
+
+
+def web_network_proxy_paragraph(summary: Mapping[str, Any] | None = None) -> str:
+    """The networking bullet when Cells reach allowlisted hosts (G-76).
+
+    Raw network is still blocked; HTTP(S) to the allowlist goes through the
+    Host egress proxy the kernel's ``HTTP(S)_PROXY`` already names. The
+    reachable categories and approved domains are named as they are now, so
+    the model knows which hosts a Cell can reach before it tries one.
+    """
+
+    if summary is None:
+        from openai4s.security.egress_proxy import reachable_summary
+
+        summary = reachable_summary()
+    categories = [str(item) for item in summary.get("categories") or ()]
+    granted = [str(item) for item in summary.get("granted") or ()]
+    reachable = (
+        "the hosts in the categories switched on in Settings → Network (now: "
+        + (", ".join(categories) if categories else "none")
+        + ")"
+    )
+    if granted:
+        named = ", ".join(granted[:_PROXY_GRANTS_NAMED])
+        more = len(granted) - _PROXY_GRANTS_NAMED
+        reachable += " and the domains the user approved (" + named
+        reachable += f" and {more} more)" if more > 0 else ")"
+    else:
+        reachable += " and any domain the user approves"
+    return (
+        _WEB_ENVIRONMENT_HEADING + "\n"
+        "- Network: Cells and `host.bash` run inside the OS kernel sandbox with "
+        "raw network blocked, but HTTP and HTTPS (ports 80 and 443) to "
+        "allowlisted hosts go through the kernel's egress proxy. `HTTP_PROXY` / "
+        "`HTTPS_PROXY` are already set, so `requests`, `urllib`, `Bio.Entrez`, "
+        "`pip download`, `curl`, `wget`, `git clone` and R's `download.file()` "
+        "work for those hosts as written; do not unset or replace the proxy "
+        f"variables. A cell can reach {reachable}. Any other host answers HTTP "
+        "403 from the proxy (`Tunnel connection failed: 403 ...`): call "
+        "`request_network_access` with the domain and a reason, then retry once "
+        "the user approves; do not retry blindly or look for another route. "
+        "Other ports, raw sockets and loopback or private addresses stay "
+        "blocked, and installing into an existing environment still fails "
+        "because it is read-only (use `env_setup`). Still prefer the Host "
+        "tools, which the user SEES as activity cards: "
+        '`host.web_search("...")` to find papers/datasets/accessions/methods, '
+        "`host.web_fetch(url)` to READ a page or an HTTP/JSON record, "
+        "`science_search` (`host.science.search(db, query)` in a python cell) "
+        "for a structured database, and `host.web_download(url, path)` for "
+        "large data files. Prefer REAL data; only fall back to "
+        "synthetic/approximate data when a real fetch genuinely fails or is too "
+        "large."
+    )
+
+
 def web_networking_paragraph(posture: Mapping[str, Any] | None = None) -> str:
     """The Web prompt's "Environment" heading and networking bullet (G-79).
 
     ``posture`` is ``kernel.constraints.expected_posture()``'s shape (mode,
     backend, raw_network); by default it is read the same way, so this and the
-    "Kernel environment" note never disagree about the network.
+    "Kernel environment" note never disagree about the network. G-76: where
+    Cells get the Host egress proxy (``egress_proxy.expected_cell_network``:
+    Seatbelt or bubblewrap, single-user, not WSL, egress mode not ``off``) the
+    paragraph says which hosts a Cell can reach through it; everywhere else
+    with raw network blocked -- team mode, WSL, ``off`` -- it keeps saying
+    Cells have no network.
     """
 
     if posture is None:
@@ -472,8 +534,22 @@ def web_networking_paragraph(posture: Mapping[str, Any] | None = None) -> str:
         and str(posture.get("mode") or "").strip().lower() != "off"
     )
     if sandboxed and not posture.get("raw_network"):
+        if _cell_network_state(posture) == "proxy":
+            return web_network_proxy_paragraph()
         return WEB_NETWORK_HOST_ONLY
     return WEB_NETWORK_OPEN
+
+
+def _cell_network_state(posture: Mapping[str, Any]) -> str:
+    state = posture.get("cell_network")
+    if isinstance(state, str) and state:
+        return state
+    try:
+        from openai4s.security.egress_proxy import expected_cell_network
+
+        return expected_cell_network(posture)["state"]
+    except Exception:  # noqa: BLE001 - an unknown posture claims no network
+        return "none"
 
 
 # --- G-123: skills that may fit a request ------------------------------------

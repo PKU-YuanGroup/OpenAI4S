@@ -423,6 +423,7 @@ class SessionWorkbenchStateService:
             "enforced": False,
             "self_test_passed": False,
             "network_policy": "unknown",
+            "egress_proxy": None,
             "detail": "Sandbox status is verified only after a kernel worker starts.",
             "warning": None,
             "runtimes": [],
@@ -471,6 +472,8 @@ class SessionWorkbenchStateService:
                 "enforced",
                 "self_test_passed",
                 "network_policy",
+                # G-76: whether Cells reach allowlisted hosts via the proxy.
+                "egress_proxy",
                 "detail",
                 "warning",
             )
@@ -539,6 +542,7 @@ class SessionWorkbenchStateService:
                 runtime.get("self_test_passed") is True for runtime in runtimes
             ),
             "network_policy": common("network_policy"),
+            "egress_proxy": common("egress_proxy"),
             "detail": "; ".join(details)[:500] or None,
             "warning": common("warning"),
             "runtimes": public_runtimes,

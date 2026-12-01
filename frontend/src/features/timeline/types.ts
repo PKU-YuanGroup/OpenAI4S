@@ -276,6 +276,8 @@ export type SecurityState = {
     enforced: boolean;
     self_test_passed: boolean;
     network_policy: string;
+    /** G-76: "on" when Cells reach allowlisted hosts through the egress proxy. */
+    egress_proxy: string;
     detail: string;
     generation_ended: boolean;
     runtimes: Array<{
