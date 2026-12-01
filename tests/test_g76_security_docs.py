@@ -1,9 +1,9 @@
 """G-76: the security doc states the kernel-network decisions, not just the feature.
 
 The platform and team-mode limits and the proxy's residual risks are claims an
-operator acts on, so their wording is held here: a later edit that drops
-"Linux is not supported" or the domain-fronting residual should fail a test,
-not pass review by omission.
+operator acts on, so their wording is held here: a later edit that drops the
+WSL or team-mode exclusion, how the Linux bridge was measured, or the
+domain-fronting residual should fail a test, not pass review by omission.
 """
 
 from __future__ import annotations
@@ -32,7 +32,10 @@ def test_the_section_states_who_gets_the_proxy_and_who_does_not():
     for claim in (
         "Raw network stays denied",
         '(allow network-outbound (remote tcp "localhost:<port>"))',
-        "**Linux is not supported yet, on purpose.**",
+        "**The sandbox side (Linux).**",
+        "the argv keeps `--unshare-net`",
+        "WSL is left without the bridge",
+        "**How the Linux bridge was measured.**",
         "**Team mode is not supported, on purpose.**",
         "`harness.smoke.linux_sandbox` keeps its meaning",
         "never raises an approval card",
@@ -52,6 +55,8 @@ def test_the_section_names_its_residuals():
         "The token is in the worker's environment",
         "An open tunnel outlives a policy change",
         "The proxy dials directly",
+        "On Linux the unix socket is a shared door",
+        "One more process per Linux kernel",
     ):
         assert residual in section, f"the G-76 section dropped {residual!r}"
 

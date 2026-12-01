@@ -97,8 +97,8 @@ class SandboxStatus:
     #: G-76: whether this kernel's Cells reach allowlisted HTTP(S) through the
     #: Host's egress proxy. ``on`` (measured from inside the boundary), ``off``
     #: (not requested, egress mode off, or raw network already allowed),
-    #: ``unsupported`` (Linux bubblewrap, team mode) or ``unavailable`` (the
-    #: proxy or its probe failed). Raw network stays what ``network_policy``
+    #: ``unsupported`` (team mode, WSL) or ``unavailable`` (the proxy, the
+    #: bubblewrap bridge or the probe failed). Raw network stays what ``network_policy``
     #: says either way.
     egress_proxy: str = "off"
 
@@ -1139,13 +1139,17 @@ class KernelSandbox:
         deny_read: Sequence[tuple[str, str]] = (),
         read_isolation: KernelReadIsolation | None = None,
         egress_lease: Any = None,
+        egress_bridge_socket: str | None = None,
     ) -> None:
         self.status = status
         self._executable = executable
         # G-76: this kernel's credential for the Host egress proxy, or None.
-        # Only ever set with an enforced Seatbelt status whose probe reached
-        # the proxy; closed (token revoked) with the sandbox.
+        # Only ever set with an enforced status whose probe reached the proxy
+        # from inside the boundary; closed (token revoked) with the sandbox.
         self._egress_lease = egress_lease
+        # bubblewrap only: the proxy's unix socket the in-namespace bridge
+        # relays to. Seatbelt reaches the loopback port directly.
+        self._egress_bridge_socket = egress_bridge_socket
         self._temp_dir = temp_dir
         self._allow_raw_network = allow_raw_network
         self._owns_temp_dir = owns_temp_dir
@@ -1226,6 +1230,15 @@ class KernelSandbox:
                 self._seccomp_file = tempfile.TemporaryFile()
                 self._seccomp_file.write(wsl.socket_filter())
                 self._seccomp_file.seek(0)
+            bridge = self._egress_bridge_socket
+            if bridge and self._egress_lease is not None and not self._closed:
+                # G-76: the worker starts behind the in-namespace bridge; it
+                # execs the worker in place, so the PID bubblewrap starts is
+                # still the worker's. The namespace stays private.
+                argv = [
+                    *egress_bridge_prefix(bridge, int(self._egress_lease.port)),
+                    *argv,
+                ]
             return wrap_bwrap_command(
                 argv,
                 executable=self._executable,
@@ -2018,7 +2031,13 @@ import sys
 
 port = int(sys.argv[1])
 other = int(sys.argv[2])
+private_netns = sys.argv[3:4] == ["netns"]
 token = sys.stdin.readline().strip()
+# Seatbelt refuses the syscall (EPERM). A private network namespace has no
+# route out, so an outside address is unreachable rather than refused.
+REFUSED = {errno.EPERM, errno.EACCES}
+if private_netns:
+    REFUSED |= {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}
 
 
 def refused(address):
@@ -2028,7 +2047,7 @@ def refused(address):
         sock.connect(address)
         return False
     except OSError as exc:
-        return exc.errno in (errno.EPERM, errno.EACCES)
+        return exc.errno in REFUSED
     finally:
         sock.close()
 
@@ -2055,7 +2074,10 @@ try:
     )
 except OSError:
     checks["proxy_answered"] = False
-checks["other_loopback_port_blocked"] = refused(("127.0.0.1", other))
+if not private_netns:
+    # In a private namespace every other loopback port is the namespace's own
+    # and has no listener; the host's loopback is unreachable by construction.
+    checks["other_loopback_port_blocked"] = refused(("127.0.0.1", other))
 checks["external_tcp_blocked"] = refused(("192.0.2.1", 443))
 ok = all(value is True for value in checks.values())
 print(json.dumps({"ok": ok, "checks": checks}, sort_keys=True))
@@ -2063,21 +2085,47 @@ raise SystemExit(0 if ok else 23)
 """.strip()
 
 
+def egress_bridge_prefix(socket_path: str, port: int) -> list[str]:
+    """The argv a bubblewrap worker is started behind to reach the proxy.
+
+    ``security/egress_bridge.py`` binds ``127.0.0.1:<port>`` inside the
+    private network namespace, forks one forwarder to the proxy's unix socket
+    and execs the worker in its own process. Run by the daemon's interpreter
+    under ``-I -S``: the boundary self-test already proved that interpreter
+    starts inside the sandbox, and no site or ``.pth`` code runs.
+    """
+
+    return [
+        sys.executable,
+        "-I",
+        "-S",
+        str(Path(__file__).resolve().with_name("egress_bridge.py")),
+        str(socket_path),
+        str(int(port)),
+        "--",
+    ]
+
+
 def _run_proxy_self_test(
     *,
+    backend: str,
     executable: str,
     workspace: Path,
     temp_dir: Path,
     deny_read: Sequence[tuple[str, str]],
     lease: Any,
     runner: Runner,
+    bridge_socket: str | None = None,
 ) -> tuple[bool, str]:
-    """Prove, from inside the runtime profile, the proxy path and nothing more.
+    """Prove, from inside the runtime boundary, the proxy path and nothing more.
 
-    Three facts: the kernel's own token gets an answer from the proxy port;
-    another loopback port is refused by the sandbox (``EPERM``, whatever is
-    listening there); an outside TCP connection is still refused. The token
-    goes in on stdin, never argv, which every local account can list.
+    The kernel's own token gets an answer from the proxy port, and an outside
+    TCP connection is still refused. Under Seatbelt another loopback port must
+    be refused as well (``EPERM``, whatever is listening there); under
+    bubblewrap the probe runs behind the same bridge the worker will, in the
+    same private network namespace, so a broken bridge fails here and the
+    worker keeps today's argv. The token goes in on stdin, never argv, which
+    every local account can list.
     """
 
     port = int(lease.port)
@@ -2089,16 +2137,36 @@ def _run_proxy_self_test(
         _PROXY_PROBE_CODE,
         str(port),
         str(other),
+        "netns" if backend == "bubblewrap" else "seatbelt",
     ]
-    command = wrap_seatbelt_command(
-        probe,
-        executable=executable,
-        workspace=workspace,
-        temp_dir=temp_dir,
-        allow_raw_network=False,
-        deny_read=deny_read,
-        proxy_port=port,
-    )
+    if backend == "bubblewrap":
+        if not bridge_socket:
+            return False, "egress proxy probe failed: no unix socket for the bridge"
+        command = wrap_bwrap_command(
+            [*egress_bridge_prefix(bridge_socket, port), *probe],
+            executable=executable,
+            workspace=workspace,
+            temp_dir=temp_dir,
+            allow_raw_network=False,
+            deny_read=deny_read,
+            new_session=False,
+        )
+        required: tuple[str, ...] = ("proxy_answered", "external_tcp_blocked")
+    else:
+        command = wrap_seatbelt_command(
+            probe,
+            executable=executable,
+            workspace=workspace,
+            temp_dir=temp_dir,
+            allow_raw_network=False,
+            deny_read=deny_read,
+            proxy_port=port,
+        )
+        required = (
+            "proxy_answered",
+            "other_loopback_port_blocked",
+            "external_tcp_blocked",
+        )
     try:
         completed = runner(
             command,
@@ -2128,14 +2196,7 @@ def _run_proxy_self_test(
     if (
         int(getattr(completed, "returncode", 1)) == 0
         and isinstance(checks, Mapping)
-        and all(
-            checks.get(key) is True
-            for key in (
-                "proxy_answered",
-                "other_loopback_port_blocked",
-                "external_tcp_blocked",
-            )
-        )
+        and all(checks.get(key) is True for key in required)
     ):
         return True, f"egress proxy probe passed: {json.dumps(checks, sort_keys=True)}"
     stderr = str(getattr(completed, "stderr", "") or "")
@@ -2174,12 +2235,12 @@ def _egress_proxy_plan(
             "team mode: Cells have no network (approved domains are not per "
             "member, so the proxy is not offered)"
         )
-    if backend == "bubblewrap":
+    if backend == "bubblewrap" and wsl.is_wsl():
         return "unsupported", (
-            "Linux bubblewrap gives Cells a private network namespace that "
-            "cannot reach the Host proxy; Cells have no network"
+            "WSL: the bubblewrap policy there (private PID namespace, socket "
+            "filter) has no egress bridge yet; Cells have no network"
         )
-    if backend != "seatbelt":
+    if backend not in {"seatbelt", "bubblewrap"}:
         return "unsupported", f"no egress proxy path for backend {backend!r}"
     return "candidate", ""
 
@@ -2224,9 +2285,11 @@ def create_kernel_sandbox(
     ``egress_proxy`` (G-76) asks for the Host egress proxy: only a local
     kernel worker passes it, so the preinstall probe, dynamic tools and the
     posture probes keep exactly the boundary they had. It is granted only to
-    an enforced single-user Seatbelt boundary with raw network blocked and an
-    egress mode other than ``off``, and only after a probe from inside the
-    runtime profile reached the proxy and nothing else. ``egress_scope``
+    an enforced single-user boundary with raw network blocked and an egress
+    mode other than ``off`` -- Seatbelt through one loopback-port allowance,
+    bubblewrap (not WSL) through ``egress_bridge.py`` into its still-private
+    network namespace -- and only after a probe from inside that boundary
+    reached the proxy and nothing outside. ``egress_scope``
     names the session the kernel serves (for the ``host_only`` Skill pause).
     """
 
@@ -2384,6 +2447,7 @@ def create_kernel_sandbox(
         read_isolation=normalized_isolation,
     )
     lease: Any = None
+    bridge_socket: str | None = None
     if proxy_state == "candidate":
         try:
             if egress_lease_factory is None:
@@ -2391,8 +2455,13 @@ def create_kernel_sandbox(
 
                 egress_lease_factory = issue_lease
             lease = egress_lease_factory(scope=egress_scope)
+            if backend == "bubblewrap":
+                bridge_socket = str(lease.unix_socket())
         except Exception as exc:  # noqa: BLE001 - no proxy is today's posture
+            if lease is not None:
+                lease.close()
             lease = None
+            bridge_socket = None
             proxy_state = "unavailable"
             proxy_detail = (
                 "egress proxy could not start: "
@@ -2411,24 +2480,32 @@ def create_kernel_sandbox(
     )
     if passed and lease is not None:
         proxy_ok, probe_detail = _run_proxy_self_test(
+            backend=backend,
             executable=executable,
             workspace=workspace_path,
             temp_dir=temp_path,
             deny_read=deny_read,
             lease=lease,
             runner=runner,
+            bridge_socket=bridge_socket,
         )
         if proxy_ok:
             proxy_state = "on"
+            route = (
+                "a unix-socket bridge into the private network namespace"
+                if backend == "bubblewrap"
+                else f"127.0.0.1:{int(lease.port)}"
+            )
             proxy_detail = (
                 "Cells reach allowlisted hosts on ports 80/443 through the "
-                f"Host egress proxy on 127.0.0.1:{int(lease.port)}; " + probe_detail
+                f"Host egress proxy via {route}; " + probe_detail
             )
         else:
-            # The worker then runs without the allowance: a narrower profile
-            # than the one the self-test above just proved.
+            # The worker then runs without the allowance or the bridge: a
+            # narrower boundary than the one the self-test above just proved.
             lease.close()
             lease = None
+            bridge_socket = None
             proxy_state = "unavailable"
             proxy_detail = probe_detail + "; Cells have no network"
     if not passed:
@@ -2487,6 +2564,7 @@ def create_kernel_sandbox(
         deny_read=deny_read,
         read_isolation=normalized_isolation,
         egress_lease=lease,
+        egress_bridge_socket=bridge_socket,
     )
 
 
@@ -2499,6 +2577,7 @@ __all__ = [
     "SandboxUnavailableError",
     "build_seatbelt_profile",
     "create_kernel_sandbox",
+    "egress_bridge_prefix",
     "egress_proxy_rule",
     "wrap_bwrap_command",
     "wrap_seatbelt_command",

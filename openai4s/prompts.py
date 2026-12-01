@@ -519,10 +519,10 @@ def web_networking_paragraph(posture: Mapping[str, Any] | None = None) -> str:
     backend, raw_network); by default it is read the same way, so this and the
     "Kernel environment" note never disagree about the network. G-76: where
     Cells get the Host egress proxy (``egress_proxy.expected_cell_network``:
-    macOS Seatbelt, single-user, egress mode not ``off``) the paragraph says
-    which hosts a Cell can reach through it; everywhere else with raw network
-    blocked -- Linux bubblewrap, team mode, ``off`` -- it keeps saying Cells
-    have no network.
+    Seatbelt or bubblewrap, single-user, not WSL, egress mode not ``off``) the
+    paragraph says which hosts a Cell can reach through it; everywhere else
+    with raw network blocked -- team mode, WSL, ``off`` -- it keeps saying
+    Cells have no network.
     """
 
     if posture is None:

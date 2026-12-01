@@ -88,6 +88,9 @@ class _Lease:
     def url(self):
         return f"http://openai4s:{self.token}@127.0.0.1:{self.port}"
 
+    def unix_socket(self):
+        return "/run/openai4s-egress-test/proxy.sock"
+
     def close(self):
         self.closed = True
 
@@ -241,29 +244,84 @@ def test_team_read_isolation_gets_no_proxy():
     assert state == "unsupported" and "team mode" in reason
 
 
-def test_linux_bubblewrap_keeps_a_private_namespace_and_says_so(tmp_path):
-    calls: list = []
+def _bubblewrap(tmp_path, calls, *, probe_ok=True):
     leases: list = []
+
+    def factory(*, scope=None):
+        lease = _Lease()
+        leases.append(lease)
+        return lease
+
     sandbox = create_kernel_sandbox(
         tmp_path,
         mode="enforce",
         platform_name="linux",
         which=lambda name: "/usr/bin/bwrap",
-        runner=_runner(calls),
+        runner=_runner(calls, probe_ok=probe_ok),
         egress_proxy=True,
-        egress_lease_factory=lambda **_kw: leases.append(1),
+        egress_lease_factory=factory,
     )
+    return sandbox, leases
+
+
+def _after_separator(argv):
+    return argv[argv.index("--") + 1 :]
+
+
+def test_linux_bubblewrap_bridges_into_a_still_private_namespace(tmp_path):
+    calls: list = []
+    sandbox, leases = _bubblewrap(tmp_path, calls)
     try:
         assert sandbox.status.backend == "bubblewrap"
-        assert sandbox.status.egress_proxy == "unsupported"
+        assert sandbox.status.egress_proxy == "on"
         assert sandbox.status.network_policy == "blocked"
-        assert "Cells have no network" in sandbox.status.detail
-        assert leases == []
+        assert "unix-socket bridge" in sandbox.status.detail
+        # The probe ran behind the same bridge, in the same kind of private
+        # namespace, before the worker was given it; the token stayed off argv.
+        probe_argv, probe_kwargs = calls[1]
+        assert "--unshare-net" in probe_argv
+        inner = _after_separator(probe_argv)
+        assert inner[1:3] == ["-I", "-S"]
+        assert inner[3].endswith("egress_bridge.py")
+        assert inner[4:7] == ["/run/openai4s-egress-test/proxy.sock", "4242", "--"]
+        assert inner[-1] == "netns"
+        assert all("tok-secret" not in str(part) for part in probe_argv)
+        assert "tok-secret" in probe_kwargs["input"]
         argv = sandbox.wrap_command(["python", "worker.py"])
         assert "--unshare-net" in argv and "--share-net" not in argv
+        command = _after_separator(argv)
+        assert command[3].endswith("egress_bridge.py")
+        assert command[-2:] == ["python", "worker.py"]
+        env = sandbox.apply_environment({})
+        assert env["HTTPS_PROXY"] == leases[0].url
+    finally:
+        sandbox.close()
+    assert leases[0].closed
+
+
+def test_a_failed_bridge_probe_leaves_linux_as_it_was(tmp_path):
+    calls: list = []
+    sandbox, leases = _bubblewrap(tmp_path, calls, probe_ok=False)
+    try:
+        assert sandbox.status.egress_proxy == "unavailable"
+        assert "Cells have no network" in sandbox.status.detail
+        assert leases[0].closed
+        command = _after_separator(sandbox.wrap_command(["python", "worker.py"]))
+        assert command == ["python", "worker.py"]
         assert not any("PROXY" in key for key in sandbox.apply_environment({}))
     finally:
         sandbox.close()
+
+
+def test_wsl_gets_no_bridge(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox_module.wsl, "is_wsl", lambda: True)
+    state, reason = sandbox_module._egress_proxy_plan(
+        requested=True, backend="bubblewrap", allow_network=False, read_isolation=None
+    )
+    assert state == "unsupported" and "WSL" in reason
+    assert ep.expected_cell_network(
+        {"mode": "auto", "backend": "bubblewrap", "raw_network": False}
+    ) == {"state": "none", "reason": "wsl_no_bridge"}
 
 
 def test_a_proxy_that_cannot_start_leaves_todays_posture(tmp_path):

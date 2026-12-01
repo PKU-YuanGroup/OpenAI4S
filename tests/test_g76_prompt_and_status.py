@@ -30,24 +30,35 @@ _RAW = {"mode": "auto", "backend": "macOS Seatbelt", "raw_network": True}
 
 @pytest.fixture(autouse=True)
 def _ask(monkeypatch):
+    from openai4s.security import wsl
+
     monkeypatch.setenv("OPENAI4S_EGRESS", "ask")
     monkeypatch.delenv("OPENAI4S_TEAM_MODE", raising=False)
     monkeypatch.delenv("OPENAI4S_ALLOW_NETWORK", raising=False)
+    monkeypatch.setattr(wsl, "is_wsl", lambda: False)
     egress.reset_grants()
     yield
     egress.reset_grants()
 
 
-def test_the_expected_cell_network_follows_platform_mode_and_team():
+def test_the_expected_cell_network_follows_platform_mode_and_team(monkeypatch):
+    from openai4s.security import wsl
+
     assert ep.expected_cell_network(_SEATBELT) == {
         "state": "proxy",
         "reason": "seatbelt_loopback_proxy",
     }
     assert ep.expected_cell_network(_BWRAP) == {
-        "state": "none",
-        "reason": "linux_private_netns",
+        "state": "proxy",
+        "reason": "bubblewrap_unix_socket_bridge",
     }
     assert ep.expected_cell_network(_RAW)["state"] == "open"
+    monkeypatch.setattr(wsl, "is_wsl", lambda: True)
+    assert ep.expected_cell_network(_BWRAP) == {
+        "state": "none",
+        "reason": "wsl_no_bridge",
+    }
+    assert web_networking_paragraph(_BWRAP) == WEB_NETWORK_HOST_ONLY
 
 
 def test_team_mode_and_off_mode_keep_cells_offline(monkeypatch):
@@ -95,7 +106,7 @@ def test_a_switched_off_category_is_not_named():
 @pytest.mark.parametrize(
     "posture, env",
     [
-        (_BWRAP, {}),
+        (_BWRAP, {"OPENAI4S_TEAM_MODE": "1"}),
         (_SEATBELT, {"OPENAI4S_TEAM_MODE": "1"}),
         (_SEATBELT, {"OPENAI4S_EGRESS": "off"}),
         (_SEATBELT, {"OPENAI4S_ALLOW_NETWORK": "0"}),
@@ -113,14 +124,17 @@ def test_raw_network_keeps_the_open_paragraph():
     assert web_networking_paragraph(_RAW) == WEB_NETWORK_OPEN
 
 
-def test_the_kernel_environment_note_agrees():
-    proxy = kernel_constraints_note(posture=dict(_SEATBELT))
-    assert "egress proxy" in proxy and "request_network_access" in proxy
-    assert "fail with a connection error" not in proxy
-    linux = kernel_constraints_note(posture=dict(_BWRAP))
-    assert "direct network blocked" in linux
-    assert "fail with a connection error" in linux
-    assert "egress proxy" not in linux
+def test_the_kernel_environment_note_agrees(monkeypatch):
+    for posture in (_SEATBELT, _BWRAP):
+        proxy = kernel_constraints_note(posture=dict(posture))
+        assert "egress proxy" in proxy and "request_network_access" in proxy
+        assert "fail with a connection error" not in proxy
+        assert web_networking_paragraph(posture) == web_network_proxy_paragraph()
+    monkeypatch.setenv("OPENAI4S_TEAM_MODE", "1")
+    team = kernel_constraints_note(posture=dict(_BWRAP))
+    assert "direct network blocked" in team
+    assert "fail with a connection error" in team
+    assert "egress proxy" not in team
 
 
 def test_the_composed_web_prompt_carries_the_proxy_paragraph_once():

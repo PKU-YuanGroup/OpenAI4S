@@ -312,7 +312,8 @@ _KERNEL_NETWORK_REASONS = frozenset(
         "network_disabled",
         "team_mode",
         "seatbelt_loopback_proxy",
-        "linux_private_netns",
+        "bubblewrap_unix_socket_bridge",
+        "wsl_no_bridge",
         "unsupported_backend",
     }
 )
@@ -837,10 +838,11 @@ def _resolved_egress() -> dict[str, str]:
 def _resolved_kernel_network() -> dict[str, str]:
     """G-76: whether Cells get allowlisted HTTP(S) through the egress proxy.
 
-    Configuration only, like ``_resolved_sandbox``: ``proxy`` (macOS
-    Seatbelt, single-user, egress mode not off), ``none`` with the reason
-    (Linux bubblewrap, team mode, egress off, network disabled) or ``open``
-    (no enforced sandbox, or raw network allowed). A running kernel's
+    Configuration only, like ``_resolved_sandbox``: ``proxy`` (Seatbelt, or
+    bubblewrap through its bridge; single-user, not WSL, egress mode not
+    off), ``none`` with the reason (team mode, WSL, egress off, network
+    disabled) or ``open`` (no enforced sandbox, or raw network allowed). A
+    running kernel's
     measured answer is its sandbox status's ``egress_proxy``.
     """
     from openai4s.security.egress_proxy import expected_cell_network

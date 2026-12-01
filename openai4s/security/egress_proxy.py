@@ -450,6 +450,11 @@ class ProxyLease:
 
         return f"http://{PROXY_USER}:{self.token}@127.0.0.1:{self.port}"
 
+    def unix_socket(self) -> str:
+        """The proxy's private unix socket (bound on first use)."""
+
+        return self.proxy.unix_socket()
+
     def frame_id(self) -> str | None:
         if self.scope is None:
             return None
@@ -494,6 +499,9 @@ class EgressProxy:
         self._thread: threading.Thread | None = None
         self._stopping = threading.Event()
         self.port = 0
+        self._unix_dir: str | None = None
+        #: The private unix socket a bubblewrap kernel's bridge relays to.
+        self.unix_path: str | None = None
 
     # -- lifecycle ---------------------------------------------------------- #
 
@@ -552,12 +560,52 @@ class EgressProxy:
             return [v4, v6]
         raise OSError(f"egress proxy could not bind loopback: {last_error}")
 
+    def unix_socket(self) -> str:
+        """Also serve on a private unix socket, and return its path.
+
+        A Linux kernel lives in a private network namespace whose loopback is
+        its own, so it cannot dial this proxy's TCP port. A path socket is a
+        file, not a network endpoint: it is reachable from inside that
+        namespace through the sandbox's read-only view of the host, and the
+        namespace stays private. The directory is 0700 and the socket 0600;
+        the same per-kernel token is still required on every connection.
+        """
+
+        self.start()
+        with self._lock:
+            if self.unix_path is not None:
+                return self.unix_path
+            import shutil
+            import tempfile
+
+            directory = tempfile.mkdtemp(prefix="openai4s-egress-")
+            path = os.path.join(directory, "proxy.sock")
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                listener.bind(path)
+                os.chmod(path, 0o600)
+                listener.listen(128)
+                listener.setblocking(False)
+                if self._selector is None:
+                    raise OSError("egress proxy is closed")
+                self._selector.register(listener, selectors.EVENT_READ)
+            except OSError:
+                listener.close()
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
+            self._listeners.append(listener)
+            self._unix_dir = directory
+            self.unix_path = path
+            return path
+
     def close(self) -> None:
         self._stopping.set()
         with self._lock:
             listeners, self._listeners = self._listeners, []
             selector, self._selector = self._selector, None
             self._leases.clear()
+            unix_dir, self._unix_dir = self._unix_dir, None
+            self.unix_path = None
         for listener in listeners:
             try:
                 listener.close()
@@ -568,6 +616,10 @@ class EgressProxy:
                 selector.close()
             except Exception:  # noqa: BLE001
                 pass
+        if unix_dir is not None:
+            import shutil
+
+            shutil.rmtree(unix_dir, ignore_errors=True)
 
     # -- leases ------------------------------------------------------------- #
 
@@ -987,7 +1039,8 @@ CELL_NETWORK_REASONS = frozenset(
         "network_disabled",
         "team_mode",
         "seatbelt_loopback_proxy",
-        "linux_private_netns",
+        "bubblewrap_unix_socket_bridge",
+        "wsl_no_bridge",
         "unsupported_backend",
     }
 )
@@ -1028,7 +1081,15 @@ def expected_cell_network(posture: Mapping[str, Any] | None = None) -> dict[str,
     if "seatbelt" in label:
         return {"state": "proxy", "reason": "seatbelt_loopback_proxy"}
     if "bubblewrap" in label:
-        return {"state": "none", "reason": "linux_private_netns"}
+        try:
+            from openai4s.security.wsl import is_wsl
+
+            wsl_host = bool(is_wsl())
+        except Exception:  # noqa: BLE001 - unknown is treated as WSL (no proxy)
+            wsl_host = True
+        if wsl_host:
+            return {"state": "none", "reason": "wsl_no_bridge"}
+        return {"state": "proxy", "reason": "bubblewrap_unix_socket_bridge"}
     return {"state": "none", "reason": "unsupported_backend"}
 
 

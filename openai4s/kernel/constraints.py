@@ -137,7 +137,8 @@ def kernel_constraints_note(
     sandboxed = posture["backend"] is not None and posture["mode"] != "off"
     if sandboxed and not posture["raw_network"] and _cell_network(posture) == "proxy":
         # G-76: raw network blocked, allowlisted HTTP(S) through the Host
-        # egress proxy (macOS Seatbelt, single-user, egress mode not off).
+        # egress proxy (Seatbelt directly, bubblewrap through its bridge;
+        # single-user, not WSL, egress mode not off).
         network = (
             f"- Network: Cells and host.bash run inside the OS sandbox "
             f"({posture['backend']}) with raw network blocked. HTTP(S) on ports "
