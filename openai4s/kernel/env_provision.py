@@ -77,6 +77,7 @@ ENV_FAILED = "failed"
 
 #: Stable failure codes; the UI words them, the detail stays technical.
 ERR_NO_TOOL = "no_tool"
+ERR_BOOTSTRAP = "bootstrap_failed"
 ERR_BUILD = "build_failed"
 ERR_SPEC = "spec_unavailable"
 ERR_INTERRUPTED = "interrupted"
@@ -217,6 +218,7 @@ def build_environment(
     *,
     tool: str | None = None,
     root_prefix: Path | None = None,
+    own_root: bool = False,
 ) -> dict[str, str]:
     """The environment the package manager runs with.
 
@@ -226,7 +228,8 @@ def build_environment(
     micromamba spelling), and a PyPI index becomes ``PIP_INDEX_URL`` for the
     specs' ``pip:`` sections. A micromamba with no root prefix of its own gets
     one inside the data directory, so it never creates or fills a root in the
-    person's home.
+    person's home; the micromamba OpenAI4S downloaded itself (``own_root``)
+    always uses that one, never a root the person's own tools keep.
     """
     env = {key: value for key, value in base.items() if key in _ENV_ALLOWLIST}
     chosen = network_settings(settings)
@@ -242,7 +245,10 @@ def build_environment(
     if index:
         env["PIP_INDEX_URL"] = index
     if tool is not None and tool_kind(tool) == "micromamba" and root_prefix:
-        env.setdefault("MAMBA_ROOT_PREFIX", str(root_prefix))
+        if own_root:
+            env["MAMBA_ROOT_PREFIX"] = str(root_prefix)
+        else:
+            env.setdefault("MAMBA_ROOT_PREFIX", str(root_prefix))
     # The build never asks a question, and conda must not stop to ask one.
     env["CONDA_ALWAYS_YES"] = "true"
     return env
@@ -299,6 +305,43 @@ def resolve_tool_on_path(provisioner: "Provisioner") -> tuple[str, str]:
     )
 
 
+def resolve_build_tool(provisioner: "Provisioner") -> tuple[str, str]:
+    """The package manager a build uses, and where it came from (G-18).
+
+    ``OPENAI4S_MICROMAMBA`` first (an operator's explicit binary), then a
+    conda-family tool on ``PATH``, then the checksum-pinned micromamba in
+    ``<data_dir>/bin`` -- downloaded and verified when it is not there yet,
+    unless ``OPENAI4S_NO_BOOTSTRAP=1``.
+    """
+    from openai4s.kernel import micromamba
+
+    try:
+        override = micromamba.override_path()
+    except micromamba.BootstrapError as exc:
+        raise ToolUnavailable(str(exc), code=exc.code) from exc
+    if override:
+        return override, "override"
+    tool = conda_tool_on_path()
+    if tool:
+        return tool, "path"
+    if micromamba.bootstrap_disabled():
+        raise ToolUnavailable(
+            "no conda, mamba or micromamba was found on PATH, and "
+            f"{micromamba.NO_BOOTSTRAP_ENV}=1 turns the micromamba download off",
+            code=micromamba.ERR_DISABLED,
+        )
+    proxy = network_settings(provisioner.settings).get(SETTING_PROXY)
+    try:
+        path = micromamba.ensure_micromamba(
+            provisioner.data_dir, proxy=proxy, log=provisioner._log
+        )
+    except micromamba.BootstrapError as exc:
+        provisioner._log(f"error: {exc}")
+        code = exc.code if exc.code == micromamba.ERR_CHECKSUM else ERR_BOOTSTRAP
+        raise ToolUnavailable(str(exc), code=code) from exc
+    return str(path), "bootstrap"
+
+
 class Provisioner:
     """The provisioning job for one data directory."""
 
@@ -317,7 +360,7 @@ class Provisioner:
         self.data_dir = Path(data_dir)
         self.home = self.data_dir / "env-provision"
         self.settings = settings
-        self._resolve_tool = resolve_tool or resolve_tool_on_path
+        self._resolve_tool = resolve_tool or resolve_build_tool
         self._verify = verify or _default_verify
         self._specs = specs
         self._popen = popen
@@ -646,6 +689,7 @@ class Provisioner:
             self.settings,
             tool=tool,
             root_prefix=self.data_dir / "micromamba",
+            own_root=source == "bootstrap",
         )
         store = EnvironmentStore(self.environments_root, runner=self._run)
         failures: list[tuple[str, str, list[str], str]] = []
@@ -871,5 +915,6 @@ __all__ = [
     "managed_generation_missing",
     "network_settings",
     "provisioner_for",
+    "resolve_build_tool",
     "shutdown_provisioning",
 ]

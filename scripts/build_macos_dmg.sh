@@ -409,7 +409,9 @@ OpenAI4S $VERSION — first launch on macOS
 4. The command line ships inside the app. To put it on your PATH:
      sudo ln -sf /Applications/OpenAI4S.app/Contents/Resources/runtime/bin/openai4s \\
        /usr/local/bin/openai4s
-   The R kernel is NOT bundled. To add it, install micromamba/mamba/conda, then:
+   The R kernel is NOT bundled. Build it in Settings → Compute ("Build managed R
+   environment"); with no conda tool installed, OpenAI4S downloads a micromamba
+   whose SHA-256 is pinned. Or, from the command line:
      openai4s setup
 
 5. $ARCH_NOTE The default Python science stack is bundled and works offline:

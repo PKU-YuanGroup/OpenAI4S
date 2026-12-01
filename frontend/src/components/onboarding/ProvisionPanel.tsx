@@ -79,6 +79,11 @@ export function ProvisionPanel({
           {headline}
         </div>
       ) : null}
+      {failed && status && status.error && !headline.includes(status.error) ? (
+        // A worded reason ("micromamba did not match its checksum") keeps the
+        // daemon's own detail beside it.
+        <div class="env-provision-what">{status.error}</div>
+      ) : null}
       {results.length ? (
         <ul class="env-provision-results">
           {results.map((line) => (
