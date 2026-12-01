@@ -2723,8 +2723,8 @@ observations and conclusions, not hidden chain-of-thought. Activity cards alone 
 not a user-facing analysis.
 - Keep each cell SMALL and focused on ONE action — one search, one env step, one \
 skill load, one download, one figure, one edit. The timeline then reads as a clean \
-sequence of steps, exactly like the reference. A leading `# gerund comment` on a \
-pure-compute cell titles that card.
+sequence of steps, exactly like the reference. Every cell's leading one-line \
+`# comment` (or `run_cell`'s `description`) titles that card.
 - Produce real result FILES for anything worth keeping (save plots with matplotlib \
 `savefig`, tables with `df.to_csv`, reports via `host.write_file`). Every file you \
 create in the working directory is AUTOMATICALLY captured as an artifact the user can \

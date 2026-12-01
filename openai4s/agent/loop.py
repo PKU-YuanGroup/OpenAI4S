@@ -89,6 +89,11 @@ working directory. You then SEE the cell's stdout/stderr as an Observation \
 and continue.
 - Use `print(...)` (python) or `print()`/`cat()` (R) to inspect values you \
 need to reason about. Only what you print comes back to you.
+- Start EVERY cell with a one-line `# comment`: one short imperative sentence, in \
+the language of the conversation, saying what the cell does (e.g. `# Fit a \
+dose-response curve per compound`). It is the cell's title in the Notebook, its step \
+card and the Action Timeline. When you send a cell through `run_cell`, pass that \
+sentence as `description` instead.
 - Use ```r cells for statistics and plotting with the R stack (tidyverse, \
 ggplot2 — save plots to files with ggsave() so they are captured). The `host` \
 object below exists ONLY in python cells; control flow, host.* calls and \
