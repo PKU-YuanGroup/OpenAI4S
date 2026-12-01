@@ -718,7 +718,8 @@ def seed_one(
             language=lang,
             artifacts=store.list_artifacts({"root_frame_id": frame_id}),
             cell_failures=failures,
-            trusted_delivery=bool(getattr(runner, "stage1_trusted_delivery", False)),
+            # A seeded example is not a turn's delivery: it links a file's
+            # saved version where there is one, else the file, in any posture.
         ),
     )
     return {
