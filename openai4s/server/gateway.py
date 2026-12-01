@@ -16836,6 +16836,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 path, redirect_to_base = base_path.strip(path, _base_path)
                 self.path = path + ("?" + parsed.query if parsed.query else "")
                 parsed = urlparse(self.path)
+                # G-10: of two same-name cookies, the one scoped to the base.
+                base_path.keep_scoped_cookies(self.headers)
             # Bind an id for this request before anything can fail, so even a
             # rejected request is traceable. A client-supplied id is honoured so
             # a caller can stitch its own trace to ours, but it is bounded and

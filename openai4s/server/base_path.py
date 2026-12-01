@@ -130,6 +130,51 @@ def scope_headers(headers: Mapping[str, str] | None, base: str) -> dict | None:
     return out
 
 
+def first_cookies(raw: str) -> str:
+    """``raw`` (a ``Cookie`` header) with only the first pair of each name.
+
+    A browser sends every cookie whose path covers the request, longer paths
+    first (RFC 6265 section 5.4), and ``SimpleCookie`` keeps the *last* pair
+    of a repeated name. So a stale ``os_token`` scoped to ``/`` -- left by an
+    earlier run at the root on this host, any port -- hid the fresh one
+    scoped to the base and every request under it answered 401. Keeping the
+    first pair means the cookie this deployment set wins; nothing is
+    accepted that was not presented, and a header without a repeated name is
+    returned unchanged.
+    """
+    seen: set[str] = set()
+    kept: list[str] = []
+    for part in raw.split(";"):
+        name = part.split("=", 1)[0].strip()
+        if name and name in seen:
+            continue
+        seen.add(name)
+        kept.append(part.strip())
+    if len(kept) == len(raw.split(";")):
+        return raw
+    return "; ".join(kept)
+
+
+def keep_scoped_cookies(headers: object) -> None:
+    """Rewrite a request's ``Cookie`` header in place with :func:`first_cookies`.
+
+    Called by the gateway only under a base path; at the root a browser holds
+    one cookie per name and path, so there is nothing to choose between.
+    """
+    getter = getattr(headers, "get", None)
+    raw = getter("Cookie") if callable(getter) else None
+    if not raw:
+        return
+    kept = first_cookies(str(raw))
+    if kept == raw:
+        return
+    replace = getattr(headers, "replace_header", None)
+    if callable(replace):
+        replace("Cookie", kept)
+    else:
+        headers["Cookie"] = kept  # type: ignore[index]
+
+
 def page(body: bytes, base: str) -> bytes:
     """A page the daemon serves (shell, login, replay, sign-in, Ketcher), for ``base``.
 
@@ -159,7 +204,9 @@ def page(body: bytes, base: str) -> bytes:
 __all__ = [
     "ENV",
     "META_NAME",
+    "first_cookies",
     "from_env",
+    "keep_scoped_cookies",
     "normalize",
     "page",
     "prefix_location",
