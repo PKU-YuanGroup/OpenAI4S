@@ -231,7 +231,7 @@
       "tests": "tests/test_retrieval_source.py,tests/test_retrieval_provenance.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "6381786fe20e6d1a8fda4c479c5feba21eb56aa3e3f79fd11462c86d3788a260"
+      "evidence_digest": "33dce28183b05b20d7e4b372c17e6a960c5161f9a85392d6bceb44b33be8a35d"
     },
     {
       "source": "R3",
