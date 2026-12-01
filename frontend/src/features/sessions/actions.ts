@@ -1,6 +1,7 @@
 /** Session title, menus, import/export, cancel. app.js:7411-7793 (share dialog: share.ts). */
 
 import { LANG, t } from "../../i18n";
+import { setSkillSaver } from "../messages/skillSuggestion";
 import { validateSessionArtifacts } from "../artifacts/validation";
 import { autoModeMenuItem, beginAutoModeStatusRead } from "../automode";
 import { environmentMenuItem } from "../notebook/envmenu";
@@ -203,6 +204,9 @@ export async function openSkillEditor(seed?: SkillSeed): Promise<void> {
   }
   nestedEditor.value = seed ? { kind: "skill", name: null, seed } : { kind: "skill", name: null };
 }
+
+// G-107: the chip under a reusable answer opens this same flow.
+setSkillSaver(() => void saveCurrentAsSkill());
 
 export async function saveCurrentAsSkill(): Promise<void> {
   if (!currentId.value) {

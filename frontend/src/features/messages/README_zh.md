@@ -53,6 +53,9 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | [`progress.test.ts`](progress.test.ts) | 每个整行模板中英互换后一致；参数（步骤数、语言、报错文本、缺失的包、拒绝原因）保留；能识别 SCI-35 之前的写法和 "Cell" 写法；实时片段保留前后空白；不指定语言时跟随界面语言；记账语句保留数字、版本号和文件名；单元结束语句的输出块原样保留；模型自己的文字（模板前后另有内容、中英混排）不被改动。 |
 | [`raf.ts`](raf.ts) | 共用 `requestAnimationFrame` / setTimeout 回退。 |
 | [`scroll.ts`](scroll.ts) | `down` / `updateJumpPill` 合并进一个 rAF；节流 scroll 监听，由 `bindMessageScroll` 在渲染后绑定。scroll 事件只测量并刷新跳转按钮，只有 `down()` 会滚动。只有读者向上滚动才会停止跟随；`ResizeObserver` 监视转录中的每一行和转录框本身，内容自行变高（图片加载、画廊填充、步骤卡展开）或转录框变矮（输入框变高、面板打开；M-12）时让跟随中的视图保持在底部。有待批准卡片不在视野内时，跳转按钮指向它（「待批准」，其 `data-i18n` 暂存起来，切换语言的重绘不会改回「最新」），点击把卡片带回视野。 |
+| [`skillSuggestion.css`](skillSuggestion.css) | G-107：可复用回答下方的“保存为技能”提示，有可见的键盘焦点。 |
+| [`skillSuggestion.test.ts`](skillSuggestion.test.ts) | 只有服务端给出的建议才显示提示；按钮打开已注册的“保存为技能”流程，自身不保存任何东西；实时情况下提示只加在最新回答下方一次。 |
+| [`skillSuggestion.ts`](skillSuggestion.ts) | G-107：`skill_suggestion` 已设置的回答下方的提示（存储的回合在 `list.ts`，实时的 `skill_suggestion` 事件在 `handlers.ts`）；按钮运行 `sessions/actions.ts` 注册的“保存为技能”流程（`setSkillSaver`）。功能内文案。 |
 | [`scroll.test.ts`](scroll.test.ts) | scroll 事件从不滚动（位于 80px 容差内的读者不会被拉回底部）；`down()` 只在跟随时滚动；`down(true)` 与跳转按钮总会跳到底部；内容自行变高不会停止跟随（只有向上滚动会），变高的行或变矮的转录框让跟随中的视图留在底部（M-12）。 |
 | [`stepGroup.ts`](stepGroup.ts) | G-54：回合里连续三张及以上的卡片（单元与步骤；中间只有空正文块或只含服务器进度语句的正文块）归到一行摘要下，例如“运行了 13 个单元、检索 2 次 · 共 15 步 · 1 步失败”（按种类计数，最多列出最常见的三种，单独列出失败与被拒绝的步骤；功能内文案）。摘要行是带 `aria-expanded` 与 `aria-controls` 的 `<button>` 展开控件；收起时成员原地隐藏（`.sg-hidden`），不移动位置，其他按回合查找卡片的逻辑不受影响。运行中的卡片始终可见；计划卡、审阅卡、待处理的批准和模型自己的文字从不归组，分组也不会包含最后一张卡片之后的块。`regroupTurn` 幂等，在放入卡片（`turnGroup.ts`）和卡片状态变化（`cardState.ts`、`send/step.ts`）时运行；`noteProse` 在实时与重开时标记只含进度语句的正文块。 |
 | [`stepGroup.test.ts`](stepGroup.test.ts) | G-54：跨空正文和进度正文的三张及以上卡片成组，两张不成组，模型文字会断开分组，包含第一张卡片前的进度说明而不包含最后一张之后的内容；摘要按种类计数、最多列三种、单独列出失败与被拒绝的步骤，两种语言。 |

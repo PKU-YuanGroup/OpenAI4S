@@ -336,6 +336,15 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "corrected file saved), did not reproduce, or is unresolved."
             ),
         },
+        "reusable": {
+            "type": "boolean",
+            "description": (
+                "Optional: true when this work would be worth rerunning on "
+                "similar inputs (same layout, same pipeline); the user is "
+                "then offered to save it as a Skill. Nothing is saved for "
+                "them."
+            ),
+        },
         "task_status": {
             "type": "string",
             "enum": ["completed", "partial", "blocked", "failed"],

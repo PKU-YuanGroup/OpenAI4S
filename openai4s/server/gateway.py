@@ -282,6 +282,8 @@ from openai4s.server.share_projection import ShareProjectionBuilder
 from openai4s.server.share_router import ShareRouter
 from openai4s.server.share_service import ShareConflict, ShareService
 from openai4s.server.skill_sidecars import GenerationSidecarRecorder
+from openai4s.server.skill_suggestion import decide as decide_skill_suggestion
+from openai4s.server.skill_suggestion import stored as _skill_suggestion_stored
 from openai4s.server.skills import SKILL_FAILURE_STATUS, SkillCustomizationService
 from openai4s.server.titles import SessionTitleService
 from openai4s.server.trusted_capture import (
@@ -10565,6 +10567,46 @@ class SessionRunner:
             mode=mode,
         )
 
+    def _offer_skill_suggestion(
+        self,
+        st: SessionState,
+        emit,
+        published: Mapping[str, Any],
+        assistant_visible: list,
+        cell_count_before: int,
+        *,
+        had_inputs: bool,
+    ) -> None:
+        """G-107: mark a reusable turn's final answer with ``skill_suggestion``.
+
+        Stored on the answer's row (now, when delivery already wrote it;
+        otherwise on its block, written at the turn boundary) and streamed as
+        a ``skill_suggestion`` event, so the chip is there live and on reload.
+        """
+
+        suggestion = decide_skill_suggestion(
+            st.last_engine_completion or getattr(st.dispatcher, "last_output", None),
+            self.store.list_cells(st.root_frame_id)[cell_count_before:],
+            had_inputs=had_inputs,
+        )
+        if suggestion is None:
+            return
+        message_id = published.get("message_id")
+        if message_id:
+            self.store.update_message_metadata(
+                str(message_id), {"skill_suggestion": suggestion}
+            )
+        elif assistant_visible:
+            assistant_visible[-1]["skill_suggestion"] = suggestion
+        emit(
+            {
+                "type": "skill_suggestion",
+                "frame_id": st.root_frame_id,
+                **({"message_id": message_id} if message_id else {}),
+                **suggestion,
+            }
+        )
+
     def _queue_review_followup(
         self, st: SessionState, emit, review: Any, user_text: str
     ) -> None:
@@ -12147,6 +12189,19 @@ class SessionRunner:
                             delivered_at=delivered_at,
                             language=response_language(user_text),
                         )
+                        if published["ok"]:
+                            # G-107: a reusable turn offers "Save as skill".
+                            self._best_effort(
+                                "skill_suggestion",
+                                lambda: self._offer_skill_suggestion(
+                                    st,
+                                    emit,
+                                    published,
+                                    assistant_visible,
+                                    cell_count_before,
+                                    had_inputs=bool(attachments),
+                                ),
+                            )
                         if not published["ok"]:
                             status = "failed"
                             failure_meta["code"] = str(published["code"])
@@ -12540,7 +12595,14 @@ class SessionRunner:
                     content=blk["text"],
                     frame_id=root_frame_id,
                     created_at=blk.get("at"),
-                    metadata=provisional_metadata,
+                    metadata=(
+                        {
+                            **(provisional_metadata or {}),
+                            "skill_suggestion": blk["skill_suggestion"],
+                        }
+                        if blk.get("skill_suggestion")
+                        else provisional_metadata
+                    ),
                 )
             # A friendly error, a cancel note, or an empty-turn placeholder is not
             # one of the prose blocks — persist it as a trailing assistant message
@@ -19022,6 +19084,12 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             **(
                                 {"memories": memory_budget.message_memories(mm)}
                                 if memory_budget.message_memories(mm)
+                                else {}
+                            ),
+                            # G-107: a reusable answer offers "Save as skill".
+                            **(
+                                {"skill_suggestion": _skill_suggestion_stored(mm)}
+                                if _skill_suggestion_stored(mm)
                                 else {}
                             ),
                             # G-103: a turn that answered review findings.
