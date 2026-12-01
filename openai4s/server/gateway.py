@@ -6373,6 +6373,11 @@ class SessionRunner:
         st.memories_applied = []
         try:
             if memory_prefs.memory_enabled(self.store):  # G-125: on by default
+                # G-126: when to read memory (`memory_search`) and when to
+                # write it (`host.remember`), said whether or not any exist.
+                from openai4s.host.memory import PROMPT_GUIDANCE
+
+                ctx += "\n\n" + PROMPT_GUIDANCE
                 # This session's project plus the global tier it inherits, and
                 # never every project. `or "all"` here meant a session with a
                 # falsy project_id seeded its system prompt with the whole

@@ -3967,6 +3967,15 @@ class HostDispatcher:
             return {"error": f"remember: {error}"}
         return {"ok": True, "memory_id": rec["memory_id"]}
 
+    def _m_memory_search(self, spec: dict) -> dict:
+        """G-126: the session's memories matching a topic (``host/memory.py``)."""
+        from openai4s.host import memory as memory_service
+
+        spec = spec if isinstance(spec, dict) else {}
+        return memory_service.search(
+            self.store, self.frame_id, spec.get("query", ""), spec.get("limit")
+        )
+
     def _compute_available(self) -> bool:
         """True when at least one remote-compute provider is discoverable —
         gates whether the worker attaches host.compute at all."""

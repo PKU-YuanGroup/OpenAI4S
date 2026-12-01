@@ -203,7 +203,7 @@ _ALIASES: dict[str, frozenset[str]] = {
             "credentials_set",
         }
     ),
-    "memory": frozenset({"remember"}),
+    "memory": frozenset({"remember", "memory_search"}),
     "dynamic": frozenset(
         {
             "dynamic_tool_define",

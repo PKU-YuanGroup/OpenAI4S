@@ -827,6 +827,29 @@
     }
   },
   {
+    "description": "Search the user's long-term memory (preferences, facts about their work, project conventions) for a topic, e.g. 'plot style' or 'survival analysis'. Use it at the start of a task whose conventions the user may have stated before, before asking them again. Returns at most 10 short entries from this project and the global tier.",
+    "name": "memory_search",
+    "parameters": {
+      "properties": {
+        "limit": {
+          "description": "At most this many entries (default 10).",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Words to look for; every word must match.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
     "description": "List or search versioned artifacts and their metadata.",
     "name": "list_artifacts",
     "parameters": {
