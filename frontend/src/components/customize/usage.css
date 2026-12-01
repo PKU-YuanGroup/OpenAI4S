@@ -118,3 +118,25 @@
   gap: 8px;
   margin-top: 8px;
 }
+/* G-97: Settings -> Licensing (reuses the Usage page's tables). */
+.lic-intent {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+.lic-choice {
+  display: block;
+  margin: 4px 0;
+  font-size: 13px;
+  color: var(--text-200);
+}
+.lic-choice input:focus-visible {
+  outline: 2px solid var(--text-000);
+  outline-offset: 2px;
+}
+.lic-skills {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--text-200);
+}

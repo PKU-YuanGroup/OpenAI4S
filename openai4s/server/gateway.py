@@ -127,6 +127,7 @@ from openai4s.server import (
     governance_routes,
     kernel_monitor_routes,
     kernel_routes,
+    licensing_routes,
     local_auth,
     memory_routes,
     mhs_lab_routes,
@@ -18104,6 +18105,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # G-94: one list of the stored credentials.
             if credentials_routes.handle(self, method, sub, store=store, cfg=cfg):
+                return
+            # G-97: use intent, licence-restricted skills, third-party notices.
+            if licensing_routes.handle(self, method, sub, store=store, cfg=cfg):
                 return
             # One-click managed Python/R environments (G-16).
             if env_provision_routes.handle(self, method, sub, q, store=store, cfg=cfg):

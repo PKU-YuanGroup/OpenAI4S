@@ -12,6 +12,7 @@ Per-lane domain modules. F-08 adds the pure-function kernels; later items add `c
 | [`csv/`](csv/) | RFC-4180-ish CSV/TSV parser. Converges parseDelimited / csvFields / parseTable. |
 | [`credentials/`](credentials/) | G-94 Settings -> Credentials: one list of every stored credential and where it is managed; the page's own entries are saved write-only. |
 | [`customize/`](customize/) | F-19 Customize tab state machine, timer lease, API client, vendor helpers. |
+| [`licensing/`](licensing/) | G-97 Settings -> Licensing: intended use, commercial-use-restricted skills with a licence confirmation, third-party licences. |
 | [`md/`](md/) | renderMd / mdInline / esc chain and the unified mdHighlight scanner. |
 | [`messages/`](messages/) | F-10 message stream: framed history, dual-node markdown, StreamingPre, rAF scroll. |
 | [`scrub/`](scrub/) | publicText credential redaction. |

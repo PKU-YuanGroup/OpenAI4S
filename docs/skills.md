@@ -129,6 +129,22 @@ nothing. `OPENAI4S_EXPERIMENTAL_JUDGMENT=0` is the kill switch.
 
 GPU/model Skills (`requirements: [gpu]`) run their heavy step on a remote GPU through [`host.compute`](compute.md); everything else runs directly in the kernel.
 
+### Commercial-use restrictions (G-97)
+
+A Skill whose model weights or data are licensed for non-commercial use only
+says so in its frontmatter:
+
+```yaml
+commercial_use: restricted
+commercial_use_note: The model weights are released for non-commercial research only.
+```
+
+Loading it then always carries a `license_notice`. When Settings → Licensing
+records the intended use as commercial, the Skill is not loaded until someone
+confirms there that they hold a licence allowing that use. No bundled Skill
+declares a restriction today; the field is for Skills you import or write, and
+for bundled ones whose upstream terms call for it.
+
 ### Network manifest
 
 A Skill declares its network in frontmatter (`capabilities.network.mode`: `none`,

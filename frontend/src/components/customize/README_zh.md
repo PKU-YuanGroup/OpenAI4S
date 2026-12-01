@@ -28,6 +28,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`DiagnosticsTab.tsx`](DiagnosticsTab.tsx) | 被动安全姿态、显式检查、脱敏支持包下载。位于「诊断与更新」页，在更新一行上方。安全姿态按 `security.resolved` 用文字说明（沙箱模式、后端与自检、网络出口、凭证存储），原始环境变量放在次要的一行（SET-3）。 |
 | [`DiagnosticsTab.test.tsx`](DiagnosticsTab.test.tsx) | 页面加载只发一次 status GET；检查与下载包要等点击；请求 id 在纯 http 下也能复制，没复制成功时如实提示。中英文的已解析安全姿态行，以及其下的环境变量行。 |
 | [`MemoryTab.tsx`](MemoryTab.tsx) | Memory 开关 / 添加 / 编辑 / 删除，作用域显式发送。团队成员看到的开关是锁定的并写明原因，也没有「所有项目」作用域。 类型按名称列出并附一句用途说明，上下文一行说明新会话会带上什么（M-81）。 G-125：自动记忆开关及每日额度说明、对已加载记忆的搜索框、每行的来源标签（你 / 智能体 / 自动），以及带页面内确认的“全部清空”——确认里写明删除多少条且无法撤销。 |
+| [`LicensingTab.tsx`](LicensingTab.tsx) | G-97：设置 → 许可（`GET/PUT /licensing`）：三个单选项表示用途，受限技能各有一个「我持有许可」确认，以及第三方许可表。每个读者都能查看，团队成员不可修改。`LicensingBody` 为测试而导出。 |
 | [`MemoryTab.test.tsx`](MemoryTab.test.tsx) | 首次读取同时请求四项数据；写入进行中无论按几次保存，只添加一条记忆。 G-125：首次读取时也会请求自动记忆开关。 |
 | [`ModelsTab.tsx`](ModelsTab.tsx) | 添加表单的「模型」输入框可以用「获取模型列表」（`POST /model-profiles/discover`，与向导同一个列表）给出候选，也仍可填写任意 id。配置档、本机扫描、probe、capability-receipt badge。没有激活的配置档时，把 `GET /config/llm` 的在用模型（环境变量或已保存设置）显示为当前行。团队成员只能查看列表（没有添加表单、key 输入框、服务商面板、本机扫描和行内操作，也不显示接口地址），并会看到自己的 key 该放在哪里。 |
 | [`ModelPrices.tsx`](ModelPrices.tsx) | G-129：「设置 → 模型」末尾的价格编辑器（团队成员看不到）：一个货币，然后每个模型 id 一行（候选来自该读者调用过的模型），填写每百万新输入、缓存输入和输出 token 的价格；缓存输入可留空（按新输入价格）。不预先填入任何价格。用 `PUT /usage/prices` 保存，只用于「用量」页的估算。 |
@@ -65,7 +66,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`hooks.ts`](hooks.ts) | `useTabRead`：tab 的读取，挂载时读一次，写入后经 `refreshCustTab` 原地重读；只有最新一次读取生效，第一次读取结算面板的加载状态。`useOptimistic` / `useOptimisticToggle`：绑定某项服务端设置的控件，在 tab 第一次读取落地前（`null`）保持禁用；点击后立即变化，同一时间只允许一次写入，写入失败时回到服务端确认过的值；调用方没有提供失败处理时会说明失败（`toast.failed`）。 |
 | [`index.ts`](index.ts) | 再导出 `Customize`。 |
 | [`ui.tsx`](ui.tsx) | 共用的 `Hdr` / `CustRow` / `Seg` / `Toggle`（`role="switch"` 并带 `aria-checked`）/ `Pill`，以及 `ActionStatus`：始终挂载的 live region，把操作结果显示在控件旁，而不是弹窗后面的会话状态行（SCI-04）。 |
-| [`usage.css`](usage.css) | G-128：用量页的时间范围切换、合计和表格；较宽的表只在自己的框里横向滚动，页面本身不会。 |
+| [`usage.css`](usage.css) | G-128：用量页的时间范围切换、合计和表格；较宽的表只在自己的框里横向滚动，页面本身不会。 G-97：也包括许可页的用途选项组和受限技能列表。 |
 | [`UsageTab.tsx`](UsageTab.tsx) | G-128：设置 → 用量（`GET /usage`）：7 天 / 30 天切换、合计，以及按天、按会话（点会话名可打开仍存在的会话）、按模型各一张表，每张都有调用次数、新输入、缓存输入和输出。数据来自服务器已存的每次调用用量；团队模式下只含读者自己的会话。每个读者都能看到。`UsageBody` 为测试而导出。 G-130：合计中加入「来自缓存的输入」（`cacheShare`，缓存部分占全部输入的比例），并用脚注说明缓存输入如何计数和计费。 G-129：填了价格后，合计和每张表都增加「估算费用」（按所选货币），并注明这是估算、有多少次调用无法定价；没有价格时用一句话说明在哪里填写。 |
 | [`use-timer-lease.ts`](use-timer-lease.ts) | 绑 unmount 的 `useTimerLease` / `useAlive`。 |
 | [`ExperimentsTab.tsx`](ExperimentsTab.tsx) | 「实验功能」页的语义判断区块：披露确认、能力开关、TypeSafe key、连接测试。 |

@@ -1,0 +1,232 @@
+"""G-97: use intent, licence-restricted skills, and the third-party notices.
+
+* **Use intent** (`use_intent` setting): ``non_commercial``, ``commercial``,
+  or unset. It does not change what OpenAI4S itself may do; it decides how a
+  skill whose model or data licence restricts commercial use is offered.
+* **Restricted skills** declare it in their SKILL.md frontmatter::
+
+      commercial_use: restricted
+      commercial_use_note: Model weights are released for non-commercial research only.
+
+  Loading one always carries a ``license_notice``. With the intent set to
+  commercial it is refused until someone confirms on Settings -> Licensing
+  that they hold a licence allowing it (`licensing_confirmed_skills`).
+  Today no bundled skill declares a restriction; the field is for skills a
+  user imports or writes, and for bundled ones as their upstream terms say.
+* **Third-party notices** are read from what ships: the vendored web
+  components, the frontend's runtime packages, and the licence and upstream
+  metadata of bundled skills and the bioSkills collection.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Iterable
+
+INTENT_SETTING = "use_intent"
+CONFIRMED_SETTING = "licensing_confirmed_skills"
+INTENTS = ("non_commercial", "commercial")
+
+_ROOT = Path(__file__).resolve().parent
+_WEBUI_VENDOR = _ROOT / "server" / "webui" / "vendor"
+
+
+def use_intent(store: Any) -> str:
+    value = str(store.get_setting(INTENT_SETTING) or "")
+    return value if value in INTENTS else ""
+
+
+def set_use_intent(store: Any, value: Any) -> str:
+    text = str(value or "")
+    if text and text not in INTENTS:
+        raise ValueError("use_intent must be non_commercial, commercial or empty")
+    if text:
+        store.set_setting(INTENT_SETTING, text)
+    else:
+        store.delete_setting(INTENT_SETTING)
+    return text
+
+
+def confirmed_skills(store: Any) -> list[str]:
+    raw = store.get_setting(CONFIRMED_SETTING)
+    try:
+        names = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        names = []
+    return sorted({n for n in names if isinstance(n, str) and n})
+
+
+def set_confirmed(store: Any, name: Any, confirmed: Any) -> list[str]:
+    skill = str(name or "").strip()
+    if not skill or len(skill) > 200 or not isinstance(confirmed, bool):
+        raise ValueError("confirm needs a skill name and confirmed true or false")
+    names = set(confirmed_skills(store))
+    (names.add if confirmed else names.discard)(skill)
+    store.set_setting(CONFIRMED_SETTING, json.dumps(sorted(names)))
+    return sorted(names)
+
+
+def _frontmatter(text: str) -> dict[str, str]:
+    """The flat ``key: value`` lines of a SKILL.md frontmatter block."""
+    match = re.match(r"\A---\s*\n(.*?)\n---\s*(\n|\Z)", text, re.S)
+    if not match:
+        return {}
+    out: dict[str, str] = {}
+    for line in match.group(1).splitlines():
+        found = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
+        if found:
+            out[found.group(1)] = found.group(2).strip().strip("'\"")
+    return out
+
+
+def skill_restriction(skill_root: Path) -> dict[str, str] | None:
+    """The skill's declared commercial-use restriction, or None."""
+    try:
+        meta = _frontmatter((Path(skill_root) / "SKILL.md").read_text("utf-8"))
+    except OSError:
+        return None
+    if meta.get("commercial_use", "").lower() != "restricted":
+        return None
+    return {
+        "note": meta.get("commercial_use_note")
+        or "Its model or data licence restricts commercial use.",
+        "license": meta.get("license", ""),
+    }
+
+
+def restricted_skills(skill_roots: Iterable[Path]) -> list[dict[str, str]]:
+    rows = []
+    for root in skill_roots:
+        restriction = skill_restriction(root)
+        if restriction:
+            rows.append({"name": Path(root).name, **restriction})
+    return sorted(rows, key=lambda row: row["name"])
+
+
+def gate(store: Any, name: str, skill_root: Path) -> dict[str, Any] | None:
+    """What loading this skill adds or refuses under the use intent.
+
+    None for an unrestricted skill; ``{"license_notice": ...}`` to attach to
+    the load; ``{"error": ...}`` when the intent is commercial and nobody
+    confirmed a licence for it.
+    """
+    restriction = skill_restriction(skill_root)
+    if restriction is None:
+        return None
+    notice = (
+        f"Licence notice for {name}: {restriction['note']} "
+        "Settings -> Licensing records the intended use."
+    )
+    if use_intent(store) == "commercial" and name not in confirmed_skills(store):
+        return {
+            "error": notice
+            + " The use intent is commercial and no one has confirmed a licence "
+            "that allows this use, so the skill was not loaded. Tell the user; "
+            "they can confirm it in Settings -> Licensing."
+        }
+    return {"license_notice": notice}
+
+
+# --- third-party notices ------------------------------------------------------
+
+#: Components vendored into the web UI. Their versions and licence files are
+#: read from the shipped tree where it carries them.
+_VENDORED = (
+    {
+        "name": "3Dmol.js",
+        "license": "BSD-3-Clause",
+        "path": "3Dmol-min.js",
+        "used_for": "molecule viewer",
+    },
+    {
+        "name": "Ketcher",
+        "license": "Apache-2.0",
+        "path": "ketcher",
+        "used_for": "structure editor",
+    },
+)
+#: The workbench's runtime packages (bundled into the committed build).
+_FRONTEND = (
+    {"name": "Preact", "license": "MIT", "used_for": "workbench UI"},
+    {"name": "@preact/signals", "license": "MIT", "used_for": "workbench UI"},
+    {"name": "KaTeX", "license": "MIT", "used_for": "math in Markdown files"},
+)
+
+
+def _first_line(path: Path) -> str:
+    try:
+        for line in path.read_text("utf-8", errors="replace").splitlines():
+            if line.strip():
+                return line.strip()[:120]
+    except OSError:
+        return ""
+    return ""
+
+
+def third_party(skills_dir: Path | str | None = None) -> list[dict[str, Any]]:
+    """Every third-party component this build ships, with its licence."""
+
+    rows: list[dict[str, Any]] = []
+    for item in _VENDORED:
+        target = _WEBUI_VENDOR / item["path"]
+        if not target.exists():
+            continue
+        version = ""
+        if target.is_dir():
+            version = _first_line(target / "VERSION")
+        rows.append({**item, "kind": "web", "version": version})
+    rows.extend({**item, "kind": "web", "version": ""} for item in _FRONTEND)
+    if skills_dir:
+        base = Path(skills_dir)
+        for root in sorted(p for p in base.iterdir() if p.is_dir()):
+            licence_file = root / "LICENSE"
+            upstream = root / "UPSTREAM.json"
+            manifest = root / "MANIFEST.json"
+            if not (licence_file.exists() or upstream.exists() or manifest.exists()):
+                continue
+            source = ""
+            for meta_path in (upstream, manifest):
+                try:
+                    meta = json.loads(meta_path.read_text("utf-8"))
+                except (OSError, ValueError):
+                    continue
+                origin = meta.get("upstream") if isinstance(meta, dict) else None
+                origin = origin if isinstance(origin, dict) else meta
+                if isinstance(origin, dict):
+                    repo = (
+                        origin.get("repository")
+                        or origin.get("repo")
+                        or origin.get("url")
+                    )
+                    commit = origin.get("commit") or origin.get("revision") or ""
+                    if repo:
+                        source = f"{repo}@{str(commit)[:12]}" if commit else str(repo)
+                        break
+            rows.append(
+                {
+                    "name": root.name,
+                    "kind": "skill",
+                    "license": (
+                        _first_line(licence_file) if licence_file.exists() else ""
+                    ),
+                    "source": source,
+                    "used_for": "bundled skill",
+                    "version": "",
+                }
+            )
+    return rows
+
+
+__all__ = [
+    "INTENTS",
+    "confirmed_skills",
+    "gate",
+    "restricted_skills",
+    "set_confirmed",
+    "set_use_intent",
+    "skill_restriction",
+    "third_party",
+    "use_intent",
+]

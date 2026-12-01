@@ -37,6 +37,7 @@ describe("F-19 tab state machine", () => {
       "usage", // G-128
       "credentials", // G-94
       "storage",
+      "licensing", // G-97
       "experiments",
       "diagnostics",
     ]);
