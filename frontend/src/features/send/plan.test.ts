@@ -340,3 +340,26 @@ describe("the plan's scope and risks (G-66)", () => {
     expect(byClass(lastCard(), "pc-scope")).toHaveLength(0);
   });
 });
+
+describe("steps that run in parallel (G-65)", () => {
+  beforeEach(() => {
+    (fake.host as unknown as FakeNode).children = [];
+    currentId.value = "f-plan";
+  });
+
+  it("sit side by side in a box that says how many agents run them", () => {
+    const p = plan(["completed", "in_progress", "in_progress", "pending", "pending"]);
+    const groups = [undefined, "g1", "g1", "g1", undefined];
+    p.steps.forEach((step, index) => {
+      if (groups[index]) (step as Record<string, unknown>).parallel_group = groups[index];
+    });
+    renderPlanCard(p, "executing");
+    const card = lastCard();
+    const boxes = byClass(card, "pc-par");
+    expect(boxes).toHaveLength(1);
+    expect(one(boxes[0]!, "pc-par-h").textContent).toBe("Runs in parallel · 3 agents");
+    expect(byClass(boxes[0]!, "pc-step").map((row) => row.dataset.stepId)).toEqual(["s2", "s3", "s4"]);
+    // Every step is still a row, in plan order.
+    expect(byClass(card, "pc-step").map((row) => row.dataset.stepId)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
+  });
+});

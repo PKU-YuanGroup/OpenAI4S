@@ -67,12 +67,14 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
     "plan.status.unconfirmed": "执行已结束（{0}/{1}），{2} 个步骤开始后未确认完成",
     "plan.step.unconfirmed": "已开始，未确认完成",
     "plan.scope.title": "范围与风险",
+    "plan.parallel": "并行运行 · {0} 个智能体",
   },
   en: {
     "plan.eyebrow.unconfirmed": "PLAN ENDED — STEPS NOT CONFIRMED",
     "plan.status.unconfirmed": "Execution ended ({0}/{1}); {2} started step(s) not confirmed",
     "plan.step.unconfirmed": "Started, not confirmed",
     "plan.scope.title": "Scope and risks",
+    "plan.parallel": "Runs in parallel · {0} agents",
   },
 };
 
@@ -158,6 +160,8 @@ type PlanStep = {
   deliverables?: unknown[];
   /** G-63: one line on what the step found, shown under it. */
   result?: string;
+  /** G-65: steps sharing a group run side by side (a delegation annotation). */
+  parallel_group?: string;
 };
 
 type Plan = {
@@ -216,6 +220,29 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
   }
   card.appendChild(head);
   const steps = el("div", "pc-steps");
+  // G-65: consecutive steps of one parallel group sit side by side in a box
+  // that says so; `.pc-step` rows keep their ids for live progress.
+  let group: { key: string; row: HTMLElement; head: HTMLElement; n: number } | null = null;
+  const place = (row: HTMLElement, key: string): void => {
+    if (!key) {
+      group = null;
+      steps.appendChild(row);
+      return;
+    }
+    if (!group || group.key !== key) {
+      const box = el("div", "pc-par");
+      box.dataset.parallelGroup = key;
+      const head = el("div", "pc-par-h");
+      const lane = el("div", "pc-par-row");
+      box.appendChild(head);
+      box.appendChild(lane);
+      steps.appendChild(box);
+      group = { key, row: lane, head, n: 0 };
+    }
+    group.row.appendChild(row);
+    group.n += 1;
+    group.head.textContent = planT("plan.parallel", group.n);
+  };
   (p.steps || []).forEach((s, i) => {
     const sid = s.id || "s" + (i + 1);
     const view = planStepView(s.status, st);
@@ -242,7 +269,7 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
       body.appendChild(chips);
     }
     row.appendChild(body);
-    steps.appendChild(row);
+    place(row, typeof s.parallel_group === "string" ? s.parallel_group : "");
   });
   card.appendChild(steps);
   const scope = planScopeSection(p);

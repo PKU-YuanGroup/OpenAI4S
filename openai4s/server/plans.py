@@ -82,12 +82,17 @@ PLAN_DRAFT_SUPPLEMENT = {
         "covers and does not, and the uncertainties that limit its "
         "conclusions -- for example the Monte-Carlo standard error the number "
         "of replicates allows, sample-size or power caveats, assumptions a "
-        "result depends on -- wherever they matter."
+        "result depends on -- wherever they matter. Steps that sub-agents "
+        'will run at the same time share a "parallel_group" label (e.g. '
+        '"g1"); it marks what to delegate together and does not change how '
+        "the plan executes."
     ),
     "zh": (
         '另外在 JSON 中加入 "scope_and_risks" 字符串：说明计划覆盖什么、不覆盖什么，'
         "以及限制结论的不确定性——例如重复次数所对应的蒙特卡洛标准误、样本量或检验效能"
         "方面的保留、结果所依赖的假设——凡是会影响结论的都写上。"
+        '由子智能体同时运行的步骤，请标上相同的 "parallel_group"（如 "g1"）；'
+        "它只标明哪些步骤一起委派，不改变计划的执行方式。"
     ),
 }
 
@@ -417,8 +422,21 @@ class PlanService:
     @staticmethod
     def _step_lines(steps: list[dict[str, Any]], zh: bool) -> list[str]:
         lines = []
+        groups = {
+            str(step.get("parallel_group"))
+            for step in steps
+            if isinstance(step, dict) and step.get("parallel_group")
+        }
         for index, step in enumerate(steps):
             step_id = step.get("id") or ("s" + str(index + 1))
+            group = step.get("parallel_group")
+            if group:
+                # G-65: steps of one group are delegated together.
+                step_id = (
+                    f"{step_id}（并行组 {group}）"
+                    if zh
+                    else f"{step_id} (parallel {group})"
+                )
             if zh:
                 deliverables = (
                     "、".join(step.get("deliverables") or []) or "（无指定文件）"
@@ -435,6 +453,13 @@ class PlanService:
                     f"- [{step_id}] {step.get('title', '')}: {step.get('detail', '')}"
                     f"  → deliverables: {deliverables}"
                 )
+        if groups:
+            lines.append(
+                "（同一并行组的步骤可以在一次 host.delegate 列表调用中同时交给子智能体。）"
+                if zh
+                else "(Steps of one parallel group can go to sub-agents together, in "
+                "one host.delegate list call.)"
+            )
         return lines
 
     def execution_seed(self, plan: dict[str, Any]) -> str:
@@ -1052,6 +1077,13 @@ def normalize_plan(
             )
             if isinstance(deliverables, str):
                 deliverables = [deliverables]
+            # G-65: an annotation for delegation; execution does not change.
+            group = step.get("parallel_group") or step.get("parallel")
+            group = (
+                str(group).strip()[:40]
+                if isinstance(group, (str, int)) and not isinstance(group, bool)
+                else ""
+            )
             step_id = str(step.get("id") or f"s{index + 1}")
             if step_id == PLAN_META_KEY:
                 step_id = f"s{index + 1}"
@@ -1076,6 +1108,7 @@ def normalize_plan(
                     "deliverables": [
                         str(deliverable) for deliverable in deliverables if deliverable
                     ],
+                    **({"parallel_group": group} if group else {}),
                 }
             )
     if not steps:

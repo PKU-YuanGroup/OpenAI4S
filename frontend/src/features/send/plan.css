@@ -19,3 +19,10 @@
 .pc-scope{padding:11px 18px;border-top:.5px solid var(--border);background:var(--bg-100)}
 .pc-scope-h{font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--text-300)}
 .pc-scope-t{margin-top:4px;font-size:12.5px;line-height:1.5;color:var(--text-200);white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* G-65: steps of one parallel group, side by side (wrapping on narrow screens) */
+.pc-par{border-bottom:.5px solid var(--border)}
+.pc-par:last-child{border-bottom:0}
+.pc-par-h{padding:8px 18px 0;font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--accent)}
+.pc-par-row{display:flex;flex-wrap:wrap;min-width:0}
+.pc-par-row>.pc-step{flex:1 1 200px;min-width:0;border-bottom:0}
