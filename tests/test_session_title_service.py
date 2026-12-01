@@ -87,7 +87,8 @@ def test_summarize_late_binds_chat_and_preserves_prompt_contract(monkeypatch):
     assert used_cfg is cfg
     assert messages[1] == {"role": "user", "content": "study protein folding"}
     assert "at most 16 characters" in messages[0]["content"]
-    assert kwargs == {"max_tokens": 64, "temperature": 0.3}
+    # Room for a reasoning model to think first (G-33); it was 64.
+    assert kwargs == {"max_tokens": 1024, "temperature": 0.3}
 
 
 @pytest.mark.parametrize("finish_reason", ["length", "LENGTH", "MAX_TOKENS"])
@@ -241,17 +242,32 @@ def test_spawn_does_not_overwrite_user_or_concurrent_title_changes(frame):
     assert broadcasts == []
 
 
+def test_spawn_keeps_placeholder_without_read_when_model_repeats_it():
+    store = FakeStore({"name": None, "task_summary": "Placeholder"})
+    service, _store, broadcasts, _threads = _service(
+        store=store,
+        chat_call=lambda *_a, **_kw: {"content": "Placeholder"},
+    )
+
+    service.spawn("frame-3", "message", object(), "Placeholder")
+
+    assert store.get_calls == []
+    assert store.update_calls == []
+    assert broadcasts == []
+
+
 @pytest.mark.parametrize(
     "chat_call",
     [
         lambda *_a, **_kw: {"content": ""},
-        lambda *_a, **_kw: {"content": "Placeholder"},
         lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("offline")),
     ],
 )
-def test_spawn_keeps_placeholder_without_read_on_unusable_or_failed_summary(
+def test_spawn_replaces_placeholder_with_fallback_on_unusable_or_failed_summary(
     chat_call,
 ):
+    """G-33: an unusable or failed summary no longer leaves the prompt slice
+    as the session's name; the first sentence's short title replaces it."""
     store = FakeStore({"name": None, "task_summary": "Placeholder"})
     service, _store, broadcasts, _threads = _service(
         store=store,
@@ -260,9 +276,8 @@ def test_spawn_keeps_placeholder_without_read_on_unusable_or_failed_summary(
 
     service.spawn("frame-3", "message", object(), "Placeholder")
 
-    assert store.get_calls == []
-    assert store.update_calls == []
-    assert broadcasts == []
+    assert store.update_calls == [("frame-3", {"task_summary": "message"})]
+    assert [event["status"] for _fid, event in broadcasts] == ["titled"]
 
 
 def test_spawn_resolves_replaced_store_when_background_work_starts():
