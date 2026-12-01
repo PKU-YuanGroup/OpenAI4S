@@ -792,7 +792,13 @@ The menu item labelled “Auto review” / “自动审核”
 sends `PATCH /frames/{id}/review-settings` with `{auto_review}`. That route
 writes `review:auto:<frame id>` and means the old single-call Reviewer after
 the answer. `inherits_auto_review` true means the scoped key is absent and
-the checkmark may be coming from the global `auto_review_enabled` setting.
+the checkmark may be coming from the global `auto_review_enabled` setting,
+or, when that is absent too, from the default: since G-102 the old Reviewer
+is on unless a session or the instance turned it off
+(`OPENAI4S_AUTO_REVIEW_DEFAULT=off` changes only that last fallback). The
+first automatic review that runs only because of the default carries a
+one-time notice (`input.first_run_notice`, settings key
+`auto_review_notice_shown`) naming its model and this menu item.
 
 Auto Mode reads a different key. `selection.source` becomes
 `legacy_result_review` only when `review:auto:<root_frame_id>` exists, and

@@ -39,7 +39,7 @@ import {
   stepNetworkLabel,
   stepNetworkMeta,
 } from "./skill-network";
-import { reviewFailureText } from "./review-copy";
+import { reviewFailureText, reviewFirstRunText } from "./review-copy";
 import { stepSummaryFromParts, stepSummaryText, stepTitleText } from "./step-title";
 
 export type Step = {
@@ -745,6 +745,28 @@ function paintFigureStrip(handle: StepHandle): void {
   figures.forEach((a) => strip!.appendChild(figureThumb(a)));
 }
 
+/**
+ * G-102: the first automatic review carries a one-time notice (what it does,
+ * which model, where to turn it off), under the head so a collapsed passing
+ * card still shows it.
+ */
+function paintReviewNotice(handle: StepHandle): void {
+  const { card, step } = handle;
+  if (step.kind !== "review") return;
+  const inp = rec(step.input);
+  let note = ownChild(card, "review-first-run");
+  if (inp.first_run_notice !== true) {
+    note?.remove();
+    return;
+  }
+  if (!note) {
+    note = el("div", "s-note review-first-run");
+    note.setAttribute("role", "note");
+    card.insertBefore(note, handle.body);
+  }
+  note.textContent = reviewFirstRunText(inp.model);
+}
+
 function paintStepBody(handle: StepHandle): void {
   handle.body.innerHTML = "";
   handle.body.appendChild(stepBody(handle.step));
@@ -859,6 +881,7 @@ export function relabelStepCards(): void {
   for (const handle of Object.values(registry)) {
     if (!handle.card.isConnected) continue;
     paintStepWords(handle);
+    paintReviewNotice(handle);
     if (handle.step.kind === "delegate") paintChildCount(handle.card);
     // An open body is redrawn now; a closed one when it is next opened.
     if (handle.card.classList.contains("open")) paintStepBody(handle);
@@ -900,6 +923,7 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   // I18N-1: the host words titles in English; an update can retitle a card.
   paintStepWords(handle);
   paintFigureStrip(handle);
+  paintReviewNotice(handle);
   card.classList.toggle("s-net-limited", marksNetworkLimit(step));
   // A Saving step stays collapsed (M-50): its title and "N artifacts" say what
   // happened; the files, sizes and figures are one click away.

@@ -28,6 +28,9 @@ const COPY: CopyTable = {
       "The reviewer answered, but not in the form a review needs, so there is no verdict. Try again, or choose another reviewer model.",
     "review.failed.internal": "The review could not finish. The details are below.",
     "review.failed.details": "Details",
+    "review.firstRun":
+      "Auto-review is on: after an answer that completes a task, one more model call ({0}) checks it against the recorded code, outputs and files, and is counted in this session's usage. Turn it off in the session menu → Review → Auto-review.",
+    "review.firstRun.sessionModel": "the session's model",
   },
   zh: {
     "review.menuLabel": "请求审阅",
@@ -39,6 +42,9 @@ const COPY: CopyTable = {
     "review.failed.unusable_answer": "审阅模型有回复，但不是审阅所需的格式，因此没有结论。请重试，或换一个审阅模型。",
     "review.failed.internal": "审阅没能完成，详情见下方。",
     "review.failed.details": "详情",
+    "review.firstRun":
+      "自动审核已开启：每次完成任务的回答之后，会再调用一次模型（{0}），对照已记录的代码、输出和文件检查回答，用量计入本会话。可在会话菜单 → 审阅 → 自动审核 中关闭。",
+    "review.firstRun.sessionModel": "会话所用的模型",
   },
 };
 
@@ -53,6 +59,15 @@ export function reviewRefusalText(error: unknown): string {
   const reason = code.startsWith("review_") ? code.slice("review_".length) : "";
   if (REFUSALS.has(reason)) return reviewT(`review.refused.${reason}`);
   return error instanceof Error ? error.message : String(error ?? "");
+}
+
+/**
+ * G-102: auto-review is on by default. The first automatic review of a data
+ * directory says what it does, which model it uses and where to turn it off.
+ */
+export function reviewFirstRunText(model: unknown): string {
+  const name = typeof model === "string" && model.trim() ? model.trim() : reviewT("review.firstRun.sessionModel");
+  return reviewT("review.firstRun", name);
 }
 
 /** What a review that ended without a verdict means, by its `reason`. */

@@ -1168,3 +1168,54 @@ describe("NV-02 a step card opens the version it recorded", () => {
     expect(viewerVersionState.value).toMatchObject({ status: "exact", versionId: "c-1" });
   });
 });
+
+describe("G-102 the first automatic review says what it is", () => {
+  afterEach(async () => {
+    await setLang("en");
+  });
+
+  it("carries a notice naming the model and where to turn it off", async () => {
+    await setLang("en");
+    const card = buildStepCard({
+      step_id: "r-first",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      summary: "No issues found",
+      input: { mode: "auto", model: "cheap-reviewer", first_run_notice: true },
+      output: { verdict: "pass", issues: [] },
+    }).card as unknown as El;
+    const note = card.querySelector(".review-first-run")!;
+    expect(note.textContent).toContain("cheap-reviewer");
+    expect(note.textContent).toContain("Auto-review");
+    expect(note.textContent).toContain("session menu");
+    // Under the head, so the collapsed passing card still shows it.
+    expect(card.classes.has("open")).toBe(false);
+  });
+
+  it("names the session's model when no review model is set, in the UI language", async () => {
+    await setLang("zh");
+    const card = buildStepCard({
+      step_id: "r-first-zh",
+      kind: "review",
+      title: "Reviewer",
+      status: "running",
+      input: { mode: "auto", model: null, first_run_notice: true },
+    }).card as unknown as El;
+    const note = card.querySelector(".review-first-run")!;
+    expect(note.textContent).toContain("会话所用的模型");
+    expect(note.textContent).toContain("自动审核");
+  });
+
+  it("later reviews carry no notice", async () => {
+    const card = buildStepCard({
+      step_id: "r-later",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      input: { mode: "auto", model: "cheap-reviewer" },
+      output: { verdict: "pass", issues: [] },
+    }).card as unknown as El;
+    expect(card.querySelector(".review-first-run")).toBeNull();
+  });
+});
