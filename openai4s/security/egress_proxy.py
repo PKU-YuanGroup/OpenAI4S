@@ -1,0 +1,1021 @@
+"""Host-side filtering HTTP/CONNECT proxy for sandboxed kernel workers (G-76).
+
+Under the default kernel sandbox a Cell has no raw network at all, so
+``requests``, ``Bio.Entrez``, ``pip`` and ``download.file()`` from a Cell
+fail. This module is the one new path through that boundary: a small forward
+proxy the daemon runs on loopback, which a sandboxed worker may reach (and
+nothing else), and which decides every destination with the same policy the
+Host's own web tools use (:mod:`openai4s.egress`).
+
+What it allows, per connection:
+
+* only an authenticated client: every kernel gets its own random token
+  (``Proxy-Authorization: Basic``), so another local process cannot use the
+  port as an open proxy, and a closed kernel's token stops working at once;
+* only ``CONNECT host:port`` (HTTPS, end-to-end TLS, never intercepted) or an
+  absolute-form ``http://`` request, to port 80 or 443;
+* only a host on the egress allowlist -- the categories switched on in
+  Settings -> Network plus the domains approved through
+  ``request_network_access`` -- in ``ask`` and ``allowlist`` modes. Anything
+  else gets a 403 whose reason and body say to call
+  ``request_network_access``. The proxy never raises an approval card and
+  never waits for one. In ``off`` mode it is never handed to a kernel, and a
+  kernel that still holds a token from before the switch is refused;
+* only a public address: the host is resolved **once**, every answer is
+  checked (loopback, private, link-local, metadata, CGNAT, multicast and
+  reserved ranges, including IPv4 embedded in IPv6, are refused), and the
+  connection goes to an address from that same answer -- no second lookup a
+  rebinding resolver could change.
+
+It forwards what the client sent. It never follows a redirect (the client's
+next request is decided on its own), never rewrites a URL or body, and never
+terminates TLS. For a plain-HTTP request it removes only the proxy credential
+and the hop-by-hop connection headers and asks the server to close after one
+response, so one connection carries exactly one decided request.
+
+It logs the host and the decision, never a path, header, body or token.
+
+The proxy is process-wide and started lazily, the first time a kernel asks
+for a lease. Pure stdlib.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import errno
+import hmac
+import ipaddress
+import logging
+import os
+import re
+import secrets
+import selectors
+import socket
+import threading
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+_LOG = logging.getLogger("openai4s.egress_proxy")
+
+#: The only destination ports a Cell may reach through the proxy.
+ALLOWED_PORTS = frozenset({80, 443})
+#: The user name in the proxy URL; only the token after it is checked.
+PROXY_USER = "openai4s"
+#: Response header naming the proxy's own answers (never an upstream's).
+MARKER_HEADER = "X-OpenAI4S-Egress-Proxy"
+
+_MAX_HEAD_BYTES = 16 * 1024
+_HEAD_TIMEOUT_S = 15.0
+_CONNECT_TIMEOUT_S = 15.0
+_IDLE_TIMEOUT_S = 300.0
+_MAX_CONNECTIONS = 64
+_RELAY_CHUNK = 64 * 1024
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOSTNAME_RE = re.compile(rf"^(?=.{{1,253}}$)(?:{_LABEL}\.)*{_LABEL}$")
+_PORT_RE = re.compile(r"^[0-9]{1,5}$")
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+_HOP_BY_HOP = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authorization",
+        "proxy-authenticate",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "upgrade",
+    }
+)
+
+Resolver = Callable[[str, int], Sequence[str]]
+Connector = Callable[[tuple[str, int], float], socket.socket]
+
+
+class ProxyRequestError(ValueError):
+    """A request the proxy cannot parse; answered with 400."""
+
+
+# --------------------------------------------------------------------------- #
+#  Policy
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class Decision:
+    """One destination's verdict. ``code`` is stable and safe to log."""
+
+    allowed: bool
+    code: str
+    host: str
+    addresses: tuple[str, ...] = ()
+
+    def reason_phrase(self) -> str:
+        """A one-line reason that survives into the client's error message.
+
+        ``requests``, ``urllib``, ``pip`` and ``curl`` surface a failed
+        CONNECT as ``Tunnel connection failed: 403 <reason>`` and drop the
+        body, so the instruction has to live here as well.
+        """
+
+        host = self.host or "the target host"
+        if self.code == "not_allowlisted":
+            return (
+                f"Forbidden: {host} is not on the OpenAI4S egress allowlist; "
+                f"call request_network_access(domain={host})"
+            )
+        return f"Forbidden: {_CODE_TEXT.get(self.code, self.code)}"
+
+    def body(self) -> str:
+        host = self.host or "the target host"
+        if self.code == "not_allowlisted":
+            return (
+                f"OpenAI4S egress proxy: outbound access to {host!r} is not "
+                "allowed. A Cell reaches only the hosts in the categories "
+                "switched on in Settings -> Network and the domains the user "
+                "approved. Ask for this one with the request_network_access "
+                f"tool (domain={host!r}, plus a reason), or "
+                f"host.request_network_access(domain={host!r}) in a python "
+                "cell, then retry. Do not look for another route.\n"
+            )
+        return (
+            f"OpenAI4S egress proxy: request to {host!r} refused: "
+            f"{_CODE_TEXT.get(self.code, self.code)}.\n"
+        )
+
+
+_CODE_TEXT = {
+    "allowed": "allowed",
+    "bad_host": "the destination is not a valid host name or address",
+    "port": "only ports 80 and 443 are reachable through the egress proxy",
+    "egress_off": (
+        "the egress mode is off, so Cells have no network through the proxy; "
+        "use the Host tools (host.web_fetch / host.web_download)"
+    ),
+    "network_disabled": "networking is disabled on this OpenAI4S daemon",
+    "skill_host_only": (
+        "a Skill that declares host-only network is loaded in this session, so "
+        "Cell network through the proxy is paused; use the Host tools"
+    ),
+    "skill_check_unavailable": (
+        "the loaded Skills' network requirements could not be checked"
+    ),
+    "private_address": (
+        "the host resolves to a loopback, private, link-local or metadata " "address"
+    ),
+    "unresolvable": "the host name did not resolve",
+    "connect_failed": "no resolved address accepted the connection",
+}
+
+
+def normalize_host(raw: str) -> str:
+    """Lowercase a host, strip one trailing dot and IPv6 brackets."""
+
+    host = str(raw or "").strip().lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if host.endswith(".") and not host.endswith(".."):
+        host = host[:-1]
+    return host
+
+
+def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
+def valid_host(host: str) -> bool:
+    """A strict host name (letters, digits, hyphens, dots) or an IP literal.
+
+    Strict on purpose: a percent-escape, ``@``, a space or a non-ASCII
+    look-alike never reaches the allowlist comparison, so the name that is
+    checked is the name that is dialled.
+    """
+
+    if not host:
+        return False
+    if _ip_literal(host) is not None:
+        return True
+    return bool(_HOSTNAME_RE.match(host))
+
+
+def parse_authority(text: str) -> tuple[str, int]:
+    """``host:port`` (``[v6]:port``) of a CONNECT target. Raises on anything else."""
+
+    value = str(text or "").strip()
+    if not value or any(ch in value for ch in "@/?#\\ \t%"):
+        raise ProxyRequestError("malformed authority")
+    if value.startswith("["):
+        end = value.find("]")
+        if end < 0 or value[end + 1 : end + 2] != ":":
+            raise ProxyRequestError("malformed authority")
+        host, port_text = value[1:end], value[end + 2 :]
+    else:
+        host, sep, port_text = value.rpartition(":")
+        if not sep or ":" in host:
+            raise ProxyRequestError("malformed authority")
+    if not _PORT_RE.match(port_text):
+        raise ProxyRequestError("malformed port")
+    port = int(port_text)
+    if not 0 < port < 65536:
+        raise ProxyRequestError("malformed port")
+    host = normalize_host(host)
+    if not valid_host(host):
+        raise ProxyRequestError("malformed host")
+    return host, port
+
+
+def parse_absolute_url(target: str) -> tuple[str, int, str]:
+    """``(host, port, authority)`` of an absolute-form ``http://`` target."""
+
+    value = str(target or "")
+    if not value.lower().startswith("http://"):
+        raise ProxyRequestError("only absolute http:// targets are proxied")
+    rest = value[len("http://") :]
+    cut = len(rest)
+    for marker in "/?#":
+        index = rest.find(marker)
+        if index >= 0:
+            cut = min(cut, index)
+    authority = rest[:cut]
+    if not authority or "@" in authority:
+        raise ProxyRequestError("malformed authority")
+    host, port = _authority_with_default(authority, 80)
+    return host, port, authority
+
+
+def _authority_with_default(authority: str, default_port: int) -> tuple[str, int]:
+    value = str(authority or "").strip()
+    if value.startswith("["):
+        explicit = "]:" in value
+    else:
+        explicit = ":" in value
+    return parse_authority(value if explicit else f"{value}:{default_port}")
+
+
+def _embedded_ipv4(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return addr.ipv4_mapped
+        if addr in _NAT64:
+            return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+        if addr.sixtofour is not None:
+            return addr.sixtofour
+    return addr
+
+
+def address_is_public(address: str, host: str = "") -> bool:
+    """Whether a resolved address may be dialled for ``host``.
+
+    Refuses everything that is not globally routable: loopback, RFC 1918,
+    link-local (the 169.254.169.254 metadata service included), CGNAT
+    (another cloud's metadata), multicast, reserved and documentation
+    ranges, and an IPv4 address smuggled inside IPv6 (mapped, NAT64, 6to4).
+    Teredo is refused outright. The one exception is the Fake-IP DNS bridge
+    (``OPENAI4S_ALLOW_FAKE_IP_DNS``), on the same terms as the Host's web
+    tools: a 198.18.0.0/15 answer for an allowlisted host *name*.
+    """
+
+    try:
+        addr = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.teredo is not None:
+        return False
+    inner = _embedded_ipv4(addr)
+    for candidate in {addr, inner}:
+        if candidate.is_multicast or candidate.is_unspecified:
+            return False
+        if not candidate.is_global:
+            if (
+                isinstance(candidate, ipaddress.IPv4Address)
+                and candidate in _FAKE_IP_NETWORK
+                and _fake_ip_allowed(host)
+            ):
+                continue
+            return False
+    return True
+
+
+def _fake_ip_allowed(host: str) -> bool:
+    enabled = os.environ.get("OPENAI4S_ALLOW_FAKE_IP_DNS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if not enabled or not host or _ip_literal(host) is not None:
+        return False
+    from openai4s import egress
+
+    return egress.domain_in_allowlist(host)
+
+
+def _network_disabled() -> bool:
+    return os.environ.get("OPENAI4S_ALLOW_NETWORK", "1") in ("0", "false", "no")
+
+
+def _host_on_allowlist(host: str) -> bool:
+    from openai4s import egress
+
+    if _ip_literal(host) is not None:
+        # An address matches only an exact grant: the catalog's suffix rule
+        # is for names, and "2.3.4" must not authorize "10.2.3.4".
+        return host in egress.granted_domains()
+    return egress.domain_in_allowlist(host)
+
+
+def _host_only_skill(frame_id: str | None) -> str | None:
+    """The first declared ``host_only`` Skill bound to ``frame_id``, if any.
+
+    A ``host_only`` manifest promises that the Skill's helper code reaches
+    only its declared domains, and that promise rests on the kernel having
+    no network but the Host. The proxy cannot tell helper code from the
+    agent's own code in the same interpreter, so while such a Skill is
+    loaded the whole kernel loses the proxy -- the conservative side.
+    """
+
+    if not frame_id:
+        return None
+    from openai4s.server.skill_network_admission import bindings_for
+
+    for binding in bindings_for(frame_id):
+        capability = binding.capability
+        if capability.mode == "host_only" and capability.declaration == "declared":
+            return str(binding.skill_id)
+    return None
+
+
+def policy_decision(host: str, port: int, *, frame_id: str | None = None) -> Decision:
+    """Everything decided before any DNS lookup, from the live policy."""
+
+    from openai4s import egress
+
+    host = normalize_host(host)
+    if not valid_host(host):
+        return Decision(False, "bad_host", "")
+    if _network_disabled():
+        return Decision(False, "network_disabled", host)
+    if egress.egress_mode() == "off":
+        return Decision(False, "egress_off", host)
+    if port not in ALLOWED_PORTS:
+        return Decision(False, "port", host)
+    if not _host_on_allowlist(host):
+        return Decision(False, "not_allowlisted", host)
+    try:
+        if _host_only_skill(frame_id):
+            return Decision(False, "skill_host_only", host)
+    except Exception:  # noqa: BLE001 - an unknown requirement is not a pass
+        return Decision(False, "skill_check_unavailable", host)
+    return Decision(True, "allowed", host)
+
+
+def default_resolver(host: str, port: int) -> list[str]:
+    """Every address ``host`` resolves to, in the resolver's order, once."""
+
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    seen: list[str] = []
+    for info in infos:
+        address = str(info[4][0])
+        if address not in seen:
+            seen.append(address)
+    return seen
+
+
+def default_connector(address: tuple[str, int], timeout: float) -> socket.socket:
+    """Dial a numeric address (no lookup happens here)."""
+
+    ip, port = address
+    family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(timeout)
+        sock.connect((ip, port))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def resolve_decision(
+    decision: Decision, port: int, resolver: Resolver = default_resolver
+) -> Decision:
+    """Resolve an allowed host once and vet every answer."""
+
+    if not decision.allowed:
+        return decision
+    host = decision.host
+    if _ip_literal(host) is not None:
+        answers: Sequence[str] = [host]
+    else:
+        try:
+            answers = list(resolver(host, port))
+        except (OSError, UnicodeError):
+            return Decision(False, "unresolvable", host)
+    if not answers:
+        return Decision(False, "unresolvable", host)
+    if not all(address_is_public(address, host) for address in answers):
+        return Decision(False, "private_address", host)
+    return Decision(True, "allowed", host, tuple(answers))
+
+
+# --------------------------------------------------------------------------- #
+#  Leases
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class ProxyLease:
+    """One kernel's credential for the proxy. Closing it revokes the token."""
+
+    proxy: "EgressProxy"
+    token: str
+    port: int
+    scope: Callable[[], str | None] | None = None
+    _closed: bool = field(default=False, repr=False)
+
+    def __repr__(self) -> str:  # never print the token
+        return f"ProxyLease(port={self.port}, closed={self._closed})"
+
+    @property
+    def url(self) -> str:
+        """The proxy URL a worker's HTTP(S)_PROXY carries (token included)."""
+
+        return f"http://{PROXY_USER}:{self.token}@127.0.0.1:{self.port}"
+
+    def frame_id(self) -> str | None:
+        if self.scope is None:
+            return None
+        try:
+            value = self.scope()
+        except Exception:  # noqa: BLE001 - an unreadable scope is no scope
+            return None
+        return str(value) if value else None
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.proxy.revoke(self.token)
+
+
+# --------------------------------------------------------------------------- #
+#  Server
+# --------------------------------------------------------------------------- #
+
+
+class EgressProxy:
+    """The loopback forward proxy. ``resolver``/``connector`` are injectable
+    so tests can route an allowed public answer to a local listener."""
+
+    def __init__(
+        self,
+        *,
+        resolver: Resolver = default_resolver,
+        connector: Connector = default_connector,
+        max_connections: int = _MAX_CONNECTIONS,
+        idle_timeout: float = _IDLE_TIMEOUT_S,
+    ) -> None:
+        self.resolver = resolver
+        self.connector = connector
+        self.idle_timeout = float(idle_timeout)
+        self._leases: dict[str, ProxyLease] = {}
+        self._lock = threading.Lock()
+        self._slots = threading.BoundedSemaphore(max(1, int(max_connections)))
+        self._listeners: list[socket.socket] = []
+        self._selector: selectors.BaseSelector | None = None
+        self._thread: threading.Thread | None = None
+        self._stopping = threading.Event()
+        self.port = 0
+
+    # -- lifecycle ---------------------------------------------------------- #
+
+    def start(self) -> int:
+        """Bind 127.0.0.1 (and ::1 on the same port when available) and serve."""
+
+        with self._lock:
+            if self._thread is not None:
+                return self.port
+            listeners = self._bind_loopback()
+            selector = selectors.DefaultSelector()
+            for listener in listeners:
+                listener.setblocking(False)
+                selector.register(listener, selectors.EVENT_READ)
+            self._listeners = listeners
+            self._selector = selector
+            self.port = listeners[0].getsockname()[1]
+            self._thread = threading.Thread(
+                target=self._accept_loop,
+                name="openai4s-egress-proxy",
+                daemon=True,
+            )
+            self._thread.start()
+            return self.port
+
+    @staticmethod
+    def _bind_loopback() -> list[socket.socket]:
+        # A Seatbelt rule names "localhost:<port>", which matches ::1 as well
+        # as 127.0.0.1. Holding the same port on both keeps that allowance
+        # from reaching anything but this proxy.
+        last_error: OSError | None = None
+        for _attempt in range(16):
+            v4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                v4.bind(("127.0.0.1", 0))
+                v4.listen(128)
+            except OSError as exc:
+                v4.close()
+                last_error = exc
+                continue
+            port = v4.getsockname()[1]
+            if not socket.has_ipv6:
+                return [v4]
+            v6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            try:
+                v6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                v6.bind(("::1", port))
+                v6.listen(128)
+            except OSError as exc:
+                v6.close()
+                if exc.errno in {errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT}:
+                    return [v4]  # no IPv6 loopback on this host
+                v4.close()
+                last_error = exc
+                continue
+            return [v4, v6]
+        raise OSError(f"egress proxy could not bind loopback: {last_error}")
+
+    def close(self) -> None:
+        self._stopping.set()
+        with self._lock:
+            listeners, self._listeners = self._listeners, []
+            selector, self._selector = self._selector, None
+            self._leases.clear()
+        for listener in listeners:
+            try:
+                listener.close()
+            except OSError:
+                pass
+        if selector is not None:
+            try:
+                selector.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    # -- leases ------------------------------------------------------------- #
+
+    def issue(self, *, scope: Callable[[], str | None] | None = None) -> ProxyLease:
+        port = self.start()
+        token = secrets.token_urlsafe(24)
+        lease = ProxyLease(proxy=self, token=token, port=port, scope=scope)
+        with self._lock:
+            self._leases[token] = lease
+        return lease
+
+    def revoke(self, token: str) -> None:
+        with self._lock:
+            self._leases.pop(token, None)
+
+    def active_leases(self) -> int:
+        with self._lock:
+            return len(self._leases)
+
+    def _authenticate(self, header: str | None) -> ProxyLease | None:
+        if not header:
+            return None
+        scheme, _, value = header.strip().partition(" ")
+        if scheme.lower() != "basic" or not value.strip():
+            return None
+        try:
+            decoded = base64.b64decode(value.strip(), validate=True).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            return None
+        _user, sep, token = decoded.partition(":")
+        if not sep or not token:
+            return None
+        with self._lock:
+            leases = list(self._leases.values())
+        found = None
+        for lease in leases:
+            if hmac.compare_digest(lease.token.encode(), token.encode()):
+                found = lease
+        return found
+
+    # -- serving ------------------------------------------------------------ #
+
+    def _accept_loop(self) -> None:
+        while not self._stopping.is_set():
+            selector = self._selector
+            if selector is None:
+                return
+            try:
+                events = selector.select(timeout=0.5)
+            except (OSError, ValueError):
+                return
+            for key, _mask in events:
+                listener = key.fileobj
+                try:
+                    client, _addr = listener.accept()  # type: ignore[union-attr]
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError:
+                    if self._stopping.is_set():
+                        return
+                    continue
+                if not self._slots.acquire(blocking=False):
+                    self._reply_and_close(client, 503, "Service Unavailable", "busy\n")
+                    continue
+                worker = threading.Thread(
+                    target=self._serve_client,
+                    args=(client,),
+                    name="openai4s-egress-proxy-conn",
+                    daemon=True,
+                )
+                try:
+                    worker.start()
+                except RuntimeError:
+                    self._slots.release()
+                    self._reply_and_close(client, 503, "Service Unavailable", "busy\n")
+
+    def _serve_client(self, client: socket.socket) -> None:
+        upstream: socket.socket | None = None
+        try:
+            client.setblocking(True)
+            client.settimeout(_HEAD_TIMEOUT_S)
+            head, rest = _read_head(client)
+            if head is None:
+                return
+            try:
+                method, target, version, headers = _parse_head(head)
+            except ProxyRequestError:
+                _LOG.info("egress proxy deny:bad_request")
+                self._reply(client, 400, "Bad Request", "malformed proxy request\n")
+                return
+            lease = self._authenticate(_header(headers, "proxy-authorization"))
+            if lease is None:
+                _LOG.info("egress proxy deny:unauthenticated")
+                self._reply(
+                    client,
+                    407,
+                    "Proxy Authentication Required",
+                    "this proxy serves OpenAI4S kernel workers only\n",
+                    extra=('Proxy-Authenticate: Basic realm="openai4s-egress"',),
+                )
+                return
+            if method == "OPTIONS" and target == "*":
+                # The sandbox self-test: proves the path and the token without
+                # any egress. Not logged; it is not a destination.
+                self._reply(client, 200, "OK", "openai4s egress proxy\n")
+                return
+            try:
+                if method == "CONNECT":
+                    host, port = parse_authority(target)
+                else:
+                    host, port, _authority = parse_absolute_url(target)
+                    stated = _header(headers, "host")
+                    if stated is not None and _authority_with_default(stated, 80) != (
+                        host,
+                        port,
+                    ):
+                        # Host-header fronting: the name checked must be the
+                        # name the server is asked for.
+                        raise ProxyRequestError("Host header does not match")
+            except ProxyRequestError:
+                _LOG.info("egress proxy deny:bad_request")
+                self._reply(client, 400, "Bad Request", "malformed proxy request\n")
+                return
+
+            decision = policy_decision(host, port, frame_id=lease.frame_id())
+            decision = resolve_decision(decision, port, self.resolver)
+            if decision.allowed:
+                upstream = self._dial(decision, port)
+                if upstream is None:
+                    decision = Decision(False, "connect_failed", decision.host)
+            if not decision.allowed:
+                _LOG.info("egress proxy deny:%s host=%s", decision.code, decision.host)
+                status = (
+                    502 if decision.code in {"unresolvable", "connect_failed"} else 403
+                )
+                self._reply(
+                    client,
+                    status,
+                    decision.reason_phrase(),
+                    decision.body(),
+                    marker="denied",
+                )
+                return
+            _LOG.info("egress proxy allow host=%s", decision.host)
+            assert upstream is not None
+            if method == "CONNECT":
+                client.sendall(
+                    f"{version} 200 Connection Established\r\n"
+                    f"{MARKER_HEADER}: allowed\r\n\r\n".encode("ascii")
+                )
+                if rest:
+                    upstream.sendall(rest)
+            else:
+                upstream.sendall(_forward_head(method, target, version, headers))
+                if rest:
+                    upstream.sendall(rest)
+            _relay(client, upstream, self.idle_timeout)
+        except (OSError, ValueError):
+            return
+        finally:
+            for sock in (upstream, client):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+            self._slots.release()
+
+    def _dial(self, decision: Decision, port: int) -> socket.socket | None:
+        for address in decision.addresses:
+            try:
+                upstream = self.connector((address, port), _CONNECT_TIMEOUT_S)
+            except OSError:
+                continue
+            upstream.settimeout(self.idle_timeout)
+            return upstream
+        return None
+
+    @staticmethod
+    def _reply(
+        client: socket.socket,
+        status: int,
+        reason: str,
+        body: str,
+        *,
+        extra: Iterable[str] = (),
+        marker: str = "answered",
+    ) -> None:
+        payload = body.encode("utf-8")
+        safe_reason = re.sub(r"[^\x20-\x7e]", "?", reason)[:300]
+        lines = [
+            f"HTTP/1.1 {status} {safe_reason}",
+            f"{MARKER_HEADER}: {marker}",
+            "Content-Type: text/plain; charset=utf-8",
+            f"Content-Length: {len(payload)}",
+            "Connection: close",
+            *extra,
+        ]
+        try:
+            client.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + payload)
+        except OSError:
+            pass
+
+    def _reply_and_close(
+        self, client: socket.socket, status: int, reason: str, body: str
+    ) -> None:
+        try:
+            client.settimeout(1.0)
+            self._reply(client, status, reason, body)
+        finally:
+            try:
+                client.close()
+            except OSError:
+                pass
+
+
+def _read_head(client: socket.socket) -> tuple[bytes | None, bytes]:
+    buffer = bytearray()
+    while b"\r\n\r\n" not in buffer:
+        if len(buffer) > _MAX_HEAD_BYTES:
+            return None, b""
+        chunk = client.recv(4096)
+        if not chunk:
+            return None, b""
+        buffer.extend(chunk)
+    end = buffer.index(b"\r\n\r\n") + 4
+    if end > _MAX_HEAD_BYTES:
+        return None, b""
+    return bytes(buffer[:end]), bytes(buffer[end:])
+
+
+def _parse_head(
+    head: bytes,
+) -> tuple[str, str, str, list[tuple[str, str]]]:
+    try:
+        text = head.decode("latin-1")
+    except UnicodeDecodeError as exc:  # pragma: no cover - latin-1 decodes all
+        raise ProxyRequestError("undecodable head") from exc
+    lines = text.split("\r\n")
+    request_line = lines[0]
+    parts = request_line.split(" ")
+    if len(parts) != 3:
+        raise ProxyRequestError("malformed request line")
+    method, target, version = parts
+    if not re.fullmatch(r"[A-Z]{1,16}", method):
+        raise ProxyRequestError("malformed method")
+    if version not in {"HTTP/1.0", "HTTP/1.1"}:
+        raise ProxyRequestError("unsupported version")
+    headers: list[tuple[str, str]] = []
+    for line in lines[1:]:
+        if not line:
+            continue
+        name, sep, value = line.partition(":")
+        if not sep or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
+            raise ProxyRequestError("malformed header")
+        headers.append((name, value.strip()))
+    return method, target, version, headers
+
+
+def _header(headers: Sequence[tuple[str, str]], name: str) -> str | None:
+    wanted = name.lower()
+    values = [value for key, value in headers if key.lower() == wanted]
+    if len(values) > 1:
+        # Two Host or two credential headers: ambiguous, so neither counts.
+        return "\x00ambiguous"
+    return values[0] if values else None
+
+
+def _forward_head(
+    method: str, target: str, version: str, headers: Sequence[tuple[str, str]]
+) -> bytes:
+    named_by_connection = {
+        token.strip().lower()
+        for key, value in headers
+        if key.lower() == "connection"
+        for token in value.split(",")
+        if token.strip()
+    }
+    kept = [
+        f"{key}: {value}"
+        for key, value in headers
+        if key.lower() not in _HOP_BY_HOP and key.lower() not in named_by_connection
+    ]
+    lines = [f"{method} {target} {version}", *kept, "Connection: close"]
+    return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
+
+
+def _relay(a: socket.socket, b: socket.socket, idle_timeout: float) -> None:
+    """Copy bytes both ways until both sides finish or the pair idles out."""
+
+    peer = {a: b, b: a}
+    reading = {a: True, b: True}
+    selector = selectors.DefaultSelector()
+    try:
+        for sock in (a, b):
+            sock.settimeout(idle_timeout)
+            selector.register(sock, selectors.EVENT_READ)
+        while reading[a] or reading[b]:
+            events = selector.select(timeout=idle_timeout)
+            if not events:
+                return
+            for key, _mask in events:
+                sock = key.fileobj
+                assert isinstance(sock, socket.socket)
+                try:
+                    data = sock.recv(_RELAY_CHUNK)
+                except OSError:
+                    return
+                if not data:
+                    reading[sock] = False
+                    selector.unregister(sock)
+                    try:
+                        peer[sock].shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    continue
+                try:
+                    peer[sock].sendall(data)
+                except OSError:
+                    return
+    finally:
+        selector.close()
+
+
+# --------------------------------------------------------------------------- #
+#  The process-wide proxy
+# --------------------------------------------------------------------------- #
+
+_SHARED: EgressProxy | None = None
+_SHARED_LOCK = threading.Lock()
+
+
+def shared_proxy() -> EgressProxy:
+    """The daemon's one proxy, created (not yet bound) on first use."""
+
+    global _SHARED
+    with _SHARED_LOCK:
+        if _SHARED is None:
+            _SHARED = EgressProxy()
+        return _SHARED
+
+
+def issue_lease(*, scope: Callable[[], str | None] | None = None) -> ProxyLease:
+    """A new kernel's lease; binds and starts the proxy the first time."""
+
+    return shared_proxy().issue(scope=scope)
+
+
+def proxy_environment(lease: ProxyLease | None) -> dict[str, str]:
+    """The variables a worker and its children need to use ``lease``.
+
+    Both spellings, because the clients disagree: curl (and so R's
+    ``download.file`` and ``git``) reads only the lowercase ``http_proxy``,
+    urllib prefers lowercase, and pip, conda and ``requests`` accept either.
+    Loopback is excluded so a local URL fails at the sandbox rather than
+    being sent to the proxy, which would refuse it anyway.
+    """
+
+    if lease is None:
+        return {}
+    from openai4s.kernel.environment import egress_proxy_variables
+
+    return egress_proxy_variables(lease.url)
+
+
+def reachable_summary() -> dict[str, Any]:
+    """What a Cell may reach through the proxy right now (for the prompt/UI)."""
+
+    from openai4s import egress
+
+    categories = [
+        str(item["name"]) for item in egress.category_state() if item.get("enabled")
+    ]
+    return {
+        "categories": categories,
+        "granted": sorted(egress.granted_domains()),
+        "ports": sorted(ALLOWED_PORTS),
+    }
+
+
+def _team_mode() -> bool:
+    try:
+        from openai4s.execution_principal import team_mode_active
+
+        return bool(team_mode_active())
+    except Exception:  # noqa: BLE001 - unknown is treated as team (no proxy)
+        return True
+
+
+def expected_cell_network(posture: Mapping[str, Any] | None = None) -> dict[str, str]:
+    """What a new local kernel's Cells can reach here, from configuration.
+
+    ``posture`` is :func:`openai4s.kernel.constraints.expected_posture`'s
+    ``mode`` / ``backend`` / ``raw_network``. Starts nothing and opens no
+    socket. ``state`` is one of:
+
+    ``open``
+        no enforced sandbox, or raw network allowed: Cells may dial anything;
+    ``proxy``
+        raw network blocked, allowlisted HTTP(S) through this proxy;
+    ``none``
+        raw network blocked and no proxy; ``reason`` says why.
+    """
+
+    if posture is None:
+        from openai4s.kernel.constraints import expected_posture
+
+        posture = expected_posture()
+    backend = posture.get("backend")
+    sandboxed = backend is not None and str(posture.get("mode") or "") != "off"
+    if not sandboxed or posture.get("raw_network"):
+        return {"state": "open", "reason": "raw_network_or_no_sandbox"}
+    from openai4s import egress
+
+    if egress.egress_mode() == "off":
+        return {"state": "none", "reason": "egress_off"}
+    if _network_disabled():
+        return {"state": "none", "reason": "network_disabled"}
+    if _team_mode():
+        return {"state": "none", "reason": "team_mode"}
+    label = str(backend).lower()
+    if "seatbelt" in label:
+        return {"state": "proxy", "reason": "seatbelt_loopback_proxy"}
+    if "bubblewrap" in label:
+        return {"state": "none", "reason": "linux_private_netns"}
+    return {"state": "none", "reason": "unsupported_backend"}
+
+
+__all__ = [
+    "ALLOWED_PORTS",
+    "Decision",
+    "EgressProxy",
+    "MARKER_HEADER",
+    "PROXY_USER",
+    "ProxyLease",
+    "ProxyRequestError",
+    "address_is_public",
+    "default_connector",
+    "default_resolver",
+    "expected_cell_network",
+    "issue_lease",
+    "normalize_host",
+    "parse_absolute_url",
+    "parse_authority",
+    "policy_decision",
+    "proxy_environment",
+    "reachable_summary",
+    "resolve_decision",
+    "shared_proxy",
+    "valid_host",
+]
