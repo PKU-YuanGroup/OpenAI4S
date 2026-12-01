@@ -203,6 +203,13 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     installKeep:
       "Packages already in this environment keep their versions; an install that would change one is refused.",
     installOnce: "Every install asks; this approval is not remembered.",
+    installAppEnv: "This is the environment OpenAI4S itself runs in: the packages go next to the app's own.",
+    installShared: "Every session that uses {0} sees these packages, not only this one.",
+    installThisEnv: "this environment",
+    installPrivate: "Only this session's environment changes.",
+    installUndo: "To undo, uninstall them from that environment; Settings → {0} shows what each environment has.",
+    installInterpreter: "Interpreter: {0}",
+    installUndoCommand: "Undo with: {0}",
     localEnv:
       "This is one of your own conda environments, not one OpenAI4S set up. If you allow it, the following cells run with its interpreter.",
     runsIn: "Runs in the {0} environment (python → {1})",
@@ -229,6 +236,13 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     installInto: "安装到：{0}",
     installKeep: "这个环境里已安装的包保持原版本；需要改动它们的安装会被拒绝。",
     installOnce: "每次安装都会询问；这次批准不会被记住。",
+    installAppEnv: "这是 OpenAI4S 自身运行所用的环境：包会装在应用自己的依赖旁边。",
+    installShared: "所有使用 {0} 的会话都会看到这些包，不只是这个会话。",
+    installThisEnv: "这个环境",
+    installPrivate: "只改动这个会话的环境。",
+    installUndo: "如需撤销，从该环境中卸载这些包；设置 → {0} 中可以看到每个环境装了什么。",
+    installInterpreter: "解释器：{0}",
+    installUndoCommand: "撤销命令：{0}",
     localEnv:
       "这是你本机的 conda 环境，不是 OpenAI4S 自带的环境。允许后，后续单元会用它的解释器运行。",
     runsIn: "运行环境：{0}（python → {1}）",
@@ -296,12 +310,28 @@ export function permContext(m: PermEvent): {
     // SCI-11: reading a page went through, a download of the same site asked.
     lines.push(ctx("downloadWhy"));
   } else if (m.tool === "env_setup") {
+    // G-27: where the packages go, who else sees them, and how to undo it.
+    // `target_is_app_env` / `affects_all_sessions` come from the install
+    // payload when the server knows them; absent, the card claims neither.
     const env = String(inp.environment || "");
-    if (env) {
-      lines.push(ctx("installInto", inp.interpreter ? `${env} (${String(inp.interpreter)})` : env));
-    }
+    const top = rec(m);
+    const flag = (key: string): unknown => (key in inp ? inp[key] : top[key]);
+    if (env) lines.push(ctx("installInto", env));
+    if (flag("target_is_app_env") === true) lines.push(ctx("installAppEnv"));
+    const shared = flag("affects_all_sessions");
+    if (shared === true) lines.push(ctx("installShared", env || ctx("installThisEnv")));
+    else if (shared === false) lines.push(ctx("installPrivate"));
     lines.push(ctx("installKeep"));
     lines.push(ctx("installOnce"));
+    lines.push(ctx("installUndo", custTabLabel("compute")));
+    const interpreter = String(inp.interpreter || "");
+    if (interpreter) {
+      details.push(ctx("installInterpreter", interpreter));
+      const names = (Array.isArray(inp.packages) ? inp.packages : [])
+        .map((p) => String(p).split(/[\s\[<>=!~;@]/)[0] || "")
+        .filter(Boolean);
+      if (names.length) details.push(ctx("installUndoCommand", `${interpreter} -m pip uninstall ${names.join(" ")}`));
+    }
   } else if (m.tool === "request_network_access") {
     // G-89: the reason the agent gave for reaching this domain, quoted and
     // marked as the agent's own words: it is model text, not a verified fact.

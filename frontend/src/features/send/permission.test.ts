@@ -488,8 +488,10 @@ describe("what a card says before the user decides", () => {
         interpreter: "/envs/lab_env/bin/python",
       },
     });
-    expect(ctx.lines[0]).toBe("安装到：lab_env (/envs/lab_env/bin/python)");
+    // G-27 / G-92: the environment by name in the body, its interpreter path in details.
+    expect(ctx.lines[0]).toBe("安装到：lab_env");
     expect(ctx.lines[1]).toContain("保持原版本");
+    expect(ctx.details[0]).toBe("解释器：/envs/lab_env/bin/python");
   });
 
   it("warns that a switch targets one of the user's own environments", async () => {
@@ -836,5 +838,67 @@ describe("G-89: the domain card shows the agent's reason, marked as the agent's"
     const { permContext } = await import("./permission");
     expect(permContext({ ...networkCard, input: { domain: "a.org", reason: "   " } }).lines).toEqual([]);
     expect(permContext({ ...networkCard, input: { domain: "a.org" } }).lines).toEqual([]);
+  });
+});
+
+describe("G-27: the install card says what it touches and how to undo it", () => {
+  const install = {
+    decision_id: "d-g27",
+    frame_id: "f-1",
+    tool: "env_setup",
+    target: "lifelines numpy==2.0.1",
+    input: {
+      packages: ["lifelines", "numpy==2.0.1", "scikit-learn[alldeps]>=1.4"],
+      environment: "base",
+      interpreter: "/app/.venv/bin/python",
+      target_is_app_env: true,
+      affects_all_sessions: true,
+    },
+    scopes: ["once"],
+  };
+
+  it("names the app's own environment, the shared reach and the undo path", async () => {
+    const { permContext } = await import("./permission");
+    const ctx = permContext(install);
+    expect(ctx.lines).toEqual([
+      "Installs into: base",
+      "This is the environment OpenAI4S itself runs in: the packages go next to the app's own.",
+      "Every session that uses base sees these packages, not only this one.",
+      "Packages already in this environment keep their versions; an install that would change one is refused.",
+      "Every install asks; this approval is not remembered.",
+      "To undo, uninstall them from that environment; Settings → Compute shows what each environment has.",
+    ]);
+    expect(ctx.details).toEqual([
+      "Interpreter: /app/.venv/bin/python",
+      "Undo with: /app/.venv/bin/python -m pip uninstall lifelines numpy scikit-learn",
+    ]);
+  });
+
+  it("a private environment says only this session changes", async () => {
+    const { permContext } = await import("./permission");
+    const lines = permContext({
+      ...install,
+      input: { ...install.input, environment: "lab_env", target_is_app_env: false, affects_all_sessions: false },
+    }).lines;
+    expect(lines).toContain("Only this session's environment changes.");
+    expect(lines.join("\n")).not.toContain("OpenAI4S itself runs in");
+  });
+
+  it("without the new payload fields it claims neither", async () => {
+    const { permContext } = await import("./permission");
+    const lines = permContext({ tool: "env_setup", input: { packages: ["x"], environment: "base" } }).lines;
+    expect(lines.join("\n")).not.toContain("OpenAI4S itself runs in");
+    expect(lines.join("\n")).not.toContain("Every session that uses");
+    expect(lines.join("\n")).not.toContain("Only this session");
+    expect(lines.join("\n")).toContain("To undo");
+  });
+
+  it("still offers only once, with the details block closed", () => {
+    renderPermissionCard(install);
+    const node = card().card;
+    expect(node.querySelectorAll(".perm-scope")).toHaveLength(0);
+    expect(node.querySelector(".perm-more")!.querySelectorAll(".perm-ctx")).toHaveLength(2);
+    const body = node.children.filter((c) => c.classes.has("perm-ctx")).map((c) => c.textContent);
+    expect(body.join("\n")).not.toContain("/app/.venv");
   });
 });

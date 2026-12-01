@@ -236,7 +236,10 @@ This is guidance, not enforcement: what a Cell can actually read or reach is
 still decided only by the OS sandbox.
 
 That install route asks every time (`env_setup` defaults to `ask`), and the
-card names the packages and the environment they go into. An install is never
+card names the packages and the environment they go into, says when that is the
+environment OpenAI4S itself runs in and when other sessions using it see the
+packages (when the request carries `target_is_app_env` / `affects_all_sessions`),
+and says how to undo the install. An install is never
 remembered: its card offers only "once", an allow sent with a wider scope is
 recorded as once, the rules API refuses to save an allow rule for `env_setup`
 or for a `bash` pattern that installs packages (`pip install …`, `conda
