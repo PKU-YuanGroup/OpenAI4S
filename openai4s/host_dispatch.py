@@ -181,15 +181,12 @@ def _with_install_target(
     "Installing lifelines into lab_env" with the interpreter path before
     approving, instead of the caller's label.
     """
-    from openai4s.tools.env_create import install_target
+    from openai4s.tools.env_create import install_target_details
 
     kind, title, data = view
-    interpreter, environment = install_target(active_env_bin)
-    return (
-        kind,
-        f"{title} into {environment}",
-        {**data, "environment": environment, "interpreter": interpreter or ""},
-    )
+    # G-22: also `target_env_name`, `target_is_app_env`, `affects_all_sessions`.
+    details = install_target_details(active_env_bin)
+    return (kind, f"{title} into {details['environment']}", {**data, **details})
 
 
 def _with_shell_context(
@@ -417,6 +414,11 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
             "Installing " + ", ".join(packages) if packages else "Installing packages",
             {"label": a.get("name"), "packages": packages},
         )
+    if method == "env_create_task":
+        # G-21: the card lists the packages and the environment they go into.
+        from openai4s.tools.env_create_task import approval_view
+
+        return approval_view(a)
     if method == "save_artifact":
         fn = a.get("filename") or Path(a.get("path", "")).name
         return ("artifact", f"Saving {fn}", {"filename": fn})
@@ -3640,6 +3642,13 @@ class HostDispatcher:
         """The policy refusal a gated call would get, asked before the gate."""
 
         spec = args[0] if args and isinstance(args[0], dict) else {}
+        if method == "env_create_task":
+            # G-21: refused outright when nobody can answer the card.
+            from openai4s.tools.env_create_task import unattended_refusal
+
+            refusal = unattended_refusal(self.store, self.frame_id)
+            if refusal is not None:
+                return refusal
         try:
             if method == "authorize_bash":
                 return self._bash_authorization.policy_refusal(spec)

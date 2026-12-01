@@ -750,3 +750,79 @@ describe("Compute job list when a read fails", () => {
     expect(pendingTimerCount()).toBe(0);
   });
 });
+
+// G-25: "ggplot2 is not available · dplyr is not available", and no way to
+// fix it from the page. The R row now carries the build action itself.
+describe("the R row offers Build managed R environment", () => {
+  const rRow = (r: Record<string, unknown>) => ({
+    environments: [{ name: "base", language: "python", builtin: true, is_conda: false }],
+    current: "base",
+    current_r: null,
+    runtimes: {
+      python: { available: true, environment: "base", kind: "builtin", version: "3.13.1" },
+      r,
+    },
+  });
+  const LACKING = {
+    available: true,
+    selected: false,
+    environment: "",
+    kind: "local",
+    version: "4.4.1",
+    checked: true,
+    packages: [
+      { name: "ggplot2", available: false },
+      { name: "dplyr", available: false },
+      { name: "jsonlite", available: true },
+    ],
+  };
+
+  async function loadWith(listing: unknown) {
+    mocks.fetch.mockImplementation((url: string) =>
+      reply(url === "/api/v1/environments" ? listing : url === "/api/v1/compute/jobs" ? { jobs: [] } : {}),
+    );
+    render();
+    effects.splice(0).forEach((effect) => effect());
+    await flush();
+    // The panel sits in a row's `desc` prop, not in `children`.
+    const deep = (node: unknown): Node | null => {
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const found = deep(child);
+          if (found) return found;
+        }
+        return null;
+      }
+      if (!node || typeof node !== "object") return null;
+      const props = (node as Node).props as Record<string, unknown> | undefined;
+      if (!props) return null;
+      if (Array.isArray(props.environments) && props.compact === true) return node as Node;
+      return deep(props.children) || deep(props.desc);
+    };
+    return deep(render());
+  }
+
+  it("for an R that lacks its key packages", async () => {
+    const panel = await loadWith(rRow(LACKING));
+    expect(panel).not.toBeNull();
+    expect(panel!.props!.environments).toEqual(["r"]);
+    expect(panel!.props!.label).toBe("Build managed R environment");
+    expect(panel!.props!.repair).toBe(false);
+    expect(panel!.props!.canBuild).toBe(true);
+  });
+
+  it("for no R at all, and not when every key package loads", async () => {
+    expect(
+      await loadWith(rRow({ available: false, environment: "", kind: "", version: "", checked: false, packages: [] })),
+    ).not.toBeNull();
+    hookState.length = 0;
+    const complete = { ...LACKING, packages: LACKING.packages.map((p) => ({ ...p, available: true })) };
+    expect(await loadWith(rRow(complete))).toBeNull();
+  });
+
+  it("is an administrator's action in team mode", async () => {
+    teamUser.value = { username: "bob", role: "member", kind: "user" };
+    const panel = await loadWith(rRow(LACKING));
+    expect(panel!.props!.canBuild).toBe(false);
+  });
+});

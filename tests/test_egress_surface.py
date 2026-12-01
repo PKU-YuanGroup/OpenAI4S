@@ -140,6 +140,13 @@ _DECLARED: dict[str, str] = {
         "child/data directory; its browser and benchmark contracts reject "
         "external requests and record zero external network calls."
     ),
+    "openai4s/kernel/micromamba.py": (
+        "G-18: downloads the official micromamba release binary for this "
+        "platform from one fixed GitHub release URL, only when an operator "
+        "starts an environment build and no conda-family tool exists (off "
+        "with OPENAI4S_NO_BOOTSTRAP=1). The bytes are SHA-256-checked against "
+        "a pinned table and size-capped before they are made executable."
+    ),
 }
 
 
@@ -228,8 +235,13 @@ def test_the_surface_is_small_enough_to_review():
     resolves for a blank one, sends a credential only to that endpoint, with
     redirects and proxy environment variables disabled, and bounds the
     response size, model count and model-id length.
+
+    It grew from sixteen for `kernel/micromamba.py` (G-18): one fixed release
+    URL, fetched only when an operator starts an environment build on a
+    machine with no conda-family tool, and never executed before its SHA-256
+    matches a pinned table and its size the published one.
     """
-    assert len(_DECLARED) <= 16
+    assert len(_DECLARED) <= 17
 
 
 def test_the_scan_finds_a_planted_call():

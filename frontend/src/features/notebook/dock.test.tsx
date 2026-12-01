@@ -61,6 +61,7 @@ import {
 } from "./Notebook";
 import { nbLabelT, nbT } from "./copy";
 import { kernelLabel } from "./labels";
+import { managedRProvides } from "./managedR";
 
 type VNode = {
   type?: unknown;
@@ -808,9 +809,17 @@ describe("Notebook after a kernel crash", () => {
     expect(failed("ModuleNotFoundError: No module named 'statsmodels.api'")).toContain(
       nbT("nb.missing.plain", "statsmodels"),
     );
+    // G-20: Seurat is not in the managed R environment, so building it would
+    // not help; ggplot2 is, and the hint names the Settings action (G-25).
     const seurat = failed("Error in library(Seurat) : there is no package called ‘Seurat’", "r");
-    expect(seurat).toContain(nbT("nb.missing.r", "Seurat"));
+    expect(seurat).toContain(nbT("nb.missing.rOther", "Seurat"));
     expect(seurat).not.toContain(nbT("nb.missing.open"));
+    const ggplot = failed("Error in library(ggplot2) : there is no package called ‘ggplot2’", "r");
+    expect(ggplot).toContain(nbT("nb.missing.r", "ggplot2"));
+    expect(ggplot).toContain(nbT("nb.missing.open"));
+    expect(nbT("nb.missing.r", "ggplot2")).not.toContain("openai4s setup");
+    expect(managedRProvides("data.table")).toBe(true);
+    expect(managedRProvides("Seurat")).toBe(false);
     expect(failed("NameError: name 'x' is not defined")).not.toContain(nbT("nb.missing.python"));
     expect(missingPackage("ImportError: cannot import name 'foo' from 'bar'")).toBeNull();
   });

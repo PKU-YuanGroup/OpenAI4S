@@ -21,6 +21,8 @@ M-01 首次运行向导内核。四个必需决策步骤、skip，以及 B-04 `c
 | [`machine.ts`](machine.ts) | 四步 reducer。模型身份改变时清除旧能力回执和测试决定；仅展示字段变化时保留。`testResult` 带上它实际测的配置档，若不是当前所选路径则忽略。凭据不进入向导状态。NV-04：同一标签页的续接标记（sessionStorage，只存 `{step, profile_id}`）与 `resolveResume`，后者用已认证的配置档列表和 `completed_explicitly` 核对标记。 |
 | [`mount.ts`](mount.ts) | `mountOnboarding()`：把 `WizardHost` 渲染到 `#onboarding-root`。它是唯一导入向导 UI 的模块，构建时因此被拆出首屏包。 |
 | [`presets.ts`](presets.ts) | 向导云端表单的服务商预设：`readProviderPresets` 读取 `GET /onboarding` 的 `provider_presets`（注册表里每个协议自己的地址和默认模型），`presetLabel` 给出服务商名称，`keyPage` 只在 `docs/startup-guide.md` 写明了的地方给出获取 Key 的页面。界面不自造任何 URL。 |
+| [`provision.ts`](provision.ts) | G-16：页面眼中的托管环境构建任务。`sanitizeProvisionStatus` 清洗 `GET /environments/provision`；一个 `provisionStatus` signal 加一个轮询器（构建进行中且有组件在看时每 2 秒一次）供所有显示它的地方共用；`startProvision` 发起请求，遇到已在进行的构建（`409 provision_running`）就沿用它；`provisionHeadline` / `provisionResultLines` 用界面语言描述状态。 |
+| [`provision.test.ts`](provision.test.ts) | 清洗、措辞、开始构建（以及沿用已在进行的构建）、轮询到构建结束并通知观察者，以及读取失败时保留上次的状态。 |
 | [`status.ts`](status.ts) | 清洗 GET 载荷；丢掉凭据形状的键。`completed_explicitly` 为布尔值；守护进程早于该字段时为 `null`。 |
 | [`wizard-integration.test.ts`](wizard-integration.test.ts) | 现有配置档的 Continue 会等待激活完成，并刷新已编辑配置的模型身份后再进入下一步。就绪状态原位刷新保留步骤/路径/回执/providerRequests，双击产生的两次本地读取只有最新响应会写入四个状态字段。NV-04：新用户保存后刷新，回到测试连接，配置档只出现一次，点击前没有任何 probe；未激活的配置档在选择模型步骤中供用户确认；继续前进保留标记，跳过或完成时清除；已配置的安装、已完成的设置、丢失的配置档、旧守护进程和被禁用的存储都沿用原流程。 |
 | [`wizard-cloud-form.test.ts`](wizard-cloud-form.test.ts) | FR-2：没有任何模型时向导直接进入云端表单；API Key 排在模型之前；服务商按名称列出，带注册表里的地址和文档写明的获取 Key 页面（文档没写的只给文字、不给链接）；“请输入名称”出现在名称字段下方；模态框里有语言切换，且不再有第二份步骤清单。 |

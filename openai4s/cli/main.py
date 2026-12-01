@@ -2125,6 +2125,18 @@ def cmd_run(args) -> int:
     # behind a number is found later (it was in no file, no terminal and no
     # Notebook), and `--auto`'s post-run review judges what the run recorded.
     agent_options["record_cells"] = True
+    # G-23: the default kernel environment a Web session gets (the managed
+    # `python` generation when one exists), not the CLI's own virtualenv.
+    from openai4s.agent.models import KernelEnvSpec
+    from openai4s.kernel.environments import default_kernel_environment
+
+    default_env = default_kernel_environment()
+    if default_env is not None:
+        agent_options["env"] = KernelEnvSpec(
+            python=default_env.interpreter,
+            env_root=str(default_env.root) if default_env.is_conda else None,
+            env_name=default_env.name,
+        )
     progress = None
     if not getattr(args, "quiet", False):
         # On stderr, so stdout stays the result. Without it a run printed

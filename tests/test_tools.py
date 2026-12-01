@@ -136,6 +136,8 @@ def test_control_tool_classes_own_their_security_policy():
         "project_grep",
         "project_import_file",
         "env_setup",
+        # G-21: a task environment is built only on the user's approval.
+        "env_create_task",
         # Gated so the default rules can allow OpenAI4S's own environments
         # (``builtin:*``) and ask before the user's own conda envs (``local:*``).
         "env_use",

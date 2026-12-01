@@ -115,6 +115,7 @@ from openai4s.server import (
     compute_tasks,
     contract,
     diagnostics_routes,
+    env_provision_routes,
     example_session,
     file_routes,
     governance_routes,
@@ -17867,6 +17868,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             if diagnostics_routes.handle(self, method, sub, cfg=cfg):
                 return
+            # One-click managed Python/R environments (G-16).
+            if env_provision_routes.handle(self, method, sub, q, store=store, cfg=cfg):
+                return
             # The optional OpenMHS simulated lab (Lab panel beside the Notebook).
             if mhs_lab_routes.handle(self, method, sub, q):
                 return
@@ -23717,6 +23721,16 @@ def run_server(httpd: ThreadingHTTPServer) -> None:
     except Exception:  # noqa: BLE001 - an optimisation must not stop serving
         pass
     try:
+        # G-16: only with OPENAI4S_AUTO_PROVISION_ENVS=1, and only once.
+        from openai4s.kernel.env_provision import auto_provision_at_start
+
+        auto_provision_at_start(
+            getattr(runner_cfg, "data_dir", None),
+            settings=get_store(runner_cfg.db_path).get_setting,
+        )
+    except Exception:  # noqa: BLE001 - a build must not stop serving
+        pass
+    try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
@@ -23732,6 +23746,13 @@ def run_server(httpd: ThreadingHTTPServer) -> None:
         except Exception:  # noqa: BLE001 - teardown continues regardless
             pass
         finally:
+            try:
+                # A running environment build is a process group of its own.
+                from openai4s.kernel.env_provision import shutdown_provisioning
+
+                shutdown_provisioning()
+            except Exception:  # noqa: BLE001 - teardown continues regardless
+                pass
             httpd.shutdown()
             httpd.server_close()
 

@@ -394,13 +394,28 @@ def _missing_package_hint(error: str, zh: bool) -> str:
     match = _MISSING_R_PACKAGE.search(error)
     if match:
         package = match.group("package")
+        # G-20: say whether the managed R environment would have it, and how
+        # to build that (G-25: one button in Settings → Compute).
+        from openai4s.kernel.environments import managed_r_provides
+
+        if managed_r_provides(package):
+            return (
+                f"当前 R 环境没有 `{package}` 包。托管的 R 环境自带它：在 设置 → 计算 里点"
+                "「构建托管的 R 环境」（会话里不安装 R 包）。"
+                if zh
+                else f"This R environment does not have the `{package}` package. The "
+                "managed R environment includes it: build it with “Build managed R "
+                "environment” in Settings → Compute (R packages are not installed from "
+                "a session)."
+            )
         return (
-            f"当前 R 环境没有 `{package}` 包。会话里不能安装 R 包：运行 `openai4s setup` "
-            "构建托管的 R 环境，或在本机 R 里安装后选用它。"
+            f"当前 R 环境没有 `{package}` 包，托管的 R 环境里也没有它。会话里不安装 R 包："
+            "在本机 R 里安装后，在会话选项的「运行环境」里选用那个 R。"
             if zh
-            else f"This R environment does not have the `{package}` package. R packages "
-            "cannot be installed from a session: run `openai4s setup` to build the "
-            "managed R environment, or install it in your own R and select that."
+            else f"This R environment does not have the `{package}` package, and the "
+            "managed R environment does not include it either. R packages are not "
+            "installed from a session: install it in your own R and select that R "
+            "under Runtime environment in the session options."
         )
     return ""
 

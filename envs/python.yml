@@ -9,6 +9,9 @@ name: python
 channels:
   - conda-forge
   - bioconda
+  # Never the Anaconda `defaults` channel a user's .condarc may add: its
+  # terms of service stop a non-interactive solve, and it is not conda-forge.
+  - nodefaults
 dependencies:
   - python=3.11
   # single-cell stack
@@ -45,6 +48,16 @@ dependencies:
   - tqdm
   - statsmodels
   - networkx
+  # The rest of the kernel's common baseline (kernel/preinstall.py
+  # CORE_PACKAGES), so a session in this environment never reports one of
+  # them missing.
+  - sympy
+  - requests
+  - lxml
+  - tabulate
+  - regex
+  - pyyaml
+  - python-dateutil
   # pip-only packages
   - pip
   - pip:

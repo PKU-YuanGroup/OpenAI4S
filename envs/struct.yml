@@ -19,6 +19,9 @@ name: struct
 channels:
   - conda-forge
   - bioconda
+  # Never the Anaconda `defaults` channel a user's .condarc may add: its
+  # terms of service stop a non-interactive solve, and it is not conda-forge.
+  - nodefaults
 dependencies:
   - python=3.13
   # structural biology
