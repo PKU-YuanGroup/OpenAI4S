@@ -42,6 +42,7 @@ import { ModelsTab } from "./ModelsTab";
 import { NestedEditor } from "./NestedEditor";
 import { ExperimentsTab } from "./ExperimentsTab";
 import { DiagnosticsTab } from "./DiagnosticsTab";
+import { StorageTab } from "./StorageTab";
 import { UpdateCheck } from "./UpdateCheck";
 import { a11yT } from "../../features/chrome/a11y-copy";
 import "./customize.css";
@@ -78,6 +79,8 @@ function ActiveTab() {
       return <MemoryTab />;
     case "models":
       return <ModelsTab />;
+    case "storage":
+      return <StorageTab />;
     case "experiments":
       return (
         <Settled>

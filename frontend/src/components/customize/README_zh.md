@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-F-19 Customize 模态。十一个 tab、嵌套编辑层，以及 `vendors/` 卡。类名（`#cust`、`.cust-tab`、`.prof-row`、`.cust-row`、`.toggle`）与 E2E 契约一致。Tab unmount 会 dispose 定时器租约。
+F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡。类名（`#cust`、`.cust-tab`、`.prof-row`、`.cust-row`、`.toggle`）与 E2E 契约一致。Tab unmount 会 dispose 定时器租约。
 
 ## 文件
 
@@ -35,6 +35,9 @@ F-19 Customize 模态。十一个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`SearchEngines.tsx`](SearchEngines.tsx) | 「网络」页的搜索引擎顺序：豆包固定置顶，备用引擎可拖动或用箭头排序、可开关，并可保存或移除 Tavily / You.com / SpecStream key（与关闭开关一样，移除不能让可用引擎归零）；`readOnly` 时只显示列表，没有 key 输入框，也不能修改。 |
 | [`PermissionsTab.test.tsx`](PermissionsTab.test.tsx) | 服务端接受的决定保持显示；被拒绝的决定回到规则原来的值（会触发重新渲染，下拉框随之复位）。没有会话时读取并列出全局规则及其说明和摘要；有会话时列出三个作用域。 |
 | [`refresh.test.tsx`](refresh.test.tsx) | 写入返回前用户已切到别的 tab 或打开了另一个嵌套编辑器，返回后不把用户拉回去；写入时 tab 仍在显示的，原地重读，不重新挂载。 |
+| [`StorageTab.tsx`](StorageTab.tsx) | G-85：设置 → 存储（`GET /storage/usage`）：数据目录路径（「了解更多」里说明如何搬移：在启动前用 `OPENAI4S_DATA_DIR` / `--data-dir` 决定，这里不能修改）、总量及统计时间、「重新统计」（`?refresh=1`），以及每个类别一行（产物、产物版本、工作区、运行环境、缓存、日志、对话存档、数据库、其他），显示大小、文件数和占比条。只有缓存一行提供「清除缓存」，需在页面内确认（`POST /storage/cache/clear`），并在旁边报告释放的大小。属于运维页面：不向团队成员提供。 |
+| [`StorageTab.test.tsx`](StorageTab.test.tsx) | 按缺省处理读取用量；类别行显示名称、大小、文件数和占比；只在缓存一行、且缓存非空时提供清除；每个类别都有中英文名称和说明。 |
+| [`storage.css`](storage.css) | 存储页的路径、占比条、大小和页面内确认的样式，基于工作台变量。 |
 | [`SkillsTab.tsx`](SkillsTab.tsx) | 个人 / 项目 / collection Skills。搜索框按与 `/` 选择器相同的方式给全部技能（含合集成员）排序（名称、说明、中文关键词、声明的域名），也能按合集自己的名字（「bioskills」「bio skills」）找到合集：合集行显示在结果上方、可以展开，计数行会说明其中多少个结果属于某个合集（`searchSkillCatalog`，SCI-09）；`host_only` 技能会标出它把会话联网限定到几个域名，展开后说明加载它对本会话余下时间的影响：只能访问列出的域名，或者——没有声明任何域名时——关闭联网，以及新开会话才能恢复（SCI-07）。无法在本机运行的技能用人话说明原因；需要远程 GPU 或安装包时提供「打开「计算」」（SCI-08）。点击名称展开该行：完整说明（来自 `GET /skills/{name}` 的 `full_description`）、用人话写的需求与联网方式，以及渲染后的 SKILL.md（`renderMd`，不加载外部资源）；「在对话中使用」是带文字的按钮（SCI-06）。 |
 | [`SkillsTab.test.tsx`](SkillsTab.test.tsx) | 技能页搜索能按名称、说明里的词、中文关键词或声明的域名找到技能，能找到合集成员，未命中时为空；只有 `host_only` 技能带联网限制标记，0 个域名时说明为关闭联网，1 个域名时英文用单数（SCI-07）。展开的行在文档返回后显示完整说明，并用人话写出需求和联网方式（SCI-06）。按名字能找到合集，计数行说明多少个结果是合集成员（SCI-09）。 |
 | [`SpecialistsTab.tsx`](SpecialistsTab.tsx) | 自定义 specialist 与内置角色。 |
