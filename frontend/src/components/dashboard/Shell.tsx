@@ -9,7 +9,10 @@ import { callLane } from "../../features/send/host";
 import { TeamChip } from "../../features/chrome/team-chip";
 import { ComputeSummary } from "../../features/compute/Summary";
 import { a11yT, skipToContent } from "../../features/chrome/a11y-copy";
+import { cmdT } from "../../features/chrome/commands-copy";
+import { DOCS_URL } from "../../features/chrome/docs";
 import { DashHeroText } from "./DashHero";
+import { DashComputeCount } from "./DashCounts";
 import { ModelKeyNotice, ModelSelect } from "./ModelSelect";
 import "./dashboard.css";
 
@@ -70,6 +73,9 @@ export function Shell() {
               <span class="wm-beta">Beta</span>
             </div>
             <span id="dash-running-count" class="running-count hidden" />
+            {/* G-35: sessions waiting on the person (sessions/dashboard.ts) and kernel memory. */}
+            <span id="dash-waiting-count" class="dash-count waiting hidden" />
+            <DashComputeCount />
           </div>
           <div class="dash-actions">
             <div class="lang-seg" role="group" aria-label="Language / 语言">
@@ -102,6 +108,8 @@ export function Shell() {
             <TeamChip placement="dash" />
           </div>
         </header>
+        {/* G-7: a newer release and the command that installs it (chrome/whats-new.ts). */}
+        <div id="update-banner" class="update-banner hidden" role="status" />
         {/* The attention stream (features/attention/boot.ts) mounts beside the
             headline, as the hero's second column. */}
         <section class="dash-hero">
@@ -218,6 +226,18 @@ export function Shell() {
               type="button"
             />
             <TeamChip placement="side" />
+            {/* G-43: the documentation, in a new tab. */}
+            <a
+              id="ws-docs"
+              class="icon-ghost"
+              href={DOCS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={cmdT("cmd.docsTip")}
+              aria-label={cmdT("cmd.docs")}
+              data-icon="book"
+              data-icon-size="20"
+            />
             <div class="lang-seg" role="group" aria-label="Language / 语言">
               <button class="lang-btn" data-lang="zh" type="button">
                 中文
@@ -288,6 +308,8 @@ export function Shell() {
             </div>
             {readinessBanner()}
             <HistoryLoadStatus />
+            {/* G-38: "N new since you were here" (sessions/read-cursor.ts). */}
+            <div id="read-cursor" class="read-cursor hidden" role="status" aria-live="polite" />
             <div id="messages" class="messages" />
             <div class="composer-wrap">
               <button

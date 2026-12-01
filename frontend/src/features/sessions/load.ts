@@ -36,6 +36,7 @@ import { approvalCopy, approvalPendingFor } from "../messages/approval";
 import { api, apiErrorText } from "./api";
 import { binds } from "./binds";
 import { paintSessionBranches } from "./branches";
+import { pinnedForSidebar, pinsT } from "./pins";
 import { ensureActivateKeys, hint, openMenu, reportFailure } from "./chrome";
 import { askConfirm, askText } from "../chrome/dialog";
 import { $, el, setTitle } from "./dom";
@@ -541,10 +542,20 @@ export function renderSessions(): void {
   };
   if (sessionsLoadError.value) readNotice("sessions");
   if (foldersLoadError.value) readNotice("folders");
-  if ((sessionsLoading.value || foldersLoading.value) && !ss.length) {
+  // G-37: pinned sessions (every project) in their own group at the top, and
+  // only there.
+  const pinned = pinnedForSidebar(ss);
+  if (pinned.length) {
+    list.appendChild(el("div", "side-label side-pinned", pinsT("pins.group")));
+    pinned.forEach((f) => list.appendChild(sessionRow(f)));
+  }
+  const pinnedIds = new Set(pinned.map((f) => f.id));
+  const own = ss;
+  ss = ss.filter((f) => !pinnedIds.has(f.id));
+  if ((sessionsLoading.value || foldersLoading.value) && !own.length) {
     list.appendChild(el("div", "side-label", t("common.loading")));
   }
-  if (!ss.length && !folderRows.length) {
+  if (!own.length && !folderRows.length) {
     if (sessionsLoading.value || foldersLoading.value || sessionsLoadError.value || foldersLoadError.value) return;
     // ONB-5: the server lists a session only once it has been used, so the
     // one open on screen (a new project lands in one) is not here yet. "No

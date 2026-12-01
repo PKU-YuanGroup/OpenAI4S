@@ -11,6 +11,7 @@ import { displayProjectName } from "../sessions/copy";
 import { publicText } from "../scrub/scrub";
 import { attentionT } from "./copy";
 import { navigationFromTarget } from "./navigate";
+import { parseStep, stepLabel, stuckLine, waitedFor } from "./step";
 import {
   DOCKS,
   HINT_FOR,
@@ -156,6 +157,7 @@ export function parseAttentionItem(value: unknown): AttentionItem | null {
     updated_at: asMs(row.updated_at),
     target,
     action_hint: publicText(hintRaw, 40) || HINT_FOR[kind],
+    step: kind === "approval" ? parseStep(row.step) : null,
   };
 }
 
@@ -200,6 +202,10 @@ export function cardFromItem(
     actionHint: item.action_hint,
     actionLabel: actionLabelFor(item.action_hint),
     kindLabel: kindLabelFor(item.source_kind),
+    stuckLabel: stuckLine(
+      stepLabel(item.source_kind, item.state, item.step),
+      waitedFor(item.updated_at, ctx.now),
+    ),
     navigation,
   };
 }

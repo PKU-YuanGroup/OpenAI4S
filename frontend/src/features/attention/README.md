@@ -20,4 +20,6 @@ M-02 Dashboard "needs attention" stream. Cards come from `GET /api/v1/attention`
 | [`parse.ts`](parse.ts) | Closed-set item parse and `cardsFromItems` mapping. `needsDecision`: approvals, recoveries, view-only sessions and remote jobs whose state is unknown; a running or queued session is not a decision. `agoFromMs` is the shared localized relative time. |
 | [`poll.ts`](poll.ts) | `shouldFetchAttention`: read only while the dashboard is on screen and the page is visible. |
 | [`state.ts`](state.ts) | Lane-local signals. Not promoted into `stores/`. |
+| [`step.ts`](step.ts) | G-34: what a decision card is stuck on (`parseStep`, `stepLabel` from the item's `step` or its kind) and how long it has waited (`waitedFor`), joined as "Stuck at: … · waiting 9m" (`stuckLine`). |
+| [`step.test.ts`](step.test.ts) | The stuck line in English and Chinese, the fallback without a step, none for progress cards, a malformed step refused, minutes/hours/days. |
 | [`types.ts`](types.ts) | B-05 item/target types and closed `SOURCE_KINDS` / `SURFACES` / `DOCKS`. |

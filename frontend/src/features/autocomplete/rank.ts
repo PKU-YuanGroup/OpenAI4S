@@ -14,6 +14,8 @@ export type AcItem = {
   sub: string;
   /** An `@` file row's version, kept beside the text when it is picked (ART-16). */
   mention?: ComposerMention;
+  /** G-41: the heading a `#` row is listed under ("This project" / "Other projects"). */
+  group?: string;
 };
 
 export const AC_LIMIT = 8;

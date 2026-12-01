@@ -95,7 +95,13 @@ _ITEM_KEYS = (
     "updated_at",
     "target",
     "action_hint",
+    "step",
 )
+
+#: G-34: approvals whose permission target is a host name, shown on the card.
+_HOST_TARGET_TOOLS = frozenset({"web_fetch", "web_download", "request_network_access"})
+_HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::\d{1,5})?")
+_PROGRAM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,39}")
 
 _SECRET_RE = re.compile(
     r"(?i)(?:Bearer\s+\S+|(?:sk|ark|ghp|github_pat|hf|xox[baprs])-"
@@ -295,6 +301,7 @@ class AttentionService:
                     source_id=decision_id,
                     state="pending",
                     updated_at=_as_ms(row.get("created_at") or row.get("updated_at")),
+                    step=_approval_step(row),
                 )
             )
         if pending_count > 0 and not items:
@@ -462,11 +469,13 @@ class AttentionService:
         updated_at: int,
         action_hint: str | None = None,
         severity: str | None = None,
+        step: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         frame_id = str(frame.get("frame_id") or "")
         dock = _DOCK[source_kind]
         hint = action_hint or _HINT[source_kind]
         item = {
+            "step": step,
             "id": f"{source_kind}:{source_id}",
             "source_kind": source_kind,
             "source_id": source_id,
@@ -569,6 +578,27 @@ def _decode_cursor(value: str | None, fingerprint: str) -> tuple[int, str] | Non
         raise
     except Exception as error:  # noqa: BLE001 — unreadable is 400, not page one
         raise GatewayError(400, "invalid cursor", "invalid_cursor") from error
+
+
+def _approval_step(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """G-34: the step a pending approval holds up, for the needs-you card.
+
+    The tool name, plus a target only where it is safe and short: the host
+    of a network request, the program of a shell command. Never a URL, a
+    path, an argument list or anything else the command line carries.
+    """
+    tool = str(row.get("tool") or "").strip()
+    if not _PROGRAM_RE.fullmatch(tool):
+        return None
+    raw = str(row.get("target") or "").strip()
+    target: str | None = None
+    if tool in _HOST_TARGET_TOOLS:
+        host = re.sub(r"^[A-Za-z]+://", "", raw).split("/")[0]
+        target = host if _HOST_RE.fullmatch(host) else None
+    elif tool == "bash" and raw:
+        program = raw.split()[0].rsplit("/", 1)[-1]
+        target = program if _PROGRAM_RE.fullmatch(program) else None
+    return {"tool": tool, "target": target}
 
 
 def _title(frame: Mapping[str, Any]) -> str:

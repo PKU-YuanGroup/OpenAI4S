@@ -29,6 +29,7 @@ import { setCancelHidden } from "./host";
 import { renderPermissionCard, resolvePermissionCard } from "./permission";
 import { renderPlanCard, updatePlanProgress } from "./plan";
 import { renderQuestionRequest, settleQuestion } from "./questionCard";
+import { noteQuestionAsked } from "../sessions/notify";
 import { renderAttachmentProblems, renderRefProblems } from "./problems";
 import { addLiveStep, updateLiveStep } from "./step";
 import { activateTurnTicket, resumeWatch } from "./ticket";
@@ -97,7 +98,10 @@ function handlePlanProgress(m: WsMessage): void {
 
 /** G-61: the agent's questions, and their resolution in every open tab. */
 function handleQuestionRequest(m: WsMessage): void {
-  if (mine(eventFrameId(m))) renderQuestionRequest(rec(m));
+  if (!mine(eventFrameId(m))) return;
+  renderQuestionRequest(rec(m));
+  // G-42: a question while the tab is hidden notifies (once per question).
+  if (typeof m.question_id === "string") noteQuestionAsked(m.question_id);
 }
 
 function handleQuestionResolved(m: WsMessage): void {

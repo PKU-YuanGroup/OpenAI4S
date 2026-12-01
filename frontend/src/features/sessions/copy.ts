@@ -159,6 +159,12 @@ export const dashCopy = copyLookup({
     "dash.running.error": "Could not read the running sessions.",
     "dash.running.stale": "Could not refresh the running sessions. Showing the list last confirmed ({0}).",
     "dash.running.countMore": "{0}+ running",
+    // G-35: sessions that wait for a decision, in the header.
+    "dash.count.waiting": "{0} waiting on you",
+    "dash.count.waitingTip": "Sessions waiting for you to approve, answer or restore",
+    // G-41: the `#` picker's groups.
+    "picker.thisProject": "This project",
+    "picker.otherProjects": "Other projects",
   },
   zh: {
     "dash.example.runningNote": "示例分析正在运行，通常不到一分钟即可完成。各步骤会在会话里陆续出现，单元在该会话的 Notebook 里。",
@@ -181,6 +187,10 @@ export const dashCopy = copyLookup({
     "dash.running.error": "无法读取正在运行的会话。",
     "dash.running.stale": "无法刷新正在运行的会话，下面是上次确认的列表（{0}）。",
     "dash.running.countMore": "{0}+ 个运行中",
+    "dash.count.waiting": "{0} 个等你处理",
+    "dash.count.waitingTip": "这些会话在等你批准、回答或恢复",
+    "picker.thisProject": "本项目",
+    "picker.otherProjects": "其他项目",
   },
 });
 

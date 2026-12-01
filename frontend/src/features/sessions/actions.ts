@@ -37,6 +37,7 @@ import { callLane } from "./lane";
 import { assignFolder, invalidateFolders, loadSessions, renderSessions } from "./load";
 import { fetchAllMessages, fetchRecentMessages } from "./messages";
 import { openShareDialog, shareNeedsSetup } from "./share";
+import { isPinned, pinsT, setPinned } from "./pins";
 import {
   byteSize,
   downloadSessionArtifacts,
@@ -438,6 +439,21 @@ function reviewerModelMenu(anchor: Element, current?: string): void {
 export function sessionMenu(anchor: Element, fid: string): void {
   const frame = (sessions.value as SessionLike[]).find((x) => x.id === fid) || {};
   const items: MenuItem[] = [{ label: t("folder.menu.rename"), icon: "pencil", onClick: () => void renameFrame(fid) }];
+  // G-37: pinned sessions sit in their own group at the top of the sidebar.
+  const pinned = isPinned(fid);
+  items.push({
+    label: pinsT(pinned ? "pins.unpin" : "pins.pin"),
+    ...(pinned ? {} : { desc: pinsT("pins.pinDesc") }),
+    icon: "pin",
+    onClick: async () => {
+      try {
+        await setPinned(fid, !pinned);
+      } catch (error) {
+        hint(apiErrorText(error), true);
+      }
+      renderSessions();
+    },
+  });
   if (frame.running || (fid === currentId.value && running.value)) {
     items.push({
       // M-35: the composer's button says Stop; this is the same action.

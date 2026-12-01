@@ -973,6 +973,21 @@ def wants_running() -> bool:
     return (lab_dir() / "lab-up").exists()
 
 
+def prepared() -> bool:
+    """The operator set this lab up: started it or added a device at least once.
+
+    An importable OpenMHS (a source checkout's submodule) is not this: the Lab
+    tab stays hidden until the lab was prepared (G-132). ``lab.json`` is written
+    by every start and device change and survives a stop and a reset.
+    """
+    base = lab_dir()
+    return (
+        (base / "lab.json").is_file()
+        or (base / "lab-up").exists()
+        or bool(installed_devices())
+    )
+
+
 def _kill(pid: int) -> None:
     try:
         os.killpg(pid, signal.SIGTERM)

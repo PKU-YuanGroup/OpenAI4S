@@ -32,6 +32,7 @@ import {
   type SessionLike,
 } from "./paging";
 import { openProject } from "./projects";
+import { applyDashHero, noteDashSessions, storedHasSessions } from "./hero";
 // The example requests are shared with 示例项目's empty session (ONB-4).
 import { readExampleSeed, requestExampleSeed, type ExampleStatus } from "../messages/example";
 
@@ -470,6 +471,8 @@ export function resetDashboardReads(): void {
 export async function loadDashboard(): Promise<void> {
   bindProjectSearch();
   paintDashSkeleton();
+  // G-36: start folded when this browser last saw sessions; the lists confirm it.
+  if (!dashFramesRead) applyDashHero(storedHasSessions());
   const mine = ++dashLoadSeq;
   const gen = _openGen.value;
   // The search box persists across dashboard visits; the card must match it.
@@ -629,6 +632,8 @@ export function renderDashRecent(frames: SessionLike[]): void {
   const recent = recentDashboardSessions(
     frames.filter((f) => !(f.id && (runningIds.has(f.id) || attention.has(f.id)))),
   );
+  // G-36: a confirmed read with any session folds the welcome hero.
+  if (dashFramesRead && !dashFramesFailed) noteDashSessions(all.length > 0 || running.length > 0 || attention.size > 0);
   const sc = $("#dash-sessions");
   if (!sc) return;
   sc.innerHTML = "";
@@ -737,6 +742,28 @@ function runningNotice(): HTMLElement {
   return box;
 }
 
+/**
+ * G-35: the sessions that wait on the person -- every "Needs attention" card's
+ * session, and a running one waiting for approval that the attention stream
+ * (newest sessions only) did not list -- each counted once.
+ */
+export function waitingFrameIds(attention: ReadonlySet<string>, running: readonly SessionLike[]): Set<string> {
+  const ids = new Set(attention);
+  for (const f of running) if (f.id && f.awaiting_approval) ids.add(f.id);
+  return ids;
+}
+
+/** The header's "N waiting on you", hidden at zero. */
+function paintWaitingCount(ids: ReadonlySet<string>): void {
+  const node = $("#dash-waiting-count");
+  if (!node) return;
+  if (ids.size) {
+    node.textContent = dashCopy("dash.count.waiting", ids.size);
+    node.title = dashCopy("dash.count.waitingTip");
+    node.classList.remove("hidden");
+  } else node.classList.add("hidden");
+}
+
 export function renderDashRunning(frames: SessionLike[]): void {
   // A running session waiting for a decision is listed under "Needs
   // attention" (approve / restore), not here as well.
@@ -751,6 +778,7 @@ export function renderDashRunning(frames: SessionLike[]): void {
       cnt.classList.remove("hidden");
     } else cnt.classList.add("hidden");
   }
+  paintWaitingCount(waitingFrameIds(attention, dashRunningRows(frames)));
   const sec = $("#dash-running");
   if (!sec) return;
   sec.innerHTML = "";
@@ -766,7 +794,10 @@ export function renderDashRunning(frames: SessionLike[]): void {
     const awaiting = !!f.awaiting_approval;
     const card = el("div", "run-card");
     const body = el("div", "run-body");
-    body.appendChild(el("div", "run-title", f.name || f.task_summary || t("session.untitled")));
+    const runTitle = el("div", "run-title", f.name || f.task_summary || t("session.untitled"));
+    // G-36: drawn on one line; the full title stays readable on hover.
+    runTitle.title = String(f.name || f.task_summary || "");
+    body.appendChild(runTitle);
     const pj = (projects.value as ProjectLike[]).find(
       (p) => (p.project_id || p.id) === f.project_id,
     );

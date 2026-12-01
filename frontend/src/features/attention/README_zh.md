@@ -20,4 +20,6 @@ M-02 仪表盘「需要处理」卡片流。数据来自 `GET /api/v1/attention`
 | [`parse.ts`](parse.ts) | 闭集 item 解析与 `cardsFromItems` 映射。 `needsDecision`：审批、可恢复的失败、只读会话，以及状态未知的远程任务；运行中或排队中的会话不算需要决定的事。`agoFromMs` 使用共享的本地化相对时间。 |
 | [`poll.ts`](poll.ts) | `shouldFetchAttention`：只在仪表盘可见且页面可见时读取。 |
 | [`state.ts`](state.ts) | 车道局部 signal。不上升进 `stores/`。 |
+| [`step.ts`](step.ts) | G-34：决策卡片卡在哪一步（`parseStep`、`stepLabel`，来自条目的 `step` 或卡片类型）以及已等多久（`waitedFor`），拼成“卡在：… · 已等 9 分钟”（`stuckLine`）。 |
+| [`step.test.ts`](step.test.ts) | 中英文的卡住说明、没有 step 时的退路、进度卡片不显示、拒绝格式不对的 step、分钟/小时/天的格式。 |
 | [`types.ts`](types.ts) | B-05 item/target 类型，以及闭集 `SOURCE_KINDS` / `SURFACES` / `DOCKS`。 |
