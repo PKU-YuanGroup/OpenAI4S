@@ -284,6 +284,28 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "the recorded stdout of that cell, never from a claim."
             ),
         },
+        "review_outcomes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "finding": {"type": "integer", "minimum": 1, "maximum": 99},
+                    "outcome": {
+                        "type": "string",
+                        "enum": ["fixed", "not_reproduced", "unresolved"],
+                    },
+                    "note": {"type": "string", "maxLength": 500},
+                },
+                "required": ["finding", "outcome"],
+                "additionalProperties": False,
+            },
+            "maxItems": 50,
+            "description": (
+                "Only when this turn answers review findings: one entry per "
+                "finding, by its number, saying whether it was fixed (and the "
+                "corrected file saved), did not reproduce, or is unresolved."
+            ),
+        },
         "task_status": {
             "type": "string",
             "enum": ["completed", "partial", "blocked", "failed"],

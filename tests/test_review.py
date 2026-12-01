@@ -868,6 +868,8 @@ def test_review_settings_route_inherits_then_persists_frame_overrides(tmp_path):
             "reviewer_model": "global-reviewer",
             "delegation_enabled": True,
             "inherits_auto_review": True,
+            # G-103: findings go back to the agent unless switched off.
+            "review_followup": True,
         },
     )
 
@@ -884,6 +886,7 @@ def test_review_settings_route_inherits_then_persists_frame_overrides(tmp_path):
             "reviewer_model": "frame-reviewer",
             "delegation_enabled": False,
             "inherits_auto_review": False,
+            "review_followup": True,
         },
     )
     assert store.get_setting(f"review:auto:{fid}") == "0"

@@ -261,7 +261,12 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
   // Beside the review-settings read, not after it: opening the menu is one
   // of the moments the read-only Auto Mode block re-reads from the server.
   void beginAutoModeStatusRead();
-  let review: { auto_review?: boolean; reviewer_model?: string; delegation_enabled?: boolean } = {
+  let review: {
+    auto_review?: boolean;
+    reviewer_model?: string;
+    delegation_enabled?: boolean;
+    review_followup?: boolean;
+  } = {
     auto_review: false,
     reviewer_model: "",
     delegation_enabled: true,
@@ -330,6 +335,24 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
             body: JSON.stringify({ auto_review: !review.auto_review }),
           });
           hint(t("composer.option.autoReview") + " · " + composerCopy(!review.auto_review ? "on" : "off"));
+        } catch (e) {
+          hint((e as Error).message, true);
+        }
+      },
+    },
+    // G-103: what an automatic review finds goes back to the agent once.
+    {
+      label: checked(review.review_followup !== false) + optionsMenuCopy("reviewFollowup"),
+      desc: optionsMenuCopy("reviewFollowupDesc"),
+      icon: "eye-context",
+      onClick: async () => {
+        const on = review.review_followup === false;
+        try {
+          await api(`/frames/${currentId.value}/review-settings`, {
+            method: "PATCH",
+            body: JSON.stringify({ review_followup: on }),
+          });
+          hint(optionsMenuCopy("reviewFollowup") + " · " + composerCopy(on ? "on" : "off"));
         } catch (e) {
           hint((e as Error).message, true);
         }

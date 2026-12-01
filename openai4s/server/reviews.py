@@ -692,7 +692,8 @@ class ReviewService:
                     "summary": summary,
                 }
             )
-            return result
+            # G-103: the caller can settle this card after a follow-up turn.
+            return {**result, "step_id": step_id}
         except Exception as error:  # noqa: BLE001 - review never fails main work
             output = {
                 "error": str(error)[:500],

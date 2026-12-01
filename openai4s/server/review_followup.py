@@ -1,0 +1,333 @@
+"""G-103: review findings go back to the agent as one follow-up turn.
+
+An automatic review that found problems used to end as a card. Now, when it
+reports findings at or above a severity threshold, they become the input of
+one follow-up turn -- queued behind the answer like any message, labelled in
+the transcript as review findings -- asking the agent to verify each, fix what
+is real (saving the corrected file as a new version) and say which did not
+reproduce. The agent reports per finding through ``review_outcomes`` in its
+completion (``finalize_response`` or ``host.submit_output``), and the review
+card ends as Fixed, Not reproduced or Unresolved.
+
+Bounded by construction: one follow-up per user turn (a follow-up turn is
+neither reviewed nor followed up again), the follow-up is an ordinary metered
+turn, and it is switchable off per session (``review:followup:<root>``) or for
+the instance (``review_followup_min_severity`` = ``off``). The Stage 5
+text-only repair switches are separate and unchanged.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import threading
+from typing import Any, Callable, Mapping
+
+from openai4s.server.completions import response_language
+
+#: Instance setting: the lowest severity handed back (`low`/`medium`/`high`),
+#: or `off`.
+MIN_SEVERITY_SETTING = "review_followup_min_severity"
+DEFAULT_MIN_SEVERITY = "medium"
+SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3}
+OUTCOMES = ("fixed", "not_reproduced", "unresolved")
+_OFF = frozenset({"0", "false", "no", "off"})
+_MAX_FINDINGS = 12
+
+
+def session_switch_key(root_frame_id: str) -> str:
+    return f"review:followup:{root_frame_id}"
+
+
+def followup_enabled(store: Any, root_frame_id: str) -> bool:
+    """Whether this session hands review findings back (default on)."""
+
+    raw = store.get_setting(session_switch_key(root_frame_id))
+    if raw is not None and str(raw).strip().lower() in _OFF:
+        return False
+    return min_severity(store) is not None
+
+
+def min_severity(store: Any) -> str | None:
+    """The instance's threshold, or None when follow-ups are off."""
+
+    raw = str(store.get_setting(MIN_SEVERITY_SETTING) or "").strip().lower()
+    if raw in _OFF:
+        return None
+    return raw if raw in SEVERITY_RANK else DEFAULT_MIN_SEVERITY
+
+
+def _clip(value: Any, limit: int) -> str:
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def qualifying_findings(review: Any, minimum: str) -> list[dict[str, Any]]:
+    """The review's findings at or above ``minimum``, numbered as listed."""
+
+    if not isinstance(review, Mapping) or review.get("verdict") != "issues":
+        return []
+    issues = review.get("issues")
+    if not isinstance(issues, list):
+        return []
+    floor = SEVERITY_RANK.get(minimum, SEVERITY_RANK[DEFAULT_MIN_SEVERITY])
+    found: list[dict[str, Any]] = []
+    for number, issue in enumerate(issues, 1):
+        if not isinstance(issue, Mapping):
+            continue
+        severity = str(issue.get("severity") or "medium").strip().lower()
+        severity = severity if severity in SEVERITY_RANK else "medium"
+        if SEVERITY_RANK[severity] < floor:
+            continue
+        found.append(
+            {
+                "id": number,
+                "severity": severity,
+                "title": _clip(issue.get("title"), 200),
+                "detail": _clip(issue.get("detail"), 1_200),
+                "evidence": _clip(issue.get("evidence"), 600),
+            }
+        )
+        if len(found) >= _MAX_FINDINGS:
+            break
+    return found
+
+
+_COPY = {
+    "en": {
+        "lead": (
+            "Review findings on your last answer. An automatic review checked "
+            "it against the recorded code, outputs and files and reported the "
+            "findings below. For each one: verify it against the data. If it "
+            "is real, fix it -- recompute what is wrong, correct the report, "
+            "table or figure, and save the corrected file under the same name "
+            "so it becomes a new version. If it does not reproduce, say why. "
+            "Leave work the findings do not touch as it is. Then finish with "
+            "finalize_response and include `review_outcomes`: one entry per "
+            "finding with its `finding` number, `outcome` (`fixed`, "
+            "`not_reproduced` or `unresolved`) and a one-line `note`."
+        ),
+        "finding": "Finding {id} ({severity}): {title}",
+        "evidence": "Evidence: {evidence}",
+    },
+    "zh": {
+        "lead": (
+            "关于你上一个回答的审核发现。自动审核对照已记录的代码、输出和文件检查了"
+            "这个回答，报告了下面这些发现。请逐条对照数据核实：属实的就修正——重新"
+            "计算出错的部分，改正报告、表格或图，并用同一个文件名保存修正后的文件，"
+            "使它成为新版本；无法复现的，说明原因。发现没有涉及的工作保持原样。最后"
+            "用 finalize_response 结束，并给出 `review_outcomes`：每条发现一项，写明"
+            "`finding` 编号、`outcome`（`fixed`、`not_reproduced` 或 "
+            "`unresolved`）和一句 `note`。"
+        ),
+        "finding": "发现 {id}（{severity}）：{title}",
+        "evidence": "证据：{evidence}",
+    },
+}
+
+
+def followup_text(meta: Mapping[str, Any]) -> str:
+    """The follow-up turn's input: the instruction, then each finding."""
+
+    copy_ = _COPY.get(str(meta.get("language") or "en"), _COPY["en"])
+    parts = [copy_["lead"]]
+    for finding in meta.get("findings") or []:
+        lines = [copy_["finding"].format(**finding)]
+        if finding.get("detail"):
+            lines.append(str(finding["detail"]))
+        if finding.get("evidence"):
+            lines.append(copy_["evidence"].format(**finding))
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts)
+
+
+def message_label(meta: Mapping[str, Any]) -> dict[str, Any]:
+    """What the stored user row keeps, so the transcript labels it."""
+
+    return {
+        "review_step_id": str(meta.get("review_step_id") or ""),
+        "findings": len(meta.get("findings") or []),
+    }
+
+
+def stored_label(message: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The label a stored message carries, re-typed for the REST projection."""
+
+    metadata = message.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata or "{}")
+        except (TypeError, ValueError):
+            return None
+    raw = metadata.get("review_followup") if isinstance(metadata, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    count = raw.get("findings")
+    return {
+        "review_step_id": _clip(raw.get("review_step_id"), 64),
+        "findings": count if isinstance(count, int) and 0 <= count <= 99 else 0,
+    }
+
+
+def _outcomes(completion: Any) -> dict[int, dict[str, str]]:
+    output = completion.get("output") if isinstance(completion, Mapping) else None
+    raw = output.get("review_outcomes") if isinstance(output, Mapping) else None
+    if not isinstance(raw, list):
+        return {}
+    found: dict[int, dict[str, str]] = {}
+    for item in raw[:50]:
+        if not isinstance(item, Mapping):
+            continue
+        number = item.get("finding")
+        outcome = str(item.get("outcome") or "").strip().lower()
+        if isinstance(number, int) and outcome in OUTCOMES:
+            found[number] = {"outcome": outcome, "note": _clip(item.get("note"), 500)}
+    return found
+
+
+def resolution(
+    meta: Mapping[str, Any], completion: Any, turn_status: str
+) -> dict[str, Any]:
+    """Each finding's outcome and the card's: any unresolved finding makes the
+    card Unresolved, else any fix makes it Fixed, else Not reproduced. A
+    follow-up turn that did not complete leaves every finding unresolved."""
+
+    reported = _outcomes(completion) if turn_status == "completed" else {}
+    items = []
+    for finding in meta.get("findings") or []:
+        given = reported.get(int(finding.get("id") or 0)) or {}
+        items.append(
+            {
+                "finding": finding.get("id"),
+                "outcome": given.get("outcome") or "unresolved",
+                "note": given.get("note") or "",
+            }
+        )
+    outcomes = {item["outcome"] for item in items}
+    if not items or "unresolved" in outcomes:
+        status = "unresolved"
+    elif "fixed" in outcomes:
+        status = "fixed"
+    else:
+        status = "not_reproduced"
+    return {"status": status, "items": items, "turn_status": turn_status}
+
+
+class ReviewFollowups:
+    """Plans, hands over and settles review follow-up turns."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[str, dict[str, Any]] = {}
+
+    def plan(
+        self,
+        store: Any,
+        root_frame_id: str,
+        review: Any,
+        user_text: str,
+        *,
+        is_followup_turn: bool,
+    ) -> dict[str, Any] | None:
+        """The follow-up a finished review asks for, or None."""
+
+        if is_followup_turn or not isinstance(review, Mapping):
+            return None
+        step_id = review.get("step_id")
+        if not step_id or not followup_enabled(store, root_frame_id):
+            return None
+        minimum = min_severity(store) or DEFAULT_MIN_SEVERITY
+        findings = qualifying_findings(review, minimum)
+        if not findings:
+            return None
+        output = {k: copy.deepcopy(v) for k, v in review.items() if k != "step_id"}
+        return {
+            "review_step_id": str(step_id),
+            "findings": findings,
+            "language": response_language(user_text),
+            "review_output": output,
+        }
+
+    def register(self, request_id: str, meta: dict[str, Any]) -> None:
+        with self._lock:
+            self._pending[str(request_id)] = meta
+
+    def take(self, request_id: str | None) -> dict[str, Any] | None:
+        if not request_id:
+            return None
+        with self._lock:
+            return self._pending.pop(str(request_id), None)
+
+    @staticmethod
+    def publish(
+        store: Any,
+        emit: Callable[[dict], None],
+        root_frame_id: str,
+        meta: Mapping[str, Any],
+        state: Mapping[str, Any],
+    ) -> None:
+        """Write the card's resolution onto its review step and stream it."""
+
+        output = dict(meta.get("review_output") or {})
+        output["resolution"] = dict(state)
+        step_id = str(meta.get("review_step_id") or "")
+        store.update_step(step_id, output=output)
+        emit(
+            {
+                "type": "step_update",
+                "frame_id": root_frame_id,
+                "step_id": step_id,
+                "status": "done",
+                "output": output,
+            }
+        )
+
+    def started(
+        self,
+        store: Any,
+        emit: Callable[[dict], None],
+        root_frame_id: str,
+        meta: Mapping[str, Any],
+    ) -> None:
+        self.publish(
+            store,
+            emit,
+            root_frame_id,
+            meta,
+            {
+                "status": "in_progress",
+                "items": [
+                    {"finding": f.get("id"), "outcome": None, "note": ""}
+                    for f in meta.get("findings") or []
+                ],
+            },
+        )
+
+    def settle(
+        self,
+        store: Any,
+        emit: Callable[[dict], None],
+        root_frame_id: str,
+        meta: Mapping[str, Any],
+        completion: Any,
+        turn_status: str,
+    ) -> dict[str, Any]:
+        state = resolution(meta, completion, turn_status)
+        self.publish(store, emit, root_frame_id, meta, state)
+        return state
+
+
+__all__ = [
+    "DEFAULT_MIN_SEVERITY",
+    "MIN_SEVERITY_SETTING",
+    "OUTCOMES",
+    "ReviewFollowups",
+    "followup_enabled",
+    "followup_text",
+    "message_label",
+    "min_severity",
+    "qualifying_findings",
+    "resolution",
+    "session_switch_key",
+    "stored_label",
+]

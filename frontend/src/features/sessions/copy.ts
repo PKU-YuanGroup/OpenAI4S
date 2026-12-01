@@ -256,6 +256,8 @@ export function optionsMenuCopy(
     | "delegationDesc"
     | "autoReviewDesc"
     | "reviewerModelDesc"
+    | "reviewFollowup"
+    | "reviewFollowupDesc"
     | "memoryDesc"
     | "specialistDesc",
 ): string {
@@ -270,6 +272,8 @@ export function optionsMenuCopy(
     delegationDesc: "Hands parts of a task to sub-agents in parallel",
     autoReviewDesc: "A second model checks each answer",
     reviewerModelDesc: "The model that does that check",
+    reviewFollowup: "Fix review findings",
+    reviewFollowupDesc: "Hands what the review found back to the agent once to verify and fix",
     memoryDesc: "What the agent keeps between sessions",
     specialistDesc: "Roles the agent can hand work to",
   } : {
@@ -282,6 +286,8 @@ export function optionsMenuCopy(
     delegationDesc: "把任务的一部分交给并行的子智能体",
     autoReviewDesc: "由另一个模型检查每次回答",
     reviewerModelDesc: "做这次检查的模型",
+    reviewFollowup: "修复审核发现",
+    reviewFollowupDesc: "把审核发现交回智能体核实并修正一次",
     memoryDesc: "智能体在会话之间记住的内容",
     specialistDesc: "智能体可以把工作交给的角色",
   };

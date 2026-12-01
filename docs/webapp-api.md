@@ -109,6 +109,8 @@ substance. The frontend upserts the identified stored/live row, so provider
 whitespace and incremental chunk separators cannot make live display differ
 from REST reopen, and the old claim cannot remain beside its correction.
 
+`GET /frames/{id}/messages` (G-103) labels a user row that handed review findings back to the agent with `review_followup: {review_step_id, findings}`, also carried by its live `user_message` event; `GET|PATCH /frames/{id}/review-settings` reports and switches `review_followup` (default on), and a review step's `output.resolution` is `{status: in_progress|fixed|not_reproduced|unresolved, items: [{finding, outcome, note}], turn_status}` once its findings were handed back.
+
 `GET /frames/{id}/messages` may include an optional `review_status` object
 (`status`, `unverified`, `user_truth`) reconstructed from message metadata,
 plus `turn_id` and `execution_id` for a gated row. Refreshing cannot promote a

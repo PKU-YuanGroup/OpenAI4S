@@ -39,7 +39,12 @@ import {
   stepNetworkLabel,
   stepNetworkMeta,
 } from "./skill-network";
-import { reviewFailureText, reviewFirstRunText } from "./review-copy";
+import {
+  reviewFailureText,
+  reviewFirstRunText,
+  reviewOutcomeText,
+  reviewResolutionText,
+} from "./review-copy";
 import { stepSummaryFromParts, stepSummaryText, stepTitleText } from "./step-title";
 
 export type Step = {
@@ -421,13 +426,19 @@ export function stepBody(step: Step): HTMLElement {
   if (k === "review") {
     const issues = Array.isArray(out.issues) ? out.issues : [];
     if (out.verdict === "pass") return box;
-    issues.forEach((raw) => {
+    // G-103: each finding handed back to the agent shows how it ended.
+    const resolved = Array.isArray(rec(out.resolution).items) ? (rec(out.resolution).items as unknown[]) : [];
+    issues.forEach((raw, index) => {
       const issue = rec(raw);
       const row = el("div", "review-issue " + (issue.severity || "medium"));
       const head = el("div", "review-issue-head");
       head.appendChild(el("span", "review-severity", String(issue.severity || "medium")));
       head.appendChild(el("strong", null, String(issue.title || sendCopy("reviewFinding"))));
+      const settled = resolved.map(rec).find((item) => item.finding === index + 1);
+      const outcome = settled ? reviewOutcomeText(settled.outcome) : "";
+      if (outcome) head.appendChild(el("span", "review-outcome " + String(settled!.outcome), outcome));
       row.appendChild(head);
+      if (settled && settled.note) row.appendChild(el("div", "review-outcome-note", String(settled.note)));
       if (issue.detail) row.appendChild(el("div", "review-detail", String(issue.detail)));
       if (issue.evidence) {
         row.appendChild(el("div", "review-evidence", String(issue.evidence)));
@@ -767,6 +778,30 @@ function paintReviewNotice(handle: StepHandle): void {
   note.textContent = reviewFirstRunText(inp.model);
 }
 
+/**
+ * G-103: findings at or above the threshold went back to the agent as one
+ * follow-up turn; the card says how that ended (Fixed, Not reproduced,
+ * Unresolved), under the head so a collapsed card still shows it.
+ */
+function paintReviewResolution(handle: StepHandle): void {
+  const { card, step } = handle;
+  if (step.kind !== "review") return;
+  const status = rec(rec(step.output).resolution).status;
+  const text = reviewResolutionText(status);
+  let chip = ownChild(card, "review-resolution");
+  if (!text) {
+    chip?.remove();
+    return;
+  }
+  if (!chip) {
+    chip = el("div", "review-resolution");
+    chip.setAttribute("role", "status");
+    card.insertBefore(chip, handle.body);
+  }
+  chip.className = "review-resolution " + String(status);
+  chip.textContent = text;
+}
+
 function paintStepBody(handle: StepHandle): void {
   handle.body.innerHTML = "";
   handle.body.appendChild(stepBody(handle.step));
@@ -882,6 +917,7 @@ export function relabelStepCards(): void {
     if (!handle.card.isConnected) continue;
     paintStepWords(handle);
     paintReviewNotice(handle);
+    paintReviewResolution(handle);
     if (handle.step.kind === "delegate") paintChildCount(handle.card);
     // An open body is redrawn now; a closed one when it is next opened.
     if (handle.card.classList.contains("open")) paintStepBody(handle);
@@ -924,6 +960,7 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   paintStepWords(handle);
   paintFigureStrip(handle);
   paintReviewNotice(handle);
+  paintReviewResolution(handle);
   card.classList.toggle("s-net-limited", marksNetworkLimit(step));
   // A Saving step stays collapsed (M-50): its title and "N artifacts" say what
   // happened; the files, sizes and figures are one click away.

@@ -10,6 +10,7 @@
  */
 
 import { copyLookup, type CopyTable } from "../../i18n/copy";
+import "./review.css";
 
 const COPY: CopyTable = {
   en: {
@@ -31,6 +32,12 @@ const COPY: CopyTable = {
     "review.firstRun":
       "Auto-review is on: after an answer that completes a task, one more model call ({0}) checks it against the recorded code, outputs and files, and is counted in this session's usage. Turn it off in the session menu → Review → Auto-review.",
     "review.firstRun.sessionModel": "the session's model",
+    "review.resolution.label": "Findings: {0}",
+    "review.resolution.in_progress": "handed back to the agent, being checked",
+    "review.resolution.fixed": "Fixed",
+    "review.resolution.not_reproduced": "Not reproduced",
+    "review.resolution.unresolved": "Unresolved",
+    "review.followup.label": "Review findings · {0} to check",
   },
   zh: {
     "review.menuLabel": "请求审阅",
@@ -45,6 +52,12 @@ const COPY: CopyTable = {
     "review.firstRun":
       "自动审核已开启：每次完成任务的回答之后，会再调用一次模型（{0}），对照已记录的代码、输出和文件检查回答，用量计入本会话。可在会话菜单 → 审阅 → 自动审核 中关闭。",
     "review.firstRun.sessionModel": "会话所用的模型",
+    "review.resolution.label": "审核发现：{0}",
+    "review.resolution.in_progress": "已交回智能体核实中",
+    "review.resolution.fixed": "已修复",
+    "review.resolution.not_reproduced": "无法复现",
+    "review.resolution.unresolved": "未解决",
+    "review.followup.label": "审核发现 · 待核实 {0} 条",
   },
 };
 
@@ -68,6 +81,27 @@ export function reviewRefusalText(error: unknown): string {
 export function reviewFirstRunText(model: unknown): string {
   const name = typeof model === "string" && model.trim() ? model.trim() : reviewT("review.firstRun.sessionModel");
   return reviewT("review.firstRun", name);
+}
+
+const OUTCOMES = new Set(["in_progress", "fixed", "not_reproduced", "unresolved"]);
+
+/** G-103: how a review card's handed-back findings ended, or "" when they were not. */
+export function reviewResolutionText(status: unknown): string {
+  const key = String(status || "");
+  if (!OUTCOMES.has(key)) return "";
+  return reviewT("review.resolution.label", reviewT(`review.resolution.${key}`));
+}
+
+/** G-103: one finding's outcome word, or "" for none yet. */
+export function reviewOutcomeText(outcome: unknown): string {
+  const key = String(outcome || "");
+  return OUTCOMES.has(key) && key !== "in_progress" ? reviewT(`review.resolution.${key}`) : "";
+}
+
+/** G-103: the label on a user row that hands review findings back to the agent. */
+export function reviewFollowupLabel(findings: unknown): string {
+  const count = typeof findings === "number" && findings > 0 ? findings : 0;
+  return reviewT("review.followup.label", count || "");
 }
 
 /** What a review that ended without a verdict means, by its `reason`. */

@@ -39,6 +39,7 @@ import { teamUser } from "../chrome/team-identity";
 import { historyT } from "./copy";
 import { renderSentAttachments } from "./attachments";
 import { renderMemoriesMark } from "./memories";
+import { reviewFollowupLabel } from "../send/review-copy";
 import { el, messagesHost } from "./dom";
 import { continueMarker, failureMeta, isContinuePrompt } from "./failure";
 import { EXAMPLE_PROJECT, mountExampleCard } from "./example";
@@ -75,6 +76,8 @@ export type StoredMessage = {
   attachments?: unknown;
   /** The saved memories that turn's prompt carried (M-81). */
   memories?: unknown;
+  /** G-103: this turn handed review findings back to the agent. */
+  review_followup?: unknown;
   failure?: { request_id?: unknown; code?: unknown; output_committed?: unknown } | null;
   cancelled?: { request_id?: unknown; execution_id?: unknown; reason?: unknown } | null;
   review_status?: unknown;
@@ -458,6 +461,14 @@ export function renderStored(
     // version (ART-16). Rows stored before SYNC-5 also hide the product's
     // annotation instructions. The stored row is unchanged.
     b.textContent = stripProjectRefSyntax(stripRefVersions(userBubbleText(planModeRequestText(text))));
+    const followup = m.review_followup;
+    if (followup && typeof followup === "object") {
+      // G-103: the platform's hand-back of review findings, not the user's words.
+      w.classList.add("review-followup");
+      w.appendChild(
+        el("div", "review-followup-label", reviewFollowupLabel((followup as { findings?: unknown }).findings)),
+      );
+    }
     w.appendChild(b);
     renderMessageRefChips(w, m.artifact_refs);
     renderProjectRefChips(w, text);
@@ -1090,6 +1101,7 @@ export function showLiveUserMessage(
         fork_checkpoint_id: fork,
         artifact_refs: m.artifact_refs,
         annotations: m.annotations,
+        review_followup: m.review_followup,
       },
       host,
     );
@@ -1127,6 +1139,7 @@ export function showLiveUserMessage(
       annotations: m.annotations,
       attachments: m.attachments,
       memories: m.memories,
+      review_followup: m.review_followup,
     },
     host,
   );

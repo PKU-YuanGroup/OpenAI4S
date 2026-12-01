@@ -240,6 +240,13 @@ from openai4s.server.recovery_runtime import (
     bootstrap_r_generation,
     python_runtime_spec,
 )
+from openai4s.server.review_followup import (
+    ReviewFollowups,
+)
+from openai4s.server.review_followup import followup_enabled as review_followup_enabled
+from openai4s.server.review_followup import followup_text as _followup_text
+from openai4s.server.review_followup import message_label as _followup_label
+from openai4s.server.review_followup import stored_label as _followup_stored
 from openai4s.server.reviews import ReviewPorts, ReviewService
 from openai4s.server.scientific_review import ScientificReviewService
 from openai4s.server.security_headers import (
@@ -3036,6 +3043,8 @@ class SessionRunner:
         # Compatibility spelling used by recovery/runtime probes.
         self.coordinator = self.executions
         self._turn_local = threading.local()
+        # G-103: review findings handed back to the agent as one follow-up.
+        self.review_followups = ReviewFollowups()
         self.reviews = ReviewService(
             store=lambda: self.store,
             lock=self._lock,
@@ -10550,6 +10559,43 @@ class SessionRunner:
             mode=mode,
         )
 
+    def _queue_review_followup(
+        self, st: SessionState, emit, review: Any, user_text: str
+    ) -> None:
+        """G-103: hand qualifying review findings back as one follow-up turn.
+
+        Queued behind this turn like any message, under its own request id;
+        the follow-up's user row is labelled and its review card settled by
+        ``ReviewFollowups``. Best effort: a refusal leaves the card as it is.
+        """
+
+        meta = self.review_followups.plan(
+            self.store,
+            st.root_frame_id,
+            review,
+            user_text,
+            is_followup_turn=bool(getattr(st, "review_followup", None)),
+        )
+        if meta is None:
+            return
+        token = set_correlation_id(new_correlation_id())
+        try:
+            job = self.submit_message(
+                st.root_frame_id, st.project_id, _followup_text(meta)
+            )
+        except Exception as error:  # noqa: BLE001 - the answer stands as is
+            record_diagnostic(error, surface="review:followup")
+            return
+        finally:
+            reset_correlation_id(token)
+        self.review_followups.register(job.request_id, meta)
+        self._best_effort(
+            "review_followup",
+            lambda: self.review_followups.started(
+                self.store, emit, st.root_frame_id, meta
+            ),
+        )
+
     def review_call_inflight(self, root_frame_id: str) -> bool:
         return self.reviews.call_inflight(root_frame_id)
 
@@ -11465,6 +11511,10 @@ class SessionRunner:
                 user_metadata["attachments"] = attachments
             if st.memories_applied:
                 user_metadata["memories"] = list(st.memories_applied)
+            # G-103: a turn queued to answer review findings is labelled so.
+            st.review_followup = self.review_followups.take(turn_request_id)
+            if st.review_followup:
+                user_metadata["review_followup"] = _followup_label(st.review_followup)
             stored_user_message = self.store.add_message(
                 root_frame_id=root_frame_id,
                 branch_id=st.branch_id,
@@ -11593,6 +11643,11 @@ class SessionRunner:
                     **(
                         {"memories": user_metadata["memories"]}
                         if user_metadata.get("memories")
+                        else {}
+                    ),
+                    **(
+                        {"review_followup": user_metadata["review_followup"]}
+                        if user_metadata.get("review_followup")
                         else {}
                     ),
                     # SYNC-5: the branch point a reload shows as "Branch from
@@ -12554,17 +12609,20 @@ class SessionRunner:
                         "reason": "no_plan_steps",
                     }
                 )
+            review_followup = getattr(st, "review_followup", None)
             if (
                 auto_review
                 and status == "completed"
                 and loop_reason == "submitted"
                 and not st.plan
                 and not gate_armed
+                # G-103: one follow-up round per user turn; it is not reviewed.
+                and not review_followup
             ):
                 assistant_text = "\n\n".join(
                     str(blk.get("text") or "") for blk in assistant_visible
                 ).strip()
-                self._run_reviewer(
+                review = self._run_reviewer(
                     st,
                     emit,
                     user_text=user_text,
@@ -12581,6 +12639,24 @@ class SessionRunner:
                         cancel_identity = self._close_cancelled_turn(
                             st, emit, turn_identity, user_text
                         )
+                else:
+                    self._queue_review_followup(st, emit, review, user_text)
+            if review_followup:
+                # G-103: the review card this turn answered ends as Fixed,
+                # Not reproduced or Unresolved.
+                st.review_followup = None
+                self._best_effort(
+                    "review_followup",
+                    lambda: self.review_followups.settle(
+                        self.store,
+                        emit,
+                        root_frame_id,
+                        review_followup,
+                        st.last_engine_completion
+                        or getattr(st.dispatcher, "last_output", None),
+                        status,
+                    ),
+                )
             if (
                 (not gated)
                 and self.cfg.roadmap_features.stage3_scientific_review_shadow
@@ -18935,6 +19011,12 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 if memory_budget.message_memories(mm)
                                 else {}
                             ),
+                            # G-103: a turn that answered review findings.
+                            **(
+                                {"review_followup": _followup_stored(mm)}
+                                if _followup_stored(mm)
+                                else {}
+                            ),
                             **_message_candidate_identity(mm),
                         }
                         for mm in msgs
@@ -18982,6 +19064,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             f"delegation:{fid}",
                             "1" if b.get("delegation_enabled") else "0",
                         )
+                    if "review_followup" in b:
+                        store.set_setting(
+                            f"review:followup:{fid}",
+                            "1" if b.get("review_followup") else "0",
+                        )
                 local_auto = store.get_setting(f"review:auto:{fid}")
                 local_model = store.get_setting(f"review:model:{fid}")
                 effective_model = (
@@ -18998,6 +19085,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         ).lower()
                         in {"1", "true", "yes", "on"},
                         "inherits_auto_review": local_auto is None,
+                        # G-103: review findings go back to the agent.
+                        "review_followup": review_followup_enabled(store, fid),
                     }
                 )
                 return
