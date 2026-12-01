@@ -58,6 +58,7 @@ from openai4s.tools.dynamic_control import (
 )
 from openai4s.tools.edit import EditFileTool
 from openai4s.tools.env_create import EnvCreateTool
+from openai4s.tools.env_create_task import EnvCreateTaskTool
 from openai4s.tools.env_list import EnvListTool
 from openai4s.tools.env_use import EnvUseTool
 from openai4s.tools.glob_files import GlobFilesTool
@@ -143,6 +144,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     EnvListTool,
     EnvUseTool,
     EnvCreateTool,
+    EnvCreateTaskTool,
     WebSearchTool,
     WebDownloadTool,
     WebFetchTool,

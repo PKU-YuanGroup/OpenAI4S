@@ -318,6 +318,43 @@
     }
   },
   {
+    "description": "Create a new environment for this task from an explicit list of conda-forge packages, in OpenAI4S's data folder, and switch the session's Python kernel to it from the next cell. Use it only when no environment env_list shows has what the task needs; the user approves every one, and the build can take minutes.",
+    "name": "env_create_task",
+    "parameters": {
+      "properties": {
+        "name": {
+          "description": "Short name for the task, e.g. 'ml-regression'; the environment is called task-<name>.",
+          "maxLength": 45,
+          "minLength": 1,
+          "type": "string"
+        },
+        "packages": {
+          "description": "conda-forge package names, optionally with a version ('scikit-learn>=1.5').",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 40,
+          "minItems": 1,
+          "type": "array"
+        },
+        "python": {
+          "description": "Python version, e.g. '3.11' (default 3.11).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "One sentence on why no existing environment will do; shown on the approval card.",
+          "maxLength": 300,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "packages"
+      ]
+    }
+  },
+  {
     "description": "Live web search; uses Ollama when its cloud key is configured, then Doubao Search with an Agent Plan Key, otherwise built-in engines. Returns {title, url, snippet}.",
     "name": "web_search",
     "parameters": {

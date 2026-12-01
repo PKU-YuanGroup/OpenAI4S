@@ -41,6 +41,7 @@ Agent 用来编排工作、申请权限的那批供应商原生 JSON 工具都�
 | [`edit.py`](./edit.py) | 工作区内的精确字符串编辑，带一道静态 precheck：退化的编辑请求在申请审批之前就被挡掉。源文件从同一个已经校验、no-follow 的描述符读取；重写过程是流式的，每次只持有一个 chunk，写进旁边一个暂存文件——并在 chunk 边界上带过 `len(old_string) - 1` 个字符，跨边界的匹配才不会漏掉。决定这次编辑是否放行的匹配计数要到最后才知道，所以被拒或不唯一的编辑会丢弃暂存文件，原文件分毫未动。最后通过固定父目录内的描述符相对 rename 原子换入。旧版 `edit_file` 的兼容查找仍然保留。 |
 | [`env.py`](./env.py) | 环境 list/use/create 三个工具类和实例的兼容 facade。 |
 | [`env_create.py`](./env_create.py) | 通过内核 preinstall 服务安装依赖包。 |
+| [`env_create_task.py`](./env_create_task.py) | `env_create_task`（G-21）：按明确的 conda-forge 包清单（`--override-channels -c conda-forge`，不接受其他频道、路径或 URL）在数据目录里构建 `task-<name>` 环境，作为托管 generation，在指针出现之前先完成验证，然后把会话切换到它（下一个单元生效）。审批卡片列出软件包和目标环境；每次都询问（`ONCE_ONLY_TOOLS`），没人能回答卡片时在询问之前就直接拒绝（`unattended_refusal`）。 |
 | [`env_list.py`](./env_list.py) | 发现预构建好的环境，并可选地对比它们的依赖包覆盖情况。 |
 | [`env_use.py`](./env_use.py) | 排队切换到指定的 Python 或 R 环境，在下一个科学 Cell 生效。会话拒绝这次登记时，返回的是错误：它以前会被报成一次成功的切换、只在旁边附一句说明，而下一个 Cell 照旧跑在原来的环境里。 |
 | [`fs.py`](./fs.py) | 目录列表与文本文件读写工具的兼容 facade。 |

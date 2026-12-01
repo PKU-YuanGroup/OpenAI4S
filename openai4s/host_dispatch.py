@@ -414,6 +414,11 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
             "Installing " + ", ".join(packages) if packages else "Installing packages",
             {"label": a.get("name"), "packages": packages},
         )
+    if method == "env_create_task":
+        # G-21: the card lists the packages and the environment they go into.
+        from openai4s.tools.env_create_task import approval_view
+
+        return approval_view(a)
     if method == "save_artifact":
         fn = a.get("filename") or Path(a.get("path", "")).name
         return ("artifact", f"Saving {fn}", {"filename": fn})
@@ -3612,6 +3617,13 @@ class HostDispatcher:
         """The policy refusal a gated call would get, asked before the gate."""
 
         spec = args[0] if args and isinstance(args[0], dict) else {}
+        if method == "env_create_task":
+            # G-21: refused outright when nobody can answer the card.
+            from openai4s.tools.env_create_task import unattended_refusal
+
+            refusal = unattended_refusal(self.store, self.frame_id)
+            if refusal is not None:
+                return refusal
         try:
             if method == "authorize_bash":
                 return self._bash_authorization.policy_refusal(spec)

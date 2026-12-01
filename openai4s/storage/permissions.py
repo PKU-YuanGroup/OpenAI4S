@@ -221,7 +221,7 @@ def literal_permission_pattern(text: str) -> str:
 #: Tools whose every call is its own decision: a package install changes an
 #: interpreter other sessions share, so no standing rule answers for the next
 #: one (owner decision 1).
-ONCE_ONLY_TOOLS = frozenset({"env_setup"})
+ONCE_ONLY_TOOLS = frozenset({"env_setup", "env_create_task"})
 
 #: A package manager asked to install, anywhere in a shell command (``pip
 #: install``, ``python -m pip install``, ``uv add``, ``conda env create``,
