@@ -66,6 +66,7 @@ seen, retained and dropped.
 | Channel | Initial | Override |
 | --- | --- | --- |
 | MCP request deadline | 60 s absolute | `OPENAI4S_MCP_DEADLINE_S`, clamped to 1–600 s; anything unparseable, non-finite or out of range falls back to 60 s |
+| MCP `initialize` reply of a connector that sets no `timeout` | 600 s (a server may start a container or a simulator before it answers) | `OPENAI4S_MCP_STARTUP_S`, 0–600 s (0: the request deadline); a connector row's `startup_timeout`; anything unparseable, negative or non-finite falls back to 600 s |
 | MCP frame | 4 MiB | — |
 | MCP stderr tail | 200 lines | — |
 | Kernel outbound frame | 8 MiB | — |
