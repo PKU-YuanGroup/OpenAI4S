@@ -17078,7 +17078,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 # its code from (logic in server/signin_codes.py).
                 if path == "/signin" and _team_auth is None:
                     signin_codes.respond(
-                        self, method=method, query=parsed.query, auth_token=_auth_token
+                        self,
+                        method=method,
+                        query=parsed.query,
+                        auth_token=_auth_token,
+                        base=_base_path,
                     )
                     return
                 if path == _API_ROOT + signin_codes.MINT_ROUTE:
@@ -17091,14 +17095,18 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # redirects home when team mode is off), so the guard's
                     # 303 target exists before the guard does.
                     self._serve_file(
-                        WEBUI_DIR / "login.html", "text/html; charset=utf-8"
+                        WEBUI_DIR / "login.html",
+                        "text/html; charset=utf-8",
+                        base_page=True,
                     )
                     return
                 if method == "GET" and path == "/replay":
                     # The read-only replay viewer (M2-3): a guest's whole UI,
                     # and a member's quick look. Behind the login guard.
                     self._serve_file(
-                        WEBUI_DIR / "replay.html", "text/html; charset=utf-8"
+                        WEBUI_DIR / "replay.html",
+                        "text/html; charset=utf-8",
+                        base_page=True,
                     )
                     return
                 # static / SPA shell
@@ -17135,7 +17143,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # script stays same-origin-only.
                     self._send(
                         200,
-                        ketcher_document(cfg, parse_qs(parsed.query)),
+                        base_path.page(
+                            ketcher_document(cfg, parse_qs(parsed.query)), _base_path
+                        ),
                         "text/html; charset=utf-8",
                         security=embeddable_security_headers(),
                     )
@@ -17231,6 +17241,15 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             )
             # The workbench document is the one page that may use the
             # microphone (voice input); everything else keeps the denial.
+            if _base_path:
+                # G-10: the shell names the base and its URLs carry it.
+                self._serve_file(
+                    index,
+                    "text/html; charset=utf-8",
+                    security=workbench_security_headers(frame_src=_app_origins()),
+                    base_page=True,
+                )
+                return
             self._serve_ui_file(
                 index,
                 "text/html; charset=utf-8",
@@ -17366,12 +17385,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             ctype: str,
             extra: dict | None = None,
             security: dict[str, str] | None = None,
+            *,
+            base_page: bool = False,
         ) -> None:
             try:
                 body = path.read_bytes()
             except OSError:
                 self._json({"error": "not found"}, 404)
                 return
+            if base_page:
+                # G-10: one of our own pages; unset, `page` returns `body`.
+                body = base_path.page(body, _base_path)
             self._send(200, body, ctype, extra=extra, security=security)
 
         def _stream_file(

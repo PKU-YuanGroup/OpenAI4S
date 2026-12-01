@@ -1,8 +1,9 @@
-"""Serving under a sub-path behind a reverse proxy (G-10), server half.
+"""Serving under a sub-path behind a reverse proxy (G-10).
 
-``OPENAI4S_BASE_PATH=/bio`` says the browser reaches the daemon at
-``https://host/bio/``. Unset (the default) nothing here changes a byte of any
-request or response: every function returns its input.
+``OPENAI4S_BASE_PATH=/bio`` (or ``openai4s serve --base-path /bio``) says the
+browser reaches the daemon at ``https://host/bio/``. Unset (the default)
+nothing here changes a byte of any request or response: every function
+returns its input.
 
 When it is set:
 
@@ -15,23 +16,41 @@ When it is set:
 * Cookies the daemon sets are scoped to the base (``Path=/bio``) instead of
   ``/``, so another application on the same host never receives them.
 * A path-absolute ``Location`` the daemon sends gets the base in front.
+* The pages the daemon serves itself -- the workbench shell, the login,
+  replay, sign-in and Ketcher pages -- name the base in a
+  ``<meta name="openai4s-base">`` and carry it in their own path-absolute
+  ``src`` / ``href`` / ``action`` URLs (:func:`page`). The client reads the
+  meta (``frontend/src/base-path.ts``, and the same few lines in each classic
+  satellite script) and builds every API, WebSocket and static URL from it.
+  No script is injected: the pages' CSP forbids inline script.
 
 Nothing here relaxes the Host or Origin checks: a proxy that rewrites
 ``Host`` still needs ``OPENAI4S_TRUSTED_PROXY_ORIGINS`` exactly as before.
-
-Not done yet (the client half): the workbench, its satellite pages and the
-links stored in messages still build root-absolute URLs (``/api/v1``,
-``/static``, the WebSocket), so the UI does not work under a sub-path until
-they go through one base-aware helper. See ``docs/configuration.md``.
 """
 
 from __future__ import annotations
 
+import html
 import os
 import re
 from collections.abc import Mapping
 
 ENV = "OPENAI4S_BASE_PATH"
+
+#: The ``<meta name>`` the client reads the base from.
+META_NAME = "openai4s-base"
+
+#: Where the meta goes, first match wins: the page's head, else its html
+#: element (a head is implied there), else after the doctype.
+_OPENINGS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (rb"<head\b[^>]*>", rb"<html\b[^>]*>", rb"<!doctype\b[^>]*>")
+)
+#: A ``src`` / ``href`` / ``action`` attribute (quoted or not) whose value is
+#: a path-absolute URL: ``/x``, never ``//host`` or ``/\host``.
+_ROOT_ATTR = re.compile(
+    rb"""(\s(?:src|href|action)\s*=\s*)(["']?)/(?![/\\])""", re.IGNORECASE
+)
 
 #: One or more segments of unreserved URL characters: no dot segments, no
 #: percent-encoding, no empty segment.
@@ -111,10 +130,38 @@ def scope_headers(headers: Mapping[str, str] | None, base: str) -> dict | None:
     return out
 
 
+def page(body: bytes, base: str) -> bytes:
+    """A page the daemon serves (shell, login, replay, sign-in, Ketcher), for ``base``.
+
+    Unset: ``body`` itself, byte for byte. Set: a
+    ``<meta name="openai4s-base" content="<base>">`` right after the opening
+    ``<head>`` (or ``<html>``, or the doctype, for a page that omits the
+    tags), and every path-absolute ``src`` / ``href`` / ``action`` value with
+    the base in front, so ``/static/dist/assets/x.js`` becomes
+    ``/bio/static/...``. Only our own pages pass through here, never Artifact
+    bytes.
+    """
+    base = normalize(base)
+    if not base:
+        return body
+    raw = base.encode("ascii")
+    body = _ROOT_ATTR.sub(lambda m: m.group(1) + m.group(2) + raw + b"/", body)
+    meta = (
+        f'<meta name="{META_NAME}" content="{html.escape(base, quote=True)}">'
+    ).encode("ascii")
+    for opening in _OPENINGS:
+        found = opening.search(body)
+        if found is not None:
+            return body[: found.end()] + meta + body[found.end() :]
+    return meta + body
+
+
 __all__ = [
     "ENV",
+    "META_NAME",
     "from_env",
     "normalize",
+    "page",
     "prefix_location",
     "scope_cookie",
     "scope_headers",

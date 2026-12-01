@@ -15,6 +15,15 @@
   if (!host || !status || !frame || !save) return;
 
   const artifactId = host.dataset.artifactId || "";
+  // G-10: the path this daemon is served under ("" at the root), named by the
+  // <meta name="openai4s-base"> the gateway writes into this page. The same
+  // rule as frontend/src/base-path.ts: plain path segments, else the root.
+  const BASE = (function () {
+    const meta = document.querySelector('meta[name="openai4s-base"]');
+    const value = meta ? String(meta.getAttribute("content") || "").trim().replace(/\/+$/, "") : "";
+    return /^(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$/.test(value) ? value : "";
+  })();
+  const API = BASE + "/api/v1";
 
   function ketcher() {
     try {
@@ -30,7 +39,7 @@
       return;
     }
     const response = await fetch(
-      "/api/v1/artifacts/" + encodeURIComponent(artifactId)
+      API + "/artifacts/" + encodeURIComponent(artifactId)
     );
     if (!response.ok) {
       status.textContent = "artifact load failed";
@@ -83,7 +92,7 @@
     }
     const mol = editor.getMolfile ? await editor.getMolfile() : "";
     const response = await fetch(
-      "/api/v1/artifacts/" + encodeURIComponent(artifactId) + "/structure",
+      API + "/artifacts/" + encodeURIComponent(artifactId) + "/structure",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
