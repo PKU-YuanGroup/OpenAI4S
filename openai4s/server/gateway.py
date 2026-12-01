@@ -271,6 +271,7 @@ from openai4s.server.trusted_capture import (
     TRUSTED_CAPTURE_BUSY,
     TrustedCaptureCoordinator,
 )
+from openai4s.server.turn_context import attachment_manifest
 from openai4s.server.variable_inspector import VariableInspectorService
 from openai4s.server.volcengine_arkcli import ArkCliError
 from openai4s.server.volcengine_connector import VolcengineConnectorService
@@ -11487,6 +11488,12 @@ class SessionRunner:
                 block = _format_annotations_block(annos)
                 if block:
                     resolved = (resolved + "\n\n" + block).strip()
+            if attachments:
+                # G-133: path, size, kind and a short preview of each attached
+                # file, in the model's copy only (the stored row is unchanged).
+                manifest = attachment_manifest(self.store, st.workspace, attachments)
+                if manifest:
+                    resolved = (resolved + "\n\n" + manifest).strip()
             if message_refs:
                 # Stamped after the row exists, not passed at INSERT: resolving
                 # can materialise a sibling session's file into this workspace,
