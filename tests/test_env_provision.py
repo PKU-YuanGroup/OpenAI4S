@@ -431,3 +431,33 @@ def test_gateway_dispatches_the_provision_route(tmp_path, monkeypatch):
     assert sent["code"] == 200, sent
     assert sent["body"]["state"] == ep.IDLE
     assert "data_dir" not in json.dumps(sent["body"])
+
+
+def test_the_managed_python_spec_carries_the_common_baseline():
+    """G-24: requests, biopython, plotly, h5py, pyarrow, networkx and the rest
+    of the kernel's common baseline were missing ("11 of 34 installed"). The
+    managed `python` generation is now the default kernel (G-23), so its
+    spec must carry every one of them -- and readiness then requires them."""
+    from openai4s import pkgscan
+    from openai4s.kernel.preinstall import CORE_PACKAGES
+    from openai4s.kernel.readiness import load_standard_profile_requirements
+
+    required = set(load_standard_profile_requirements()["python"])
+    named_by_the_finding = {
+        "sympy",
+        "networkx",
+        "biopython",
+        "requests",
+        "httpx",
+        "beautifulsoup4",
+        "lxml",
+        "tabulate",
+        "tqdm",
+        "plotly",
+        "h5py",
+        "pyarrow",
+        "regex",
+    }
+    baseline = {pkgscan.normalize_pkg(name) for name, _module in CORE_PACKAGES}
+    wanted = {pkgscan.normalize_pkg(name) for name in named_by_the_finding} | baseline
+    assert sorted(wanted - required) == []

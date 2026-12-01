@@ -49,6 +49,13 @@ PYTHON_REQUIREMENTS = (
     "tqdm",
     "statsmodels",
     "networkx",
+    "sympy",
+    "requests",
+    "lxml",
+    "tabulate",
+    "regex",
+    "pyyaml",
+    "python-dateutil",
     "pip",
     "fair-esm",
     "scanpy",
@@ -151,14 +158,14 @@ def _write_managed_generation(
     return generation
 
 
-def test_shipped_manifests_are_the_authoritative_33_and_8_package_lists():
+def test_shipped_manifests_are_the_authoritative_package_lists():
     requirements = load_standard_profile_requirements()
 
     assert requirements == {
         "python": PYTHON_REQUIREMENTS,
         "r": R_REQUIREMENTS,
     }
-    assert len(requirements["python"]) == 33
+    assert len(requirements["python"]) == 40
     assert len(requirements["r"]) == 8
     # Both conda and pip constraints are gone before matching package metadata,
     # and pip extras are stripped down to the distribution name.
@@ -171,7 +178,7 @@ def test_shipped_manifests_are_the_authoritative_33_and_8_package_lists():
 
     projection = standard_profile_readiness(enabled=True, discover=lambda: [])
     assert projection["requirements_digest"] == (
-        "sha256:80c9ab912a275ffb0d41205019faca4c40124951ff630bf6cc3da0921a7c3928"
+        "sha256:d27be3f0e9b3f0381bfbe5bb139710a2cdb9ff83b94ad4c7143c24ae4fc339d4"
     )
 
 
@@ -228,7 +235,7 @@ def test_complete_standard_profile_is_ready_using_local_package_metadata(tmp_pat
     assert result["missing_packages"] == {}
     assert result["remediation"] is None
     assert [row["required_package_count"] for row in result["environments"]] == [
-        33,
+        40,
         8,
     ]
     assert all(row["state"] == READY for row in result["environments"])

@@ -48,6 +48,16 @@ dependencies:
   - tqdm
   - statsmodels
   - networkx
+  # The rest of the kernel's common baseline (kernel/preinstall.py
+  # CORE_PACKAGES), so a session in this environment never reports one of
+  # them missing.
+  - sympy
+  - requests
+  - lxml
+  - tabulate
+  - regex
+  - pyyaml
+  - python-dateutil
   # pip-only packages
   - pip
   - pip:

@@ -257,7 +257,7 @@ Heavier toolchains live in ready-to-use Conda specs instead, so native dependenc
 - **`r`** — R 4.5 / tidyverse / data.table / ggplot2 / R Markdown / knitr / jsonlite / Pandoc.
 
 When `OPENAI4S_STAGE1_TRUSTED_DELIVERY=1`, startup also reports the
-`standard` profile's exact local readiness. The check compares the 33 direct
+`standard` profile's exact local readiness. The check compares the 40 direct
 Python and 8 direct R dependencies in the shipped manifests with package
 metadata from the discovered `python` and `r` environments. It starts no
 interpreter, imports no science package, contacts no network, and changes
