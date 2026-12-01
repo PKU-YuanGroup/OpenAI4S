@@ -101,12 +101,20 @@ def _fetch(url, fmt, timeout, max_chars):
     return json.dumps(body)
 
 
-def test_flag_keeps_new_sources_out_of_the_default_catalog():
+def test_flag_keeps_new_sources_out_of_the_default_catalog(monkeypatch):
+    # G-116: the three sources are offered by default now; the variable set
+    # to a false value is what keeps them out. Artifact recording (the Stage
+    # 10 roadmap flag itself) stays opt-in.
+    monkeypatch.setenv("OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS", "0")
     off = ScienceConnectorService()
     ids = {item["id"] for item in off.list_databases()["databases"]}
     assert "clinvar" not in ids
     on = ScienceConnectorService(stage10=True)
     ids = {item["id"] for item in on.list_databases()["databases"]}
+    assert {"clinvar", "pubmed", "clinicaltrials"} <= ids
+    monkeypatch.delenv("OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS")
+    default = ScienceConnectorService()
+    ids = {item["id"] for item in default.list_databases()["databases"]}
     assert {"clinvar", "pubmed", "clinicaltrials"} <= ids
     assert official_stage10_enabled(Config()) is False
 
@@ -296,7 +304,9 @@ def test_clinicaltrials_and_pubmed_normalize(tmp_path):
     assert trial_url.path == "/study/NCT00001379"
 
 
-def test_tool_catalog_hides_stage10_until_the_flag_is_on():
+def test_tool_catalog_hides_stage10_until_the_flag_is_on(monkeypatch):
+    # G-116: hidden only when the variable turns the sources off.
+    monkeypatch.setenv("OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS", "off")
     result = ScienceListDatabasesTool().execute(None, {"domain": "all"})
     assert "clinvar" not in {item["id"] for item in result["databases"]}
     runtime = SimpleNamespace(

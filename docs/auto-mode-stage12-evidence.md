@@ -34,7 +34,8 @@ stack.
 
 The frozen pack is `workflows/next-round-acceptance.json`, executed through
 `openai4s.benchmark.run_acceptance_pack()`. It asserts the default-off baseline,
-including the Ketcher placeholder, an absent ClinVar catalog entry, and a
+including the Ketcher placeholder, a ClinVar catalog entry (present by default
+since G-116; `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS=0` removes it), and a
 disabled Notebook REPL. Stage 8–11 flag-on behavior is verified by the focused
 tests above; the baseline pack does not enable those capabilities as a side
 effect.

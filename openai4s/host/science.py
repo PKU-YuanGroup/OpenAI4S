@@ -169,12 +169,20 @@ class ScienceConnectorService:
         fetch: Callable[[str, str, float, int], str | Mapping[str, Any]] | None = None,
         *,
         stage10: bool = False,
+        extra_sources: bool | None = None,
     ) -> None:
         self._fetch = fetch or self._default_fetch
         # Upstream responses observed during the call in flight. Reset per
         # search so one query never inherits another's provenance.
         self._responses: list[dict[str, Any]] = []
-        self._stage10 = bool(stage10)
+        # G-116: PubMed, ClinVar and ClinicalTrials.gov are offered unless
+        # `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` turns them off; the Stage
+        # 10 flag (`stage10`, Artifact recording) still implies them.
+        if extra_sources is None:
+            from openai4s.host.science_sources import extra_sources_enabled
+
+            extra_sources = extra_sources_enabled()
+        self._stage10 = bool(stage10) or bool(extra_sources)
 
     def _catalog(self) -> tuple[ScienceDatabase, ...]:
         if not self._stage10:

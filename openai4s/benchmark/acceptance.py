@@ -71,6 +71,9 @@ DEFAULT_ACCEPTANCE_MANIFEST = (
 _MANIFEST_DIGEST_BY_VERSION = {
     "2026-08-16.1": "sha256:5c8baf2cf5e31d800b9d949f7a42c9eda0d0c574db3987508a508957eec6e534",
     "2026-08-16.2": "sha256:d6b1b5c991e4092475b24c5e89ec8fa220ca166fa4b6f6582abb07e34279f533",
+    # G-116: ClinVar is in the default catalog; its baseline observation
+    # changed from not_implemented to available.
+    "2026-11-30.1": "sha256:feb1f3a4927b92365ef25f219fd591e4f4eb852748f4d0d550e3c0128416f3b3",
 }
 
 _FIELD_CONTRACT: dict[str, tuple[str, str, tuple[frozenset[str], ...]]] = {

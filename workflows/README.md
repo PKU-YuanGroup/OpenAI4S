@@ -40,5 +40,6 @@ Replay the strict Stage 0 pack, with a JSON report suitable for a gate, using
 path IDs, claims, execution modes, assertion keys, expected values, and
 canonical content digest under one `pack_version`; a semantic edit without a
 reviewed version/digest is rejected rather than silently changing the baseline.
-The current `2026-08-16.2` manifest requires the Reviewer observation to prove
-that the formal workspace fingerprint remained unchanged.
+The current `2026-11-30.1` manifest requires the Reviewer observation to prove
+that the formal workspace fingerprint remained unchanged, and records ClinVar as
+present in the default catalog (G-116; `2026-08-16.2` recorded it absent).
