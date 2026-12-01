@@ -211,7 +211,7 @@ describe("the question card (G-61)", () => {
     expect(byClass(locked, "q-change")).toHaveLength(0);
 
     planStatus.value = "draft";
-    const host = node("div");
+    const host = node("div") as unknown as { appendChild: (child: Node) => Node };
     const body = questionStepBody(step) as unknown as Node;
     host.appendChild(body);
     byClass(body, "q-change")[0]!.onclick!();
