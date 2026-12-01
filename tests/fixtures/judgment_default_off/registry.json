@@ -1208,6 +1208,81 @@
     }
   },
   {
+    "description": "Ask the user up to 4 questions before acting, each with 2-4 options (label, optional description, pros, cons; mark at most one recommended). The user can also answer in their own words or let you decide. Use it only when a design choice would change the conclusion and the request does not settle it; otherwise decide and say so. In plan mode it is the one tool you may call.",
+    "name": "ask_user",
+    "parameters": {
+      "properties": {
+        "questions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "header": {
+                "description": "A two-to-four-word label for the question.",
+                "maxLength": 40,
+                "type": "string"
+              },
+              "id": {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cons": {
+                      "maxLength": 200,
+                      "type": "string"
+                    },
+                    "description": {
+                      "maxLength": 300,
+                      "type": "string"
+                    },
+                    "label": {
+                      "maxLength": 80,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "pros": {
+                      "maxLength": 200,
+                      "type": "string"
+                    },
+                    "recommended": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "label"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 4,
+                "minItems": 2,
+                "type": "array"
+              },
+              "question": {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "question",
+              "options"
+            ],
+            "type": "object"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "questions"
+      ]
+    }
+  },
+  {
     "description": "Inspect the current session's branch, checkpoint, and recovery state.",
     "name": "session_status",
     "parameters": {

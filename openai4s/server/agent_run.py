@@ -567,6 +567,15 @@ class EventCancellation:
         return bool(self.event.is_set())
 
 
+def _only_questions(action: Action | None) -> bool:
+    """G-61: a plan turn may ask the user (``ask_user``) before it drafts."""
+    return (
+        isinstance(action, NativeToolBatch)
+        and bool(action.calls)
+        and all(call.name == "ask_user" for call in action.calls)
+    )
+
+
 @dataclass
 class WebActionExecutor:
     """Execute routed actions through the gateway's persistent session runtime."""
@@ -621,7 +630,7 @@ class WebActionExecutor:
                     stop_reason="cancelled",
                 )
             return ExecutionOutcome(stop_reason="cancelled")
-        if self.plan_mode:
+        if self.plan_mode and not _only_questions(action):
             return self._capture_plan(action, reply)
         if isinstance(action, FinalizeAction):
             return execute_finalize_action(

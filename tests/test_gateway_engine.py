@@ -2464,7 +2464,8 @@ def test_plan_mode_blocks_code_and_native_tools_and_closes_history(
         nonlocal model_count
         del messages, cfg, on_delta
         model_count += 1
-        assert kwargs["tools"] == ()
+        # G-61: a plan turn offers one tool, `ask_user`; nothing else.
+        assert [tool.name for tool in kwargs["tools"]] == ["ask_user"]
         return response
 
     def unexpected_execute(*args, **kwargs):

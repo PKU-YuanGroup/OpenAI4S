@@ -27,6 +27,7 @@ import { hint } from "../sessions/chrome";
 import { publicList } from "../timeline/sanitize";
 import { appendSemanticSkillSearch } from "../judgment/chips";
 import { sendCopy } from "./copy";
+import { questionStepBody } from "./questionCard";
 import {
   delegatedStepCount,
   delegationRoster,
@@ -88,6 +89,7 @@ const STEP_ICON: Record<string, string> = {
   files: "files",
   artifact: "download",
   delegate: "users",
+  question: "message-square",
   review: "eye-context",
   mcp: "link",
   fold: "box",
@@ -380,6 +382,11 @@ export function stepBody(step: Step): HTMLElement {
   const inp = rec(step.input);
   const out = rec(step.output);
   const box = el("div", "s-inner");
+  // G-61: a question card's answers, collapsed; changeable while the plan is a draft.
+  if (k === "question" && Array.isArray(out.answers)) {
+    box.appendChild(questionStepBody(step));
+    return box;
+  }
   if (
     k === "delegate" &&
     out &&

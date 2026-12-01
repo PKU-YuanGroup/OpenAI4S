@@ -85,7 +85,11 @@ PLAN_DRAFT_SUPPLEMENT = {
         "result depends on -- wherever they matter. Steps that sub-agents "
         'will run at the same time share a "parallel_group" label (e.g. '
         '"g1"); it marks what to delegate together and does not change how '
-        "the plan executes."
+        "the plan executes. Before drafting: if a design choice would change "
+        "the conclusion and the request does not settle it, call ask_user "
+        "(up to 4 questions, 2-4 options each, at most one recommended) -- it "
+        "is the one tool you may call while planning; otherwise draft "
+        "directly and state the choice you made."
     ),
     "zh": (
         '另外在 JSON 中加入 "scope_and_risks" 字符串：说明计划覆盖什么、不覆盖什么，'
@@ -93,6 +97,9 @@ PLAN_DRAFT_SUPPLEMENT = {
         "方面的保留、结果所依赖的假设——凡是会影响结论的都写上。"
         '由子智能体同时运行的步骤，请标上相同的 "parallel_group"（如 "g1"）；'
         "它只标明哪些步骤一起委派，不改变计划的执行方式。"
+        "起草之前：如果某个设计选择会改变结论、而请求里没有说定，就调用 ask_user"
+        "（最多 4 个问题，每题 2–4 个选项，至多一个推荐项）——这是计划阶段唯一可以"
+        "调用的工具；否则直接起草，并写明你做的选择。"
     ),
 }
 
@@ -462,9 +469,71 @@ class PlanService:
             )
         return lines
 
+    def planning_answers(self, plan: dict[str, Any]) -> str:
+        """G-61: the user's final answers to the questions asked while drafting.
+
+        Read from the question step cards on the plan's frame (the answers a
+        person may still edit while the plan is a draft), newest drafting
+        request onwards; ``""`` when none was asked.
+        """
+        frame_id = plan.get("frame_id")
+        if not frame_id or self.store is None:
+            return ""
+        since = self._drafting_request_time(plan)
+        try:
+            steps = self.store.list_steps(str(frame_id), limit=800)
+        except Exception:  # noqa: BLE001 - the seed stays usable without them
+            return ""
+        from openai4s.tools.ask_user import answer_lines
+
+        blocks = []
+        for step in steps:
+            if step.get("kind") != "question" or step.get("status") == "running":
+                continue
+            try:
+                if since is not None and int(step.get("created_at") or 0) < since:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            questions = (step.get("input") or {}).get("questions")
+            answers = (step.get("output") or {}).get("answers")
+            if isinstance(questions, list) and isinstance(answers, list):
+                blocks.append(answer_lines(questions, answers))
+        return "\n".join(block for block in blocks if block)
+
+    def _drafting_request_time(self, plan: dict[str, Any]) -> int | None:
+        frame_id = plan.get("frame_id")
+        created_at = plan.get("created_at")
+        if not frame_id or created_at is None:
+            return None
+        try:
+            rows = self.store.list_messages(str(frame_id), limit=300, newest_first=True)
+            drafted_at = int(created_at)
+        except Exception:  # noqa: BLE001 - best effort, like `_drafting_request`
+            return None
+        for row in rows:
+            if row.get("role") != "user":
+                continue
+            try:
+                stamp = int(row.get("created_at") or 0)
+            except (TypeError, ValueError):
+                continue
+            if stamp <= drafted_at:
+                return stamp
+        return None
+
     def execution_seed(self, plan: dict[str, Any]) -> str:
         zh = self.plan_language(plan) == "zh"
         steps_text = "\n".join(self._step_lines(plan.get("steps") or [], zh))
+        # G-61: the answers as the user left them (they could still edit them
+        # while the plan was a draft).
+        answers = self.planning_answers(plan)
+        if answers:
+            steps_text += (
+                f"\n\n我对规划问题的最终回答：\n{answers}"
+                if zh
+                else f"\n\nMy final answers to your planning questions:\n{answers}"
+            )
         # G-66: the caveats the plan was approved with travel with it.
         scope = plan_scope(plan)
         if scope:

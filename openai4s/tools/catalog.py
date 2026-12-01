@@ -312,6 +312,7 @@ _TOOL_GROUP = {
     "read_plan": "workflow",
     "review_status": "workflow",
     "update_plan_step": "workflow",
+    "ask_user": "workflow",
     "session_status": "session",
     "create_checkpoint": "session",
     "fork_session": "session",

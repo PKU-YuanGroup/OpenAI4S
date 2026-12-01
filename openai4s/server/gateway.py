@@ -129,6 +129,7 @@ from openai4s.server import (
     project_folder_routes,
     project_history_routes,
     project_listing,
+    question_routes,
     repl_receipts,
     retrieval_source,
     sandbox_grants,
@@ -13147,7 +13148,11 @@ class SessionRunner:
             catalog_factory = getattr(st.dispatcher, "tool_catalog", None)
             if callable(catalog_factory):
                 tool_catalog = catalog_factory()
-        model_tools = ()
+        # G-61: a plan turn offers one tool, `ask_user`, so a design choice
+        # that decides the conclusion is asked before the plan is drafted.
+        model_tools = tuple(
+            spec for spec in control_tool_specs() if spec.name == "ask_user"
+        )
         if not st.plan:
             model_tools = (
                 (
@@ -17912,6 +17917,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # Settings -> Network values that change while the daemon runs.
             if network_routes.handle(self, method, sub, store):
                 return
+            # G-61: answering (and, while a plan is a draft, editing) the
+            # agent's questions to the user.
+            if question_routes.handle(self, method, sub, store):
+                return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return
             # ---- identity / meta (local identity; behind the token gate) ----
@@ -22637,6 +22646,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 from openai4s.permissions import broker
 
                                 for ev in broker().pending_events(rid, store=store):
+                                    conn.send_json(ev)
+                                # G-61: and a question still waiting for answers.
+                                from openai4s.questions import question_broker
+
+                                for ev in question_broker().pending_events(rid):
                                     conn.send_json(ev)
                             except Exception:  # noqa: BLE001
                                 pass

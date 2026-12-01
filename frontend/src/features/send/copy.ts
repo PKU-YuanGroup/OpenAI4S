@@ -96,7 +96,9 @@ export type SummaryCopyKey =
   | "delegate.failed"
   | "delegate.stopped"
   | "delegate.started"
-  | "delegate.malformed result";
+  | "delegate.malformed result"
+  | "answered"
+  | "agentDecides";
 
 const SUMMARY_COPY: Record<"en" | "zh", Record<SummaryCopyKey, string>> = {
   en: {
@@ -129,6 +131,8 @@ const SUMMARY_COPY: Record<"en" | "zh", Record<SummaryCopyKey, string>> = {
     "delegate.stopped": "stopped",
     "delegate.started": "started",
     "delegate.malformed result": "malformed result",
+    answered: "{n} of {total} answered",
+    agentDecides: "left to the agent",
   },
   zh: {
     failed: "失败",
@@ -160,6 +164,8 @@ const SUMMARY_COPY: Record<"en" | "zh", Record<SummaryCopyKey, string>> = {
     "delegate.stopped": "已停止",
     "delegate.started": "已启动",
     "delegate.malformed result": "结果格式有误",
+    answered: "已回答 {n}/{total} 题",
+    agentDecides: "交给智能体决定",
   },
 };
 
