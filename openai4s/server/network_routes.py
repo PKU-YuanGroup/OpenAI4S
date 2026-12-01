@@ -1,0 +1,87 @@
+"""Network settings the Settings -> Network page changes while the daemon runs.
+
+``GET /network/settings`` reports them; ``PUT /network/settings`` changes the
+fields its body names and answers with the same object as the GET.
+
+* ``egress_mode`` (G-88): the outbound policy for the agent's host-side
+  network tools. It used to be read once from ``OPENAI4S_EGRESS`` at start, so
+  the page could only hand over a restart command. It is now a stored setting
+  read at every request. ``OPENAI4S_EGRESS``, when set, still wins: a PUT that
+  would change the mode is refused with ``409 egress_mode_env_locked`` rather
+  than saved and silently overridden, and the GET says where the mode comes
+  from (``source``: ``env`` / ``setting`` / ``default``).
+
+Writes are instance-wide, so in team mode they are an administrator's
+(``team_policy.INSTANCE_CONFIG_PATHS``); members keep the read.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from openai4s import egress
+from openai4s.server import contract
+from openai4s.server.errors import GatewayError
+
+_GET = contract.RouteSpec(
+    "network.settings.get", "GET", r"/network/settings", mutates=False
+)
+_PUT = contract.RouteSpec(
+    "network.settings.put", "PUT", r"/network/settings", mutates=True
+)
+
+ROUTES = contract.validate_routes((_GET, _PUT))
+
+_PATH = "/network/settings"
+
+
+def settings_body(store: Any) -> dict[str, Any]:
+    """The GET body: every network setting the page shows."""
+
+    del store  # the egress mode is read through the attached settings store
+    return {"egress": egress.egress_mode_state()}
+
+
+def _apply(store: Any, body: dict[str, Any]) -> None:
+    if "egress_mode" in body:
+        requested = body.get("egress_mode")
+        parsed = (
+            egress.parse_egress_mode(requested) if isinstance(requested, str) else None
+        )
+        if parsed is None or parsed not in egress.EGRESS_MODES:
+            raise GatewayError(
+                400,
+                "egress_mode must be one of " + ", ".join(egress.EGRESS_MODES),
+                "invalid_egress_mode",
+            )
+        forced = egress.env_egress_mode()
+        if forced is not None and forced != parsed:
+            raise GatewayError(
+                409,
+                f"OPENAI4S_EGRESS={forced} is set for this server and wins over "
+                "the Network page; unset it and restart to choose here",
+                "egress_mode_env_locked",
+            )
+        egress.set_stored_egress_mode(store, parsed)
+
+
+def handle(self: Any, method: str, sub: str, store: Any) -> bool:
+    """Answer a network-settings route, or report that this group does not own it."""
+
+    path = sub.split("?")[0]
+    if path != _PATH:
+        return False
+    if _GET.match(method, path):
+        self._json(settings_body(store))
+        return True
+    if _PUT.match(method, path):
+        body = self._body()
+        if not isinstance(body, dict):
+            raise GatewayError(400, "body must be a JSON object", "bad_request")
+        _apply(store, body)
+        self._json(settings_body(store))
+        return True
+    return False
+
+
+__all__ = ["ROUTES", "handle", "settings_body"]

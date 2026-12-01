@@ -17,9 +17,10 @@ never calls ``grant_domain`` and never widens this allowlist. It is:
 * **host-stamped** — the allowlist is owned by the host process; the agent can only
   *request* a widening through the gated ``request_network_access`` tool, which the
   permission broker routes to the user. The agent cannot widen it unilaterally.
-* **fail-open when unconfigured** — the mode defaults to ``off``
-  (``OPENAI4S_EGRESS``), so nothing changes for an install that relies on
-  "networking is ON". Set ``OPENAI4S_EGRESS=allowlist`` to enforce.
+* **fail-open when unconfigured** — the mode defaults to ``off``, so nothing
+  changes for an install that relies on "networking is ON". The Network page
+  switches it while the daemon runs (the ``egress_mode`` setting, G-88);
+  ``OPENAI4S_EGRESS``, when set, wins over that switch.
 
 Matching is suffix-based by default: an allowlist entry ``ncbi.nlm.nih.gov`` also
 authorizes ``eutils.ncbi.nlm.nih.gov`` and ``sra-download.ncbi.nlm.nih.gov``
@@ -161,19 +162,127 @@ _RUNTIME_GRANTS: set[str] = set()
 _LOCK = threading.Lock()
 
 
-def egress_mode() -> str:
-    """Current enforcement mode: ``"allowlist"`` or ``"off"`` (the default).
+#: Settings-store key for the egress mode chosen on the Network page (G-88).
+EGRESS_MODE_SETTING = "egress_mode"
+#: The modes the Network page can choose, in the order it shows them.
+EGRESS_MODES: tuple[str, ...] = ("off", "allowlist")
+#: The mode when neither ``OPENAI4S_EGRESS`` nor the stored setting names one.
+DEFAULT_EGRESS_MODE = "off"
 
-    Read fresh from the environment on every call (mirroring
-    ``webtools.network_allowed``) so a UI/toggle or a test that flips
-    ``OPENAI4S_EGRESS`` takes effect without rebuilding the config singleton.
-    Any unrecognized value degrades to ``off`` (fail-open)."""
-    val = (os.environ.get("OPENAI4S_EGRESS", "off") or "off").strip().lower()
-    return (
-        "allowlist"
-        if val in ("allowlist", "allow_list", "on", "1", "enforce")
-        else "off"
-    )
+_MODE_ALIASES = {
+    "off": "off",
+    "allowlist": "allowlist",
+    "allow_list": "allowlist",
+    "on": "allowlist",
+    "1": "allowlist",
+    "enforce": "allowlist",
+}
+
+# The Store whose settings hold the Network page's choice. A weak reference: a
+# closed or collected Store simply stops answering, and the default applies.
+_SETTINGS_STORE: Any = None
+
+
+def parse_egress_mode(value: Any) -> str | None:
+    """A canonical mode for a spelling, or ``None`` when it names none."""
+
+    if not isinstance(value, str):
+        return None
+    return _MODE_ALIASES.get(value.strip().lower())
+
+
+def env_egress_mode() -> str | None:
+    """The mode ``OPENAI4S_EGRESS`` forces, or ``None`` when it is unset/blank.
+
+    The operator's variable always wins over the stored setting. A value it
+    does not recognise degrades to ``off`` (fail-open), as it always has.
+    """
+
+    raw = os.environ.get("OPENAI4S_EGRESS")
+    if raw is None or not raw.strip():
+        return None
+    return parse_egress_mode(raw) or "off"
+
+
+def attach_settings_store(store: Any) -> None:
+    """Read the stored egress mode from ``store`` (``None`` detaches).
+
+    Called once by the daemon (and the CLI runtime) at start, so the Network
+    page's choice applies to the next request without a restart.
+    """
+
+    import weakref
+
+    global _SETTINGS_STORE
+    _SETTINGS_STORE = weakref.ref(store) if store is not None else None
+
+
+def _settings_store() -> Any:
+    ref = _SETTINGS_STORE
+    store = ref() if ref is not None else None
+    if store is None or getattr(store, "_closed", False):
+        return None
+    return store
+
+
+def stored_egress_mode() -> str | None:
+    """The mode saved on the Network page, or ``None`` when none is saved."""
+
+    store = _settings_store()
+    if store is None:
+        return None
+    try:
+        raw = store.get_setting(EGRESS_MODE_SETTING, None)
+    except Exception:  # noqa: BLE001 - an unreadable setting is no setting
+        return None
+    return parse_egress_mode(raw) if raw else None
+
+
+def set_stored_egress_mode(store: Any, mode: str) -> str:
+    """Save the Network page's mode. Raises ``ValueError`` for an unknown one."""
+
+    parsed = parse_egress_mode(mode)
+    if parsed is None or parsed not in EGRESS_MODES:
+        raise ValueError(
+            f"egress mode must be one of {', '.join(EGRESS_MODES)}; got {mode!r}"
+        )
+    store.set_setting(EGRESS_MODE_SETTING, parsed)
+    return parsed
+
+
+def egress_mode_source() -> str:
+    """Where the current mode comes from: ``env``, ``setting`` or ``default``."""
+
+    if env_egress_mode() is not None:
+        return "env"
+    if stored_egress_mode() is not None:
+        return "setting"
+    return "default"
+
+
+def egress_mode() -> str:
+    """Current enforcement mode: ``"allowlist"`` or ``"off"``.
+
+    ``OPENAI4S_EGRESS``, when set, wins; otherwise the mode saved on the
+    Network page (G-88); otherwise :data:`DEFAULT_EGRESS_MODE`. Both are read
+    on every call, so a switch on the page or a test that flips the variable
+    takes effect at the next request without a restart. An unrecognised
+    environment value degrades to ``off`` (fail-open)."""
+    return env_egress_mode() or stored_egress_mode() or DEFAULT_EGRESS_MODE
+
+
+def egress_mode_state() -> dict[str, Any]:
+    """What the Network page shows about the mode and who decides it."""
+
+    raw_env = os.environ.get("OPENAI4S_EGRESS")
+    return {
+        "mode": egress_mode(),
+        "source": egress_mode_source(),
+        "env_value": raw_env.strip() if raw_env and raw_env.strip() else None,
+        "stored": stored_egress_mode(),
+        "default": DEFAULT_EGRESS_MODE,
+        "modes": list(EGRESS_MODES),
+    }
 
 
 def _norm(host: str) -> str:

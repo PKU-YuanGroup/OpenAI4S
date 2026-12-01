@@ -120,6 +120,7 @@ from openai4s.server import (
     kernel_routes,
     local_auth,
     mhs_lab_routes,
+    network_routes,
     onboarding_routes,
     orchestration_routes,
     package_runtime,
@@ -15547,6 +15548,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
     # honour persisted network toggle on boot
     if store.get_setting("network_enabled") == "0":
         os.environ["OPENAI4S_ALLOW_NETWORK"] = "0"
+    # G-88: the Network page's egress mode is a stored setting, read per request.
+    from openai4s import egress as _egress_settings
+
+    _egress_settings.attach_settings_store(store)
 
     # Team mode (docs/team-server-plan.md M1): when ON, the team guard below
     # replaces the single-credential token gate — every request resolves to a
@@ -17816,6 +17821,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # check. Admin-only on both verbs (team_policy), no-store, and the
             # GET never reaches the network or writes the cache.
             if update_routes.handle(self, method, sub, cfg=cfg):
+                return
+            # Settings -> Network values that change while the daemon runs.
+            if network_routes.handle(self, method, sub, store):
                 return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return

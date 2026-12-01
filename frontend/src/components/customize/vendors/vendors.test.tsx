@@ -331,7 +331,9 @@ describe("the allowlist on Network", () => {
     hooks.begin("tab");
     const tree = NetworkTab() as Node;
     expect(head(tree).props!["data-egress-mode"]).toBe("off");
-    expect(text(head(tree))).toContain("OPENAI4S_EGRESS=off");
+    // G-88: whether the groups apply is said by the runtime mode control
+    // (NetworkSettings.tsx), not by naming a variable to restart with.
+    expect(text(head(tree))).not.toContain("OPENAI4S_EGRESS");
     expect(text(head(tree))).toContain("literature-review");
     // Fourteen domains: twelve pills and a count, not a silent cut at twelve.
     // The pill row's title is the whole list, `domains.join(", ")`: compare
@@ -359,7 +361,7 @@ describe("the allowlist on Network", () => {
     await settle();
     hooks.begin("tab");
     const tree = NetworkTab() as Node;
-    expect(text(head(tree))).toContain("OPENAI4S_EGRESS=allowlist");
+    expect(head(tree).props!["data-egress-mode"]).toBe("allowlist");
     expect(text(head(tree))).toContain("www.nejm.org");
   });
 
