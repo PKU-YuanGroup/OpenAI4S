@@ -30,6 +30,7 @@ from openai4s.kernel.font_cache import seed_kernel_font_cache
 from openai4s.kernel.sink_drain import CAP_BYTES as _SINK_CAP
 from openai4s.kernel.sink_drain import SinkCapture, SinkDirectory
 from openai4s.kernel.transport import KernelTransport, PipeTransport
+from openai4s.observability import kernel_event as _kernel_event
 from openai4s.security.sandbox import (
     KernelReadIsolation,
     KernelSandbox,
@@ -377,6 +378,7 @@ class Kernel:
             self._stderr_tail = self._transport.stderr_tail
             if is_python_worker:
                 self._initialize_skill_sidecar_attestation()
+            _kernel_event("kernel.spawn", self, is_python_worker=is_python_worker)
             return self._transport.process
 
         command = self.argv or [self.python, "-u", str(_WORKER)]
@@ -402,6 +404,7 @@ class Kernel:
         self._stderr_tail = self._transport.stderr_tail
         if is_python_worker:
             self._initialize_skill_sidecar_attestation()
+        _kernel_event("kernel.spawn", self, is_python_worker=is_python_worker)
         return self._transport.process
 
     def _initialize_skill_sidecar_attestation(self) -> None:
@@ -1147,9 +1150,11 @@ class Kernel:
             code = process.wait(timeout=1.0)
         except Exception:  # noqa: BLE001 - still running, or not ours to reap
             return None
+        _kernel_event("kernel.exit", self, reason="eof", returncode=code)
         return code if isinstance(code, int) else None
 
     def shutdown(self) -> None:
+        _kernel_event("kernel.exit", self, reason="shutdown")
         try:
             self._transport.close(graceful=True)
         except Exception:  # noqa: BLE001

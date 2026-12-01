@@ -574,6 +574,23 @@ rendered there, for the same reason it is not shown. `grep <id>` on that file
 is how an ID is looked up. The diagnostics bundle collects it with the other
 logs.
 
+The operational event log is also on by default, independent of
+`OPENAI4S_STRUCTURED_LOGS`: `<data_dir>/logs/events.log`, one JSON object per
+line, owner-only, rotated at 5 MiB with three older generations kept
+(`events.log.1` … `.3`). It records only the daemon's start and stop, each
+model-call attempt (start, end, duration, attempt number, retry with its delay,
+the stop reason, and a closed failure reason such as `timeout`,
+`rate_limited`, `auth`, `server_error` or `unreachable`), native tool errors
+(tool name, a closed reason, duration), approval waits (decision id, host
+method, outcome, how long it waited) and kernel spawn and exit (worker pid,
+kind, generation, exit code), plus the `unhandled_exception` line. The
+emitters pass ids, sizes, durations and reason codes only: never a prompt, a
+message, an error's text, a command, a target path, a key, a token or file
+contents, and every value still goes through the shape redaction below and
+loses home-directory and user@host identities. It never creates a data
+directory to log into. `OPENAI4S_LOG_FILE=0` turns it off. The diagnostics
+bundle collects it with the other logs.
+
 Redaction is by **value shape, not field name**. A denylist of key names is not
 evidence that a log has no secrets in it — a credential stored under an
 unremarkable key is precisely the one such a rule misses. So any long, opaque,

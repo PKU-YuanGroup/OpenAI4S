@@ -773,6 +773,27 @@ def execute_tool_call(
     call: Any,
     catalog: Any = None,
 ) -> tuple[str, bool]:
+    """`_run_tool_call`, plus a `tool.error` event when it did not succeed.
+
+    G-4: the event log records which tool failed, how (a closed reason code)
+    and how long it took -- never the observation text.
+    """
+    import time
+
+    from openai4s.observability import tool_error_event
+
+    started = time.monotonic()
+    text, ok = _run_tool_call(dispatcher, call, catalog)
+    if not ok:
+        tool_error_event(call, text, started)
+    return text, ok
+
+
+def _run_tool_call(
+    dispatcher: Any,
+    call: Any,
+    catalog: Any = None,
+) -> tuple[str, bool]:
     """Run one parsed tool call through `dispatcher` and return
     (observation_text, ok).
 

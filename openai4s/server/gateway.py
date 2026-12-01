@@ -23659,11 +23659,15 @@ def run_server(httpd: ThreadingHTTPServer) -> None:
         enable_background_builds(getattr(runner_cfg, "data_dir", None))
     except Exception:  # noqa: BLE001 - an optimisation must not stop serving
         pass
+    # G-4: the daemon's start and stop in the always-on event log.
+    _served_since = time.monotonic()
+    log_event("daemon.start", port=getattr(httpd, "server_address", (None, None))[1])
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        log_event("daemon.stop", uptime_s=round(time.monotonic() - _served_since, 1))
         try:
             # A font-list build enabled above is a confined child in its own
             # session: this process exiting does not stop it, and it ran on

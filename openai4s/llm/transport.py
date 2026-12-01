@@ -40,6 +40,7 @@ from openai4s.http_deadline import (
     response_body_exhausted,
     socket_timeout_setter,
 )
+from openai4s.observability import llm_event
 
 from .models import (
     LLMDeadlineExceeded,
@@ -648,9 +649,26 @@ def _retry_loop(
     for attempt in range(1, local_attempts + 1):
         state.check_send(provider, operation)
         state.attempts += 1
+        # G-4: each attempt's start, end, failure and retry go to the
+        # always-on event log (ids, durations and reason codes only).
+        started = time.monotonic()
+        llm_event(
+            "llm.call.start",
+            provider=provider,
+            operation=operation,
+            attempt=state.attempts,
+        )
         try:
-            return attempt_fn()
+            result = attempt_fn()
         except TransportError as err:
+            llm_event(
+                "llm.call.error",
+                provider=provider,
+                operation=operation,
+                attempt=state.attempts,
+                started=started,
+                error=err,
+            )
             state.last_error = err
             # Recorded on every error this loop lets out, so a message can say
             # whether a retry happened without parsing this module's prose.
@@ -670,6 +688,15 @@ def _retry_loop(
                 raise
             delay = _sleep_for(err, state.attempts, base_backoff, cap)
             if state.spent + delay > budget:
+                llm_event(
+                    "llm.call.stopped",
+                    provider=provider,
+                    operation=operation,
+                    attempt=state.attempts,
+                    error=err,
+                    stop="budget",
+                    delay_s=round(delay, 2),
+                )
                 raise _give_up(
                     err,
                     f"retry budget of {budget}s exhausted; the provider asked "
@@ -683,6 +710,15 @@ def _retry_loop(
                 # Sleeping out the rest of the deadline only to fail with
                 # ``llm_deadline_exceeded`` would hide a rate limit behind a
                 # timeout after making the user wait for it. Say so now.
+                llm_event(
+                    "llm.call.stopped",
+                    provider=provider,
+                    operation=operation,
+                    attempt=state.attempts,
+                    error=err,
+                    stop="deadline",
+                    delay_s=round(delay, 2),
+                )
                 raise _give_up(
                     err,
                     f"the next retry wait of {delay:.1f}s does not fit in the "
@@ -691,6 +727,14 @@ def _retry_loop(
                     provider=provider,
                     operation=operation,
                 ) from err
+            llm_event(
+                "llm.call.retry",
+                provider=provider,
+                operation=operation,
+                attempt=state.attempts + 1,
+                error=err,
+                delay_s=round(delay, 2),
+            )
             if state.on_retry is not None:
                 try:
                     state.on_retry(err, state.attempts + 1)
@@ -703,6 +747,25 @@ def _retry_loop(
             state.spent += delay
             state.retries += 1
             state.remaining(provider, operation)
+        except BaseException as exc:
+            llm_event(
+                "llm.call.error",
+                provider=provider,
+                operation=operation,
+                attempt=state.attempts,
+                started=started,
+                error=exc,
+            )
+            raise
+        else:
+            llm_event(
+                "llm.call.end",
+                provider=provider,
+                operation=operation,
+                attempt=state.attempts,
+                started=started,
+            )
+            return result
     raise AssertionError("unreachable")  # pragma: no cover
 
 
