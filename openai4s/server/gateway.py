@@ -2762,7 +2762,8 @@ fetches fail there too. The host itself never executes shell — only your pytho
 cells do.
 - `host.read_file / host.write_file / host.edit_file / host.glob / host.grep / \
 host.list_dir` — file tools scoped to your working directory (edit_file does an exact \
-string replace; grep/glob search your files).
+string replace; grep/glob search your files). write_file is for deliverables and \
+configuration, not for staging a script to run: analysis code runs as a cell.
 - `host.view_image(path)` — show a saved image to the user as a card; its pixels are \
 not returned to you, so check a delivered figure with the `figure-style` skill's \
 `layout_issues` instead.
