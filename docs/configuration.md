@@ -650,8 +650,22 @@ the backup list, and `builtin` keeps only the keyless engines as backups.
 Doubao is not a backup: whenever an Agent Plan key is stored (an Ark Agent Plan
 model key counts) it is tried before the backups, whichever one is chosen.
 
+**Data directory.** Every command takes `--data-dir PATH`, before or after the
+command name (`openai4s --data-dir ~/second serve` and `openai4s status
+--data-dir ~/second` are the same instance). It wins over `OPENAI4S_DATA_DIR`
+and the `~/.openai4s` default, is applied before the command reads any
+configuration, and a relative path is taken from the current directory. A
+`serve --detached` child inherits it. Give each instance its own data
+directory (and port) when running more than one.
+
+**数据目录。** 每个命令都接受 `--data-dir PATH`，写在命令名前后都可以（`openai4s --data-dir
+~/second serve` 与 `openai4s status --data-dir ~/second` 指的是同一个实例）。它优先于
+`OPENAI4S_DATA_DIR` 和默认的 `~/.openai4s`，在命令读取任何配置之前生效；相对路径按当前目录解析，
+`serve --detached` 启动的子进程会继承它。同时运行多个实例时，给每个实例各自的数据目录（和端口）。
+
 **CLI language.** `openai4s init`, `openai4s doctor` and `openai4s setup` print
-their prose in Chinese or English; the other subcommands are English for now.
+their prose in Chinese or English, and so does the grouped `openai4s --help`
+overview; the other subcommands are English for now.
 `OPENAI4S_LANG` decides when it is set: `zh` (also `zh_CN`, `zh-CN`,
 `zh_CN.UTF-8`) or `en`, and any other value means English. Unset, the locale
 decides: the first non-empty one of `LC_ALL`, `LC_MESSAGES` and `LANG`, so a
@@ -664,7 +678,7 @@ component raises (an exception, the sandbox's own reason) are printed as
 raised.
 
 **CLI 语言。** `openai4s init`、`openai4s doctor` 和 `openai4s setup` 的说明文字可以用中文或
-英文输出；其他子命令暂时仍是英文。设置了 `OPENAI4S_LANG` 时以它为准：`zh`（也接受 `zh_CN`、
+英文输出，分组的 `openai4s --help` 总览也一样；其他子命令暂时仍是英文。设置了 `OPENAI4S_LANG` 时以它为准：`zh`（也接受 `zh_CN`、
 `zh-CN`、`zh_CN.UTF-8`）或 `en`，其他值一律按英文。未设置时看系统区域设置：`LC_ALL`、
 `LC_MESSAGES`、`LANG` 中第一个非空的那个决定，所以 `zh_CN.UTF-8` 的终端会得到中文；没有区域
 设置、`C`/`POSIX` 或其他语言都按英文。这里只读取环境变量，不会去询问操作系统。变的只有说明文字：

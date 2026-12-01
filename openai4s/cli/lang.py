@@ -188,7 +188,7 @@ _COPY: dict[str, dict[str, str]] = {
             "{failed} failed"
         ),
         # `openai4s --help` (G-1): grouped, one plain line per command
-        "help.usage": "openai4s [-h] [-V] <command> [options]",
+        "help.usage": "openai4s [-h] [-V] [--data-dir PATH] <command> [options]",
         "help.intro": (
             "OpenAI4S command line. A new installation goes: `openai4s init` "
             "(choose the model) -> `openai4s doctor` (check the install) -> "
@@ -340,7 +340,7 @@ _COPY: dict[str, dict[str, str]] = {
             "完成：创建 {created} 个，更新 {updated} 个，跳过 {skipped} 个，"
             "失败 {failed} 个"
         ),
-        "help.usage": "openai4s [-h] [-V] <命令> [选项]",
+        "help.usage": "openai4s [-h] [-V] [--data-dir PATH] <命令> [选项]",
         "help.intro": (
             "OpenAI4S 命令行。新装好后依次运行：`openai4s init`（选择模型）→ "
             "`openai4s doctor`（检查安装）→ `openai4s serve` 或 ./start.sh"

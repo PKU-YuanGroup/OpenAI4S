@@ -4659,7 +4659,106 @@ def build_parser() -> argparse.ArgumentParser:
     rs.set_defaults(fn=cmd_relay_serve)
     rg = rsub.add_parser("gen-token", help="print a fresh publisher token")
     rg.set_defaults(fn=cmd_relay_gen_token)
+    _add_global_options(p)
     return p
+
+
+_DATA_DIR_HELP = (
+    "use this data directory instead of OPENAI4S_DATA_DIR / ~/.openai4s: "
+    "sessions, settings, the access token and the daemon's pidfile all live "
+    "there. Accepted before or after the command, and it wins over the "
+    "environment variable; give each instance its own when running more than one"
+)
+
+
+def _add_global_options(parser: argparse.ArgumentParser) -> None:
+    """`--data-dir`, on the top level and on every (sub)subcommand (G-11).
+
+    On the top level it has a default; on each subcommand the default is
+    `SUPPRESS`, so `openai4s --data-dir A status` is not reset to None by the
+    subparser that never saw it, and `openai4s status --data-dir A` works too.
+    `lab` hands its tail to the lab's own parser; `main` takes the option out
+    of that tail instead.
+    """
+
+    def _walk(node: argparse.ArgumentParser, *, top: bool) -> None:
+        if node.prog != "openai4s lab":
+            node.add_argument(
+                "--data-dir",
+                dest="global_data_dir",
+                metavar="PATH",
+                default=None if top else argparse.SUPPRESS,
+                help=_DATA_DIR_HELP if top else argparse.SUPPRESS,
+            )
+        for action in node._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for child in dict.fromkeys(action.choices.values()):
+                    _walk(child, top=False)
+
+    _walk(parser, top=True)
+
+
+def _take_data_dir(argv: list[str]) -> tuple[list[str], str | None]:
+    """``argv`` without its ``--data-dir PATH`` / ``--data-dir=PATH``, and PATH.
+
+    Only for the argv `argparse` never sees: the leading options before `lab`
+    and the lab's own tail. Stops at ``--``.
+    """
+    rest: list[str] = []
+    value: str | None = None
+    index = 0
+    while index < len(argv):
+        part = argv[index]
+        if part == "--":
+            rest.extend(argv[index:])
+            break
+        if part == "--data-dir" and index + 1 < len(argv):
+            value = argv[index + 1]
+            index += 2
+            continue
+        if part.startswith("--data-dir="):
+            value = part.split("=", 1)[1]
+            index += 1
+            continue
+        rest.append(part)
+        index += 1
+    return rest, value
+
+
+def _lab_position(raw: list[str]) -> int | None:
+    """Index of the `lab` subcommand when only `--data-dir` precedes it."""
+    index = 0
+    while index < len(raw):
+        part = raw[index]
+        if part == "--data-dir":
+            index += 2
+            continue
+        if part.startswith("--data-dir="):
+            index += 1
+            continue
+        return index if part == "lab" else None
+    return None
+
+
+def _use_data_dir(value: str) -> Path:
+    """Point this process (and any child it starts) at data dir ``value``.
+
+    Applied before any command reads its config, through the same
+    `OPENAI4S_DATA_DIR` every module and a detached `serve` child already
+    honour; a relative path is made absolute first, since the detached child
+    runs with the data dir as its working directory.
+    """
+    from openai4s import config as config_module
+
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    os.environ["OPENAI4S_DATA_DIR"] = str(path)
+    current = config_module._CONFIG
+    if current is not None and Path(current.data_dir) != path:
+        # A config resolved earlier in this process names another directory.
+        config_module._CONFIG = None
+    return path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -4668,14 +4767,25 @@ def main(argv: list[str] | None = None) -> int:
     if is_wsl():
         os.environ["PATH"] = linux_path(os.environ.get("PATH", os.defpath))
     raw = list(sys.argv[1:] if argv is None else argv)
-    if raw[:1] == ["lab"]:
+    lab_at = _lab_position(raw)
+    if lab_at is not None:
         # `lab` hands its whole tail to the lab's own parser, but
         # `argparse.REMAINDER` does not capture a *leading* option: `openai4s
         # lab --help` -- the command the lab's own errors point people at --
-        # died here as "unrecognized arguments: --help", exit 2.
-        args = argparse.Namespace(cmd="lab", fn=cmd_lab, lab_args=raw[1:])
+        # died here as "unrecognized arguments: --help", exit 2. A global
+        # `--data-dir` before `lab` or inside its tail is taken out here.
+        _, data_dir = _take_data_dir(raw[:lab_at])
+        tail, tail_data_dir = _take_data_dir(raw[lab_at + 1 :])
+        args = argparse.Namespace(
+            cmd="lab",
+            fn=cmd_lab,
+            lab_args=tail,
+            global_data_dir=tail_data_dir or data_dir,
+        )
     else:
         args = build_parser().parse_args(raw)
+    if getattr(args, "global_data_dir", None):
+        _use_data_dir(args.global_data_dir)
     try:
         return args.fn(args)
     except MigrationError as exc:
