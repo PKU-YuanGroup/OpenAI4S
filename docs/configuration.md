@@ -631,6 +631,13 @@ openai4s diagnostics -o bundle.zip   # redacted support bundle; its report.json 
 openai4s verify-package <file>.openai4s-session.zip   # an exported session's hashes
 openai4s inspect-package <file>.openai4s-session.zip  # how that session's run behaved
 openai4s benchmark                   # the workflow benchmark against the real subsystems
+openai4s update [--check|--apply|--to X.Y.Z] [--force]
+                                     # a new release? --apply installs it on a git
+                                     # checkout (fast-forward to the tag + uv sync
+                                     # --locked) or a pip venv (the exact, digest-pinned
+                                     # wheel); checks `openai4s --version` and restores
+                                     # the previous version on failure; refuses while a
+                                     # session runs (--force); other installs get steps
 
 # team server and lab
 openai4s user add|list|disable|reset-password   # team-mode accounts

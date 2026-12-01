@@ -220,6 +220,9 @@ _COPY: dict[str, dict[str, str]] = {
             "`setup` builds them in place"
         ),
         "help.cmd.diagnostics": "write a redacted bundle to attach to a bug report",
+        "help.cmd.update": (
+            "check for a new release; --apply installs it on a checkout or venv"
+        ),
         "help.cmd.service": (
             "start the daemon at login and restart it after a crash "
             "(launchd / systemd)"
@@ -380,6 +383,7 @@ _COPY: dict[str, dict[str, str]] = {
         ),
         "help.cmd.env": "把内核环境建成验证过、可回滚的版本；`setup` 则是就地构建",
         "help.cmd.diagnostics": "写出一个已脱敏的诊断包，附在问题报告里",
+        "help.cmd.update": "检查新版本；--apply 在源码目录或 venv 安装上直接升级",
         "help.cmd.service": "登录时启动守护进程，崩溃后自动重启（launchd / systemd）",
         "help.cmd.logs": "查看守护进程的事件日志：模型调用、重试、工具错误（--follow 持续输出）",
         "help.cmd.verify-package": "检查导出的会话包是否完整",

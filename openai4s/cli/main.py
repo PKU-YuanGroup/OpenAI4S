@@ -1677,6 +1677,38 @@ def cmd_open(args) -> int:
     return 1
 
 
+def _running_daemon_health(cfg) -> dict | None:
+    """The running daemon's `/health`, ``{}`` when it does not answer, or
+    None when no daemon runs for this data dir."""
+    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
+    if not (pid and _daemon_alive(cfg, pid)):
+        return None
+    endpoint = _live_endpoint(cfg)
+    try:
+        with _open_daemon(
+            _url(cfg, with_token=False, endpoint=endpoint) + "health", timeout=3
+        ) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def cmd_update(args) -> int:
+    """`openai4s update --check | --apply | --to VERSION` (G-6)."""
+    from openai4s.update import install
+
+    cfg = _prepared_config()
+    if cfg is None:
+        return 1
+    deps = install.Deps(health=lambda: _running_daemon_health(cfg))
+    if getattr(args, "apply", False) or getattr(args, "to", None):
+        return install.run_apply(
+            cfg, deps, to=getattr(args, "to", None), force=bool(args.force)
+        )
+    return install.run_check(cfg, deps, as_json=bool(args.json), out=sys.stdout)
+
+
 def cmd_service(args) -> int:
     """`openai4s service install|uninstall|status|print` (G-12)."""
     from openai4s.cli import service
@@ -4266,7 +4298,16 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("everyday", ("serve", "open", "url", "status", "stop", "run")),
     (
         "maintenance",
-        ("init", "doctor", "logs", "service", "setup", "env", "diagnostics"),
+        (
+            "init",
+            "doctor",
+            "logs",
+            "update",
+            "service",
+            "setup",
+            "env",
+            "diagnostics",
+        ),
     ),
     (
         "advanced",
@@ -4467,6 +4508,45 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="machine-readable diagnosis"
     )
     pinspect.set_defaults(fn=cmd_inspect_package)
+    pupdate = sub.add_parser(
+        "update",
+        help="check for a new release, and install it on a checkout or venv",
+        description="--check (the default) asks whether a newer release "
+        "exists. --apply installs the latest verified release on the two "
+        "installs that can be updated safely: a git checkout (fast-forward to "
+        "the release tag, then `uv sync --locked`; refused over uncommitted "
+        "changes or local commits) and a pip-installed wheel (the exact "
+        "version, pinned to the digest both release witnesses agree on). "
+        "Other installs (the macOS app, a container, the Linux/WSL bundles) "
+        "get their exact manual steps. --apply refuses while a session is "
+        "running a turn unless --force; after installing it runs the new "
+        "`openai4s --version` and puts the previous version back if that "
+        "fails. It never restarts the daemon itself.",
+    )
+    update_mode = pupdate.add_mutually_exclusive_group()
+    update_mode.add_argument(
+        "--check", action="store_true", help="only report (the default)"
+    )
+    update_mode.add_argument(
+        "--apply", action="store_true", help="install the latest verified release"
+    )
+    update_mode.add_argument(
+        "--to",
+        metavar="VERSION",
+        help="install this exact version (X.Y.Z), e.g. to go back to the one "
+        "you had; an older one needs --force",
+    )
+    pupdate.add_argument(
+        "--force",
+        action="store_true",
+        help="install even while a session is running a turn, or when the "
+        "version is older than the running one (a newer database may then "
+        "be refused until you upgrade again)",
+    )
+    pupdate.add_argument(
+        "--json", action="store_true", help="with --check: machine-readable"
+    )
+    pupdate.set_defaults(fn=cmd_update)
     pservice = sub.add_parser(
         "service",
         help="keep the daemon running: start at login, restart after a crash",
