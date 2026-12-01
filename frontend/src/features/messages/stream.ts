@@ -24,6 +24,7 @@ import {
 } from "./cut";
 import { toolMetaLabel, type StreamingPreHandle } from "./delta";
 import { buildActivityCard, cellCardOnScreen, resetActivityCard } from "./cellCard";
+import { foldCellNote } from "./cellNote";
 import {
   rememberCandidateIdentity,
   setLiveReviewBadge,
@@ -356,6 +357,13 @@ export function feed(
     if (stopped) {
       appendLiveStoppedMarker(st, stopped);
       down();
+      return;
+    }
+    // G-57: a finished cell's note right after its card is folded into the
+    // card, as a reload folds the stored row; `full` still keeps it.
+    if (!st.text.trim() && foldCellNote(st.wrap, chunk)) {
+      st.full += chunk;
+      noteModelText(chunk);
       return;
     }
     // Decision 30: a server progress line arrives as one chunk, in the

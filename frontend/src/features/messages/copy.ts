@@ -41,6 +41,8 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     "history.feedback.reasonSave": "Save reason",
     "history.feedback.reasonSaved": "Reason saved on this computer",
     "history.feedback.where": "Ratings and reasons are kept with this session on this computer. They are not sent anywhere.",
+    "cellNote.stderr": "{0} stderr lines",
+    "cellNote.stderrOne": "1 stderr line",
     "starter.litReview.prompt": "Search the web for advances in CRISPR base-editing off-target effects over the past three years, and synthesize a cited Markdown brief."
   },
   "zh": {
@@ -77,6 +79,8 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     "history.feedback.reasonSave": "保存原因",
     "history.feedback.reasonSaved": "原因已保存在本机",
     "history.feedback.where": "评价与原因随本会话保存在这台电脑上，不会发送到任何地方。",
+    "cellNote.stderr": "stderr {0} 行",
+    "cellNote.stderrOne": "stderr 1 行",
     "starter.litReview.prompt": "在网上检索关于 CRISPR 碱基编辑脱靶效应的近三年进展，综合成一份带引用的 Markdown 简报。"
   }
 };

@@ -49,6 +49,7 @@ import { planModeRequestText, planSeed, planSeedMarker } from "./planPrompt";
 import { resayProgress } from "./progress";
 import { cancelledIdentity, stoppedMarker } from "./stopped";
 import { cellCardOnScreen, chatCells, renderStoredCell, type StoredCell } from "./cellCard";
+import { foldCellNote } from "./cellNote";
 import { dropEmptyProse, openTurnGroup, placeCardInTurn, turnTextKey, type TurnGroup } from "./turnGroup";
 
 export const INITIAL_RENDER_BATCH = 40;
@@ -729,6 +730,12 @@ export function historyTurns(): HistoryTurns {
       review = { status: String(status), truth };
     }
     if (m.failure && m.failure.request_id) failure = m.failure;
+    // G-57: a finished cell's note right after its card goes on the card, as
+    // the live stream folds it; Copy and the rating still read the row.
+    if (!run.length && foldCellNote(g.wrap, text)) {
+      prose.push(text);
+      return;
+    }
     // Decision 30: shown in the UI language; the rating key and Copy read the
     // stored row, so they do not change with the language.
     run.push(resayProgress(text));

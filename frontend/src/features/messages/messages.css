@@ -305,3 +305,12 @@
 .step > .s-thumbs .s-fig{max-width:180px}
 .step > .s-thumbs .s-fig img{max-height:120px}
 .step > .s-thumbs .s-fig-cap{padding:4px 8px}
+
+/* G-57: what a cell's folded note adds to its card head (cellNote.ts). */
+.activity .a-head .a-note {
+  flex: none;
+  color: var(--text-400);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

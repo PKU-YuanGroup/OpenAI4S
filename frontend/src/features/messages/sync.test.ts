@@ -1703,3 +1703,83 @@ describe("the server's progress lines follow the UI language, the model's prose 
     expect(row.querySelector(".md")?.textContent || "").toContain(PROGRESS_COPY.en.plan);
   });
 });
+
+// --------------------------------------------------------------------------
+// G-57: a finished cell's note goes on its card, live and reopened
+// --------------------------------------------------------------------------
+
+describe("a finished cell's note", () => {
+  const CODE = "# Count the wells\nfor i in range(9):\n    print('well', i)";
+  const OUT = Array.from({ length: 9 }, (_v, i) => `well ${i}`).join("\n") + "\n";
+  const NOTE = [
+    PROGRESS_COPY.en["finished.head"],
+    "```text\nwell 0\nwell 1\nwell 2\nwell 3\n```",
+    "(9 lines in total; the full output is in the Notebook.)",
+    "It also wrote 2 stderr line(s), which may contain warnings or errors; see the Notebook.",
+  ].join("\n");
+
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+  });
+
+  it("is folded into the card it follows instead of three blocks of prose", async () => {
+    renderStored({ role: "user", content: "Count them", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(chunk("Counting.\n\n"));
+    streamCell("c-1", 1, "Count the wells", CODE, OUT);
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-1", cell_index: 1, status: "ok" });
+    onEvent(chunk(NOTE + "\n\n"));
+    onEvent(chunk("Nine wells.\n\n"));
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    const live = turnCards();
+    expect(live).toEqual([
+      "md :: Counting.",
+      "activity.ok :: Count the wells9 output lines2 stderr lines",
+      "md :: Nine wells.",
+      "msg-actions",
+    ]);
+    expect(turnMdText()).not.toContain("The cell finished");
+    expect(turnMdText()).not.toContain("lines in total");
+    // Copy and the rating still read the note, as the stored row has it.
+    const key = turnTexts()[0];
+    expect(key).toContain(turnTextKey("(9 lines in total; the full output is in the Notebook.)"));
+
+    messages().replaceChildren();
+    await paintHistory(interleaveHistory(
+      [
+        { role: "user", content: "Count them", message_id: "m-1", created_at: at(0) },
+        { role: "assistant", content: "Counting.", message_id: "m-2", created_at: at(1) },
+        { role: "assistant", content: NOTE, message_id: "m-3", created_at: at(4) },
+        { role: "assistant", content: "Nine wells.", message_id: "m-4", created_at: at(5) },
+      ],
+      [],
+      [],
+      [
+        {
+          producing_cell_id: "c-1", cell_index: 1, origin: "agent", title: "Count the wells", source: CODE,
+          stdout: OUT, stderr: "", error: "", status: "ok",
+          started_at: Date.parse(at(2)), finished_at: Date.parse(at(2)) + 400,
+        },
+      ],
+    ));
+    expect(turnCards()).toEqual(live);
+    expect(turnTexts()[0]).toBe(key);
+  });
+
+  it("stays prose with no cell card to go to, or with prose after the card", async () => {
+    renderStored({ role: "user", content: "Count them", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(chunk(NOTE + "\n\n"));
+    streamCell("c-1", 1, "Count the wells", CODE, OUT);
+    onEvent(chunk("The model's own words first.\n\n"));
+    onEvent(chunk(NOTE + "\n\n"));
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    expect(turnMdText().split(PROGRESS_COPY.en["finished.head"]).length - 1).toBe(2);
+  });
+});
+
+function turnMdText(): string {
+  return Array.from(messages().querySelectorAll(":scope > .msg.assistant .md"))
+    .map((node) => node.textContent || "")
+    .join("\n");
+}
