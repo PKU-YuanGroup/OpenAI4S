@@ -22,7 +22,7 @@ import { nbT } from "../notebook/copy";
 import type { WsMessage } from "../ws/types";
 import { declinedCell, declinedMeta, type Declined } from "./declined";
 import { messagesHost } from "./dom";
-import { regroupCardTurn } from "./stepGroup";
+import { refreshCardTurn } from "./turnProcess";
 import { noteTurnActivity } from "./turnStatus";
 
 /** Feature-local copy: en.ts / zh.ts are generated extracts. */
@@ -125,8 +125,9 @@ function settle(card: HTMLElement, state: string, icon: string): void {
   const glyph = glyphOf(card);
   if (glyph) paintIcon(glyph, icon, 16);
   retitle(card);
-  // G-54: its group's summary counts it now, and it may be hidden with it.
-  regroupCardTurn(card);
+  // G-54: its group's and its turn's summaries count it now, and it may be
+  // hidden with them.
+  refreshCardTurn(card);
 }
 
 /**
@@ -211,7 +212,7 @@ export function markCardRunning(card: HTMLElement, event?: WsMessage | null): vo
   card.dataset.startedAt = String(started);
   if (!elapsedTimer && typeof setInterval === "function") elapsedTimer = setInterval(tickElapsed, 1000);
   // A card already in a turn (a reopened one streamed into again) stays in view.
-  regroupCardTurn(card);
+  refreshCardTurn(card);
 }
 
 /** Stop glyph, neutral bar, "Stopped · N lines". Idempotent; an outcome wins. */

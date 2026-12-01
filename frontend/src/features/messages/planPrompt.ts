@@ -63,6 +63,12 @@ export function planModeRequestText(text: string): string {
   return value.slice(cut + length).trim() || value;
 }
 
+/** Whether a stored user row is a plan-mode request or revision (G-54: its turn ends on a plan to review). */
+export function isPlanModeRequest(text: string): boolean {
+  const lead = String(text || "").trimStart();
+  return MARKERS.some((marker) => lead.startsWith(marker));
+}
+
 /** A stored plan execution/resume seed, or null for anything else. */
 export function planSeed(text: string): PlanSeed | null {
   const value = String(text || "");

@@ -103,8 +103,14 @@ function count(key: string, n: number): string {
 /** The summary's parts: what was done, how many steps, and what did not go through. */
 export type GroupSummary = { what: string; steps: string; failed: string; declined: string };
 
-/** The summary of a group's cards, in the UI language. */
-export function groupSummary(cards: ReadonlyArray<{ kind: string; status: CardStatus }>): GroupSummary {
+/**
+ * The summary of a group's cards, in the UI language. `capitalize: false`
+ * keeps the kinds lower case, for a sentence they continue (`turnProcess.ts`).
+ */
+export function groupSummary(
+  cards: ReadonlyArray<{ kind: string; status: CardStatus }>,
+  capitalize = true,
+): GroupSummary {
   const tally = new Map<string, number>();
   for (const card of cards) {
     const key = KIND_GROUP[card.kind] || "other";
@@ -118,7 +124,7 @@ export function groupSummary(cards: ReadonlyArray<{ kind: string; status: CardSt
   const parts = named.map(([key, n]) => count(key, n));
   if (rest > 0) parts.push(count("other", rest));
   let what = parts.join(historyT("stepGroup.join"));
-  if (what) what = what.charAt(0).toUpperCase() + what.slice(1);
+  if (what && capitalize) what = what.charAt(0).toUpperCase() + what.slice(1);
   const failed = cards.filter((card) => card.status === "failed").length;
   const declined = cards.filter((card) => card.status === "declined").length;
   return {
@@ -145,7 +151,7 @@ function has(node: Element, name: string): boolean {
 }
 
 /** A step kind from its card's `step-<kind>` class. */
-function stepKind(node: Element): string {
+export function stepKind(node: Element): string {
   const match = /(?:^|\s)step-([a-z_]+)(?:\s|$)/.exec(String(node.className || "").replace(/step-child/g, ""));
   return match ? (match[1] as string) : "code";
 }

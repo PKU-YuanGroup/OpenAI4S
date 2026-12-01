@@ -47,13 +47,14 @@ import { EXAMPLE_PROJECT, mountExampleCard } from "./example";
 import { embedArtifactFigures } from "./figures";
 import { rememberCandidateIdentity, setMessageReviewBadge } from "./identity";
 import { cancelFrame, scheduleFrame } from "./raf";
-import { planModeRequestText, planSeed, planSeedMarker } from "./planPrompt";
-import { resayProgress } from "./progress";
+import { isPlanModeRequest, planModeRequestText, planSeed, planSeedMarker } from "./planPrompt";
+import { isProgressLine, resayProgress } from "./progress";
 import { cancelledIdentity, stoppedMarker } from "./stopped";
 import { cellCardOnScreen, chatCells, renderStoredCell, type StoredCell } from "./cellCard";
 import { foldCellNote } from "./cellNote";
 import { noteProse } from "./stepGroup";
 import { dropEmptyProse, openTurnGroup, placeCardInTurn, turnTextKey, type TurnGroup } from "./turnGroup";
+import { finishTurnProcess } from "./turnProcess";
 
 export const INITIAL_RENDER_BATCH = 40;
 
@@ -654,6 +655,12 @@ export function historyTurns(): HistoryTurns {
   let review: { status: string; truth: unknown } | null = null;
   /** G-107: the turn's answer looked reusable; the chip closes the turn. */
   let suggestion: unknown = null;
+  /** G-54: when the turn's question was asked (0: on an earlier page) and its latest row. */
+  let askedAt = 0;
+  let lastAt = 0;
+  /** G-54: a plan-mode question's turn ends on a plan to review; a stopped one is open too. */
+  let planTurn = false;
+  let stoppedTurn = false;
 
   const flush = (): void => {
     if (!group || !run.length) return;
@@ -689,12 +696,20 @@ export function historyTurns(): HistoryTurns {
     // A running turn's stored cards wait for its replay, which takes each one
     // into the live turn (`adoptIntoLiveStream`); it has no action row yet.
     if (open) dropEmptyProse(wrap);
-    else finishTurnGroup(wrap, prose.join("\n\n"));
+    else {
+      finishTurnGroup(wrap, prose.join("\n\n"));
+      // G-54: a turn that ran to its answer is drawn with its process closed.
+      finishTurnProcess(wrap, {
+        closable: !(failure && failure.request_id) && !stoppedTurn && !planTurn,
+        ms: askedAt > 0 && lastAt >= askedAt ? lastAt - askedAt : null,
+      });
+    }
     group = null;
     prose = [];
     failure = null;
     review = null;
     suggestion = null;
+    stoppedTurn = false;
   };
   /** A card renderer appends to its target: here, at the turn's current position. */
   const cardSink = (target: ParentNode, ts: number): ParentNode =>
@@ -711,13 +726,18 @@ export function historyTurns(): HistoryTurns {
     }) as unknown as ParentNode;
 
   const add = (item: HistoryItem, target: ParentNode): void => {
+    const latest = (): void => {
+      if (group && Number.isFinite(item.t) && item.t > lastAt) lastAt = item.t;
+    };
     if (item.kind === "cell") {
       renderStoredCell(item.v as StoredCell, cardSink(target, item.t));
+      latest();
       return;
     }
     if (item.kind !== "msg") {
       const render = item.kind === "perm" ? renderStoredPermissionImpl : renderStoredStepImpl;
       if (render) render(item.v, cardSink(target, item.t));
+      latest();
       // As live: a step after a Cell's card makes that card its quieter head
       // (`send/step.ts` `demoteToolCard`).
       if (item.kind === "step" && group) {
@@ -732,9 +752,13 @@ export function historyTurns(): HistoryTurns {
     if (m.role === "user") {
       end();
       renderStored(m, target);
+      askedAt = Number.isFinite(item.t) ? item.t : 0;
+      lastAt = 0;
+      planTurn = isPlanModeRequest(text);
       return;
     }
     const g = turn(target, item.t);
+    latest();
     if (m.skill_suggestion) suggestion = m.skill_suggestion;
     const stopped = cancelledIdentity(m.cancelled);
     if (stopped) {
@@ -743,6 +767,7 @@ export function historyTurns(): HistoryTurns {
       g.wrap.classList.add("turn-stopped");
       g.wrap.dataset.turnStatus = "cancelled";
       g.wrap.appendChild(stoppedMarker(stopped));
+      stoppedTurn = true;
       end();
       return;
     }
@@ -764,6 +789,13 @@ export function historyTurns(): HistoryTurns {
     if (!run.length && foldCellNote(g.wrap, text)) {
       prose.push(text);
       return;
+    }
+    // G-54: the model's words after rows of the server's progress lines start
+    // a block of their own, as the live stream starts one.
+    if (run.length && runRaw.every(isProgressLine) && !isProgressLine(text)) {
+      flush();
+      g.md = el("div", "md");
+      g.wrap.appendChild(g.md);
     }
     // Decision 30: shown in the UI language; the rating key and Copy read the
     // stored row, so they do not change with the language.
