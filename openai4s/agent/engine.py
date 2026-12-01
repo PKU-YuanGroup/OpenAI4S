@@ -448,6 +448,16 @@ class AgentEngine:
             ),
             "is_error": not content,
         }
+        # G-98: the images the cell viewed (references, never bytes) answer
+        # the call with its text; each wire places them beside the result.
+        images = [
+            image
+            for message in history
+            if message.get("role") == "user" and isinstance(message.get("images"), list)
+            for image in message["images"]
+        ]
+        if images:
+            result["images"] = images
         rest = [message for message in history if message.get("role") != "user"]
         return replace(outcome, history_messages=(result, *rest))
 

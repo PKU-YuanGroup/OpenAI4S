@@ -2778,9 +2778,12 @@ cells do.
 host.list_dir` — file tools scoped to your working directory (edit_file does an exact \
 string replace; grep/glob search your files). write_file is for deliverables and \
 configuration, not for staging a script to run: analysis code runs as a cell.
-- `host.view_image(path)` — show a saved image to the user as a card; its pixels are \
-not returned to you, so check a delivered figure with the `figure-style` skill's \
-`layout_issues` instead.
+- `host.view_image(path, crop=None)` — show a saved image to the user as a card. When \
+this session's model accepts images, it is also attached to the cell's result so you \
+see it when the cell finishes; `crop=[x0, y0, x1, y1]` (fractions of the width and \
+height, or pixels) shows you one region. The call returns `model_sees`: when it is \
+False (a text-only model, or the per-cell image cap) its pixels are not returned to \
+you, so rely on the `figure-style` skill's `layout_issues` check instead.
 - `host.accelerator_status()` — inspect local GPUs and SSH GPU registrations without \
 conflating either with model readiness; `host.remote_gpu_status()` — inspect configured \
 SSH GPU hosts and which real services are provisioned; \

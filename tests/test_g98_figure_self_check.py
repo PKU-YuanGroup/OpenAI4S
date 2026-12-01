@@ -7,10 +7,10 @@ annotation boxes covered data and whose legend covered the confidence-band
 text. The shared prompt now asks for the skill and its render-then-verify
 check on every delivered figure, capped at two re-renders.
 
-``host.view_image`` shows an image to the user; it does not return pixels to
-the model, so the prompt says so instead of promising a visual self-check.
-The bundled figure skills call it as ``host.view_image("figure.png",
-crop=box)``, which raised TypeError.
+``host.view_image`` shows an image to the user and, for a model that accepts
+images, attaches it to the cell's result; the prompt says which, so it is true
+for a text-only model too. The bundled figure skills call it as
+``host.view_image("figure.png", crop=box)``, which raised TypeError.
 """
 
 from __future__ import annotations
@@ -30,11 +30,16 @@ def test_the_shared_prompt_makes_the_figure_check_a_default_step():
     assert web.count("For a figure you deliver") == 1
 
 
-def test_view_image_is_listed_without_promising_the_model_sees_it():
-    assert "host.view_image(path)" in SYSTEM_PROMPT
+def test_view_image_is_listed_true_for_both_kinds_of_model():
+    # Later in G-98 the pixels do reach a model that accepts images (see
+    # test_g98_view_image_reaches_model.py), so the sentence says when.
+    assert "host.view_image(path, crop=None)" in SYSTEM_PROMPT
+    assert 'result["model_sees"] False' in SYSTEM_PROMPT
     assert "its pixels are not returned to you" in SYSTEM_PROMPT
-    assert "`host.view_image(path)`" in _GATEWAY_PROMPT_EXTRA
-    assert "not returned to you" in _GATEWAY_PROMPT_EXTRA
+    assert "`host.view_image(path, crop=None)`" in _GATEWAY_PROMPT_EXTRA
+    assert "When this session's model accepts images" in _GATEWAY_PROMPT_EXTRA
+    assert "False (a text-only model" in _GATEWAY_PROMPT_EXTRA
+    assert "its pixels are not returned to you" in _GATEWAY_PROMPT_EXTRA
 
 
 def test_the_skill_call_shape_reaches_the_host_as_a_path():
@@ -49,6 +54,9 @@ def test_the_skill_call_shape_reaches_the_host_as_a_path():
     host.view_image("plots/panel_a.png")
     host.view_image("0123456789abcdef")
 
-    assert calls[0] == ("view_image", [{"path": "figure.png"}])
+    assert calls[0] == (
+        "view_image",
+        [{"path": "figure.png", "crop": [0, 0, 640, 480]}],
+    )
     assert calls[1] == ("view_image", [{"path": "plots/panel_a.png"}])
     assert calls[2] == ("view_image", [{"version_id": "0123456789abcdef"}])

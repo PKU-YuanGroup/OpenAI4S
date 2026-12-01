@@ -39,6 +39,7 @@ from openai4s.agent.finalize import (
 )
 from openai4s.agent.models import ExecutionOutcome, ModelReply, RunState
 from openai4s.agent.runtime import evidence_cell_id, format_observation
+from openai4s.llm.images import take_viewed_images
 from openai4s.server.completions import (
     action_narration,
     llm_retry_notice,
@@ -678,6 +679,8 @@ class WebActionExecutor:
         if isinstance(action, CodeCell):
             self.admit_cell(action)
             self.apply_pending()
+            # G-98: what an earlier, failed Cell viewed is not this Cell's.
+            take_viewed_images(self.dispatcher())
             cell_outcome = self.execute_cell(action)
             # ``execute_cell`` returns the gateway's full outcome dict; legacy
             # fakes (and any embedder) may still hand back the bare kernel
@@ -709,7 +712,11 @@ class WebActionExecutor:
                     + str(post_capture_error)
                 )
             completion = getattr(dispatcher, "last_output", None)
-            return self._user_observation(observation, completion=completion)
+            return self._user_observation(
+                observation,
+                completion=completion,
+                images=take_viewed_images(dispatcher),
+            )
         return self._legacy_or_nudge(reply, state)
 
     def _capture_plan(
@@ -842,10 +849,17 @@ class WebActionExecutor:
 
     @staticmethod
     def _user_observation(
-        observation: str, *, completion: Any = None
+        observation: str,
+        *,
+        completion: Any = None,
+        images: list[dict] | None = None,
     ) -> ExecutionOutcome:
+        message: dict[str, Any] = {"role": "user", "content": observation}
+        if images:
+            # G-98: references only; the model request reads the pixels.
+            message["images"] = [dict(ref) for ref in images]
         return ExecutionOutcome(
-            ({"role": "user", "content": observation},),
+            (message,),
             observation=observation,
             completion=completion,
         )

@@ -1580,6 +1580,7 @@ class HostDispatcher:
             frame_id=lambda: self.frame_id,
             resolve_path=lambda path, **kwargs: self._resolve(path, **kwargs),
             restore_artifact=self._restore_artifact_from_foreground,
+            agent_cell=self._serving_agent_cell,
         )
         # Steering hooks wired by the delegation layer.
         self.steer_fns: dict[str, Callable[..., Any]] = {}
@@ -2205,6 +2206,22 @@ class HostDispatcher:
                     pass
             else:
                 self._artifact_receipt_local.receipts = previous
+
+    def _serving_agent_cell(self) -> bool:
+        """G-98: a foreground Agent Cell is making the Host call being served.
+
+        The receipt scope is bound only around a foreground Cell's single
+        protocol reader, so a background kernel never qualifies; a Notebook
+        Cell the user ran carries its own origin and is not the model's.
+        """
+        foreground = isinstance(
+            getattr(self._artifact_receipt_local, "receipts", None), list
+        )
+        return foreground and self._current_cell_origin() in (None, "agent")
+
+    def take_viewed_images(self) -> list[dict[str, Any]]:
+        """Image references the last Agent Cell's ``view_image`` queued (G-98)."""
+        return self._data_service.take_viewed_images()
 
     def _artifact_capture_bound(self) -> bool:
         return callable(getattr(self._native_artifact_local, "commit", None)) or (

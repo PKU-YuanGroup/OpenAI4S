@@ -235,6 +235,22 @@ or private address does), the request is bounded by the room the window
 leaves after the summarized chunk, so a small `context_window_tokens` in a
 `register_provider(...)` call is honoured rather than exceeded.
 
+Images the model looks at with `host.view_image` (G-98) count toward that
+estimate, and when the trigger is crossed they go first: every image except
+the newest message's is dropped from the request (the model reads a note)
+before any summary is requested. `OPENAI4S_MODEL_IMAGES_PER_TURN` (`8`) caps
+the images one Cell's result can carry to the model, and
+`OPENAI4S_MODEL_IMAGES_IN_CONTEXT` (`8`) the images one request carries; an
+older one becomes a note. A model without vision support gets a note instead
+of pixels, and `host.view_image` says so in its result (`model_sees: false`).
+
+模型通过 `host.view_image` 看的图片（G-98）计入上述估算；越过触发线时先丢弃图片：
+除最新一条消息的图片外，其余都从请求中去掉（模型会读到一句说明），然后才会请求摘要。
+`OPENAI4S_MODEL_IMAGES_PER_TURN`（默认 `8`）限制一个单元的结果能带给模型的图片数，
+`OPENAI4S_MODEL_IMAGES_IN_CONTEXT`（默认 `8`）限制一次请求携带的图片数，更早的图片
+变成一句说明。不支持看图的模型收到说明而不是像素，`host.view_image` 的返回值也会这样
+说明（`model_sees: false`）。
+
 ## Kernel environments (conda)
 
 The core engine stays stdlib-only, and the control `.venv` carries just the optional `science` extra (numpy / pandas / matplotlib / scikit-learn / openpyxl / statsmodels / seaborn). A baseline scientific stack (scipy / seaborn / scikit-learn / biopython / httpx / …, see `CORE_PACKAGES` in [`openai4s/kernel/preinstall.py`](../openai4s/kernel/preinstall.py)) is available on top of that, but **`serve` does not install it**.
