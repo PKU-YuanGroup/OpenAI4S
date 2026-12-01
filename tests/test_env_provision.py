@@ -233,6 +233,8 @@ def test_no_package_manager_is_a_clear_failure(tmp_path):
     assert status["state"] == ep.FAILED
     assert status["error_code"] == ep.ERR_NO_TOOL
     assert "PATH" in status["error"]
+    # Nothing was built, so no environment is left reading "waiting".
+    assert {r["state"] for r in status["results"].values()} == {"failed"}
 
 
 def test_build_environment_carries_network_settings_and_no_daemon_secrets(tmp_path):

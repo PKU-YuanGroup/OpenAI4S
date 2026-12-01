@@ -673,11 +673,17 @@ class Provisioner:
             tool, source = self._resolve_tool(self)
         except ToolUnavailable as exc:
             self._log(f"error: {exc}")
+            # Nothing was built: no environment is left reading "waiting".
+            results = {
+                name: {**(value or {}), "state": ENV_FAILED}
+                for name, value in (record.get("results") or {}).items()
+            }
             self._update(
                 record,
                 state=FAILED,
                 error_code=exc.code,
                 error=str(exc),
+                results=results,
                 finished_at=_now_ms(),
                 phase="done",
             )
