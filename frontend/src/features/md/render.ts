@@ -15,7 +15,7 @@
  * clicks (one delegated listener, like app.js).
  */
 
-import { API, withBase } from "../../base-path";
+import { withBase } from "../../base-path";
 import { t } from "../../i18n/runtime";
 import { esc, escQuote } from "./esc";
 import { mdHighlight } from "./highlight";
@@ -62,7 +62,7 @@ function mdHref(href: string): string {
   const m = LEGACY_ARTIFACT_HREF.exec(href);
   const segment = m ? m[1] || "" : "";
   if (!segment || segment === "." || segment === "..") return withBase(href);
-  return API + "/artifacts/" + segment;
+  return withBase("/api/v1/artifacts/" + segment);
 }
 
 const MDC0 = String.fromCharCode(0xe000);
