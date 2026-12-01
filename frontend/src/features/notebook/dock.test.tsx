@@ -62,6 +62,7 @@ import {
 import { nbLabelT, nbT } from "./copy";
 import { kernelLabel } from "./labels";
 import { managedRProvides } from "./managedR";
+import { manualCellsSwitch, resetManualCellsSwitch } from "./manual-cells";
 
 type VNode = {
   type?: unknown;
@@ -1042,5 +1043,66 @@ describe("Notebook status in an R-only session", () => {
     // Python ran and ended; R is idle too: Python's state is the one described.
     const pythonEnded = { state: "ended", generation_id: "g-py", env, r: { state: "ended", generation_id: "g-r" } };
     expect(kernelStatusLine(pythonEnded).text).toBe(t("nb.status.ended", "Python 3.11"));
+  });
+});
+
+/** The first host element carrying `data-action="<name>"`. */
+function byAction(node: unknown, name: string): VNode | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = byAction(child, name);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (!node || typeof node !== "object") return null;
+  const vnode = node as VNode;
+  if (vnode.props?.["data-action"] === name) return vnode;
+  return byAction(vnode.props?.children, name);
+}
+
+// G-74: the notice told the reader where the switch is; it is the switch now.
+describe("Notebook read-only notice acts on the manual-cells switch (G-74)", () => {
+  beforeEach(() => {
+    resetManualCellsSwitch();
+    currentId.value = "frame-1";
+    kernelView.value = { sid: "frame-1", st: { state: "none" }, envs: null, cur: null };
+  });
+  afterEach(() => resetManualCellsSwitch());
+
+  it("turns manual cells on from the notice when this user may", () => {
+    manualCellsSwitch.value = { repl_enabled: false, env_forced: false, can_change: true };
+    const tree = StatusStrip();
+    const turnOn = byAction(tree, "turn-on-manual-cells");
+    expect(turnOn).not.toBeNull();
+    expect(textOf(turnOn)).toBe(nbT("nb.readonly.turnOn"));
+    expect(turnOn!.props!.type).toBe("button");
+    expect(typeof turnOn!.props!.onClick).toBe("function");
+    const text = textOf(tree);
+    expect(text).toContain(nbT("nb.readonly.record"));
+    expect(text).not.toContain(nbT("nb.readonly.hint"));
+    expect(byAction(tree, "open-notebook-settings")).not.toBeNull();
+  });
+
+  it("says who can, and opens the setting, when this user may not", () => {
+    manualCellsSwitch.value = { repl_enabled: false, env_forced: false, can_change: false };
+    const tree = StatusStrip();
+    expect(byAction(tree, "turn-on-manual-cells")).toBeNull();
+    expect(textOf(tree)).toContain(nbT("nb.readonly.adminOnly"));
+    expect(textOf(byAction(tree, "open-notebook-settings"))).toBe(nbT("nb.readonly.showSetting"));
+  });
+
+  it("offers no switch to a quarantined read-only copy", () => {
+    manualCellsSwitch.value = { repl_enabled: true, env_forced: false, can_change: true };
+    kernelView.value = {
+      sid: "frame-1",
+      st: { state: "none", view_only: true, trust_state: "quarantined" },
+      envs: null,
+      cur: null,
+    };
+    const tree = StatusStrip();
+    expect(byAction(tree, "turn-on-manual-cells")).toBeNull();
+    expect(byAction(tree, "open-notebook-settings")).toBeNull();
+    expect(textOf(tree)).toContain(nbT("nb.readonly.record"));
   });
 });

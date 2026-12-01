@@ -89,6 +89,13 @@ import { nbLabelT, nbT } from "./copy";
 import { ReplHistory, caretOnFirstLine, caretOnLastLine, indent, type EditorState } from "./editor";
 import { envLanguage, envSelectable, envSourceLabel } from "./envmenu";
 import { managedRProvides } from "./managedR";
+import {
+  manualCellsBusy,
+  manualCellsSwitch,
+  requestManualCellsSwitch,
+  showManualCellsSetting,
+  turnOnManualCells,
+} from "./manual-cells";
 import "./notebook.css";
 
 function notebookCellState(cell: NotebookCell): {
@@ -938,11 +945,64 @@ export function StatusStrip() {
       {/* NB-2: "send a message to continue" is the idle line; under "running"
           it told the reader to do what the agent was still doing. */}
       <div class="nb-status-hint">{st && st.turn_running ? nbT("nb.status.runningHint") : t("nb.status.hint")}</div>
+      {readOnlyNotice(st)}
+    </div>
+  );
+}
+
+/**
+ * G-74: what the read-only Notebook is, and the switch itself rather than
+ * directions to it: turned on here when this user may, otherwise Settings
+ * opens on it. A quarantined copy cannot run code whatever the switch says.
+ */
+function readOnlyNotice(st: KernelStatus | null) {
+  void requestManualCellsSwitch();
+  if (st && st.view_only && st.trust_state === "quarantined") {
+    return <div class="nb-status-hint nb-readonly-hint">{nbT("nb.readonly.record")}</div>;
+  }
+  const sw = manualCellsSwitch.value;
+  const busy = manualCellsBusy.value;
+  const show = (
+    <button
+      type="button"
+      class={sw ? "outline-btn small" : "nbc-action"}
+      data-action="open-notebook-settings"
+      onClick={() => void showManualCellsSetting()}
+    >
+      {nbT(sw ? "nb.readonly.showSetting" : "nb.readonly.openSettings")}
+    </button>
+  );
+  if (!sw) {
+    return (
       <div class="nb-status-hint nb-readonly-hint">
-        {nbT("nb.readonly.hint")}{" "}
-        <button type="button" class="nbc-action" data-action="open-notebook-settings" onClick={() => void openCustomize("general")}>
-          {nbT("nb.readonly.openSettings")}
+        {nbT("nb.readonly.hint")} {show}
+      </div>
+    );
+  }
+  if (!sw.can_change) {
+    return (
+      <div class="nb-status-hint nb-readonly-hint">
+        {nbT("nb.readonly.record")} {nbT("nb.readonly.adminOnly")}
+        <div class="nb-readonly-actions">{show}</div>
+      </div>
+    );
+  }
+  return (
+    <div class="nb-status-hint nb-readonly-hint">
+      {nbT("nb.readonly.record")}
+      <div class="nb-readonly-actions">
+        <button
+          type="button"
+          class="solid-btn small"
+          data-action="turn-on-manual-cells"
+          title={nbT("nb.readonly.turnOnTitle")}
+          disabled={busy}
+          aria-busy={busy ? "true" : undefined}
+          onClick={() => void turnOnManualCells()}
+        >
+          {nbT(busy ? "nb.readonly.turningOn" : "nb.readonly.turnOn")}
         </button>
+        {show}
       </div>
     </div>
   );

@@ -491,8 +491,9 @@ Artifact and grant responses still frame nothing (`default-src 'none'`).
 ### The Notebook REPL is off by default
 
 The web UI's right-hand Notebook is a **read-only execution trace** by default:
-it shows the code the agent ran and its output, and says where manual cells are
-turned on. Manual cells (the REPL) are a switch in Settings → General, off by
+it shows the code the agent ran and its output, and its notice turns manual
+cells on with one button when the reader may change the switch (otherwise it
+opens Settings on it). Manual cells (the REPL) are a switch in Settings → General, off by
 default and persisted in the settings store (`GET`/`PUT /notebook/settings`).
 In team mode only an admin can change it, because it lets every member run
 arbitrary code from the Notebook panel; members can read it.
