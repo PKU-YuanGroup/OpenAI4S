@@ -201,6 +201,13 @@ class App:
         _require(client)
         _fail("lookup")
         _record("app_lookup", name=name, create_if_missing=create_if_missing)
+        state = _load()
+        apps = state.setdefault("apps", [])
+        if name not in apps:
+            if not create_if_missing:
+                raise exception.NotFoundError("App '" + name + "' not found")
+            apps.append(name)
+            _save(state)
         return App(name)
 
 
@@ -348,8 +355,16 @@ class Sandbox:
     def list(*, app_id=None, tags=None, client=None):
         _require(client)
         _fail("list")
+        if app_id is None:
+            # The real SDK deprecated the unscoped listing on 2026-08-10: 1.7
+            # warns, a later release refuses. The stand-in already refuses.
+            raise exception.InvalidError(
+                "Listing Sandboxes without an `app_id` scans the entire "
+                "Environment, which is deprecated"
+            )
+        _record("sandbox_list", app_id=app_id)
         for sid, row in _load()["sandboxes"].items():
-            if row["terminated"]:
+            if row["terminated"] or "ap-" + row["app"] != app_id:
                 continue
             if all(row["tags"].get(k) == v for k, v in (tags or {}).items()):
                 yield Sandbox(sid)
@@ -737,6 +752,30 @@ def test_list_owned_returns_only_this_installs_live_sandboxes(provider):
     owned = p.list_owned("inst-1")
     assert [row["sandbox_id"] for row in owned] == [mine]
     assert owned[0]["tags"]["openai4s-job"] == "j1"
+
+
+def test_list_owned_asks_modal_for_this_app_only(provider):
+    """The real SDK (1.7.0) warns that a listing with no `app_id` scans the
+    whole environment and is deprecated since 2026-08-10. A stand-in that
+    took the unscoped call hid that; the listing is scoped to the App the
+    sandboxes are created under, and another App's sandboxes are not ours."""
+    p, _mod, fake = provider
+    mine = p.create_sandbox({}, install_id="inst-1")
+    p.set_app_name("another-app")
+    p.create_sandbox({}, install_id="inst-1")
+    p.set_app_name("openai4s")
+    assert [row["sandbox_id"] for row in p.list_owned("inst-1")] == [mine]
+    listed = fake.calls("sandbox_list")
+    assert listed and all(c["app_id"] == "ap-openai4s" for c in listed)
+
+
+def test_listing_before_anything_was_created_leaves_no_app_behind(provider):
+    p, _mod, fake = provider
+    assert p.list_owned("inst-1") == []
+    assert fake.calls("app_lookup") == [
+        {"call": "app_lookup", "name": "openai4s", "create_if_missing": False}
+    ]
+    assert fake.calls("sandbox_list") == []
 
 
 def test_read_owner_and_terminate_on_a_missing_sandbox(provider):

@@ -14,17 +14,18 @@ is closed. The base ``ByocResident`` untars inputs into ``/work`` through
 ``/work/out.tar.gz``, exactly as for every other byoc provider. Ownership rides
 Modal sandbox tags, applied at create time with the install-id tag merged last.
 
-Not exercised against the live Modal service. The offline suite drives this
-file through a fake ``modal`` module that implements only the calls below.
-These are the documented SDK calls it relies on, which a maintainer with an
-account should verify against the installed ``modal`` version:
+No sandbox has been created on a live Modal account. The offline suite drives
+this file through a fake ``modal`` module that implements only the calls below.
+They were checked against the real ``modal`` 1.7.0 package (every call and
+keyword exists, and a made-up token is refused by the live service and comes
+back ``unauthorized``); a maintainer with an account should still run one job:
 
   modal.Client.from_credentials(token_id, token_secret)
   modal.App.lookup(name, create_if_missing=True, client=...)
   modal.Image.debian_slim(python_version=...) / modal.Image.from_registry(tag, add_python=...)
   modal.Sandbox.create(*cmd, app=, image=, timeout=, tags=, gpu=, cpu=, memory=, client=)
   modal.Sandbox.from_id(sandbox_id, client=...)
-  modal.Sandbox.list(tags=..., client=...)
+  modal.Sandbox.list(app_id=..., tags=..., client=...)
   Sandbox.object_id · Sandbox.get_tags() · Sandbox.terminate()
   Sandbox.exec(*argv, text=False, timeout=, env=) -> ContainerProcess
   ContainerProcess.stdout / .stderr (iterated for bytes) · .stdin.write/.drain/.write_eof · .wait()
@@ -228,10 +229,26 @@ class ModalProvider:
 
     def list_owned(self, install_id: str) -> list[dict[str, Any]]:
         modal = self._sdk()
+        # Modal lists sandboxes per App. A listing with no `app_id` scans the
+        # whole environment, which the SDK deprecated on 2026-08-10 (1.7 warns
+        # and a later release refuses). The App is looked up without creating
+        # it: a listing must not leave an App behind on the user's account,
+        # and an App that does not exist has no sandboxes.
+        try:
+            app = self._call(
+                modal.App.lookup,
+                self._app_name,
+                create_if_missing=False,
+                client=self._client,
+            )
+        except ByocError as e:
+            if e.kind == "not_found":
+                return []
+            raise
         out: list[dict[str, Any]] = []
         try:
             for sandbox in modal.Sandbox.list(
-                tags={OWNER_TAG: install_id}, client=self._client
+                app_id=app.app_id, tags={OWNER_TAG: install_id}, client=self._client
             ):
                 tags = dict(sandbox.get_tags() or {})
                 # The server-side filter is the first line; this is the second.

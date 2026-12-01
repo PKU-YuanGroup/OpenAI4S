@@ -4,7 +4,7 @@ A progressive-disclosure runbook for Modal Sandboxes, sitting on top of a **trus
 
 The files being here is what makes `byoc:modal` discoverable in a compatible OpenAI4S composition. It says nothing about whether a job will actually run: that needs the `modal` Python package in the interpreter the daemon runs and a Modal token pair (`MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`), saved in Settings → Compute or set in the daemon's environment. Submitting a job stays permission-gated and spends the user's Modal credit.
 
-**Not exercised against the live Modal service.** The provider was written from Modal's public SDK reference and is tested offline against a stand-in `modal` module ([`tests/test_compute_modal.py`](../../tests/test_compute_modal.py)). The SDK calls it relies on are listed at the top of [`provider.py`](provider.py) so a maintainer with an account can check them.
+**Not exercised against the live Modal service.** The provider was written from Modal's public SDK reference and is tested offline against a stand-in `modal` module ([`tests/test_compute_modal.py`](../../tests/test_compute_modal.py)). The SDK calls it relies on are listed at the top of [`provider.py`](provider.py). They were checked against the real `modal` 1.7.0 package: every call and keyword exists, and a made-up token is refused by the live service and reported as `unauthorized`. That check found one call the stand-in had accepted and the SDK has deprecated (listing sandboxes with no `app_id`), now fixed. No sandbox has been created on a live account, so a maintainer with one should still run a job.
 
 ## Install
 

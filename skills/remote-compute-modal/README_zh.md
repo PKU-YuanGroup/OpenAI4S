@@ -4,7 +4,7 @@
 
 这些文件在这里，`byoc:modal` 才能在兼容的 OpenAI4S 组合里被发现。但这不代表任务真的跑得起来：守护进程所用的 Python 解释器里要装有 `modal` 包，还要有一对 Modal 令牌（`MODAL_TOKEN_ID`、`MODAL_TOKEN_SECRET`），保存在「设置 → 算力」里或设置在守护进程的环境变量中。提交任务仍然要过审批，并且会花掉用户的 Modal 额度。
 
-**尚未在真实的 Modal 服务上运行过。** 这个 provider 依据 Modal 公开的 SDK 参考文档编写，离线测试用的是一个替身 `modal` 模块（[`tests/test_compute_modal.py`](../../tests/test_compute_modal.py)）。它依赖的 SDK 调用列在 [`provider.py`](provider.py) 开头，方便有账号的维护者逐一核对。
+**尚未在真实的 Modal 服务上运行过。** 这个 provider 依据 Modal 公开的 SDK 参考文档编写，离线测试用的是一个替身 `modal` 模块（[`tests/test_compute_modal.py`](../../tests/test_compute_modal.py)）。它依赖的 SDK 调用列在 [`provider.py`](provider.py) 开头，已对照真实的 `modal` 1.7.0 包核对过：每个调用和关键字参数都存在，用一个编造的令牌访问真实服务会被拒绝并报告为 `unauthorized`。这次核对发现了一处替身接受、而 SDK 已弃用的调用（列举沙箱时不带 `app_id`），已修正。还没有在真实账号上创建过沙箱，有账号的维护者仍应实际跑一个任务。
 
 ## 安装
 
