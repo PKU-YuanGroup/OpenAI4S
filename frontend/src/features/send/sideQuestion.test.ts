@@ -18,7 +18,7 @@ class El {
   parentElement: El | null = null;
   onclick: (() => void) | null = null;
   onkeydown: ((e: { key: string }) => void) | null = null;
-  constructor(private doc: Doc) {}
+
   set innerHTML(_v: string) {
     this.children = [];
   }
@@ -47,9 +47,9 @@ class El {
 }
 
 class Doc {
-  root = new El(this);
+  root = new El();
   createElement() {
-    return new El(this);
+    return new El();
   }
   getElementById(id: string): El | null {
     const walk = (node: El): El | null => {
