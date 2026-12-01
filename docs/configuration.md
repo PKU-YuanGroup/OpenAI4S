@@ -219,6 +219,22 @@ with neither the session's own model writes the title.
 
 标题模型是在每个会话自己的服务商、端点和密钥上运行、只用于生成会话标题的更便宜的模型。`OPENAI4S_TITLE_MODEL` 从环境变量设置它；在设置中保存的值优先于该变量，两者都没有时由会话自己的模型生成标题。
 
+### Fallback model / 备用模型
+
+Each saved profile on Settings → Models can name another saved profile as its
+fallback ("If it declines or fails"; `PATCH /model-profiles/{id}` with
+`fallback_profile_id`, `""` clears it). When a Web turn's model call is
+declined for safety (`refusal`, `content_filter`, Gemini `SAFETY` and the
+like), stops with an empty reply, or the transport gives up after its own
+retries without having streamed anything, the turn continues once on the
+fallback for the rest of that turn. The transcript says so in one plain
+sentence, the declined reply's tokens are metered, the fallback uses its own
+credential (in team mode the member's own key for that provider), and the
+fallback's own fallback is never followed. The same call is never retried by
+this. The CLI does not switch models.
+
+模型页上每个已保存的配置都可以指定另一个已保存的配置作为备用（「拒答或失败时」；`PATCH /model-profiles/{id}`，字段 `fallback_profile_id`，传 `""` 即清除）。Web 回合中的模型调用因安全原因被拒绝（`refusal`、`content_filter`、Gemini 的 `SAFETY` 等）、返回空回复，或传输层在自身重试后仍失败且尚未输出任何内容时，本轮余下的调用改由备用模型继续一次。对话中会用一句话说明这一点，被拒回复的 token 照常计量，备用模型使用它自己的凭据（团队模式下使用成员自己为该服务商配置的密钥），且不会再跟随备用模型的备用模型。这不会重试同一个调用。CLI 不切换模型。
+
 ### Extending the provider catalog
 
 Provider identity, model presets, capabilities, and wire transport are separate.

@@ -31,6 +31,7 @@ import { ot } from "../../features/onboarding/copy";
 import { CapabilityBadges } from "../onboarding/CapabilityBadges";
 import { useAlive } from "./use-timer-lease";
 import { useTabRead } from "./hooks";
+import { ProfileFallback } from "./ProfileFallback";
 import { Empty, Hdr, IconGhost, Note, Pill, Subhead } from "./ui";
 import { VolcenginePanel } from "./vendors/volcengine";
 
@@ -607,6 +608,8 @@ export function ProfileRow({
           effective={effective}
         />
         {probe != null ? <div class={probeClass}>{probe}</div> : null}
+        {/* G-53: which saved profile continues a turn this one declines. */}
+        {readOnly ? null : <ProfileFallback p={p} />}
       </div>
       {readOnly ? null : (
       <>

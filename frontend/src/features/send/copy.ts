@@ -284,6 +284,13 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.defaults.save": "Save",
     "composer2.defaults.saved": "Saved",
     "composer2.defaults.failed": "Could not save the model defaults: {0}",
+    // G-53: a profile's fallback model.
+    "composer2.fallback": "If it declines or fails:",
+    "composer2.fallbackDesc":
+      "When this model declines a request, returns nothing, or cannot be reached after its retries, the turn continues once on this model and says so",
+    "composer2.fallbackNone": "Stop (no fallback)",
+    "composer2.fallbackSaved": "Fallback model saved",
+    "composer2.fallbackFailed": "Could not save the fallback model: {0}",
   },
   zh: {
     "composer2.wrapUp": "现在收尾",
@@ -331,6 +338,11 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.defaults.save": "保存",
     "composer2.defaults.saved": "已保存",
     "composer2.defaults.failed": "无法保存模型默认值：{0}",
+    "composer2.fallback": "拒答或失败时：",
+    "composer2.fallbackDesc": "当这个模型拒绝请求、返回空回复或多次重试后仍无法连接时，本轮改由所选模型继续一次，并在对话中说明",
+    "composer2.fallbackNone": "停止（不换模型）",
+    "composer2.fallbackSaved": "已保存备用模型",
+    "composer2.fallbackFailed": "无法保存备用模型：{0}",
   },
 };
 

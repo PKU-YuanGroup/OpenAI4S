@@ -21,8 +21,10 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`NotebookReplSetting.tsx`](NotebookReplSetting.tsx) | 「通用」页上的「Notebook 手动单元」开关（`GET`/`PUT /notebook/settings`）：默认关闭；`OPENAI4S_NOTEBOOK_REPL` 强制开启时、或团队模式下非管理员时锁定；改动后让已打开的 Notebook 重新读取。 |
 | [`GeneralTab.tsx`](GeneralTab.tsx) | 主题、布局、语言、实验室标签和 Notebook 手动单元开关；不向服务端读取任何东西。模型 key 在「模型」页，更新和诊断在「诊断与更新」页，语义判断层在「实验功能」页（M-22）。选主题、布局或语言只在原处更新对应的分段控件；语言控件还提供「跟随系统」（按浏览器语言顺序），在用户选定语言之前显示的就是它。 `LabTabSetting` 显示或隐藏实验室标签。 Notebook 开关放在「这台服务器」分组下，并写明它对所有窗口和用户生效（SYNC-27）。 |
 | [`ModelDefaultsSection.tsx`](ModelDefaultsSection.tsx) | G-52：设置 → 通用 → 模型，位于服务器设置区：默认模型（附「打开模型页」）、推理强度（`Seg`）、子智能体模型和审阅模型（基于模型列表的下拉框）以及标题模型（文本框，点「保存」保存；设置了 `OPENAI4S_TITLE_MODEL` 时一并显示），经 `GET`/`PUT /settings/model-defaults` 读取和保存。 |
+| [`ProfileFallback.tsx`](ProfileFallback.tsx) | G-53：模型页上已保存配置行的「拒答或失败时」下拉框（`fallbackCandidates`：其他所有已保存配置），用 `PATCH /model-profiles/{id}` 保存，失败时恢复原值。 |
+| [`ProfileFallback.test.tsx`](ProfileFallback.test.tsx) | G-53：可选项（不含自身和实时条目）、PATCH 请求体，以及保存失败后保留原值。 |
 | [`ModelDefaultsSection.test.tsx`](ModelDefaultsSection.test.tsx) | G-52：五项默认值集中显示、各自以独立的 PUT 请求体保存、「打开模型页」打开模型标签，以及该区块位于通用标签内。 |
-| [`model-defaults.css`](model-defaults.css) | G-52：模型区块中的取值、下拉框和标题输入框，在手机宽度内换行。 |
+| [`model-defaults.css`](model-defaults.css) | G-52：模型区块中的取值、下拉框和标题输入框，在手机宽度内换行。 G-53：配置行的备用模型下拉框。 |
 | [`GeneralTab.test.tsx`](GeneralTab.test.tsx) | 选主题或布局只移动它自己的分段控件，不重新挂载，也不读取任何东西；「通用」页没有更新、实验功能或诊断区块；语言控件提供「跟随系统」，未保存选择时显示它，并把每次选择交给 `setLang`。 |
 | [`UpdateCheck.tsx`](UpdateCheck.tsx) | U2「版本与更新」一行（附录 B.2）：挂载只读本地 `GET /updates/status`；「检查更新」发 `{refresh:false}`、「强制重新检查」发 `{refresh:true}`。显示运行/最新版本、安装渠道、缓存年龄、检查时间、两词信任摘要（作者身份始终「未验证」），`unknown` 时显示原因码与上次已知答案及时间；只有 `up_to_date` 才显示「已是最新版本」。渠道的 refusal 命令仅作可复制文本、绝不执行——无下载、安装、重启、一键升级或轮询。 |
 | [`UpdateCheck.test.tsx`](UpdateCheck.test.tsx) | Vitest（HTTP 替身）：挂载只发一次本地 GET、无 POST；两个按钮分别恰发一次 `{refresh:false}` / `{refresh:true}`；双击只发一次 POST；429 显示有界等待；`unknown` 显示原因与上次答案；`admin_only` 拒绝后隐藏按钮；畸形载荷降级为「无法读取」；refusal 命令可复制且不存在安装/下载/重启动作；卸载后到达的答复被丢弃。 |

@@ -1192,7 +1192,28 @@ class ModelProfileService:
             # built from this cannot disagree with the next request.  Absent
             # detail here is honest: an undispatchable protocol has no decision.
             "effective_capabilities": self.effective_capabilities(profile),
+            # G-53: the saved profile a turn continues on, once, after this
+            # one declines, returns nothing, or cannot be reached.
+            "fallback_profile_id": str(profile.get("fallback_profile_id") or ""),
         }
+
+    @staticmethod
+    def _fallback_target(
+        profiles: list[dict[str, Any]], profile_id: str, value: Any
+    ) -> str:
+        """A validated ``fallback_profile_id`` ("" clears it)."""
+
+        target = str(value or "").strip()
+        if not target:
+            return ""
+        if target == profile_id or not any(
+            str(item.get("id") or "") == target and not item.get("deleted_at")
+            for item in profiles
+        ):
+            raise ModelProfileError(
+                "fallback_profile_id must name another saved model profile"
+            )
+        return target
 
     def models_payload(
         self, default_model_id: str, *, hide_endpoint: bool = False
@@ -1547,6 +1568,12 @@ class ModelProfileService:
                     )
             if protocol is not None:
                 profile["provider"] = protocol
+            if "fallback_profile_id" in body:
+                # Not a revisioned field: the fallback does not change what
+                # this profile's own requests are.
+                profile["fallback_profile_id"] = self._fallback_target(
+                    profiles, profile_id, body.get("fallback_profile_id")
+                )
             # Credentials are provider-bound.  Keeping a Claude/OpenAI key
             # while changing only the protocol to Ark would make the next
             # activation (and the managed DataPro fallback) send that old key

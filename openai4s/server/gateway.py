@@ -128,6 +128,7 @@ from openai4s.server import (
     local_auth,
     memory_routes,
     mhs_lab_routes,
+    model_fallback,
     model_options,
     model_options_routes,
     network_routes,
@@ -13410,17 +13411,31 @@ class SessionRunner:
             announce_llm_retries(
                 kwargs.get("should_cancel"), emit, rid, events.language
             )
-            return self._invoke_model_with_auto_budget(
-                st,
-                messages,
+            # G-53: a refusal, an empty stop or a transport failure after its
+            # retries continues once on the profile's fallback model.
+            return fallback.call(
                 cfg,
-                chat,
-                run_id=context.get("run_id"),
-                action_group_id=context.get("action_group_id"),
-                extra=context.get("extra"),
-                **kwargs,
+                lambda call_cfg: self._invoke_model_with_auto_budget(
+                    st,
+                    messages,
+                    call_cfg,
+                    chat,
+                    run_id=context.get("run_id"),
+                    action_group_id=context.get("action_group_id"),
+                    extra=context.get("extra"),
+                    **kwargs,
+                ),
             )
 
+        fallback = model_fallback.turn_fallback(
+            self,
+            st,
+            emit=emit,
+            assistant_visible=assistant_visible,
+            action_ledger=action_ledger,
+            meter_discarded=account_abandoned_reply,
+            language=events.language,
+        )
         engine = AgentEngine(
             ChatModel(
                 llm_cfg,
