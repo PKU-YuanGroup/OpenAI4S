@@ -18,6 +18,7 @@ import { declinedMeta, declinedReason, declinedStep } from "../messages/declined
 import { el } from "../messages/dom";
 import { down } from "../messages/scroll";
 import { adoptIntoLiveStream, ensure, placeInLiveStream, type LiveStream } from "../messages/stream";
+import { regroupCardTurn } from "../messages/stepGroup";
 import { noteTurnActivity } from "../messages/turnStatus";
 import { shortRuntime } from "../notebook/kernel";
 import { publicText } from "../scrub/scrub";
@@ -914,6 +915,8 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   // nobody had expanded.
   if (!paint.lazyBody || card.classList.contains("open")) paintStepBody(handle);
   else handle.bodyStale = true;
+  // G-54: the summary of the group this card is in counts its new state.
+  regroupCardTurn(card);
 }
 
 /**

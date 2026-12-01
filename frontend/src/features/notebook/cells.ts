@@ -280,6 +280,8 @@ export function nbCellStart(event: WsMessage): void {
     kernel_id: String(event.kernel_id || previous.kernel_id || "python"),
     language: String(event.language || previous.language || "python"),
     origin: (event.origin as string | null | undefined) || previous.origin || null,
+    // G-55: the live Cell keeps its title, as the execution log's record does.
+    title: typeof event.title === "string" ? event.title : previous.title,
     source: event.source != null ? String(event.source) : previous.source || "",
     stdout: inheritLiveOutput ? previous.stdout || "" : "",
     stderr: inheritLiveOutput ? previous.stderr || "" : "",

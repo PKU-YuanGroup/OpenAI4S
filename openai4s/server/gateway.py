@@ -12572,6 +12572,11 @@ class SessionRunner:
             self.store.update_frame(
                 root_frame_id, status=("done" if status == "completed" else status)
             )
+            if status == "completed":
+                # A session still named by its fallback title asks once more.
+                self.titles.regenerate_after_turn(
+                    root_frame_id, lambda: self._llm_cfg(st)
+                )
             if status in {"failed", "blocked_by_guardian"}:
                 # While the lease is still held. A turn that fails inside this
                 # method returns normally -- the handler above caught the

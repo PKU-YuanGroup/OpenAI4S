@@ -39,7 +39,7 @@ import type { LiveStream } from "./stream";
 import { turnTextKey } from "./turnGroup";
 import { bindTurnStatus, notePassingHint, noteResumingHint, resetTurnStatus } from "./turnStatus";
 import { reconcileFinishedTurn } from "./open";
-import { settleLiveCellCard } from "./cardState";
+import { settleLiveCellCard, showsLiveTail } from "./cardState";
 import { renderStoredCell } from "./cellCard";
 import { turnDone } from "../send/turn";
 import { t } from "../../i18n/runtime";
@@ -1701,5 +1701,334 @@ describe("the server's progress lines follow the UI language, the model's prose 
     await setLang("en");
     const row = renderStored({ role: "assistant", content: PROGRESS_COPY.zh.plan, message_id: "m-9" }) as HTMLElement;
     expect(row.querySelector(".md")?.textContent || "").toContain(PROGRESS_COPY.en.plan);
+  });
+});
+
+// --------------------------------------------------------------------------
+// G-57: a finished cell's note goes on its card, live and reopened
+// --------------------------------------------------------------------------
+
+describe("a finished cell's note", () => {
+  const CODE = "# Count the wells\nfor i in range(9):\n    print('well', i)";
+  const OUT = Array.from({ length: 9 }, (_v, i) => `well ${i}`).join("\n") + "\n";
+  const NOTE = [
+    PROGRESS_COPY.en["finished.head"],
+    "```text\nwell 0\nwell 1\nwell 2\nwell 3\n```",
+    "(9 lines in total; the full output is in the Notebook.)",
+    "It also wrote 2 stderr line(s), which may contain warnings or errors; see the Notebook.",
+  ].join("\n");
+
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+  });
+
+  it("is folded into the card it follows instead of three blocks of prose", async () => {
+    renderStored({ role: "user", content: "Count them", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(chunk("Counting.\n\n"));
+    streamCell("c-1", 1, "Count the wells", CODE, OUT);
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-1", cell_index: 1, status: "ok" });
+    onEvent(chunk(NOTE + "\n\n"));
+    onEvent(chunk("Nine wells.\n\n"));
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    const live = turnCards();
+    expect(live).toEqual([
+      "md :: Counting.",
+      "activity.ok :: Count the wells9 output lines2 stderr lines",
+      "md :: Nine wells.",
+      "msg-actions",
+    ]);
+    expect(turnMdText()).not.toContain("The cell finished");
+    expect(turnMdText()).not.toContain("lines in total");
+    // Copy and the rating still read the note, as the stored row has it.
+    const key = turnTexts()[0];
+    expect(key).toContain(turnTextKey("(9 lines in total; the full output is in the Notebook.)"));
+
+    messages().replaceChildren();
+    await paintHistory(interleaveHistory(
+      [
+        { role: "user", content: "Count them", message_id: "m-1", created_at: at(0) },
+        { role: "assistant", content: "Counting.", message_id: "m-2", created_at: at(1) },
+        { role: "assistant", content: NOTE, message_id: "m-3", created_at: at(4) },
+        { role: "assistant", content: "Nine wells.", message_id: "m-4", created_at: at(5) },
+      ],
+      [],
+      [],
+      [
+        {
+          producing_cell_id: "c-1", cell_index: 1, origin: "agent", title: "Count the wells", source: CODE,
+          stdout: OUT, stderr: "", error: "", status: "ok",
+          started_at: Date.parse(at(2)), finished_at: Date.parse(at(2)) + 400,
+        },
+      ],
+    ));
+    expect(turnCards()).toEqual(live);
+    expect(turnTexts()[0]).toBe(key);
+  });
+
+  it("stays prose with no cell card to go to, or with prose after the card", async () => {
+    renderStored({ role: "user", content: "Count them", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(chunk(NOTE + "\n\n"));
+    streamCell("c-1", 1, "Count the wells", CODE, OUT);
+    onEvent(chunk("The model's own words first.\n\n"));
+    onEvent(chunk(NOTE + "\n\n"));
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    expect(turnMdText().split(PROGRESS_COPY.en["finished.head"]).length - 1).toBe(2);
+  });
+});
+
+function turnMdText(): string {
+  return Array.from(messages().querySelectorAll(":scope > .msg.assistant .md"))
+    .map((node) => node.textContent || "")
+    .join("\n");
+}
+
+// --------------------------------------------------------------------------
+// G-58: the running cell's output is in view without opening its card
+// --------------------------------------------------------------------------
+
+describe("a running cell's live output", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+  });
+
+  const card = (): HTMLElement => messages().querySelector(".activity") as HTMLElement;
+
+  it("shows its last lines while it runs and closes when it ends", () => {
+    renderStored({ role: "user", content: "Run it", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(toolChunk("⚙Fit\n", { cell_index: 1, producing_cell_id: "c-1" }));
+    onEvent(toolChunk("fit()\n----- output -----\n", { producing_cell_id: "c-1" }));
+    // Only code so far: nothing printed yet, nothing to show.
+    expect(card().classList.contains("live-tail")).toBe(false);
+    onEvent(toolChunk("epoch 1\nepoch 2\n", { producing_cell_id: "c-1" }));
+    expect(card().classList.contains("live-tail")).toBe(true);
+    expect(showsLiveTail(card())).toBe(true);
+    expect(card().classList.contains("open")).toBe(false);
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-1", cell_index: 1, status: "ok" });
+    expect(card().classList.contains("live-tail")).toBe(false);
+    expect(card().classList.contains("open")).toBe(false);
+  });
+
+  it("closes a card the turn's end or a Stop settles too", () => {
+    renderStored({ role: "user", content: "Run it", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    streamCell("c-1", 1, "Fit", "fit()", "epoch 1\nepoch 2\n");
+    expect(card().classList.contains("live-tail")).toBe(true);
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    expect(card().classList.contains("live-tail")).toBe(false);
+  });
+});
+
+// --------------------------------------------------------------------------
+// G-54: adjacent steps collapse into one group, live and reopened
+// --------------------------------------------------------------------------
+
+describe("a run of steps", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+  });
+
+  const NARRATION = PROGRESS_COPY.en["cell.python"];
+  const note = (out: string): string => PROGRESS_COPY.en["finished.output"] + "\n```text\n" + out + "\n```";
+
+  /** The turn's children: a group row by its state and words, anything else by its classes. */
+  function turnShape(): string[] {
+    const wrap = messages().querySelector(":scope > .msg.assistant") as HTMLElement | null;
+    if (!wrap) return [];
+    return Array.from(wrap.children).map((node) => {
+      const el = node as HTMLElement;
+      if (el.classList.contains("step-group-head")) {
+        return `group(${el.getAttribute("aria-expanded")}) :: ${el.textContent}`;
+      }
+      const hidden = el.classList.contains("sg-hidden") ? " [hidden]" : "";
+      if (el.classList.contains("md")) return "md" + hidden + " :: " + (el.textContent || "").trim();
+      const head = el.querySelector(".a-head") || el.querySelector(".s-head");
+      const name = el.classList.contains("activity") ? "cell" : el.className.split(/\s+/).filter((c) => c.startsWith("step-") || c === "msg-actions").join(".");
+      return name + hidden + (head ? " :: " + head.textContent : "");
+    });
+  }
+
+  function groupHead(): HTMLElement & { onclick: () => void } {
+    return messages().querySelector(".step-group-head") as HTMLElement & { onclick: () => void };
+  }
+
+  it("is one summary row with the running step in view, opened and closed as a disclosure", async () => {
+    renderStored({ role: "user", content: "Run three", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(chunk(NARRATION + "\n\n"));
+    streamCell("c-1", 1, "Load", "load()", "a\nb\n");
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-1", cell_index: 1, status: "ok" });
+    onEvent(chunk(note("a\nb") + "\n\n"));
+    onEvent(chunk(NARRATION + "\n\n"));
+    streamCell("c-2", 2, "Fit", "fit()", "", "ValueError: bad");
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-2", cell_index: 2, status: "error", error: "ValueError: bad" });
+    // Two cards: nothing is grouped yet.
+    expect(groupHead()).toBeNull();
+    onEvent(chunk(NARRATION + "\n\n"));
+    streamCell("c-3", 3, "Plot", "plot()", "drawn\n");
+
+    const running = turnShape();
+    expect(running[0]).toBe("group(false) :: Ran 3 cells · 3 steps · 1 failed");
+    expect(running.slice(1, 6).every((row) => row.includes("[hidden]"))).toBe(true);
+    // Running: in view while its group is closed.
+    expect(running[6]).toMatch(/^cell :: Plot/);
+    const head = groupHead();
+    expect(head.tagName).toBe("BUTTON");
+    expect(head.getAttribute("type")).toBe("button");
+    const controlled = String(head.getAttribute("aria-controls")).split(" ");
+    expect(controlled).toHaveLength(6);
+    expect(controlled.every((id) => !!document.getElementById(id))).toBe(true);
+
+    head.onclick();
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(turnShape().filter((row) => row.includes("[hidden]"))).toEqual([]);
+    head.onclick();
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-3", cell_index: 3, status: "ok" });
+    onEvent(chunk(note("drawn") + "\n\n"));
+    onEvent(chunk("All three ran; the fit failed.\n\n"));
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    const live = turnShape();
+    expect(live[0]).toBe("group(false) :: Ran 3 cells · 3 steps · 1 failed");
+    expect(live.slice(1, 7).every((row) => row.includes("[hidden]"))).toBe(true);
+    expect(live.slice(7)).toEqual(["md :: All three ran; the fit failed.", "msg-actions"]);
+
+    // Reopened: the same rows and the three Cells' execution-log entries.
+    messages().replaceChildren();
+    const cell = (id: string, index: number, title: string, source: string, stdout: string, start: number, error = "") => ({
+      producing_cell_id: id, cell_index: index, origin: "agent", title, source, stdout, stderr: "", error,
+      status: error ? "error" : "ok", started_at: Date.parse(at(start)), finished_at: Date.parse(at(start)) + 300,
+    });
+    await paintHistory(interleaveHistory(
+      [
+        { role: "user", content: "Run three", message_id: "m-1", created_at: at(0) },
+        { role: "assistant", content: NARRATION, message_id: "m-2", created_at: at(1) },
+        { role: "assistant", content: note("a\nb"), message_id: "m-3", created_at: at(3) },
+        { role: "assistant", content: NARRATION, message_id: "m-4", created_at: at(4) },
+        { role: "assistant", content: NARRATION, message_id: "m-5", created_at: at(7) },
+        { role: "assistant", content: note("drawn"), message_id: "m-6", created_at: at(9) },
+        { role: "assistant", content: "All three ran; the fit failed.", message_id: "m-7", created_at: at(10) },
+      ],
+      [],
+      [],
+      [
+        cell("c-1", 1, "Load", "load()", "a\nb\n", 2),
+        cell("c-2", 2, "Fit", "fit()", "", 5, "ValueError: bad"),
+        cell("c-3", 3, "Plot", "plot()", "drawn\n", 8),
+      ],
+    ));
+    expect(turnShape()).toEqual(live);
+  });
+
+  it("keeps the model's own words between steps in view, and never groups the plan", () => {
+    renderStored({ role: "user", content: "Look around", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-1", kind: "read", title: "Reading a.csv", status: "done" });
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-2", kind: "read", title: "Reading b.csv", status: "done" });
+    onEvent(chunk("Both read; now the plan.\n\n"));
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-3", kind: "plan", title: "Planning", status: "done" });
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-4", kind: "read", title: "Reading c.csv", status: "done" });
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-5", kind: "search", title: "Searching", status: "done" });
+    expect(groupHead()).toBeNull();
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-6", kind: "search", title: "Searching", status: "running" });
+    onEvent({ type: "step_update", root_frame_id: "f-1", step_id: "s-6", status: "error", output: { error: "boom" } });
+    const rows = turnShape();
+    expect(rows.filter((row) => row.startsWith("group("))).toEqual([
+      "group(false) :: Searched 2 times, looked at 1 file · 3 steps · 1 failed",
+    ]);
+    // The plan card and the prose stay out of the group.
+    expect(rows.some((row) => row.startsWith("step-plan") && !row.includes("[hidden]"))).toBe(true);
+    expect(rows).toContain("md :: Both read; now the plan.");
+  });
+});
+
+// --------------------------------------------------------------------------
+// G-59: a long wait says what it is waiting on and why
+// --------------------------------------------------------------------------
+
+describe("a long model wait", () => {
+  const row = (): HTMLElement | null => messages().querySelector(".turn-status");
+  const label = (): string => row()?.querySelector(".ts-label")?.textContent || "";
+  const detail = (): string => row()?.querySelector(".ts-detail")?.textContent || "";
+  const note = (): string => row()?.querySelector(".ts-note")?.textContent || "";
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+    vi.stubGlobal("hint", (text: string) => {
+      (document.getElementById("composer-hint") as HTMLElement).textContent = text || "";
+    });
+    bindTurnStatus();
+  });
+
+  afterEach(async () => {
+    resetTurnStatus();
+    vi.useRealTimers();
+    await setLang("en");
+  });
+
+  const retrying = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    type: "model_wait",
+    root_frame_id: "f-1",
+    frame_id: "f-1",
+    state: "retrying",
+    attempt: 2,
+    attempts: 3,
+    reason: "busy",
+    status: 503,
+    ...extra,
+  });
+
+  it("says attempt k of n and the reason the server's model_wait gave, in the UI language", async () => {
+    running.value = true;
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(retrying());
+    expect(label()).toBe("Retrying (attempt 2 of 3)");
+    expect(note()).toBe("the model service is busy (HTTP 503)");
+    // The prose notice that follows its event keeps what the event said.
+    onEvent(chunk("\n\n_The model service is busy; retrying (attempt 2)…_\n\n"));
+    expect(label()).toBe("Retrying (attempt 2 of 3)");
+    await setLang("zh");
+    expect(label()).toBe("正在重试（第 2 次，共 3 次）");
+    expect(note()).toBe("模型服务暂时繁忙（HTTP 503）");
+    await setLang("en");
+    onEvent(retrying({ attempt: 3, reason: "stream_timeout", status: undefined }));
+    expect(label()).toBe("Retrying (attempt 3 of 3)");
+    expect(note()).toBe("the model sent nothing for too long");
+    // The model's words: no longer a retry, nothing to explain.
+    onEvent(chunk("Back to the fit."));
+    expect(label()).toBe("The model is writing");
+    expect(note()).toBe("");
+  });
+
+  it("ignores another session's model_wait", () => {
+    running.value = true;
+    onEvent(retrying({ root_frame_id: "f-2", frame_id: "f-2" }));
+    expect(label()).toBe("Waiting for the model");
+    expect(note()).toBe("");
+  });
+
+  it("after 30 s with no reply and no retry, says the request is out", () => {
+    running.value = true;
+    vi.advanceTimersByTime(29_000);
+    expect(note()).toBe("");
+    vi.advanceTimersByTime(2_000);
+    expect(note()).toBe("request sent, no reply yet");
+    // The count itself is unchanged.
+    expect(detail()).toBe("31 s");
+  });
+
+  it("tells the Reviewer reading the answer from waiting for a tool", () => {
+    running.value = true;
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "r-1", kind: "review", title: "Reviewer", status: "running" });
+    expect(label()).toBe("Reviewing the answer");
+    onEvent({ type: "step_update", root_frame_id: "f-1", step_id: "r-1", status: "done", output: { verdict: "pass" } });
+    expect(label()).toBe("Waiting for the model");
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-1", kind: "fetch", title: "Fetching", status: "running" });
+    expect(label()).toBe("Waiting for the tool");
   });
 });

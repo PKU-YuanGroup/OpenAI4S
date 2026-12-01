@@ -40,6 +40,14 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     thinking: "Waiting for the model",
     generating: "The model is writing",
     retrying: "Retrying (attempt {0})",
+    retryingOf: "Retrying (attempt {0} of {1})",
+    reviewing: "Reviewing the answer",
+    "reason.connection": "the connection to the model was interrupted",
+    "reason.busy": "the model service is busy",
+    "reason.rate_limited": "the model service is limiting requests",
+    "reason.stream_timeout": "the model sent nothing for too long",
+    httpStatus: "{0} (HTTP {1})",
+    noReply: "request sent, no reply yet",
     writing: "Writing a cell",
     running: "Running the cell",
     tool: "Waiting for the tool",
@@ -53,6 +61,14 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     thinking: "等待模型响应",
     generating: "正在生成",
     retrying: "正在重试（第 {0} 次）",
+    retryingOf: "正在重试（第 {0} 次，共 {1} 次）",
+    reviewing: "正在审阅回答",
+    "reason.connection": "与模型服务的连接中断",
+    "reason.busy": "模型服务暂时繁忙",
+    "reason.rate_limited": "模型服务正在限流",
+    "reason.stream_timeout": "模型长时间没有返回数据",
+    httpStatus: "{0}（HTTP {1}）",
+    noReply: "请求已发出，尚未收到回复",
     writing: "正在编写单元",
     running: "正在运行单元",
     tool: "等待工具返回",
@@ -72,18 +88,24 @@ function copy(key: string, ...args: Array<string | number>): string {
   return text;
 }
 
-export type TurnPhase = "thinking" | "writing" | "running" | "tool" | "approval";
+export type TurnPhase = "thinking" | "writing" | "running" | "tool" | "reviewing" | "approval";
 
 type LiveCell = { draft?: unknown; status?: unknown; source?: unknown; origin?: unknown };
-type StepHandle = { card?: Node; step?: { status?: unknown } };
+type StepHandle = { card?: Node; step?: { status?: unknown; kind?: unknown } };
 
-/** A step card still running inside the live turn (not an older turn's leftover). */
-function toolRunning(): boolean {
+/**
+ * The step still running inside the live turn (not an older turn's
+ * leftover): "reviewing" when it is the Reviewer, which reads the answer
+ * rather than waiting on a tool (G-59), else "tool"; null when none runs.
+ */
+function stepRunning(): "tool" | "reviewing" | null {
   const wrap = (liveStream.value as { wrap?: HTMLElement } | null)?.wrap;
-  if (!wrap) return false;
-  return Object.values((stepEls.value || {}) as Record<string, StepHandle | undefined>).some(
+  if (!wrap) return null;
+  const busy = Object.values((stepEls.value || {}) as Record<string, StepHandle | undefined>).filter(
     (handle) => !!handle && !!handle.card && handle.step?.status === "running" && wrap.contains(handle.card),
   );
+  if (!busy.length) return null;
+  return busy.some((handle) => handle?.step?.kind === "review") ? "reviewing" : "tool";
 }
 
 /** The phase the screen's own state implies, and the cell lines drafted so far. */
@@ -92,7 +114,8 @@ export function turnPhase(): { phase: TurnPhase; lines: number } | null {
   const cell = (_liveCell.value as LiveCell | null) || null;
   const lines = cell && cell.draft && typeof cell.source === "string" && cell.source ? cell.source.split("\n").length : 0;
   if (approvalPendingFor.value && approvalPendingFor.value === currentId.value) return { phase: "approval", lines: 0 };
-  if (toolRunning()) return { phase: "tool", lines: 0 };
+  const step = stepRunning();
+  if (step) return { phase: step, lines: 0 };
   if (cell && !cell.draft && cell.status === "running" && cell.origin !== "notebook") return { phase: "running", lines: 0 };
   if (cell && cell.draft) return { phase: "writing", lines };
   return { phase: "thinking", lines: 0 };
@@ -107,6 +130,8 @@ function elapsedText(ms: number): string {
 let row: HTMLElement | null = null;
 let label: HTMLElement | null = null;
 let detail: HTMLElement | null = null;
+let note: HTMLElement | null = null;
+let shownNote = "";
 let shown: TurnPhase | null = null;
 let shownWords = "";
 let since = 0;
@@ -120,7 +145,12 @@ let lastActivityEnd = 0;
 let order = 0;
 let textOrder = 0;
 let activityOrder = 0;
-let retry: { attempt: number; order: number } | null = null;
+/** The latest retry: its attempt, and from a `model_wait` event how many in all and why. */
+type Retry = { attempt: number; order: number; of?: number; reason?: string; status?: number };
+let retry: Retry | null = null;
+
+/** After this long waiting for a model with no retry, the row says the request is out (G-59). */
+export const LONG_WAIT_MS = 30_000;
 
 /** `completions.llm_retry_notice`, in either language: the attempt about to be made. */
 const RETRY_NOTICE = /\(attempt (\d+)\)…_|（第 (\d+) 次）…_/;
@@ -135,9 +165,36 @@ export function noteModelText(chunk: string): void {
   if (!text.trim()) return;
   order += 1;
   const notice = RETRY_NOTICE.exec(text);
-  if (notice) retry = { attempt: Number(notice[1] || notice[2]) || 2, order };
+  if (notice) {
+    const attempt = Number(notice[1] || notice[2]) || 2;
+    // The notice follows its `model_wait` event: keep what that said.
+    retry = { ...(retry && retry.attempt === attempt ? retry : {}), attempt, order };
+  }
   else if (isProgressLine(text)) activityOrder = order;
   else textOrder = order;
+  if (shown) syncTurnStatus();
+}
+
+/**
+ * G-59: a `model_wait` event of the open session. The server sends one per
+ * transport retry with the attempt, how many attempts the call may make and a
+ * fixed reason word, so the row can say "attempt 2 of 3" and why in the UI
+ * language. The prose notice that follows it keeps these details.
+ */
+export function noteModelWait(event: Record<string, unknown> | null | undefined): void {
+  if (!event || event.state !== "retrying") return;
+  const attempt = Number(event.attempt);
+  if (!Number.isFinite(attempt) || attempt < 2) return;
+  const of = Number(event.attempts);
+  const status = Number(event.status);
+  order += 1;
+  retry = {
+    attempt,
+    order,
+    ...(Number.isFinite(of) && of >= attempt ? { of } : {}),
+    ...(typeof event.reason === "string" ? { reason: event.reason } : {}),
+    ...(Number.isInteger(status) && status > 0 ? { status } : {}),
+  };
   if (shown) syncTurnStatus();
 }
 
@@ -165,10 +222,32 @@ function modelPhaseSince(now: number): number {
   return Math.min(now, Math.max(turn, lastActivityEnd));
 }
 
+/** The retry the model phase is in: the latest thing the turn did was to send a request again. */
+function currentRetry(): Retry | null {
+  return retry && retry.order > Math.max(textOrder, activityOrder) ? retry : null;
+}
+
 /** What the model phase is: waiting, writing, or retrying a request. */
 function modelPhaseWords(): string {
-  if (retry && retry.order > Math.max(textOrder, activityOrder)) return copy("retrying", retry.attempt);
+  const again = currentRetry();
+  if (again) return again.of ? copy("retryingOf", again.attempt, again.of) : copy("retrying", again.attempt);
   return textOrder > activityOrder ? copy("generating") : copy("thinking");
+}
+
+/**
+ * The model phase's explanation (G-59): why a request is being sent again,
+ * or, after a long wait with no retry, that the request is out and simply
+ * has no reply yet. Empty otherwise.
+ */
+function modelPhaseNote(waited: number): string {
+  const again = currentRetry();
+  if (again && again.reason) {
+    const words = (COPY[LANG === "zh" ? "zh" : "en"] || COPY.en)["reason." + again.reason];
+    if (!words) return "";
+    return again.status ? copy("httpStatus", words, again.status) : words;
+  }
+  if (again || textOrder > activityOrder) return "";
+  return waited >= LONG_WAIT_MS ? copy("noReply") : "";
 }
 
 /** A status-line text that describes a moment, not the turn: replaced once the turn moves on. */
@@ -238,9 +317,13 @@ function build(): void {
   label = el("span", "ts-label");
   detail = el("span", "ts-detail");
   detail.setAttribute("aria-hidden", "true");
+  // Why the wait is long (G-59): rewritten only when it changes, so the
+  // polite region reads it once.
+  note = el("span", "ts-note");
   row.appendChild(dot);
   row.appendChild(label);
   row.appendChild(detail);
+  row.appendChild(note);
 }
 
 /** After the live turn, or at the end while its first event is still to come. */
@@ -260,6 +343,7 @@ function stop(): void {
   row?.remove();
   shown = null;
   shownWords = "";
+  shownNote = "";
   passing = null;
   resuming = "";
   localTurnStart = 0;
@@ -304,6 +388,13 @@ export function syncTurnStatus(now: number = Date.now()): void {
     const from = model ? modelPhaseSince(now) : since;
     const parts = [state.lines ? copy(lines, state.lines) : "", elapsedText(now - from)];
     detail.textContent = parts.filter(Boolean).join(" · ");
+  }
+  if (note) {
+    const why = model ? modelPhaseNote(now - modelPhaseSince(now)) : "";
+    if (why !== shownNote) {
+      note.textContent = why;
+      shownNote = why;
+    }
   }
   place();
   if (appeared) down();
@@ -355,4 +446,5 @@ export function resetTurnStatus(): void {
   row = null;
   label = null;
   detail = null;
+  note = null;
 }

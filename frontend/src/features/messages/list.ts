@@ -49,6 +49,8 @@ import { planModeRequestText, planSeed, planSeedMarker } from "./planPrompt";
 import { resayProgress } from "./progress";
 import { cancelledIdentity, stoppedMarker } from "./stopped";
 import { cellCardOnScreen, chatCells, renderStoredCell, type StoredCell } from "./cellCard";
+import { foldCellNote } from "./cellNote";
+import { noteProse } from "./stepGroup";
 import { dropEmptyProse, openTurnGroup, placeCardInTurn, turnTextKey, type TurnGroup } from "./turnGroup";
 
 export const INITIAL_RENDER_BATCH = 40;
@@ -630,6 +632,7 @@ export function historyTurns(): HistoryTurns {
   let group: TurnGroup | null = null;
   /** Narration rows since the last card: one prose block, as live shows them. */
   let run: string[] = [];
+  let runRaw: string[] = [];
   let prose: string[] = [];
   let failure: StoredMessage["failure"] = null;
   let review: { status: string; truth: unknown } | null = null;
@@ -638,7 +641,12 @@ export function historyTurns(): HistoryTurns {
     if (!group || !run.length) return;
     group.md.innerHTML = renderMd(run.join("\n\n"));
     embedArtifactFigures(group.md);
+    // G-54: marked row by row, as stored (the shown words may differ from
+    // the server's: 产物), as the live stream marks it chunk by chunk.
+    const md = group.md;
+    runRaw.forEach((row) => noteProse(md, row));
     run = [];
+    runRaw = [];
   };
   /** The turn in progress, handed to `target` when its first card or prose arrives. */
   const turn = (target: ParentNode, ts: number): TurnGroup => {
@@ -729,9 +737,16 @@ export function historyTurns(): HistoryTurns {
       review = { status: String(status), truth };
     }
     if (m.failure && m.failure.request_id) failure = m.failure;
+    // G-57: a finished cell's note right after its card goes on the card, as
+    // the live stream folds it; Copy and the rating still read the row.
+    if (!run.length && foldCellNote(g.wrap, text)) {
+      prose.push(text);
+      return;
+    }
     // Decision 30: shown in the UI language; the rating key and Copy read the
     // stored row, so they do not change with the language.
     run.push(resayProgress(text));
+    runRaw.push(text);
     prose.push(text);
   };
   return { add, end };

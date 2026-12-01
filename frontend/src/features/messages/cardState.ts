@@ -22,6 +22,7 @@ import { nbT } from "../notebook/copy";
 import type { WsMessage } from "../ws/types";
 import { declinedCell, declinedMeta, type Declined } from "./declined";
 import { messagesHost } from "./dom";
+import { regroupCardTurn } from "./stepGroup";
 import { noteTurnActivity } from "./turnStatus";
 
 /** Feature-local copy: en.ts / zh.ts are generated extracts. */
@@ -95,7 +96,23 @@ export function cardSettled(card: HTMLElement): boolean {
   return SETTLED.has(String(card.dataset.state || ""));
 }
 
+/**
+ * G-58: a running cell's last lines of output, shown on its card without
+ * opening it (messages.css `.activity.live-tail`). Output streamed into a
+ * card that stayed closed, so a long cell looked idle while it printed.
+ */
+export function showLiveTail(card: HTMLElement): void {
+  if (card.dataset.state === "running") card.classList.add("live-tail");
+}
+
+/** True while a card shows its running cell's last lines. */
+export function showsLiveTail(card: HTMLElement): boolean {
+  return card.classList.contains("live-tail") && !card.classList.contains("open");
+}
+
 function settle(card: HTMLElement, state: string, icon: string): void {
+  // The tail was the running cell's; the ended card is closed again.
+  card.classList.remove("live-tail");
   paintElapsed(card);
   // When it ended: the recorded end for a Cell the execution log has, so a
   // reopened turn's model wait counts from it (CHAT-7, `turnStatus.ts`).
@@ -108,6 +125,8 @@ function settle(card: HTMLElement, state: string, icon: string): void {
   const glyph = glyphOf(card);
   if (glyph) paintIcon(glyph, icon, 16);
   retitle(card);
+  // G-54: its group's summary counts it now, and it may be hidden with it.
+  regroupCardTurn(card);
 }
 
 /**
@@ -191,6 +210,8 @@ export function markCardRunning(card: HTMLElement, event?: WsMessage | null): vo
   const started = recordedStart > 0 ? recordedStart : eventStart > 0 ? eventStart : Date.now();
   card.dataset.startedAt = String(started);
   if (!elapsedTimer && typeof setInterval === "function") elapsedTimer = setInterval(tickElapsed, 1000);
+  // A card already in a turn (a reopened one streamed into again) stays in view.
+  regroupCardTurn(card);
 }
 
 /** Stop glyph, neutral bar, "Stopped · N lines". Idempotent; an outcome wins. */

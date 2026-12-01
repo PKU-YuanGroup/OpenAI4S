@@ -17,6 +17,7 @@ import { filesT } from "../artifacts/copy";
 import { addOpenTab, setActiveTab } from "../artifacts/ui";
 import type { ArtifactRow } from "../artifacts/types";
 import { renderMd } from "../md/render";
+import { resayProgress } from "../messages/progress";
 import { iconEl, notebookExportLink } from "../notebook/chrome";
 import { cellNode, renderNotebook } from "../notebook/Notebook";
 import type { NotebookCell } from "../notebook/types";
@@ -399,15 +400,17 @@ async function renderProvMessages(body: HTMLElement, art: ArtifactRow): Promise<
       el(
         "span",
         "prov-msg-role",
-        role === "user" ? "User" : role === "system" ? "System" : "Assistant",
+        provenanceT(role === "user" ? "roleUser" : role === "system" ? "roleSystem" : "roleAssistant"),
       ),
     );
     if (m.created_at) head.appendChild(el("span", "prov-msg-t", ago(m.created_at)));
     row.appendChild(head);
     const rec = m as ChatMessage & { text?: string };
-    const txt = rec.text || rec.content || "";
+    const txt = String(rec.text || rec.content || "");
     const md = el("div", "md prov-msg-b");
-    md.innerHTML = renderMd(String(txt));
+    // G-56: the platform's own progress lines in the UI language, as the
+    // conversation shows them (decision 30); the stored row is unchanged.
+    md.innerHTML = renderMd(role === "user" ? txt : resayProgress(txt));
     row.appendChild(md);
     body.appendChild(row);
   });

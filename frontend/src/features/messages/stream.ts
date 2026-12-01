@@ -24,11 +24,13 @@ import {
 } from "./cut";
 import { toolMetaLabel, type StreamingPreHandle } from "./delta";
 import { buildActivityCard, cellCardOnScreen, resetActivityCard } from "./cellCard";
+import { foldCellNote } from "./cellNote";
+import { noteProse } from "./stepGroup";
 import {
   rememberCandidateIdentity,
   setLiveReviewBadge,
 } from "./identity";
-import { markCardRunning } from "./cardState";
+import { markCardRunning, showLiveTail } from "./cardState";
 import { cancelFrame, scheduleFrame } from "./raf";
 import { down } from "./scroll";
 import { appendLiveStoppedMarker, cancelledIdentity } from "./stopped";
@@ -291,6 +293,10 @@ function paintToolMeta(st: LiveStream): void {
   const card = head ? (head.parentNode as HTMLElement | null) : null;
   const running = !!(card && card.dataset && card.dataset.state === "running");
   st.toolMeta.textContent = toolMetaLabel(st.toolHandle.outputLines, running);
+  // G-58: a running cell shows its last lines without being opened, once it
+  // has printed something; the card closes again when the cell ends
+  // (`cardState.ts` `settle`).
+  if (card && running && st.toolHandle.outputLines > 0) showLiveTail(card);
 }
 
 /**
@@ -358,11 +364,21 @@ export function feed(
       down();
       return;
     }
+    // G-57: a finished cell's note right after its card is folded into the
+    // card, as a reload folds the stored row; `full` still keeps it.
+    if (!st.text.trim() && foldCellNote(st.wrap, chunk)) {
+      st.full += chunk;
+      noteModelText(chunk);
+      return;
+    }
     // Decision 30: a server progress line arrives as one chunk, in the
     // turn's language; it is shown in the UI language. `full` keeps what was
     // sent, as the stored row does (Copy, the rating key, the reconcile).
     st.text += resayProgress(chunk);
     st.full += chunk;
+    // G-54: a block of the server's progress lines only does not split a
+    // group of steps; anything else written into it does.
+    noteProse(st.md, chunk);
     // The status row tells waiting for the model from the model writing (CHAT-7).
     noteModelText(chunk);
     st.md.classList.add("cursor");

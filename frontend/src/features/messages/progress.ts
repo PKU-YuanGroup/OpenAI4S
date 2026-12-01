@@ -353,6 +353,44 @@ function resayFinished(body: string, target: Lang): string | null {
   return out.join("\n");
 }
 
+/** What a finished cell's note says, read from its stored or streamed text. */
+export type FinishedCellNote = {
+  /** The stdout lines the note counted, when it says or shows them all. */
+  lines: number | null;
+  /** The note's "long output" character total, as written. */
+  chars: string | null;
+  /** The stderr lines it mentions. */
+  stderr: number;
+};
+
+/**
+ * G-57: the server's note after a cell ("The cell finished. First lines of its
+ * output:", a preview block, "(N lines in total; …)"), in either language, or
+ * null when `text` is anything else. The transcript folds it into the cell's
+ * card instead of showing it as three blocks of prose after every cell.
+ */
+export function finishedCellNote(text: string): FinishedCellNote | null {
+  const body = String(text ?? "").trim();
+  if (!body || resayFinished(body, LANG) == null) return null;
+  const lines = body.split("\n");
+  const head = matchWhole(lines[0] || "", tables().heads);
+  const note: FinishedCellNote = { lines: null, chars: null, stderr: 0 };
+  let next = 1;
+  if (head && (head.key === "finished.output" || head.key === "finished.head")) {
+    const close = lines.indexOf("```", 2);
+    if (head.key === "finished.output") note.lines = close - 2;
+    next = close + 1;
+  } else if (head && head.key === "finished.none") note.lines = 0;
+  for (const line of lines.slice(next)) {
+    const tail = matchWhole(line, tables().tails);
+    if (!tail) continue;
+    if (tail.key === "finished.lines") note.lines = Number(tail.args[0]) || null;
+    else if (tail.key === "finished.long") note.chars = tail.args[0] || null;
+    else if (tail.key === "finished.stderr") note.stderr = Number(tail.args[0]) || 0;
+  }
+  return note;
+}
+
 /** True when `text` is wholly one of the server's progress templates, in either language. */
 export function isProgressLine(text: string): boolean {
   const body = String(text ?? "").trim();

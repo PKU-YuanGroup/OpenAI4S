@@ -95,6 +95,18 @@
 .turn-status .ts-detail {
   font-variant-numeric: tabular-nums;
 }
+/* G-59: why a model wait is long (a retry's reason, or "no reply yet"). It
+   wraps under the row on a narrow screen rather than widening the page. */
+.turn-status {
+  flex-wrap: wrap;
+}
+.turn-status .ts-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.turn-status .ts-note:not(:empty)::before {
+  content: "· ";
+}
 .turn-status .ts-dot {
   flex: none;
   width: 6px;
@@ -305,3 +317,102 @@
 .step > .s-thumbs .s-fig{max-width:180px}
 .step > .s-thumbs .s-fig img{max-height:120px}
 .step > .s-thumbs .s-fig-cap{padding:4px 8px}
+
+/* G-57: what a cell's folded note adds to its card head (cellNote.ts). */
+.activity .a-head .a-note {
+  flex: none;
+  margin-inline-start: -6px;
+  color: var(--text-400);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.activity .a-head .a-note::before {
+  content: "· ";
+}
+
+/* G-58: the running cell's last lines of output, without opening its card
+   (cardState.ts `showLiveTail`). The column is bottom-aligned, so what does
+   not fit is clipped at the top and the newest line stays in view. */
+.activity.live-tail:not(.open) pre {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  line-height: 1.5;
+  max-height: 6em;
+  overflow: hidden;
+}
+
+/*
+ * G-54: three or more steps in a row under one summary row (stepGroup.ts).
+ * The row is a disclosure button; a closed group's members are hidden in
+ * place, except a running card, which stays in view.
+ */
+.msg.assistant > .sg-hidden {
+  display: none;
+}
+
+.step-group-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--col);
+  min-height: 44px;
+  margin: 12px auto 4px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+  color: var(--text-200);
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.step-group-head:hover {
+  background: var(--bg-100);
+}
+
+.step-group-head .sg-chev {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-400);
+  transition: transform 0.15s;
+}
+
+.step-group-head[aria-expanded="true"] .sg-chev {
+  transform: rotate(180deg);
+}
+
+/* Wraps rather than cutting: on a phone the failure count is the part that
+   must not be lost behind an ellipsis. */
+.step-group-head .sg-lbl {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.step-group-head .sg-what {
+  color: var(--text-000);
+  font-weight: 500;
+}
+
+.step-group-head .sg-count,
+.step-group-head .sg-declined {
+  color: var(--text-400);
+}
+
+.step-group-head .sg-failed {
+  color: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step-group-head .sg-chev {
+    transition: none;
+  }
+}

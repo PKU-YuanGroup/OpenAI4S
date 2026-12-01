@@ -13,6 +13,7 @@ import { storedCandidateOwnsChunk } from "./identity";
 import { showLiveUserMessage } from "./list";
 import { down } from "./scroll";
 import { feed, startStream } from "./stream";
+import { noteModelWait } from "./turnStatus";
 
 /** The turn's request, broadcast to every tab viewing the session. */
 function handleUserMessage(m: WsMessage): void {
@@ -41,6 +42,17 @@ function handleTextChunk(m: WsMessage): void {
   );
 }
 
+/**
+ * G-59: a model request of the open turn is being sent again; the status row
+ * says which attempt of how many and why. Live only (the server does not
+ * replay it), like the prose notice that follows it.
+ */
+function handleModelWait(m: WsMessage): void {
+  const fid = eventFrameId(m);
+  if (!mine(fid) || isStaleTurnEvent(m)) return;
+  noteModelWait(m as unknown as Record<string, unknown>);
+}
+
 function registerUnlessPresent(type: string, handler: (m: WsMessage) => void): void {
   if (!hasWsHandler(type)) registerWsHandler(type, handler);
 }
@@ -49,4 +61,5 @@ export function registerMessageHandlers(): void {
   registerUnlessPresent("text_reset", handleTextReset);
   registerUnlessPresent("text_chunk", handleTextChunk);
   registerUnlessPresent("user_message", handleUserMessage);
+  registerUnlessPresent("model_wait", handleModelWait);
 }

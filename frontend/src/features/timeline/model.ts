@@ -447,3 +447,57 @@ export function timelineOverviewExactDuration(start: unknown, end: unknown): str
     right = timelineEpochMs(end);
   return left == null || right == null || right < left ? "—" : String(right - left) + " ms";
 }
+
+/**
+ * `cell_run.activity_title` for a Cell with no title of its own: "Running
+ * analysis · cell N". Not a title a row or a Notebook cell should show.
+ */
+const GENERATED_CELL_TITLE = /^Running analysis · cell \d*$/;
+
+/** A source's first line when it is a comment, as `activity_title` reads it ("" otherwise). */
+function leadingComment(source: string): string {
+  const first = source.split("\n").find((line) => line.trim()) || "";
+  if (!/^\s*#/.test(first)) return "";
+  return first
+    .replace(/^\s*#+/, "")
+    .replace(/^[\s=*_-]+|[\s=*_-]+$/g, "")
+    .trim();
+}
+
+/**
+ * G-55: a Cell's own title -- the description the model gave it, or its
+ * leading comment -- or "" when it has none (no title, or the generated
+ * "Running analysis · cell N"). With `source`, a title that is only the
+ * source's first comment line is "" too, for a view that already shows the
+ * code above it (the Notebook).
+ */
+export function cellOwnTitle(title: unknown, source?: unknown): string {
+  const text = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
+  if (!text || GENERATED_CELL_TITLE.test(text)) return "";
+  if (typeof source === "string" && leadingComment(source) === text) return "";
+  return publicText(text, 160);
+}
+
+/**
+ * G-55: an Action Timeline row for a Cell is labelled with the Cell's own
+ * title when it has one (`titleOf` looks the Cell up by its producing id),
+ * never with its first line of code; any other row, or a Cell with no title,
+ * gets "" and keeps the server's title.
+ */
+export function timelineCellTitle(
+  group: { kind?: unknown; attempts?: unknown } | null | undefined,
+  titleOf: (producingCellId: string) => unknown,
+): string {
+  const kind = String((group && group.kind) || "");
+  if (kind !== "code" && kind !== "execution") return "";
+  const attempts = Array.isArray(group && group.attempts)
+    ? ((group as { attempts: unknown[] }).attempts as Array<{ producing_cell_id?: unknown } | null>)
+    : [];
+  for (let i = attempts.length - 1; i >= 0; i -= 1) {
+    const id = attempts[i] && attempts[i]!.producing_cell_id;
+    if (typeof id !== "string" || !id) continue;
+    const own = cellOwnTitle(titleOf(id));
+    if (own) return own;
+  }
+  return "";
+}
