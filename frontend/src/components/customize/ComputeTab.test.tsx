@@ -826,3 +826,58 @@ describe("the R row offers Build managed R environment", () => {
     expect(panel!.props!.canBuild).toBe(false);
   });
 });
+
+// G-86: every Compute section was three to six lines of explanation. Each now
+// says one sentence; the rest is behind "Learn more".
+describe("G-86: one sentence per Compute section, the rest behind Learn more", () => {
+  function strip(node: unknown): unknown {
+    if (Array.isArray(node)) return node.map(strip);
+    if (!node || typeof node !== "object") return node;
+    const vnode = node as Node;
+    if (vnode.type === "details") return null;
+    return { ...vnode, props: { ...vnode.props, children: strip(vnode.props?.children) } };
+  }
+  function disclosures(node: unknown, out: Node[] = []): Node[] {
+    if (Array.isArray(node)) node.forEach((child) => disclosures(child, out));
+    else if (node && typeof node === "object") {
+      const vnode = node as Node;
+      if (vnode.type === "details") out.push(vnode);
+      else disclosures(vnode.props?.children, out);
+    }
+    return out;
+  }
+
+  it("keeps the details out of the page body and inside a disclosure", async () => {
+    mocks.fetch.mockImplementation((url: string) =>
+      reply(
+        url === "/api/v1/compute/remote"
+          ? { hosts: [], available_aliases: ["gpu-box"] }
+          : url === "/api/v1/compute/jobs"
+            ? { jobs: [] }
+            : {},
+      ),
+    );
+    await setLang("en");
+    render();
+    effects.splice(0).forEach((effect) => effect());
+    await flush();
+    const tree = expanded(render());
+    const visible = text(strip(tree));
+    const hidden = disclosures(tree).map(text).join("\n");
+    for (const detail of [
+      "Skills that need an NVIDIA GPU fail here",
+      "does not know which hosts have a GPU",
+      "Add checks the host once",
+      "It needs Docker and a key below",
+      "in the compute-jobs folder of the OpenAI4S data directory",
+    ]) {
+      expect(hidden).toContain(detail);
+      expect(visible).not.toContain(detail);
+    }
+    expect(visible).toContain("None on this machine.");
+    expect(visible).toContain("Use a host from your ~/.ssh/config as remote GPU compute.");
+    expect(visible).toContain(
+      "Run a long bash command or Python script in the background on this machine; watch its output and cancel it.",
+    );
+  });
+});
