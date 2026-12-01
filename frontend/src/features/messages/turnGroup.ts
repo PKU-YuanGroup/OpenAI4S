@@ -10,6 +10,7 @@
  */
 
 import { el } from "./dom";
+import { regroupTurn } from "./stepGroup";
 
 export type TurnGroup = {
   wrap: HTMLElement;
@@ -29,6 +30,8 @@ export function placeCardInTurn(group: TurnGroup, card: HTMLElement): HTMLElemen
   group.wrap.appendChild(card);
   group.md = el("div", "md");
   group.wrap.appendChild(group.md);
+  // G-54: three or more cards in a row sit under one summary row.
+  regroupTurn(group.wrap);
   return group.md;
 }
 
@@ -53,6 +56,8 @@ export function dropEmptyProse(wrap: HTMLElement): void {
  */
 export function dropTurnGroupIfEmpty(wrap: Element | null | undefined): void {
   if (!wrap || !wrap.classList.contains("msg") || !wrap.classList.contains("assistant")) return;
+  // The cards that left may have been a group's (G-54): its row goes with them.
+  regroupTurn(wrap as HTMLElement);
   if (Array.from(wrap.children).every(emptyProse)) wrap.remove();
 }
 

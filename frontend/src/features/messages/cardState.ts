@@ -22,6 +22,7 @@ import { nbT } from "../notebook/copy";
 import type { WsMessage } from "../ws/types";
 import { declinedCell, declinedMeta, type Declined } from "./declined";
 import { messagesHost } from "./dom";
+import { regroupCardTurn } from "./stepGroup";
 import { noteTurnActivity } from "./turnStatus";
 
 /** Feature-local copy: en.ts / zh.ts are generated extracts. */
@@ -124,6 +125,8 @@ function settle(card: HTMLElement, state: string, icon: string): void {
   const glyph = glyphOf(card);
   if (glyph) paintIcon(glyph, icon, 16);
   retitle(card);
+  // G-54: its group's summary counts it now, and it may be hidden with it.
+  regroupCardTurn(card);
 }
 
 /**
@@ -207,6 +210,8 @@ export function markCardRunning(card: HTMLElement, event?: WsMessage | null): vo
   const started = recordedStart > 0 ? recordedStart : eventStart > 0 ? eventStart : Date.now();
   card.dataset.startedAt = String(started);
   if (!elapsedTimer && typeof setInterval === "function") elapsedTimer = setInterval(tickElapsed, 1000);
+  // A card already in a turn (a reopened one streamed into again) stays in view.
+  regroupCardTurn(card);
 }
 
 /** Stop glyph, neutral bar, "Stopped · N lines". Idempotent; an outcome wins. */

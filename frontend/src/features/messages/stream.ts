@@ -25,6 +25,7 @@ import {
 import { toolMetaLabel, type StreamingPreHandle } from "./delta";
 import { buildActivityCard, cellCardOnScreen, resetActivityCard } from "./cellCard";
 import { foldCellNote } from "./cellNote";
+import { noteProse } from "./stepGroup";
 import {
   rememberCandidateIdentity,
   setLiveReviewBadge,
@@ -375,6 +376,9 @@ export function feed(
     // sent, as the stored row does (Copy, the rating key, the reconcile).
     st.text += resayProgress(chunk);
     st.full += chunk;
+    // G-54: a block of the server's progress lines only does not split a
+    // group of steps; anything else written into it does.
+    noteProse(st.md, chunk);
     // The status row tells waiting for the model from the model writing (CHAT-7).
     noteModelText(chunk);
     st.md.classList.add("cursor");
