@@ -306,6 +306,8 @@ export function Shell() {
             </div>
             {readinessBanner()}
             <HistoryLoadStatus />
+            {/* G-38: "N new since you were here" (sessions/read-cursor.ts). */}
+            <div id="read-cursor" class="read-cursor hidden" role="status" aria-live="polite" />
             <div id="messages" class="messages" />
             <div class="composer-wrap">
               <button

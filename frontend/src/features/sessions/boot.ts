@@ -19,6 +19,7 @@ import {
 import { hint, watchActivateKeys, watchDisconnect } from "./chrome";
 import { watchImportedSession } from "./imported";
 import { watchSessionBranches } from "./branches";
+import { bindReadCursor } from "./read-cursor";
 import { newSession, routeInitialView } from "./conversation";
 import { bootDocumentTitle } from "./doc-title";
 import { setScopedExecutionRequest } from "../notebook/kernel";
@@ -202,6 +203,8 @@ export function bindWorkbench(): Promise<void> {
   watchDisconnect();
   watchImportedSession();
   watchSessionBranches();
+  // G-38: "N new since you were here" and the per-session read cursor.
+  bindReadCursor();
   // SYNC-18: the browser tab names the open session.
   bootDocumentTitle();
   setLoadSessionsImpl(async () => { await loadSessions(); });

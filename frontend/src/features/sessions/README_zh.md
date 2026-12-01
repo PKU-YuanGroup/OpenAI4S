@@ -11,7 +11,7 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`actions.ts`](actions.ts) | 会话菜单、导入导出、标题、取消。app.js:7411-7793。会话选项菜单里有运行环境选择（`notebook/envmenu.ts`）。 |
 | [`api.ts`](api.ts) | `API`、`ApiError`、`api()`、`apiErrorText`。app.js:84-119。 |
 | [`binds.ts`](binds.ts) | 迟绑定，避免 dashboard 与 conversation 互相 import。 |
-| [`boot.ts`](boot.ts) | window 导出、`setLoadSessionsImpl`、工作台点击接线。Shell 的事件立即绑定，但首个视图要等语言分块加载完成（或加载失败、或超过 `I18N_ROUTE_WAIT_MS`）才路由：仪表盘列表、侧栏和打开的会话经 `t()` 渲染，字典到达后不会重绘。若等待超时，这些列表（仪表盘、侧栏、空会话）会在字典真正到达时重绘一次。切换语言时（app.js `rerenderI18n`）用已有数据重绘仪表盘列表、项目菜单、侧栏、未命名标题、空会话、输入框占位符（运行中的回合保留排队文案）、排队条、转录中的文件条和右侧面板，不发新请求。 |
+| [`boot.ts`](boot.ts) | window 导出、`setLoadSessionsImpl`、工作台点击接线。Shell 的事件立即绑定，但首个视图要等语言分块加载完成（或加载失败、或超过 `I18N_ROUTE_WAIT_MS`）才路由：仪表盘列表、侧栏和打开的会话经 `t()` 渲染，字典到达后不会重绘。若等待超时，这些列表（仪表盘、侧栏、空会话）会在字典真正到达时重绘一次。切换语言时（app.js `rerenderI18n`）用已有数据重绘仪表盘列表、项目菜单、侧栏、未命名标题、空会话、输入框占位符（运行中的回合保留排队文案）、排队条、转录中的文件条和右侧面板，不发新请求。 G-38：绑定阅读游标（`bindReadCursor`）。 |
 | [`boot.i18n-gate.test.ts`](boot.i18n-gate.test.ts) | 字典加载前事件已绑定，首次路由等待字典；语言分块加载失败或卡住时仍会路由；等待超时后才到达的字典会重绘列表（仅此情形）。只有真正切换语言时，才会用已有数据重绘列表；回合运行中切换语言时输入框保留排队占位符。 |
 | [`branches.test.ts`](branches.test.ts) | 列出所有分支、当前分支有标记且不可点；点其他分支走激活流程；没有检查点的分支不可选；只有主线或投影属于其他会话时不显示。 |
 | [`branches.ts`](branches.ts) | M-73：当打开的会话除主线外还有分支时，在侧栏的会话行下列出它们（数据来自工作台已读取的 `branchState`）：标出当前分支，点击其他分支会经过 Timeline 里需确认的 `activateSessionBranch` 切换。既不是当前分支、也不是主线的分支还有一个删除按钮：`deleteSessionBranch` 先用应用内的 `askConfirm` 确认，再发送 `DELETE /frames/{id}/branches/{branch_id}`，然后重新读取分支列表（负责人决定 24）。在 `renderSessions` 之后、以及分支投影或打开的会话变化时重绘（`watchSessionBranches`，由 `boot.ts` 安装）。 |
@@ -65,6 +65,9 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`skill-draft.ts`](skill-draft.ts) | M-84：用会话执行过的单元「另存为技能」。每个单元最新一次成功的尝试成为 Procedure 的一步（一句说明取自第一行注释，否则取它写出的文件，再附上代码）；保留步骤中的顶层 Python 函数放进 SKILL.md 的「kernel.py (draft)」一节——网页编辑器只保存 SKILL.md，不写任何可执行文件。`buildSkillBody` 按用户保留的步骤重建正文。 |
 | [`rejections.test.ts`](rejections.test.ts) | 「发起即不管」的操作失败时会提示，而不是留下未处理的 rejection：会话行菜单、项目菜单的导入与下载项，以及会话刷新触发的仪表盘重载。 |
 | [`projects.ts`](projects.ts) | 项目菜单/模态与项目活动记录视图（M-48：「项目活动记录」，活动 / 文件两个页签，经 `projectFiles` 每个文件一行并标出版本数；活动卡片：`projectTimelineCard`）、`sanitizeProjectLineage`。`renderProjMenu` 从静态 `data-i18n` 标签手中接管 `#proj-current`。打开没有列出任何会话的项目时进入其最新的未使用会话（`reuseEmpty`），而不是每次进入都再建一个空会话。在对话框的文件夹输入框里输入路径后按 Enter，或编辑后离开输入框，已打开的文件夹选择器会跳到该路径（`browseTypedProjectFolder` 记下「浏览」打开的路径，未改动就离开输入框不会撤销已点进的文件夹；ONB-6）。 |
+| [`read-cursor.ts`](read-cursor.ts) | G-38：每个会话的阅读游标（页面可见时屏幕上最后一条已保存消息），存在有保护的浏览器存储里，最多 200 个会话，只向前移动；重新打开的会话加载完历史后，`#read-cursor` 显示“你上次离开后有 N 条新消息”，并提供“跳到上次读到的位置”和“跳到我的最后一条消息”。 |
+| [`read-cursor.css`](read-cursor.css) | G-38：对话上方的“N 条新消息”提示条；窄屏时换行。 |
+| [`read-cursor.test.ts`](read-cursor.test.ts) | 新消息数和两个跳转、首次访问或没有新内容时不显示、游标只向前且页面隐藏时不移动、200 个会话上限和存储不可用、历史加载后显示提示条。 |
 | [`project-files.ts`](project-files.ts) | 本地源文件夹选择器与只读项目文件浏览器：子文件夹浏览、“显示隐藏文件夹”开关、限长文本预览、重试，以及避免过期读取覆盖界面的请求序号。`projectFolderErrorText` 按错误码把被拒绝的文件夹（保存或选择器）以界面语言说明。项目文件弹窗有自己的带内边距的面板，可直接在某个文件夹或文件处打开（UP-5）。 |
 | [`project-history.ts`](project-history.ts) | 本地 `.openai4s/` 保存状态、立即保存、历史对话与版本、纯文本对话/代码/设置视图、文件版本下载和遗漏文件提示。继续对话前重新检查当前数据库归属，不恢复内核内存。 |
 | [`project-history.test.ts`](project-history.test.ts) | 真实保存状态与失败、重试、仅有存档的对话、继续前重新检查、版本切换、安全文本/下载链接，以及过期或已关闭视图的响应。 |
