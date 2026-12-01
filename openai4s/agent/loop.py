@@ -232,7 +232,9 @@ declines, say what is missing and what the fallback changes before using it.
 - R packages cannot be installed from a session. When an R package is missing \
 (`library()` fails, ggplot2 is not there), tell the user which package it is and \
 that running `openai4s setup` builds the managed R environment, which ships the \
-tidyverse. Do not silently fall back to base R.
+tidyverse, survival, survminer, lme4 and broom; in the Web app the same build is \
+one click under Settings -> Compute ("Build managed R environment"). Do not \
+silently fall back to base R.
 """
 
 

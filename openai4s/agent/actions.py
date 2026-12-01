@@ -344,7 +344,10 @@ def run_cell_tool_spec() -> ToolSpec:
                         "One short imperative sentence, in the language of the "
                         "conversation, saying what this cell does (e.g. 'Fit a "
                         "dose-response curve per compound'). It becomes the "
-                        "cell's title in the Notebook and the timeline."
+                        "cell's title in the Notebook and the timeline. It is "
+                        "stored as the cell's first line (a `#` comment), so "
+                        "line numbers in a traceback are one higher than in "
+                        "`code`."
                     ),
                 },
             },
