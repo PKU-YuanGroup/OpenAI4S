@@ -7,7 +7,7 @@
  * daemon's own wording. Code (`host.*`, tool names) stays as it is.
  */
 
-import { overrideLookup } from "../../i18n/copy";
+import { copyLookup, overrideLookup } from "../../i18n/copy";
 import { LANG, languageRevision } from "../../i18n/runtime";
 
 const SPECIALIST_ZH: Record<string, string> = {
@@ -51,6 +51,72 @@ const SEEDED_EN: Record<string, string> = {
 const SPECIALIST_NAME_ZH: Record<string, string> = {
   SCOUT: "侦察（SCOUT）",
 };
+
+/**
+ * G-127: what a person reads for each built-in role -- a name and one
+ * sentence about what it does for them. The role id the agent uses and the
+ * description of its tools move into the row's details.
+ */
+const SPECIALIST_USER: Record<string, { en: [string, string]; zh: [string, string] }> = {
+  SCIENTIST: {
+    en: ["Research agent", "Does the analysis itself: writes and runs code, makes figures and tables, and writes up the results."],
+    zh: ["研究智能体", "负责分析本身：编写并运行代码，制作图表，整理成报告。"],
+  },
+  SCOUT: {
+    en: ["Scout", "Searches the literature and your files and comes back with a short map of leads, without changing anything."],
+    zh: ["侦察", "检索文献和你的文件，带回一份简短的线索图，不做任何改动。"],
+  },
+  GENERAL: {
+    en: ["General helper", "Takes one self-contained part of a task off the main agent's hands and hands back the result."],
+    zh: ["通用助手", "接手任务里一个独立的部分，完成后把结果交回主智能体。"],
+  },
+  REMOTE_GPU_PROVISIONER: {
+    en: ["GPU setup", "Gets a remote GPU machine ready for structure prediction and protein design, and checks the tools really work."],
+    zh: ["GPU 配置", "把远程 GPU 主机准备好，用于结构预测和蛋白设计，并验证这些工具确实可用。"],
+  },
+  PLAN: {
+    en: ["Planner", "Looks into the task and proposes a step-by-step plan before anything is changed."],
+    zh: ["规划", "先调查任务、提出分步计划，在此之前不做任何改动。"],
+  },
+  REVIEWER: {
+    en: ["Reviewer", "Checks a finished answer against its evidence and points out unsupported claims and missing pieces."],
+    zh: ["审阅", "对照证据检查已完成的回答，指出缺乏依据的结论和遗漏的内容。"],
+  },
+};
+
+function specialistUser(row: Record<string, unknown>): [string, string] | null {
+  void languageRevision.value; // a render reading this repaints on a switch
+  if (row.source !== "bundled") return null;
+  const entry = SPECIALIST_USER[String(row.name ?? "")];
+  if (!entry) return null;
+  return LANG === "zh" ? entry.zh : entry.en;
+}
+
+/** G-127: a built-in role's user-facing name; a person's own is kept. */
+export function specialistTitle(row: Record<string, unknown>): string {
+  return specialistUser(row)?.[0] ?? specialistName(row);
+}
+
+/** G-127: one sentence on what a built-in role does for the user. */
+export function specialistSummary(row: Record<string, unknown>): string {
+  return specialistUser(row)?.[1] ?? specialistDescription(row);
+}
+
+/** G-127: true when the row has internal details worth a disclosure. */
+export function specialistHasDetails(row: Record<string, unknown>): boolean {
+  return specialistUser(row) !== null;
+}
+
+export const specialistDetailsT = copyLookup({
+  zh: {
+    "spec.details": "详情",
+    "spec.agentName": "智能体使用的名称：",
+  },
+  en: {
+    "spec.details": "Details",
+    "spec.agentName": "Name the agent uses:",
+  },
+});
 
 /** The badges beside a specialist's name. */
 const BADGE_ZH: Record<string, string> = {
