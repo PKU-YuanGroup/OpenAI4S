@@ -24,6 +24,7 @@ import { answerVersionNote, viewerVersionState } from "../features/artifacts/sta
 import type { ArtifactRow } from "../features/artifacts/types";
 import { appendVectorTwinLink, vectorTwinLink, type VectorTwin } from "../features/artifacts/vector-twin";
 import { closeTab, openViewer } from "../features/artifacts/ui";
+import { locateInConversation } from "../features/artifacts/locate";
 import { detachArtifactEditor, renderArtifactEditor } from "../features/artifacts/editor-view";
 import {
   decorateViewerWithProvenance,
@@ -349,6 +350,8 @@ function artifactMenu(anchor: Element, a: ArtifactRow): void {
   const items: MenuItem[] = [
     { label: translate("menu.versionHistory"), icon: "clock", onClick: () => void showVersions(a) },
     { label: translate("menu.provenance"), icon: "provenance", onClick: () => callWindow("showProvenance", a) },
+    // G-110: back to the step that produced this version (or the answer that links it).
+    { label: filesT("artifact.locate"), icon: "message-square", onClick: () => void locateInConversation(a) },
     { sep: true },
     {
       label: starred ? translate("menu.unstar") : translate("menu.star"),

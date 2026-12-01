@@ -419,6 +419,11 @@ file too, keeps the extension when none is typed, stays in the file's folder and
 refuses a name already in use (`409 artifact_exists`). The Viewer's single **Copy
 link** copies the full URL. Late responses and
 artifact events from a previous session cannot replace the current cards.
+The Viewer menu's **Show in conversation** scrolls the transcript to the step
+that produced the shown version (opening its step group), or to the answer that
+links a file no Cell wrote; a file of another session opens that session first.
+Clicking a file name in an answer opens it in the panel and also scrolls to the
+step that produced it.
 
 Files 可组合文件名、按人能读懂的类型（表格、图片、报告与文档、代码、结构与序列、其他；前端与
 `GET .../artifact-index?kind=` 用同一张表）及上传/生成来源筛选。卡片、显示数量、空状态和
@@ -430,3 +435,5 @@ Files 可组合文件名、按人能读懂的类型（表格、图片、报告�
 重命名会同时重命名工作区里的文件，未写扩展名时保留原扩展名，只能在原文件夹内改名，名称已被占用时拒绝（`409 artifact_exists`）。
 查看器只保留一个「复制链接」，复制的是完整 URL。
 上一会话的迟到响应和产物事件不能覆盖当前卡片。
+查看器菜单的「在对话中定位」会把对话滚动到生成当前版本的步骤（并展开它所在的步骤组）；没有单元写过的文件则定位到链接它的回答；其他会话的文件会先打开那个会话。
+点击回答里的文件名会在右侧打开文件，同时滚动到生成它的步骤。

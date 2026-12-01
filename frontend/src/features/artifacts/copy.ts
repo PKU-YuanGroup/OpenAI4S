@@ -216,6 +216,9 @@ const COPY: CopyTable = {
     "viewer.seq.alphabet.DNA": "DNA（核酸）",
     "viewer.seq.alphabet.RNA": "RNA（核酸）",
     "viewer.seq.alphabet.unknown": "类型未知",
+    // G-110: from a file back to the step that produced it.
+    "artifact.locate": "在对话中定位",
+    "artifact.locate.missing": "在已加载的对话中找不到生成 {0} 的步骤或提到它的回答。",
   },
   en: {
     "artifact.invalidMetadata": "The response does not contain valid artifact metadata. Export stopped.",
@@ -425,6 +428,8 @@ const COPY: CopyTable = {
     "viewer.seq.alphabet.DNA": "DNA (nucleotide)",
     "viewer.seq.alphabet.RNA": "RNA (nucleotide)",
     "viewer.seq.alphabet.unknown": "unknown type",
+    "artifact.locate": "Show in conversation",
+    "artifact.locate.missing": "The step that produced {0}, or an answer that mentions it, is not in the loaded conversation.",
   },
 };
 
