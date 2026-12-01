@@ -4035,6 +4035,27 @@ def _overview_epilog(say) -> str:
     return "\n".join(lines)
 
 
+_SERVE_DESCRIPTION = (
+    "Start the OpenAI4S daemon: the web UI, the agent and its Python/R\n"
+    "kernels, on this machine. It listens on 127.0.0.1 unless told otherwise,\n"
+    "every page needs the sign-in link, and it runs until Ctrl-C or\n"
+    "`openai4s stop`. ./start.sh runs this command."
+)
+
+_SERVE_EXAMPLES = """\
+examples:
+  openai4s serve
+      start here and open a signed-in browser tab
+  openai4s serve --detached --no-open
+      start in the background, e.g. on a server; `openai4s url` prints the link
+  OPENAI4S_DATA_DIR=~/second openai4s serve --port 8770
+      a second instance with its own sessions, beside the first
+  ssh -L 8760:127.0.0.1:8760 <server>
+      use a daemon on <server> from this computer: run this here, then open
+      the link `openai4s url` prints on the server
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
     from openai4s.cli.lang import phrases
 
@@ -4064,24 +4085,48 @@ def build_parser() -> argparse.ArgumentParser:
         prog="openai4s",
     )
 
-    ps = sub.add_parser("serve", help="start the daemon")
-    ps.add_argument("--host", help="listen host (default: OPENAI4S_HOST or 127.0.0.1)")
+    ps = sub.add_parser(
+        "serve",
+        help="start the daemon",
+        description=_SERVE_DESCRIPTION,
+        epilog=_SERVE_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ps.add_argument(
+        "--host",
+        metavar="ADDRESS",
+        help="the address to listen on (default: OPENAI4S_HOST, else "
+        "127.0.0.1: this machine only). Keep the default; to use OpenAI4S from "
+        "another computer, forward the port over SSH (see the examples). "
+        "Risk: 0.0.0.0 or a network address lets anyone who can reach this "
+        "machine try to sign in, and the access token is then the only lock "
+        "(docs/security.md).",
+    )
     ps.add_argument(
         "--port",
         type=_tcp_port,
-        help="listen port (default: OPENAI4S_PORT or 8760)",
+        help="the port to listen on (default: OPENAI4S_PORT, else 8760). "
+        "Change it when 8760 is taken, or to run a second instance beside the "
+        "first -- give that one its own data directory too, or both use the "
+        "same sessions and settings. Ports below 1024 need root; do not run "
+        "OpenAI4S as root.",
     )
     ps.add_argument(
         "--no-open",
         "--no-browser",
         dest="no_open",
         action="store_true",
-        help="don't open a browser",
+        help="do not open a browser tab (OPENAI4S_NO_OPEN=1 does the same). "
+        "Use it on a server, over SSH or in a script; print the sign-in link "
+        "later with `openai4s url`. No risk.",
     )
     ps.add_argument(
         "--detached",
         action="store_true",
-        help="run in the background (Linux/macOS, including WSL2)",
+        help="start in the background and return once the daemon answers "
+        "(Linux/macOS, including WSL2). Its output goes to "
+        "<data dir>/logs/app.out and `openai4s stop` ends it. It is not "
+        "restarted after a crash or a reboot.",
     )
     ps.set_defaults(fn=cmd_serve)
     pstatus = sub.add_parser("status", help="check daemon status")
