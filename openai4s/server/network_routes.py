@@ -10,6 +10,11 @@ fields its body names and answers with the same object as the GET.
   would change the mode is refused with ``409 egress_mode_env_locked`` rather
   than saved and silently overridden, and the GET says where the mode comes
   from (``source``: ``env`` / ``setting`` / ``default``).
+* ``categories`` (G-87): the allowlist categories, each switched on or off by
+  id (``{"categories": {"literature": false}}``), reported with their host
+  lists; an unknown id or a non-boolean is ``400 invalid_egress_categories``.
+  Under the default mode ``ask`` a page or download outside the enabled
+  categories raises the domain approval card.
 * ``proxy_url`` / ``conda_channel_alias`` / ``pypi_index_url`` (G-26): what
   package installs and environment builds use (``openai4s.network_prefs``),
   reported under ``install`` with ``env_overrides`` naming a server variable
@@ -49,9 +54,32 @@ def settings_body(store: Any) -> dict[str, Any]:
 
     return {
         "egress": egress.egress_mode_state(),
+        "categories": egress.category_state(),
         "install": network_prefs.state(store),
         "contact": network_prefs.contact_state(store),
     }
+
+
+def _categories(body: dict[str, Any]) -> dict[str, bool]:
+    """The validated category switches a PUT asks for (``{}`` when none)."""
+
+    if "categories" not in body:
+        return {}
+    requested = body.get("categories")
+    if not isinstance(requested, dict) or not all(
+        isinstance(key, str)
+        and key in egress.EGRESS_CATEGORY_IDS
+        and isinstance(value, bool)
+        for key, value in requested.items()
+    ):
+        raise GatewayError(
+            400,
+            "categories must map category ids ("
+            + ", ".join(egress.EGRESS_CATEGORY_IDS)
+            + ") to true or false",
+            "invalid_egress_categories",
+        )
+    return dict(requested)
 
 
 def _egress_mode(body: dict[str, Any]) -> str | None:
@@ -82,12 +110,15 @@ def _apply(store: Any, body: dict[str, Any]) -> None:
     """Validate every field the body names, then write them all (or none)."""
 
     mode = _egress_mode(body)
+    switches = _categories(body)
     try:
         staged = network_prefs.validate(body)
     except network_prefs.NetworkPrefError as exc:
         raise GatewayError(400, str(exc), exc.code) from exc
     if mode is not None:
         egress.set_stored_egress_mode(store, mode)
+    for category, enabled in switches.items():
+        egress.set_category_enabled(store, category, enabled)
     network_prefs.save(store, staged)
 
 

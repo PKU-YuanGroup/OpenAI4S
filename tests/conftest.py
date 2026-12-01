@@ -124,6 +124,10 @@ os.environ["OPENAI4S_UNATTENDED_APPROVAL"] = "deny"
 os.environ["OPENAI4S_NOTEBOOK_REPL"] = "0"
 os.environ["OPENAI4S_ALLOW_PRIVATE_FETCH"] = "0"
 os.environ["OPENAI4S_ALLOW_FAKE_IP_DNS"] = "0"
+# G-87 made the category allowlist (`ask`) the product default. The suite was
+# written against `off`, so it pins `off` and tests of the new default set or
+# delete the variable themselves; the meaning of every other test is unchanged.
+os.environ["OPENAI4S_EGRESS"] = "off"
 # Keep the suite out of the developer's real login keychain, for the same
 # reason ~/.openai4s is redirected below. Left on `auto`, every Store that
 # touched a credential would write to it — and the broker's resolution
@@ -433,6 +437,8 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI4S_UNATTENDED_APPROVAL", "deny")
     monkeypatch.setenv("OPENAI4S_NOTEBOOK_REPL", "0")
     monkeypatch.setenv("OPENAI4S_ALLOW_PRIVATE_FETCH", "0")
+    # Re-applied per test — see the module-level default (G-87).
+    monkeypatch.setenv("OPENAI4S_EGRESS", "off")
     # Never the developer's real keychain — see the module-level default.
     monkeypatch.setenv("OPENAI4S_SECRET_STORE", "plaintext")
     # Never the developer's real Ark CLI — see the module-level default.

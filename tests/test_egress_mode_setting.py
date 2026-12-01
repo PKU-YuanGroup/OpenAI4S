@@ -105,7 +105,7 @@ def test_the_route_reads_and_switches_the_mode(tmp_path, monkeypatch):
     runner, handler = _setup(tmp_path)
     code, body = _call(handler, "GET", "/network/settings")
     assert code == 200
-    assert body["egress"]["mode"] == "off"
+    assert body["egress"]["mode"] == egress.DEFAULT_EGRESS_MODE
     assert body["egress"]["source"] == "default"
     assert body["egress"]["modes"] == list(egress.EGRESS_MODES)
 

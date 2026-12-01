@@ -902,3 +902,26 @@ describe("G-27: the install card says what it touches and how to undo it", () =>
     expect(body.join("\n")).not.toContain("/app/.venv");
   });
 });
+
+describe("G-87: the domain card a fetch outside the categories raises", () => {
+  it("shows the whole address and why it asks, without an agent-reason label", () => {
+    renderPermissionCard({
+      decision_id: "d-g87",
+      frame_id: "f-1",
+      tool: "request_network_access",
+      kind: "fetch",
+      title: "Reading example.org",
+      target: "example.org",
+      input: { url: "https://example.org/data.json" },
+      scopes: ["once", "conversation", "project", "global"],
+      suggested_patterns: ["example.org", "*"],
+    });
+    const node = card().card;
+    expect(node.querySelector(".perm-detail")!.textContent).toBe("https://example.org/data.json");
+    const lines = node.children.filter((c) => c.classes.has("perm-ctx")).map((c) => c.textContent);
+    expect(lines).toEqual([
+      "example.org is outside the allowlist categories switched on in Settings → Network. Allowing it here does not switch a category on; a wider scope remembers this host only.",
+    ]);
+    expect(lines.join("\n")).not.toContain("supplied by the agent");
+  });
+});

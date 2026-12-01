@@ -36,7 +36,9 @@ vi.mock("../../features/customize/host", async (importOriginal) => ({
 }));
 
 import {
+  CategoryToggle,
   ContactEmailSetting,
+  EgressModeSetting,
   InstallSourcesSetting,
   readNetworkSettings,
   type NetworkSettings,
@@ -227,5 +229,74 @@ describe("G-96: contact email", () => {
     const tree = renderContact(withContact("pi@example.org"), true);
     expect(tree.find((node) => node.type === "input")!.props!.disabled).toBe(true);
     expect(tree.find((node) => node.props?.["data-action"] === "network-contact-save")).toBeUndefined();
+  });
+});
+
+describe("G-87: allowlist categories and the ask mode", () => {
+  const withCategories = (enabled: boolean) =>
+    readNetworkSettings({
+      egress: { mode: "ask", source: "default", env_value: null, modes: ["off", "ask", "allowlist"] },
+      categories: [
+        { id: "ncbi", name: "NCBI / NIH", enabled, domains: ["ncbi.nlm.nih.gov"] },
+        { name: "no id" },
+      ],
+    })!;
+
+  function renderToggle(state: NetworkSettings, readOnly = false): Node {
+    hookCursor = 0;
+    return CategoryToggle({
+      category: state.categories[0]!,
+      label: "NCBI / NIH",
+      readOnly,
+      onSaved: (next) => (saved = next),
+    }) as Node;
+  }
+
+  it("reads the categories with their hosts, dropping one without an id", () => {
+    const parsed = withCategories(true);
+    expect(parsed.categories).toEqual([
+      { id: "ncbi", name: "NCBI / NIH", enabled: true, domains: ["ncbi.nlm.nih.gov"] },
+    ]);
+  });
+
+  it("a switch writes only its own category", async () => {
+    mocks.fetch.mockImplementation(() =>
+      Promise.resolve(
+        response({
+          egress: { mode: "ask", source: "default", modes: ["off", "ask", "allowlist"] },
+          categories: [{ id: "ncbi", name: "NCBI / NIH", enabled: false, domains: [] }],
+        }),
+      ),
+    );
+    const toggle = renderToggle(withCategories(true));
+    expect(toggle.props!.on).toBe(true);
+    expect(toggle.props!.label).toBe("NCBI / NIH");
+    (toggle.props!.onClick as () => void)();
+    await settle();
+    expect(JSON.parse(String((mocks.fetch.mock.calls[0]![1] as RequestInit).body))).toEqual({
+      categories: { ncbi: false },
+    });
+    expect(saved!.categories[0]!.enabled).toBe(false);
+    expect(mocks.hint).toHaveBeenCalledWith("NCBI / NIH: off");
+  });
+
+  it("is locked for a team member and writes nothing", async () => {
+    const toggle = renderToggle(withCategories(true), true);
+    expect(toggle.props!.disabled).toBe(true);
+    (toggle.props!.onClick as () => void)();
+    await settle();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("names the ask mode and says what it does", () => {
+    hookCursor = 0;
+    const tree = walk(
+      EgressModeSetting({ state: withCategories(true).egress, readOnly: false, onSaved: () => undefined }),
+    );
+    const page = tree.map((node) => text(node.props?.children)).join("\n");
+    expect(page).toContain("Ask outside the lists (default)");
+    expect(page).toContain("an unattended run is refused");
+    const labels = tree.filter((node) => node.type === "button").map((node) => text(node.props?.children));
+    expect(labels).toEqual(["Off", "Ask outside the lists", "Allowlist only"]);
   });
 });

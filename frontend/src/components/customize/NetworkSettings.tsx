@@ -4,7 +4,7 @@ import { copyLookup } from "../../i18n/copy";
 import { api, apiErrorText } from "../../features/customize/api";
 import { asList, asRecord, asString, hint } from "../../features/customize/host";
 import { roleT } from "../../features/customize/roles";
-import { ActionStatus, type ActionNote } from "./ui";
+import { ActionStatus, Toggle, type ActionNote } from "./ui";
 
 /**
  * Settings -> Network values that change while the daemon runs
@@ -15,8 +15,14 @@ export const netT = copyLookup({
   zh: {
     "egress.name": "出网白名单",
     "egress.mode.off": "关闭",
+    "egress.mode.ask": "白名单外询问",
     "egress.mode.allowlist": "仅白名单",
     "egress.desc.off": "关闭：应用联网不受下列分组限制。",
+    "egress.desc.ask":
+      "白名单外询问（默认）：智能体读取网页或下载文件时，域名不在下面已开启的分类里就先弹出审批卡；无人值守的运行会被拒绝。不阻止任何请求，也不影响单元运行。",
+    "category.on": "{0}：已开启",
+    "category.off": "{0}：已关闭",
+    "category.failed": "没有保存这个分类：{0}",
     "egress.desc.allowlist":
       "仅白名单：应用联网只能访问下列分组里的域名和你批准过的域名，访问其他域名会弹出审批卡；新的单元还要求内核沙盒能阻止直接联网。",
     "egress.env": "由服务器上的 OPENAI4S_EGRESS={0} 决定，它优先于这一页。要在这里选择，请去掉这个变量并重启服务器。",
@@ -44,8 +50,14 @@ export const netT = copyLookup({
   en: {
     "egress.name": "Outbound allowlist",
     "egress.mode.off": "Off",
+    "egress.mode.ask": "Ask outside the lists",
     "egress.mode.allowlist": "Allowlist only",
     "egress.desc.off": "Off: app networking is not limited to the groups below.",
+    "egress.desc.ask":
+      "Ask outside the lists (default): before the agent reads a page or downloads a file from a host that is not in a category switched on below, an approval card asks you; an unattended run is refused. Nothing is blocked outright and cells are not affected.",
+    "category.on": "{0}: on",
+    "category.off": "{0}: off",
+    "category.failed": "The category was not saved: {0}",
     "egress.desc.allowlist":
       "Allowlist only: app networking reaches only the domains in the groups below and the ones you approved; any other domain asks you on an approval card, and a new cell also needs a kernel sandbox that blocks direct network.",
     "egress.env":
@@ -95,8 +107,28 @@ export type InstallState = {
 /** G-96: the contact email and the hosts it is sent to. */
 export type ContactState = { email: string; recipients: string[] };
 
+/** G-87: one allowlist category and whether it is switched on. */
+export type CategoryState = { id: string; name: string; enabled: boolean; domains: string[] };
+
 /** The whole `GET /network/settings` body, as the page uses it. */
-export type NetworkSettings = { egress: EgressState; install: InstallState; contact: ContactState };
+export type NetworkSettings = {
+  egress: EgressState;
+  categories: CategoryState[];
+  install: InstallState;
+  contact: ContactState;
+};
+
+function readCategories(raw: unknown): CategoryState[] {
+  return asList(raw)
+    .map((item) => asRecord(item))
+    .filter((item) => typeof item.id === "string" && item.id)
+    .map((item) => ({
+      id: String(item.id),
+      name: asString(item.name) || String(item.id),
+      enabled: item.enabled !== false,
+      domains: asList(item.domains).map((host) => String(host)),
+    }));
+}
 
 function readInstall(raw: unknown): InstallState {
   const rec = asRecord(raw);
@@ -123,6 +155,7 @@ export function readNetworkSettings(body: unknown): NetworkSettings | null {
       envValue: typeof egress.env_value === "string" && egress.env_value ? egress.env_value : null,
       modes: modes.length ? modes : ["off", "allowlist"],
     },
+    categories: readCategories(asRecord(body).categories),
     install: readInstall(asRecord(body).install),
     contact: {
       email: asString(asRecord(asRecord(body).contact).email),
@@ -394,5 +427,47 @@ export function ContactEmailSetting({
         <ActionStatus note={note} />
       </div>
     </div>
+  );
+}
+
+/**
+ * G-87: the switch on one allowlist category row. Nothing renders until the
+ * runtime settings are read (an older daemon has no categories).
+ */
+export function CategoryToggle({
+  category,
+  label,
+  readOnly,
+  onSaved,
+}: {
+  category: CategoryState | null;
+  label: string;
+  readOnly: boolean;
+  onSaved: (next: NetworkSettings) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  if (!category) return null;
+  const flip = async (): Promise<void> => {
+    if (readOnly || busy) return;
+    const next = !category.enabled;
+    setBusy(true);
+    try {
+      const saved = await putSettings({ categories: { [category.id]: next } });
+      onSaved(saved);
+      hint(netT(next ? "category.on" : "category.off", label));
+    } catch (error) {
+      hint(netT("category.failed", apiErrorText(error)), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Toggle
+      on={category.enabled}
+      label={label}
+      disabled={readOnly || busy}
+      title={readOnly ? roleT("role.adminOnly") : undefined}
+      onClick={() => void flip()}
+    />
   );
 }

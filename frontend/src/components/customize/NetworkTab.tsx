@@ -16,6 +16,7 @@ import { DoubaoSearchCard } from "./vendors/doubao";
 import { OllamaWebCard } from "./vendors/ollama";
 import { SearchEngines } from "./SearchEngines";
 import {
+  CategoryToggle,
   ContactEmailSetting,
   EgressModeSetting,
   InstallSourcesSetting,
@@ -39,12 +40,14 @@ const nt = copyLookup({
       "另外，加载带联网清单的技能（如 literature-review）会把那个会话进一步限定到技能声明的域名，可在「技能」页查看。",
     "allowlist.granted": "已批准的域名：{0}",
     "allowlist.more": "还有 {0} 个",
-    "group.Scientific databases": "科学数据库",
     "group.Literature & preprints": "文献与预印本",
     "group.Package indexes": "软件包索引",
-    "group.Data repositories": "数据仓库",
     "group.Professional datasets": "专业数据集",
     "group.Web search": "网页搜索",
+    "group.NCBI / NIH": "NCBI / NIH",
+    "group.Genomics": "基因组学",
+    "group.Proteomics & structures": "蛋白质组学与结构",
+    "group.Clinical & pharmacology": "临床与药理",
   },
   en: {
     "network.desc":
@@ -215,11 +218,14 @@ export function NetworkTab() {
       {allow.groups.map((g, i) => {
         const domains = asList(g.domains).map((dm) => String(dm));
         const hidden = domains.length - GROUP_PILLS;
+        const name = allowlistGroupName(asString(g.name || g.label));
+        // G-87: each category is a switch, read from the runtime settings.
+        const category = settings?.categories.find((c) => c.id === asString(g.id)) || null;
         return (
-          <div class="cust-row" key={i}>
+          <div class="cust-row" key={i} data-egress-category={asString(g.id)}>
             <div class="info">
               <div class="nm">
-                <span>{allowlistGroupName(asString(g.name || g.label))}</span>
+                <span>{name}</span>
               </div>
               <div class="ds" title={domains.join(", ")}>
                 {domains.slice(0, GROUP_PILLS).map((dm) => (
@@ -228,6 +234,7 @@ export function NetworkTab() {
                 {hidden > 0 ? <Pill>{nt("allowlist.more", hidden)}</Pill> : null}
               </div>
             </div>
+            <CategoryToggle category={category} label={name} readOnly={readOnly} onSaved={setSettings} />
           </div>
         );
       })}

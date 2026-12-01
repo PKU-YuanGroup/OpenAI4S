@@ -94,6 +94,11 @@ export function permActionLine(m: PermEvent): { mono: boolean; text: string } {
   if (tool === "web_fetch" || tool === "web_download") {
     return { mono: true, text: String(inp.url || m.target || "") };
   }
+  // G-87: a domain card raised by a fetch outside the allowlist categories
+  // carries the fetch's own input, so it shows the whole address too.
+  if (tool === "request_network_access") {
+    return { mono: true, text: String(inp.url || inp.domain || m.target || "") };
+  }
   if (tool === "web_search" || tool === SEARCH_FALLBACK) {
     return { mono: false, text: "“" + String(inp.query || m.target || "") + "”" };
   }
@@ -227,6 +232,8 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     details: "Details",
     networkReason: "“{0}”",
     agentSupplied: "Reason supplied by the agent, not checked by OpenAI4S.",
+    networkOutside:
+      "{0} is outside the allowlist categories switched on in {1}. Allowing it here does not switch a category on; a wider scope remembers this host only.",
   },
   zh: {
     downloadTo: "保存到工作区：{0}",
@@ -260,6 +267,7 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     details: "详情",
     networkReason: "“{0}”",
     agentSupplied: "以上理由由智能体提供，OpenAI4S 未核实。",
+    networkOutside: "{0} 不在 {1} 中已开启的白名单分类里。在这里允许不会开启任何分类；选择更大的范围只会记住这个域名。",
   },
 };
 
@@ -339,6 +347,11 @@ export function permContext(m: PermEvent): {
     if (reason) {
       lines.push(ctx("networkReason", reason.length > 600 ? reason.slice(0, 600) + "…" : reason));
       lines.push(ctx("agentSupplied"));
+    }
+    // G-87: raised by the fetch itself (no reason of the agent's), because the
+    // host is outside the allowlist categories that are switched on.
+    if (!reason && inp.url) {
+      lines.push(ctx("networkOutside", String(m.target || ""), t("common.settings") + " → " + custTabLabel("network")));
     }
   } else if (m.tool === "env_use") {
     // SCI-21: the reason the model gave for the switch, in its own words.
