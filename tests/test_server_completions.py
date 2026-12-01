@@ -335,7 +335,10 @@ def test_completion_message_has_bounded_json_fallback_and_completion_fallback():
     rendered = completion_message(
         {"output": {"metrics": {"accuracy": 0.93}}}, language="en"
     )
-    assert "Metrics:\n- accuracy: 0.93" in rendered
+    # G-104: metrics are a two-column table.
+    assert (
+        "Metrics:\n\n| Metric | Value |\n| --- | --- |\n| accuracy | 0.93 |" in rendered
+    )
 
     assert (
         completion_message(None, language="zh", require_fallback=True) == "任务已完成。"
@@ -358,7 +361,7 @@ def test_completion_message_renders_scientific_public_fields_as_sections():
 
     assert rendered.startswith("Compared the measured variants.")
     assert "Key findings:\n- Variant A scored highest" in rendered
-    assert "Metrics:\n- accuracy: 0.93" in rendered
+    assert "| accuracy | 0.93 |\n| n | 120 |" in rendered
     assert "Limitations:\n- Single assay batch" in rendered
     assert '"findings"' not in rendered
 
@@ -1028,8 +1031,9 @@ def test_the_summary_separates_deliverables_and_reads_metrics_plainly():
     assert "survival_lib.py" not in deliverables
     assert "Working files (scripts, logs, input copies; 2):" in text
     assert "[survival_lib.py](" in text and "[project-inputs/cohort.csv](" in text
-    assert "- cox tmb HR low: 0.427123" in text
-    assert "- n: 120" in text
+    # G-104: read plainly, in a two-column table.
+    assert "| cox tmb HR low | 0.427123 |" in text
+    assert "| n | 120 |" in text
 
     zh = completion_message(
         {"output": {"summary": "完成"}}, artifacts[2:], language="zh"
@@ -1058,17 +1062,18 @@ def test_metrics_show_the_values_the_agent_submitted():
     )
     body = text.split("Metrics:\n", 1)[1]
 
+    # G-104: one table row per metric.
     for shown in (
         # The unit is set apart from the name.
-        "- peptide avg MW (Da): 1019.14",
-        "welch t: -4.6602",
-        "welch df: 7.6113",
-        "ci95 low: -1.8591",
-        "p value: 0.001853",
-        "tiny: 1.853e-07",
-        "noise: 0.3\n",
-        "unrounded: -4.660219\n",
-        "- n: 9",
+        "| peptide avg MW (Da) | 1019.14 |",
+        "| welch t | -4.6602 |",
+        "| welch df | 7.6113 |",
+        "| ci95 low | -1.8591 |",
+        "| p value | 0.001853 |",
+        "| tiny | 1.853e-07 |",
+        "| noise | 0.3 |",
+        "| unrounded | -4.660219 |",
+        "| n | 9 |",
     ):
         assert shown in body, shown
     readable = completion_message(
@@ -1079,9 +1084,9 @@ def test_metrics_show_the_values_the_agent_submitted():
             }
         }
     )
-    assert "- dose (µM): 5" in readable
-    assert "- width (µm): 2" in readable
-    assert "- yield (%): 41.5" in readable
+    assert "| dose (µM) | 5 |" in readable
+    assert "| width (µm) | 2 |" in readable
+    assert "| yield (%) | 41.5 |" in readable
 
 
 def test_unfinished_turns_are_counted_back_to_the_last_finished_one():

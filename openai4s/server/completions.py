@@ -745,6 +745,10 @@ def completion_message(
     if summary and not _summary_already_visible(output, summary, previous):
         parts.append(summary)
 
+    # G-104: an answer the model organised itself (paragraphs, headings, a
+    # table) is the answer; the structured fields only add what it left out.
+    organised = has_markdown_structure(summary)
+    summary_said = _content_tokens(summary) if organised else set()
     structured = False
     for heading_en, heading_zh, keys in (
         ("Key findings:", "关键发现：", _FINDING_KEYS),
@@ -752,10 +756,19 @@ def completion_message(
         ("Limitations:", "限制与局限：", _LIMITATION_KEYS),
     ):
         value = _first_value(output, keys)
-        body = _structured_body(value)
+        if organised and isinstance(value, (list, tuple)):
+            value = [
+                item
+                for item in value
+                if not _already_said(_compact_value(item), summary_said)
+            ]
+        # G-104: metrics are a two-column table (never folded, owner rule).
+        table = keys is _METRIC_KEYS and isinstance(value, dict)
+        body = _metrics_table(value, zh) if table else _structured_body(value)
         structured = structured or bool(body)
         if body and _normalized(body) not in previous:
-            parts.append((heading_zh if zh else heading_en) + "\n" + body)
+            heading = heading_zh if zh else heading_en
+            parts.append(heading + ("\n\n" if table else "\n") + body)
 
     if not parts:
         fallback = _fallback_output_text(output)
@@ -833,7 +846,7 @@ def completion_message(
         and not structured
         and not artifact_lines
         and sum(len(item) for item in fresh_bullets) <= len(summary)
-    )
+    ) or organised
     if fresh_bullets and not direct:
         heading = "完成内容：" if zh else "Completed work:"
         parts.insert(
@@ -960,6 +973,33 @@ def _first_value(output: Any, keys: tuple[str, ...]) -> Any:
         if value not in (None, "", [], {}):
             return value
     return None
+
+
+_MARKDOWN_BLOCK = re.compile(r"^\s*(?:#{1,6}\s|\|.*\||[-*+]\s|\d+[.)]\s|>\s)", re.M)
+
+
+def has_markdown_structure(text: str) -> bool:
+    """Whether ``text`` is organised Markdown: headings, lists, a table, a
+    quote or more than one paragraph -- not one block of prose."""
+
+    value = str(text or "").strip()
+    return bool(value) and ("\n\n" in value or bool(_MARKDOWN_BLOCK.search(value)))
+
+
+def _metrics_table(value: dict, zh: bool) -> str:
+    """G-104: metrics as a two-column Markdown table, values as submitted."""
+
+    def cell(text: str) -> str:
+        return " ".join(str(text).split()).replace("|", "/")
+
+    rows = [
+        f"| {cell(_readable_key(str(key))[:120])} | {cell(_compact_value(item))} |"
+        for key, item in list(value.items())[:20]
+    ]
+    if not rows:
+        return ""
+    head = "| 指标 | 数值 |" if zh else "| Metric | Value |"
+    return "\n".join([head, "| --- | --- |", *rows])[:4000]
 
 
 def _structured_body(value: Any) -> str:

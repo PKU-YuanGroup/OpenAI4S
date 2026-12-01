@@ -182,7 +182,11 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "minLength": 1,
             "maxLength": 4_000,
             "description": (
-                "The answer, grounded in work that actually completed. Shown "
+                "The answer, grounded in work that actually completed. Its "
+                "first sentence states the conclusion (e.g. '3 of 8 compounds "
+                "are reliable, 3 usable with caveats, 2 undetermined'). "
+                "Markdown is rendered: short paragraphs, sections named for "
+                "their content, and a table for per-item results. Shown "
                 "only when this reply has no text of its own: when the reply "
                 "text already answers, the user reads that text, so never "
                 "recap, restate or describe the reply here."
@@ -368,7 +372,9 @@ def finalize_response_tool_spec() -> ToolSpec:
             "Finish the current response with a structured, evidence-grounded "
             "completion. Call this only when it is the sole tool call in the "
             "assistant turn. It does not replace host.submit_output for a "
-            "Python scientific cell."
+            "Python scientific cell. Lead with the conclusion in one "
+            "sentence; put per-item results in a Markdown table; numeric "
+            "metrics are shown as a table."
         ),
         input_schema=finalize_response_schema(),
         strict=False,

@@ -186,7 +186,20 @@ def _prose(text: str) -> str:
             )
             items.clear()
 
-    for line in text.splitlines():
+    lines = text.splitlines()
+    skip = 0
+    for index, line in enumerate(lines):
+        if skip:
+            skip -= 1
+            continue
+        table = _table_at(lines, index) if fence is None else None
+        if table is not None:
+            # G-104: a final answer's metrics and per-item results are tables.
+            flush()
+            html, used = table
+            blocks.append(html)
+            skip = used - 1
+            continue
         if fence is not None:
             if _FENCE.match(line):
                 blocks.append("<pre><code>" + _esc("\n".join(fence)) + "</code></pre>")
@@ -217,6 +230,43 @@ def _prose(text: str) -> str:
         blocks.append("<pre><code>" + _esc("\n".join(fence)) + "</code></pre>")
     flush()
     return "".join(blocks)
+
+
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def _table_at(lines: list[str], index: int) -> tuple[str, int] | None:
+    """A Markdown table starting at ``lines[index]``: ``(html, lines used)``."""
+
+    head = lines[index]
+    if "|" not in head or index + 1 >= len(lines):
+        return None
+    if not _TABLE_RULE.match(lines[index + 1]) or "|" not in lines[index + 1]:
+        return None
+
+    def cells(row: str) -> list[str]:
+        return [c.strip() for c in row.strip().strip("|").split("|")]
+
+    columns = cells(head)
+    html = [
+        "<table><tr>" + "".join(f"<th>{_inline(c)}</th>" for c in columns) + "</tr>"
+    ]
+    used = 2
+    for row in lines[index + 2 :]:
+        if "|" not in row or not row.strip():
+            break
+        values = cells(row)
+        html.append(
+            "<tr>"
+            + "".join(
+                f"<td>{_inline(values[i] if i < len(values) else '')}</td>"
+                for i in range(len(columns))
+            )
+            + "</tr>"
+        )
+        used += 1
+    html.append("</table>")
+    return "".join(html), used
 
 
 def _size(value: Any) -> str:
