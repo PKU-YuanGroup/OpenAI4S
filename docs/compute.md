@@ -237,7 +237,7 @@ You don't have to hand-configure model services. Register an SSH GPU host in **S
 | env var | for |
 |---|---|
 | `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | Modal (`byoc:modal`). Saved the same way in **Settings → Compute**; a value in the daemon's environment wins. There is no connection test: Modal's API is not a single authenticated HTTP read. |
-| `NVIDIA_API_KEY` / `NGC_API_KEY` | NVIDIA NIM (`hosted` / `self_hosted`). Either can instead be saved in **Settings → Compute**, through the credentials broker (keychain or environment injection, never returned to the browser), with a connection test that reads NVIDIA's model list once with the key; a value in the daemon's environment wins over a saved one. The test has not been run against the live service from the offline suite. |
+| `NVIDIA_API_KEY` / `NGC_API_KEY` | NVIDIA NIM (`hosted` / `self_hosted`). Either can instead be saved in **Settings → Compute**, through the credentials broker (keychain or environment injection, never returned to the browser), with a connection test; a value in the daemon's environment wins over a saved one. The test reads NVIDIA's public model list without the key, then sends the key on a one-token chat request, which the service refuses with 403 when it does not know the key (a valid key spends one token). It used to judge the key on the model list, which NVIDIA serves to anyone, so every string read as connected; a made-up key is now refused by the live service. The offline suite injects the transport and never calls out. |
 | `OPENAI4S_FOLD_SSH` · `OPENAI4S_FOLD_SCRIPT` · `OPENAI4S_FOLD_JOBS_DIR` | `host.fold` over SSH |
 | `OPENAI4S_ESM_JOBS_DIR` | `host.score_mutations` scratch dir |
 

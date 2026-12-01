@@ -16,13 +16,17 @@ row unless the operator chose ``OPENAI4S_SECRET_STORE=plaintext``).
 * Only names a provider declares can be saved, so the route cannot be used
   to plant an arbitrary setting.
 
-``connectivity_test`` asks the provider's API one authenticated read, through
-the egress check, and reports the HTTP status. Tests inject the opener; the
-offline suite never reaches the network.
+``connectivity_test`` asks the provider's API one request the service really
+authenticates, through the egress check, and reports the HTTP status. It used
+to read the model list, which NVIDIA serves to anyone: a made-up key answered
+200 and the button said "Connected". The list is now read without the key,
+only to learn a model to ask, and the key is judged on a one-token chat
+request. Tests inject the opener; the offline suite never reaches the network.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import urllib.error
@@ -34,11 +38,21 @@ SCOPE = "compute"
 MAX_SECRET_CHARS = 4096
 _NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 
-#: provider id -> (URL of one authenticated read, the secret it sends).
+#: provider id -> (base URL of its OpenAI-compatible API, the secret it sends).
 CONNECTIVITY_TESTS: dict[str, tuple[str, str]] = {
-    "nvidia": ("https://integrate.api.nvidia.com/v1/models", "NVIDIA_API_KEY"),
+    "nvidia": ("https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY"),
 }
 TEST_TIMEOUT_S = 10
+#: How many listed models the test asks before it gives up. A listed model can
+#: be retired (404/410) or take no chat request (400/422); the next one is tried.
+TEST_MODEL_TRIES = 4
+#: Listed ids that are not chat models: asked last, so the first request is
+#: usually the one that answers.
+_NOT_CHAT = re.compile(
+    r"embed|clip|guard|safety|detector|rerank|retriev|translate|pii|calibration"
+    r"|video|riva|ocr|parse|tts|asr|audio",
+    re.IGNORECASE,
+)
 
 
 class CredentialError(ValueError):
@@ -144,6 +158,21 @@ def save(store: Any, names: list[str], name: Any, value: Any) -> None:
 Opener = Callable[..., Any]
 
 
+def _candidates(body: bytes) -> list[str]:
+    """Model ids from an OpenAI-style list, likely chat models first."""
+
+    try:
+        rows = json.loads(body.decode("utf-8", "replace")).get("data")
+    except (ValueError, AttributeError):
+        return []
+    ids = [
+        row["id"]
+        for row in rows or []
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+    ]
+    return sorted(ids, key=lambda model: bool(_NOT_CHAT.search(model)))
+
+
 def connectivity_test(
     provider_id: str,
     store: Any,
@@ -151,7 +180,13 @@ def connectivity_test(
     environ: Mapping[str, str] | None = None,
     opener: Opener | None = None,
 ) -> dict[str, Any]:
-    """One authenticated read against the provider's API; never the value."""
+    """Ask the provider's API whether it accepts the key; never the value.
+
+    Two steps. The model list is public, so it is read without the key and
+    says only that the service is reachable and which models exist. The key
+    is then sent on a one-token chat request, which the service refuses with
+    401/403 when it does not know the key. A valid key spends one token.
+    """
 
     spec = CONNECTIVITY_TESTS.get(str(provider_id))
     if spec is None:
@@ -160,28 +195,28 @@ def connectivity_test(
             "code": "no_test",
             "detail": "this provider has no connection test",
         }
-    url, name = spec
+    base, name = spec
     value, source = resolve(store, name, environ)
     if not value:
         return {"ok": False, "code": "not_configured", "secret": name}
     from openai4s import egress
 
     try:
-        egress.check_url(url)
+        egress.check_url(base + "/models")
     except Exception as exc:  # noqa: BLE001 - EgressBlocked and friends
         return {"ok": False, "code": "egress_blocked", "detail": str(exc)}
-    request = urllib.request.Request(
-        url,
-        headers={"Authorization": "Bearer " + value, "Accept": "application/json"},
-        method="GET",
-    )
     open_url = opener or urllib.request.urlopen
-    try:
-        with open_url(request, timeout=TEST_TIMEOUT_S) as response:
-            status = int(getattr(response, "status", 200) or 200)
-    except urllib.error.HTTPError as exc:
-        status = int(exc.code)
-    except (OSError, ValueError) as exc:
+
+    def ask(request: urllib.request.Request) -> tuple[int, bytes]:
+        try:
+            with open_url(request, timeout=TEST_TIMEOUT_S) as response:
+                status = int(getattr(response, "status", 200) or 200)
+                read = getattr(response, "read", None)
+                return status, (read() if callable(read) else b"")
+        except urllib.error.HTTPError as exc:
+            return int(exc.code), b""
+
+    def unreachable(exc: BaseException) -> dict[str, Any]:
         reason = getattr(exc, "reason", None) or exc
         return {
             "ok": False,
@@ -189,14 +224,53 @@ def connectivity_test(
             "detail": str(reason).replace(value, "***")[:300],
             "source": source,
         }
-    if status in (401, 403):
-        return {"ok": False, "code": "key_refused", "status": status, "source": source}
-    return {
-        "ok": 200 <= status < 300,
-        "code": "ok" if 200 <= status < 300 else "http_error",
-        "status": status,
-        "source": source,
-    }
+
+    try:
+        status, body = ask(
+            urllib.request.Request(
+                base + "/models", headers={"Accept": "application/json"}, method="GET"
+            )
+        )
+    except (OSError, ValueError) as exc:
+        return unreachable(exc)
+    models = _candidates(body) if 200 <= status < 300 else []
+    if not models:
+        # Reachable, but nothing to ask: the key was never judged.
+        return {"ok": False, "code": "http_error", "status": status, "source": source}
+    for model in models[:TEST_MODEL_TRIES]:
+        payload = json.dumps(
+            {
+                "model": model,
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 1,
+            }
+        ).encode("utf-8")
+        request = urllib.request.Request(
+            base + "/chat/completions",
+            data=payload,
+            headers={
+                "Authorization": "Bearer " + value,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            status, _ = ask(request)
+        except (OSError, ValueError) as exc:
+            return unreachable(exc)
+        if status in (401, 403):
+            return {
+                "ok": False,
+                "code": "key_refused",
+                "status": status,
+                "source": source,
+            }
+        if 200 <= status < 300:
+            return {"ok": True, "code": "ok", "status": status, "source": source}
+        if status not in (400, 404, 410, 422):
+            break
+    return {"ok": False, "code": "http_error", "status": status, "source": source}
 
 
 __all__ = [
