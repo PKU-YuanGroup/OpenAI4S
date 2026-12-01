@@ -44,6 +44,7 @@ import { ExperimentsTab } from "./ExperimentsTab";
 import { DiagnosticsTab } from "./DiagnosticsTab";
 import { StorageTab } from "./StorageTab";
 import { UsageTab } from "./UsageTab";
+import { CredentialsTab } from "./CredentialsTab";
 import { UpdateCheck } from "./UpdateCheck";
 import { a11yT } from "../../features/chrome/a11y-copy";
 import "./customize.css";
@@ -82,6 +83,8 @@ function ActiveTab() {
       return <ModelsTab />;
     case "usage":
       return <UsageTab />;
+    case "credentials":
+      return <CredentialsTab />;
     case "storage":
       return <StorageTab />;
     case "experiments":

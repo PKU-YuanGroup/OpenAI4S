@@ -35,11 +35,12 @@ describe("F-19 tab state machine", () => {
       "memory",
       "models",
       "usage", // G-128
+      "credentials", // G-94
       "storage",
       "experiments",
       "diagnostics",
     ]);
-    expect([...OPERATOR_TABS]).toEqual(["storage", "experiments", "diagnostics"]);
+    expect([...OPERATOR_TABS]).toEqual(["credentials", "storage", "experiments", "diagnostics"]);
     expect(custTabLabel("storage")).not.toBe("cust.tab.storage");
     expect(custTabLabel("experiments")).not.toBe("cust.tab.experiments");
     expect(custTabLabel("diagnostics")).not.toBe("cust.tab.diagnostics");

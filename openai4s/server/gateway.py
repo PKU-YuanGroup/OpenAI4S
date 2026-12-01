@@ -118,6 +118,7 @@ from openai4s.server import (
     connector_catalog,
     connector_routes,
     contract,
+    credentials_routes,
     diagnostics_routes,
     env_provision_routes,
     example_routes,
@@ -18100,6 +18101,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # G-128: the personal Usage page.
             if usage_routes.handle(self, method, sub, q, store=store):
+                return
+            # G-94: one list of the stored credentials.
+            if credentials_routes.handle(self, method, sub, store=store, cfg=cfg):
                 return
             # One-click managed Python/R environments (G-16).
             if env_provision_routes.handle(self, method, sub, q, store=store, cfg=cfg):

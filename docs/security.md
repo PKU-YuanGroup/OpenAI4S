@@ -929,6 +929,21 @@ Still outstanding, and stated plainly rather than left implied:
   stored credential, and a keychain entry deleted out from under the app reports
   as "not configured" and must be re-entered.
 
+**Settings → Credentials (G-94)** lists every credential above in one place —
+its name, whether it is set and whether from a saved value or the server's
+environment, and the page that manages it — from
+`openai4s/credentials_inventory.py`, without moving or copying any of them and
+never with a value. It saves only the credentials that had no page (a GitHub
+token, a Semantic Scholar key, literature-access keys, custom entries), through
+the same broker under scope `credentials`. A saved-here key is used by the
+daemon alone: `host.web_fetch` to exactly the one HTTPS API host a key is for
+(`api.github.com`, `api.semanticscholar.org`, …) gets it as a request header,
+added per redirect hop only while the hop is still that host, so the key never
+enters a kernel, a cell's output, the model's context or a log. A custom entry
+is stored and listed only. The routes are an operator's (`403 admin_only` for a
+team member), and `tests/test_credentials_page.py` asserts on canary bytes that
+no response carries a saved value.
+
 What *is* enforced throughout is that credentials do not leave over the API:
 connector and model-profile responses are allowlist projections (`env_keys` /
 `has_api_key`, never the values), covered by canary regressions in

@@ -12,6 +12,7 @@ import { useOptimisticToggle, useTabRead } from "./hooks";
 import { markCustomizeLoaded } from "../../features/customize/load";
 import { roleT, settingsReadOnly } from "../../features/customize/roles";
 import { Hdr, Note, Pill, Toggle } from "./ui";
+import { CredentialsLink } from "./CredentialsTab";
 import { DoubaoSearchCard } from "./vendors/doubao";
 import { OllamaWebCard } from "./vendors/ollama";
 import { SearchEngines } from "./SearchEngines";
@@ -166,6 +167,7 @@ export function NetworkTab() {
           governs the app's own requests, the kernel sandbox governs code. */}
       {/* G-86: one sentence; the app-vs-kernel explanation is one click away. */}
       <Hdr title={t("cust.network.title")} sub={nt("network.sub")} />
+      <CredentialsLink />
       <LearnMore>{nt("network.desc")}</LearnMore>
       {readOnly ? (
         <div data-admin-only="">
