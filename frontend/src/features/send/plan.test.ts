@@ -319,3 +319,24 @@ describe("a step's one-line result (G-63)", () => {
     expect(ready.steps[0]).toMatchObject({ status: "completed", result: "FDR 0.049" });
   });
 });
+
+describe("the plan's scope and risks (G-66)", () => {
+  beforeEach(() => {
+    (fake.host as unknown as FakeNode).children = [];
+    currentId.value = "f-plan";
+  });
+
+  it("is a section under the steps, and absent when the plan has none", () => {
+    const p = { ...plan(["pending", "pending"]), scope_and_risks: "MC SE ~0.002 at 500 replicates." };
+    renderPlanCard(p, "draft");
+    const section = one(lastCard(), "pc-scope");
+    expect(one(section, "pc-scope-h").textContent).toBe("Scope and risks");
+    expect(one(section, "pc-scope-t").textContent).toBe("MC SE ~0.002 at 500 replicates.");
+    const card = lastCard();
+    const order = card.children.map((child) => child.className.split(" ")[0]);
+    expect(order.indexOf("pc-scope")).toBe(order.indexOf("pc-steps") + 1);
+
+    renderPlanCard(plan(["pending"]), "draft");
+    expect(byClass(lastCard(), "pc-scope")).toHaveLength(0);
+  });
+});

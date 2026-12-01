@@ -225,10 +225,16 @@ from openai4s.server.notebook_lineage import (
 
 # Keep the former gateway helper names as compatibility aliases; plan behavior
 # itself now lives together in PlanService.
-from openai4s.server.plans import PlanService
+from openai4s.server.plans import (
+    PlanService,
+)
 from openai4s.server.plans import extract_plan_json as _extract_plan_json
 from openai4s.server.plans import normalize_plan as _normalize_plan
-from openai4s.server.plans import plan_draft_instruction, plan_mode_request_text
+from openai4s.server.plans import (
+    plan_draft_instruction,
+    plan_draft_supplement,
+    plan_mode_request_text,
+)
 from openai4s.server.plans import public_plan as _plan_public
 from openai4s.server.plans import short_hash as _short_hash
 from openai4s.server.plans import slugify as _slugify
@@ -11633,7 +11639,9 @@ class SessionRunner:
                 # Skipped when the request already carries plan-mode text (the
                 # workbench prefix, the revision seed). Model input only, like
                 # the fragments above; the stored user row is unchanged.
-                plan_instruction = plan_draft_instruction(user_text)
+                plan_instruction = plan_draft_instruction(
+                    user_text
+                ) or plan_draft_supplement(user_text)
                 if plan_instruction:
                     resolved = resolved + "\n\n" + plan_instruction
             # attach the pinned figure(s) with the pin marker drawn on, so a

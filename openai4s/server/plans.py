@@ -45,14 +45,16 @@ PLAN_DRAFT_INSTRUCTIONS = {
         "2) Immediately followed by a ```json code block, strictly using the "
         "following structure:\n"
         '{"title":"Plan title","rationale":"One-sentence rationale",'
-        '"confidence":"high|medium|low","steps":[{"id":"s1","title":"Step '
+        '"confidence":"high|medium|low","scope_and_risks":"What the plan '
+        'covers and does not, and what limits its conclusions",'
+        '"steps":[{"id":"s1","title":"Step '
         'title","detail":"What this step does","deliverables":'
         '["intermediate-table.csv","figure.png"]}]}\n'
         "Each step must have a unique id, a clear title, a brief description, "
         "and a list of expected output filenames for that step; where "
         "reasonable, make each step yield a viewable intermediate result -- a "
         "table (.csv) or a figure (.png) -- as a deliverable. Wait for user "
-        "approval before executing."
+        "approval before executing.\n"
     ),
     "zh": (
         "[计划模式] 请先不要执行、不要调用任何工具。为上面的任务制定一个结构化执行"
@@ -60,13 +62,37 @@ PLAN_DRAFT_INSTRUCTIONS = {
         "1) 一段简短的方案说明（散文，说明你选择的目标/思路与分析主线）；\n"
         "2) 紧接着一个 ```json 代码块，严格使用如下结构：\n"
         '{"title":"计划标题","rationale":"一句话理由","confidence":'
-        '"high|medium|low","steps":[{"id":"s1","title":"步骤标题","detail":'
+        '"high|medium|low","scope_and_risks":"计划覆盖什么、不覆盖什么，以及限制结论的因素",'
+        '"steps":[{"id":"s1","title":"步骤标题","detail":'
         '"这一步做什么","deliverables":["中间结果.csv","图.png"]}]}\n'
         "每个步骤要有唯一 id、清晰标题、简要说明，以及该步预期产出的结果文件名列表；"
         "尽量让每一步都产出一个可查看的中间结果——一张表格（.csv）或一张图（.png）"
-        "作为 deliverable。等待用户批准后再执行。"
+        "作为 deliverable。等待用户批准后再执行。\n"
     ),
 }
+
+#: G-66: what every plan draft is asked for beyond the step list. The
+#: workbench's plan-mode prompt (`plan.prompt.*`) predates it and is
+#: dictionary text this module does not own, so a plan turn whose request
+#: already carries plan-mode text gets this supplement instead of the full
+#: instruction; the full instruction ends with it too.
+PLAN_DRAFT_SUPPLEMENT = {
+    "en": (
+        'Also put a "scope_and_risks" string in the JSON: what the plan '
+        "covers and does not, and the uncertainties that limit its "
+        "conclusions -- for example the Monte-Carlo standard error the number "
+        "of replicates allows, sample-size or power caveats, assumptions a "
+        "result depends on -- wherever they matter."
+    ),
+    "zh": (
+        '另外在 JSON 中加入 "scope_and_risks" 字符串：说明计划覆盖什么、不覆盖什么，'
+        "以及限制结论的不确定性——例如重复次数所对应的蒙特卡洛标准误、样本量或检验效能"
+        "方面的保留、结果所依赖的假设——凡是会影响结论的都写上。"
+    ),
+}
+
+for _language, _text in PLAN_DRAFT_SUPPLEMENT.items():
+    PLAN_DRAFT_INSTRUCTIONS[_language] += _text
 
 
 def carries_plan_mode_prompt(text: str) -> bool:
@@ -107,6 +133,15 @@ def plan_mode_request_text(text: str) -> str:
         return value
     index, length = min(found)
     return value[index + length :].strip() or value
+
+
+def plan_draft_supplement(user_text: str) -> str:
+    """What a plan turn adds when its request already carries plan-mode text.
+
+    G-66: the scope-and-risks section (and the later additions to the plan
+    shape), in the request's language. Never the whole instruction again.
+    """
+    return PLAN_DRAFT_SUPPLEMENT[response_language(user_text)]
 
 
 def plan_draft_instruction(user_text: str) -> str | None:
@@ -203,7 +238,7 @@ class PlanService:
                 confidence=plan["confidence"],
                 steps=plan["steps"],
                 status="draft",
-                step_status={},
+                step_status=plan_meta_status(plan),
                 artifact_id=artifact_id,
             )
             row = self.store.get_plan(reusable["plan_id"])
@@ -218,6 +253,10 @@ class PlanService:
                 artifact_id=artifact_id,
                 status="draft",
             )
+            meta = plan_meta_status(plan)
+            if meta and row:
+                self.store.update_plan(row["plan_id"], step_status=meta)
+                row = self.store.get_plan(row["plan_id"])
         self.emit_ready(emit, root_frame_id, row)
         return row
 
@@ -237,13 +276,16 @@ class PlanService:
                 )
             else:
                 filename = plan_filename(plan["title"], session.root_frame_id)
+            document: dict[str, Any] = {
+                "title": plan["title"],
+                "rationale": plan["rationale"],
+                "confidence": plan["confidence"],
+            }
+            if plan.get("scope_and_risks"):
+                document["scope_and_risks"] = plan["scope_and_risks"]
+            document["steps"] = plan["steps"]
             body = json.dumps(
-                {
-                    "title": plan["title"],
-                    "rationale": plan["rationale"],
-                    "confidence": plan["confidence"],
-                    "steps": plan["steps"],
-                },
+                document,
                 ensure_ascii=False,
                 indent=2,
             )
@@ -339,6 +381,7 @@ class PlanService:
         if plan:
             parts.append(str(plan.get("title") or ""))
             parts.append(str(plan.get("rationale") or ""))
+            parts.append(plan_scope(plan))
             for step in plan.get("steps") or []:
                 if not isinstance(step, dict):
                     continue
@@ -397,6 +440,12 @@ class PlanService:
     def execution_seed(self, plan: dict[str, Any]) -> str:
         zh = self.plan_language(plan) == "zh"
         steps_text = "\n".join(self._step_lines(plan.get("steps") or [], zh))
+        # G-66: the caveats the plan was approved with travel with it.
+        scope = plan_scope(plan)
+        if scope:
+            steps_text += (
+                f"\n\n范围与风险：{scope}" if zh else f"\n\nScope and risks: {scope}"
+            )
         if not zh:
             return (
                 f'Plan "{plan.get("title", "")}" is approved; start executing it '
@@ -1003,9 +1052,12 @@ def normalize_plan(
             )
             if isinstance(deliverables, str):
                 deliverables = [deliverables]
+            step_id = str(step.get("id") or f"s{index + 1}")
+            if step_id == PLAN_META_KEY:
+                step_id = f"s{index + 1}"
             steps.append(
                 {
-                    "id": str(step.get("id") or f"s{index + 1}"),
+                    "id": step_id,
                     "title": (
                         str(
                             step.get("title")
@@ -1034,6 +1086,24 @@ def normalize_plan(
             "high" if confidence >= 0.75 else "low" if confidence < 0.4 else "medium"
         )
     confidence = (str(confidence).strip() or None) if confidence is not None else None
+    scope: Any = None
+    for key in (
+        "scope_and_risks",
+        "scope_and_feasibility",
+        "scope",
+        "risks",
+        "feasibility",
+    ):
+        if raw.get(key):
+            scope = raw.get(key)
+            break
+    if isinstance(scope, (list, tuple)):
+        scope = "\n".join(
+            f"- {str(item).strip()}" for item in scope if str(item).strip()
+        )
+    elif isinstance(scope, dict):
+        scope = "\n".join(f"{k}: {v}" for k, v in scope.items() if v)
+    scope_text = str(scope or "").strip()[:SCOPE_LIMIT]
     return {
         "title": (
             str(raw.get("title") or "").strip()
@@ -1042,8 +1112,38 @@ def normalize_plan(
         ),
         "rationale": str(raw.get("rationale") or raw.get("reasoning") or "").strip(),
         "confidence": confidence,
+        "scope_and_risks": scope_text,
         "steps": steps,
     }
+
+
+#: G-66: the longest scope-and-risks text a plan keeps.
+SCOPE_LIMIT = 4000
+#: The `step_status` key that holds plan-level fields the `plans` table has no
+#: column for (G-66's scope and risks). Step ids never take it
+#: (`normalize_plan`), and every reader looks steps up by id, so it is never
+#: mistaken for one; checkpoints, session packages and revisions copy
+#: `step_status` whole, so the fields travel with the plan without a
+#: migration.
+PLAN_META_KEY = "_plan"
+
+
+def plan_meta_status(plan: dict[str, Any]) -> dict[str, Any]:
+    """The `step_status` a freshly drafted plan starts with."""
+    scope = str(plan.get("scope_and_risks") or "").strip()
+    return {PLAN_META_KEY: {"scope_and_risks": scope}} if scope else {}
+
+
+def plan_scope(plan: dict[str, Any] | None) -> str:
+    """A stored or normalized plan's scope-and-risks text, ``""`` if none."""
+    if not plan:
+        return ""
+    direct = plan.get("scope_and_risks")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    meta = (plan.get("step_status") or {}).get(PLAN_META_KEY)
+    value = meta.get("scope_and_risks") if isinstance(meta, dict) else None
+    return value.strip() if isinstance(value, str) else ""
 
 
 def public_plan(plan: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1065,6 +1165,8 @@ def public_plan(plan: dict[str, Any] | None) -> dict[str, Any] | None:
         "title": plan.get("title"),
         "rationale": plan.get("rationale"),
         "confidence": plan.get("confidence"),
+        # G-66: what the plan covers and what limits its conclusions.
+        "scope_and_risks": plan_scope(plan) or None,
         "steps": steps,
         "status": plan.get("status"),
         "artifact_id": plan.get("artifact_id"),

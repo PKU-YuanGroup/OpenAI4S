@@ -66,11 +66,13 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
     "plan.eyebrow.unconfirmed": "计划已结束，有步骤未确认完成",
     "plan.status.unconfirmed": "执行已结束（{0}/{1}），{2} 个步骤开始后未确认完成",
     "plan.step.unconfirmed": "已开始，未确认完成",
+    "plan.scope.title": "范围与风险",
   },
   en: {
     "plan.eyebrow.unconfirmed": "PLAN ENDED — STEPS NOT CONFIRMED",
     "plan.status.unconfirmed": "Execution ended ({0}/{1}); {2} started step(s) not confirmed",
     "plan.step.unconfirmed": "Started, not confirmed",
+    "plan.scope.title": "Scope and risks",
   },
 };
 
@@ -161,6 +163,8 @@ type PlanStep = {
 type Plan = {
   title?: string;
   confidence?: unknown;
+  /** G-66: what the plan covers and what limits its conclusions. */
+  scope_and_risks?: unknown;
   status?: string;
   steps?: PlanStep[];
   [key: string]: unknown;
@@ -241,6 +245,8 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
     steps.appendChild(row);
   });
   card.appendChild(steps);
+  const scope = planScopeSection(p);
+  if (scope) card.appendChild(scope);
   if (st === "draft") {
     const rev = el("div", "pc-revise");
     const ta = el("textarea", "pc-revise-input") as HTMLTextAreaElement;
@@ -327,6 +333,16 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
   // G-64: the header chip follows the step in progress.
   paintPlanChip();
   down();
+}
+
+/** G-66: the plan's scope and risks, under its steps; null when it has none. */
+export function planScopeSection(plan: { scope_and_risks?: unknown }): HTMLElement | null {
+  const text = typeof plan.scope_and_risks === "string" ? plan.scope_and_risks.trim() : "";
+  if (!text) return null;
+  const box = el("div", "pc-scope");
+  box.appendChild(el("div", "pc-scope-h", planT("plan.scope.title")));
+  box.appendChild(el("div", "pc-scope-t", text));
+  return box;
 }
 
 /** G-63: the step's one-line result under its title and detail, live. */
