@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { setLang } from "../../i18n/runtime";
-import { cannotRunHere, skillRowNames, unrunnableReasons } from "./SkillsTab";
+import { cannotRunHere, groupSkills, skillGroup, skillRowNames, unrunnableReasons } from "./SkillsTab";
 
 // Lane VM: how Settings -> Skills names and groups its rows.
 
@@ -53,5 +53,36 @@ describe("skills this machine cannot run (G-119)", () => {
       "Add a remote GPU in Compute to run them there.",
     ]);
     expect(why.compute).toBe(true);
+  });
+});
+
+describe("skills grouped by where they came from (G-120)", () => {
+  const featured = { name: "audit-dataset", scope: "bundled", group: "featured", readiness: { state: "ready" } };
+  const member = (name: string) => ({ name, scope: "bundled", group: "featured", collection: "bioskills" });
+  const imported = { name: "lit-scan", scope: "personal", group: "imported", importedFrom: "paste" };
+  const mine = { name: "my-qc", scope: "personal", group: "mine" };
+
+  it("draws Featured, Imported and Mine with their counts, a collection as one row", () => {
+    const { groups, unrunnable } = groupSkills([mine, member("bio-a"), imported, featured, member("bio-b"), GPU_SKILL]);
+    expect(groups.map((g) => [g.id, g.count])).toEqual([
+      ["featured", 3],
+      ["imported", 1],
+      ["mine", 1],
+    ]);
+    const first = groups[0]!;
+    expect(first.singles.map((s) => s.name)).toEqual(["audit-dataset"]);
+    expect(first.collections).toEqual([{ cid: "bioskills", members: [member("bio-a"), member("bio-b")] }]);
+    // The GPU skill has no group of its own here: it is set apart (G-119).
+    expect(unrunnable.map((s) => s.name)).toEqual(["alphafold2"]);
+  });
+
+  it("leaves an empty group out", () => {
+    expect(groupSkills([featured]).groups.map((g) => g.id)).toEqual(["featured"]);
+  });
+
+  it("falls back to the scope when an older daemon sends no group", () => {
+    expect(skillGroup({ name: "x", scope: "bundled" })).toBe("featured");
+    expect(skillGroup({ name: "y", scope: "personal" })).toBe("mine");
+    expect(skillGroup({ name: "z", scope: "project" })).toBe("mine");
   });
 });

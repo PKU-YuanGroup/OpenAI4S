@@ -51,6 +51,10 @@ const st = copyLookup({
     "skills.doc": "SKILL.md 全文",
     "skills.docLoading": "正在读取 SKILL.md…",
     "skills.docFailed": "无法读取 SKILL.md：{0}",
+    "skills.group.featured": "精选 · {0}",
+    "skills.group.imported": "导入 · {0}",
+    "skills.group.mine": "我的 · {0}",
+    "skills.importedFrom": "导入自：{0}",
     "skills.group.unrunnable": "本机暂时用不了 · {0}",
     "skills.group.unrunnableWhy": "这些技能仍保留在列表里，但按本机目前的条件，智能体无法在这里运行它们：",
   },
@@ -76,6 +80,10 @@ const st = copyLookup({
     "skills.doc": "SKILL.md",
     "skills.docLoading": "Reading SKILL.md…",
     "skills.docFailed": "Could not read SKILL.md: {0}",
+    "skills.group.featured": "Featured · {0}",
+    "skills.group.imported": "Imported · {0}",
+    "skills.group.mine": "Mine · {0}",
+    "skills.importedFrom": "Imported from: {0}",
     "skills.group.unrunnable": "Not usable on this machine yet · {0}",
     "skills.group.unrunnableWhy":
       "These skills stay in the list, but as this machine is set up the agent cannot run them here:",
@@ -218,6 +226,59 @@ export function unrunnableReasons(skills: Skill[]): { lines: string[]; compute: 
     });
   });
   return { lines, compute };
+}
+
+export type SkillGroupId = "featured" | "imported" | "mine";
+
+const GROUP_ORDER: SkillGroupId[] = ["featured", "imported", "mine"];
+
+/**
+ * G-120: which group a row belongs to. The daemon says (`group`); an older
+ * one does not, and then shipped Skills are Featured and the rest are Mine.
+ */
+export function skillGroup(s: Skill): SkillGroupId {
+  if (s.group === "featured" || s.group === "imported" || s.group === "mine") return s.group;
+  return s.scope === "bundled" ? "featured" : "mine";
+}
+
+export type SkillGroup = {
+  id: SkillGroupId;
+  /** Skills in the group, collection members included. */
+  count: number;
+  singles: Skill[];
+  /** A collection stays one row (its members listed when shown). */
+  collections: Array<{ cid: string; members: Skill[] }>;
+};
+
+/**
+ * G-119 / G-120: the catalog as the tab draws it -- Featured, Imported and
+ * Mine, each with its count and empty groups left out, and the Skills this
+ * machine cannot run set apart. A collection is one row in its group.
+ */
+export function groupSkills(skills: Skill[]): { groups: SkillGroup[]; unrunnable: Skill[] } {
+  const unrunnable: Skill[] = [];
+  const byGroup = new Map<SkillGroupId, { singles: Skill[]; collections: Map<string, Skill[]> }>();
+  GROUP_ORDER.forEach((id) => byGroup.set(id, { singles: [], collections: new Map() }));
+  skills.forEach((s) => {
+    const slot = byGroup.get(skillGroup(s))!;
+    const cid = asString(s.collection);
+    if (cid) {
+      slot.collections.set(cid, [...(slot.collections.get(cid) || []), s]);
+    } else if (cannotRunHere(s)) {
+      unrunnable.push(s);
+    } else {
+      slot.singles.push(s);
+    }
+  });
+  const groups = GROUP_ORDER.map((id) => {
+    const slot = byGroup.get(id)!;
+    const collections = [...slot.collections.keys()]
+      .sort()
+      .map((cid) => ({ cid, members: slot.collections.get(cid) || [] }));
+    const count = slot.singles.length + collections.reduce((n, c) => n + c.members.length, 0);
+    return { id, count, singles: slot.singles, collections };
+  }).filter((group) => group.count > 0);
+  return { groups, unrunnable };
 }
 
 /**
@@ -390,8 +451,12 @@ export function SkillRow({ s, pid, quiet = false }: { s: Skill; pid: string | nu
   const toggleOpen = () => setOpen(!open);
   // Why it cannot run here and what loading it does to the network: right
   // under the description, open or not, never below a long SKILL.md.
+  const importedFrom = asString(s.importedFrom);
   const limits = (
     <>
+      {importedFrom ? (
+        <div class="ds skill-source">{st("skills.importedFrom", importedFrom)}</div>
+      ) : null}
       {note ? (
         <div class="ds prof-warn skill-ready">
           <span>{note.text}</span>
@@ -579,19 +644,7 @@ export function SkillsTab() {
     );
   }
 
-  const singles: Skill[] = [];
-  const unrunnable: Skill[] = [];
-  const collections = new Map<string, Skill[]>();
-  skills.forEach((s) => {
-    const cid = asString(s.collection);
-    if (!cid) {
-      (cannotRunHere(s) ? unrunnable : singles).push(s);
-      return;
-    }
-    const members = collections.get(cid) || [];
-    members.push(s);
-    collections.set(cid, members);
-  });
+  const { groups, unrunnable } = groupSkills(skills);
 
   return (
     <div>
@@ -622,18 +675,23 @@ export function SkillsTab() {
           </div>
         </div>
       </div>
-      {singles.map((s) => (
-        <SkillRow key={asString(s.name) + asString(s.scope)} s={s} pid={pid} />
-      ))}
-      {[...collections.keys()].sort().map((cid) => (
-        <CollectionRows
-          key={cid}
-          cid={cid}
-          members={collections.get(cid) || []}
-          open={!!openCollections[cid]}
-          onToggle={() => toggleCollection(cid)}
-          pid={pid}
-        />
+      {groups.map((group) => (
+        <section class="skill-group" data-skill-group={group.id} key={group.id}>
+          <h3 class="skill-group-head">{st(`skills.group.${group.id}`, group.count)}</h3>
+          {group.singles.map((s) => (
+            <SkillRow key={asString(s.name) + asString(s.scope)} s={s} pid={pid} />
+          ))}
+          {group.collections.map(({ cid, members }) => (
+            <CollectionRows
+              key={cid}
+              cid={cid}
+              members={members}
+              open={!!openCollections[cid]}
+              onToggle={() => toggleCollection(cid)}
+              pid={pid}
+            />
+          ))}
+        </section>
       ))}
       <UnrunnableGroup skills={unrunnable} pid={pid} />
       {!skills.length ? <Empty>{t("cust.skills.desc", 0)}</Empty> : null}

@@ -486,6 +486,11 @@ class SkillCustomizationService:
             )
             readiness = item.get("readiness") if isinstance(item, dict) else None
             capabilities = item.get("capabilities") if isinstance(item, dict) else None
+            imported_from = (
+                str(item.get("imported_from") or "")
+                if isinstance(item, dict) and item_scope != "bundled"
+                else ""
+            )
             if not isinstance(readiness, dict):
                 # A loader that answers without a readiness block still gets
                 # one, from the same function the loader uses -- not a
@@ -543,6 +548,14 @@ class SkillCustomizationService:
                         item.get("collection") if isinstance(item, dict) else None
                     ),
                     "scope": item_scope,
+                    # G-120: Featured (shipped with the product), Imported
+                    # (brought in from a paste or GitHub), Mine (written here).
+                    "group": (
+                        "featured"
+                        if item_scope == "bundled"
+                        else "imported" if imported_from else "mine"
+                    ),
+                    "importedFrom": imported_from or None,
                     "editable": editable.get(name, origin == "user"),
                     "enabled": name not in disabled_names,
                     # Beside `enabled`, never folded into it: a disabled Skill
