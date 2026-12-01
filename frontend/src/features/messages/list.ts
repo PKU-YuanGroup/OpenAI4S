@@ -45,6 +45,8 @@ import { el, messagesHost } from "./dom";
 import { continueMarker, failureMeta, isContinuePrompt } from "./failure";
 import { EXAMPLE_PROJECT, mountExampleCard } from "./example";
 import { rankByProfile, researchProfile, type Ranked } from "../onboarding/profile";
+import { fieldStarters } from "../examples/copy";
+import { mountDisciplineCard } from "../examples/disciplines";
 import { embedArtifactFigures } from "./figures";
 import { rememberCandidateIdentity, setMessageReviewBadge } from "./identity";
 import { cancelFrame, scheduleFrame } from "./raf";
@@ -959,6 +961,17 @@ export function cancelFramedRender(): void {
  */
 export function starterPrompts(): Array<{ title: string; prompt: string } & Ranked> {
   return [
+    ...generalStarters(),
+    // G-29: one per field, behind the general ones until a profile says otherwise.
+    ...fieldStarters(),
+  ];
+}
+
+/** How many starter chips the empty session shows. */
+export const STARTERS_SHOWN = 6;
+
+function generalStarters(): Array<{ title: string; prompt: string } & Ranked> {
+  return [
     // SET-4: worded without the internal tool name (messages/copy.ts).
     { title: t("starter.litReview.title"), prompt: historyT("starter.litReview.prompt"), data: ["text"] },
     { title: t("starter.dataAnalysis.title"), prompt: t("starter.dataAnalysis.prompt"), data: ["tables", "survey", "time_series"] },
@@ -987,10 +1000,15 @@ export function renderEmptySession(host: ParentNode | null = messagesHost()): vo
     const slot = el("div", "es-example-slot");
     wrap.appendChild(slot);
     mountExampleCard(slot);
+    // G-29: the examples from other fields.
+    const fields = el("div", "es-example-slot");
+    wrap.appendChild(fields);
+    mountDisciplineCard(fields);
   }
   const chips = el("div", "es-chips");
-  // G-30: the ones for the researcher's field and data first.
-  const starters = rankByProfile(starterPrompts(), researchProfile.value);
+  // G-30: the ones for the researcher's field and data first; G-29: six of
+  // the general and per-field starters.
+  const starters = rankByProfile(starterPrompts(), researchProfile.value).slice(0, STARTERS_SHOWN);
   for (const s of starters) {
     const chip = el("button", "es-chip");
     (chip as HTMLButtonElement).type = "button";

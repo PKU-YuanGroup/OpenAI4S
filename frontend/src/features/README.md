@@ -30,6 +30,7 @@ Per-lane domain modules. F-08 adds the pure-function kernels; later items add `c
 | [`send/`](send/) | F-11 send chain, turn tickets, step/plan/permission/candidate cards, admission tracker. |
 | [`receipts/`](receipts/) | Submission-receipt helpers the send path and the Notebook share (CSPRNG ids, per-key localStorage stamps, snapshot positions); pure, so neither imports the other. |
 | [`attention/`](attention/) | M-02 Dashboard attention cards: B-05 `GET /attention`, closed-set local navigation, 4s visible-page poll. |
+| [`examples/`](examples/) | G-29 example sessions from other fields (the Example project's card) and one starter prompt per field. |
 | [`execution/`](execution/) | F-16 executed-code view, variable inspector, Provenance tab, fork 409 presentation. |
 | [`onboarding/`](onboarding/) | M-01 first-run wizard: four-step machine, skip/checklist, capability badges. |
 | [`table/`](table/) | M-04 table Schema / Distribution / Export. B-07 `/table/profile` + `/table/export.csv`; approximate is explicit; flag=0 falls back to the sheet. |

@@ -30,6 +30,7 @@
 | [`send/`](send/) | F-11 发送全链、turn ticket、步骤/计划/权限/候选卡片、admission 追踪器。 |
 | [`receipts/`](receipts/) | 发送路径与 Notebook 共用的提交回执工具（CSPRNG id、按键记录的 localStorage 时间戳、队列位置）；纯函数，两边因此不必互相导入。 |
 | [`attention/`](attention/) | M-02 仪表盘「需要处理」卡片：B-05 `GET /attention`、闭集本地导航、可见页 4 秒轮询。 |
+| [`examples/`](examples/) | G-29 其他学科的示例会话（示例项目里的卡片），以及每个学科一条起始提示。 |
 | [`execution/`](execution/) | F-16 executed-code 视图、变量检查器、Provenance tab、fork 409 呈现。 |
 | [`onboarding/`](onboarding/) | M-01 首次运行向导：四步状态机、skip/清单、能力 badge。 |
 | [`table/`](table/) | M-04 表格结构 / 分布 / 导出。B-07 `/table/profile` + `/table/export.csv`；approximate 明示；flag=0 回退 sheet。 |

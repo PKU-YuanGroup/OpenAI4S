@@ -332,6 +332,15 @@ the example analysis* when a session list is empty, and the button posts
 should come up pre-populated. Either way the seed runs at most once — the two
 paths share one seeder.
 
+The Example project's empty session also offers five examples from other
+fields (G-29): an acid-base titration curve, Kaplan-Meier survival curves on
+the published 6-MP remission data, a damped oscillator, Schelling's
+segregation model and an RC filter's frequency response. *Add these examples*
+posts to `POST /api/v1/example/disciplines`; each becomes a session whose
+cells run on this computer with no model call and no network. A figure needs
+matplotlib (the `science` extra); without it each session keeps its computed
+table and says why there is no figure. The variable above does not seed them.
+
 `OPENAI4S_MEMORY_AUTO_CAPTURE` (unset) — set to `0` to turn automatic memory
 capture off for the whole server (G-125). Memory itself is on unless someone
 switches it off in Settings → Memory; automatic capture is on unless the person

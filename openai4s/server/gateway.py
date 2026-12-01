@@ -120,6 +120,7 @@ from openai4s.server import (
     contract,
     diagnostics_routes,
     env_provision_routes,
+    example_routes,
     example_session,
     file_routes,
     governance_routes,
@@ -18629,6 +18630,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
 
             # ---- projects ----
+            # G-29: example sessions from other fields (offline, no model call).
+            if example_routes.handle(self, method, sub, runner=runner, cfg=cfg):
+                return
             if sub == "/example/session" and method in ("GET", "POST"):
                 # The example analysis, on demand. It used to run itself on
                 # first boot; see `_demo_seed_enabled` for why that was wrong.
