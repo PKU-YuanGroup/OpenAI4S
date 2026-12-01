@@ -312,6 +312,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_host_openmhs.py`](test_host_openmhs.py) | 可选 OpenMHS 路由：复用原传输、适配器缺失时拒绝调用、connector 与子代理限制、可信停止的狭窄审批例外、审计和输出筛查，以及没有外部 SDK 时的导入钩子。适配器使用测试桩。 |
 | [`test_mhs_lab.py`](test_mhs_lab.py) | 可选的 OpenMHS 模拟实验室（`openai4s/mhs_lab`），没有 OpenMHS SDK 时跳过；在 conftest 的默认关闭下，还需 `OPENAI4S_OPENMHS` 指向检出目录才会运行（`OPENAI4S_OPENMHS=third_party/OpenMHS uv run pytest tests/test_mhs_lab.py`）：酶抑制工作站符合 Cheng-Prusoff 关系并拒绝越界温度；拒绝机械臂从未送达的 LIMS 样品瓶；流动反应器的时间-温度脊线位于区间内部且数值稳定；实验室活动视图能读取并校验持久化的证据链。进程内服务，不需要端点进程、网络或 LLM。 市场设备：以 MCP 或 MHS 方式安装会写入对应的连接器或原生设置与允许规则，改接入方式或卸载会清理它们，内置设备不可卸载；OpenMHS 查找遵守 `OPENAI4S_OPENMHS`，只有操作员没有自己的设置时才选用实验室的 `mhs.json`；`openai4s lab list|show` 会说明下一步。 |
 | [`test_mhs_lab_routes.py`](test_mhs_lab_routes.py) | 在 `OPENAI4S_OPENMHS=off` 下经真实网关调用实验室路由，因此有无子模块响应都一样：status 说明如何准备 OpenMHS，其他路由都返回 `404 mhs_lab_unavailable`，setup 需要开启查找并显式发送 `{confirm: true}`。 |
+| [`test_lab_tab_prepared.py`](test_lab_tab_prepared.py) | G-132：只有实验室启动过或添加过设备（`lab.json`、`lab-up`、`devices.json`）时 `GET /mhs-lab/status` 才报告 `prepared`；仅能导入 OpenMHS 不算，实验室标签保持隐藏。 |
 | [`test_host_progress_service.py`](test_host_progress_service.py) | 会话 todo，以及针对已批准 plan 的进度推进。plan 的改动先提交，事件 sink 才跑；sink 失败是尽力而为，它撤不回一个已经推进过的步骤。 |
 | [`test_host_remote_capability_service.py`](test_host_remote_capability_service.py) | 远程 capability 探针。校验在 SSH 启动之前就软失败；传输失败绝不写注册表；只有探测真的成功了，注册表才会更新。 |
 | [`test_host_remote_science_service.py`](test_host_remote_science_service.py) | 远程折叠与突变打分，禁止编造结果的策略就是这里的全部要点。远端结果不完整或解析不了时，给出的是精确的诊断信息，绝不是一个看起来像模像样的数字。溯源信息按尽力而为解析，并按身份逐条排空。 |
