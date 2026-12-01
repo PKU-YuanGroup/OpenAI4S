@@ -18,6 +18,15 @@ from typing import Any, Callable, Mapping, MutableMapping, Protocol
 
 from openai4s.endpoint_identity import normalize_endpoint
 
+#: How long one Reviewer request may wait for the provider, never more than the
+#: session's own limit. It was 45 s while a review was something a person asked
+#: for. G-102 made the review automatic, and a real turn on a reasoning model
+#: showed what 45 s means there: the request is not streamed, so the response
+#: headers arrive only after the model has finished thinking about the whole
+#: packet, the wait hit 45.4 s, and the card read "Review unavailable" on a
+#: turn whose own model calls had taken up to 54 s without complaint.
+REVIEW_TIMEOUT_S = 120.0
+
 
 class ReviewStore(Protocol):
     def get_setting(self, key: str, default: str | None = None) -> str | None: ...
@@ -307,7 +316,7 @@ class ReviewService:
             model = local_model
         if local_model is None and not model:
             model = self.store.get_setting("reviewer_model")
-        overrides: dict = {"timeout_s": min(float(config.timeout_s), 45.0)}
+        overrides: dict = {"timeout_s": min(float(config.timeout_s), REVIEW_TIMEOUT_S)}
         model = (model or "").strip()
         profile: Mapping[str, Any] | None = None
         if model:

@@ -190,3 +190,12 @@ def test_the_host_review_status_reports_the_new_default(tmp_path, product_defaul
     assert service.review_status()["enabled"] is True
     store.set_setting(f"review:auto:{fid}", "0")
     assert service.review_status()["enabled"] is False
+
+
+def test_an_automatic_review_waits_as_long_as_a_turn_call_may():
+    """The Reviewer's request is not streamed, so a reasoning model answers its
+    headers only when it has finished. A real default-on review gave up at 45 s
+    and showed "Review unavailable"; the same session's own calls took 54 s."""
+    from openai4s.server.reviews import REVIEW_TIMEOUT_S
+
+    assert REVIEW_TIMEOUT_S >= 120.0

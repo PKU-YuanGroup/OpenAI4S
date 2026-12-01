@@ -16,6 +16,7 @@ from openai4s import review as review_mod
 from openai4s.config import Config, LLMConfig
 from openai4s.llm.usage import measured_total
 from openai4s.server import gateway as gateway_mod
+from openai4s.server.reviews import REVIEW_TIMEOUT_S
 from openai4s.store import get_store
 
 
@@ -779,7 +780,7 @@ def test_review_model_agent_sentinel_ignores_global_override(tmp_path):
 
     assert cfg.provider == "deepseek"
     assert cfg.model == "worker-model"
-    assert cfg.timeout_s <= 45
+    assert cfg.timeout_s <= REVIEW_TIMEOUT_S
 
     store.set_model_profiles(
         [
