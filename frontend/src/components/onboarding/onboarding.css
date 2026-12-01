@@ -370,3 +370,26 @@
   box-sizing: border-box;
   resize: vertical;
 }
+/* G-30: the optional "about your work" questions above the project choice. */
+#onboarding .onb-profile {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border, #e6dfd8);
+  border-radius: var(--radius, 8px);
+}
+#onboarding .onb-profile-title {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text-000, inherit);
+}
+#onboarding .onb-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+#onboarding .onb-profile-q select {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}

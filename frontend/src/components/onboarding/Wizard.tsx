@@ -17,6 +17,7 @@ import {
   mergeReadinessRefresh,
   probeModelProfile,
   saveModelProfile,
+  saveResearchProfile,
   updateModelProfile,
 } from "../../features/onboarding/api";
 import { ot } from "../../features/onboarding/copy";
@@ -38,12 +39,19 @@ import {
   type WizardState,
 } from "../../features/onboarding/machine";
 import type { OnboardingStatus } from "../../features/onboarding/status";
+import {
+  EMPTY_PROFILE,
+  profileT,
+  sameProfile,
+  type ResearchProfile,
+} from "../../features/onboarding/profile";
 import { displayProjectName, projectInstructionsCopy } from "../../features/sessions/copy";
 import { createProject, openProject } from "../../features/sessions/projects";
 import { loadProjects } from "../../features/sessions/load";
 import { projects } from "../../stores/session";
 import { CapabilityBadges } from "./CapabilityBadges";
 import { ReadinessPanel } from "./ReadinessPanel";
+import { ResearchProfileCard } from "./ResearchProfileCard";
 import { SearchSetupCard, type SearchSetupHandle } from "./SearchSetupCard";
 import "./onboarding.css";
 
@@ -672,6 +680,8 @@ export function WizardHost() {
   // G-28: the wizard is testing a model it found configured, on its own.
   // Last, so the hooks above keep their order.
   const [autoTesting, setAutoTesting] = useState(false);
+  // G-30: the optional "about your work" answers, saved with the project.
+  const [answers, setAnswers] = useState<ResearchProfile | null>(null);
 
   useEffect(() => {
     alive.current = true;
@@ -1088,8 +1098,34 @@ export function WizardHost() {
     dispatch({ type: "next" });
   };
 
+  /**
+   * G-30: save the answers when they differ from what the server holds. A
+   * refusal is said and keeps the wizard here, before any project is made:
+   * the user can retry, or set the answers back to "Not saying".
+   */
+  const saveAnswers = async (): Promise<boolean> => {
+    const saved = status?.research_profile || EMPTY_PROFILE;
+    if (!answers || sameProfile(answers, saved)) return true;
+    try {
+      const stored = await saveResearchProfile(answers);
+      if (alive.current) setStatus((prev) => (prev ? { ...prev, research_profile: stored } : prev));
+      return true;
+    } catch (error) {
+      if (!alive.current) return false;
+      const failure = wizardErrorFromUnknown(error);
+      dispatch({
+        type: "fail",
+        message: profileT("profile.saveFailed", failure.message),
+        requestId: failure.requestId,
+      });
+      setBusy(false);
+      return false;
+    }
+  };
+
   const onOpenProject = async (id: string) => {
     setBusy(true);
+    if (!(await saveAnswers())) return;
     try {
       await openProject(id);
       dispatch({ type: "markProjectOpened" });
@@ -1106,6 +1142,7 @@ export function WizardHost() {
       return;
     }
     setBusy(true);
+    if (!(await saveAnswers())) return;
     try {
       await createProject(name, description, instructions);
       dispatch({ type: "markProjectOpened" });
@@ -1242,6 +1279,13 @@ export function WizardHost() {
                 />
                 <SearchSetupCard pendingRef={searchPending} />
               </>
+            ) : null}
+            {state.step === "project" ? (
+              <ResearchProfileCard
+                value={answers || status?.research_profile || EMPTY_PROFILE}
+                disabled={busy}
+                onChange={setAnswers}
+              />
             ) : null}
             {state.step === "project" ? (
               <ProjectStep

@@ -9,6 +9,7 @@ import {
 import { sanitizeLocalModelDiscovery, type LocalDiscovery } from "../customize/models";
 import { publicText } from "../scrub/scrub";
 import { readProviderPresets, type ProviderPreset } from "./presets";
+import { sanitizeResearchProfile, type ResearchProfile } from "./profile";
 
 function asList(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
@@ -69,6 +70,8 @@ export type OnboardingStatus = {
    * does not send the field is a single-user one, so absent reads as `true`.
    */
   can_configure: boolean;
+  /** G-30: this reader's "about your work" answers (empty strings when unsaid). */
+  research_profile: ResearchProfile;
 };
 
 function dropSecretKeys(row: Record<string, unknown>): Record<string, unknown> {
@@ -114,5 +117,6 @@ export function sanitizeOnboardingStatus(raw: unknown): OnboardingStatus {
     local_model_catalog: sanitizeLocalModelDiscovery(row.local_model_catalog),
     environment: sanitizeStandardProfileReadiness(row.environment),
     can_configure: row.can_configure !== false,
+    research_profile: sanitizeResearchProfile(row.research_profile),
   };
 }

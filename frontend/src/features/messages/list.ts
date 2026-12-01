@@ -44,6 +44,7 @@ import { skillSuggestionChip } from "./skillSuggestion";
 import { el, messagesHost } from "./dom";
 import { continueMarker, failureMeta, isContinuePrompt } from "./failure";
 import { EXAMPLE_PROJECT, mountExampleCard } from "./example";
+import { rankByProfile, researchProfile, type Ranked } from "../onboarding/profile";
 import { embedArtifactFigures } from "./figures";
 import { rememberCandidateIdentity, setMessageReviewBadge } from "./identity";
 import { cancelFrame, scheduleFrame } from "./raf";
@@ -952,6 +953,20 @@ export function cancelFramedRender(): void {
   if (onCancel) onCancel();
 }
 
+/**
+ * The empty session's starter prompts, tagged with the fields and data they
+ * suit (G-30) so `rankByProfile` can put the researcher's first.
+ */
+export function starterPrompts(): Array<{ title: string; prompt: string } & Ranked> {
+  return [
+    // SET-4: worded without the internal tool name (messages/copy.ts).
+    { title: t("starter.litReview.title"), prompt: historyT("starter.litReview.prompt"), data: ["text"] },
+    { title: t("starter.dataAnalysis.title"), prompt: t("starter.dataAnalysis.prompt"), data: ["tables", "survey", "time_series"] },
+    { title: t("starter.proteinModel.title"), prompt: t("starter.proteinModel.prompt"), fields: ["biology"], data: ["structures", "sequences"] },
+    { title: t("starter.phylo.title"), prompt: t("starter.phylo.prompt"), fields: ["biology"], data: ["sequences"] },
+  ];
+}
+
 /** app.js:7226-7232. Starter chips use existing i18n keys (no new keys). */
 export function renderEmptySession(host: ParentNode | null = messagesHost()): void {
   if (!host) return;
@@ -974,13 +989,8 @@ export function renderEmptySession(host: ParentNode | null = messagesHost()): vo
     mountExampleCard(slot);
   }
   const chips = el("div", "es-chips");
-  const starters = [
-    // SET-4: worded without the internal tool name (messages/copy.ts).
-    { title: t("starter.litReview.title"), prompt: historyT("starter.litReview.prompt") },
-    { title: t("starter.dataAnalysis.title"), prompt: t("starter.dataAnalysis.prompt") },
-    { title: t("starter.proteinModel.title"), prompt: t("starter.proteinModel.prompt") },
-    { title: t("starter.phylo.title"), prompt: t("starter.phylo.prompt") },
-  ];
+  // G-30: the ones for the researcher's field and data first.
+  const starters = rankByProfile(starterPrompts(), researchProfile.value);
   for (const s of starters) {
     const chip = el("button", "es-chip");
     (chip as HTMLButtonElement).type = "button";
