@@ -416,7 +416,9 @@ distinct artifact IDs remain distinct even when their names match. Project scope
 keeps the server's artifact-index order and pagination, with hidden rows excluded
 before the page limit (or included with `hidden=1`), and groups the loaded rows
 by session: one collapsible group per session, headed by its name, file count
-and the newest file's time. Rename renames the workspace
+and the newest file's time. A **Grid / List** switch lays the files out as
+thumbnail cards or as compact rows (name, description, kind and size, time; no
+thumbnail reads); the choice is remembered in the browser when storage allows. Rename renames the workspace
 file too, keeps the extension when none is typed, stays in the file's folder and
 refuses a name already in use (`409 artifact_exists`). The Viewer's single **Copy
 link** copies the full URL. Late responses and
@@ -434,6 +436,7 @@ Files 可组合文件名、按人能读懂的类型（表格、图片、报告�
 本会话范围先列星标文件，再按排序控件「最新在前 / 最早在前 / 按名称」排列（以前退回到随机的产物 ID）。
 隐藏文件默认不显示，勾选「显示已隐藏」后会带「在列表中显示」按钮列出（查看器菜单也提供同一操作）；
 同名但不同 ID 的产物不合并；项目范围沿用服务端索引顺序，并在分页前排除隐藏记录（`hidden=1` 时包含），已加载的记录按会话分组：每个会话一个可折叠分组，组标题带会话名、文件数和最新文件的时间。
+「网格 / 列表」切换让文件以缩略图卡片或紧凑的行（名称、说明、类型和大小、时间；不读缩略图）显示，浏览器允许时记住选择。
 重命名会同时重命名工作区里的文件，未写扩展名时保留原扩展名，只能在原文件夹内改名，名称已被占用时拒绝（`409 artifact_exists`）。
 查看器只保留一个「复制链接」，复制的是完整 URL。
 上一会话的迟到响应和产物事件不能覆盖当前卡片。

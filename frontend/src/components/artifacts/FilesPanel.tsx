@@ -25,6 +25,9 @@ import {
   filesQuery,
   filesShowHidden,
   filesSort,
+  filesView,
+  setFilesView,
+  type FilesView,
 } from "../../features/artifacts/state";
 import { renderFilesGrid } from "../../features/artifacts/ui";
 import { FILES_PAGE_SIZE } from "../../features/artifacts/types";
@@ -58,6 +61,12 @@ function applyKind(value: string): void {
 function applySort(value: string): void {
   setFilesSort(value);
   void browseFiles({ reset: true }).then(() => renderFilesGrid());
+}
+
+/** G-112: grid or list; only the arrangement changes, so nothing is re-read. */
+function applyView(view: FilesView): void {
+  setFilesView(view);
+  renderFilesGrid();
 }
 
 function applyShowHidden(value: boolean): void {
@@ -200,6 +209,20 @@ export function FilesPanel() {
             />
             {filesT("files.showHidden")}
           </label>
+          <span class="files-view-toggle" role="group" aria-label={filesT("files.view.label")}>
+            {(["grid", "list"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                class={filesView.value === key ? "seg-btn active" : "seg-btn"}
+                data-view={key}
+                aria-pressed={filesView.value === key}
+                onClick={() => applyView(key)}
+              >
+                {filesT(key === "grid" ? "files.view.grid" : "files.view.list")}
+              </button>
+            ))}
+          </span>
         </div>
       </div>
       {currentListing && filesIndexError.value ? <div class="files-index-note">{filesIndexError.value}</div> : null}

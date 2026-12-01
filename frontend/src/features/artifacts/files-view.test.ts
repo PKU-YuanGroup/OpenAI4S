@@ -1,17 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./thumbs", () => ({
-  tileThumbBig: () => new FakeNode("div", "a-thumb"),
+  tileThumbBig: vi.fn(() => new FakeNode("div", "a-thumb")),
   pruneThumbReads: () => undefined,
   tileThumb: () => new FakeNode("div", "thumb"),
 }));
 
 import { filesScope } from "../../stores/artifacts";
 import { resetStoreFields } from "../../stores/signal-field";
-import { groupBySession, paintSessionGroups, resetFilesViewState, sessionGroupMeta, type CardActions } from "./files-view";
+import {
+  groupBySession,
+  paintCards,
+  paintSessionGroups,
+  resetFilesViewState,
+  sessionGroupMeta,
+  type CardActions,
+} from "./files-view";
 import { currentFilesFingerprint } from "./files-index";
 import { renderFilesGrid } from "./ui";
-import { filesCursorFilter, filesIndexItems, resetFilesIndexState } from "./state";
+import { filesCursorFilter, filesIndexItems, filesView, resetFilesIndexState, setFilesView } from "./state";
+import { tileThumbBig } from "./thumbs";
 import type { ArtifactRow } from "./types";
 
 class FakeNode {
@@ -24,6 +32,7 @@ class FakeNode {
   dataset: Record<string, string> = {};
   attrs: Record<string, string> = {};
   onclick: ((event?: unknown) => void) | null = null;
+  onkeydown: ((event: unknown) => void) | null = null;
   ontoggle: (() => void) | null = null;
   constructor(readonly tagName = "div", cls = "") {
     this.className = cls;
@@ -132,5 +141,68 @@ describe("G-111 project Files grouped by session", () => {
     filesScope.value = "frame";
     renderFilesGrid();
     expect(byClass(list, "files-session")).toHaveLength(0);
+  });
+});
+
+describe("G-112 a list view beside the grid", () => {
+  it("lays files out as compact rows that keep the cards' identity and read no thumbnail", () => {
+    vi.mocked(tileThumbBig).mockClear();
+    const host = new FakeNode("div");
+    paintCards(host as unknown as HTMLElement, rows, "frame", actions, "list");
+    expect(tileThumbBig).not.toHaveBeenCalled();
+    const boxes = byClass(host, "files-rows");
+    // Results, then the process files folded in their own rows.
+    expect(boxes).toHaveLength(2);
+    expect(byClass(boxes[0]!, "art-row").map((n) => n.dataset.artifactId)).toEqual(["a1", "a2", "a3"]);
+    expect(byClass(host, "files-process")).toHaveLength(1);
+    const row = byClass(boxes[0]!, "art-row")[1]!;
+    expect(row.className.split(" ")).toContain("art");
+    expect(byClass(row, "a-name")[0]!.textContent).toBe("table.csv");
+    expect(byClass(row, "a-meta")[0]!.textContent).toMatch(/^Tables · /);
+    expect(byClass(row, "ar-when")).toHaveLength(1);
+  });
+
+  it("opens a row or card on Enter or Space, as on a click", () => {
+    const open = vi.fn();
+    const host = new FakeNode("div");
+    paintCards(host as unknown as HTMLElement, [rows[1]!], "k", { ...actions, open }, "list");
+    const row = byClass(host, "art-row")[0]!;
+    expect(row.attrs.tabindex).toBe("0");
+    const key = (k: string) => ({ key: k, target: row, preventDefault: vi.fn() });
+    row.onkeydown?.(key("Enter"));
+    row.onkeydown?.(key(" "));
+    row.onkeydown?.(key("a"));
+    expect(open).toHaveBeenCalledTimes(2);
+    row.onclick?.();
+    expect(open).toHaveBeenCalledTimes(3);
+    // The grid's cards are reachable the same way.
+    const grid = new FakeNode("div");
+    paintCards(grid as unknown as HTMLElement, [rows[1]!], "k", { ...actions, open }, "grid");
+    expect(byClass(grid, "art")[0]!.attrs.tabindex).toBe("0");
+  });
+
+  it("groups by session in the list layout too", () => {
+    const list = new FakeNode("div");
+    paintSessionGroups(list as unknown as HTMLElement, rows, actions, "list");
+    const groups = byClass(list, "files-session");
+    expect(groups).toHaveLength(2);
+    expect(byClass(groups[0]!, "art-row").map((n) => n.dataset.artifactId)).toEqual(["a1", "a3"]);
+  });
+
+  it("remembers the reader's choice when the browser allows it, and survives when it does not", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    });
+    setFilesView("list");
+    expect(filesView.value).toBe("list");
+    expect([...store.values()]).toEqual(["list"]);
+    vi.stubGlobal("localStorage", {
+      getItem: () => { throw new Error("blocked"); },
+      setItem: () => { throw new Error("blocked"); },
+    });
+    setFilesView("grid");
+    expect(filesView.value).toBe("grid");
   });
 });

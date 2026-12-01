@@ -18,7 +18,7 @@ import { computeTabLabel, mountCompute } from "../compute";
 import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, visibleArtifacts } from "./files-index";
 import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
-import { answerVersionNote, filesIndexError, filesIndexItems, viewerVersionState } from "./state";
+import { answerVersionNote, filesIndexError, filesIndexItems, filesView, viewerVersionState } from "./state";
 import { abortPreviewReads } from "./api";
 import { pruneThumbReads, tileThumb } from "./thumbs";
 import type { ArtifactDeepLink, ArtifactRow, VersionResolve } from "./types";
@@ -443,8 +443,8 @@ function paintFilesGrid(): void {
   const working = arts.filter(isProcessFile);
   if (count && working.length) count.textContent = String(arts.length - working.length);
   // G-111: the project listing is grouped by session.
-  if (filesScope.value === "project") paintSessionGroups(list, arts, cardActions);
-  else paintCards(list, arts, "frame", cardActions);
+  if (filesScope.value === "project") paintSessionGroups(list, arts, cardActions, filesView.value);
+  else paintCards(list, arts, "frame", cardActions, filesView.value);
 }
 
 /** ART-12: put a hidden file back in the list. */

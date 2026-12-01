@@ -222,6 +222,10 @@ const COPY: CopyTable = {
     // G-111: the project listing, one group per session.
     "files.session.one": "{0} 个文件",
     "files.session.many": "{0} 个文件",
+    // G-112: grid or list.
+    "files.view.label": "布局",
+    "files.view.grid": "网格",
+    "files.view.list": "列表",
   },
   en: {
     "artifact.invalidMetadata": "The response does not contain valid artifact metadata. Export stopped.",
@@ -435,6 +439,9 @@ const COPY: CopyTable = {
     "artifact.locate.missing": "The step that produced {0}, or an answer that mentions it, is not in the loaded conversation.",
     "files.session.one": "{0} file",
     "files.session.many": "{0} files",
+    "files.view.label": "Layout",
+    "files.view.grid": "Grid",
+    "files.view.list": "List",
   },
 };
 
