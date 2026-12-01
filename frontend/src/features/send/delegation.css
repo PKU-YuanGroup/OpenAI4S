@@ -1,0 +1,22 @@
+/* G-67/G-68: delegation cards named by their children, one sub-card per child. */
+
+/* who a running delegation started */
+.dlg-roster{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dlg-roster-row{display:flex;align-items:center;gap:6px;min-width:0}
+.dlg-roster-row .dlg-name{flex:1 1 auto}
+.dlg-role{text-transform:none;letter-spacing:0}
+
+/* one collapsible sub-card per child inside the delegation card */
+.s-subagent{display:flex;flex-direction:column;min-width:0;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)}
+.s-subagent>.sa-head{display:flex;align-items:center;gap:6px;min-width:0;width:100%;padding:6px 10px;border:0;background:transparent;color:var(--text-200);font:inherit;font-size:12.5px;text-align:left;cursor:pointer;border-radius:var(--radius)}
+.s-subagent>.sa-head:hover{background:var(--bg-200)}
+.s-subagent>.sa-head:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.s-subagent .sa-chev{flex:none;width:12px;color:var(--text-400)}
+.s-subagent .sa-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.s-subagent .sa-count{flex:none;font-size:11px;color:var(--text-400);white-space:nowrap}
+.s-subagent>.sa-body{display:flex;flex-direction:column;gap:6px;padding:0 10px 10px}
+/* inside its own sub-card a step need not repeat which child it is */
+.s-subagent .s-child-tag{display:none}
+@media (max-width:480px){
+  .s-subagent .dlg-role{display:none}
+}

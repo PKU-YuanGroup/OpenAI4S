@@ -27,6 +27,15 @@ class DelegateTaskTool(Tool):
                 "minLength": 1,
                 "description": "Optional enabled specialist profile name.",
             },
+            "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80,
+                "description": (
+                    "Short name of this sub-task shown to the user (2-6 words, "
+                    "e.g. 'Positive correlation run'); distinct per child."
+                ),
+            },
             "context_summary": {"type": "string", "maxLength": 20000},
             "output_schema": {"type": "object", "additionalProperties": True},
             "steps": {"type": "integer", "minimum": 1, "maximum": 1000},

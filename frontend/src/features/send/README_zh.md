@@ -14,6 +14,8 @@ F-11 发送全链与现场卡片。作曲框 `send()`、turn ticket、步骤 / �
 | [`background.test.ts`](background.test.ts) | 列出运行中的单元（预览、已运行时间、最后一行；已结束的不列）；行内「停止」只针对该单元发请求；没有运行的就隐藏；停止回合的提示给出停下的数量。 |
 | [`bind.test.ts`](bind.test.ts) | `bindComposer` 只绑一次；`installSend` 不碰 DOM；Enter 和点击 `#send-btn` 都派发文本；两者合计同一时刻只有一个 dispatch 在途。 |
 | [`copy.ts`](copy.ts) | `sendCopy`：不进生成词典的文案——发送按钮的提示（以及回合运行中的「加入队列」）、排在运行中回合之后的气泡下方的「排队中 · 尚未发送」标记（仅在该行带 `.queued` 时显示）、审阅进行中（"正在审阅"）、无标题的审阅发现，计划模式/自主探索的说明，保存步骤的「技术细节」开关，以及委派步骤的「子代理 · 任务」标题。`summaryCopy` / `summaryCount`：步骤结构化摘要的文案（CHAT-6）。 |
+| [`delegationCard.ts`](delegationCard.ts) | G-67/G-68：委派卡片以其子智能体命名（“子智能体 · 独立 ✓ · 正相关 ✓ · 负相关 ✗”），不再用委派规格的原文开头作标题；规格本身格式化后收在“委派规格”开关里。每个子智能体有自己可折叠的子卡片（标题是可用键盘操作的按钮，显示子智能体名称、作为次要徽标的角色、运行状态和步骤数），只装这个子智能体转发来的步骤；以前三个子智能体的步骤交错在同一个列表里。名称由服务端给出（`host/delegation_view.py`）。自带中英文文案表。 |
+| [`delegation.css`](delegation.css) | 委派名单和每个子智能体子卡片的样式；宽度低于 480 px 时隐藏角色徽标，子卡片标题不会撑出横向滚动。 |
 | [`candidate.ts`](candidate.ts) | Review 门控三态时序：`markCandidateReady` → `applyCandidateResolution` → `applyFinalReviewStatus`。 |
 | [`candidate.test.ts`](candidate.test.ts) | 三态顺序、禁止把 verified 降级、durable 回执规则。 |
 | [`first-send.test.ts`](first-send.test.ts) | 新会话的第一条消息只在共享创建流程打开对话之后才派发，`openConversation` 的重置不会落在回合中间；票据与运行态得以保留。 |

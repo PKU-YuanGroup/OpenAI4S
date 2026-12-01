@@ -27,6 +27,15 @@ import { hint } from "../sessions/chrome";
 import { publicList } from "../timeline/sanitize";
 import { appendSemanticSkillSearch } from "../judgment/chips";
 import { sendCopy } from "./copy";
+import {
+  delegatedStepCount,
+  delegationRoster,
+  delegationSpecDetails,
+  delegationTitle,
+  nestInSubagent,
+  repaintSubagents,
+  roleBadge,
+} from "./delegationCard";
 import { icon, iconEl } from "./icon";
 import {
   blockedBody,
@@ -287,9 +296,10 @@ function delegateResultRow(view: Record<string, unknown>, compact: boolean): HTM
   const row = el("div", "dlg-child" + (compact ? " compact" : ""));
   const head = el("div", "dlg-head");
   head.appendChild(delegateTaskChip(view));
-  if (view.name || view.child_id) {
-    head.appendChild(el("span", "dlg-name", publicText(view.name || view.child_id, 120)));
-  }
+  // G-68: the child's title, its role a badge beside it.
+  const label = view.title || (view.name !== view.role ? view.name : "") || view.child_id;
+  if (label) head.appendChild(el("span", "dlg-name", publicText(label, 120)));
+  if (typeof view.role === "string" && view.role) head.appendChild(roleBadge(view.role));
   if (view.turns != null && view.max_turns) {
     head.appendChild(el("span", "dlg-pill", t("step.delegate.turns", view.turns, view.max_turns)));
   }
@@ -375,8 +385,10 @@ export function stepBody(step: Step): HTMLElement {
     out &&
     ("task_status" in out || Array.isArray(out.children))
   ) {
-    if (inp.request) box.appendChild(clipPre(inp.request, "s-cmd"));
     box.appendChild(delegateStepBody(inp, out));
+    // G-67: the raw spec, pretty-printed, one click away -- never the title.
+    const spec = delegationSpecDetails(inp);
+    if (spec) box.appendChild(spec);
     return box;
   }
   const blocked = blockedView(step);
@@ -650,6 +662,16 @@ export function stepBody(step: Step): HTMLElement {
     }
     return box;
   }
+  if (k === "delegate" && Array.isArray(inp.children)) {
+    const roster = delegationRoster(step);
+    if (roster) box.appendChild(roster);
+    const spec = delegationSpecDetails(inp);
+    if (spec) box.appendChild(spec);
+    if (out.result != null) {
+      box.appendChild(clipPre(typeof out.result === "string" ? out.result : JSON.stringify(out.result, null, 2)));
+    }
+    return box;
+  }
   if (k === "delegate" || k === "mcp") {
     if (inp.request) box.appendChild(clipPre(inp.request, "s-cmd"));
     if (out.result != null) {
@@ -777,9 +799,14 @@ function stepSummaryWords(step: Step): string {
  * GENERAL", and only expanding them told them apart.
  */
 function delegateTitle(step: Step): string {
+  // G-67: by the children it started and how each ended.
+  const named = delegationTitle(step);
+  if (named) return named;
   const request = rec(step.input).request;
   if (step.kind !== "delegate" || typeof request !== "string" || !request.trim()) return "";
   const flat = request.replace(/\s+/g, " ").trim();
+  // A row stored before G-67 kept a fan-out's raw spec here: never a title.
+  if (/^[[{]/.test(flat)) return "";
   const end = flat.search(/[.!?。！？](?:\s|$)/);
   return sendCopy("subagentTask", publicText(end > 0 ? flat.slice(0, end + 1) : flat, 80));
 }
@@ -856,7 +883,10 @@ export function relabelStepCards(): void {
   for (const handle of Object.values(registry)) {
     if (!handle.card.isConnected) continue;
     paintStepWords(handle);
-    if (handle.step.kind === "delegate") paintChildCount(handle.card);
+    if (handle.step.kind === "delegate") {
+      paintChildCount(handle.card);
+      repaintSubagents(handle.card, handle.step);
+    }
     // An open body is redrawn now; a closed one when it is next opened.
     if (handle.card.classList.contains("open")) paintStepBody(handle);
     else handle.bodyStale = true;
@@ -903,6 +933,8 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   if (step.kind === "plan" && status !== "running") {
     card.classList.add("open");
   }
+  // G-68: each child's sub-card says how that child is doing.
+  if (step.kind === "delegate") repaintSubagents(card, step);
   if (step.kind === "review") {
     const output = rec(step.output);
     const hasIssues = output.verdict === "issues";
@@ -940,7 +972,8 @@ export function buildStepCard(step: Step, paint: StepPaint = {}): StepHandle {
   if (hasDlg && Object.keys(dlg).length) {
     // Which sub-agent: two of one kind ran side by side under one name.
     const id = dlg.delegation_child_id ? shortRuntime(dlg.delegation_child_id) : "";
-    const name = dlg.child_name ? publicText(dlg.child_name, 60) : "";
+    const named = dlg.child_title || dlg.child_name;
+    const name = named ? publicText(named, 60) : "";
     h.appendChild(el("span", "s-child-tag", name && id ? name + " · " + id : name || id));
   }
   // `applyStepState` below writes its words (`paintStepWords`).
@@ -979,9 +1012,18 @@ function delegationParent(step: Step): StepHandle | null {
   return parent && parent.step.kind === "delegate" ? parent : null;
 }
 
-/** Put a sub-agent's step inside its delegation card (shown when the card is open). */
-function nestUnderDelegation(parent: StepHandle, card: HTMLElement): void {
-  nestInStep(parent, card);
+/**
+ * Put a sub-agent's step inside its delegation card (shown when the card is
+ * open), in that child's own sub-card (G-68): three children's steps used to
+ * interleave in one list.
+ */
+function nestUnderDelegation(parent: StepHandle, card: HTMLElement, step: Step): void {
+  let box = ownChild(parent.card, "s-children");
+  if (!box) {
+    box = el("div", "s-children");
+    parent.card.appendChild(box);
+  }
+  nestInSubagent(box, parent.step, card, rec(rec(step.input).delegation));
   paintChildCount(parent.card);
 }
 
@@ -1041,7 +1083,7 @@ function paintChildCount(card: HTMLElement): void {
   const box = ownChild(card, "s-children");
   const head = ownChild(card, "s-head");
   if (!box || !head) return;
-  const count = (Array.from(box.children) as HTMLElement[]).filter((kid) => kid.classList.contains("step")).length;
+  const count = delegatedStepCount(box);
   let badge = ownChild(head, "s-child-count");
   if (!badge) {
     badge = el("span", "s-child-count");
@@ -1054,7 +1096,11 @@ function paintChildCount(card: HTMLElement): void {
 }
 
 function isNested(card: HTMLElement): boolean {
-  return !!card.parentElement && card.parentElement.classList.contains("s-children");
+  // Directly in a card's `.s-children`, or in a sub-agent's sub-card there.
+  for (let up = card.parentElement, hops = 0; up && hops < 3; up = up.parentElement, hops++) {
+    if (up.classList.contains("s-children")) return true;
+  }
+  return false;
 }
 
 function stepRegistry(): Record<string, StepHandle> {
@@ -1136,7 +1182,7 @@ export function addLiveStep(m: Record<string, unknown>): void {
   const handle = buildStepCard(step, LAZY_BODY);
   if (m.step_id) stepRegistry()[String(m.step_id)] = handle;
   if (delegation || download) {
-    if (delegation) nestUnderDelegation(delegation, handle.card);
+    if (delegation) nestUnderDelegation(delegation, handle.card, step);
     else if (download) nestInStep(download, handle.card);
     liveStream.value = st;
     down();
@@ -1200,7 +1246,7 @@ export function renderStoredStep(s: Step, target?: ParentNode | null): HTMLEleme
   if ((s.status || "running") !== "running") noteStepEnded(handle, serverMs(s.created_at));
   // As the stream nested it (SCI-22, SCI-11).
   if (delegation) {
-    nestUnderDelegation(delegation, handle.card);
+    nestUnderDelegation(delegation, handle.card, s);
     return handle.card;
   }
   if (download) {

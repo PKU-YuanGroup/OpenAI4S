@@ -47,6 +47,7 @@ from openai4s.agent.models import KernelEnvSpec
 from openai4s.agent.runtime import CompactionPolicy
 from openai4s.config import Config
 from openai4s.host.delegation_policy import child_execution_policy
+from openai4s.host.delegation_view import role_of, title_of, titles_for
 from openai4s.observability import carry_context, delegate_step
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.storage.delegation import project_browser_artifact_evidence
@@ -458,10 +459,15 @@ class _Child:
         budget: DelegationBudget,
         clock: Callable[[], float],
         retry_chain: _RetryChain | None = None,
+        title: str | None = None,
     ) -> None:
         self.child_id = child_id
         self.name = name
         self.spec = spec
+        # G-67/G-68: what a person calls this child, and the specialist it was
+        # delegated to (a secondary badge). Never the role as the title.
+        self.title = title if title is not None else title_of(spec)
+        self.role = role_of(spec)
         self.depth = depth
         self.parent_child_id = parent_child_id
         self.parent_frame_id = parent_frame_id
@@ -608,6 +614,8 @@ class _Child:
             snap = {
                 "child_id": self.child_id,
                 "name": self.name,
+                "title": self.title,
+                "role": self.role,
                 "status": self.status,
                 "task_status": (self.result or {}).get("task_status"),
                 "output": output,
@@ -645,6 +653,8 @@ class _Child:
             return {
                 "child_id": self.child_id,
                 "name": self.name,
+                "title": self.title,
+                "role": self.role,
                 "status": self.status,
                 "depth": self.depth,
                 "parent_child_id": self.parent_child_id,
@@ -686,6 +696,10 @@ class _Child:
         spec = dict(overrides) if isinstance(overrides, Mapping) else {}
         if value.get("name"):
             spec["name"] = value["name"]
+        stored_result = value.get("result")
+        stored_title = value.get("title") or (
+            stored_result.get("title") if isinstance(stored_result, Mapping) else None
+        )
         child = cls(
             str(value["child_id"]),
             value.get("name"),
@@ -696,7 +710,10 @@ class _Child:
             store=store,
             budget=budget,
             clock=clock,
+            title=str(stored_title) if stored_title else None,
         )
+        if isinstance(stored_result, Mapping) and stored_result.get("role"):
+            child.role = str(stored_result["role"])
         state = str(value.get("status") or "stopped")
         child.status = state if state in _TERMINAL else "stopped"
         child.frame_id = value.get("frame_id")
@@ -760,6 +777,8 @@ class _Child:
         self.result = {
             "child_id": self.child_id,
             "name": self.name,
+            "title": self.title,
+            "role": self.role,
             "stop_reason": "stopped",
             "output": None,
             "completion_bullets": [],
@@ -824,6 +843,8 @@ class _ChildStepForwarder:
         frame_id: str | None,
         name: str | None,
         depth: int,
+        title: str | None = None,
+        role: str | None = None,
     ) -> None:
         self._sink = sink
         self._decoration = {
@@ -832,6 +853,11 @@ class _ChildStepForwarder:
             "child_name": name,
             "depth": depth,
         }
+        # G-68: the sub-card a relayed step lands in is titled by these.
+        if title:
+            self._decoration["child_title"] = title
+        if role:
+            self._decoration["child_role"] = role
         # SCI-22: the delegation card this child's steps belong under -- the
         # `delegate` step that started it (its context is carried here).
         parent_step = delegate_step()
@@ -894,8 +920,10 @@ class _ChildStepForwarder:
         with self._lock:
             elided = self._elided
             self._elided = 0
-            name = self._decoration.get("child_name") or self._decoration.get(
-                "delegation_child_id"
+            name = (
+                self._decoration.get("child_title")
+                or self._decoration.get("child_name")
+                or self._decoration.get("delegation_child_id")
             )
         if not elided:
             return
@@ -1024,6 +1052,7 @@ class _DelegationTree:
                 budget=self.budget,
                 clock=self.clock,
                 retry_chain=chain,
+                title=previous.title,
             )
             self.children[child.child_id] = child
             direct_children[child.child_id] = child
@@ -1535,6 +1564,8 @@ class DelegationRunner:
             failed = {
                 "child_id": child.child_id,
                 "name": child.name,
+                "title": child.title,
+                "role": child.role,
                 "stop_reason": "error",
                 "task_status": "failed",
                 "output": None,
@@ -1704,6 +1735,8 @@ class DelegationRunner:
                     frame_id=child_frame_id,
                     name=child.name or spec.get("name"),
                     depth=child.depth,
+                    title=child.title,
+                    role=child.role,
                 )
                 agent.dispatcher.on_step = step_forwarder
             if recorder is not None:
@@ -1735,6 +1768,8 @@ class DelegationRunner:
             failed = {
                 "child_id": child.child_id,
                 "name": child.name,
+                "title": child.title,
+                "role": child.role,
                 "stop_reason": "error",
                 "task_status": "failed",
                 "output": None,
@@ -1783,6 +1818,8 @@ class DelegationRunner:
         out = {
             "child_id": child.child_id,
             "name": spec.get("name"),
+            "title": child.title,
+            "role": child.role,
             "stop_reason": result.get("stop_reason"),
             "output": submitted.get("output"),
             "completion_bullets": submitted.get("completion_bullets", []),
@@ -2149,7 +2186,9 @@ class DelegationRunner:
         else:
             child_ids = self._reserve(len(items))
             children = []
-            for child_id, child_spec in zip(child_ids, child_specs):
+            # Distinct within the call, as the step card names them.
+            titles = titles_for(child_specs)
+            for child_id, child_spec, title in zip(child_ids, child_specs, titles):
                 child = _Child(
                     child_id,
                     child_spec.get("name"),
@@ -2160,6 +2199,7 @@ class DelegationRunner:
                     store=self.store,
                     budget=self.budget,
                     clock=self._tree.clock,
+                    title=title,
                 )
                 with self._tree.lock:
                     self._children[child.child_id] = child
@@ -2841,6 +2881,8 @@ def _normalize_item(item: Any, parent_spec: dict[str, Any]) -> dict[str, Any]:
             "_rl_parent_context",
             # SCI-21: each item carries the same specialist persona prefix.
             "_persona_chars",
+            # G-68: and the specialist role that persona belongs to.
+            "_role",
         )
         if (value := parent_spec.get(key)) is not None
     }

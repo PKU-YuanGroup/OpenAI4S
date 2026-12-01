@@ -1366,6 +1366,12 @@
           "minimum": 1,
           "type": "integer"
         },
+        "title": {
+          "description": "Short name of this sub-task shown to the user (2-6 words, e.g. 'Positive correlation run'); distinct per child.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
         "unrestricted": {
           "type": "boolean"
         },

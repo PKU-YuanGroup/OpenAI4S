@@ -456,12 +456,11 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
             },
         )
     if method == "delegate":
+        from openai4s.host.delegation_view import step_input
+
         name = a.get("specialist") or a.get("name") or "sub-agent"
-        return (
-            "delegate",
-            f"Delegating to {name}",
-            {"specialist": name, "request": _short(a.get("request"), 400)},
-        )
+        # G-67: the card is titled by its children, never the raw spec.
+        return ("delegate", f"Delegating to {name}", step_input(a, short=_short))
     if method == "remote_gpu_status":
         return ("compute", "Inspecting remote GPU setup", {})
     if method == "accelerator_status":
@@ -907,6 +906,7 @@ _DELEGATE_STEP_PROSE_KEYS = frozenset(
         "message",
         "text",
         "name",
+        "title",
     }
 )
 
@@ -1004,6 +1004,8 @@ def _delegate_child_view(result: dict) -> dict:
     artifacts = result.get("artifacts")
     view: dict = {
         "name": result.get("name"),
+        "title": result.get("title"),
+        "role": result.get("role"),
         "child_id": result.get("child_id"),
         "frame_id": result.get("frame_id"),
         "task_status": result.get("task_status"),

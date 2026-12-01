@@ -4200,7 +4200,8 @@ export function renderDelegationPanel(): HTMLElement {
     row.style.setProperty("--delegation-indent", Math.min(child.depth || 0, 4) * 10 + "px");
     const head = el("div", "delegation-child-head");
     head.appendChild(
-      el("span", "delegation-child-name", child.name || shortRuntime(child.child_id)),
+      // G-68: a live child event carries its title; the role is not a name.
+      el("span", "delegation-child-name", child.title || child.name || shortRuntime(child.child_id)),
     );
     if (child.task_status) head.appendChild(delegateTaskChip(child));
     head.appendChild(

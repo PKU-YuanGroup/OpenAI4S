@@ -9,6 +9,7 @@ from openai4s.host.delegation_policy import (
     DelegationPolicyError,
     child_execution_policy,
 )
+from openai4s.host.delegation_view import PERSONA_OPENER
 from openai4s.specialists import (
     BUILTIN_SPECIALISTS,
     builtin_specialist,
@@ -147,12 +148,12 @@ class DelegationService:
                 overrides = builtin.profile_overrides()
                 if overrides:
                     spec = _with_profile_overrides(spec, overrides)
+            if agent is not None or builtin is not None:
+                # G-68: the child's role badge. Any other name is a label.
+                spec = {**spec, "_role": str(name)}
             if system_prompt:
                 request = spec.get("request")
-                persona = (
-                    f"You are acting as the specialist **{name}**.\n"
-                    f"{system_prompt}\n\n"
-                )
+                persona = f"{PERSONA_OPENER}{name}**.\n{system_prompt}\n\n"
                 spec = {
                     **spec,
                     "request": _with_persona(request, persona),
