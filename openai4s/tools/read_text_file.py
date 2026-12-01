@@ -45,6 +45,27 @@ class ReadTextFileTool(Tool):
     resource_key_prefix = "workspace"
     resource_target_key = "path"
 
+    def render_observation(self, result: Any) -> str | None:
+        """G-70: a read of a directory reads as its hint and its entries."""
+        if not isinstance(result, dict) or not result.get("is_directory"):
+            return None
+        lines = [str(result.get("hint") or "")]
+        for entry in result.get("entries") or ():
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("path") or entry.get("name") or "")
+            if entry.get("is_dir"):
+                lines.append(f"  {name}/")
+            elif isinstance(entry.get("size_bytes"), int):
+                lines.append(f"  {name}  ({entry['size_bytes']:,} bytes)")
+            else:
+                lines.append(f"  {name}")
+        shown = len(result.get("entries") or ())
+        total = result.get("entry_count")
+        if isinstance(total, int) and total > shown:
+            lines.append(f"  … {total - shown} more (list_dir shows them all)")
+        return "\n".join(lines)
+
     def execute(self, workspace: WorkspaceToolContext, arguments: dict) -> dict:
         # Deferred: `openai4s.host` is a ~40 ms package import and
         # `openai4s.tools` sits on the CLI's startup path, while by the time a
@@ -55,7 +76,13 @@ class ReadTextFileTool(Tool):
         offset = max(0, int(arguments.get("offset") or 0))
         limit = max(1, int(arguments.get("limit") or 2000))
         window_end = offset + limit
-        opened = workspace.open_verified_read(arguments.get("path", ""))
+        try:
+            opened = workspace.open_verified_read(arguments.get("path", ""))
+        except ValueError:
+            listing = _directory_answer(workspace, arguments.get("path", ""))
+            if listing is None:
+                raise
+            return listing
         # Streamed under a byte budget instead of `read_bytes()` -> `decode()`
         # -> `splitlines()` -> slice. Measured before this: returning two lines
         # of a 256 MB output peaked at 768 MB in the daemon -- the bytes, the
@@ -119,6 +146,49 @@ class ReadTextFileTool(Tool):
         return result
 
 
+#: G-70: how many entries the answer to a read of a directory lists.
+DIRECTORY_PREVIEW_ENTRIES = 20
+
+
+def _directory_answer(workspace: WorkspaceToolContext, path: Any) -> dict | None:
+    """A short listing for a read that named a directory, else ``None``.
+
+    G-70: a delegated child read "." twice, got a bare ValueError each time,
+    and the no-progress circuit stopped it on the repeated error after three
+    turns. A directory is answered with what is in it and how to go on. The
+    listing goes through ``list_dir`` itself, so the same no-follow, secret
+    and workspace rules decide what it shows; anything that is not a
+    directory (a secret, an escape, a link) keeps its original refusal.
+    """
+    from openai4s.tools.registry import get_tool
+
+    try:
+        workspace.open_verified_directory(path or ".").close()
+    except (OSError, ValueError):
+        return None
+    lister = get_tool("list_dir")
+    if lister is None:
+        return None
+    listed = lister.execute(workspace, {"path": path or "."})
+    if not isinstance(listed, dict) or "entries" not in listed:
+        return None
+    entries = list(listed.get("entries") or [])
+    total = int(listed.get("total_count") or len(entries))
+    relative = str(path or ".")
+    return {
+        "path": relative,
+        "is_directory": True,
+        "entries": entries[:DIRECTORY_PREVIEW_ENTRIES],
+        "entry_count": total,
+        "truncated": total > DIRECTORY_PREVIEW_ENTRIES or bool(listed.get("truncated")),
+        "hint": (
+            f"{relative!r} is a directory, not a file. Read one of the files "
+            "below by its path, call list_dir for the full listing, or load a "
+            "data file in a ```python cell."
+        ),
+    }
+
+
 #: Where the platform parks output too large for the model's context: the
 #: externalised observations of ``agent.compaction`` and the long cell output
 #: of ``agent.runtime``. Their file names are content hashes.
@@ -147,6 +217,11 @@ def read_step_summary(result: Mapping[str, Any]) -> str:
     read, so five different reads looked like one read repeated (TURN-3).
     """
 
+    if result.get("is_directory"):
+        # "N entries", list_dir's own wording, which the client already
+        # translates (`step-title.ts` UNIT_ZH).
+        count = int(result.get("entry_count") or 0)
+        return f"{count} entr" + ("y" if count == 1 else "ies")
     total = int(result.get("total_lines") or 0)
     whole = f"{total} line" + ("" if total == 1 else "s")
     offset = result.get("offset")

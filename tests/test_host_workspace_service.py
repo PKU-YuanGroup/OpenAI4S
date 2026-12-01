@@ -156,16 +156,16 @@ def test_read_file_preserves_text_window_and_binary_shapes(tmp_path):
 @pytest.mark.parametrize("path", [".", "./"])
 def test_reading_the_workspace_folder_says_it_is_a_folder(tmp_path, path):
     """M-44: reading "." failed with "workspace file path must name a file",
-    which the step card showed as it was."""
+    which the step card showed as it was. G-70: it is now answered with the
+    folder's entries and a hint instead of an error at all."""
     dispatcher = _dispatcher(tmp_path)
 
-    with pytest.raises(ValueError) as caught:
-        dispatcher("read_file", [{"path": path}])
+    result = dispatcher("read_file", [{"path": path}])
 
-    message = str(caught.value)
-    assert "is the workspace folder, not a file" in message
-    assert "list_dir shows what is there" in message
-    assert "must name a file" not in message
+    assert result["is_directory"] is True
+    assert "is a directory, not a file" in result["hint"]
+    assert "list_dir" in result["hint"]
+    assert "must name a file" not in result["hint"]
 
 
 def test_edit_file_keeps_single_key_errors_and_replace_all_behavior(tmp_path):
