@@ -7,7 +7,11 @@ import { renderMd } from "../../features/md/render";
 import { api, apiErrorText } from "../../features/customize/api";
 import { closeCust, custTab, refreshCustTab } from "../../features/customize/actions";
 import { nestedEditor } from "../../features/customize/state";
-import { skillReadinessNote, skillReadinessT } from "../../features/customize/environment";
+import {
+  skillReadinessNote,
+  skillReadinessParts,
+  skillReadinessT,
+} from "../../features/customize/environment";
 import {
   asList,
   asString,
@@ -47,6 +51,8 @@ const st = copyLookup({
     "skills.doc": "SKILL.md 全文",
     "skills.docLoading": "正在读取 SKILL.md…",
     "skills.docFailed": "无法读取 SKILL.md：{0}",
+    "skills.group.unrunnable": "本机暂时用不了 · {0}",
+    "skills.group.unrunnableWhy": "这些技能仍保留在列表里，但按本机目前的条件，智能体无法在这里运行它们：",
   },
   en: {
     "skills.search": "Search skills: name, a word from the description, or a Chinese keyword",
@@ -70,6 +76,9 @@ const st = copyLookup({
     "skills.doc": "SKILL.md",
     "skills.docLoading": "Reading SKILL.md…",
     "skills.docFailed": "Could not read SKILL.md: {0}",
+    "skills.group.unrunnable": "Not usable on this machine yet · {0}",
+    "skills.group.unrunnableWhy":
+      "These skills stay in the list, but as this machine is set up the agent cannot run them here:",
   },
 });
 
@@ -184,6 +193,62 @@ export function skillRowNames(s: Skill): { shown: string; id: string | null } {
   const id = asString(s.name);
   const shown = asString(s.displayName) || id;
   return { shown, id: id && id !== shown ? id : null };
+}
+
+/**
+ * G-119: a Skill this machine cannot run as it is set up -- a requirement
+ * checked and missing (an NVIDIA GPU) or a load the agent is refused. A
+ * requirement nobody can check here ("unknown") is not enough: it may run.
+ */
+export function cannotRunHere(s: Skill): boolean {
+  const rd = s.readiness && typeof s.readiness === "object" ? (s.readiness as Skill) : null;
+  return !!rd && rd.state === "needs_setup" && skillReadinessParts(s) !== null;
+}
+
+/** The reasons a group of unrunnable Skills share, each said once (G-119). */
+export function unrunnableReasons(skills: Skill[]): { lines: string[]; compute: boolean } {
+  const lines: string[] = [];
+  let compute = false;
+  skills.forEach((s) => {
+    const parts = skillReadinessParts(s);
+    if (!parts) return;
+    compute = compute || parts.compute;
+    parts.lines.forEach((line) => {
+      if (!lines.includes(line)) lines.push(line);
+    });
+  });
+  return { lines, compute };
+}
+
+/**
+ * G-119: the Skills this machine cannot run, folded into one closed group
+ * whose explanation is said once, above the rows, instead of in red under
+ * every one of them.
+ */
+function UnrunnableGroup({ skills, pid }: { skills: Skill[]; pid: string | null }) {
+  if (!skills.length) return null;
+  const why = unrunnableReasons(skills);
+  return (
+    <details class="skill-group skill-group-unrunnable" data-skill-group="unrunnable">
+      <summary class="skill-group-head">{st("skills.group.unrunnable", skills.length)}</summary>
+      <div class="ds skill-group-why">
+        <div>{st("skills.group.unrunnableWhy")}</div>
+        <ul>
+          {why.lines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+        {why.compute ? (
+          <button type="button" class="outline-btn small skill-ready-go" onClick={() => custTab("compute")}>
+            {skillReadinessT("ready.openCompute")}
+          </button>
+        ) : null}
+      </div>
+      {skills.map((s) => (
+        <SkillRow key={asString(s.name) + asString(s.scope)} s={s} pid={pid} quiet />
+      ))}
+    </details>
+  );
 }
 
 function skillScope(s: Skill): "project" | "bundled" | "personal" {
@@ -305,10 +370,11 @@ function CollectionRows({
   );
 }
 
-export function SkillRow({ s, pid }: { s: Skill; pid: string | null }) {
+export function SkillRow({ s, pid, quiet = false }: { s: Skill; pid: string | null; quiet?: boolean }) {
   const scope = skillScope(s);
   const { shown: name, id: shownId } = skillRowNames(s);
-  const note = skillReadinessNote(s);
+  // `quiet`: inside the unrunnable group, which says why once (G-119).
+  const note = quiet ? null : skillReadinessNote(s);
   const domains = skillNetworkDomains(s);
   const network = domains ? skillNetworkCopy(domains) : null;
   const enabled = useOptimisticToggle(s.enabled !== false, (on) =>
@@ -514,11 +580,12 @@ export function SkillsTab() {
   }
 
   const singles: Skill[] = [];
+  const unrunnable: Skill[] = [];
   const collections = new Map<string, Skill[]>();
   skills.forEach((s) => {
     const cid = asString(s.collection);
     if (!cid) {
-      singles.push(s);
+      (cannotRunHere(s) ? unrunnable : singles).push(s);
       return;
     }
     const members = collections.get(cid) || [];
@@ -568,6 +635,7 @@ export function SkillsTab() {
           pid={pid}
         />
       ))}
+      <UnrunnableGroup skills={unrunnable} pid={pid} />
       {!skills.length ? <Empty>{t("cust.skills.desc", 0)}</Empty> : null}
     </div>
   );

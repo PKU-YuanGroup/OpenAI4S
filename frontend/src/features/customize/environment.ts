@@ -78,6 +78,17 @@ export function publicList(
  * refused, "the agent can still load it" would be false.
  */
 export function skillReadinessNote(s: unknown): SkillReadinessNote | null {
+  const parts = skillReadinessParts(s);
+  if (!parts) return null;
+  // Chinese sentences run on without a space.
+  return { text: parts.lines.join(LANG === "en" ? " " : ""), compute: parts.compute };
+}
+
+/**
+ * The sentences of `skillReadinessNote`, one by one, so a group of Skills
+ * that share a reason (G-119) can say it once.
+ */
+export function skillReadinessParts(s: unknown): { lines: string[]; compute: boolean } | null {
   const row = s && typeof s === "object" ? (s as Record<string, unknown>) : {};
   const rd =
     row.readiness && typeof row.readiness === "object"
@@ -121,8 +132,7 @@ export function skillReadinessNote(s: unknown): SkillReadinessNote | null {
     } else lines.push(readyT("ready.unknown", need));
   }
   if (!lines.length) return null;
-  // Chinese sentences run on without a space.
-  return { text: lines.join(LANG === "en" ? " " : ""), compute };
+  return { lines, compute };
 }
 
 export function skillReadinessNoteText(s: unknown): string | null {
