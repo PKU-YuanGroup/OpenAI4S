@@ -103,7 +103,7 @@ finishing happen in python.
     host.search_skills(query) -> list  # retrieve full recipes for relevant skills
     host.artifacts(**filters) -> dict  # list stored artifacts
     host.save_artifact(path, filename) # persist a file
-    host.delegate(request) -> result   # spawn leaf sub-agent(s); str/dict->one, list->list
+    host.delegate(request) -> result   # spawn leaf sub-agent(s); str/dict->one, list->list; print() shows a compact table
     host.exec_background(code) -> {"exec_id": "..."}  # launch a long cell
     host.exec_peek(exec_id) -> dict     # poll background stdout/status
     host.exec_interrupt(exec_id)        # stop a background cell
@@ -144,6 +144,13 @@ that child's task is NOT done; inspect its `limitations`/`error`, then rerun, \
 adjust, or report the gap honestly. When you are the delegated child, declare \
 your own honest status with `host.submit_output(..., task_status="partial")` \
 (or "blocked"/"failed") instead of dressing an incomplete result as done.
+- Brief a sub-agent like a colleague who has seen nothing: \
+`host.delegate(task=..., context=..., output_format=..., constraints=[...], \
+title=...)` -- `context` is what is known and done (exact file paths), `task` the \
+one thing to do (exact commands), `output_format` the fields or files to return \
+and the check that proves them (e.g. a row count), `constraints` what not to do \
+(e.g. "Do not make figures or reports."), and `title` a short name, distinct per \
+child. A fan-out item (dict) may carry its own fields.
 - For ANY task touching external facts, datasets, accession numbers, sequences, or \
 literature, you MUST use science_search when a supported structured database fits, \
 or the native web tools (host.science/web_search/web_fetch from a cell), BEFORE \
@@ -388,6 +395,9 @@ class Agent:
     allow_delegate: bool = True
     frame_id: str | None = None  # this agent's frame in the store
     delegate_depth: int = 0  # 0 = root; children carry depth+1
+    # G-70: text appended to the first user message (a delegated child's
+    # working-directory listing). Empty leaves the message as it was.
+    first_turn_note: str = ""
     # Optional run-control seams used by delegated Agents. Standalone callers
     # leave both unset and retain the exact historical behavior.
     cancellation: object | None = field(default=None, repr=False)
@@ -1091,6 +1101,9 @@ class Agent:
         suggestion = skill_suggestion_note(self._skill_loader, task)
         if suggestion:
             fragment = (fragment + "\n\n" + suggestion) if fragment else suggestion
+        if self.first_turn_note:
+            note = self.first_turn_note
+            fragment = (fragment + "\n\n" + note) if fragment else note
         messages: list[dict] = [
             {"role": "system", "content": self._system_prompt()},
             {
@@ -1287,6 +1300,7 @@ class Agent:
                         ),
                         generation_recorder=self._generation_recorder,
                         live_output=self.live_output,
+                        corrective_grace=self.delegate_depth > 0,
                     ),
                     context_policy=context_policy,
                     event_sink=event_sink,

@@ -116,6 +116,32 @@ SAME_TARGET_NOTE = (
     "The turn is stopped if this keeps repeating."
 )
 
+# G-70: a delegated child gets one corrective note before the error and
+# malformed rules stop it. A child that read `.` and then twice read a file it
+# had not written yet was stopped after three turns with nothing to show; the
+# parent re-ran it. The note names the repeated action and the error, and the
+# child is stopped only if the same failure comes once more. The note carries
+# its own marker, so a circuit rebuilt from the ledger grants the same grace.
+CORRECTIVE_GRACE = 1
+CORRECTIVE_NOTE_MARKER = "[system] NOTE: repeated failure"
+CORRECTIVE_ERROR_NOTE = (
+    ENGINE_NOTE_PREFIX
+    + " repeated failure: `{tool}` has now failed the same way {count} times "
+    "in a row ({target}). Sending it again will fail again. Change approach: "
+    "check what exists with list_dir, create the missing input by running "
+    "code (one fenced ```python cell as the ONLY action of your next reply), "
+    "or report the blocker with host.submit_output(..., task_status="
+    '"blocked"). This sub-agent is stopped if the same failure repeats once '
+    "more."
+)
+CORRECTIVE_MALFORMED_NOTE = (
+    ENGINE_NOTE_PREFIX
+    + " repeated failure: your call to `{tool}` was malformed {count} times in "
+    "a row. Send valid JSON arguments that match the tool's schema, or run "
+    "code in one fenced ```python cell instead. This sub-agent is stopped if "
+    "the next call is malformed too."
+)
+
 # G-135: a soft budget per user turn. One task ran to 2.3M tokens widening a
 # literature search until a person pressed "Stop and send now"; it delivered
 # four minutes later from what it already had. Nothing in the loop ever asked
@@ -428,6 +454,15 @@ class ProgressCircuit:
     model_calls: int = field(default=0, compare=False)
     input_tokens: int = field(default=0, compare=False)
     convergence_notes: int = field(default=0, compare=False)
+    #: G-70: whether this circuit owes one corrective note before the error
+    #: and malformed rules trip (a delegated child's), and whether the current
+    #: streak already carried it. The first is configuration, set by the
+    #: runtime; the second is read back off the noted results on a rebuild.
+    corrective_grace: bool = field(default=False, compare=False)
+    corrective_noted: bool = False
+    #: What the corrective note quotes: the repeated tool and its error.
+    error_tool: str = field(default="", compare=False)
+    error_text: str = field(default="", compare=False)
 
     @property
     def tripped(self) -> bool:
@@ -453,6 +488,10 @@ class ProgressCircuit:
         reason, tool, count, target = self.reminder
         if reason == PROGRESS_REASON_SAME_TARGET:
             return SAME_TARGET_NOTE.format(tool=tool, count=count, target=target)
+        if reason == PROGRESS_REASON_TOOL_ERROR:
+            return CORRECTIVE_ERROR_NOTE.format(tool=tool, count=count, target=target)
+        if reason == PROGRESS_REASON_MALFORMED:
+            return CORRECTIVE_MALFORMED_NOTE.format(tool=tool, count=count)
         return SAME_ACTION_NOTE.format(tool=tool, count=count)
 
     def observe_model_call(self, usage: Any) -> None:
@@ -549,10 +588,24 @@ class ProgressCircuit:
             return
         # A call, even a malformed one, is not an empty reply.
         self.empty_reply_streak = 0
+        self.error_tool = _tool_names(calls)
+        # A rebuild reads the corrective note off the results it rode on.
+        noted = _carries_corrective_note(results or ())
         if all(_call_is_malformed(call) for call in calls):
             self.malformed_streak += 1
+            if noted:
+                # Rebuilt: the note this reply earned, as the live run set it.
+                self.corrective_noted = True
+                self.reminder = (
+                    PROGRESS_REASON_MALFORMED,
+                    self.error_tool,
+                    self.malformed_streak,
+                    "",
+                )
             self._maybe_trip()
             return
+        if self.malformed_streak:
+            self.corrective_noted = False
         self.malformed_streak = 0
         fingerprint = fingerprint_native_calls(calls)
         # A group without result rows (an interrupted batch) keeps counting on
@@ -579,6 +632,14 @@ class ProgressCircuit:
             )
         self._observe_file_targets(calls)
         self._observe_tool_results(results or ())
+        if noted and self.error_streak:
+            self.corrective_noted = True
+            self.reminder = (
+                PROGRESS_REASON_TOOL_ERROR,
+                self.error_tool,
+                self.error_streak,
+                self.error_text,
+            )
         self._maybe_trip()
 
     def observe_assistant_text(self, content: str) -> None:
@@ -675,8 +736,11 @@ class ProgressCircuit:
             return
         if not error_messages:
             return
+        # The circuit weighs the tool's own answer: live, it observes before
+        # any Engine note is attached, so a rebuild cuts the notes off too.
         fingerprints = [
-            normalize_tool_error(message.get("content")) for message in error_messages
+            normalize_tool_error(_without_engine_notes(message.get("content")))
+            for message in error_messages
         ]
         fingerprints = [item for item in fingerprints if item]
         if not fingerprints:
@@ -692,6 +756,8 @@ class ProgressCircuit:
         else:
             self.error_fingerprint = fingerprint
             self.error_streak = 1
+            self.corrective_noted = False
+        self.error_text = _error_display(error_messages[0].get("content"))
 
     def _observe_file_targets(self, calls: Sequence[_CallLike]) -> None:
         """Count calls that reach an already-seen file a different way.
@@ -764,6 +830,15 @@ class ProgressCircuit:
     def _reset_error(self) -> None:
         self.error_fingerprint = None
         self.error_streak = 0
+        if not self.malformed_streak:
+            self.corrective_noted = False
+
+    def _corrective_due(self) -> bool:
+        """Whether this streak earns its one corrective note now (G-70)."""
+        if not self.corrective_grace or self.corrective_noted:
+            return False
+        self.corrective_noted = True
+        return True
 
     def _maybe_trip(self) -> None:
         if self.trip_reason is not None:
@@ -774,12 +849,31 @@ class ProgressCircuit:
         if self.same_target_streak >= SAME_TARGET_THRESHOLD + SAME_TARGET_GRACE:
             self.trip_reason = PROGRESS_REASON_SAME_TARGET
             return
+        grace = CORRECTIVE_GRACE if self.corrective_noted else 0
         if self.malformed_streak >= MALFORMED_THRESHOLD:
-            self.trip_reason = PROGRESS_REASON_MALFORMED
-            return
+            if self._corrective_due():
+                self.reminder = (
+                    PROGRESS_REASON_MALFORMED,
+                    self.error_tool,
+                    self.malformed_streak,
+                    "",
+                )
+                return
+            if self.malformed_streak >= MALFORMED_THRESHOLD + grace:
+                self.trip_reason = PROGRESS_REASON_MALFORMED
+                return
         if self.error_streak >= SIMILAR_ERROR_THRESHOLD:
-            self.trip_reason = PROGRESS_REASON_TOOL_ERROR
-            return
+            if self._corrective_due():
+                self.reminder = (
+                    PROGRESS_REASON_TOOL_ERROR,
+                    self.error_tool,
+                    self.error_streak,
+                    self.error_text,
+                )
+                return
+            if self.error_streak >= SIMILAR_ERROR_THRESHOLD + grace:
+                self.trip_reason = PROGRESS_REASON_TOOL_ERROR
+                return
         if self.long_text_streak >= LONG_TEXT_THRESHOLD:
             self.trip_reason = PROGRESS_REASON_LONG_TEXT
             return
@@ -936,6 +1030,30 @@ def _near_duplicate(left: str, right: str) -> bool:
     )
 
 
+def _without_engine_notes(value: Any) -> Any:
+    """A tool result's own text, without the Engine notes appended to it."""
+    if isinstance(value, str):
+        return value.split(ENGINE_NOTE_PREFIX, 1)[0]
+    return value
+
+
+def _carries_corrective_note(results: Sequence[Mapping[str, Any]]) -> bool:
+    return any(
+        CORRECTIVE_NOTE_MARKER in _result_text(message.get("content"))
+        for message in results
+        if isinstance(message, Mapping)
+    )
+
+
+def _error_display(value: Any) -> str:
+    """The error a corrective note quotes: its first line, bounded."""
+    text = _TOOL_ERROR_PREFIX_RE.sub("", str(_without_engine_notes(value) or ""))
+    first = " ".join(text.strip().splitlines()[0].split()) if text.strip() else ""
+    if len(first) > _TARGET_DISPLAY_CHARS:
+        first = first[: _TARGET_DISPLAY_CHARS - 1] + "…"
+    return first or "the same error"
+
+
 def _result_text(value: Any) -> str:
     if isinstance(value, str):
         return value
@@ -955,6 +1073,10 @@ def _result_text(value: Any) -> str:
 
 
 __all__ = [
+    "CORRECTIVE_ERROR_NOTE",
+    "CORRECTIVE_GRACE",
+    "CORRECTIVE_MALFORMED_NOTE",
+    "CORRECTIVE_NOTE_MARKER",
     "CONVERGENCE_CALLS_ENV",
     "CONVERGENCE_INPUT_TOKENS_ENV",
     "CONVERGENCE_MAX_NOTES",

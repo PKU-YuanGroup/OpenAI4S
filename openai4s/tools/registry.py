@@ -24,6 +24,7 @@ from openai4s.tools.artifacts import (
     RestoreArtifactVersionTool,
     SaveArtifactTool,
 )
+from openai4s.tools.ask_user import AskUserTool
 from openai4s.tools.background import (
     InterruptBackgroundExecTool,
     ListBackgroundExecsTool,
@@ -174,6 +175,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     ReadPlanTool,
     ReviewStatusTool,
     UpdatePlanStepTool,
+    AskUserTool,
     SessionStatusTool,
     CreateCheckpointTool,
     ForkSessionTool,

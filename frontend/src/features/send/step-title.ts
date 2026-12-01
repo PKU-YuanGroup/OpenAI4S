@@ -26,6 +26,7 @@ const TITLE_ZH: Rule[] = [
   [/^Finding files$/, "查找文件"],
   [/^Searching in files$/, "在文件中搜索"],
   [/^Planning · (\d+) steps?$/, "规划 · $1 步"],
+  [/^Asking you (\d+) questions?$/, "向你提问 · $1 个问题"],
   [/^Planning$/, "规划"],
   [/^Searching skills$/, "搜索技能"],
   [/^Loading (.+) skill guidance$/, "加载技能 $1 的说明"],
@@ -149,6 +150,8 @@ function summaryPartText(raw: unknown): string | null {
       const names = Array.isArray(part.names) ? part.names.map(partString).filter(Boolean) : [];
       return summaryCopy(key, { name: names.join(", ") });
     }
+    case "answered":
+      return summaryCopy(key, { n: String(n ?? ""), total: String(partNumber(part.total) ?? "") });
     case "delegate":
       return summaryCopy("delegate." + partString(part.status)) ?? partString(part.status);
     case "delegateCount": {

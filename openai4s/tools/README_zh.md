@@ -52,6 +52,7 @@ Agent 用来编排工作、申请权限的那批供应商原生 JSON 工具都�
 | [`native.py`](./native.py) | 把已声明的工具转成可移植、供应商中立的 `ToolSpec` 元数据，并校验函数名在每一个受支持的供应商上都合法。 |
 | [`network_access.py`](./network_access.py) | 请求人工批准，把 Host 掌管的出站域名策略放开一个域名。 |
 | [`progress.py`](./progress.py) | todo 的读写、已批准 plan 的读取与步骤更新，以及受约束的 review status 控制。 |
+| [`ask_user.py`](./ask_user.py) | G-61：`ask_user`，向用户提最多 4 个问题，每题 2–4 个选项（标签，可选的说明、优点、缺点；至多一个推荐项）；自由回答和“让智能体决定”始终可用。它规整问题（id 为 `q1`…），把回答写成模型读得懂的话（选了哪项、用户自己的话，或者“交给你决定”并点出推荐项），也是计划阶段唯一可以调用的工具。 |
 | [`read_text_file.py`](./read_text_file.py) | 工作区内有界的 UTF-8 行窗口读取，包含读到二进制文件时的响应契约。两条界限，因为 `limit` 数的是行数，对每行有多长只字未提：文件按字节预算流式读取，而不是整个读进来再切；留下的窗口另有一个字符上限。任何一条生效时，返回结果还会报出扫过的字节数与文件的真实大小，这样 `total_lines` 在它不再是总数时不会被当成总数。 |
 | [`registry.py`](./registry.py) | 内置工具唯一的实例化处，按固定顺序创建。把一次调用解析到具体工具，做校验，按每轮上限有序执行一个批次，格式化结果，最后收束成一条有界的 observation。旧版的 fenced 工具 block 也在这里解析。 |
 | [`remote_capabilities.py`](./remote_capabilities.py) | 查看远程 GPU capability 的状态。注册一个 capability 必须先通过结构化 probe，再经人工审批。另一半由 `accelerator_status` 单独汇报：本机 GPU、已配置的 SSH GPU 主机和模型后端就绪度是三种互相独立的状态，候选路由按固定的探测顺序列出但不替用户选定，而已注册的 SSH 主机只是持久化配置，不代表一次实时可达性探测。 |

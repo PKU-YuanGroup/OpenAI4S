@@ -802,6 +802,24 @@ class PermissionBroker:
             return False
         return run is None
 
+    def attended_channel(
+        self, *, store, frame_id: str | None
+    ) -> tuple[str, Callable[[dict], Any], Any] | None:
+        """``(root, emit, cancel_event)`` when a person can answer now (G-61).
+
+        The channel approvals use, for a question the agent puts to the user
+        (`host/questions.py`). None whenever :meth:`human_reachable` is
+        False: no UI attached, or an Auto Mode run owns the conversation.
+        """
+        if not self.human_reachable(store=store, frame_id=frame_id):
+            return None
+        root, _project = self._permission_scope(store, frame_id, None)
+        with self._lock:
+            chan = self._channels.get(root) if root is not None else None
+        if chan is None or not callable(chan.get("emit")):
+            return None
+        return str(root), chan["emit"], chan.get("cancel")
+
     def approval_reachable(
         self,
         *,

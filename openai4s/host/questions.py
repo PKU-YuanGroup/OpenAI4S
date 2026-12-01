@@ -1,0 +1,202 @@
+"""The ``ask_user`` host service: who may be asked, and how the answer reads.
+
+The dispatcher calls :meth:`QuestionService.ask` for the native ``ask_user``
+tool (G-61). A person is asked only when one can answer right now: a root
+conversation with a UI channel attached and no Auto Mode run owning it, from
+a native tool call (never from inside a cell, where a blocked RPC would hold
+the kernel). Everything else -- the CLI, a headless or unattended run, a
+delegated child -- answers at once with "the agent decides". The turn is
+paused only while the broker waits.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from openai4s.questions import (
+    AGENT_DECIDES,
+    ANSWERED,
+    DEFAULT_TIMEOUT,
+    QuestionBroker,
+    question_broker,
+)
+from openai4s.tools.ask_user import answer_lines, normalize_questions
+
+#: ``(root_frame_id, emit, cancel_event)`` when a person can answer this
+#: call's conversation right now, else None.
+ChannelLookup = Callable[[], tuple[str, Callable[[dict], Any], Any] | None]
+
+
+def validated_answers(
+    questions: list[dict[str, Any]], raw: Any
+) -> list[dict[str, Any]] | None:
+    """The answers a card posted, checked against its questions; None if malformed.
+
+    Each answer names a question id and either one of its option labels, a
+    free text, both, or neither (left to the agent). Unknown ids, a choice
+    that is not an option, or text longer than 2000 characters refuse the
+    whole post.
+    """
+    if not isinstance(raw, list):
+        return None
+    known = {str(question["id"]): question for question in questions}
+    answers: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            return None
+        question_id = str(item.get("id") or "")
+        question = known.get(question_id)
+        if question is None or question_id in seen:
+            return None
+        seen.add(question_id)
+        choice = item.get("choice")
+        text = item.get("text")
+        if choice is not None and not isinstance(choice, str):
+            return None
+        if text is not None and (not isinstance(text, str) or len(text) > 2000):
+            return None
+        labels = {str(option["label"]) for option in question["options"]}
+        if choice and choice not in labels:
+            return None
+        decided = bool(choice) or bool((text or "").strip())
+        answers.append(
+            {
+                "id": question_id,
+                "question": question["question"],
+                "choice": choice or None,
+                "text": (text or "").strip() or None,
+                "decided_by": "user" if decided else "agent",
+            }
+        )
+    for question_id, question in known.items():
+        if question_id not in seen:
+            answers.append(
+                {
+                    "id": question_id,
+                    "question": question["question"],
+                    "choice": None,
+                    "text": None,
+                    "decided_by": "agent",
+                }
+            )
+    return answers
+
+
+def agent_decides(questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": question["id"],
+            "question": question["question"],
+            "choice": None,
+            "text": None,
+            "decided_by": "agent",
+        }
+        for question in questions
+    ]
+
+
+class QuestionService:
+    """One dispatcher's ``ask_user``: ask a person if one can answer, else decide."""
+
+    def __init__(
+        self,
+        *,
+        channel: ChannelLookup,
+        delegated: Callable[[], bool],
+        in_cell: Callable[[], bool],
+        broker: QuestionBroker | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        self._channel = channel
+        self._delegated = delegated
+        self._in_cell = in_cell
+        self._broker = broker or question_broker()
+        self._timeout = timeout
+
+    def ask(self, spec: dict[str, Any]) -> dict[str, Any]:
+        if self._in_cell():
+            return {
+                "error": "ask_user is a native tool call; it cannot be called "
+                "from inside a cell"
+            }
+        questions = normalize_questions(spec)
+        if not questions or any(len(q["options"]) < 2 for q in questions):
+            return {"error": "ask_user needs 1-4 questions with 2-4 options each"}
+        channel = None
+        reason = "no one is attending this run"
+        if self._delegated():
+            reason = "a sub-agent does not ask the user"
+        else:
+            channel = self._channel()
+        if channel is None:
+            return self._result(
+                questions, agent_decides(questions), AGENT_DECIDES, reason
+            )
+        root, emit, cancel_event = channel
+        outcome, raw = self._broker.ask(
+            root,
+            questions,
+            emit=emit,
+            cancel_event=cancel_event,
+            timeout=self._timeout,
+        )
+        if outcome == ANSWERED and raw is not None:
+            answers = validated_answers(questions, raw) or agent_decides(questions)
+            status = (
+                ANSWERED
+                if any(answer["decided_by"] == "user" for answer in answers)
+                else AGENT_DECIDES
+            )
+            return self._result(questions, answers, status, None)
+        why = "the turn was stopped" if outcome == "cancelled" else "no answer came"
+        return self._result(questions, agent_decides(questions), AGENT_DECIDES, why)
+
+    @staticmethod
+    def _result(
+        questions: list[dict[str, Any]],
+        answers: list[dict[str, Any]],
+        status: str,
+        reason: str | None,
+    ) -> dict[str, Any]:
+        head = (
+            "The user answered:"
+            if status == ANSWERED
+            else f"No answer from the user ({reason}); decide yourself:"
+        )
+        return {
+            "status": status,
+            **({"reason": reason} if reason else {}),
+            "questions": questions,
+            "answers": answers,
+            "content": head + "\n" + answer_lines(questions, answers),
+        }
+
+
+def question_step_end(result: dict[str, Any]) -> tuple[dict, str, list[dict]]:
+    """``(output, summary, summary parts)`` for an ``ask_user`` step card.
+
+    The card keeps the questions' answers (and why the agent decided, if it
+    did); the model-facing ``content`` stays on the tool result.
+    """
+    answers = [dict(answer) for answer in result.get("answers") or []]
+    status = str(result.get("status") or AGENT_DECIDES)
+    output: dict[str, Any] = {"status": status, "answers": answers}
+    if result.get("reason"):
+        output["reason"] = str(result["reason"])
+    chosen = sum(1 for answer in answers if answer.get("decided_by") == "user")
+    if status == ANSWERED:
+        summary = f"{chosen} of {len(answers)} answered"
+        part: dict[str, Any] = {"key": "answered", "n": chosen, "total": len(answers)}
+    else:
+        summary = "left to the agent"
+        part = {"key": "agentDecides"}
+    return output, summary, [part]
+
+
+__all__ = [
+    "QuestionService",
+    "agent_decides",
+    "question_step_end",
+    "validated_answers",
+]

@@ -24,6 +24,7 @@ class ProgressStore(Protocol):
         step_id: str,
         status: str,
         note: str | None = None,
+        result: str | None = None,
     ) -> dict | None: ...
 
     def list_steps(
@@ -91,6 +92,8 @@ class ProgressService:
         if status not in PLAN_STEP_STATUSES:
             status = "in_progress"
         note = spec.get("note")
+        # G-63: one line on what the step found, shown under it.
+        result = _one_line(spec.get("result"))
         plan_id = spec.get("plan_id")
         if plan_id:
             plan = self.store.get_plan(plan_id)
@@ -112,18 +115,24 @@ class ProgressService:
                 )
             }
 
-        self.store.set_plan_step_status(plan["plan_id"], step_id, status, note)
+        if result is None:
+            self.store.set_plan_step_status(plan["plan_id"], step_id, status, note)
+        else:
+            self.store.set_plan_step_status(
+                plan["plan_id"], step_id, status, note, result=result
+            )
         sink = self.get_plan_sink()
         if sink is not None:
+            event = {
+                "plan_id": plan["plan_id"],
+                "step_id": step_id,
+                "status": status,
+                "note": note,
+            }
+            if result is not None:
+                event["result"] = result
             try:
-                sink(
-                    {
-                        "plan_id": plan["plan_id"],
-                        "step_id": step_id,
-                        "status": status,
-                        "note": note,
-                    }
-                )
+                sink(event)
             except Exception:  # noqa: BLE001 - progress telemetry is best effort
                 pass
         return {
@@ -183,4 +192,20 @@ class ProgressService:
         }
 
 
-__all__ = ["PLAN_STEP_STATUSES", "ProgressService"]
+#: The longest step result kept (G-63): one line under the step.
+STEP_RESULT_LIMIT = 300
+
+
+def _one_line(value: object) -> str | None:
+    """A step result as one bounded line, or None when none was given."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    if not text:
+        return None
+    if len(text) > STEP_RESULT_LIMIT:
+        text = text[: STEP_RESULT_LIMIT - 1] + "…"
+    return text
+
+
+__all__ = ["PLAN_STEP_STATUSES", "STEP_RESULT_LIMIT", "ProgressService"]

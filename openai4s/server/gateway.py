@@ -129,6 +129,7 @@ from openai4s.server import (
     project_folder_routes,
     project_history_routes,
     project_listing,
+    question_routes,
     repl_receipts,
     retrieval_source,
     sandbox_grants,
@@ -225,10 +226,16 @@ from openai4s.server.notebook_lineage import (
 
 # Keep the former gateway helper names as compatibility aliases; plan behavior
 # itself now lives together in PlanService.
-from openai4s.server.plans import PlanService
+from openai4s.server.plans import (
+    PlanService,
+)
 from openai4s.server.plans import extract_plan_json as _extract_plan_json
 from openai4s.server.plans import normalize_plan as _normalize_plan
-from openai4s.server.plans import plan_draft_instruction, plan_mode_request_text
+from openai4s.server.plans import (
+    plan_draft_instruction,
+    plan_draft_supplement,
+    plan_mode_request_text,
+)
 from openai4s.server.plans import public_plan as _plan_public
 from openai4s.server.plans import short_hash as _short_hash
 from openai4s.server.plans import slugify as _slugify
@@ -2793,7 +2800,12 @@ GPU provisioning specialist after verifying a service on the SSH host.
 supplies an existing local checkpoint path, import it into the confined session workspace \
 and hash it. A staged asset is not admitted until a real backend inference canary succeeds.
 - `host.delegate(request, name="SPECIALIST")` — hand a self-contained sub-task to a \
-specialist; `host.mcp.call(server, tool, args)` — call a connector (MCP) tool.
+specialist. Brief it like a colleague who has seen nothing: `task=` (the one thing to \
+do, exact commands), `context=` (what is known and done, exact file paths), \
+`output_format=` (fields or files to return, and the check that proves them), \
+`constraints=[...]` (what not to do) and a short distinct `title=` per child; \
+`print(result)` shows a compact table. `host.mcp.call(server, tool, args)` — call a \
+connector (MCP) tool.
 `import requests`/`httpx` reach the network only where the kernel has direct \
 network (see "Kernel environment"), and they do NOT replace \
 `host.web_search`/`host.web_fetch` for looking things up: the host tools \
@@ -8125,6 +8137,8 @@ class SessionRunner:
                         "step_id": ev.get("step_id"),
                         "status": ev.get("status"),
                         "note": ev.get("note"),
+                        # G-63: the step's one-line result, shown under it.
+                        "result": ev.get("result"),
                     }
                 )
             except Exception:  # noqa: BLE001 — telemetry must never break a turn
@@ -11629,7 +11643,9 @@ class SessionRunner:
                 # Skipped when the request already carries plan-mode text (the
                 # workbench prefix, the revision seed). Model input only, like
                 # the fragments above; the stored user row is unchanged.
-                plan_instruction = plan_draft_instruction(user_text)
+                plan_instruction = plan_draft_instruction(
+                    user_text
+                ) or plan_draft_supplement(user_text)
                 if plan_instruction:
                     resolved = resolved + "\n\n" + plan_instruction
             # attach the pinned figure(s) with the pin marker drawn on, so a
@@ -13135,7 +13151,11 @@ class SessionRunner:
             catalog_factory = getattr(st.dispatcher, "tool_catalog", None)
             if callable(catalog_factory):
                 tool_catalog = catalog_factory()
-        model_tools = ()
+        # G-61: a plan turn offers one tool, `ask_user`, so a design choice
+        # that decides the conclusion is asked before the plan is drafted.
+        model_tools = tuple(
+            spec for spec in control_tool_specs() if spec.name == "ask_user"
+        )
         if not st.plan:
             model_tools = (
                 (
@@ -17900,6 +17920,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # Settings -> Network values that change while the daemon runs.
             if network_routes.handle(self, method, sub, store):
                 return
+            # G-61: answering (and, while a plan is a draft, editing) the
+            # agent's questions to the user.
+            if question_routes.handle(self, method, sub, store):
+                return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return
             # ---- identity / meta (local identity; behind the token gate) ----
@@ -22625,6 +22649,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 from openai4s.permissions import broker
 
                                 for ev in broker().pending_events(rid, store=store):
+                                    conn.send_json(ev)
+                                # G-61: and a question still waiting for answers.
+                                from openai4s.questions import question_broker
+
+                                for ev in question_broker().pending_events(rid):
                                     conn.send_json(ev)
                             except Exception:  # noqa: BLE001
                                 pass

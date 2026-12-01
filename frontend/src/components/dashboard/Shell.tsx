@@ -257,6 +257,9 @@ export function Shell() {
                 </div>
               </div>
               <div class="conv-head-actions">
+                {/* G-64: where the session's plan is ("Plan · step 3 of 5");
+                    opens it (send/planChip.ts). */}
+                <button id="plan-chip" class="plan-chip hidden" type="button" />
                 {/* The session's token use so far (send/progress.ts); opens the
                     usage breakdown. */}
                 <button id="session-usage" class="session-usage hidden" type="button" />
@@ -439,6 +442,8 @@ export function Shell() {
             <div id="dock-notebook" class="dock-pane hidden" />
             <div id="dock-lab" class="dock-pane hidden" />
             <div id="dock-timeline" class="dock-pane hidden" aria-live="polite" />
+            {/* G-62: the approved plan as a document (send/planDoc.ts). */}
+            <div id="dock-plan" class="dock-pane hidden" />
             <div id="dock-files" class="dock-pane hidden">
               <div class="files-head">
                 <span data-i18n="dock.files.heading">Files · Artifacts</span>

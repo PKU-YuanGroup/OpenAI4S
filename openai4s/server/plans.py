@@ -45,14 +45,16 @@ PLAN_DRAFT_INSTRUCTIONS = {
         "2) Immediately followed by a ```json code block, strictly using the "
         "following structure:\n"
         '{"title":"Plan title","rationale":"One-sentence rationale",'
-        '"confidence":"high|medium|low","steps":[{"id":"s1","title":"Step '
+        '"confidence":"high|medium|low","scope_and_risks":"What the plan '
+        'covers and does not, and what limits its conclusions",'
+        '"steps":[{"id":"s1","title":"Step '
         'title","detail":"What this step does","deliverables":'
         '["intermediate-table.csv","figure.png"]}]}\n'
         "Each step must have a unique id, a clear title, a brief description, "
         "and a list of expected output filenames for that step; where "
         "reasonable, make each step yield a viewable intermediate result -- a "
         "table (.csv) or a figure (.png) -- as a deliverable. Wait for user "
-        "approval before executing."
+        "approval before executing.\n"
     ),
     "zh": (
         "[计划模式] 请先不要执行、不要调用任何工具。为上面的任务制定一个结构化执行"
@@ -60,13 +62,49 @@ PLAN_DRAFT_INSTRUCTIONS = {
         "1) 一段简短的方案说明（散文，说明你选择的目标/思路与分析主线）；\n"
         "2) 紧接着一个 ```json 代码块，严格使用如下结构：\n"
         '{"title":"计划标题","rationale":"一句话理由","confidence":'
-        '"high|medium|low","steps":[{"id":"s1","title":"步骤标题","detail":'
+        '"high|medium|low","scope_and_risks":"计划覆盖什么、不覆盖什么，以及限制结论的因素",'
+        '"steps":[{"id":"s1","title":"步骤标题","detail":'
         '"这一步做什么","deliverables":["中间结果.csv","图.png"]}]}\n'
         "每个步骤要有唯一 id、清晰标题、简要说明，以及该步预期产出的结果文件名列表；"
         "尽量让每一步都产出一个可查看的中间结果——一张表格（.csv）或一张图（.png）"
-        "作为 deliverable。等待用户批准后再执行。"
+        "作为 deliverable。等待用户批准后再执行。\n"
     ),
 }
+
+#: G-66: what every plan draft is asked for beyond the step list. The
+#: workbench's plan-mode prompt (`plan.prompt.*`) predates it and is
+#: dictionary text this module does not own, so a plan turn whose request
+#: already carries plan-mode text gets this supplement instead of the full
+#: instruction; the full instruction ends with it too.
+PLAN_DRAFT_SUPPLEMENT = {
+    "en": (
+        'Also put a "scope_and_risks" string in the JSON: what the plan '
+        "covers and does not, and the uncertainties that limit its "
+        "conclusions -- for example the Monte-Carlo standard error the number "
+        "of replicates allows, sample-size or power caveats, assumptions a "
+        "result depends on -- wherever they matter. Steps that sub-agents "
+        'will run at the same time share a "parallel_group" label (e.g. '
+        '"g1"); it marks what to delegate together and does not change how '
+        "the plan executes. Before drafting: if a design choice would change "
+        "the conclusion and the request does not settle it, call ask_user "
+        "(up to 4 questions, 2-4 options each, at most one recommended) -- it "
+        "is the one tool you may call while planning; otherwise draft "
+        "directly and state the choice you made."
+    ),
+    "zh": (
+        '另外在 JSON 中加入 "scope_and_risks" 字符串：说明计划覆盖什么、不覆盖什么，'
+        "以及限制结论的不确定性——例如重复次数所对应的蒙特卡洛标准误、样本量或检验效能"
+        "方面的保留、结果所依赖的假设——凡是会影响结论的都写上。"
+        '由子智能体同时运行的步骤，请标上相同的 "parallel_group"（如 "g1"）；'
+        "它只标明哪些步骤一起委派，不改变计划的执行方式。"
+        "起草之前：如果某个设计选择会改变结论、而请求里没有说定，就调用 ask_user"
+        "（最多 4 个问题，每题 2–4 个选项，至多一个推荐项）——这是计划阶段唯一可以"
+        "调用的工具；否则直接起草，并写明你做的选择。"
+    ),
+}
+
+for _language, _text in PLAN_DRAFT_SUPPLEMENT.items():
+    PLAN_DRAFT_INSTRUCTIONS[_language] += _text
 
 
 def carries_plan_mode_prompt(text: str) -> bool:
@@ -107,6 +145,15 @@ def plan_mode_request_text(text: str) -> str:
         return value
     index, length = min(found)
     return value[index + length :].strip() or value
+
+
+def plan_draft_supplement(user_text: str) -> str:
+    """What a plan turn adds when its request already carries plan-mode text.
+
+    G-66: the scope-and-risks section (and the later additions to the plan
+    shape), in the request's language. Never the whole instruction again.
+    """
+    return PLAN_DRAFT_SUPPLEMENT[response_language(user_text)]
 
 
 def plan_draft_instruction(user_text: str) -> str | None:
@@ -203,7 +250,7 @@ class PlanService:
                 confidence=plan["confidence"],
                 steps=plan["steps"],
                 status="draft",
-                step_status={},
+                step_status=plan_meta_status(plan),
                 artifact_id=artifact_id,
             )
             row = self.store.get_plan(reusable["plan_id"])
@@ -218,6 +265,10 @@ class PlanService:
                 artifact_id=artifact_id,
                 status="draft",
             )
+            meta = plan_meta_status(plan)
+            if meta and row:
+                self.store.update_plan(row["plan_id"], step_status=meta)
+                row = self.store.get_plan(row["plan_id"])
         self.emit_ready(emit, root_frame_id, row)
         return row
 
@@ -237,13 +288,16 @@ class PlanService:
                 )
             else:
                 filename = plan_filename(plan["title"], session.root_frame_id)
+            document: dict[str, Any] = {
+                "title": plan["title"],
+                "rationale": plan["rationale"],
+                "confidence": plan["confidence"],
+            }
+            if plan.get("scope_and_risks"):
+                document["scope_and_risks"] = plan["scope_and_risks"]
+            document["steps"] = plan["steps"]
             body = json.dumps(
-                {
-                    "title": plan["title"],
-                    "rationale": plan["rationale"],
-                    "confidence": plan["confidence"],
-                    "steps": plan["steps"],
-                },
+                document,
                 ensure_ascii=False,
                 indent=2,
             )
@@ -339,6 +393,7 @@ class PlanService:
         if plan:
             parts.append(str(plan.get("title") or ""))
             parts.append(str(plan.get("rationale") or ""))
+            parts.append(plan_scope(plan))
             for step in plan.get("steps") or []:
                 if not isinstance(step, dict):
                     continue
@@ -374,8 +429,21 @@ class PlanService:
     @staticmethod
     def _step_lines(steps: list[dict[str, Any]], zh: bool) -> list[str]:
         lines = []
+        groups = {
+            str(step.get("parallel_group"))
+            for step in steps
+            if isinstance(step, dict) and step.get("parallel_group")
+        }
         for index, step in enumerate(steps):
             step_id = step.get("id") or ("s" + str(index + 1))
+            group = step.get("parallel_group")
+            if group:
+                # G-65: steps of one group are delegated together.
+                step_id = (
+                    f"{step_id}（并行组 {group}）"
+                    if zh
+                    else f"{step_id} (parallel {group})"
+                )
             if zh:
                 deliverables = (
                     "、".join(step.get("deliverables") or []) or "（无指定文件）"
@@ -392,11 +460,86 @@ class PlanService:
                     f"- [{step_id}] {step.get('title', '')}: {step.get('detail', '')}"
                     f"  → deliverables: {deliverables}"
                 )
+        if groups:
+            lines.append(
+                "（同一并行组的步骤可以在一次 host.delegate 列表调用中同时交给子智能体。）"
+                if zh
+                else "(Steps of one parallel group can go to sub-agents together, in "
+                "one host.delegate list call.)"
+            )
         return lines
+
+    def planning_answers(self, plan: dict[str, Any]) -> str:
+        """G-61: the user's final answers to the questions asked while drafting.
+
+        Read from the question step cards on the plan's frame (the answers a
+        person may still edit while the plan is a draft), newest drafting
+        request onwards; ``""`` when none was asked.
+        """
+        frame_id = plan.get("frame_id")
+        if not frame_id or self.store is None:
+            return ""
+        since = self._drafting_request_time(plan)
+        try:
+            steps = self.store.list_steps(str(frame_id), limit=800)
+        except Exception:  # noqa: BLE001 - the seed stays usable without them
+            return ""
+        from openai4s.tools.ask_user import answer_lines
+
+        blocks = []
+        for step in steps:
+            if step.get("kind") != "question" or step.get("status") == "running":
+                continue
+            try:
+                if since is not None and int(step.get("created_at") or 0) < since:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            questions = (step.get("input") or {}).get("questions")
+            answers = (step.get("output") or {}).get("answers")
+            if isinstance(questions, list) and isinstance(answers, list):
+                blocks.append(answer_lines(questions, answers))
+        return "\n".join(block for block in blocks if block)
+
+    def _drafting_request_time(self, plan: dict[str, Any]) -> int | None:
+        frame_id = plan.get("frame_id")
+        created_at = plan.get("created_at")
+        if not frame_id or created_at is None:
+            return None
+        try:
+            rows = self.store.list_messages(str(frame_id), limit=300, newest_first=True)
+            drafted_at = int(created_at)
+        except Exception:  # noqa: BLE001 - best effort, like `_drafting_request`
+            return None
+        for row in rows:
+            if row.get("role") != "user":
+                continue
+            try:
+                stamp = int(row.get("created_at") or 0)
+            except (TypeError, ValueError):
+                continue
+            if stamp <= drafted_at:
+                return stamp
+        return None
 
     def execution_seed(self, plan: dict[str, Any]) -> str:
         zh = self.plan_language(plan) == "zh"
         steps_text = "\n".join(self._step_lines(plan.get("steps") or [], zh))
+        # G-61: the answers as the user left them (they could still edit them
+        # while the plan was a draft).
+        answers = self.planning_answers(plan)
+        if answers:
+            steps_text += (
+                f"\n\n我对规划问题的最终回答：\n{answers}"
+                if zh
+                else f"\n\nMy final answers to your planning questions:\n{answers}"
+            )
+        # G-66: the caveats the plan was approved with travel with it.
+        scope = plan_scope(plan)
+        if scope:
+            steps_text += (
+                f"\n\n范围与风险：{scope}" if zh else f"\n\nScope and risks: {scope}"
+            )
         if not zh:
             return (
                 f'Plan "{plan.get("title", "")}" is approved; start executing it '
@@ -407,9 +550,11 @@ class PlanService:
                 '"in_progress") (this marks the step as in progress on the plan '
                 "card).\n"
                 "2. Once every deliverable file listed for the step is written, "
-                'call host.plan_update("<step_id>", "completed"). If a step '
-                'genuinely cannot be completed, call host.plan_update("<step_id>", '
-                '"failed", note="reason") and continue with the next step.\n'
+                'call host.plan_update("<step_id>", "completed"), adding '
+                'result="<one line with the key numbers or finding>" as a keyword '
+                "argument; it is shown under the step. If a step genuinely cannot "
+                'be completed, call host.plan_update("<step_id>", "failed", '
+                'note="reason") and continue with the next step.\n'
                 "3. Work through the steps in order, writing each step's result "
                 "files to the working directory (they become artifacts "
                 "automatically).\n"
@@ -427,7 +572,9 @@ class PlanService:
             '1. 每开始一个步骤前，先调用 host.plan_update("<step_id>", '
             '"in_progress")（这会把计划卡上的该步标记为进行中）。\n'
             "2. 该步骤列出的产物文件全部写好后，调用 "
-            'host.plan_update("<step_id>", "completed")。若某步确实无法完成，'
+            'host.plan_update("<step_id>", "completed")，并用关键字参数 '
+            'result="<一行关键数字或结论>" 写明结果（显示在该步骤下方）。'
+            "若某步确实无法完成，"
             '调用 host.plan_update("<step_id>", "failed", note="原因") 后继续下一步。\n'
             "3. 按顺序逐步推进，把每一步的结果文件写到工作目录（会自动成为产物）。\n"
             "4. 严格遵守我在原始任务中提出的所有约束（例如：最终总结里不要对大于约 "
@@ -542,9 +689,11 @@ class PlanService:
                 '1. Before starting each step, call host.plan_update("<step_id>", '
                 '"in_progress").\n'
                 "2. Once every deliverable file listed for the step is written, "
-                'call host.plan_update("<step_id>", "completed"). If a step '
-                'genuinely cannot be completed, call host.plan_update("<step_id>", '
-                '"failed", note="reason") and continue with the next step.\n'
+                'call host.plan_update("<step_id>", "completed"), adding '
+                'result="<one line with the key numbers or finding>" as a keyword '
+                "argument; it is shown under the step. If a step genuinely cannot "
+                'be completed, call host.plan_update("<step_id>", "failed", '
+                'note="reason") and continue with the next step.\n'
                 "3. Only work on the steps listed above; do not re-run steps that "
                 "already have a conclusion.\n"
                 "4. Strictly follow every constraint from my original task.\n"
@@ -568,7 +717,9 @@ class PlanService:
             '1. 每开始一个步骤前，先调用 host.plan_update("<step_id>", '
             '"in_progress")。\n'
             "2. 该步骤列出的产物文件全部写好后，调用 "
-            'host.plan_update("<step_id>", "completed")。若某步确实无法完成，'
+            'host.plan_update("<step_id>", "completed")，并用关键字参数 '
+            'result="<一行关键数字或结论>" 写明结果（显示在该步骤下方）。'
+            "若某步确实无法完成，"
             '调用 host.plan_update("<step_id>", "failed", note="原因") 后继续下一步。\n'
             "3. 只推进上面列出的步骤；已有结论的步骤不要重跑。\n"
             "4. 严格遵守我在原始任务中提出的所有约束。\n"
@@ -995,9 +1146,19 @@ def normalize_plan(
             )
             if isinstance(deliverables, str):
                 deliverables = [deliverables]
+            # G-65: an annotation for delegation; execution does not change.
+            group = step.get("parallel_group") or step.get("parallel")
+            group = (
+                str(group).strip()[:40]
+                if isinstance(group, (str, int)) and not isinstance(group, bool)
+                else ""
+            )
+            step_id = str(step.get("id") or f"s{index + 1}")
+            if step_id == PLAN_META_KEY:
+                step_id = f"s{index + 1}"
             steps.append(
                 {
-                    "id": str(step.get("id") or f"s{index + 1}"),
+                    "id": step_id,
                     "title": (
                         str(
                             step.get("title")
@@ -1016,6 +1177,7 @@ def normalize_plan(
                     "deliverables": [
                         str(deliverable) for deliverable in deliverables if deliverable
                     ],
+                    **({"parallel_group": group} if group else {}),
                 }
             )
     if not steps:
@@ -1026,6 +1188,24 @@ def normalize_plan(
             "high" if confidence >= 0.75 else "low" if confidence < 0.4 else "medium"
         )
     confidence = (str(confidence).strip() or None) if confidence is not None else None
+    scope: Any = None
+    for key in (
+        "scope_and_risks",
+        "scope_and_feasibility",
+        "scope",
+        "risks",
+        "feasibility",
+    ):
+        if raw.get(key):
+            scope = raw.get(key)
+            break
+    if isinstance(scope, (list, tuple)):
+        scope = "\n".join(
+            f"- {str(item).strip()}" for item in scope if str(item).strip()
+        )
+    elif isinstance(scope, dict):
+        scope = "\n".join(f"{k}: {v}" for k, v in scope.items() if v)
+    scope_text = str(scope or "").strip()[:SCOPE_LIMIT]
     return {
         "title": (
             str(raw.get("title") or "").strip()
@@ -1034,8 +1214,38 @@ def normalize_plan(
         ),
         "rationale": str(raw.get("rationale") or raw.get("reasoning") or "").strip(),
         "confidence": confidence,
+        "scope_and_risks": scope_text,
         "steps": steps,
     }
+
+
+#: G-66: the longest scope-and-risks text a plan keeps.
+SCOPE_LIMIT = 4000
+#: The `step_status` key that holds plan-level fields the `plans` table has no
+#: column for (G-66's scope and risks). Step ids never take it
+#: (`normalize_plan`), and every reader looks steps up by id, so it is never
+#: mistaken for one; checkpoints, session packages and revisions copy
+#: `step_status` whole, so the fields travel with the plan without a
+#: migration.
+PLAN_META_KEY = "_plan"
+
+
+def plan_meta_status(plan: dict[str, Any]) -> dict[str, Any]:
+    """The `step_status` a freshly drafted plan starts with."""
+    scope = str(plan.get("scope_and_risks") or "").strip()
+    return {PLAN_META_KEY: {"scope_and_risks": scope}} if scope else {}
+
+
+def plan_scope(plan: dict[str, Any] | None) -> str:
+    """A stored or normalized plan's scope-and-risks text, ``""`` if none."""
+    if not plan:
+        return ""
+    direct = plan.get("scope_and_risks")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    meta = (plan.get("step_status") or {}).get(PLAN_META_KEY)
+    value = meta.get("scope_and_risks") if isinstance(meta, dict) else None
+    return value.strip() if isinstance(value, str) else ""
 
 
 def public_plan(plan: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1046,17 +1256,19 @@ def public_plan(plan: dict[str, Any] | None) -> dict[str, Any] | None:
     steps = []
     for step in plan.get("steps") or []:
         public_step = dict(step)
-        public_step["status"] = (
-            (step_status.get(step.get("id")) or {}).get("status")
-            or step.get("status")
-            or "pending"
-        )
+        live = step_status.get(step.get("id")) or {}
+        public_step["status"] = live.get("status") or step.get("status") or "pending"
+        # G-63: the step's one-line result, shown under it.
+        if isinstance(live.get("result"), str) and live["result"]:
+            public_step["result"] = live["result"]
         steps.append(public_step)
     return {
         "plan_id": plan.get("plan_id"),
         "title": plan.get("title"),
         "rationale": plan.get("rationale"),
         "confidence": plan.get("confidence"),
+        # G-66: what the plan covers and what limits its conclusions.
+        "scope_and_risks": plan_scope(plan) or None,
         "steps": steps,
         "status": plan.get("status"),
         "artifact_id": plan.get("artifact_id"),

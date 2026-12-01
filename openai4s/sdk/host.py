@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from openai4s.sdk import delegation as _delegation
 from openai4s.sdk.bash import BashExecutor
 from openai4s.sdk.compute import (
     SessionConcurrencyFull,
@@ -994,10 +995,14 @@ class _Host:
     # --- delegation (fan-out) --------------------------------------------
     def delegate(
         self,
-        request: Any,
+        request: Any = None,
         *,
         task: str | None = None,
         name: str | None = None,
+        title: str | None = None,
+        context: str | None = None,
+        output_format: str | None = None,
+        constraints: list[str] | str | None = None,
         context_summary: str | None = None,
         output_schema: dict | None = None,
         steps: int | None = None,
@@ -1012,6 +1017,14 @@ class _Host:
     ) -> Any:
         """Spawn sub-agent(s). str/dict -> single; list -> list of results.
 
+        Brief a child in four parts (G-69): `context` (what is known and
+        done, exact file paths), `task` (the one thing to do, exact
+        commands), `output_format` (fields/files to return and the checks
+        that prove them) and `constraints` (what not to do). They reach the
+        child under fixed headings; a free-text `request` still works, and a
+        fan-out item (dict) may carry its own fields. `title` names the
+        child for the user.
+
         wait=True (default) blocks for the result(s); wait=False returns child
         handle(s) immediately for later host.collect. output_schema, when
         given, forces each child to submit_output matching that schema.
@@ -1020,27 +1033,37 @@ class _Host:
         task_status to at most partial. retries (0-2, clamped; wait=True only)
         re-runs a partial/blocked/failed child with its previous limitations
         appended to the request.
+
+        The answer is the result dict (a list of them for a fan-out), and
+        printing it shows one compact row per child (G-71); read fields by
+        key, and `.raw` is the full structure.
         """
-        return self._call(
-            "delegate",
-            [
-                {
-                    "request": request,
-                    "task": task,
-                    "name": name,
-                    "context_summary": context_summary,
-                    "output_schema": output_schema,
-                    "steps": steps,
-                    "max_steps": max_steps,
-                    "max_turns": max_turns,
-                    "permissions": permissions,
-                    "capabilities": capabilities,
-                    "unrestricted": unrestricted,
-                    "require_artifacts": require_artifacts,
-                    "retries": retries,
-                    "wait": wait,
-                }
-            ],
+        return _delegation.wrap(
+            self._call(
+                "delegate",
+                [
+                    {
+                        "request": request,
+                        "task": task,
+                        "name": name,
+                        "title": title,
+                        "context": context,
+                        "output_format": output_format,
+                        "constraints": constraints,
+                        "context_summary": context_summary,
+                        "output_schema": output_schema,
+                        "steps": steps,
+                        "max_steps": max_steps,
+                        "max_turns": max_turns,
+                        "permissions": permissions,
+                        "capabilities": capabilities,
+                        "unrestricted": unrestricted,
+                        "require_artifacts": require_artifacts,
+                        "retries": retries,
+                        "wait": wait,
+                    }
+                ],
+            )
         )
 
     def children(self) -> list[dict]:
@@ -1059,7 +1082,9 @@ class _Host:
         """
         if isinstance(child_ids, str):
             child_ids = [child_ids]
-        return self._call("collect", [{"child_ids": child_ids, "timeout": timeout}])
+        return _delegation.wrap(
+            self._call("collect", [{"child_ids": child_ids, "timeout": timeout}])
+        )
 
     def stop_child(self, child_id: str) -> dict:
         """Signal a running child to stop."""
@@ -1574,14 +1599,24 @@ class _Host:
         """Read the current session task list."""
         return self._call("todo_read", [])
 
-    def plan_update(self, step_id: str, status: str, note: str | None = None) -> dict:
+    def plan_update(
+        self,
+        step_id: str,
+        status: str,
+        note: str | None = None,
+        *,
+        result: str | None = None,
+    ) -> dict:
         """Tick a step of the APPROVED plan on the review card, live. Call this
         during auto-execution: `host.plan_update("s1", "in_progress")` when you
-        start a step and `host.plan_update("s1", "completed")` once its
-        deliverables exist. status ∈ pending|in_progress|completed|failed|skipped.
+        start a step and `host.plan_update("s1", "completed", result="...")`
+        once its deliverables exist, with a one-line result (the key numbers
+        or finding) shown under the step.
+        status ∈ pending|in_progress|completed|failed|skipped.
         """
         return self._call(
-            "plan_update", [{"step_id": step_id, "status": status, "note": note}]
+            "plan_update",
+            [{"step_id": step_id, "status": status, "note": note, "result": result}],
         )
 
     def plan_read(self) -> dict:

@@ -47,6 +47,12 @@ from openai4s.agent.models import KernelEnvSpec
 from openai4s.agent.runtime import CompactionPolicy
 from openai4s.config import Config
 from openai4s.host.delegation_policy import child_execution_policy
+from openai4s.host.delegation_view import (
+    PERSONA_OPENER,
+    role_of,
+    title_of,
+    titles_for,
+)
 from openai4s.observability import carry_context, delegate_step
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.storage.delegation import project_browser_artifact_evidence
@@ -458,10 +464,15 @@ class _Child:
         budget: DelegationBudget,
         clock: Callable[[], float],
         retry_chain: _RetryChain | None = None,
+        title: str | None = None,
     ) -> None:
         self.child_id = child_id
         self.name = name
         self.spec = spec
+        # G-67/G-68: what a person calls this child, and the specialist it was
+        # delegated to (a secondary badge). Never the role as the title.
+        self.title = title if title is not None else title_of(spec)
+        self.role = role_of(spec)
         self.depth = depth
         self.parent_child_id = parent_child_id
         self.parent_frame_id = parent_frame_id
@@ -608,6 +619,8 @@ class _Child:
             snap = {
                 "child_id": self.child_id,
                 "name": self.name,
+                "title": self.title,
+                "role": self.role,
                 "status": self.status,
                 "task_status": (self.result or {}).get("task_status"),
                 "output": output,
@@ -645,6 +658,8 @@ class _Child:
             return {
                 "child_id": self.child_id,
                 "name": self.name,
+                "title": self.title,
+                "role": self.role,
                 "status": self.status,
                 "depth": self.depth,
                 "parent_child_id": self.parent_child_id,
@@ -686,6 +701,10 @@ class _Child:
         spec = dict(overrides) if isinstance(overrides, Mapping) else {}
         if value.get("name"):
             spec["name"] = value["name"]
+        stored_result = value.get("result")
+        stored_title = value.get("title") or (
+            stored_result.get("title") if isinstance(stored_result, Mapping) else None
+        )
         child = cls(
             str(value["child_id"]),
             value.get("name"),
@@ -696,7 +715,10 @@ class _Child:
             store=store,
             budget=budget,
             clock=clock,
+            title=str(stored_title) if stored_title else None,
         )
+        if isinstance(stored_result, Mapping) and stored_result.get("role"):
+            child.role = str(stored_result["role"])
         state = str(value.get("status") or "stopped")
         child.status = state if state in _TERMINAL else "stopped"
         child.frame_id = value.get("frame_id")
@@ -760,6 +782,8 @@ class _Child:
         self.result = {
             "child_id": self.child_id,
             "name": self.name,
+            "title": self.title,
+            "role": self.role,
             "stop_reason": "stopped",
             "output": None,
             "completion_bullets": [],
@@ -824,6 +848,8 @@ class _ChildStepForwarder:
         frame_id: str | None,
         name: str | None,
         depth: int,
+        title: str | None = None,
+        role: str | None = None,
     ) -> None:
         self._sink = sink
         self._decoration = {
@@ -832,6 +858,11 @@ class _ChildStepForwarder:
             "child_name": name,
             "depth": depth,
         }
+        # G-68: the sub-card a relayed step lands in is titled by these.
+        if title:
+            self._decoration["child_title"] = title
+        if role:
+            self._decoration["child_role"] = role
         # SCI-22: the delegation card this child's steps belong under -- the
         # `delegate` step that started it (its context is carried here).
         parent_step = delegate_step()
@@ -894,8 +925,10 @@ class _ChildStepForwarder:
         with self._lock:
             elided = self._elided
             self._elided = 0
-            name = self._decoration.get("child_name") or self._decoration.get(
-                "delegation_child_id"
+            name = (
+                self._decoration.get("child_title")
+                or self._decoration.get("child_name")
+                or self._decoration.get("delegation_child_id")
             )
         if not elided:
             return
@@ -1024,6 +1057,7 @@ class _DelegationTree:
                 budget=self.budget,
                 clock=self.clock,
                 retry_chain=chain,
+                title=previous.title,
             )
             self.children[child.child_id] = child
             direct_children[child.child_id] = child
@@ -1535,6 +1569,8 @@ class DelegationRunner:
             failed = {
                 "child_id": child.child_id,
                 "name": child.name,
+                "title": child.title,
+                "role": child.role,
                 "stop_reason": "error",
                 "task_status": "failed",
                 "output": None,
@@ -1683,6 +1719,9 @@ class DelegationRunner:
                 # the child frame, so artifact environment provenance resolves
                 # the child's real interpreter instead of assuming the daemon.
                 generations=self.store,
+                # G-70: the first turn says what is already in the working
+                # directory, so the child does not probe for it.
+                first_turn_note=workspace_manifest(child_workspace).strip(),
             )
             if trajectory_recorder is not None:
                 agent_kwargs.update(
@@ -1704,6 +1743,8 @@ class DelegationRunner:
                     frame_id=child_frame_id,
                     name=child.name or spec.get("name"),
                     depth=child.depth,
+                    title=child.title,
+                    role=child.role,
                 )
                 agent.dispatcher.on_step = step_forwarder
             if recorder is not None:
@@ -1735,6 +1776,8 @@ class DelegationRunner:
             failed = {
                 "child_id": child.child_id,
                 "name": child.name,
+                "title": child.title,
+                "role": child.role,
                 "stop_reason": "error",
                 "task_status": "failed",
                 "output": None,
@@ -1783,6 +1826,8 @@ class DelegationRunner:
         out = {
             "child_id": child.child_id,
             "name": spec.get("name"),
+            "title": child.title,
+            "role": child.role,
             "stop_reason": result.get("stop_reason"),
             "output": submitted.get("output"),
             "completion_bullets": submitted.get("completion_bullets", []),
@@ -1991,6 +2036,10 @@ class DelegationRunner:
         wait = spec.get("wait", True)
         if isinstance(request, list):
             items, is_list = request, True
+        elif request is None and spec.get("task"):
+            # G-69: a structured brief may carry its task in `task` alone;
+            # the one child inherits every field from the call.
+            items, is_list = [{}], False
         else:
             items, is_list = [request], False
         if len(items) > FANOUT_CAP:
@@ -2149,7 +2198,9 @@ class DelegationRunner:
         else:
             child_ids = self._reserve(len(items))
             children = []
-            for child_id, child_spec in zip(child_ids, child_specs):
+            # Distinct within the call, as the step card names them.
+            titles = titles_for(child_specs)
+            for child_id, child_spec, title in zip(child_ids, child_specs, titles):
                 child = _Child(
                     child_id,
                     child_spec.get("name"),
@@ -2160,6 +2211,7 @@ class DelegationRunner:
                     store=self.store,
                     budget=self.budget,
                     clock=self._tree.clock,
+                    title=title,
                 )
                 with self._tree.lock:
                     self._children[child.child_id] = child
@@ -2825,6 +2877,11 @@ def _normalize_item(item: Any, parent_spec: dict[str, Any]) -> dict[str, Any]:
             "task",
             "name",
             "context_summary",
+            # G-69: a fan-out shares its brief's context, output format and
+            # constraints; an item's own value wins.
+            "context",
+            "output_format",
+            "constraints",
             "output_schema",
             "model",
             "provider",
@@ -2841,6 +2898,8 @@ def _normalize_item(item: Any, parent_spec: dict[str, Any]) -> dict[str, Any]:
             "_rl_parent_context",
             # SCI-21: each item carries the same specialist persona prefix.
             "_persona_chars",
+            # G-68: and the specialist role that persona belongs to.
+            "_role",
         )
         if (value := parent_spec.get(key)) is not None
     }
@@ -2898,7 +2957,160 @@ def _task_headline(spec: Mapping[str, Any], limit: int = 120) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+#: G-69: the fixed headings a structured brief reaches the child under.
+BRIEF_HEADINGS = (
+    ("context", "## Prior context"),
+    ("task", "## Current task"),
+    ("output_format", "## Output format"),
+    ("constraints", "## Constraints"),
+)
+
+
+def _brief_text(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return "\n".join(
+            f"- {str(item).strip()}" for item in value if str(item).strip()
+        )
+    return str(value or "").strip()
+
+
+def _structured_brief(spec: Mapping[str, Any]) -> str | None:
+    """The child's first message under fixed headings, or None for a free-text spec.
+
+    A spec is structured when it names any of ``context``, ``output_format``
+    or ``constraints``. Its task is ``task`` (or the free-text ``request``);
+    ``context_summary`` joins the prior context; a specialist persona the
+    Host service prepended to the task opens the message, above the headings.
+    """
+    if not any(spec.get(key) for key in ("context", "output_format", "constraints")):
+        return None
+    sections: dict[str, str] = {
+        "context": "\n\n".join(
+            part
+            for part in (
+                _brief_text(spec.get("context")),
+                _brief_text(spec.get("context_summary")),
+            )
+            if part
+        ),
+        "output_format": _brief_text(spec.get("output_format")),
+        "constraints": _brief_text(spec.get("constraints")),
+    }
+    task = spec.get("task")
+    request = spec.get("request")
+    if isinstance(request, Mapping):
+        request = request.get("task") or request.get("prompt") or request.get("request")
+    task_text = _brief_text(task) or _brief_text(
+        request if isinstance(request, str) else ""
+    )
+    if (
+        task
+        and isinstance(request, str)
+        and request.strip()
+        and request.strip() != task_text
+    ):
+        task_text = task_text + "\n\n" + request.strip()
+    persona = ""
+    persona_chars = spec.get("_persona_chars")
+    if (
+        type(persona_chars) is int
+        and 0 < persona_chars < len(task_text)
+        and task_text.startswith(PERSONA_OPENER)
+    ):
+        persona, task_text = task_text[:persona_chars], task_text[persona_chars:]
+    sections["task"] = task_text.strip() or "(no task provided)"
+    body = "\n\n".join(
+        f"{heading}\n{sections[key]}"
+        for key, heading in BRIEF_HEADINGS
+        if sections[key]
+    )
+    return (persona + body).strip()
+
+
+#: G-70: how much of the working directory a child's first message lists.
+MANIFEST_MAX_ENTRIES = 40
+MANIFEST_MAX_DEPTH = 3
+#: Entries looked at before the listing stops counting.
+MANIFEST_SCAN_LIMIT = 2000
+_MANIFEST_SKIP_DIRS = frozenset(
+    {"__pycache__", ".ipynb_checkpoints", "node_modules", ".venv"}
+)
+
+
+def _human_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{int(value)} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{size} B"
+
+
+def workspace_manifest(directory: str | os.PathLike[str] | None) -> str:
+    """A capped listing of a child's working directory for its first message.
+
+    A recorded child spent its first turns reading `.` and then a file it had
+    not produced yet, and was stopped by the no-progress circuit. The listing
+    says what exists (relative paths and sizes; hidden and cache directories
+    skipped; at most ``MANIFEST_MAX_ENTRIES``) and, when nothing does, that
+    the directory is empty. ``""`` when there is no directory to describe.
+    """
+    if directory is None:
+        return ""
+    root = Path(directory)
+    if not root.is_dir():
+        return ""
+    entries: list[tuple[str, int]] = []
+    seen = 0
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack and seen <= MANIFEST_SCAN_LIMIT:
+        current, depth = stack.pop()
+        try:
+            children = sorted(os.scandir(current), key=lambda item: item.name)
+        except OSError:
+            continue
+        for item in children:
+            if item.name.startswith(".") or item.name in _MANIFEST_SKIP_DIRS:
+                continue
+            seen += 1
+            if seen > MANIFEST_SCAN_LIMIT:
+                break
+            try:
+                if item.is_dir(follow_symlinks=False):
+                    if depth + 1 < MANIFEST_MAX_DEPTH:
+                        stack.append((Path(item.path), depth + 1))
+                    continue
+                if not item.is_file(follow_symlinks=False):
+                    continue
+                size = item.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+            entries.append((Path(item.path).relative_to(root).as_posix(), size))
+    if not entries:
+        return (
+            "\n\n## Working directory\n"
+            "The working directory is empty: no inputs and no earlier outputs. "
+            "Create what you need by running code; do not try to read files "
+            "that do not exist yet."
+        )
+    entries.sort()
+    shown = entries[:MANIFEST_MAX_ENTRIES]
+    more = len(entries) - len(shown)
+    lines = [f"- {path} ({_human_size(size)})" for path, size in shown]
+    if more > 0 or seen > MANIFEST_SCAN_LIMIT:
+        lines.append(f"- … and more not listed ({max(more, 1)}+ files)")
+    return (
+        "\n\n## Working directory\n"
+        "Files already here (paths relative to the working directory). Anything "
+        "not listed does not exist until you or a cell write it, so do not "
+        "read an output before you have produced it:\n" + "\n".join(lines)
+    )
+
+
 def _spec_to_task(spec: dict[str, Any]) -> str:
+    structured = _structured_brief(spec)
+    if structured is not None:
+        return structured
     parts: list[str] = []
     if spec.get("task"):
         parts.append(str(spec["task"]))

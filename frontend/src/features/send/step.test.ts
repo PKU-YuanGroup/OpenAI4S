@@ -1168,3 +1168,110 @@ describe("NV-02 a step card opens the version it recorded", () => {
     expect(viewerVersionState.value).toMatchObject({ status: "exact", versionId: "c-1" });
   });
 });
+
+describe("a fan-out named by its children, one sub-card each (G-67, G-68)", () => {
+  const children = [
+    { title: "Independent", role: "GENERAL" },
+    { title: "Positive corr", role: "GENERAL" },
+    { title: "Negative corr", role: "GENERAL" },
+  ];
+  const delegation = {
+    step_id: "d-fan",
+    kind: "delegate",
+    title: "Delegating to GENERAL",
+    input: { specialist: "GENERAL", request: "", children, spec: '{\n  "request": [\n    "…"\n  ]\n}' },
+  };
+  const childStep = (id: string, childId: string, title: string) => ({
+    step_id: id,
+    kind: "skill",
+    title: "Loading skill",
+    status: "done",
+    input: {
+      name: "x",
+      delegation: {
+        delegation_child_id: childId,
+        child_name: "GENERAL",
+        child_title: title,
+        child_role: "GENERAL",
+        depth: 1,
+        parent_step_id: "d-fan",
+      },
+    },
+  });
+
+  it("titles the card by the children and how each ended, never by the raw spec", () => {
+    addLiveStep({ ...delegation, status: "running" });
+    const card = messages.querySelectorAll(".step-delegate")[0]!;
+    const label = card.querySelector(".s-lbl")!.textContent;
+    expect(label).toBe("Sub-agents · Independent · Positive corr · Negative corr");
+    expect(label).not.toContain("[");
+    expect(label).not.toContain("GENERAL");
+
+    updateLiveStep({
+      step_id: "d-fan",
+      status: "error",
+      output: {
+        children: [
+          { child_id: "c-1", title: "Independent", role: "GENERAL", task_status: "completed" },
+          { child_id: "c-2", title: "Positive corr", role: "GENERAL", task_status: "completed" },
+          { child_id: "c-3", title: "Negative corr", role: "GENERAL", task_status: "failed", error: "no_progress" },
+        ],
+        raw: "{}",
+      },
+    });
+    expect(card.querySelector(".s-lbl")!.textContent).toBe(
+      "Sub-agents · Independent ✓ · Positive corr ✓ · Negative corr ✗",
+    );
+    // The spec is behind a toggle, pretty-printed, hidden by default.
+    const body = open({ card: card as unknown as HTMLElement });
+    const spec = body.querySelectorAll(".dlg-spec")[0]!;
+    expect(spec.querySelector(".s-json")!.style.display).toBe("none");
+    expect(spec.querySelector(".s-json")!.textContent).toContain('"request": [');
+    // Each row names its child and shows the role as a badge.
+    expect(body.querySelectorAll(".dlg-role").map((badge) => badge.textContent)).toEqual([
+      "GENERAL",
+      "GENERAL",
+      "GENERAL",
+    ]);
+  });
+
+  it("puts each child's steps in that child's own sub-card", () => {
+    addLiveStep({ ...delegation, status: "running" });
+    addLiveStep(childStep("s-a1", "c-1", "Independent"));
+    addLiveStep(childStep("s-b1", "c-2", "Positive corr"));
+    addLiveStep(childStep("s-a2", "c-1", "Independent"));
+    const card = messages.querySelectorAll(".step-delegate")[0]!;
+    const subs = card.querySelectorAll(".s-subagent");
+    expect(subs.map((sub) => sub.dataset.childId)).toEqual(["c-1", "c-2"]);
+    expect(subs[0]!.querySelectorAll(".step")).toHaveLength(2);
+    expect(subs[1]!.querySelectorAll(".step")).toHaveLength(1);
+    expect(subs[0]!.querySelector(".sa-title")!.textContent).toBe("Independent");
+    expect(subs[0]!.querySelector(".dlg-role")!.textContent).toBe("GENERAL");
+    expect(card.querySelector(".s-child-count")!.textContent).toBe("3 steps inside");
+
+    // Collapsed until opened; the head is a button.
+    const head = subs[0]!.querySelector(".sa-head")!;
+    expect(head.tagName).toBe("BUTTON");
+    expect(subs[0]!.querySelector(".sa-body")!.style.display).toBe("none");
+    head.onclick!();
+    expect(subs[0]!.classes.has("open")).toBe(true);
+
+    updateLiveStep({
+      step_id: "d-fan",
+      status: "done",
+      output: { children: [{ child_id: "c-1", title: "Independent", task_status: "completed" }] },
+    });
+    expect(subs[0]!.querySelector(".dlg-chip")!.classes.has("completed")).toBe(true);
+  });
+
+  it("a row stored before G-67 with a fan-out's raw spec is not titled by it", () => {
+    const card = buildStepCard({
+      step_id: "d-old",
+      kind: "delegate",
+      title: "Delegating to GENERAL",
+      input: { specialist: "GENERAL", request: '[{"name": "GENERAL", "request": "x"}]' },
+      status: "done",
+    }).card as unknown as El;
+    expect(card.querySelector(".s-lbl")!.textContent).not.toContain("[{");
+  });
+});

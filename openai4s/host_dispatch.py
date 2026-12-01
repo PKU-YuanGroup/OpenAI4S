@@ -455,13 +455,23 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
                 "version_id": a.get("version_id"),
             },
         )
-    if method == "delegate":
-        name = a.get("specialist") or a.get("name") or "sub-agent"
+    if method == "ask_user":
+        from openai4s.tools.ask_user import normalize_questions
+
+        questions = normalize_questions(a)
+        plural = "s" if len(questions) != 1 else ""
+        # G-61: the card the question is answered on; its end holds the answers.
         return (
-            "delegate",
-            f"Delegating to {name}",
-            {"specialist": name, "request": _short(a.get("request"), 400)},
+            "question",
+            f"Asking you {len(questions)} question{plural}",
+            {"questions": questions},
         )
+    if method == "delegate":
+        from openai4s.host.delegation_view import step_input
+
+        name = a.get("specialist") or a.get("name") or "sub-agent"
+        # G-67: the card is titled by its children, never the raw spec.
+        return ("delegate", f"Delegating to {name}", step_input(a, short=_short))
     if method == "remote_gpu_status":
         return ("compute", "Inspecting remote GPU setup", {})
     if method == "accelerator_status":
@@ -907,6 +917,7 @@ _DELEGATE_STEP_PROSE_KEYS = frozenset(
         "message",
         "text",
         "name",
+        "title",
     }
 )
 
@@ -1004,6 +1015,8 @@ def _delegate_child_view(result: dict) -> dict:
     artifacts = result.get("artifacts")
     view: dict = {
         "name": result.get("name"),
+        "title": result.get("title"),
+        "role": result.get("role"),
         "child_id": result.get("child_id"),
         "frame_id": result.get("frame_id"),
         "task_status": result.get("task_status"),
@@ -1156,6 +1169,11 @@ def _step_end_view(
         # card must keep the structure rather than collapse to the error.
         output, summary, _status = _delegate_step_projection(result, ok)
         return (output, summary, _delegate_summary_parts(result, ok))
+    if kind == "question" and ok and isinstance(result, dict) and "answers" in result:
+        from openai4s.host.questions import question_step_end
+
+        # G-61: the card keeps the answers, shown collapsed and editable.
+        return question_step_end(result)
     err = _declared_failure_reason(result)
     if not ok or err is not None:
         # Carry the reason onto the card. This used to collapse every failure
@@ -4157,6 +4175,20 @@ class HostDispatcher:
 
     def _m_prov_record(self, spec: dict) -> dict:
         return self._data_service.provenance_record(spec)
+
+    # --- questions to the user (G-61) ----------------------------
+    def _m_ask_user(self, spec: dict) -> Any:
+        from openai4s.host.questions import QuestionService
+        from openai4s.permissions import broker
+
+        return QuestionService(
+            channel=lambda: broker().attended_channel(
+                store=self.store, frame_id=self.frame_id
+            ),
+            delegated=lambda: self._child_execution_policy is not None,
+            # Bound only around a kernel worker's Host call (kernel/manager).
+            in_cell=lambda: hasattr(self._bash_generation_local, "generation"),
+        ).ask(spec)
 
     # --- delegation + steering -----------------------------------
     def _m_delegate(self, spec: dict) -> Any:
