@@ -292,6 +292,7 @@ _POSTURE_MODES = frozenset(
         "keychain",
         "plaintext",
         "allowlist",
+        "ask",
         "deny",
         "allow",
         "0",
@@ -604,7 +605,7 @@ _REPORT_SCHEMA: dict[str, Any] = {
                 "backend": _v_enum(frozenset({"seatbelt", "bubblewrap", "none"})),
                 "self_test": _v_enum(frozenset({"not_run", "failed"})),
             },
-            "egress": {"mode": _v_enum(frozenset({"allowlist", "off"}))},
+            "egress": {"mode": _v_enum(frozenset({"allowlist", "ask", "off"}))},
             # G-76: what a new local kernel's Cells can reach.
             "kernel_network": {
                 "state": _v_enum(frozenset({"open", "proxy", "none"})),
