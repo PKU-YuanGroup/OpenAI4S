@@ -2156,6 +2156,86 @@ class ArtifactManager:
             if source_descriptor is not None:
                 os.close(source_descriptor)
 
+    def _vector_twin_target(self, meta: Mapping[str, Any] | None) -> Path | None:
+        """The twin path, only when it is a direct child of trusted storage."""
+
+        target = vector_twin_path(meta)
+        if target is None:
+            return None
+        root = Path(os.path.abspath(self.data_dir / "artifact-versions"))
+        target = Path(os.path.abspath(target))
+        return target if target.parent == root else None
+
+    def attach_vector_twin(
+        self, version_id: str, workspace: Path, figure: str
+    ) -> dict | None:
+        """G-101: freeze the staged PDF of auto-captured ``figure`` beside the
+        snapshot of ``version_id``; returns ``{"format", "size_bytes"}``.
+
+        The staged copy is removed whatever happens. A symlink, a non-regular
+        file, an oversized one or bytes that are not a PDF are ignored.
+        """
+
+        staged = Path(workspace, *VECTOR_TWIN_STAGING, Path(figure).stem + ".pdf")
+        try:
+            try:
+                info = os.lstat(staged)
+            except OSError:
+                return None
+            if not stat.S_ISREG(info.st_mode) or not (
+                5 <= info.st_size <= _VECTOR_TWIN_MAX_BYTES
+            ):
+                return None
+            target = self._vector_twin_target(self.store.version_meta(version_id))
+            if target is None:
+                return None
+            if not target.exists():
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                descriptor = os.open(staged, flags)
+                with os.fdopen(descriptor, "rb") as handle:
+                    data = handle.read(_VECTOR_TWIN_MAX_BYTES + 1)
+                if len(data) > _VECTOR_TWIN_MAX_BYTES or not data.startswith(b"%PDF-"):
+                    return None
+                pending = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+                try:
+                    pending.write_bytes(data)
+                    os.replace(pending, target)
+                finally:
+                    pending.unlink(missing_ok=True)
+            return {"format": "pdf", "size_bytes": target.stat().st_size}
+        except OSError as error:
+            record_diagnostic(error, surface="artifacts:vector_twin")
+            return None
+        finally:
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def vector_twin_file(self, meta: Mapping[str, Any] | None) -> Path | None:
+        """The version's vector twin as a regular file in trusted storage."""
+
+        target = self._vector_twin_target(meta)
+        if target is None:
+            return None
+        try:
+            info = os.lstat(target)
+        except OSError:
+            return None
+        return target if stat.S_ISREG(info.st_mode) else None
+
+    def vector_twin_info(self, meta: Mapping[str, Any] | None) -> dict | None:
+        """``{"format": "pdf", "size_bytes": n}`` when the version has a twin."""
+
+        target = self.vector_twin_file(meta)
+        if target is None:
+            return None
+        try:
+            size = target.stat().st_size
+        except OSError:
+            return None
+        return {"format": "pdf", "size_bytes": size}
+
     def write_version_snapshot(
         self,
         version_id: str,
@@ -4340,6 +4420,12 @@ class ArtifactManager:
                     if check is not None:
                         # G-99: shown on the figure's thumbnail in the card.
                         metadata["figure_check"] = check
+                    if relative in figure_set and metadata.get("version_id"):
+                        twin = self.attach_vector_twin(
+                            str(metadata["version_id"]), session.workspace, relative
+                        )
+                        if twin is not None:
+                            metadata["vector_twin"] = twin
                     artifacts.append(metadata)
                 if relative not in figure_set:
                     files_written.append(relative)
@@ -4759,6 +4845,11 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
     # next to the `openai4s` package and cached under a private name; without
     # it or without matplotlib the check is skipped and nothing else changes.
     # A failed Cell's figures are not checked, as they are not saved.
+    #
+    # G-101: an auto-saved figure is written at 200 dpi, and also as a PDF
+    # staged under the workspace's hidden `.openai4s/figure-vectors/`, which
+    # `capture` freezes beside the PNG version's snapshot as its vector twin
+    # (a dense figure, past `_VECTOR_TWIN_MAX_POINTS`, keeps only the PNG).
     return (
         "import json as __oj\n"
         "import re as __ore\n"
@@ -4809,14 +4900,43 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "      __oschecks.append(__chk)\n"
         "     except Exception: pass\n"
         f"    if {bool(save)} and __drawn and not __kept:\n"
-        "     __f.savefig(__nm,dpi=130,bbox_inches='tight')\n"
+        "     __f.savefig(__nm,dpi=200,bbox_inches='tight')\n"
         "     __osfigs.append(__nm)\n"
+        "     try:\n"
+        "      __pts=sum(len(__l.get_xydata()) for __a in __f.axes"
+        " for __l in __a.get_lines())+sum(len(__c.get_offsets())"
+        " for __a in __f.axes for __c in __a.collections)\n"
+        f"      if __pts<={_VECTOR_TWIN_MAX_POINTS}:\n"
+        f"       __vd=__oos.path.join(*{VECTOR_TWIN_STAGING!r})\n"
+        "       __oos.makedirs(__vd,exist_ok=True)\n"
+        "       __f.savefig(__oos.path.join(__vd,__nm[:-4]+'.pdf'),"
+        "format='pdf',bbox_inches='tight')\n"
+        "     except Exception: pass\n"
         "    __plt.close(__n)\n"
         "   except Exception: pass\n"
         "except Exception: pass\n"
         "print('__OSFIGS__'+__oj.dumps(__osfigs))\n"
         "print('__OSFIGCHECK__'+__oj.dumps(__oschecks))\n"
     )
+
+
+#: G-101: an auto-captured figure's vector twin is a secondary file of the
+#: PNG's own version, frozen beside its snapshot (``<snapshot>.vector.pdf``)
+#: rather than a second top-level Artifact. The capture snippet stages it in
+#: the workspace's hidden ``.openai4s/figure-vectors/`` (outside capture).
+VECTOR_TWIN_SUFFIX = ".vector.pdf"
+VECTOR_TWIN_STAGING = (".openai4s", "figure-vectors")
+_VECTOR_TWIN_MAX_BYTES = 32 * 1024 * 1024
+#: A figure with more plotted points than this keeps only its PNG: a vector
+#: copy of a dense scatter is slower to write and larger than the raster.
+_VECTOR_TWIN_MAX_POINTS = 200_000
+
+
+def vector_twin_path(meta: Mapping[str, Any] | None) -> Path | None:
+    """Where a version's vector twin lives: beside its snapshot, or nowhere."""
+
+    snapshot = (meta or {}).get("snapshot_path")
+    return Path(str(snapshot) + VECTOR_TWIN_SUFFIX) if snapshot else None
 
 
 _FIGURE_CHECK_MAX_FIGURES = 20

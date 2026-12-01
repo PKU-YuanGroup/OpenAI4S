@@ -20708,6 +20708,35 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             if sub == "/renderers" and method == "GET":
                 self._json({"renderers": runner.session_domain.renderer_catalog()})
                 return
+            m = re.fullmatch(r"/artifacts/versions/([^/]+)/vector", sub)
+            if m and method == "GET":
+                # G-101: an auto-captured figure version's PDF twin.
+                meta = store.version_meta(unquote(m.group(1)))
+                if not isinstance(meta, dict):
+                    self._json({"error": "artifact not found"}, 404)
+                    return
+                self._team_guard_served_artifact(meta)
+                twin = runner.artifacts.vector_twin_file(meta)
+                if twin is None:
+                    self._json(
+                        {
+                            "error": "this version has no vector copy",
+                            "code": "vector_twin_unavailable",
+                        },
+                        404,
+                    )
+                    return
+                self._serve_file(
+                    twin,
+                    "application/pdf",
+                    extra={
+                        "Content-Disposition": download_content_disposition(
+                            Path(str(meta.get("filename") or "figure")).stem + ".pdf"
+                        )
+                    },
+                    security=artifact_security_headers(),
+                )
+                return
             m = re.fullmatch(r"/artifacts/versions/([^/]+)", sub)
             if m and method == "GET":
                 # A distinct route identity is intentional: trusted completion
@@ -20833,6 +20862,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 # hashed). History says so instead of offering
                                 # a View link that would only answer 404.
                                 "snapshot_available": sandbox_delivery.snapshot_present(
+                                    store.version_meta(v["version_id"])
+                                ),
+                                # G-101: the PDF twin of an auto-captured
+                                # figure, served at .../versions/{id}/vector.
+                                "vector_twin": runner.artifacts.vector_twin_info(
                                     store.version_meta(v["version_id"])
                                 ),
                                 # Where retrieved data came from, allowlisted,
