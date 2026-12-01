@@ -68,6 +68,17 @@ const QUEUE_COPY: CopyTable = {
     "queueRow.sendNowTitle": "Stop the running turn; the first queued message starts right away",
     "queueRow.stopping": "Stopping the current turn… then the {0} queued messages run, in order",
     "queueRow.stoppingOne": "Stopping the current turn… then the queued message runs",
+    // G-48: hand a queued message to the running turn without stopping it.
+    "queueRow.steer": "Insert at next step",
+    "queueRow.steerTitle":
+      "Give this message to the running turn at its next step, without stopping it. It never answers a pending question or approval",
+    "queueRow.steerUnsupported":
+      "A message with files, pinned comments, plan mode or a task mode runs as its own turn",
+    "queueRow.steerBadge": "Joins at the next step",
+    "queueRow.steerAsked": "It joins the running turn at its next step; if the turn ends first, it runs next",
+    "queueRow.steerFailed": "Could not insert the message: {0}",
+    "queueRow.steered": "Your message joined the running turn",
+    "queueRow.steeredBadge": "Sent during the turn",
   },
   zh: {
     "queueRow.headNote": "当前任务结束或被停止后依次运行",
@@ -88,6 +99,14 @@ const QUEUE_COPY: CopyTable = {
     "queueRow.sendNowTitle": "停止当前回合，排队的第一条消息随即开始",
     "queueRow.stopping": "正在停止当前任务… 排队的 {0} 条消息会接着依次运行",
     "queueRow.stoppingOne": "正在停止当前任务… 排队的消息会接着运行",
+    "queueRow.steer": "在下一步插入",
+    "queueRow.steerTitle": "不停止当前回合，在它的下一步把这条消息交给智能体。它不会回答任何待处理的提问或审批",
+    "queueRow.steerUnsupported": "带文件、标注、计划模式或任务模式的消息会作为单独一轮运行",
+    "queueRow.steerBadge": "将在下一步加入",
+    "queueRow.steerAsked": "这条消息会在当前回合的下一步加入；如果回合先结束，它会接着运行",
+    "queueRow.steerFailed": "无法插入这条消息：{0}",
+    "queueRow.steered": "你的消息已加入正在运行的回合",
+    "queueRow.steeredBadge": "回合进行中发送",
   },
 };
 

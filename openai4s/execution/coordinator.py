@@ -555,6 +555,45 @@ class SessionExecutionCoordinator:
             session = self._sessions.get(session_id)
             return frozenset(session.held) if session is not None else frozenset()
 
+    def annotate_queued(
+        self,
+        *,
+        session_id: str,
+        execution_id: str,
+        owner: ExecutionOwner | str,
+        owner_id: str | None = None,
+        metadata: Mapping[str, Any],
+    ) -> bool:
+        """Merge ``metadata`` into the matching owner's still-queued ticket.
+
+        G-48: how a queued message is marked "insert at the next step" of the
+        running turn. ``False`` means the ticket was absent, already admitted,
+        or owned by somebody else. Subscribers learn of the change from the
+        queue event, as they learn of a cancel.
+        """
+
+        identity = _coerce_owner(owner, owner_id)
+        events: list[dict[str, Any]] = []
+        with self._condition:
+            session = self._sessions.get(session_id)
+            if session is None:
+                return False
+            ticket = next(
+                (
+                    item
+                    for item in session.queued
+                    if item.execution_id == execution_id and item.owner == identity
+                ),
+                None,
+            )
+            if ticket is None:
+                return False
+            ticket.metadata.update(dict(metadata))
+            events.append(self._queue_event_locked(session_id, session))
+            self._condition.notify_all()
+        self._emit(events)
+        return True
+
     def request_interrupt(
         self,
         *,

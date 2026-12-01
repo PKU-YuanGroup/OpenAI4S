@@ -142,6 +142,8 @@ from openai4s.server import (
     sandbox_grants,
     signin_codes,
     skill_import_routes,
+    steering,
+    steering_routes,
     storage_routes,
     team_policy,
     team_routes,
@@ -1772,6 +1774,8 @@ class WSHub:
         if t in (
             "text_chunk",
             "user_message",
+            # G-48: so a reconnecting tab knows the message joined the turn.
+            "steering_delivered",
             "notebook_cell_start",
             "notebook_cell_finished",
             "kernel_status",
@@ -2408,6 +2412,11 @@ class MessageJob:
         #: and a lookup that falls back to the root frame yields a *different*
         #: key from the one the turn filed its note under.
         self.branch_id: str = ""
+        #: G-48: the words a queued message would be inserted into the running
+        #: turn with ("" when it cannot be), and whether that happened.
+        self.steer_text: str = ""
+        self.steer_mentions: list[dict] | None = None
+        self.steered: bool = False
 
     def finish(self, result: dict | None = None, error: str | None = None) -> None:
         self.result = result
@@ -9205,6 +9214,12 @@ class SessionRunner:
         job = MessageJob(f"job-{uuid.uuid4().hex[:12]}", root_frame_id)
         job.model_profile_id = frozen["model_profile_id"]
         job.model_profile_revision = frozen["model_profile_revision"]
+        steerable = steering.steerable_submission(
+            plan=plan, annos=annos, attachments=attachments, task_mode=task_mode
+        )
+        if steerable:
+            job.steer_text = text
+            job.steer_mentions = mentions
         ticket = self._queue_execution(
             st,
             owner="agent",
@@ -9226,6 +9241,8 @@ class SessionRunner:
                 "request_id": job.request_id,
                 "model_profile_id": job.model_profile_id,
                 "model_profile_revision": job.model_profile_revision,
+                # G-48: whether "Insert at next step" may take it.
+                "steerable": steerable,
             },
         )
         job.execution_id = ticket.execution_id
@@ -9400,7 +9417,8 @@ class SessionRunner:
                 if not job.done.is_set():
                     job.finish(
                         result={
-                            "status": "cancelled",
+                            # G-48: delivered into the running turn instead.
+                            "status": "steered" if job.steered else "cancelled",
                             "frame_id": root_frame_id,
                             "job_id": job.job_id,
                             "execution_id": ticket.execution_id,
@@ -13433,44 +13451,57 @@ class SessionRunner:
                     ),
                 ),
             ),
-            context_policy=CompactionPolicy(
-                self.cfg,
-                metadata_provider=lambda _state: self._context_archive_metadata(
-                    st, action_ledger
-                ),
-                tool_schema_provider=lambda state: (
-                    model_tools(state.messages)
-                    if callable(model_tools)
-                    else model_tools
-                ),
-                context_budget_provider=lambda _state: (
-                    # Same fallback as ``_child_context_budget``: an entry
-                    # whose usable window is 0 still knows its raw window.
-                    (
-                        caps := get_model_capabilities(
-                            llm_cfg.provider,
-                            llm_cfg.model,
-                            base_url=llm_cfg.base_url,
+            context_policy=steering.SteeringContextPolicy(
+                CompactionPolicy(
+                    self.cfg,
+                    metadata_provider=lambda _state: self._context_archive_metadata(
+                        st, action_ledger
+                    ),
+                    tool_schema_provider=lambda state: (
+                        model_tools(state.messages)
+                        if callable(model_tools)
+                        else model_tools
+                    ),
+                    context_budget_provider=lambda _state: (
+                        # Same fallback as ``_child_context_budget``: an entry
+                        # whose usable window is 0 still knows its raw window.
+                        (
+                            caps := get_model_capabilities(
+                                llm_cfg.provider,
+                                llm_cfg.model,
+                                base_url=llm_cfg.base_url,
+                            )
+                        ).usable_context_tokens
+                        or caps.context_window_tokens
+                        or None
+                    ),
+                    artifact_archiver=lambda content, message, archive: (
+                        self._archive_context_output(
+                            st, content, dict(message), archive
                         )
-                    ).usable_context_tokens
-                    or caps.context_window_tokens
-                    or None
+                    ),
+                    archive_sink=lambda payload: self._archive_compaction_record(
+                        st, dict(payload), action_ledger
+                    ),
+                    workspace_provider=lambda _s: str(st.workspace),
+                    should_cancel=st.cancel.is_set,
+                    # The summarizer spends on the session's behalf, so it answers
+                    # to the session's quota and lands in its ledger. A summarizer
+                    # call never becomes an action, so the Action Ledger never saw
+                    # it and both halves have to be wired here.
+                    quota_gate=lambda: self.enforce_llm_quota(st.root_frame_id),
+                    usage_sink=lambda usage: self._record_overhead_usage(
+                        st.root_frame_id, usage
+                    ),
                 ),
-                artifact_archiver=lambda content, message, archive: (
-                    self._archive_context_output(st, content, dict(message), archive)
-                ),
-                archive_sink=lambda payload: self._archive_compaction_record(
-                    st, dict(payload), action_ledger
-                ),
-                workspace_provider=lambda _s: str(st.workspace),
-                should_cancel=st.cancel.is_set,
-                # The summarizer spends on the session's behalf, so it answers
-                # to the session's quota and lands in its ledger. A summarizer
-                # call never becomes an action, so the Action Ledger never saw
-                # it and both halves have to be wired here.
-                quota_gate=lambda: self.enforce_llm_quota(st.root_frame_id),
-                usage_sink=lambda usage: self._record_overhead_usage(
-                    st.root_frame_id, usage
+                # G-48: a queued message marked "Insert at next step" joins
+                # this turn before its next model call. Never a plan turn.
+                take=lambda _state: (
+                    ()
+                    if st.plan or st.cancel.is_set()
+                    else steering.claim_steering(
+                        self, st, action_ledger=action_ledger, emit=emit
+                    )
                 ),
             ),
             event_sink=events,
@@ -20538,6 +20569,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     raise GatewayError(404, "session not found")
                 released = runner.executions.release_held(m.group(1))
                 self._json({"ok": True, "frame_id": m.group(1), "released": released})
+                return
+            # G-48: "Insert at next step" on a queued message.
+            if steering_routes.handle(self, method, sub, runner, store):
                 return
             m = re.fullmatch(r"/frames/([^/]+)/context", sub)
             if m and method == "GET":
