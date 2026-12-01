@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from openai4s.sdk import delegation as _delegation
 from openai4s.sdk.bash import BashExecutor
 from openai4s.sdk.compute import (
     SessionConcurrencyFull,
@@ -1014,28 +1015,34 @@ class _Host:
         task_status to at most partial. retries (0-2, clamped; wait=True only)
         re-runs a partial/blocked/failed child with its previous limitations
         appended to the request.
+
+        The answer is the result dict (a list of them for a fan-out), and
+        printing it shows one compact row per child (G-71); read fields by
+        key, and `.raw` is the full structure.
         """
-        return self._call(
-            "delegate",
-            [
-                {
-                    "request": request,
-                    "task": task,
-                    "name": name,
-                    "title": title,
-                    "context_summary": context_summary,
-                    "output_schema": output_schema,
-                    "steps": steps,
-                    "max_steps": max_steps,
-                    "max_turns": max_turns,
-                    "permissions": permissions,
-                    "capabilities": capabilities,
-                    "unrestricted": unrestricted,
-                    "require_artifacts": require_artifacts,
-                    "retries": retries,
-                    "wait": wait,
-                }
-            ],
+        return _delegation.wrap(
+            self._call(
+                "delegate",
+                [
+                    {
+                        "request": request,
+                        "task": task,
+                        "name": name,
+                        "title": title,
+                        "context_summary": context_summary,
+                        "output_schema": output_schema,
+                        "steps": steps,
+                        "max_steps": max_steps,
+                        "max_turns": max_turns,
+                        "permissions": permissions,
+                        "capabilities": capabilities,
+                        "unrestricted": unrestricted,
+                        "require_artifacts": require_artifacts,
+                        "retries": retries,
+                        "wait": wait,
+                    }
+                ],
+            )
         )
 
     def children(self) -> list[dict]:
@@ -1054,7 +1061,9 @@ class _Host:
         """
         if isinstance(child_ids, str):
             child_ids = [child_ids]
-        return self._call("collect", [{"child_ids": child_ids, "timeout": timeout}])
+        return _delegation.wrap(
+            self._call("collect", [{"child_ids": child_ids, "timeout": timeout}])
+        )
 
     def stop_child(self, child_id: str) -> dict:
         """Signal a running child to stop."""
