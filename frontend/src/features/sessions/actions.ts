@@ -26,6 +26,7 @@ import { openConversation, resumeWatch } from "./conversation";
 // hoisted function declaration, so the sessions<->send cycle resolves at call time.
 import { noteForStop, turnDone } from "../send/turn";
 import { sendCopy } from "../send/copy";
+import { loadModelOptions, reasoningEffortMenuItem } from "../send/modelOptions";
 import { reviewRefusalText, reviewT } from "../send/review-copy";
 import { backgroundStoppedHint, refreshBackgroundCells } from "../send/background";
 import { scopedExecutionRequest } from "../timeline/execution-request";
@@ -265,6 +266,8 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
   // Beside the review-settings read, not after it: opening the menu is one
   // of the moments the read-only Auto Mode block re-reads from the server.
   void beginAutoModeStatusRead();
+  // G-44: the session's model options, read beside the review settings.
+  const modelOptionsRead = loadModelOptions(frameId);
   let review: {
     auto_review?: boolean;
     reviewer_model?: string;
@@ -280,6 +283,7 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
   } catch {
     /* defaults */
   }
+  const modelOptions = await modelOptionsRead;
   // A delayed settings response must not open a menu after navigation or a
   // branch reopen. Its Auto Mode read belongs to the previous opening too.
   if (currentId.value !== frameId || _openGen.value !== openGen) return;
@@ -326,6 +330,7 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
       icon: "compass",
       onClick: () => $("#explore-toggle")?.click(),
     },
+    reasoningEffortMenuItem(anchor, frameId, modelOptions),
     { sep: true },
     heading("groupReview"),
     {

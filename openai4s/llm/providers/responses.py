@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from .. import reasoning
 from ..messages import _responses_input
 from ..models import LLMError
 from ..tooling import _apply_responses_tools, _assistant_message, _normalized_tool_call
@@ -37,7 +38,7 @@ def _chat_responses(
         input_items.append(
             {"role": "user", "content": [{"type": "input_text", "text": ""}]}
         )
-    effort = os.environ.get("OPENAI4S_LLM_REASONING_EFFORT") or "high"
+    effort = reasoning.responses_effort(cfg)
     payload: dict[str, Any] = {
         "model": model,
         "input": input_items,

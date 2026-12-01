@@ -109,6 +109,8 @@ substance. The frontend upserts the identified stored/live row, so provider
 whitespace and incremental chunk separators cannot make live display differ
 from REST reopen, and the old claim cannot remain beside its correction.
 
+`GET|PATCH /frames/{id}/model-options` (G-44) reports and changes a session's model options: `reasoning_effort` (its own choice, `""` = default), `effective_reasoning_effort` and `reasoning_effort_source` (`session` / `default` / `env` / `provider`), `default_reasoning_effort`, `efforts`, and `reasoning_effort_support` `{supported, parameter, reason}` for the session's model (`reason`: `not_reasoning`, `local_server`, `unknown_model`, `unknown_provider`, `no_model`); an unknown effort is `400 invalid_reasoning_effort`. `GET|PUT /settings/model-defaults` reports and changes the instance defaults (`default_reasoning_effort`; `env_reasoning_effort` is read-only); the PUT is instance config (admin-only in team mode).
+
 `GET /frames/{id}/messages` (G-103) labels a user row that handed review findings back to the agent with `review_followup: {review_step_id, findings}`, also carried by its live `user_message` event; `GET|PATCH /frames/{id}/review-settings` reports and switches `review_followup` (default on), and a review step's `output.resolution` is `{status: in_progress|fixed|not_reproduced|unresolved, items: [{finding, outcome, note}], turn_status}` once its findings were handed back.
 
 `GET /frames/{id}/messages` may include an optional `review_status` object

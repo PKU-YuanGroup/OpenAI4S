@@ -128,6 +128,8 @@ from openai4s.server import (
     local_auth,
     memory_routes,
     mhs_lab_routes,
+    model_options,
+    model_options_routes,
     network_routes,
     object_storage_routes,
     onboarding_routes,
@@ -10147,6 +10149,10 @@ class SessionRunner:
                 self.store,
                 model_override=(st.model if (st is not None and st.model) else None),
             )
+        # G-44: the session's reasoning effort, else the instance default.
+        config = model_options.with_effort(
+            config, self.store, getattr(st, "root_frame_id", None)
+        )
         # The Reviewer first resolves its own destination, then applies this
         # same member-key rule. An agent-only key must not refuse that review.
         return self._apply_user_llm_key(config, st) if apply_user_key else config
@@ -18153,6 +18159,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # Settings -> Network values that change while the daemon runs.
             if network_routes.handle(self, method, sub, store):
+                return
+            # A session's model options and their instance defaults (G-44).
+            if model_options_routes.handle(self, method, sub, runner, store):
                 return
             # G-61: answering (and, while a plan is a draft, editing) the
             # agent's questions to the user.

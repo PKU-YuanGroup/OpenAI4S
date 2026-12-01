@@ -192,6 +192,12 @@ A positive server-sent `Retry-After` is honoured exactly: it is never shortened 
 
 JSON / 错误体分别上限 32 MiB / 64 KiB；SSE 单行 / 单事件 / 总输入分别为 1 MiB / 4 MiB / 64 MiB，心跳也计入总输入；文本队列最多 1 MiB UTF-8 字节。错误码分别为 `llm_deadline_exceeded` 与 `llm_response_too_large`。原始完整用量独立于显示补零保留，缺失或畸形计量按未知处理。Auto Mode 保留未知预算预留；现有接入团队 token 配额的调用路径记录未知调用，受影响的配额窗口到期前拒绝继续调用。未启用团队配额的安装不受这一配额限制影响。停止后的计费排空仍受原期限限制，晚到用量只记一次且归属原调用。
 
+### Reasoning effort / 推理强度
+
+A session's **Reasoning effort** (session options menu: Default, Low, Medium, High) wins over the instance default `default_reasoning_effort` (Settings → General → Model, `PUT /settings/model-defaults`), which wins over `OPENAI4S_LLM_REASONING_EFFORT`. The choice is sent only where the model's capability entry says it reasons, mapped per wire (`openai4s/llm/reasoning.py`): OpenAI-compatible Chat `reasoning_effort`; Volcengine Ark `thinking.type` (`disabled` / `auto` / `enabled`); OpenAI Responses `reasoning.effort`; Anthropic `output_config.effort` (Opus 4.5, Claude 4.6 and later) or a thinking budget of 2k / 8k / 16k tokens (older Claude models; not with a forced tool choice); Gemini 3 `thinkingLevel`, Gemini 2.5 `thinkingBudget`. A local Ollama server, a model not marked as reasoning, or a Claude or Gemini id the mapping cannot place shows the control disabled with the reason, and nothing is sent. The environment variable still reaches only the two wires it always did (Chat and Responses).
+
+会话的 **推理强度**（会话选项菜单：默认、低、中、高）优先于实例默认值 `default_reasoning_effort`（设置 → 通用 → 模型，`PUT /settings/model-defaults`），后者优先于 `OPENAI4S_LLM_REASONING_EFFORT`。只有模型能力表标记为推理模型时才发送，并按协议映射（`openai4s/llm/reasoning.py`）：OpenAI 兼容 Chat 用 `reasoning_effort`；火山方舟用 `thinking.type`（`disabled` / `auto` / `enabled`）；OpenAI Responses 用 `reasoning.effort`；Anthropic 用 `output_config.effort`（Opus 4.5、Claude 4.6 及以后），较早的 Claude 模型用 2k / 8k / 16k token 的思考预算（强制指定工具时不发送）；Gemini 3 用 `thinkingLevel`，Gemini 2.5 用 `thinkingBudget`。本地 Ollama 服务、未标记为推理的模型，或无法确定参数的 Claude / Gemini 模型，会把该选项显示为不可用并说明原因，且不发送任何设置。环境变量仍只作用于它原本生效的两种协议（Chat 与 Responses）。
+
 ### Extending the provider catalog
 
 Provider identity, model presets, capabilities, and wire transport are separate.

@@ -7,6 +7,7 @@ import os
 import re
 from typing import Any
 
+from .. import reasoning
 from ..messages import _anthropic_messages
 from ..models import LLMError, TransportError, status_is_retryable
 from ..tooling import _apply_anthropic_tools, _assistant_message, _normalized_tool_call
@@ -48,6 +49,8 @@ def _chat_anthropic(
     if stop:
         payload["stop_sequences"] = stop
     _apply_anthropic_tools(payload, tools or [], tool_choice, parallel_tool_calls)
+    # G-44: effort, or a thinking budget for the models that take one.
+    reasoning.apply_anthropic(payload, cfg, model, tool_choice=tool_choice)
     headers = {
         "Content-Type": "application/json",
         "x-api-key": cfg.api_key,
