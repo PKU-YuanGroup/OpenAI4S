@@ -111,6 +111,7 @@ from openai4s.server import (
     artifact_workbench_routes,
     attention_routes,
     auto_mode_routes,
+    base_path,
     cluster_config_routes,
     compute_credentials_routes,
     compute_session_routes,
@@ -15897,6 +15898,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
         _canonical_http_origin(origin)
         for origin in (getattr(cfg, "trusted_proxy_origins", ()) or ())
     )
+    # G-10: OPENAI4S_BASE_PATH (server/base_path.py). "" (unset) changes
+    # nothing; an invalid value stops the daemon here, at start.
+    _base_path = base_path.from_env()
 
     def _app_origins() -> tuple[str, ...]:
         """Loopback origins the application shell may frame.
@@ -15960,6 +15964,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # got nothing, and silently answering that with the permissive UI
             # shell policy is the one direction this must never fail in.
             hardened = security if security is not None else _default_security()
+            if _base_path:
+                # G-10: a cookie or a redirect from any route is scoped to the base.
+                extra = base_path.scope_headers(extra, _base_path)
             # One header per name, by dict merge: the default `no-cache` yields
             # to a profile that carries its own `Cache-Control` (the granted
             # preview says `no-store`), and `extra` overrides both -- never a
@@ -16482,7 +16489,12 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 # on that session after the login (TEAM-9).
                 self._last_status = 303
                 self.send_response(303)
-                self.send_header("Location", _team_login_location(self.path))
+                self.send_header(
+                    "Location",
+                    base_path.prefix_location(
+                        _team_login_location(self.path), _base_path
+                    ),
+                )
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return False
@@ -16732,6 +16744,14 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             self._request_is_websocket = False
             parsed = urlparse(self.path)
             path = parsed.path
+            # G-10: under OPENAI4S_BASE_PATH the prefix comes off first, so the
+            # Host, Origin and token checks below and every route see the
+            # same path as without a proxy. Unset: nothing changes.
+            redirect_to_base = False
+            if _base_path:
+                path, redirect_to_base = base_path.strip(path, _base_path)
+                self.path = path + ("?" + parsed.query if parsed.query else "")
+                parsed = urlparse(self.path)
             # Bind an id for this request before anything can fail, so even a
             # rejected request is traceable. A client-supplied id is honoured so
             # a caller can stitch its own trace to ours, but it is bounded and
@@ -16751,6 +16771,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 if not self._host_header_allowed():
                     self.close_connection = True
                     self._json({"error": "host not allowed"}, 403)
+                    return
+                if redirect_to_base:
+                    # G-10: `/bio` -> `/bio/`. The query is not carried: a
+                    # credential in it is never echoed into a Location.
+                    self._last_status = 308
+                    self.send_response(308)
+                    self.send_header(
+                        "Location", _sanitize_header_value(_base_path + "/")
+                    )
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                     return
                 # CSRF guard: the daemon exposes unauthenticated code-exec endpoints
                 # (kernel/execute, compute/jobs, host.bash). A malicious page the
@@ -16886,12 +16917,20 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         # parameter, which is exactly the bootstrap URL. Making
                         # the guarantee local costs nothing and stops the next
                         # reader having to rediscover the stdlib detail.
-                        self.send_header("Location", _sanitize_header_value(scrubbed))
+                        self.send_header(
+                            "Location",
+                            _sanitize_header_value(
+                                base_path.prefix_location(scrubbed, _base_path)
+                            ),
+                        )
                         self.send_header(
                             "Set-Cookie",
-                            f"os_token={_auth_token}; Path=/; HttpOnly; "
-                            "SameSite=Strict; "
-                            f"Max-Age={local_auth.COOKIE_MAX_AGE_S}",
+                            base_path.scope_cookie(
+                                f"os_token={_auth_token}; Path=/; HttpOnly; "
+                                "SameSite=Strict; "
+                                f"Max-Age={local_auth.COOKIE_MAX_AGE_S}",
+                                _base_path,
+                            ),
                         )
                         self.send_header("Content-Length", "0")  # keep-alive
                         self.end_headers()
@@ -17093,7 +17132,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 self._last_status = 303
                 self.send_response(303)
                 self.send_header(
-                    "Location", _team_guest_landing(urlparse(self.path).path)
+                    "Location",
+                    base_path.prefix_location(
+                        _team_guest_landing(urlparse(self.path).path), _base_path
+                    ),
                 )
                 self.send_header("Content-Length", "0")
                 self.end_headers()

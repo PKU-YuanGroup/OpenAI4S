@@ -278,6 +278,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_harness_contract.py`](test_harness_contract.py) | harness 自身：场景 schema、脚本化 provider、故障时刻表，以及一个保留事件顺序、而不是排序的规范化器。声明了却从未触发的故障，会让这个场景判失败。 |
 | [`test_auto_budget.py`](test_auto_budget.py) | 对着真实 SQLite repository 的 Auto Mode 原子预算准入：最后名额竞态、相同 admission_id 合并、不乐观返还、重启后 remaining 不增加、same-action/no-progress 熔断、不可验证 token fail closed，以及每个公开字段恰好一个权威计量器。 |
 | [`test_auto_mode_browser_fixture.py`](test_auto_mode_browser_fixture.py) | [`browser_auto_mode_status.mjs`](browser_auto_mode_status.mjs) 在独立进程中调用的种入 fixture：选择行、Auto Run、真实的预算预留（接近上限、已到上限、一次预留、一次被拒绝并触发熔断的准入）、结果审核与权限审核记录、第二个分支，以及一个可导出的已结束运行，全部经由生产 `Store` 写入。其测试用真实 `AutoModeService` 固定浏览器要渲染的投影，种入一旦不再产生对应场景，就会在这里先失败，而不是变成难懂的浏览器断言。 |
+| [`test_base_path.py`](test_base_path.py) | G-10：基础路径的规范化与拒绝、去前缀与裸前缀重定向、Cookie 和 Location 的作用域；经网关验证默认行为不变，带前缀和代理已去前缀的路径都能到达 API，并且在前缀下 Host 白名单、Origin 检查（包括 WebSocket）和令牌门仍然生效。 |
 | [`test_auto_mode_faults.py`](test_auto_mode_faults.py) | Stage 2 的崩溃、回滚、过期、多连接与副作用 ledger 恢复契约。它证明已提交事实能幂等重放、部分提交的 phase 不会逸出、repair action group 在使用前已绑定，且丢失 WebSocket 永远不会变成事实源。 |
 | [`test_auto_mode_portability_regressions.py`](test_auto_mode_portability_regressions.py) | 对抗式 package/share 可移植性覆盖：按 run 隔离的身份重映射、按 start cursor 稳定排序、direct/shared 图验证一致性、常数事件查询次数，以及始终惰性的多跳来源声明。 |
 | [`test_auto_mode_recovery_regressions.py`](test_auto_mode_recovery_regressions.py) | 提交后证明篡改、重放、finding owner、事件顺序、终态完整性、历史前缀、fork 与 revert 的恢复回归。 |

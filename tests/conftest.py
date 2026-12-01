@@ -101,6 +101,8 @@ for _name in (
     "OPENAI4S_TEAM_MODE",
     "OPENAI4S_DATA_ROOTS",
     "OPENAI4S_TRUSTED_PROXY_ORIGINS",
+    # G-10: an exported base path would move every gateway route under it.
+    "OPENAI4S_BASE_PATH",
     # The worker listener, for the same reason: an exported value would
     # start a real socket in tests that assert the feature is off.
     "OPENAI4S_WORKER_LISTEN",

@@ -317,6 +317,35 @@ login; the local access-token CLI path remains available while this setting is
 empty. See
 [Team Server](team-server.md#5-reaching-it-from-outside-the-lab).
 
+`OPENAI4S_BASE_PATH` (empty) — **server half only, the workbench does not run
+under a sub-path yet.** Set to a path such as `/bio` when a reverse proxy
+publishes the daemon at `https://host/bio/`. Unset, nothing changes. Set, the
+daemon takes the prefix off a request path before the Host allowlist, the
+Origin check and the token gate see it (a proxy that strips the prefix itself
+also works), answers `/bio` with a redirect to `/bio/`, scopes its cookies to
+`Path=/bio` and puts the prefix in front of its own redirects. A value that is
+not plain path segments (`..`, `//`, `%`, `?`) stops the daemon at start. It
+relaxes no Host or Origin check: a proxy that rewrites `Host` still needs
+`OPENAI4S_TRUSTED_PROXY_ORIGINS`, and executable HTML previews stay off
+behind a proxy. What is missing is the client half: the workbench, its
+satellite pages (sign-in, share, replay, Ketcher) and the artifact links
+stored in messages still build root-absolute `/api/v1`, `/static` and
+WebSocket URLs, so the page breaks under a prefix until they go through one
+base-aware helper. A proxy for when that lands (it must pass the WebSocket
+upgrade through):
+
+```nginx
+location /bio/ {
+    proxy_pass http://127.0.0.1:8760;          # forwards /bio/... as is
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;    # the /api/v1/ws socket
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host 127.0.0.1:8760;      # a loopback Host the daemon allows
+}
+# with OPENAI4S_BASE_PATH=/bio and
+# OPENAI4S_TRUSTED_PROXY_ORIGINS=https://host
+```
+
 `OPENAI4S_SEED_DEMO` (`0`) — set to `1` to run the bundled example analysis at
 startup. **The default changed and the variable's sense reversed.** It used to
 default to `1`, and on a fresh data dir that meant the daemon bound its port and
