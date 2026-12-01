@@ -333,11 +333,23 @@ export function missingPackage(error: string): { language: "python" | "r"; modul
   return r ? { language: "r", module: r[1] || "", pkg: r[1] || "" } : null;
 }
 
-/** The next step under that failure: where to install a Python package; why R has none here. */
+/**
+ * The next step under that failure: where to install a Python package; for R
+ * (G-25), the Settings action that builds the managed R environment.
+ */
 function MissingPackageHint({ error }: { error: string }) {
   const miss = missingPackage(error);
   if (!miss) return null;
-  if (miss.language === "r") return <div class="nbc-missing">{nbT("nb.missing.r", miss.pkg)}</div>;
+  if (miss.language === "r") {
+    return (
+      <div class="nbc-missing">
+        {nbT("nb.missing.r", miss.pkg)}{" "}
+        <button type="button" class="nbc-action" onClick={() => void openCustomize("compute")}>
+          {nbT("nb.missing.open")}
+        </button>
+      </div>
+    );
+  }
   return (
     <div class="nbc-missing">
       {miss.pkg !== miss.module ? nbT("nb.missing.renamed", miss.module, miss.pkg) : nbT("nb.missing.plain", miss.pkg)}{" "}

@@ -24,6 +24,7 @@ export function ProvisionPanel({
   canBuild = true,
   offerStart = true,
   label,
+  compact = false,
   onFinished,
 }: {
   environments: string[];
@@ -33,6 +34,8 @@ export function ProvisionPanel({
   /** Whether to offer the button when no job is running (readiness says a gap). */
   offerStart?: boolean;
   label?: string;
+  /** A second place on the page (the R row): button and state, no log. */
+  compact?: boolean;
   onFinished?: (status: ProvisionStatus) => void;
 }) {
   const [starting, setStarting] = useState(false);
@@ -41,12 +44,13 @@ export function ProvisionPanel({
   const error = provisionError.value;
   const running = !!(status && status.running);
   const headline = provisionHeadline(status);
-  const results = provisionResultLines(status);
+  const results = compact ? [] : provisionResultLines(status);
   const failed = !!status && (status.state === "failed" || status.state === "interrupted");
   const showStart = canBuild && !running && (offerStart || failed);
-  const buttonLabel = failed
-    ? ot("onboarding.env.buildRetry")
-    : label || ot(repair ? "onboarding.env.buildRepair" : "onboarding.env.build");
+  const buttonLabel =
+    failed && !compact
+      ? ot("onboarding.env.buildRetry")
+      : label || ot(repair ? "onboarding.env.buildRepair" : "onboarding.env.build");
   if (!headline && !showStart && !error && !(offerStart && !canBuild)) return null;
   return (
     <div class="env-provision" data-env-provision={status ? status.state : "idle"}>
@@ -91,13 +95,13 @@ export function ProvisionPanel({
           ))}
         </ul>
       ) : null}
-      {failed && status && status.error_tail.length ? (
+      {!compact && failed && status && status.error_tail.length ? (
         <div class="env-provision-tail">
           <div class="env-provision-label">{ot("onboarding.env.buildFailTail")}</div>
           <pre>{status.error_tail.join("\n")}</pre>
         </div>
       ) : null}
-      {status && status.log_tail.length ? (
+      {!compact && status && status.log_tail.length ? (
         <details class="env-provision-log" open={running}>
           <summary>{ot("onboarding.env.buildLog")}</summary>
           <pre>{status.log_tail.join("\n")}</pre>

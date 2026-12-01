@@ -810,7 +810,9 @@ describe("Notebook after a kernel crash", () => {
     );
     const seurat = failed("Error in library(Seurat) : there is no package called ‘Seurat’", "r");
     expect(seurat).toContain(nbT("nb.missing.r", "Seurat"));
-    expect(seurat).not.toContain(nbT("nb.missing.open"));
+    // G-25: the R failure names the Settings action that builds the managed R.
+    expect(seurat).toContain(nbT("nb.missing.open"));
+    expect(nbT("nb.missing.r", "Seurat")).not.toContain("openai4s setup");
     expect(failed("NameError: name 'x' is not defined")).not.toContain(nbT("nb.missing.python"));
     expect(missingPackage("ImportError: cannot import name 'foo' from 'bar'")).toBeNull();
   });

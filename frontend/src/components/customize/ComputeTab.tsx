@@ -18,6 +18,7 @@ import type { StandardReadiness } from "../../features/customize/environment";
 import {
   installOutcome,
   readRuntimes,
+  rManagedBuild,
   rPackagesNote,
   runtimeSummary,
   runtimeT,
@@ -29,6 +30,8 @@ import { useAlive, useTimerLease } from "./use-timer-lease";
 import { useTabRead } from "./hooks";
 import { markCustomizeLoaded } from "../../features/customize/load";
 import { EnvironmentCard } from "../onboarding/ReadinessPanel";
+import { ProvisionPanel } from "../onboarding/ProvisionPanel";
+import { ot } from "../../features/onboarding/copy";
 import { ActionStatus, CustRow, Hdr, InfoRow, type ActionNote } from "./ui";
 
 /** The read-only check `POST /compute/remote` runs (gateway `_probe_remote_gpu`). */
@@ -537,6 +540,17 @@ export function ComputeTab() {
                 <span class="rt-line">{runtimeSummary("r", runtimes.r)}</span>
                 {rPackagesNote(runtimes.r) ? (
                   <span class="rt-line">{rPackagesNote(runtimes.r)}</span>
+                ) : null}
+                {/* G-25: where R is missing or lacks its key packages, the fix is here. */}
+                {rManagedBuild(runtimes.r).build ? (
+                  <ProvisionPanel
+                    environments={["r"]}
+                    repair={rManagedBuild(runtimes.r).repair}
+                    canBuild={!member}
+                    compact
+                    label={ot("onboarding.env.buildR")}
+                    onFinished={() => refreshCustTab("compute")}
+                  />
                 ) : null}
               </>
             }
