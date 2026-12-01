@@ -19,8 +19,9 @@
  * the popup. An empty paint inside `showFilePopup` does not.
  */
 
+import "./autocomplete.css";
 import { t } from "../../i18n/runtime";
-import { artifacts } from "../../stores/artifacts";
+import { artifacts, dockArtifact } from "../../stores/artifacts";
 import { currentId, projects, sessions } from "../../stores/session";
 import { api, fetchArtifactIndexPage } from "../artifacts/api";
 import { filesT } from "../artifacts/copy";
@@ -33,6 +34,7 @@ import { acDetectFrom, type ComposerDetect } from "./detect";
 import { rememberMention } from "./mentions";
 import {
   artifactToAcItem,
+  bySection,
   mergeArtifactCandidates,
   rankComposerItems,
   rankSkillItems,
@@ -41,6 +43,7 @@ import {
   skillToAcItem,
   type AcItem,
   type ArtifactLike,
+  type FileSection,
 } from "./rank";
 
 export type AcState = {
@@ -132,8 +135,86 @@ function sessionCandidates(): ArtifactLike[] {
 
 /** Artifact identity per row: a newer version of the same file is still the highlighted row. */
 const itemKey = new WeakMap<AcItem, string>();
+/** G-49: a row's own line before a chosen version is named on it. */
+const baseSub = new WeakMap<AcItem, string>();
+
+type VersionStep = { version_id: string; ordinal?: number };
+/** Each artifact's versions, oldest first, read once per page of the picker. */
+const versionLists = new Map<string, Promise<VersionStep[]>>();
+
+function versionsOf(artifactId: string): Promise<VersionStep[]> {
+  let pending = versionLists.get(artifactId);
+  if (!pending) {
+    pending = api(`/artifacts/${encodeURIComponent(artifactId)}/versions`)
+      .then((body) => {
+        const raw = (body as { versions?: unknown } | null)?.versions;
+        const rows = (Array.isArray(raw) ? raw : []).filter(
+          (row): row is VersionStep => !!row && typeof (row as VersionStep).version_id === "string",
+        );
+        return [...rows].sort((a, b) => Number(a.ordinal || 0) - Number(b.ordinal || 0));
+      })
+      .catch(() => {
+        versionLists.delete(artifactId);
+        return [];
+      });
+    versionLists.set(artifactId, pending);
+  }
+  return pending;
+}
+
+/**
+ * G-49: ← older, → newer version of the highlighted `@` row. The row keeps
+ * its name; its pin (`mention.version_id`) and its line say which version.
+ */
+export async function stepMentionVersion(item: AcItem, direction: -1 | 1): Promise<boolean> {
+  const mention = item.mention;
+  if (!mention || !mention.artifact_id) return false;
+  const versions = await versionsOf(mention.artifact_id);
+  if (!versions.length) return false;
+  const at = versions.findIndex((row) => row.version_id === mention.version_id);
+  const next = Math.max(0, Math.min(versions.length - 1, (at < 0 ? versions.length - 1 : at) + direction));
+  const chosen = versions[next];
+  if (!chosen || chosen.version_id === mention.version_id) return false;
+  item.mention = { ...mention, version_id: chosen.version_id };
+  const base = baseSub.has(item) ? baseSub.get(item) || "" : item.sub;
+  baseSub.set(item, base);
+  const label = acT("ac.files.version", next + 1, versions.length);
+  item.sub = [label, base].filter(Boolean).join(" · ");
+  if (ac.open && ac.items[ac.idx] === item) acRender();
+  return true;
+}
+
+/** G-49: the `@` picker's section headings. */
+const SECTION_KEY: Record<FileSection, string> = {
+  open: "ac.files.open",
+  session: "ac.files.session",
+  project: "ac.files.project",
+  folder: "ac.files.folder",
+};
+
+/** G-49: what an `@` row needs to say where it belongs and where it was made. */
+function fileRowContext() {
+  const dock = dockArtifact.value as { id?: unknown } | null;
+  const own = new Set(
+    sessionCandidates()
+      .map((row) => String(row.artifact_id || row.id || ""))
+      .filter(Boolean),
+  );
+  const named = (rootFrameId: string): string => {
+    const rows = (sessions.value || []) as Array<{ id?: string; frame_id?: string; name?: string; task_summary?: string }>;
+    const row = rows.find((item) => (item.id || item.frame_id) === rootFrameId);
+    return (row && (row.name || row.task_summary)) || "";
+  };
+  return {
+    openArtifactId: dock && typeof dock.id === "string" ? dock.id : null,
+    sessionName: named,
+    fromSession: (name: string) => acT("ac.files.fromSession", name),
+    inSession: (id: string) => own.has(id),
+  };
+}
 
 function toItems(rows: ArtifactLike[]): AcItem[] {
+  const context = fileRowContext();
   return rows.map((a) => {
     const folderPath = (a as ProjectFolderRow).projectFolderPath;
     if (folderPath) {
@@ -144,11 +225,13 @@ function toItems(rows: ArtifactLike[]): AcItem[] {
         label: folderPath,
         insert: PROJECT_REF_PREFIX + folderPath,
         sub: filesT("ac.projectFolder"),
+        section: "folder",
       };
       itemKey.set(item, PROJECT_REF_PREFIX + folderPath);
       return item;
     }
-    const item = artifactToAcItem(a, currentId.value, t("ac.fromOtherSession"));
+    const item = artifactToAcItem(a, currentId.value, t("ac.fromOtherSession"), context);
+    baseSub.set(item, item.sub);
     itemKey.set(item, String(a.artifact_id || a.id || a.filename));
     return item;
   });
@@ -419,7 +502,7 @@ function publishFileItems(
 }
 
 function showFilePopup(rows: ArtifactLike[], d: ComposerDetect, notice: AcNotice | null): void {
-  publishFileItems(rankComposerItems(toItems(rows), d.query), d, notice, true);
+  publishFileItems(rankComposerItems(bySection(toItems(rows)), d.query), d, notice, true);
 }
 
 function refineApplied(d: ComposerDetect, notice: AcNotice | null): void {
@@ -479,8 +562,18 @@ export function acRender(): void {
   box.innerHTML = "";
   const list = el("div", "ac-list");
   setAttr(list, "role", "listbox");
+  const rows: HTMLElement[] = [];
+  let section = "";
   ac.items.forEach((it, i) => {
+    // G-49: an `@` list in sections, each under its heading.
+    if (ac.trigger === "@" && it.section && it.section !== section) {
+      section = it.section;
+      const head = el("div", "ac-section", acT(SECTION_KEY[it.section]));
+      setAttr(head, "role", "presentation");
+      list.appendChild(head);
+    }
     const row = el("div", "ac-item" + (i === ac.idx ? " on" : ""));
+    rows.push(row);
     setAttr(row, "role", "option");
     setAttr(row, "aria-selected", i === ac.idx ? "true" : "false");
     row.appendChild(el("span", "ac-lbl", ac.trigger + (it.label || "")));
@@ -498,10 +591,13 @@ export function acRender(): void {
   box.appendChild(list);
   if (acNotice) box.appendChild(el("div", "ac-hint", filesT(NOTICE_KEY[acNotice])));
   if (acFooter) box.appendChild(el("div", "ac-hint", acFooter));
+  if (ac.trigger === "@" && ac.items[ac.idx]?.mention?.artifact_id) {
+    box.appendChild(el("div", "ac-keys", acT("ac.files.versionsHint")));
+  }
   box.classList.remove("hidden");
   placeAboveComposer(box);
   // The list is rebuilt each render; keep the highlighted row in view.
-  const on = list.children[ac.idx] as HTMLElement | undefined;
+  const on = rows[ac.idx];
   if (on && typeof on.scrollIntoView === "function") on.scrollIntoView({ block: "nearest" });
 }
 
@@ -760,6 +856,14 @@ function onComposerKeydown(e: KeyboardEvent): void {
     e.stopImmediatePropagation();
     ac.idx = (ac.idx - 1 + ac.items.length) % ac.items.length;
     acRender();
+    return;
+  }
+  // G-49: ← → pick an older or newer version of the highlighted file.
+  const item = ac.items[ac.idx];
+  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && ac.trigger === "@" && item?.mention?.artifact_id) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    void stepMentionVersion(item, e.key === "ArrowLeft" ? -1 : 1);
   }
 }
 

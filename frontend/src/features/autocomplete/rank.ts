@@ -14,7 +14,13 @@ export type AcItem = {
   sub: string;
   /** An `@` file row's version, kept beside the text when it is picked (ART-16). */
   mention?: ComposerMention;
+  /** G-49: which part of the `@` picker the row belongs to. */
+  section?: FileSection;
 };
+
+/** G-49: the `@` picker's sections, in the order they are shown. */
+export type FileSection = "open" | "session" | "project" | "folder";
+export const FILE_SECTIONS: readonly FileSection[] = ["open", "session", "project", "folder"];
 
 export const AC_LIMIT = 8;
 export const EDITOR_SCAN_CAP = 200000;
@@ -26,6 +32,26 @@ export type ArtifactLike = {
   version_id?: string | null;
   root_frame_id?: string | null;
   content_type?: string | null;
+  size_bytes?: number | null;
+};
+
+/** "850 B", "12.3 KB", "1.2 MB". */
+export function fileSize(bytes: number | null | undefined): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / 1048576).toFixed(1) + " MB";
+}
+
+export type FileRowContext = {
+  /** The artifact open in the side panel, if any. */
+  openArtifactId?: string | null;
+  /** A session's name by its root frame id ("" when unknown). */
+  sessionName?: (rootFrameId: string) => string;
+  /** "from “{0}”" in the UI language. */
+  fromSession?: (name: string) => string;
+  /** Whether an artifact is one of this conversation's own files. */
+  inSession?: (artifactId: string) => boolean;
 };
 
 /**
@@ -53,18 +79,30 @@ export function artifactToAcItem(
   a: ArtifactLike,
   currentId: string | null,
   fromOtherSession: string,
+  context: FileRowContext = {},
 ): AcItem {
   const name = a.filename || "artifact";
   const version = a.version_id || "";
   const elsewhere = !!(a.root_frame_id && currentId && a.root_frame_id !== currentId);
+  const id = String(a.artifact_id || a.id || "");
+  // G-49: where it was made and how big it is, not a hash prefix.
+  const producer = elsewhere && context.sessionName ? context.sessionName(String(a.root_frame_id)) : "";
+  const where = elsewhere
+    ? producer && context.fromSession
+      ? context.fromSession(producer)
+      : fromOtherSession
+    : "";
+  const mine =
+    !elsewhere &&
+    (!!(a.root_frame_id && currentId && a.root_frame_id === currentId) || (!!id && !!context.inSession?.(id)));
+  const section: FileSection =
+    id && context.openArtifactId && id === context.openArtifactId ? "open" : mine ? "session" : "project";
   return {
     label: name,
     // The text gets the name only; the version is pinned through `mention`.
     insert: name,
-    sub:
-      (elsewhere ? fromOtherSession + " · " : "") +
-      (version ? String(version).slice(2, 8) + " · " : "") +
-      (a.content_type || ""),
+    sub: [where, fileSize(a.size_bytes), a.content_type || ""].filter(Boolean).join(" · "),
+    section,
     ...(version
       ? {
           mention: {
@@ -270,6 +308,21 @@ export function rankSkillItems(
         Number(b.curated) - Number(a.curated) ||
         a.index - b.index,
     )
+    .map((row) => row.item);
+}
+
+/**
+ * G-49: rows grouped by section (open in the panel, this conversation, other
+ * project files, the project folder), each keeping its own order.
+ */
+export function bySection(items: AcItem[]): AcItem[] {
+  const rank = (item: AcItem) => {
+    const at = FILE_SECTIONS.indexOf(item.section || "project");
+    return at < 0 ? FILE_SECTIONS.length : at;
+  };
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => rank(a.item) - rank(b.item) || a.index - b.index)
     .map((row) => row.item);
 }
 

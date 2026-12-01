@@ -12,6 +12,14 @@ const COPY: CopyTable = {
     "ac.skills.matches": "{0} 个匹配",
     "ac.skills.matchesMore": "显示前 {1} 个，共 {0} 个匹配 · 继续输入可缩小范围",
     "ac.skills.none": "没有匹配「{0}」的技能 · 换个说法，或用英文名称试试",
+    // G-49: the @ file picker's sections and version choice.
+    "ac.files.open": "在面板中打开",
+    "ac.files.session": "本次对话",
+    "ac.files.project": "项目中的其他文件",
+    "ac.files.folder": "项目文件夹",
+    "ac.files.fromSession": "来自「{0}」",
+    "ac.files.version": "第 {0} 版，共 {1} 版",
+    "ac.files.versionsHint": "← → 选择版本",
   },
   en: {
     "ac.skills.all": "{0} skills · type a name, a word from the description, or a Chinese keyword",
@@ -20,6 +28,13 @@ const COPY: CopyTable = {
     "ac.skills.matches": "{0} matches",
     "ac.skills.matchesMore": "Showing {1} of {0} matches · keep typing to narrow",
     "ac.skills.none": "No skill matches “{0}” · try other words or the English name",
+    "ac.files.open": "Open in the panel",
+    "ac.files.session": "This conversation",
+    "ac.files.project": "Other project files",
+    "ac.files.folder": "Project folder",
+    "ac.files.fromSession": "from “{0}”",
+    "ac.files.version": "version {0} of {1}",
+    "ac.files.versionsHint": "← → choose a version",
   },
 };
 

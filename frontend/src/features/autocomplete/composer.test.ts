@@ -502,7 +502,8 @@ describe("composer @ mentions use one artifact-index page", () => {
       ]),
     );
     await update;
-    expect(labels()).toEqual(["abc-indexed.txt", "abc-shown.txt"]);
+    // G-49: this conversation's own file is listed in its section first.
+    expect(labels()).toEqual(["abc-shown.txt", "abc-indexed.txt"]);
   });
 
   it("shows the searching line with this session's files while the page is in flight", async () => {
@@ -516,7 +517,8 @@ describe("composer @ mentions use one artifact-index page", () => {
     expect(labels()).toEqual(["abc-local.txt"]);
     pending[0]!.resolve(page([art({ id: "remote", filename: "abc-remote.txt", version_id: "v-remote" })]));
     await update;
-    expect(labels()).toEqual(["abc-remote.txt", "abc-local.txt"]);
+    // G-49: this conversation's own file first, then the project's.
+    expect(labels()).toEqual(["abc-local.txt", "abc-remote.txt"]);
     expect(hintText()).toBe("");
   });
 });
@@ -730,7 +732,8 @@ describe("applied rows stay up while the next @ search is in flight", () => {
     await update;
     expect(ac.items[ac.idx]?.insert).toBe("plan.md");
     expect(pinned(ac.idx)).toBe("v-plan");
-    expect(labels()[0]).toBe("pca.csv");
+    // G-49: this conversation's files first; the project's own pca.csv after.
+    expect(labels().at(-1)).toBe("pca.csv");
 
     type("@pl");
     const narrowed = acUpdate();
