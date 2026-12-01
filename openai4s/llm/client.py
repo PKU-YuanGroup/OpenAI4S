@@ -176,6 +176,12 @@ def chat(
         context = dict(
             provider=cfg.provider, should_cancel=state.should_cancel, call_state=state
         )
+        reasoning_sink = getattr(state, "on_reasoning", None)
+        if callable(reasoning_sink):
+            # G-59: streamed reasoning deltas leave the adapter. Bound only
+            # when someone listens, and only where the adapter accepts it, so
+            # an injected adapter without the keyword keeps working.
+            caller = bind_call_context(caller, on_reasoning=reasoning_sink)
         bound_json = bind_call_context(post_json, **context)
         bound_sse = bind_call_context(post_sse, **context)
         # `responses` is SSE-only; `gemini` has no streaming adapter. The two wires

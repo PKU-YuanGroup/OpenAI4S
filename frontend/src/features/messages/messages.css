@@ -107,6 +107,19 @@
 .turn-status .ts-note:not(:empty)::before {
   content: "· ";
 }
+/* G-59: the model's latest reasoning line while it thinks. One line, cut
+   with an ellipsis; it moves under the row's words when they leave no room. */
+.turn-status .ts-summary {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-style: italic;
+}
+.turn-status .ts-summary:empty {
+  display: none;
+}
 .turn-status .ts-dot {
   flex: none;
   width: 6px;

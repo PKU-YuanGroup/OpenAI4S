@@ -2032,3 +2032,87 @@ describe("a long model wait", () => {
     expect(label()).toBe("Waiting for the tool");
   });
 });
+
+// --------------------------------------------------------------------------
+// G-59: while the model thinks, the row shows its latest reasoning line
+// --------------------------------------------------------------------------
+
+describe("the model's reasoning while it thinks", () => {
+  const row = (): HTMLElement | null => messages().querySelector(".turn-status");
+  const label = (): string => row()?.querySelector(".ts-label")?.textContent || "";
+  const note = (): string => row()?.querySelector(".ts-note")?.textContent || "";
+  const summary = (): HTMLElement | null => row()?.querySelector(".ts-summary") || null;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+    vi.stubGlobal("hint", (text: string) => {
+      (document.getElementById("composer-hint") as HTMLElement).textContent = text || "";
+    });
+    bindTurnStatus();
+  });
+
+  afterEach(async () => {
+    resetTurnStatus();
+    vi.useRealTimers();
+    await setLang("en");
+  });
+
+  const thinking = (text: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    type: "model_wait",
+    root_frame_id: "f-1",
+    frame_id: "f-1",
+    state: "thinking",
+    summary: text,
+    ...extra,
+  });
+
+  it("says the model is thinking and shows the line, outside the polite announcements", async () => {
+    running.value = true;
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    vi.advanceTimersByTime(40_000);
+    expect(note()).toBe("request sent, no reply yet");
+    onEvent(thinking("Comparing the two fits before choosing a model"));
+    expect(label()).toBe("The model is thinking");
+    expect(summary()?.textContent).toBe("Comparing the two fits before choosing a model");
+    expect(summary()?.getAttribute("aria-live")).toBe("off");
+    // It is replying, so "no reply yet" no longer holds.
+    expect(note()).toBe("");
+    onEvent(thinking("Residuals favour the four-parameter fit"));
+    expect(summary()?.textContent).toBe("Residuals favour the four-parameter fit");
+    await setLang("zh");
+    expect(label()).toBe("模型正在思考");
+    // The model's own words are shown as they came.
+    expect(summary()?.textContent).toBe("Residuals favour the four-parameter fit");
+    await setLang("en");
+    // The model's reply text: the thinking line is over.
+    onEvent(chunk("The four-parameter fit is better."));
+    expect(label()).toBe("The model is writing");
+    expect(summary()?.textContent).toBe("");
+  });
+
+  it("gives way to a retry and to the next cell, and ignores another session's line", () => {
+    running.value = true;
+    onEvent(thinking("Planning the plot", { root_frame_id: "f-2", frame_id: "f-2" }));
+    expect(label()).toBe("Waiting for the model");
+    expect(summary()?.textContent || "").toBe("");
+    onEvent(thinking("Planning the plot"));
+    onEvent({
+      type: "model_wait",
+      root_frame_id: "f-1",
+      frame_id: "f-1",
+      state: "retrying",
+      attempt: 2,
+      attempts: 3,
+      reason: "busy",
+    });
+    expect(label()).toBe("Retrying (attempt 2 of 3)");
+    expect(summary()?.textContent).toBe("");
+    onEvent(thinking("Back to the plot after the retry"));
+    expect(label()).toBe("The model is thinking");
+    expect(summary()?.textContent).toBe("Back to the plot after the retry");
+    // A blank line is not a thought.
+    onEvent(thinking("   "));
+    expect(summary()?.textContent).toBe("Back to the plot after the retry");
+  });
+});

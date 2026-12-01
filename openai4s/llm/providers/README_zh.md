@@ -24,3 +24,4 @@ wire adapter 是 [`../client.py`](../client.py) 之下的叶子模块。endpoint
 - 失败统一抛 [`LLMError`](../models.py)，并带上有界的供应商细节：够定位问题，又不至于把整个响应体倒进日志。
 - 流式与非流式两条路径必须给出语义相同的标准化结果。
 - 供应商特有的行为写在这里；可复用的 HTTP 机制放到 [`../transport.py`](../transport.py)。
+- 流式适配器接受 `on_reasoning=None`，并通过 `transport.emit_reasoning` 把每段流式推理或思考增量交给它（G-59）：OpenAI 兼容接口的 `reasoning_content`、Anthropic 的 thinking 增量、Responses 的推理摘要与推理文本增量。只有当这次调用的 `CallState.on_reasoning` 已设置时，`client.chat` 才会绑定它。阻塞式的 Gemini 适配器接受这个参数，但没有可流式输出的内容。

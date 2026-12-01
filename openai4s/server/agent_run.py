@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -175,6 +176,90 @@ def announce_llm_retries(
         )
 
     call_state.on_retry = on_retry
+    # G-59: the same call's streamed reasoning, as a live status line.
+    call_state.on_reasoning = ReasoningSummary(send, root_frame_id, probe)
+
+
+#: Longest summary line sent, and the least time between two (seconds).
+REASONING_SUMMARY_CHARS = 160
+REASONING_SUMMARY_INTERVAL_S = 1.0
+#: How much of the reasoning stream is held to find its latest line.
+_REASONING_TAIL_CHARS = 4_000
+_MARKDOWN_NOISE = re.compile(r"(\*\*|__|`+|^#+\s*|^[-*]\s+)")
+
+
+def latest_reasoning_line(text: str, limit: int = REASONING_SUMMARY_CHARS) -> str:
+    """The line the model is thinking now, plain and at most ``limit`` chars.
+
+    The line being written when it already says something, else the last
+    complete one. A long line keeps its newest words, starting at a word.
+    """
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    current = lines[-1] if lines else ""
+    if len(current) < 24:
+        complete = [line for line in lines[:-1] if line]
+        if complete:
+            current = complete[-1]
+    line = " ".join(_MARKDOWN_NOISE.sub("", current).split())
+    if len(line) <= limit:
+        return line
+    tail = line[-(limit - 1) :]
+    space = tail.find(" ")
+    if 0 <= space < limit // 3:
+        tail = tail[space + 1 :]
+    return "…" + tail
+
+
+class ReasoningSummary:
+    """Turn a model call's streamed reasoning into ``model_wait`` events (G-59).
+
+    Each event carries ``state: "thinking"`` and the latest line of what the
+    model is thinking, truncated, at most one per
+    ``REASONING_SUMMARY_INTERVAL_S``. Live only: nothing here is written to
+    the transcript or the Action Ledger, and the hub keeps ``model_wait`` out
+    of the resume buffer. A cancelled call stays silent.
+    """
+
+    def __init__(
+        self,
+        send: Callable[[dict], None],
+        root_frame_id: str,
+        cancelled: Callable[[], bool] | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        interval_s: float = REASONING_SUMMARY_INTERVAL_S,
+    ) -> None:
+        self.send = send
+        self.root_frame_id = root_frame_id
+        self.cancelled = cancelled
+        self.clock = clock
+        self.interval_s = interval_s
+        self.text = ""
+        self.last_sent: float | None = None
+        self.last_line = ""
+
+    def __call__(self, delta: str) -> None:
+        if not isinstance(delta, str) or not delta:
+            return
+        self.text = (self.text + delta)[-_REASONING_TAIL_CHARS:]
+        now = self.clock()
+        if self.last_sent is not None and now - self.last_sent < self.interval_s:
+            return
+        line = latest_reasoning_line(self.text)
+        if not line or line == self.last_line:
+            return
+        if self.cancelled is not None and self.cancelled():
+            return
+        self.last_sent = now
+        self.last_line = line
+        self.send(
+            {
+                "type": "model_wait",
+                "frame_id": self.root_frame_id,
+                "state": "thinking",
+                "summary": line,
+            }
+        )
 
 
 def _is_action_fence(fence_char: str, info: str) -> bool:
@@ -869,6 +954,8 @@ __all__ = [
     "CodeDraftStreamer",
     "EventCancellation",
     "ProseStreamer",
+    "ReasoningSummary",
+    "latest_reasoning_line",
     "WebActionExecutor",
     "announce_llm_retries",
     "model_wait_retry_event",
