@@ -32,6 +32,7 @@ import {
   type SessionLike,
 } from "./paging";
 import { openProject } from "./projects";
+import { applyDashHero, noteDashSessions, storedHasSessions } from "./hero";
 // The example requests are shared with 示例项目's empty session (ONB-4).
 import { readExampleSeed, requestExampleSeed, type ExampleStatus } from "../messages/example";
 
@@ -470,6 +471,8 @@ export function resetDashboardReads(): void {
 export async function loadDashboard(): Promise<void> {
   bindProjectSearch();
   paintDashSkeleton();
+  // G-36: start folded when this browser last saw sessions; the lists confirm it.
+  if (!dashFramesRead) applyDashHero(storedHasSessions());
   const mine = ++dashLoadSeq;
   const gen = _openGen.value;
   // The search box persists across dashboard visits; the card must match it.
@@ -629,6 +632,8 @@ export function renderDashRecent(frames: SessionLike[]): void {
   const recent = recentDashboardSessions(
     frames.filter((f) => !(f.id && (runningIds.has(f.id) || attention.has(f.id)))),
   );
+  // G-36: a confirmed read with any session folds the welcome hero.
+  if (dashFramesRead && !dashFramesFailed) noteDashSessions(all.length > 0 || running.length > 0 || attention.size > 0);
   const sc = $("#dash-sessions");
   if (!sc) return;
   sc.innerHTML = "";
@@ -766,7 +771,10 @@ export function renderDashRunning(frames: SessionLike[]): void {
     const awaiting = !!f.awaiting_approval;
     const card = el("div", "run-card");
     const body = el("div", "run-body");
-    body.appendChild(el("div", "run-title", f.name || f.task_summary || t("session.untitled")));
+    const runTitle = el("div", "run-title", f.name || f.task_summary || t("session.untitled"));
+    // G-36: drawn on one line; the full title stays readable on hover.
+    runTitle.title = String(f.name || f.task_summary || "");
+    body.appendChild(runTitle);
     const pj = (projects.value as ProjectLike[]).find(
       (p) => (p.project_id || p.id) === f.project_id,
     );

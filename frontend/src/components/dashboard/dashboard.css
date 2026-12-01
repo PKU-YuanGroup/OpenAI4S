@@ -93,6 +93,39 @@
   padding: 0 20px;
 }
 
+/* G-36: once there are sessions the welcome copy folds away (features/
+   sessions/hero.ts) and the first screen is the action row, what needs
+   attention, the projects and the recent sessions. The headline stays in the
+   accessibility tree as the page's heading. */
+.dash-hero.compact {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 12px 0 20px;
+}
+
+.dash-hero.compact .dash-hero-title,
+.dash-hero.compact .dash-hero-sub {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.dash-hero.compact .dash-hero-actions {
+  margin-top: 0;
+}
+
+/* A running card's title is often the whole first prompt: one line, the rest
+   in its tooltip. */
+.dash-running .run-card .run-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .project-folder-actions {
   display: flex;
   flex-wrap: wrap;
