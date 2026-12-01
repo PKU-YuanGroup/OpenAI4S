@@ -202,7 +202,8 @@ describe("the nodes the ported islands look up", () => {
       .filter((child) => child && typeof child === "object" && child.props)
       .map((child) => child.props?.id);
     expect(ids).toContain("cancel-btn");
-    expect(ids.at(-1)).toBe("send-btn");
+    // G-46: Send ends the row, followed only by its own menu button.
+    expect(ids.slice(-2)).toEqual(["send-btn", "send-menu-btn"]);
     const stop = byId(tree, "cancel-btn");
     expect(stop?.props?.["data-icon"]).toBe("stop-square");
     expect(classes(stop)).toContain("hidden");
@@ -224,8 +225,10 @@ describe("the nodes the ported islands look up", () => {
     const trail = ancestry(tree, "mic-btn") || [];
     expect(trail.some((cls) => cls.includes("nb-left"))).toBe(true);
     const right = withClass(tree, "nb-right")[0]?.node;
-    const last = ([] as VNode[]).concat(right?.props?.children as VNode[]).at(-1);
-    expect(last?.props?.id).toBe("send-btn");
+    const kids = ([] as VNode[]).concat(right?.props?.children as VNode[]).filter((child) => child && child.props);
+    // G-46: Send and its menu button end the row.
+    expect(kids.at(-2)?.props?.id).toBe("send-btn");
+    expect(kids.at(-1)?.props?.id).toBe("send-menu-btn");
   });
 
   it("paints the readiness banner on the dashboard and above the conversation", () => {

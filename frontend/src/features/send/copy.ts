@@ -311,6 +311,11 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.model.reasoning": "Reasoning",
     "composer2.model.more": "More models…",
     "composer2.model.moreDesc": "Add, test and manage models in Settings",
+    // G-46: the menu beside Send.
+    "composer2.sendMenu": "More ways to send",
+    "composer2.planFirst": "Plan first",
+    "composer2.planFirstDesc": "Draft a step-by-step plan for this message to review before anything runs; plan mode stays as it was",
+    "composer2.sendMenuEmpty": "Type a message first",
   },
   zh: {
     "composer2.wrapUp": "现在收尾",
@@ -381,6 +386,10 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.model.reasoning": "推理",
     "composer2.model.more": "更多模型…",
     "composer2.model.moreDesc": "在设置中添加、测试和管理模型",
+    "composer2.sendMenu": "更多发送方式",
+    "composer2.planFirst": "先出计划",
+    "composer2.planFirstDesc": "先为这条消息写出分步计划，审阅后才开始执行；计划模式保持原样",
+    "composer2.sendMenuEmpty": "请先输入消息",
   },
 };
 
