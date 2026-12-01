@@ -111,6 +111,7 @@ from openai4s.server import (
     artifact_workbench_routes,
     attention_routes,
     auto_mode_routes,
+    compute_credentials_routes,
     compute_session_routes,
     compute_tasks,
     contract,
@@ -17904,6 +17905,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # Settings -> Storage (G-85): data folder usage, clear the cache.
             if storage_routes.handle(self, method, sub, q, cfg):
+                return
+            # Settings -> Compute: a provider's saved credentials (G-82).
+            if compute_credentials_routes.handle(self, method, sub, store, cfg):
                 return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return

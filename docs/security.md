@@ -810,7 +810,10 @@ to log and safe to sit in a row. Covered today: `llm_api_key`,
 `tavily_api_key`, `you_api_key`, `specstream_api_key` (scope `search`), the shared `agent_plan_key`
 used by DataPro and Doubao Search, `ollama_web_api_key` (scope `ollama_web`),
 `typesafe_api_key` (scope `judgment`), the per-profile `api_key` of every saved
-model profile, and every connector `env` value.
+model profile, every connector `env` value, and a BYOC provider's declared
+`secret_env` saved from Settings → Compute (scope `compute`, row
+`compute_secret_<name>`; the daemon's environment still wins, and the value
+reaches the provider helper only over its stdin credential channel).
 
 Legacy v1 system-keychain references contain no Store ownership evidence. They
 are never read, claimed, or deleted automatically; the UI reports the
