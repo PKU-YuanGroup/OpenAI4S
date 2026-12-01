@@ -1526,19 +1526,48 @@ def cmd_lab(args) -> int:
     return lab_main(list(args.lab_args))
 
 
+def _url_notes(cfg, *, endpoint=None, team_mode: bool = False) -> list[str]:
+    """What a person needs beside the sign-in link (G-9), one line each.
+
+    How long the link works, and how to reach the daemon from another
+    computer. OpenAI4S needs one forwarded port: artifact previews run on the
+    same port under the other loopback name (`localhost` <-> `127.0.0.1`),
+    which an SSH forward to loopback serves under both names.
+    """
+    port = endpoint[1] if endpoint is not None else cfg.port
+    if team_mode:
+        valid = (
+            "valid: this is the sign-in page; it asks for your account and the "
+            "link itself grants nothing."
+        )
+    else:
+        valid = (
+            "valid: this link carries the daemon's access token. It signs a "
+            "browser in for 30 days and keeps working after restarts, so do "
+            "not share it."
+        )
+    remote = (
+        f"remote: from another computer, forward port {port} over SSH "
+        f"(`ssh -L {port}:127.0.0.1:{port} <this machine>`) and open the link "
+        "there. That one port carries the app and its artifact previews; keep "
+        "it on loopback there (localhost / 127.0.0.1), not a network address."
+    )
+    return [valid, remote]
+
+
 def cmd_url(args) -> int:
     cfg = _state_config()
     refusal = _data_dir_not_a_directory(cfg)
     if refusal is not None:
         print(refusal, file=sys.stderr)
         return 1
-    print(
-        _sign_in_url(
-            cfg,
-            endpoint=_live_endpoint(cfg),
-            team_mode=_live_team_mode(cfg),
-        )
-    )
+    endpoint = _live_endpoint(cfg)
+    team_mode = _live_team_mode(cfg)
+    print(_sign_in_url(cfg, endpoint=endpoint, team_mode=team_mode))
+    # G-9: how long the link works and how to use it from another computer.
+    # On stderr, so stdout stays exactly one URL for `$(openai4s url)`.
+    for line in _url_notes(cfg, endpoint=endpoint, team_mode=team_mode):
+        print(line, file=sys.stderr)
     # The URL still goes to stdout (scripts read it, and a daemon may be about
     # to start), but a link to a port nothing listens on is a dead end for a
     # person: say so on stderr, and name the usual cause — a daemon started

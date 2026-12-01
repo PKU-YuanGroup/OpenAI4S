@@ -522,6 +522,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_observability.py`](test_observability.py) | correlation ID 与按形状脱敏的结构化日志字段。 |
 | [`test_doctor.py`](test_doctor.py) | `openai4s doctor` 不依赖 daemon 就能跑，能区分「降级」与「无法进行」，退出码即结论，且绝不打印任何凭据值。它从不升级自己所诊断的数据库：schema 较旧记为待升级（warn），旁边留着升级前备份记为未完成的升级（fail），Store 打不开时也没有任何检查报告 ok。 |
 | [`test_cli_setup_usability.py`](test_cli_setup_usability.py) | 安装与启动一侧的命令（`init`、`serve`、`status`、`url`、`stop`、`env`、`setup`、`diagnostics`、`jupyter`、`start.sh`、`setup.sh`）要把做了什么说清楚，做不了的用一句话拒绝：`init` 向导遇到无效回答会重问而不是悄悄存下默认值，数据目录不可用时只输出一行 `error:` 而不是堆栈，只读命令不创建任何东西，诊断包会写出失败的运行和 doctor 的结论，文档列出全部子命令。 |
+| [`test_cli_url_hints.py`](test_cli_url_hints.py) | G-9：`openai4s url` 的 stdout 只有一个 URL；stderr 说明链接的有效期（带访问令牌的链接，或团队模式下本身不授予任何权限的登录页）以及如何从另一台电脑使用（通过 SSH 转发运行中守护进程的那一个端口，并保持在回环地址上），且不在那里打印凭据。 |
 | [`test_cli_serve_help.py`](test_cli_serve_help.py) | G-13：`openai4s serve --help` 先说明命令本身，再为每个参数写清何时使用、有何风险（`--host` 不是回环地址时访问令牌就是唯一的锁），最后给出示例，包括 SSH 端口转发的用法。 |
 | [`test_cli_overview.py`](test_cli_overview.py) | G-1：`openai4s --help` 分成日常 / 安装与维护 / 高级三组，每条命令一句白话，最后 3–4 条示例；每个子命令恰好属于一组（新命令不会被漏掉），总览跟随 CLI 语言，高级命令仍可直接调用。 |
 | [`test_conda_channel_isolation.py`](test_conda_channel_isolation.py) | G-17：`setup` 和 `env apply` 只从 spec 自己列出的 channel 求解，用户 `.condarc` 里的 `defaults` 混不进来。锁定每种工具的命令行（`--override-channels` 加上 spec 的 channel 作为 `-c`；conda 的 `env create` 不接受 channel 参数，所以改用 `create --file`；更老的 conda 不会收到它不认识的参数），并用会像 conda 服务条款检查那样拒绝 `defaults` 的假包管理器端到端跑一遍 `env apply` 和 `setup`。 |

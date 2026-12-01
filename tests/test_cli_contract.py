@@ -343,7 +343,9 @@ def test_url_does_not_warn_when_the_daemon_is_live(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
 
     assert module.cmd_url(SimpleNamespace()) == 0
-    assert capsys.readouterr().err == ""
+    # G-9: stderr now carries the link's validity and the remote-use hint,
+    # never the not-running warning.
+    assert "warning:" not in capsys.readouterr().err
 
 
 def _plant_token(data_dir: Path) -> str:
