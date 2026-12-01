@@ -181,15 +181,12 @@ def _with_install_target(
     "Installing lifelines into lab_env" with the interpreter path before
     approving, instead of the caller's label.
     """
-    from openai4s.tools.env_create import install_target
+    from openai4s.tools.env_create import install_target_details
 
     kind, title, data = view
-    interpreter, environment = install_target(active_env_bin)
-    return (
-        kind,
-        f"{title} into {environment}",
-        {**data, "environment": environment, "interpreter": interpreter or ""},
-    )
+    # G-22: also `target_env_name`, `target_is_app_env`, `affects_all_sessions`.
+    details = install_target_details(active_env_bin)
+    return (kind, f"{title} into {details['environment']}", {**data, **details})
 
 
 def _with_shell_context(

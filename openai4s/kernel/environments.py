@@ -606,6 +606,16 @@ def default_kernel_environment() -> Environment | None:
     return environment
 
 
+#: Environments made for one task (``env_create_task``, G-21) are named
+#: ``task-<slug>``; every other environment is shared by every session in it.
+TASK_ENV_PREFIX = "task-"
+
+
+def is_task_environment(name: str | None) -> bool:
+    """Whether ``name`` is an environment created for a single task."""
+    return str(name or "").startswith(TASK_ENV_PREFIX)
+
+
 #: What ``r-tidyverse`` brings with it (tidyverse 2.0.0's Imports), so a
 #: missing ``dplyr`` is known to be in the managed R environment although
 #: ``envs/r.yml`` only names the meta-package.
