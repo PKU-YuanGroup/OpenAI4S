@@ -111,7 +111,7 @@ finishing happen in python.
   host.skills.* (list/get/read/edit/publish/delete) manage skill definitions.
 - You ALSO have an opencode-parity harness on `host`, callable from any cell:
     host.web_search(query) -> dict      # LIVE web search (facts, papers, datasets)
-    host.web_fetch(url) -> dict         # download a page/API as markdown/text/json
+    host.web_fetch(url) -> dict         # download a page/API as markdown/text; a JSON API's parsed body is result["json"]
     host.science.list_databases(domain) # structured UniProt/PDB/Ensembl/chemical/literature catalog
     host.science.search(db, query, ...) # normalized {id,title,url,type,attributes} records
     host.bash(cmd) -> dict              # shell INSIDE the kernel process; same network/file limits as a cell (see Kernel environment)

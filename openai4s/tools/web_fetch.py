@@ -111,11 +111,33 @@ class WebFetchTool(Tool):
         header = len(f"[Tool: {self.name}]\n")
         body = _render_result_body(result)
         if header + len(body) <= self.output_limit and not result.get("truncated"):
+            # G-77: a JSON body that could not be returned parsed says why,
+            # in the text the model reads, not only in a dict key.
+            json_error = result.get("json_error")
+            if isinstance(json_error, str) and json_error:
+                note = f"\n[json_error] {json_error}"
+                if header + len(body) + len(note) <= self.output_limit:
+                    return body + note
             return None
         content = result["content"]
         start = int(result.get("offset") or 0)
         total = result.get("total_chars")
         size = result.get("raw_bytes")
+        # G-77: a JSON body arrives parsed in a cell; say so instead of
+        # suggesting the model parse a page of text it cannot see the end of.
+        if "json" in result:
+            whole_doc = (
+                "To use the whole JSON at once, call host.web_fetch(url) in a "
+                '```python cell: it is already parsed under result["json"].'
+            )
+        elif isinstance(result.get("json_error"), str):
+            whole_doc = f"Not parsed as JSON: {result['json_error']}"
+        else:
+            whole_doc = (
+                "To use the whole document at once, call host.web_fetch(url, "
+                "format=..., max_chars=...) in a ```python cell and parse it "
+                "there."
+            )
 
         def note_for(shown: int) -> str:
             # CLI-3: where the text the model actually sees stops, of how
@@ -126,10 +148,8 @@ class WebFetchTool(Tool):
             return (
                 f"\n… [truncated at {end}{of} chars.{whole} Call web_fetch again "
                 f"with offset={end} to read on; a tool result holds at most "
-                f"{self.output_limit:,} characters whatever max_chars asks. To "
-                "use the whole document at once, call host.web_fetch(url, "
-                "format=..., max_chars=...) in a ```python cell and parse it "
-                "there.]"
+                f"{self.output_limit:,} characters whatever max_chars asks. "
+                f"{whole_doc}]"
             )
 
         keep = len(content)

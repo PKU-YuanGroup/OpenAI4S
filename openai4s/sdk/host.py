@@ -1283,6 +1283,10 @@ class _Host:
         A result cut at ``max_chars`` has ``truncated: True``, ``total_chars``,
         ``next_offset`` and a ``note``; pass ``offset=result["next_offset"]``
         to read on.
+
+        A JSON response comes back parsed, whole, under ``result["json"]``
+        (up to 2 MB of body); otherwise ``result["json_error"]`` says why not.
+        ``content`` is then the body as sent, never re-indented.
         """
         return self._call(
             "web_fetch",

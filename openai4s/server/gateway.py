@@ -2748,7 +2748,9 @@ review card checks it off live; `host.plan_read()` returns the approved plan + s
 - `host.web_search(query, num_results=8)` — LIVE web search → {results:[{title,url,\
 snippet}]}; multi-engine with automatic fallback, and a DOI or arXiv ID in the query \
 is answered straight from Crossref/arXiv.
-- `host.web_fetch(url, format="markdown")` — download a page/API and get markdown/text/json.
+- `host.web_fetch(url, format="markdown")` — download a page/API and get markdown/text; \
+a JSON API's whole parsed body is `result["json"]` (do not `json.loads` a page of \
+`content`).
 - `host.env.list([pkgs])` — the PREBUILT environments (python/struct/phylo/r) + which \
 already has what you need; `host.env.use("struct")` — run the next cells in one of them \
 (no install needed); `host.env.create(name, [pkgs])` — pip-install into the current \
