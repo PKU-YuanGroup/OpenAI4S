@@ -1,3 +1,4 @@
+import { copyLookup, type CopyTable } from "../../i18n/copy";
 import { LANG } from "../../i18n/runtime";
 
 export type SendCopyKey =
@@ -222,3 +223,29 @@ export function summaryCount(n: number, unit: string): string | null {
   const [one, many] = table[unit]!;
   return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 }
+
+/**
+ * The composer's newer actions (G-60 "Wrap up now", G-46 the Send menu,
+ * G-47 side questions). Keys are namespaced `composer2.*` so the generated
+ * dictionaries, which `copyLookup` reads first, can never shadow them.
+ */
+const COMPOSER_COPY: CopyTable = {
+  en: {
+    "composer2.wrapUp": "Wrap up now",
+    "composer2.wrapUpTitle":
+      "Ask the agent, at its next step and without stopping it, to finish with the evidence it already has",
+    "composer2.wrapUpRequest":
+      "Please wrap up now: finish with the evidence you already have, and say plainly what is left undone.",
+    "composer2.wrapUpSent": "Asked the agent to wrap up at its next step",
+    "composer2.wrapUpFailed": "Could not ask the agent to wrap up: {0}",
+  },
+  zh: {
+    "composer2.wrapUp": "现在收尾",
+    "composer2.wrapUpTitle": "不停止当前回合，在它的下一步请智能体用已有证据完成任务",
+    "composer2.wrapUpRequest": "请现在收尾：用你已有的证据完成任务，并直接说明还有哪些没有做。",
+    "composer2.wrapUpSent": "已请智能体在下一步收尾",
+    "composer2.wrapUpFailed": "无法请智能体收尾：{0}",
+  },
+};
+
+export const composerT = copyLookup(COMPOSER_COPY);

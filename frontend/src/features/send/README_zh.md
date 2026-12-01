@@ -13,7 +13,8 @@ F-11 发送全链与现场卡片。作曲框 `send()`、turn ticket、步骤 / �
 | [`background.ts`](background.ts) | 输入框上方的 `#bg-strip`：本会话仍在运行的后台单元（`GET /frames/{fid}/background`），每行显示首条语句、已运行时间、最后一行输出和单独的「停止」（`POST …/background/{exec_id}/stop`）；切换会话、运行开始/结束时读取，有任务运行时轮询。`backgroundStoppedHint` 在停止回合时一并停止了该回合的后台单元（`background_stopped`）时给出提示。功能内文案。 |
 | [`background.test.ts`](background.test.ts) | 列出运行中的单元（预览、已运行时间、最后一行；已结束的不列）；行内「停止」只针对该单元发请求；没有运行的就隐藏；停止回合的提示给出停下的数量。 |
 | [`bind.test.ts`](bind.test.ts) | `bindComposer` 只绑一次；`installSend` 不碰 DOM；Enter 和点击 `#send-btn` 都派发文本；两者合计同一时刻只有一个 dispatch 在途。 |
-| [`copy.ts`](copy.ts) | `sendCopy`：不进生成词典的文案——发送按钮的提示（以及回合运行中的「加入队列」）、排在运行中回合之后的气泡下方的「排队中 · 尚未发送」标记（仅在该行带 `.queued` 时显示）、审阅进行中（"正在审阅"）、无标题的审阅发现，计划模式/自主探索的说明，保存步骤的「技术细节」开关，以及委派步骤的「子代理 · 任务」标题。`summaryCopy` / `summaryCount`：步骤结构化摘要的文案（CHAT-6）。 |
+| [`copy.ts`](copy.ts) | `sendCopy`：不进生成词典的文案——发送按钮的提示（以及回合运行中的「加入队列」）、排在运行中回合之后的气泡下方的「排队中 · 尚未发送」标记（仅在该行带 `.queued` 时显示）、审阅进行中（"正在审阅"）、无标题的审阅发现，计划模式/自主探索的说明，保存步骤的「技术细节」开关，以及委派步骤的「子代理 · 任务」标题。`summaryCopy` / `summaryCount`：步骤结构化摘要的文案（CHAT-6）。 `composerT`（`composer2.*` 键）：输入框新增操作的中英文文案（「现在收尾」、发送菜单、旁路提问）。 |
+| [`composer.css`](composer.css) | 输入框新增控件的样式：G-60 黄色 token 芯片旁的「现在收尾」（宽度不足 480 px 时与芯片一起隐藏）。 |
 | [`delegationCard.ts`](delegationCard.ts) | G-67/G-68：委派卡片以其子智能体命名（“子智能体 · 独立 ✓ · 正相关 ✓ · 负相关 ✗”），不再用委派规格的原文开头作标题；规格本身格式化后收在“委派规格”开关里。每个子智能体有自己可折叠的子卡片（标题是可用键盘操作的按钮，显示子智能体名称、作为次要徽标的角色、运行状态和步骤数），只装这个子智能体转发来的步骤；以前三个子智能体的步骤交错在同一个列表里。名称由服务端给出（`host/delegation_view.py`）。自带中英文文案表。 |
 | [`delegation.css`](delegation.css) | 委派名单和每个子智能体子卡片的样式；宽度低于 480 px 时隐藏角色徽标，子卡片标题不会撑出横向滚动。 |
 | [`candidate.ts`](candidate.ts) | Review 门控三态时序：`markCandidateReady` → `applyCandidateResolution` → `applyFinalReviewStatus`。 |
@@ -41,7 +42,7 @@ F-11 发送全链与现场卡片。作曲框 `send()`、turn ticket、步骤 / �
 | [`questionCard.test.ts`](questionCard.test.ts) | 分页显示选项、推荐项、优缺点、上一题和跳过；提交的回答；重放的请求只画一次；步骤卡片上的回答，只在计划为草稿时可以修改。 |
 | [`question.css`](question.css) | 问题卡片与已回答的回执；选项和自由回答输入框在对话栏宽度内换行。 |
 | [`problems.ts`](problems.ts) | 附件问题卡（客户端文案）与 @-引用问题卡（服务端文案；引用显示为 `@name`，不带版本后缀）。 |
-| [`progress.ts`](progress.ts) | 「停止」旁显示本回合已运行时间（`#turn-clock`，队列快照给出执行自己的 `started_at` 时从它算起，刷新后仍是真实时长），会话头部显示本会话累计 token 用量（`#session-usage`，切换会话、运行状态变化时以及运行中每 15 秒重新读取；点击打开用量明细）。徽标的悬停提示把总数拆成新输入、缓存输入、输出与推理（`usageBreakdown`：对会话行动时间线里每次调用的用量求和；时间线完整加载后显示，否则仍显示两个总数）。徽标还给出最近一轮的增量（"936k tokens · 本轮 +84k"，`latestTurnUsage`：对时间线最后一轮的模型调用求和，只在这一整轮都已加载时显示；M-18），悬停提示也拆开这一轮的用量：模型调用次数，以及输入中有多少从缓存读取（CHAT-2）。运行中的一轮超过 200k token 时徽标变为琥珀色，并直接在徽标上写明原因（`.session-usage-reason`），不只放在悬停提示里。`latestPromptTokens`：本会话最近一次模型调用的完整提示词大小，供会话菜单的「上下文用量」使用（SET-5）。功能内文案。 |
+| [`progress.ts`](progress.ts) | 「停止」旁显示本回合已运行时间（`#turn-clock`，队列快照给出执行自己的 `started_at` 时从它算起，刷新后仍是真实时长），会话头部显示本会话累计 token 用量（`#session-usage`，切换会话、运行状态变化时以及运行中每 15 秒重新读取；点击打开用量明细）。徽标的悬停提示把总数拆成新输入、缓存输入、输出与推理（`usageBreakdown`：对会话行动时间线里每次调用的用量求和；时间线完整加载后显示，否则仍显示两个总数）。徽标还给出最近一轮的增量（"936k tokens · 本轮 +84k"，`latestTurnUsage`：对时间线最后一轮的模型调用求和，只在这一整轮都已加载时显示；M-18），悬停提示也拆开这一轮的用量：模型调用次数，以及输入中有多少从缓存读取（CHAT-2）。运行中的一轮超过 200k token 时徽标变为琥珀色，并直接在徽标上写明原因（`.session-usage-reason`），不只放在悬停提示里。`latestPromptTokens`：本会话最近一次模型调用的完整提示词大小，供会话菜单的「上下文用量」使用（SET-5）。功能内文案。 G-60：芯片变黄时旁边出现「现在收尾」按钮（`#usage-wrapup`，`wrapUpNow`）：向 `/frames/{id}/message` 提交 `{request, wait:false, steer:true}`，正在运行的回合在下一步读到这条请求而不被停止（走 G-48 的插入路径）；每个运行中的执行只发一次。芯片本身不变（不显示费用，也没有单轮预算）。 |
 | [`progress.test.ts`](progress.test.ts) | 时长与 token 数的格式；计时从执行开始算起、空闲时隐藏；用量标签显示会话 token 数，为零时隐藏。 |
 | [`review-copy.ts`](review-copy.ts) | M-75：「请求审核」做什么、花多少（菜单项说明），`review_<reason>` 拒绝码的本地化提示，以及按 `reason` 解释没有得出结论的审阅。G-102：第一次自动审阅的提示（做什么、用哪个模型、在哪里关闭）。G-103：审阅卡片的结果标签和每条发现的结局（已修复、无法复现、未解决或核实中），以及把发现交回智能体的用户行的标签。 |
 | [`review.css`](review.css) | G-102/G-103：审阅卡片标题下的首次提示和结果标签、每条发现的结局标记与说明，以及审核发现用户行的标签。 |

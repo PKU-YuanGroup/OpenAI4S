@@ -9160,6 +9160,7 @@ class SessionRunner:
         on_admitted: Callable[[MessageJob], None] | None = None,
         mentions: list[dict] | None = None,
         attachments: list[dict] | None = None,
+        steer: bool = False,
     ) -> MessageJob:
         """Start a user turn in a background thread.
 
@@ -9220,6 +9221,17 @@ class SessionRunner:
         if steerable:
             job.steer_text = text
             job.steer_mentions = mentions
+        if steer:
+            # G-60: queued already marked "insert at next step" (the token
+            # chip's "Wrap up now"); refused rather than started as a turn.
+            steering.require_running_turn(self, root_frame_id)
+            if not steerable:
+                raise GatewayError(
+                    400,
+                    "a message with attachments, pinned comments, plan mode or "
+                    "a task mode cannot be inserted into a running turn",
+                    "steer_not_supported",
+                )
         ticket = self._queue_execution(
             st,
             owner="agent",
@@ -9243,6 +9255,7 @@ class SessionRunner:
                 "model_profile_revision": job.model_profile_revision,
                 # G-48: whether "Insert at next step" may take it.
                 "steerable": steerable,
+                **({"steer": True} if steer else {}),
             },
         )
         job.execution_id = ticket.execution_id
@@ -19570,6 +19583,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         on_admitted=_persist_correlation,
                         **({"mentions": mentions} if mentions else {}),
                         **({"attachments": attachments} if attachments else {}),
+                        # G-60: queue it already marked to join the running turn.
+                        **({"steer": True} if b.get("steer") is True else {}),
                     )
                 except BaseException as refusal:
                     # Every synchronous refusal lands here -- the 413 on an

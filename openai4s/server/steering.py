@@ -87,10 +87,14 @@ def _queued_item(snapshot: Mapping[str, Any], execution_id: str) -> dict | None:
     return None
 
 
-def request_steer(runner: Any, root_frame_id: str, execution_id: str) -> dict:
-    """Mark one queued message for delivery at the running turn's next step."""
+def require_running_turn(runner: Any, root_frame_id: str) -> dict:
+    """The queue snapshot, when an agent turn that takes steering is running.
 
-    snapshot = runner.executions.snapshot(root_frame_id)
+    ``409 no_running_turn`` when nothing (or only a user cell) runs, and
+    ``409 steer_unavailable_plan`` while a plan is being drafted.
+    """
+
+    snapshot: dict = runner.executions.snapshot(root_frame_id)
     owner = snapshot.get("owner") or {}
     if str((owner.get("owner") or {}).get("kind") or "") != "agent":
         raise GatewayError(
@@ -106,6 +110,14 @@ def request_steer(runner: Any, root_frame_id: str, execution_id: str) -> dict:
             "the running turn is drafting a plan; the message will run after it",
             "steer_unavailable_plan",
         )
+    return snapshot
+
+
+def request_steer(runner: Any, root_frame_id: str, execution_id: str) -> dict:
+    """Mark one queued message for delivery at the running turn's next step."""
+
+    snapshot = require_running_turn(runner, root_frame_id)
+    state = runner._existing_state(root_frame_id)  # noqa: SLF001 - same package
     item = _queued_item(snapshot, execution_id)
     identity = (item or {}).get("owner") or {}
     if item is None or str(identity.get("kind") or "") != "agent":

@@ -1,0 +1,7 @@
+/* G-60: "Wrap up now" beside the amber token chip (progress.ts). */
+.usage-wrapup{flex:none;height:28px;padding:0 10px;border:1px solid var(--warn);border-radius:999px;background:transparent;color:var(--warn-text);font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer}
+.usage-wrapup:hover:not(:disabled){background:var(--warn-bg)}
+.usage-wrapup:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.usage-wrapup:disabled{opacity:.55;cursor:default}
+/* The chip is hidden on a phone, and its action with it. */
+@media (max-width:480px){.usage-wrapup{display:none}}
