@@ -521,6 +521,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_schema_migrations.py`](test_schema_migrations.py) | 数据库要么完全在版本 N，要么完全在 N-1。任一步失败整组回滚，且 DDL 确实是事务性的。 |
 | [`test_data_dir_permissions.py`](test_data_dir_permissions.py) | 凭据库不可被同机其他账户读取，含 WAL 伴生文件。 |
 | [`test_sandbox_grants.py`](test_sandbox_grants.py) | 预览签名凭证绑定非空会话、主文档版本、精确使用源、唯一签发祖先与期限；拒绝篡改、过期、异机密钥、畸形 Host、同源授权和空范围。 |
+| [`test_sandbox_openmp_registration.py`](test_sandbox_openmp_registration.py) | G-80：单用户 Seatbelt profile 只放行 libomp 的注册文件 `/private/tmp/__KMP_REGISTERED_LIB_<pid>`（绝不放行 `/tmp` 本身），团队模式 profile 不放行；在真实的强制沙箱里加载 LLVM libomp 不再输出 `OMP: Warning #179`（没有这种 libomp 或没有沙箱时跳过）。 |
 | [`test_security_headers.py`](test_security_headers.py) | 应用外壳和普通 Artifact 路由保持严格策略；可执行 grant 响应仅允许签发源为祖先，JavaScript 字符串编译只在固定的 Ketcher 编辑器文档中放行。Artifact 字节以 `inline` 标注其路径最后一段作为文件名，并去除控制字符、格式字符与引号。 |
 | [`test_local_jobs.py`](test_local_jobs.py) | 取消本地后台任务是真的停下来：死掉的是整个进程组而不只是外层 shell；停不掉的时候如实报错，而不是报告成功。 |
 | [`test_compute_job_races.py`](test_compute_job_races.py) | 终态由账本说了算，并且如实告诉调用方：cancel/close 输掉 compare-and-swap 时返回真正落盘的状态，持久化失败绝不被吞，双线程竞态后内存、SQLite 与返回值三者一致。同时用真实 `sh` 执行 harvest 脚本，证明 `residency: remote` 的产物根本不会被打包。 |

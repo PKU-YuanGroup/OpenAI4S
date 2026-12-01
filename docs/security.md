@@ -23,6 +23,14 @@ Python/R kernels and their subprocesses; the separate local `compute/jobs`
 surface remains a privileged local operation and must not be treated as an
 untrusted multi-tenant sandbox.
 
+One file outside those two is writable on macOS: LLVM OpenMP's registration
+file, `/private/tmp/__KMP_REGISTERED_LIB_<pid>`, matched by an anchored
+pattern, never `/tmp` itself. libomp hardcodes that path (macOS has no
+`/dev/shm`, and the runtime ignores `TMPDIR`), and without it every Cell or
+`Rscript` that loads libomp printed `OMP: Warning #179`. A team-mode kernel
+does not get the allowance. On Linux bubblewrap's private `/dev/shm` already
+takes the registration, so no rule is needed there.
+
 For a team-mode local Cell (including a first-action `exec_background` worker),
 the verified policy additionally hides the entire OpenAI4S data directory,
 other members' `users/<name>` areas in writable `OPENAI4S_DATA_ROOTS`, and the

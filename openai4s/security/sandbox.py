@@ -456,6 +456,26 @@ def _default_secret_read_denials(
     )
 
 
+#: LLVM's OpenMP runtime (`libomp`, which Homebrew R, conda R and many science
+#: wheels load) registers itself at startup in a file whose path it hardcodes:
+#: `/tmp/__KMP_REGISTERED_LIB_<pid>` (with `_<uid>` on non-Darwin builds). On
+#: Linux it uses `/dev/shm` first, which bubblewrap's private `--dev` keeps
+#: writable; macOS has no `/dev/shm`, so it falls back to `/tmp`, ignoring
+#: `TMPDIR`. Under the write deny that open fails, and the runtime then prints
+#: "OMP: Warning #179: Function Can't set size of /tmp file failed" into every
+#: Cell and every `Rscript` it starts (G-80). No environment variable moves the
+#: file, and `KMP_WARNINGS` is read only after the registration has warned.
+#:
+#: So the allowance is the one file name the runtime writes, never `/tmp`: an
+#: anchored regex over the digits libomp formats. It is added only for a
+#: single-user kernel; a team-mode kernel keeps the warning rather than gain a
+#: write into the system temp directory that other members' processes share.
+_OPENMP_REGISTRATION_ALLOW = (
+    "(allow file-write* "
+    '(regex #"^/private/tmp/__KMP_REGISTERED_LIB_[0-9]+(_[0-9]+)?$"))'
+)
+
+
 def build_seatbelt_profile(
     workspace: str | os.PathLike[str],
     temp_dir: str | os.PathLike[str],
@@ -493,6 +513,8 @@ def build_seatbelt_profile(
     ]
     if not allow_raw_network:
         lines.insert(2, "(deny network*)")
+    if read_isolation is None:
+        lines.append(_OPENMP_REGISTRATION_ALLOW)
     # Seatbelt is last-match-wins. Deny the shared root, then re-allow only
     # this Kernel's exact workspace. Targeted credential denies are appended
     # afterwards so they still win if a trusted caller places one below it.
