@@ -125,3 +125,26 @@ def test_oversize_reviewer_packet_stays_valid_json_and_cannot_pass(large_field):
     assert terminal == "review_unavailable"
     assert terminal != "verified"
     assert "not verified" in user_truth
+
+
+def test_the_review_request_is_streamed_so_a_thinking_model_is_not_timed_out():
+    """G-102: a non-streamed request has no header until the model finishes.
+    A real automatic review on a reasoning model waited the whole timeout and
+    read "Review unavailable"; a stream keeps the connection answering."""
+    seen = {}
+
+    def chat_call(messages, cfg, **kwargs):
+        seen.update(kwargs)
+        return {
+            "content": json.dumps({"verdict": "pass", "summary": "ok", "findings": []}),
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1},
+        }
+
+    review_snapshot(
+        {"complete": True, "user_request": "check", "candidate_answer": "n=2"},
+        cfg=type("Cfg", (), {"max_tokens": 2000})(),
+        chat_call=chat_call,
+    )
+    # A delta callback is what makes the facade stream; the chunks are dropped.
+    assert callable(seen.get("on_delta"))
+    assert seen["on_delta"]("chunk", kind="reasoning") is None
