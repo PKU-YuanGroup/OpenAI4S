@@ -199,6 +199,8 @@ export function startStream(): LiveStream | null {
   if (!host) return null;
   const { wrap, md } = openTurnGroup();
   md.classList.add("cursor");
+  // G-54: how long the turn's process took, when its question row has no time.
+  wrap.dataset.startedAt = String(Date.now());
   host.appendChild(wrap);
   // The session's file strips stay under the turn, both of them.
   keepStripsLast(host);

@@ -73,6 +73,14 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     "stepGroup.steps": "{0} steps",
     "stepGroup.failed": "{0} failed",
     "stepGroup.declined": "{0} declined",
+    "turnProcess.steps.one": "1 step",
+    "turnProcess.steps.many": "{0} steps",
+    "turnProcess.done": "Worked through {0}",
+    "turnProcess.running": "Working · {0} so far",
+    "turnProcess.colon": ": ",
+    "turnProcess.seconds": "{0} s",
+    "turnProcess.minutes": "{0} min",
+    "turnProcess.hours": "{0} h {1} min",
     "starter.litReview.prompt": "Search the web for advances in CRISPR base-editing off-target effects over the past three years, and synthesize a cited Markdown brief."
   },
   "zh": {
@@ -141,6 +149,14 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     "stepGroup.steps": "共 {0} 步",
     "stepGroup.failed": "{0} 步失败",
     "stepGroup.declined": "{0} 步被拒绝",
+    "turnProcess.steps.one": "1 步",
+    "turnProcess.steps.many": "{0} 步",
+    "turnProcess.done": "处理过程共 {0}",
+    "turnProcess.running": "正在处理 · 已进行 {0}",
+    "turnProcess.colon": "：",
+    "turnProcess.seconds": "{0} 秒",
+    "turnProcess.minutes": "{0} 分钟",
+    "turnProcess.hours": "{0} 小时 {1} 分钟",
     "starter.litReview.prompt": "在网上检索关于 CRISPR 碱基编辑脱靶效应的近三年进展，综合成一份带引用的 Markdown 简报。"
   }
 };

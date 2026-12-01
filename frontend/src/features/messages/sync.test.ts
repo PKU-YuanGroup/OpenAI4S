@@ -12,7 +12,7 @@ import { setLang } from "../../i18n/runtime";
 import { artifacts } from "../../stores/artifacts";
 import { _openGen, currentId } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
-import { _replayGap, _seqSeen, _streamEpoch, permCards, running, stream } from "../../stores/stream";
+import { _replayGap, _seqSeen, _streamEpoch, permCards, planPending, running, stream } from "../../stores/stream";
 import { installSend } from "../send";
 import { resetSendHandlers } from "../send/handlers";
 import { newRequestId } from "../send/send";
@@ -726,11 +726,21 @@ describe("a reconnect after a gap", () => {
 // --------------------------------------------------------------------------
 
 /** The live turn's children as kinds: prose segments, steps, approvals. */
+/** G-54: a turn's process row by its state; a class list without the process's bookkeeping classes. */
+function processRow(el: HTMLElement): string {
+  return "process(" + (el.getAttribute("aria-expanded") === "true" ? "open" : "closed") + ")";
+}
+
+function bareClasses(el: HTMLElement): string[] {
+  return el.className.split(/\s+/).filter((name) => name && !name.startsWith("tp-"));
+}
+
 function turnOutline(): string[] {
   const wrap = messages().querySelector(":scope > .msg.assistant") as HTMLElement | null;
   if (!wrap) return [];
   return Array.from(wrap.children).map((node) => {
     const el = node as HTMLElement;
+    if (el.classList.contains("turn-process-head")) return processRow(el);
     if (el.classList.contains("md")) return "md:" + (el.textContent || "").trim();
     if (el.classList.contains("step")) return "step";
     if (el.classList.contains("perm-card")) return "perm:" + (el.dataset.decisionId || "");
@@ -761,6 +771,7 @@ describe("reopening a running session", () => {
     const top = Array.from(messages().children).map((node) => (node as HTMLElement).className);
     expect(top).toEqual(["msg user", "msg assistant"]);
     expect(turnOutline()).toEqual([
+      "process(open)",
       "md:Reading the plate first.",
       "step",
       "md:Now the fit.",
@@ -823,10 +834,11 @@ function transcriptShape(): string[] {
     if (!row.classList.contains("assistant")) return row.className;
     const kinds = Array.from(row.children).map((kid) => {
       const el = kid as HTMLElement;
+      if (el.classList.contains("turn-process-head")) return processRow(el);
       for (const [name, kind] of [["md", "md"], ["step", "step"], ["perm-card", "perm"], ["msg-actions", "actions"], ["msg-stopped", "stopped"]] as const) {
         if (el.classList.contains(name)) return kind;
       }
-      return el.className;
+      return bareClasses(el).join(" ");
     });
     return "turn:" + kinds.join(",");
   });
@@ -868,7 +880,7 @@ describe("a turn is one container, live and reopened", () => {
     turnDone("completed", { type: "frame_update", status: "completed" });
     const live = transcriptShape();
     const liveText = turnTexts();
-    expect(live).toEqual(["msg user", "turn:md,step,md,perm,step,md,actions"]);
+    expect(live).toEqual(["msg user", "turn:process(closed),md,step,md,perm,step,md,actions"]);
     expect(liveText).toEqual(["Reading the plate first. Now the fit. It needs a package. The slope is 2.1."]);
 
     // Reopened: the rows that turn stored, through the history paint.
@@ -907,7 +919,7 @@ describe("a turn is one container, live and reopened", () => {
     ));
     expect(transcriptShape()).toEqual([
       "msg user",
-      "turn:md,step,stopped,actions",
+      "turn:process(open),md,step,stopped,actions",
       "msg user",
       "turn:md,msg-failure-meta,actions",
     ]);
@@ -929,14 +941,14 @@ describe("a turn is one container, live and reopened", () => {
       true,
     );
     // No action row on a turn that has not ended.
-    expect(transcriptShape()).toEqual(["msg user", "turn:step,step"]);
+    expect(transcriptShape()).toEqual(["msg user", "turn:process(open),step,step"]);
     onEvent({ type: "text_reset", root_frame_id: "f-1" });
     onEvent(chunk("Reading the plate first.\n\n"));
     onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-1", kind: "read", title: "Reading plate.csv", status: "running" });
     onEvent(chunk("Now the fit.\n\n"));
     onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-2", kind: "write", title: "Writing fit.py", status: "running" });
     // The stored turn is gone with its last card: one container for the turn.
-    expect(transcriptShape()).toEqual(["msg user", "turn:md,step,md,step,md"]);
+    expect(transcriptShape()).toEqual(["msg user", "turn:process(open),md,step,md,step,md"]);
     expect(messages().querySelectorAll(".step")).toHaveLength(2);
   });
 
@@ -976,7 +988,7 @@ describe("a turn is one container, live and reopened", () => {
     };
     await paintHistory(interleaveHistory(held.messages, held.steps));
     // The first page starts inside a turn whose beginning was not loaded.
-    expect(transcriptShape()).toEqual(["turn:step,md,actions", "msg user", "turn:md,actions"]);
+    expect(transcriptShape()).toEqual(["turn:process(closed),step,md,actions", "msg user", "turn:md,actions"]);
     const below = messages().children[2];
     prependHistory(
       messages(),
@@ -986,7 +998,7 @@ describe("a turn is one container, live and reopened", () => {
       ],
       held,
     );
-    expect(transcriptShape()).toEqual(["msg user", "turn:md,step,md,actions", "msg user", "turn:md,actions"]);
+    expect(transcriptShape()).toEqual(["msg user", "turn:process(closed),md,step,md,actions", "msg user", "turn:md,actions"]);
     expect(turnTexts()).toEqual(["Looking. Found it.", "Answer."]);
     expect(messages().querySelectorAll(".step")).toHaveLength(1);
     // Nothing from the first loaded question down was rebuilt.
@@ -1082,7 +1094,8 @@ function turnCards(): string[] {
   if (!wrap) return [];
   return Array.from(wrap.children).map((node) => {
     const el = node as HTMLElement;
-    const classes = el.className.split(/\s+/).filter(Boolean).sort().join(".");
+    if (el.classList.contains("turn-process-head")) return processRow(el);
+    const classes = bareClasses(el).sort().join(".");
     const head = el.querySelector(".a-head") || el.querySelector(".s-head");
     if (head) return classes + " :: " + (head.textContent || "");
     if (el.classList.contains("md")) return "md :: " + (el.textContent || "").trim();
@@ -1127,6 +1140,7 @@ describe("a turn's code cells, live and reopened", () => {
     const live = turnCards();
     const liveBodies = Array.from(messages().querySelectorAll(".activity pre")).map((pre) => pre.textContent);
     expect(live).toEqual([
+      "process(closed)",
       "md :: Loading the plate.",
       "activity.has-steps.ok :: Load the plate3 output lines",
       "step.step-artifact :: Load the plate2 artifacts",
@@ -1181,7 +1195,7 @@ describe("a turn's code cells, live and reopened", () => {
         { producing_cell_id: "c-4", cell_index: 4, origin: "notebook", source: "x", status: "ok", started_at: Date.parse(at(2)) },
       ],
     ));
-    expect(turnCards()).toEqual(["activity.ok :: Analysis · cell 31:05"]);
+    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Analysis · cell 31:05"]);
   });
 
   it("shows the example session's cells as cards on reopen, as it streamed them (SCI-03)", async () => {
@@ -1197,7 +1211,7 @@ describe("a turn's code cells, live and reopened", () => {
         },
       ],
     ));
-    expect(turnCards()).toEqual(["activity.ok :: Fetch the family records"]);
+    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Fetch the family records"]);
   });
 
   it("streams a reopened running turn's replay into the cards the reload drew", async () => {
@@ -1219,7 +1233,7 @@ describe("a turn's code cells, live and reopened", () => {
     settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-1", cell_index: 1, status: "ok" });
     // One card, in the live turn, after the prose the replay put before it.
     expect(messages().querySelectorAll(".activity")).toHaveLength(1);
-    expect(transcriptShape()).toEqual(["msg user", "turn:md,activity ok,md"]);
+    expect(transcriptShape()).toEqual(["msg user", "turn:process(open),md,activity ok,md"]);
     // The title is on the head, not echoed as the body's first line (CHAT-6).
     expect(messages().querySelector(".activity pre")?.textContent).toBe(
       CODE_1 + "\n----- output -----\nrow 0\nrow 1\nrow 2\n",
@@ -1733,6 +1747,7 @@ describe("a finished cell's note", () => {
     turnDone("completed", { type: "frame_update", status: "completed" });
     const live = turnCards();
     expect(live).toEqual([
+      "process(closed)",
       "md :: Counting.",
       "activity.ok :: Count the wells9 output lines2 stderr lines",
       "md :: Nine wells.",
@@ -1839,10 +1854,16 @@ describe("a run of steps", () => {
     if (!wrap) return [];
     return Array.from(wrap.children).map((node) => {
       const el = node as HTMLElement;
-      if (el.classList.contains("step-group-head")) {
-        return `group(${el.getAttribute("aria-expanded")}) :: ${el.textContent}`;
+      if (el.classList.contains("turn-process-head")) {
+        // The process row (G-54 follow-up), without its duration.
+        const words = Array.from(el.querySelectorAll(".tp-lbl span")).filter((span) => !span.classList.contains("tp-time"));
+        return processRow(el) + " :: " + words.map((span) => span.textContent).join(" · ");
       }
-      const hidden = el.classList.contains("sg-hidden") ? " [hidden]" : "";
+      if (el.classList.contains("step-group-head")) {
+        const hidden = el.classList.contains("tp-hidden") ? " [hidden]" : "";
+        return `group(${el.getAttribute("aria-expanded")})${hidden} :: ${el.textContent}`;
+      }
+      const hidden = el.classList.contains("sg-hidden") || el.classList.contains("tp-hidden") ? " [hidden]" : "";
       if (el.classList.contains("md")) return "md" + hidden + " :: " + (el.textContent || "").trim();
       const head = el.querySelector(".a-head") || el.querySelector(".s-head");
       const name = el.classList.contains("activity") ? "cell" : el.className.split(/\s+/).filter((c) => c.startsWith("step-") || c === "msg-actions").join(".");
@@ -1870,10 +1891,12 @@ describe("a run of steps", () => {
     streamCell("c-3", 3, "Plot", "plot()", "drawn\n");
 
     const running = turnShape();
-    expect(running[0]).toBe("group(false) :: Ran 3 cells · 3 steps · 1 failed");
-    expect(running.slice(1, 6).every((row) => row.includes("[hidden]"))).toBe(true);
+    // The turn's process row is open while the turn runs (G-54 follow-up).
+    expect(running[0]).toBe("process(open) :: Working · 3 steps so far: ran 3 cells · 1 failed");
+    expect(running[1]).toBe("group(false) :: Ran 3 cells · 3 steps · 1 failed");
+    expect(running.slice(2, 7).every((row) => row.includes("[hidden]"))).toBe(true);
     // Running: in view while its group is closed.
-    expect(running[6]).toMatch(/^cell :: Plot/);
+    expect(running[7]).toMatch(/^cell :: Plot/);
     const head = groupHead();
     expect(head.tagName).toBe("BUTTON");
     expect(head.getAttribute("type")).toBe("button");
@@ -1892,9 +1915,11 @@ describe("a run of steps", () => {
     onEvent(chunk("All three ran; the fit failed.\n\n"));
     turnDone("completed", { type: "frame_update", status: "completed" });
     const live = turnShape();
-    expect(live[0]).toBe("group(false) :: Ran 3 cells · 3 steps · 1 failed");
-    expect(live.slice(1, 7).every((row) => row.includes("[hidden]"))).toBe(true);
-    expect(live.slice(7)).toEqual(["md :: All three ran; the fit failed.", "msg-actions"]);
+    // Finished with an answer: the whole process, the group with it, is under its row.
+    expect(live[0]).toBe("process(closed) :: Worked through 3 steps: ran 3 cells · 1 failed");
+    expect(live[1]).toBe("group(false) [hidden] :: Ran 3 cells · 3 steps · 1 failed");
+    expect(live.slice(2, 8).every((row) => row.includes("[hidden]"))).toBe(true);
+    expect(live.slice(8)).toEqual(["md :: All three ran; the fit failed.", "msg-actions"]);
 
     // Reopened: the same rows and the three Cells' execution-log entries.
     messages().replaceChildren();
@@ -2114,5 +2139,249 @@ describe("the model's reasoning while it thinks", () => {
     // A blank line is not a thought.
     onEvent(thinking("   "));
     expect(summary()?.textContent).toBe("Back to the plot after the retry");
+  });
+});
+
+// --------------------------------------------------------------------------
+// G-54 (follow-up): everything before the final answer is one disclosure
+// --------------------------------------------------------------------------
+
+describe("a turn's process", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+  });
+
+  afterEach(() => {
+    planPending.value = false;
+    _messagesFollow.value = true;
+    vi.restoreAllMocks();
+  });
+
+  const ANSWER = "The slope is 2.1 (95% CI 1.9-2.3).";
+
+  function turn(index = 0): HTMLElement & { _messageText?: string } {
+    return messages().querySelectorAll(":scope > .msg.assistant")[index] as HTMLElement & { _messageText?: string };
+  }
+
+  function processHeadOf(wrap: HTMLElement): (HTMLElement & { onclick: () => void }) | null {
+    const first = wrap.children[0] as HTMLElement | undefined;
+    return first && first.classList.contains("turn-process-head") ? (first as HTMLElement & { onclick: () => void }) : null;
+  }
+
+  /** The turn as a reader sees it: what is in view, by kind and words. */
+  function inView(wrap: HTMLElement): string[] {
+    return Array.from(wrap.children)
+      .filter((node) => !(node as HTMLElement).classList.contains("tp-hidden"))
+      .map((node) => {
+        const el = node as HTMLElement;
+        if (el.classList.contains("turn-process-head")) return "process";
+        if (el.classList.contains("md")) return "md :: " + (el.textContent || "").trim();
+        if (el.classList.contains("activity")) return "cell";
+        if (el.classList.contains("step")) return bareClasses(el).filter((name) => name.startsWith("step-")).join(".");
+        return bareClasses(el).join(".");
+      });
+  }
+
+  /** A real session's turn: the model says a sentence before nearly every card. */
+  function streamRealTurn(): void {
+    renderStored({ role: "user", content: "Fit the growth curves", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(chunk("I'll load the plate first.\n\n"));
+    streamCell("c-1", 1, "Load the plate", "load()", "96 wells\n");
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-1", cell_index: 1, status: "ok" });
+    onEvent(chunk("Loaded. Now the layout file.\n\n"));
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-1", kind: "read", title: "Reading layout.csv", status: "running" });
+    onEvent({ type: "step_update", root_frame_id: "f-1", step_id: "s-1", status: "done" });
+    onEvent(chunk("Fitting the curves.\n\n"));
+    streamCell("c-2", 2, "Fit", "fit()", "", "ValueError: bad shape");
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-2", cell_index: 2, status: "error", error: "ValueError: bad shape" });
+    onEvent(chunk("The shape was wrong; checking the method.\n\n"));
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-2", kind: "search", title: "Searching", status: "running" });
+    onEvent({ type: "step_update", root_frame_id: "f-1", step_id: "s-2", status: "done" });
+    onEvent(chunk(ANSWER + "\n"));
+  }
+
+  const storedTurn = (extra: { user?: string; answer?: Record<string, unknown> } = {}): HistoryItem[] =>
+    interleaveHistory(
+      [
+        { role: "user", content: extra.user || "Fit the growth curves", message_id: "m-1", created_at: at(0) },
+        { role: "assistant", content: "I'll load the plate first.", message_id: "m-2", created_at: at(1) },
+        { role: "assistant", content: "Loaded. Now the layout file.", message_id: "m-3", created_at: at(3) },
+        { role: "assistant", content: "Fitting the curves.", message_id: "m-4", created_at: at(5) },
+        { role: "assistant", content: "The shape was wrong; checking the method.", message_id: "m-5", created_at: at(7) },
+        { role: "assistant", content: ANSWER, message_id: "m-6", created_at: at(9), ...(extra.answer || {}) },
+      ],
+      [
+        { step_id: "s-1", kind: "read", title: "Reading layout.csv", status: "done", created_at: Date.parse(at(4)), seq: 1 },
+        { step_id: "s-2", kind: "search", title: "Searching", status: "done", created_at: Date.parse(at(8)), seq: 2 },
+      ],
+      [],
+      [
+        {
+          producing_cell_id: "c-1", cell_index: 1, origin: "agent", title: "Load the plate", source: "load()",
+          stdout: "96 wells\n", stderr: "", error: "", status: "ok", started_at: Date.parse(at(2)), finished_at: Date.parse(at(2)) + 300,
+        },
+        {
+          producing_cell_id: "c-2", cell_index: 2, origin: "agent", title: "Fit", source: "fit()",
+          stdout: "", stderr: "", error: "ValueError: bad shape", status: "error",
+          started_at: Date.parse(at(6)), finished_at: Date.parse(at(6)) + 300,
+        },
+      ],
+    );
+
+  it("folds everything before the answer under one closed row, live and reopened, with the same Copy text", async () => {
+    streamRealTurn();
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    const live = turn();
+    const head = processHeadOf(live);
+    expect(head).not.toBeNull();
+    expect(head?.tagName).toBe("BUTTON");
+    expect(head?.getAttribute("type")).toBe("button");
+    expect(head?.getAttribute("aria-expanded")).toBe("false");
+    expect(head?.textContent).toBe("Worked through 4 steps: ran 2 cells, searched once, looked at 1 file · 1 failed");
+    // Only the row, the answer and the action row are in view.
+    expect(inView(live)).toEqual(["process", "md :: " + ANSWER, "msg-actions"]);
+    // The row controls exactly the eight blocks before the answer.
+    const controlled = String(head?.getAttribute("aria-controls")).split(" ");
+    expect(controlled).toHaveLength(8);
+    expect(controlled.every((id) => document.getElementById(id)?.classList.contains("tp-hidden"))).toBe(true);
+    // Copy and the rating key still read the whole turn's prose.
+    const copied = turnTextKey(live._messageText || "");
+    expect(copied).toBe(
+      turnTextKey(
+        "I'll load the plate first. Loaded. Now the layout file. Fitting the curves. The shape was wrong; checking the method. " + ANSWER,
+      ),
+    );
+    expect(live.querySelectorAll(".msg-actions")).toHaveLength(1);
+
+    // Opened and closed again as a disclosure.
+    head?.onclick();
+    expect(head?.getAttribute("aria-expanded")).toBe("true");
+    expect(live.querySelectorAll(".tp-hidden")).toHaveLength(0);
+    head?.onclick();
+    expect(head?.getAttribute("aria-expanded")).toBe("false");
+    const liveShape = turnCards();
+
+    // Reopened: the same rows, closed, with the time the turn took.
+    messages().replaceChildren();
+    await paintHistory(storedTurn());
+    const reopened = turn();
+    expect(turnCards()).toEqual(liveShape);
+    expect(inView(reopened)).toEqual(["process", "md :: " + ANSWER, "msg-actions"]);
+    expect(processHeadOf(reopened)?.textContent).toBe(
+      "Worked through 4 steps: ran 2 cells, searched once, looked at 1 file · 1 failed · 9 s",
+    );
+    expect(turnTextKey(reopened._messageText || "")).toBe(copied);
+  });
+
+  it("keeps the review that follows the answer in view", async () => {
+    streamRealTurn();
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "r-1", kind: "review", title: "Reviewer", status: "running" });
+    onEvent({ type: "step_update", root_frame_id: "f-1", step_id: "r-1", status: "done", output: { verdict: "pass" } });
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    expect(inView(turn())).toEqual(["process", "md :: " + ANSWER, "step-review", "msg-actions"]);
+
+    messages().replaceChildren();
+    const items = storedTurn();
+    items.push({
+      t: Date.parse(at(10)),
+      seq: 3,
+      kind: "step",
+      v: { step_id: "r-1", kind: "review", title: "Reviewer", status: "done", output: { verdict: "pass" }, created_at: Date.parse(at(10)), seq: 3 },
+    });
+    await paintHistory(items);
+    expect(inView(turn())).toEqual(["process", "md :: " + ANSWER, "step-review", "msg-actions"]);
+  });
+
+  it("is open while the turn runs, with the running card and the live tail in view", () => {
+    renderStored({ role: "user", content: "Fit the growth curves", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(chunk("I'll load the plate first.\n\n"));
+    streamCell("c-1", 1, "Load the plate", "load()", "96 wells\n");
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-1", cell_index: 1, status: "ok" });
+    onEvent(chunk("Now the fit.\n\n"));
+    streamCell("c-2", 2, "Fit", "fit()", "epoch 1\n");
+    const head = processHeadOf(turn()) as HTMLElement & { onclick: () => void };
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(head.textContent).toBe("Working · 2 steps so far: ran 2 cells");
+    expect(turn().querySelectorAll(".tp-hidden")).toHaveLength(0);
+    // Closed by the reader while it runs: the running cell and the live tail stay in view.
+    head.onclick();
+    expect(inView(turn())).toEqual(["process", "cell", "md :: "]);
+    // ...and the reader's choice stands when the turn ends: reopened by them, it stays open.
+    head.onclick();
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-2", cell_index: 2, status: "ok" });
+    onEvent(chunk(ANSWER));
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(turn().querySelectorAll(".tp-hidden")).toHaveLength(0);
+  });
+
+  it("stays open when the reader had scrolled up while it ran", () => {
+    streamRealTurn();
+    _messagesFollow.value = false;
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    expect(processHeadOf(turn())?.getAttribute("aria-expanded")).toBe("true");
+    expect(turn().querySelectorAll(".tp-hidden")).toHaveLength(0);
+  });
+
+  it("stays open when the turn was stopped, failed, or ended on a plan to review, live and reopened", async () => {
+    const liveEnd = (status: string, detail: Record<string, unknown>): string | null => {
+      messages().replaceChildren();
+      streamRealTurn();
+      turnDone(status, detail);
+      return processHeadOf(turn())?.getAttribute("aria-expanded") ?? null;
+    };
+    expect(liveEnd("cancelled", { type: "frame_update", status: "cancelled" })).toBe("true");
+    expect(liveEnd("failed", { type: "frame_update", status: "failed", request_id: "web-1", code: "max_turns" })).toBe("true");
+    planPending.value = true;
+    expect(liveEnd("completed", { type: "frame_update", status: "completed" })).toBe("true");
+    planPending.value = false;
+    expect(liveEnd("completed", { type: "frame_update", status: "completed" })).toBe("false");
+
+    const reopened = async (items: HistoryItem[]): Promise<string | null> => {
+      messages().replaceChildren();
+      await paintHistory(items);
+      return processHeadOf(turn())?.getAttribute("aria-expanded") ?? null;
+    };
+    expect(await reopened(storedTurn({ answer: { failure: { request_id: "web-2", code: "max_turns" } } }))).toBe("true");
+    expect(await reopened(storedTurn({ user: "[Plan Mode] Plan first.\n\nTask: Fit the growth curves" }))).toBe("true");
+    expect(await reopened(storedTurn())).toBe("false");
+    // A stopped turn: its marker ends it, and it stays open.
+    const stopped = storedTurn();
+    stopped.push({
+      t: Date.parse(at(10)),
+      seq: 1e15,
+      kind: "msg",
+      v: { role: "assistant", content: "_Stopped by user._", created_at: at(10), cancelled: { reason: "user", request_id: "web-3" } },
+    });
+    expect(await reopened(stopped)).toBe("true");
+  });
+
+  it("leaves a turn with no step alone", async () => {
+    await paintHistory(interleaveHistory(
+      [
+        { role: "user", content: "Hello?", created_at: at(0) },
+        { role: "assistant", content: "Hello.", created_at: at(1) },
+      ],
+      [],
+    ));
+    expect(processHeadOf(turn())).toBeNull();
+  });
+
+  it("keeps a closed process searchable where the browser can open it at a match", async () => {
+    const listeners = new Map<FakeEl, () => void>();
+    vi.spyOn(FakeEl.prototype, "addEventListener").mockImplementation(function (this: FakeEl, ...args: unknown[]) {
+      if (args[0] === "beforematch") listeners.set(this, args[1] as () => void);
+    });
+    Object.defineProperty((activeDoc as FakeDoc).body, "onbeforematch", { value: null, configurable: true });
+    await paintHistory(storedTurn());
+    const hidden = Array.from(turn().querySelectorAll(".tp-hidden")) as unknown as FakeEl[];
+    expect(hidden).toHaveLength(8);
+    expect(hidden.every((node) => node.getAttribute("hidden") === "until-found")).toBe(true);
+    // Find-in-page matched inside the third block: the process opens.
+    listeners.get(hidden[2] as FakeEl)?.();
+    expect(processHeadOf(turn())?.getAttribute("aria-expanded")).toBe("true");
+    expect(hidden.every((node) => node.getAttribute("hidden") === null)).toBe(true);
   });
 });
