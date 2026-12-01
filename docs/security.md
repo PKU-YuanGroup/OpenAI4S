@@ -593,6 +593,24 @@ rendered there, for the same reason it is not shown. `grep <id>` on that file
 is how an ID is looked up. The diagnostics bundle collects it with the other
 logs.
 
+The operational event log is also on by default, independent of
+`OPENAI4S_STRUCTURED_LOGS`: `<data_dir>/logs/events.log`, one JSON object per
+line, owner-only, rotated at 5 MiB with three older generations kept
+(`events.log.1` … `.3`). It records only the daemon's start and stop, each
+model-call attempt (start, end, duration, attempt number, retry with its delay,
+the stop reason, and a closed failure reason such as `timeout`,
+`rate_limited`, `auth`, `server_error` or `unreachable`), native tool errors
+(tool name, a closed reason, duration), approval waits (decision id, host
+method, outcome, how long it waited) and kernel spawn and exit (worker pid,
+kind, generation, exit code), plus the `unhandled_exception` line. The
+emitters pass ids, sizes, durations and reason codes only: never a prompt, a
+message, an error's text, a command, a target path, a key, a token or file
+contents, and every value still goes through the shape redaction below and
+loses home-directory and user@host identities. It never creates a data
+directory to log into. `openai4s logs` prints it (`--follow` keeps printing);
+`OPENAI4S_LOG_FILE=0` turns it off. The diagnostics bundle collects it with the
+other logs.
+
 Redaction is by **value shape, not field name**. A denylist of key names is not
 evidence that a log has no secrets in it — a credential stored under an
 unremarkable key is precisely the one such a rule misses. So any long, opaque,
@@ -1259,9 +1277,22 @@ token gate below still applies to it. Details:
 
 The server requires an access token by default, on loopback too. It is minted
 once under the data dir (`access-token`, mode 0600) and survives restarts.
-Startup logs do not include it. Run `openai4s url` on the daemon's host to
-print the sign-in URL — `http://<host>:<port>/?token=…` in single-user mode,
-`/login` in team mode — and open that single-user URL once to set the cookie.
+Startup logs do not include it. Run `openai4s url` (or `openai4s open`) on the
+daemon's host for a sign-in link — `/login` in team mode. In single-user mode
+the link is `http://<host>:<port>/signin?code=…`: the CLI asks the running
+daemon for the code over an authenticated local call (the token in a header),
+the code works for **one** sign-in within **three minutes**, and it is never
+the access token. Opening it shows a page with a *Sign in* button; only that
+button's same-origin `POST /signin` spends the code and sets the same cookie
+the token bootstrap sets, so a chat preview or mail scanner that fetches the
+link cannot use it up. Replay: a spent or expired code is refused. Brute force:
+32 random bytes per code, at most 32 outstanding, and after 20 failed
+redemptions in a minute every redemption answers 429 until the minute passes.
+Timing: codes are held only as SHA-256 digests and looked up by the digest of
+what was presented. A cross-origin `POST` is refused without spending the
+code. Codes live in the daemon's memory, so a restart voids them all.
+`openai4s url --token` still prints the long-lived `/?token=…` form for
+scripts and launchers (the desktop launchers and the container smoke use it).
 Scripts send the token as `Authorization: Bearer <token>` or `X-OpenAI4S-Token`.
 
 The `?token=` form in that sign-in URL works for one thing only: opening the

@@ -346,10 +346,11 @@ def test_startup_auth_banner_names_the_recovery_and_brackets_ipv6():
     single = local_auth.startup_auth_banner("::1", 8760, team_mode=False)
     team = local_auth.startup_auth_banner("::1", 8760, team_mode=True)
     wild = local_auth.startup_auth_banner("0.0.0.0", 9, team_mode=True)
+    # G-14: one line, so `serve`'s whole startup banner is three.
     assert single == (
-        "[openai4s] access token required.\n"
-        "  sign in: run `openai4s url` to print a sign-in link "
-        "(in the OpenAI4S folder without it on PATH: `uv run openai4s url`)"
+        "[openai4s] access token required -- sign in: run `openai4s url` to "
+        "print a sign-in link (in the OpenAI4S folder without it on PATH: "
+        "`uv run openai4s url`)"
     )
     assert team == "[openai4s] team mode: sign in at http://[::1]:8760/login"
     assert wild == "[openai4s] team mode: sign in at http://localhost:9/login"

@@ -89,7 +89,7 @@ OpenAI4S 有两个嵌套循环。[`agent/`](./agent/) 里的外层循环在每�
 
 ## Trust Foundation 模块
 
-- [`observability.py`](observability.py) —— correlation ID 与按形状脱敏的结构化日志。
+- [`observability.py`](observability.py) —— correlation ID 与按形状脱敏的结构化日志，以及默认开启、有大小上限的事件文件 `<data_dir>/logs/events.log`（G-4：守护进程启停、每次模型调用尝试的耗时/重试/原因、工具错误、审批等待、内核启动/退出；只记录 ID、耗时和原因代码；`OPENAI4S_LOG_FILE=0` 可关闭）。
 - [`memory_budget.py`](memory_budget.py) —— 一次系统提示里最多能塞进多少「记住的上下文」。原先的注入就是 `mems[:50]`：只数条数，别的什么都不管。50 条粘贴进来的实验方案大约是 60 万字符——在 262k token 的窗口里，用户还没开口就已经有一半以上被背景信息吃掉了，而且每一轮都如此。现在有三条预算（条数、单条长度、总长度），并且会明确告诉模型「有内容被略去了」，这样它可以说明自己记住的上下文并不完整，而不是当作什么都知道来作答。同一个缺口还有「显示」的一半：Context 面板把系统提示算进了对话的 `text` 里，于是常驻上下文看起来像是对话太长，把用户引向 compaction——而 compaction 根本不会动系统提示。现在 `agent/compaction.py` 把 `system_prompt` 作为独立分量上报（`total` 不变），`server/workbench_state.py` 则会报告预算略去了什么。
 - [`doctor.py`](doctor.py) —— 一条命令回答「这套安装能不能干活」：模型、运行时、隔离、磁盘、连接器、远程计算。不依赖 daemon——需要它的场景往往正是 daemon 起不来的时候。每项检查的句子都按键放在中英文对照表里：JSON 形式始终是英文，CLI 给人看的形式跟随 `OPENAI4S_LANG` 或区域设置。
 - [`diagnostics.py`](diagnostics.py) —— 脱敏诊断包与有界的日志保留。

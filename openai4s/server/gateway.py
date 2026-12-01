@@ -132,6 +132,7 @@ from openai4s.server import (
     repl_receipts,
     retrieval_source,
     sandbox_grants,
+    signin_codes,
     team_policy,
     team_routes,
     update_routes,
@@ -446,7 +447,10 @@ _API_ROOT = contract.API_ROOT
 #: joins it because a client cannot be told it needs a token by a response it
 #: is not allowed to read -- and the route answers with a mode string only,
 #: never with any part of the token.
-_UNAUTHENTICATED_PATHS = frozenset({"/health", _API_ROOT + "/auth/status"})
+_UNAUTHENTICATED_PATHS = frozenset(
+    # `/signin` (G-8) authenticates itself with a single-use code.
+    {"/health", _API_ROOT + "/auth/status", "/signin"}
+)
 
 
 def _wants_html(headers) -> bool:
@@ -16727,11 +16731,22 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     return
                 self._prepare_request_body(path, method)
                 if path == "/health" and method == "GET":
-                    self._json(
-                        {
-                            "status": "ok",
-                            "model": cfg.llm.model,
-                        }
+                    # G-5: liveness plus the safe operational facts
+                    # (server/health.py); unauthenticated, so no path or id.
+                    from openai4s.server.health import health_payload
+
+                    self._json(health_payload(cfg, runner))
+                    return
+                # G-8: the single-use sign-in link and the route the CLI mints
+                # its code from (logic in server/signin_codes.py).
+                if path == "/signin" and _team_auth is None:
+                    signin_codes.respond(
+                        self, method=method, query=parsed.query, auth_token=_auth_token
+                    )
+                    return
+                if path == _API_ROOT + signin_codes.MINT_ROUTE:
+                    signin_codes.respond_mint(
+                        self, method=method, team_mode=_team_auth is not None
                     )
                     return
                 if method == "GET" and path == "/login":
@@ -23413,11 +23428,13 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
 
             readiness = standard_profile_readiness(enabled=True)
             if readiness.get("ready") is True:
-                print(
-                    "[openai4s] standard scientific profile is ready "
-                    "(local package metadata verified; no network or mutation).",
-                    file=sys.stderr,
-                )
+                # G-14: informational, so only under `serve --verbose`.
+                if local_auth.startup_verbose():
+                    print(
+                        "[openai4s] standard scientific profile is ready "
+                        "(local package metadata verified; no network or mutation).",
+                        file=sys.stderr,
+                    )
             else:
                 print(
                     "[openai4s] " + SessionRunner._readiness_failure_message(readiness),
@@ -23428,7 +23445,9 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
             from openai4s.kernel import preinstall
 
             plan = preinstall.core_plan()
-            if plan["missing"]:
+            # G-14: `openai4s doctor` reports these; startup only under
+            # `serve --verbose`, so a plain start is its three-line banner.
+            if plan["missing"] and local_auth.startup_verbose():
                 # One note, not a warning: the first line a fresh ./setup.sh
                 # install printed was a truncated list of "not installed"
                 # packages and a pointer at `openai4s setup` (conda, four
@@ -23720,6 +23739,12 @@ def run_server(httpd: ThreadingHTTPServer) -> None:
         enable_background_builds(getattr(runner_cfg, "data_dir", None))
     except Exception:  # noqa: BLE001 - an optimisation must not stop serving
         pass
+    # G-4: the daemon's start and stop in the always-on event log.
+    _served_since = time.monotonic()
+    from openai4s.server.health import mark_started
+
+    mark_started()  # G-5: `/health`'s uptime counts from here
+    log_event("daemon.start", port=getattr(httpd, "server_address", (None, None))[1])
     try:
         # G-16: only with OPENAI4S_AUTO_PROVISION_ENVS=1, and only once.
         from openai4s.kernel.env_provision import auto_provision_at_start
@@ -23735,6 +23760,7 @@ def run_server(httpd: ThreadingHTTPServer) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        log_event("daemon.stop", uptime_s=round(time.monotonic() - _served_since, 1))
         try:
             # A font-list build enabled above is a confined child in its own
             # session: this process exiting does not stop it, and it ran on

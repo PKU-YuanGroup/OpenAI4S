@@ -1374,6 +1374,12 @@ class PermissionBroker:
             pass
 
         deadline = time.time() + wait_seconds
+        # G-4: the wait's start and resolution go to the event log (ids, the
+        # host method and the outcome; never the target or the command).
+        from openai4s.observability import log_event
+
+        waiting_since = time.monotonic()
+        log_event("approval.wait.start", decision_id=did, frame_id=root, method=method)
         effective_allow = False
         actual_state = ""
         resolution_error: str | None = None
@@ -1515,6 +1521,14 @@ class PermissionBroker:
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            log_event(
+                "approval.wait.end",
+                decision_id=did,
+                frame_id=root,
+                method=method,
+                state=actual_state or "failed",
+                waited_ms=int((time.monotonic() - waiting_since) * 1000),
+            )
             with self._lock:
                 self._pending.pop(did, None)
                 pending_ids = self._by_root.get(root)

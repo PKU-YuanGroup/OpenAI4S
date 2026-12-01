@@ -165,7 +165,7 @@ esac
 
 # `openai4s url` is how an operator gets that token out of a running
 # container, so it has to agree with the file.
-url="$(docker exec "$CONTAINER" openai4s url)" || fail "\`openai4s url\` failed"
+url="$(docker exec "$CONTAINER" openai4s url --token)" || fail "\`openai4s url --token\` failed"
 case "$url" in
   *"$token") ok "\`openai4s url\` hands back the same token" ;;
   *) fail "\`openai4s url\` printed '${url}', which does not carry the minted token" ;;

@@ -195,7 +195,8 @@ Backup results never make the dedicated Doubao check claim success. See
 
 Neither install route ships R. Without an R interpreter the R channel reports
 itself unavailable rather than silently falling back to Python. The documented
-way to add one is a Conda environment built by `openai4s setup`, which needs a
+way to add one is the environment `openai4s setup` builds under the OpenAI4S
+data directory (your own conda environments are not touched), which needs a
 Conda-family manager (`micromamba`, `mamba` or `conda`).
 
 With a PyPI install, run the setup command from the same virtual environment:
@@ -364,7 +365,7 @@ Ollama 网页工具见[配置](configuration.md)。
 
 ## 5.（可选）加装 R 内核
 
-两种安装方式都不带 R。没有 R 解释器时，R 通道会直接报告「解释器不可用」，而不会悄悄退回 Python。文档给出的加装方式是用 `openai4s setup` 构建一个 Conda 环境，这需要一个 Conda 家族管理器（`micromamba`、`mamba` 或 `conda`）。
+两种安装方式都不带 R。没有 R 解释器时，R 通道会直接报告「解释器不可用」，而不会悄悄退回 Python。文档给出的加装方式是用 `openai4s setup` 在 OpenAI4S 数据目录下构建环境（不会动你自己的 conda 环境），这需要一个 Conda 家族管理器（`micromamba`、`mamba` 或 `conda`）。
 
 如果是 PyPI 安装，在同一个虚拟环境里运行 setup：
 

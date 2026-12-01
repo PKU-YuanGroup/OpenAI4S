@@ -249,7 +249,7 @@ or Settings → Compute → **Install additional packages** in the UI.
 
 This used to be implicit: `serve` resolved ~23 *unpinned* package names against PyPI on a background thread and installed them with `--break-system-packages`. That made booting the daemon mutate the user's interpreter, made two cold starts a week apart produce different environments, and made an offline cold start fail where nobody was looking. Diagnosis and mutation are now separate.
 
-Heavier toolchains live in ready-to-use Conda specs instead, so native dependencies are solved for the user's own macOS or Linux platform rather than copying one machine's build strings. Create the everyday Python + R pair with `./setup.sh --with-kernel-envs` or `openai4s setup --profile standard`; use `--update` (or `./setup.sh --update-kernel-envs`) to synchronize an existing environment without pruning user-installed packages. `openai4s setup` with no profile preserves the historical behavior of creating all four environments. Use `--dry-run` to preview and `--only <name>` for one. Specs live in [`envs/`](../envs):
+Heavier toolchains live in ready-to-use Conda specs instead, so native dependencies are solved for the user's own macOS or Linux platform rather than copying one machine's build strings. Create the everyday Python + R pair with `./setup.sh --with-kernel-envs` or `openai4s setup --profile standard`. By default `setup` builds managed generations under `<data_dir>/environments` -- the same transaction as `openai4s env apply`: each is verified before it becomes current, the previous one is kept for `openai4s env rollback`, nothing is written into your own conda installation, and a managed environment wins over a conda env of the same name. `--update` (or `./setup.sh --update-kernel-envs`) builds a fresh generation even when the spec is unchanged (packages you installed into the previous one are not carried over; it stays for rollback). `--in-place` keeps the earlier behaviour: ordinary conda envs named python, r, phylo and struct in your conda tool's own envs directory, where `--update` synchronizes an existing one without pruning user-installed packages. `openai4s setup` with no profile builds all four environments. Use `--dry-run` to preview and `--only <name>` for one. Specs live in [`envs/`](../envs):
 
 - **`python`** *(default)* — NumPy / pandas / SciPy / matplotlib / seaborn / Pillow / PDFium / SOCKS, plus scanpy / anndata / Leiden / UMAP / scikit-learn / RDKit / fair-esm.
 - **`struct`** — torch + fair-esm + biotite.
@@ -569,8 +569,12 @@ Host-RPC limitations.
 
 Every subcommand, in the order a new installation meets them. `openai4s
 <command> --help` has the details. In a checkout set up by `./setup.sh` the
-command lives in `.venv/bin`, which is not on `PATH`: run it as `uv run
-openai4s …` from that folder, or `source .venv/bin/activate` first.
+command lives in `.venv/bin`; setup.sh links it into `~/.local/bin` when
+nothing is there yet (or only a link an earlier run made), so any terminal
+with `~/.local/bin` on `PATH` finds it. It never overwrites another file
+there: it prints the `export PATH=…` line to use instead, and `--no-link`
+skips the link. Without it, run `uv run openai4s …` from that folder, or
+`source .venv/bin/activate` first.
 
 ```bash
 # get started
@@ -581,10 +585,24 @@ openai4s doctor    # can this install do the work? model, runtime, sandbox, disk
                    # each built-in science host gets one HEAD; without it nothing is sent
 openai4s serve     # daemon + web UI (foreground; --detached to background,
                    # plus --host/--port/--no-browser; the detached parent waits
-                   # up to 60s for /health, OPENAI4S_DETACHED_READY_TIMEOUT overrides)
-openai4s url       # the sign-in URL; it carries the access token, so keep it out of logs
-openai4s status    # is it up? (plain URL, never the access token; --json for scripts)
+                   # up to 60s for /health, OPENAI4S_DETACHED_READY_TIMEOUT overrides).
+                   # Starts with three lines: sign-in, address, data dir. Notes such
+                   # as missing optional packages are doctor's; --verbose (or
+                   # OPENAI4S_STARTUP_VERBOSE=1) prints them at startup too
+openai4s url       # a sign-in link: single use, 3 minutes, opens a Sign in page
+                   # (--token: the long-lived /?token= form for scripts; keep it
+                   # out of logs)
+openai4s open      # open the running daemon in your browser, signed in (ignores
+                   # OPENAI4S_NO_OPEN; prints the link when no browser can start)
+openai4s status    # is it up? (plain URL, never the access token; --json for scripts):
+                   # version, uptime, sandbox mode and whether it is active, memory,
+                   # sessions running a turn, data dir, port
 openai4s stop      # stop the daemon; waits up to --timeout (default 30s), --force to SIGKILL
+openai4s service install|uninstall|status|print
+                   # a user-level launchd agent (macOS) / systemd user unit (Linux):
+                   # start at login, restart after a crash (throttled; systemd gives
+                   # up after 5 starts an hour), output in <data dir>/logs/service.out;
+                   # one unit per data dir; `print` shows it and touches nothing
 
 # work without the web UI
 openai4s run "…"   # one task in this terminal, no daemon; stored as a session the web UI shows
@@ -594,9 +612,12 @@ openai4s share create|update|list|revoke|enable|disable|status|import
 openai4s relay serve|gen-token                       # the public share relay, on a VPS
 
 # environments
-openai4s setup --profile standard          # build the Python + R conda envs in place
-openai4s setup --profile standard --update # sync Python + R, no pruning
+openai4s setup --profile standard          # build Python + R as managed generations
+                                           # under <data dir>/environments
+openai4s setup --profile standard --update # a fresh generation from the spec
 openai4s setup                             # build all four environments
+openai4s setup --in-place                  # ordinary conda envs in your own conda
+                                           # (--update there: sync, no pruning)
 openai4s env plan|apply|list|rollback|recover
                    # the same envs/*.yml specs as verified generations under the
                    # data dir, with rollback; the agent finds envs made either way
@@ -605,11 +626,21 @@ openai4s jupyter export ./kernel-specs  # pure-stdlib KernelSpec export
 openai4s jupyter install                # install user KernelSpecs
 
 # support and evidence
+openai4s logs [-n N] [--follow]      # the daemon's event log (<data dir>/logs/events.log):
+                                     # model calls with duration/retries/reason, tool
+                                     # errors, approval waits, kernel spawn/exit; --json
 openai4s diagnostics -o bundle.zip   # redacted support bundle; its report.json has
                                      # versions, postures, doctor's verdicts, recent runs
 openai4s verify-package <file>.openai4s-session.zip   # an exported session's hashes
 openai4s inspect-package <file>.openai4s-session.zip  # how that session's run behaved
 openai4s benchmark                   # the workflow benchmark against the real subsystems
+openai4s update [--check|--apply|--to X.Y.Z] [--force]
+                                     # a new release? --apply installs it on a git
+                                     # checkout (fast-forward to the tag + uv sync
+                                     # --locked) or a pip venv (the exact, digest-pinned
+                                     # wheel); checks `openai4s --version` and restores
+                                     # the previous version on failure; refuses while a
+                                     # session runs (--force); other installs get steps
 
 # team server and lab
 openai4s user add|list|disable|reset-password   # team-mode accounts
@@ -650,8 +681,22 @@ the backup list, and `builtin` keeps only the keyless engines as backups.
 Doubao is not a backup: whenever an Agent Plan key is stored (an Ark Agent Plan
 model key counts) it is tried before the backups, whichever one is chosen.
 
+**Data directory.** Every command takes `--data-dir PATH`, before or after the
+command name (`openai4s --data-dir ~/second serve` and `openai4s status
+--data-dir ~/second` are the same instance). It wins over `OPENAI4S_DATA_DIR`
+and the `~/.openai4s` default, is applied before the command reads any
+configuration, and a relative path is taken from the current directory. A
+`serve --detached` child inherits it. Give each instance its own data
+directory (and port) when running more than one.
+
+**数据目录。** 每个命令都接受 `--data-dir PATH`，写在命令名前后都可以（`openai4s --data-dir
+~/second serve` 与 `openai4s status --data-dir ~/second` 指的是同一个实例）。它优先于
+`OPENAI4S_DATA_DIR` 和默认的 `~/.openai4s`，在命令读取任何配置之前生效；相对路径按当前目录解析，
+`serve --detached` 启动的子进程会继承它。同时运行多个实例时，给每个实例各自的数据目录（和端口）。
+
 **CLI language.** `openai4s init`, `openai4s doctor` and `openai4s setup` print
-their prose in Chinese or English; the other subcommands are English for now.
+their prose in Chinese or English, and so does the grouped `openai4s --help`
+overview; the other subcommands are English for now.
 `OPENAI4S_LANG` decides when it is set: `zh` (also `zh_CN`, `zh-CN`,
 `zh_CN.UTF-8`) or `en`, and any other value means English. Unset, the locale
 decides: the first non-empty one of `LC_ALL`, `LC_MESSAGES` and `LANG`, so a
@@ -664,7 +709,7 @@ component raises (an exception, the sandbox's own reason) are printed as
 raised.
 
 **CLI 语言。** `openai4s init`、`openai4s doctor` 和 `openai4s setup` 的说明文字可以用中文或
-英文输出；其他子命令暂时仍是英文。设置了 `OPENAI4S_LANG` 时以它为准：`zh`（也接受 `zh_CN`、
+英文输出，分组的 `openai4s --help` 总览也一样；其他子命令暂时仍是英文。设置了 `OPENAI4S_LANG` 时以它为准：`zh`（也接受 `zh_CN`、
 `zh-CN`、`zh_CN.UTF-8`）或 `en`，其他值一律按英文。未设置时看系统区域设置：`LC_ALL`、
 `LC_MESSAGES`、`LANG` 中第一个非空的那个决定，所以 `zh_CN.UTF-8` 的终端会得到中文；没有区域
 设置、`C`/`POSIX` 或其他语言都按英文。这里只读取环境变量，不会去询问操作系统。变的只有说明文字：
