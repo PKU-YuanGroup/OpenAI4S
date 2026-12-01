@@ -26,6 +26,7 @@ import { hint } from "../sessions/chrome";
 import { enableComposer } from "../sessions/dom";
 import { callLane, setCancelHidden } from "./host";
 import { icon, iconEl } from "./icon";
+import { paintPlanChip } from "./planChip";
 import {
   commitTurnTicket,
   openTurnTicket,
@@ -323,6 +324,8 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
     const total = (ready.steps || []).length;
     foot.textContent = t("plan.status.executing", done, total);
   }
+  // G-64: the header chip follows the step in progress.
+  paintPlanChip();
   down();
 }
 

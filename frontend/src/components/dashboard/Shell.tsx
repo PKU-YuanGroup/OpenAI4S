@@ -257,6 +257,9 @@ export function Shell() {
                 </div>
               </div>
               <div class="conv-head-actions">
+                {/* G-64: where the session's plan is ("Plan · step 3 of 5");
+                    opens it (send/planChip.ts). */}
+                <button id="plan-chip" class="plan-chip hidden" type="button" />
                 {/* The session's token use so far (send/progress.ts); opens the
                     usage breakdown. */}
                 <button id="session-usage" class="session-usage hidden" type="button" />

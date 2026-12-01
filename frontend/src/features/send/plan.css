@@ -2,3 +2,15 @@
 
 /* G-63: a step's one-line result, under its title and detail */
 .pc-step-r{margin-top:4px;font-size:12.5px;font-style:italic;line-height:1.45;color:var(--text-300);overflow-wrap:anywhere}
+
+/* G-64: the header chip naming the plan's current step; opens the plan */
+.plan-chip{flex:none;display:inline-flex;align-items:center;height:28px;padding:0 10px;border:1px solid var(--border);border-radius:999px;background:transparent;color:var(--text-300);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.plan-chip:hover{background:var(--bg-100);color:var(--text-000)}
+.plan-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.plan-chip[data-plan-status="executing"]{border-color:var(--accent);color:var(--accent)}
+.plan-chip .plan-chip-short{display:none}
+@media (max-width:480px){
+  .plan-chip{padding:0 8px;max-width:64px}
+  .plan-chip .plan-chip-long{display:none}
+  .plan-chip .plan-chip-short{display:inline}
+}
