@@ -24,6 +24,7 @@ import { useOptimisticToggle, useTabRead } from "./hooks";
 import { Icon } from "./icons";
 import { ActionStatus, Empty, Hdr, IconGhost, Pill, Toggle, type ActionNote } from "./ui";
 import "./skills-tab.css";
+import { SkillGitHubImport, ghT } from "./SkillGitHubImport";
 
 type Skill = Record<string, unknown>;
 
@@ -577,6 +578,8 @@ export function SkillsTab() {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [openCollections, setOpenCollections] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
+  // G-121: the GitHub import panel, opened from the "Your skills" row.
+  const [showGitHub, setShowGitHub] = useState(false);
   const pid = customizeProject.value;
 
   useTabRead(
@@ -672,9 +675,18 @@ export function SkillsTab() {
             >
               {t("cust.skills.importBtn")}
             </button>
+            <button
+              type="button"
+              class="outline-btn small"
+              aria-expanded={showGitHub ? "true" : "false"}
+              onClick={() => setShowGitHub(!showGitHub)}
+            >
+              {ghT("gh.open")}
+            </button>
           </div>
         </div>
       </div>
+      {showGitHub ? <SkillGitHubImport /> : null}
       {groups.map((group) => (
         <section class="skill-group" data-skill-group={group.id} key={group.id}>
           <h3 class="skill-group-head">{st(`skills.group.${group.id}`, group.count)}</h3>

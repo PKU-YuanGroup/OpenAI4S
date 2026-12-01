@@ -248,6 +248,25 @@ project-local state uses
 `/api/v1/projects/<project_id>/skills/<name>/versions` and `.../rollback`. Project IDs are path-scoped and checked against the Store;
 bundled Skills never expose a rollback action.
 
+## Importing Skills from GitHub
+
+Settings → Skills → **Import from GitHub** takes `owner/repo[@ref][/path]`
+(G-121). The daemon downloads the repository archive through the shared
+guarded download (network switch, egress allowlist, SSRF guard on each
+redirect; at most 32 MiB) and reads it in memory with the installer's
+extraction rules before anything is written: an absolute path, a `..` segment,
+a drive letter or a NUL refuses the archive, a link member aborts it, and
+member count and file sizes are capped. Every directory holding `SKILL.md` is
+offered (plugin-marketplace layouts such as `plugins/*/skills/*` included); you
+pick which to import. Each picked Skill is installed as a personal Skill through
+the version store with `imported_from: github:owner/repo@<commit>/<dir>` in its
+frontmatter and the repository, commit and path in its version metadata, so the
+Skills page lists it under **Imported** with its source. A `kernel.py` sidecar
+is compile-checked by the install gate and never imported or run; one that does
+not compile is refused. A bundled Skill's name or directory wins: that import
+is refused. The routes are `POST /api/v1/skills/import/github/scan` and
+`.../install` (admin-only in team mode).
+
 ## Installing the Skill library elsewhere (`npx`)
 
 A Skill is a recipe, not an OpenAI4S API object, so the library is useful to

@@ -80,6 +80,17 @@ describe("skills grouped by where they came from (G-120)", () => {
     expect(groupSkills([featured]).groups.map((g) => g.id)).toEqual(["featured"]);
   });
 
+  it("says how a GitHub import went: how many went in, and why each other did not (G-121)", async () => {
+    const { githubImportSummary } = await import("./SkillGitHubImport");
+    expect(
+      githubImportSummary([
+        { dir: "skills/a", ok: true },
+        { dir: "skills/alphafold2", ok: false, error: "'alphafold2' is a built-in Skill name" },
+      ]),
+    ).toEqual({ ok: 1, failed: ["skills/alphafold2: 'alphafold2' is a built-in Skill name"] });
+    expect(githubImportSummary(undefined)).toEqual({ ok: 0, failed: [] });
+  });
+
   it("falls back to the scope when an older daemon sends no group", () => {
     expect(skillGroup({ name: "x", scope: "bundled" })).toBe("featured");
     expect(skillGroup({ name: "y", scope: "personal" })).toBe("mine");

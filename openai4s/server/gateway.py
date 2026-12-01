@@ -136,6 +136,7 @@ from openai4s.server import (
     retrieval_source,
     sandbox_grants,
     signin_codes,
+    skill_import_routes,
     team_policy,
     team_routes,
     update_routes,
@@ -21055,6 +21056,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     b.get("body") or b.get("content") or "",
                 )
                 self._json(created, _skill_result_status(created))
+                return
+            # G-121: import Skills from a public GitHub repository.
+            if skill_import_routes.handle(self, method, sub, skill_customization):
                 return
             if sub == "/skills/import" and method == "POST":
                 b = self._body()
