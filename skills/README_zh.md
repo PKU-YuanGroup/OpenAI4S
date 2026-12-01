@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-本目录树共暴露 613 个内置 Skill：52 份由 OpenAI4S 筛选维护的配方，加上固定版本的
+本目录树共暴露 614 个内置 Skill：53 份由 OpenAI4S 筛选维护的配方，加上固定版本的
 GPTomics/bioSkills 全部 561 份配方。Skill 是一份 recipe——代码，加上把它跑起来所需的
 运维知识——而不是 provider 的 JSON Tool。披露是渐进的：精选 Skill 各占一行摘要，大型
 第三方集合合计只占一行，再通过搜索或精确名称展开。只有被选中的 `SKILL.md` 和可选
@@ -73,6 +73,7 @@ curl -L https://codeload.github.com/PKU-YuanGroup/OpenAI4S/tar.gz/refs/heads/mai
 | [`reaction-forward-prediction/`](reaction-forward-prediction/) | 用 ReactionT5v2 做正向产物预测和逆合成步骤的 round-trip recovery 检查。产物排名表示模型一致性，不表示实验可行性。 |
 | [`reaction-yield-estimation/`](reaction-yield-estimation/) | 对完整反应使用 ReactionT5v2 做有适用域门槛的收率筛选，不声称路线级成功概率。 |
 | [`rfdiffusion/`](rfdiffusion/) | 用于 de novo binder、hotspot 条件生成和 motif scaffolding 的骨架生成配方。它明确 Hydra 引号与 contig 语义，保留 `.trb` 映射和批次溯源，并强制后续序列设计及独立的单体/复合物验证；生成本身不是结合证据。 |
+| [`remote-compute-modal/`](remote-compute-modal/) | G-81：把任务派发到用户自己 Modal 账号里的 Modal Sandbox，可带 GPU 也可不带，与所有 byoc provider 共用同一套提交、轮询、回收契约。需要守护进程的解释器里装有 `modal` 包，并有一对 Modal 令牌；令牌只经凭据通道交给受限的 helper。尚未在真实的 Modal 服务上运行过。 |
 | [`remote-compute-nvidia/`](remote-compute-nvidia/) | 把任务派发到 NVIDIA NIM，两种形态共用同一套 job 契约。`self_hosted` 在你自己的 GPU 上跑 nvcr.io 容器；`hosted` 不需要本地 GPU，但每一次任务请求都会发往 NVIDIA 的托管网关。只有声明过的 key 变量才会转发给受限的 helper，并且会从离开沙箱的日志尾部里抹掉。 |
 | [`remote-compute-ssh/`](remote-compute-ssh/) | 在用户自己的 SSH 或 SLURM 主机上跑任务时的编排部分：分区、环境激活、作业脚本、文件暂存、结果回收、恢复。科学内容不归它管。每一次提交都会在用户面前弹出审批框，并且花掉他们的机时，所以一次好的运行应该是：先读已经记下来的主机信息，缺的一次问清，把第一次提交落地，再把学到的东西写下来。 |
 | [`retrosynthesis_planning/`](retrosynthesis_planning/) | 多步科学问题：AiZynthFinder 从目标搜索到声明的库存，然后对路线做规范化、去重、排序、结构审计和化学家评审渲染。单步、正向、映射、条件和收率问题各有自己的 Skill。 |
