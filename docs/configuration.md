@@ -316,6 +316,14 @@ the example analysis* when a session list is empty, and the button posts
 should come up pre-populated. Either way the seed runs at most once — the two
 paths share one seeder.
 
+`OPENAI4S_DEMO_CONNECTOR` (`0`) — set to `1` to offer the bundled demo MCP
+server (`example`: echo / now / calc / random_int) in Settings → Connectors and
+seed it at startup. It is a developer affordance, so a user's Connectors page
+no longer opens on it. With the flag off, startup removes a demo row an earlier
+version seeded, but only while it is still exactly the product's seed; a row
+you renamed or re-pointed stays. Running the example analysis adds the row it
+needs.
+
 `OPENAI4S_TOKEN` — the daemon access token, for CLI subcommands when the token
 file under the data dir is not readable by the calling user (a daemon running
 under another account). The token lives in `<data_dir>/access-token` on the

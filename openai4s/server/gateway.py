@@ -113,6 +113,7 @@ from openai4s.server import (
     auto_mode_routes,
     compute_session_routes,
     compute_tasks,
+    connector_catalog,
     contract,
     diagnostics_routes,
     env_provision_routes,
@@ -21490,7 +21491,14 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 )
                 return
             if sub == "/connectors/directory" and method == "GET":
-                self._json({"directory": _CONNECTOR_DIRECTORY})
+                # G-118: the demo server is a developer's, not a user's.
+                self._json(
+                    {
+                        "directory": connector_catalog.visible_directory(
+                            _CONNECTOR_DIRECTORY
+                        )
+                    }
+                )
                 return
             m = re.fullmatch(r"/connectors/([^/]+)/enabled", sub)
             if m and method in ("PUT", "PATCH"):
@@ -23574,7 +23582,12 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
         pass
     try:
         _seed_example_project(cfg)
-        _seed_example_connector(cfg)
+        # G-118: the demo MCP server only under the developer flag; an
+        # untouched seed from an earlier boot goes when the flag is off.
+        if connector_catalog.demo_connector_enabled():
+            _seed_example_connector(cfg)
+        else:
+            connector_catalog.retire_untouched_demo(get_store(cfg.db_path))
         _migrate_builtin_connector_commands(cfg)
         _seed_datapro_connector(cfg)
         handler = make_handler(cfg, hub, runner)
@@ -23833,7 +23846,7 @@ def _seed_example_connector(cfg: Config) -> None:
         store.upsert_connector(
             connector_id="example",
             name="Example",
-            description="Local demo MCP server: echo / now / calc / random_int.",
+            description=connector_catalog.SEEDED_DESCRIPTION,
             command=openai4s_python_module("openai4s.mcp_servers.example_server"),
             enabled=True,
         )
@@ -24299,6 +24312,9 @@ def _seed_demo_session(cfg: Config, runner: "SessionRunner") -> dict[str, int] |
     # two demo tools, scoped to this one conversation. A standing operator
     # `deny` rule still vetoes these (deny is absolute in resolve()), and
     # every other tool, connector and session keeps asking.
+    # G-118: boot no longer seeds the demo server for users; the example the
+    # user asked for brings it (the next boot retires the untouched row).
+    _seed_example_connector(cfg)
     for pattern in ("example/calc", "example/now"):
         store.set_permission_rule(
             scope="conversation",
