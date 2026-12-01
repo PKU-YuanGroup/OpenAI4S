@@ -740,7 +740,9 @@ export function historyTurns(): HistoryTurns {
     if (item.kind !== "msg") {
       const render = item.kind === "perm" ? renderStoredPermissionImpl : renderStoredStepImpl;
       if (render) render(item.v, cardSink(target, item.t));
-      latest();
+      // A review follows the answer, minutes later when it is run on demand:
+      // its time is not part of how long the turn's work took.
+      if (!(item.kind === "step" && (item.v as { kind?: unknown } | null)?.kind === "review")) latest();
       // As live: a step after a Cell's card makes that card its quieter head
       // (`send/step.ts` `demoteToolCard`).
       if (item.kind === "step" && group) {

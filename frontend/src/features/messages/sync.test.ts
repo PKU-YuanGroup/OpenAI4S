@@ -2283,14 +2283,20 @@ describe("a turn's process", () => {
 
     messages().replaceChildren();
     const items = storedTurn();
+    // Run on demand ten minutes after the answer, as a reader does.
     items.push({
-      t: Date.parse(at(10)),
+      t: Date.parse(at(609)),
       seq: 3,
       kind: "step",
-      v: { step_id: "r-1", kind: "review", title: "Reviewer", status: "done", output: { verdict: "pass" }, created_at: Date.parse(at(10)), seq: 3 },
+      v: { step_id: "r-1", kind: "review", title: "Reviewer", status: "done", output: { verdict: "pass" }, created_at: Date.parse(at(609)), seq: 3 },
     });
     await paintHistory(items);
     expect(inView(turn())).toEqual(["process", "md :: " + ANSWER, "step-review", "msg-actions"]);
+    // The row says how long the work took, not when the review ran: a real
+    // 16-minute turn read "26 min" once a later review had been added.
+    expect(processHeadOf(turn())?.textContent).toBe(
+      "Worked through 4 steps: ran 2 cells, searched once, looked at 1 file · 1 failed · 9 s",
+    );
   });
 
   it("is open while the turn runs, with the running card and the live tail in view", () => {

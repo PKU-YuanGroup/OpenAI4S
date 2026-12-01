@@ -205,7 +205,7 @@ python -m pip install --upgrade "openai4s[science]==1.0.2"   # use "openai4s[sci
 openai4s serve                    # starts the daemon and opens the workbench with its access token
 ```
 
-Data lives in `~/.openai4s`. If you close the tab, `openai4s url` prints the authenticated workbench URL again. The R kernel needs a Conda-family manager (`micromamba`, `mamba` or `conda`); run `openai4s setup` once to build it.
+Data lives in `~/.openai4s`. If you close the tab, `openai4s url` prints a fresh sign-in link. The R kernel needs a Conda-family manager (`micromamba`, `mamba` or `conda`); run `openai4s setup` once to build it.
 
 **First run — point it at a model, then at search.** No key ships, so once the workbench is open:
 

@@ -193,7 +193,7 @@ python -m pip install --upgrade "openai4s[science]==1.0.2"   # 需要 RDKit 时�
 openai4s serve                    # 启动守护进程，并用访问令牌打开工作台
 ```
 
-数据写在 `~/.openai4s`。如果关掉了标签页，`openai4s url` 会再次打印带令牌的工作台 URL。R 内核需要一个 Conda 家族管理器（`micromamba`、`mamba` 或 `conda`），运行一次 `openai4s setup` 即可构建。
+数据写在 `~/.openai4s`。如果关掉了标签页，`openai4s url` 会再打印一个登录链接。R 内核需要一个 Conda 家族管理器（`micromamba`、`mamba` 或 `conda`），运行一次 `openai4s setup` 即可构建。
 
 **首次运行 —— 先配模型，再配搜索。** 启动不带任何 Key，所以打开工作台之后：
 
