@@ -350,6 +350,10 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
     return packet
 
 
+def _discard_delta(*_args: Any, **_kwargs: Any) -> None:
+    """The Reviewer reads the finished answer; it only needs the stream alive."""
+
+
 def review_evidence(
     evidence: dict[str, Any],
     cfg: LLMConfig,
@@ -388,6 +392,14 @@ def review_evidence(
         cfg,
         max_tokens=min(cfg.max_tokens, 1800),
         temperature=0.1,
+        # Streamed, with the deltas discarded (G-102). A response that is not
+        # streamed has no header to send until the model has finished, and a
+        # reasoning model can think about a whole review packet for minutes:
+        # a real automatic review waited 45 s, then 120 s, and both times the
+        # card read "Review unavailable" while the same model answered the
+        # turn's own streamed calls. Streaming makes the timeout measure
+        # silence between chunks instead of total thinking time.
+        on_delta=_discard_delta,
     )
     from openai4s.llm.usage import copy_usage
 
