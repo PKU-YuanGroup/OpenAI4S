@@ -105,6 +105,43 @@ def _env_switch_notice(exc: BaseException) -> str:
     )
 
 
+def model_wait_retry_event(
+    call_state: Any, error: BaseException, attempt: int, root_frame_id: str
+) -> dict:
+    """The ``model_wait`` event for a model request about to be sent again.
+
+    ``attempts`` is how many sends this logical call may make in all, from
+    its retry policy. ``reason`` is a fixed word, never the error's text:
+    ``stream_timeout`` (the stream went silent), ``rate_limited`` (HTTP 429),
+    ``busy`` (any other HTTP status) or ``connection`` (no response at all).
+    """
+    from openai4s.llm.models import llm_failure_code
+
+    status = getattr(error, "status", None)
+    if llm_failure_code(error) == "llm_stream_timeout":
+        reason = "stream_timeout"
+    elif status == 429:
+        reason = "rate_limited"
+    elif status is not None:
+        reason = "busy"
+    else:
+        reason = "connection"
+    retries = getattr(call_state, "max_retries", None)
+    if not isinstance(retries, int):
+        retries = int(getattr(call_state, "max_attempts", 1) or 1) - 1
+    event: dict[str, Any] = {
+        "type": "model_wait",
+        "frame_id": root_frame_id,
+        "state": "retrying",
+        "attempt": max(2, int(attempt)),
+        "attempts": max(int(attempt), retries + 1),
+        "reason": reason,
+    }
+    if isinstance(status, int) and not isinstance(status, bool):
+        event["status"] = status
+    return event
+
+
 def announce_llm_retries(
     probe: Any, send: Callable[[dict], None], root_frame_id: str, language: str
 ) -> None:
@@ -123,6 +160,10 @@ def announce_llm_retries(
     def on_retry(error: BaseException, attempt: int) -> None:
         if probe():
             return
+        # G-59: the same moment as a structured event, so the turn's status row
+        # can say "attempt 2 of 3" and why, in the UI language, rather than
+        # only a prose line in the turn's language. Live only, like the notice.
+        send(model_wait_retry_event(call_state, error, attempt, root_frame_id))
         send(
             {
                 "type": "text_chunk",
@@ -816,5 +857,6 @@ __all__ = [
     "ProseStreamer",
     "WebActionExecutor",
     "announce_llm_retries",
+    "model_wait_retry_event",
     "WebEventSink",
 ]

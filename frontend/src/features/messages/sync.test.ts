@@ -1944,3 +1944,91 @@ describe("a run of steps", () => {
     expect(rows).toContain("md :: Both read; now the plan.");
   });
 });
+
+// --------------------------------------------------------------------------
+// G-59: a long wait says what it is waiting on and why
+// --------------------------------------------------------------------------
+
+describe("a long model wait", () => {
+  const row = (): HTMLElement | null => messages().querySelector(".turn-status");
+  const label = (): string => row()?.querySelector(".ts-label")?.textContent || "";
+  const detail = (): string => row()?.querySelector(".ts-detail")?.textContent || "";
+  const note = (): string => row()?.querySelector(".ts-note")?.textContent || "";
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(async () => json({}, 404)));
+    vi.stubGlobal("hint", (text: string) => {
+      (document.getElementById("composer-hint") as HTMLElement).textContent = text || "";
+    });
+    bindTurnStatus();
+  });
+
+  afterEach(async () => {
+    resetTurnStatus();
+    vi.useRealTimers();
+    await setLang("en");
+  });
+
+  const retrying = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    type: "model_wait",
+    root_frame_id: "f-1",
+    frame_id: "f-1",
+    state: "retrying",
+    attempt: 2,
+    attempts: 3,
+    reason: "busy",
+    status: 503,
+    ...extra,
+  });
+
+  it("says attempt k of n and the reason the server's model_wait gave, in the UI language", async () => {
+    running.value = true;
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(retrying());
+    expect(label()).toBe("Retrying (attempt 2 of 3)");
+    expect(note()).toBe("the model service is busy (HTTP 503)");
+    // The prose notice that follows its event keeps what the event said.
+    onEvent(chunk("\n\n_The model service is busy; retrying (attempt 2)…_\n\n"));
+    expect(label()).toBe("Retrying (attempt 2 of 3)");
+    await setLang("zh");
+    expect(label()).toBe("正在重试（第 2 次，共 3 次）");
+    expect(note()).toBe("模型服务暂时繁忙（HTTP 503）");
+    await setLang("en");
+    onEvent(retrying({ attempt: 3, reason: "stream_timeout", status: undefined }));
+    expect(label()).toBe("Retrying (attempt 3 of 3)");
+    expect(note()).toBe("the model sent nothing for too long");
+    // The model's words: no longer a retry, nothing to explain.
+    onEvent(chunk("Back to the fit."));
+    expect(label()).toBe("The model is writing");
+    expect(note()).toBe("");
+  });
+
+  it("ignores another session's model_wait", () => {
+    running.value = true;
+    onEvent(retrying({ root_frame_id: "f-2", frame_id: "f-2" }));
+    expect(label()).toBe("Waiting for the model");
+    expect(note()).toBe("");
+  });
+
+  it("after 30 s with no reply and no retry, says the request is out", () => {
+    running.value = true;
+    vi.advanceTimersByTime(29_000);
+    expect(note()).toBe("");
+    vi.advanceTimersByTime(2_000);
+    expect(note()).toBe("request sent, no reply yet");
+    // The count itself is unchanged.
+    expect(detail()).toBe("31 s");
+  });
+
+  it("tells the Reviewer reading the answer from waiting for a tool", () => {
+    running.value = true;
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "r-1", kind: "review", title: "Reviewer", status: "running" });
+    expect(label()).toBe("Reviewing the answer");
+    onEvent({ type: "step_update", root_frame_id: "f-1", step_id: "r-1", status: "done", output: { verdict: "pass" } });
+    expect(label()).toBe("Waiting for the model");
+    onEvent({ type: "step", root_frame_id: "f-1", step_id: "s-1", kind: "fetch", title: "Fetching", status: "running" });
+    expect(label()).toBe("Waiting for the tool");
+  });
+});

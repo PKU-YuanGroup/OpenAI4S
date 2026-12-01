@@ -980,6 +980,9 @@ def test_a_retried_model_request_is_announced_in_the_live_turn():
     probe.call_state.on_retry(StreamTimeoutError("idle"), 2)
     probe.call_state.on_retry(TransportError("503", status=503), 3)
 
+    # Each retry is also a structured `model_wait` event (G-59), checked in
+    # tests/test_model_wait_event.py; this test reads the prose notices.
+    sent[:] = [event for event in sent if event["type"] != "model_wait"]
     assert [event["type"] for event in sent] == ["text_chunk"] * 3
     assert {event["frame_id"] for event in sent} == {"frame-1"}
     chunks = [event["chunk"] for event in sent]
@@ -998,6 +1001,7 @@ def test_a_retried_model_request_is_announced_in_the_live_turn():
     other = Probe()
     agent_run.announce_llm_retries(other, zh.append, "frame-2", "zh")
     other.call_state.on_retry(TransportError("x"), 2)
+    zh = [event for event in zh if event["type"] == "text_chunk"]
     assert "连接中断，正在重试（第 2 次）" in zh[0]["chunk"]
 
     # A caller without a retry state (a test double, the CLI) is left alone.

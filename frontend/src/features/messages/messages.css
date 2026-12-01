@@ -95,6 +95,18 @@
 .turn-status .ts-detail {
   font-variant-numeric: tabular-nums;
 }
+/* G-59: why a model wait is long (a retry's reason, or "no reply yet"). It
+   wraps under the row on a narrow screen rather than widening the page. */
+.turn-status {
+  flex-wrap: wrap;
+}
+.turn-status .ts-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.turn-status .ts-note:not(:empty)::before {
+  content: "· ";
+}
 .turn-status .ts-dot {
   flex: none;
   width: 6px;
