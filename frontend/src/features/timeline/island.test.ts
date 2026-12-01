@@ -1933,3 +1933,39 @@ describe("kernel recovery card words", () => {
     expect(card.textContent).not.toContain("cp-33f1");
   });
 });
+
+// G-76: a kernel whose Cells reach allowlisted hosts through the egress proxy
+// must not read "Blocked: cannot go online"; one without it still does.
+describe("kernel networking through the egress proxy", () => {
+  function networkRow(egressProxy: string | undefined): string {
+    mountDocument();
+    S.securityState = sanitizeSecurity({
+      sandbox: {
+        state: "enabled",
+        backend: "seatbelt",
+        enforced: true,
+        self_test_passed: true,
+        network_policy: "blocked",
+        ...(egressProxy === undefined ? {} : { egress_proxy: egressProxy }),
+      },
+      permission: { mode: "durable-policy", pending_count: 0 },
+    });
+    const panel = renderSecurityPanel() as unknown as FakeElement;
+    return panel.textContent;
+  }
+
+  it("says allowlisted hosts only when the proxy is on", () => {
+    const text = networkRow("on");
+    expect(text).toContain(workbenchT("wb.security.net.proxy"));
+    expect(text).not.toContain(workbenchT("wb.security.net.blocked"));
+    expect(text).toContain("egress_proxy=on");
+  });
+
+  it("keeps saying blocked when the proxy is unsupported, off or unknown", () => {
+    for (const value of ["unsupported", "off", "unavailable", undefined]) {
+      const text = networkRow(value);
+      expect(text).toContain(workbenchT("wb.security.net.blocked"));
+      expect(text).not.toContain(workbenchT("wb.security.net.proxy"));
+    }
+  });
+});

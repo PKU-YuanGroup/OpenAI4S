@@ -106,6 +106,20 @@ def _interpreters(python_env_name: str | None, r_env_name: str | None) -> list[s
     return lines
 
 
+def _cell_network(posture: dict[str, Any]) -> str:
+    """G-76: ``proxy`` / ``none`` / ``open`` for this posture (no worker)."""
+
+    state = posture.get("cell_network")
+    if isinstance(state, str) and state:
+        return state
+    try:
+        from openai4s.security.egress_proxy import expected_cell_network
+
+        return expected_cell_network(posture)["state"]
+    except Exception:  # noqa: BLE001 - an unknown posture claims no network
+        return "none"
+
+
 def kernel_constraints_note(
     *,
     python_env_name: str | None = None,
@@ -121,7 +135,22 @@ def kernel_constraints_note(
         "in a python cell)"
     )
     sandboxed = posture["backend"] is not None and posture["mode"] != "off"
-    if sandboxed and not posture["raw_network"]:
+    if sandboxed and not posture["raw_network"] and _cell_network(posture) == "proxy":
+        # G-76: raw network blocked, allowlisted HTTP(S) through the Host
+        # egress proxy (macOS Seatbelt, single-user, egress mode not off).
+        network = (
+            f"- Network: Cells and host.bash run inside the OS sandbox "
+            f"({posture['backend']}) with raw network blocked. HTTP(S) on ports "
+            "80/443 to allowlisted hosts goes through the kernel's egress proxy "
+            "(HTTP_PROXY/HTTPS_PROXY are set, so requests, urllib, pip, curl, "
+            "git and R's download.file use it): the categories switched on in "
+            "Settings -> Network and the domains the user approved. Any other "
+            "host gets HTTP 403 from the proxy: call request_network_access "
+            "with the domain and a reason instead of retrying, and do not unset "
+            "the proxy variables or look for another route. The Host tools stay "
+            f"the visible way to read the web: {host_tools}."
+        )
+    elif sandboxed and not posture["raw_network"]:
         network = (
             f"- Network: Cells and host.bash run inside the OS sandbox "
             f"({posture['backend']}) with direct network blocked. requests, "

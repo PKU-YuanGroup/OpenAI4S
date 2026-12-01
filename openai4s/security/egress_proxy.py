@@ -978,6 +978,21 @@ def team_mode() -> bool:
         return True
 
 
+#: Every ``state`` and ``reason`` :func:`expected_cell_network` can answer.
+CELL_NETWORK_STATES = frozenset({"open", "proxy", "none"})
+CELL_NETWORK_REASONS = frozenset(
+    {
+        "raw_network_or_no_sandbox",
+        "egress_off",
+        "network_disabled",
+        "team_mode",
+        "seatbelt_loopback_proxy",
+        "linux_private_netns",
+        "unsupported_backend",
+    }
+)
+
+
 def expected_cell_network(posture: Mapping[str, Any] | None = None) -> dict[str, str]:
     """What a new local kernel's Cells can reach here, from configuration.
 
@@ -1019,6 +1034,8 @@ def expected_cell_network(posture: Mapping[str, Any] | None = None) -> dict[str,
 
 __all__ = [
     "ALLOWED_PORTS",
+    "CELL_NETWORK_REASONS",
+    "CELL_NETWORK_STATES",
     "Decision",
     "EgressProxy",
     "MARKER_HEADER",
@@ -1031,6 +1048,7 @@ __all__ = [
     "expected_cell_network",
     "issue_lease",
     "normalize_host",
+    "owner_frame_scope",
     "parse_absolute_url",
     "parse_authority",
     "policy_decision",
@@ -1038,5 +1056,6 @@ __all__ = [
     "reachable_summary",
     "resolve_decision",
     "shared_proxy",
+    "team_mode",
     "valid_host",
 ]

@@ -848,6 +848,7 @@ export function sanitizeSecurity(payload: unknown): SecurityState {
       enforced: !!sandbox.enforced,
       self_test_passed: sandbox.self_test_passed === true,
       network_policy: publicText(sandbox.network_policy, 64),
+      egress_proxy: publicText(sandbox.egress_proxy, 32),
       detail: publicText(sandbox.detail || sandbox.warning, 500),
       generation_ended: !!sandbox.generation_ended,
       runtimes: (Array.isArray(sandbox.runtimes) ? sandbox.runtimes : [])

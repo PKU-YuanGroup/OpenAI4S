@@ -303,6 +303,19 @@ _POSTURE_MODES = frozenset(
     }
 )
 _v_posture_mode = _v_enum(_POSTURE_MODES)
+#: G-76: every reason `_resolved_kernel_network` can give (kept in step with
+#: `security.egress_proxy.CELL_NETWORK_REASONS` by a test).
+_KERNEL_NETWORK_REASONS = frozenset(
+    {
+        "raw_network_or_no_sandbox",
+        "egress_off",
+        "network_disabled",
+        "team_mode",
+        "seatbelt_loopback_proxy",
+        "linux_private_netns",
+        "unsupported_backend",
+    }
+)
 
 
 #: How many of the most recent top-level turns the bundle describes.
@@ -591,6 +604,11 @@ _REPORT_SCHEMA: dict[str, Any] = {
                 "self_test": _v_enum(frozenset({"not_run", "failed"})),
             },
             "egress": {"mode": _v_enum(frozenset({"allowlist", "off"}))},
+            # G-76: what a new local kernel's Cells can reach.
+            "kernel_network": {
+                "state": _v_enum(frozenset({"open", "proxy", "none"})),
+                "reason": _v_enum(_KERNEL_NETWORK_REASONS),
+            },
             "secret_store": {
                 "mode": _v_enum(
                     frozenset({"auto", "keychain", "env", "plaintext", "invalid"})
@@ -767,6 +785,7 @@ def passive_security_posture(cfg: Any) -> dict:
     report["resolved"] = {
         "kernel_sandbox": _resolved_sandbox(),
         "egress": _resolved_egress(),
+        "kernel_network": _resolved_kernel_network(),
         "secret_store": _resolved_secret_store(cfg),
     }
     return report
@@ -813,6 +832,23 @@ def _resolved_egress() -> dict[str, str]:
     from openai4s.egress import egress_mode
 
     return {"mode": egress_mode()}
+
+
+def _resolved_kernel_network() -> dict[str, str]:
+    """G-76: whether Cells get allowlisted HTTP(S) through the egress proxy.
+
+    Configuration only, like ``_resolved_sandbox``: ``proxy`` (macOS
+    Seatbelt, single-user, egress mode not off), ``none`` with the reason
+    (Linux bubblewrap, team mode, egress off, network disabled) or ``open``
+    (no enforced sandbox, or raw network allowed). A running kernel's
+    measured answer is its sandbox status's ``egress_proxy``.
+    """
+    from openai4s.security.egress_proxy import expected_cell_network
+
+    try:
+        return dict(expected_cell_network())
+    except Exception:  # noqa: BLE001 - a passive read never fails the page
+        return {"state": "none", "reason": "unsupported_backend"}
 
 
 def _resolved_secret_store(cfg: Any) -> dict[str, Any]:
