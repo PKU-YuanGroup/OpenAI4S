@@ -1355,6 +1355,9 @@ class LocalActionExecutor:
     # A running cell's stdout as it arrives (`LiveCellOutput`), set by
     # `openai4s run`. None executes cells exactly as before.
     live_output: LiveCellOutput | None = None
+    # G-70: a delegated child's circuit owes one corrective note before the
+    # error and malformed rules stop it. False keeps a root run unchanged.
+    corrective_grace: bool = False
 
     def policy_tools(self, messages: Sequence[Mapping[str, Any]]) -> tuple[Any, ...]:
         """Expose this executor's current native declarations to RL samplers."""
@@ -1382,16 +1385,17 @@ class LocalActionExecutor:
         store = getattr(ledger, "store", None) if ledger is not None else None
         root = getattr(ledger, "root_frame_id", None) if ledger is not None else None
         if store is None or not str(root or "").strip():
-            attach_progress_circuit(state, ProgressCircuit())
-            return
-        try:
-            circuit = restore_progress_circuit(
-                store,
-                str(root),
-                branch_id=getattr(ledger, "branch_id", None),
-            )
-        except Exception:  # noqa: BLE001 — missing ledger APIs must not break a run
             circuit = ProgressCircuit()
+        else:
+            try:
+                circuit = restore_progress_circuit(
+                    store,
+                    str(root),
+                    branch_id=getattr(ledger, "branch_id", None),
+                )
+            except Exception:  # noqa: BLE001 — missing ledger APIs must not break a run
+                circuit = ProgressCircuit()
+        circuit.corrective_grace = bool(self.corrective_grace)
         attach_progress_circuit(state, circuit)
 
     def execute(

@@ -1719,6 +1719,9 @@ class DelegationRunner:
                 # the child frame, so artifact environment provenance resolves
                 # the child's real interpreter instead of assuming the daemon.
                 generations=self.store,
+                # G-70: the first turn says what is already in the working
+                # directory, so the child does not probe for it.
+                first_turn_note=workspace_manifest(child_workspace).strip(),
             )
             if trajectory_recorder is not None:
                 agent_kwargs.update(
@@ -3022,6 +3025,86 @@ def _structured_brief(spec: Mapping[str, Any]) -> str | None:
         if sections[key]
     )
     return (persona + body).strip()
+
+
+#: G-70: how much of the working directory a child's first message lists.
+MANIFEST_MAX_ENTRIES = 40
+MANIFEST_MAX_DEPTH = 3
+#: Entries looked at before the listing stops counting.
+MANIFEST_SCAN_LIMIT = 2000
+_MANIFEST_SKIP_DIRS = frozenset(
+    {"__pycache__", ".ipynb_checkpoints", "node_modules", ".venv"}
+)
+
+
+def _human_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{int(value)} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{size} B"
+
+
+def workspace_manifest(directory: str | os.PathLike[str] | None) -> str:
+    """A capped listing of a child's working directory for its first message.
+
+    A recorded child spent its first turns reading `.` and then a file it had
+    not produced yet, and was stopped by the no-progress circuit. The listing
+    says what exists (relative paths and sizes; hidden and cache directories
+    skipped; at most ``MANIFEST_MAX_ENTRIES``) and, when nothing does, that
+    the directory is empty. ``""`` when there is no directory to describe.
+    """
+    if directory is None:
+        return ""
+    root = Path(directory)
+    if not root.is_dir():
+        return ""
+    entries: list[tuple[str, int]] = []
+    seen = 0
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack and seen <= MANIFEST_SCAN_LIMIT:
+        current, depth = stack.pop()
+        try:
+            children = sorted(os.scandir(current), key=lambda item: item.name)
+        except OSError:
+            continue
+        for item in children:
+            if item.name.startswith(".") or item.name in _MANIFEST_SKIP_DIRS:
+                continue
+            seen += 1
+            if seen > MANIFEST_SCAN_LIMIT:
+                break
+            try:
+                if item.is_dir(follow_symlinks=False):
+                    if depth + 1 < MANIFEST_MAX_DEPTH:
+                        stack.append((Path(item.path), depth + 1))
+                    continue
+                if not item.is_file(follow_symlinks=False):
+                    continue
+                size = item.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+            entries.append((Path(item.path).relative_to(root).as_posix(), size))
+    if not entries:
+        return (
+            "\n\n## Working directory\n"
+            "The working directory is empty: no inputs and no earlier outputs. "
+            "Create what you need by running code; do not try to read files "
+            "that do not exist yet."
+        )
+    entries.sort()
+    shown = entries[:MANIFEST_MAX_ENTRIES]
+    more = len(entries) - len(shown)
+    lines = [f"- {path} ({_human_size(size)})" for path, size in shown]
+    if more > 0 or seen > MANIFEST_SCAN_LIMIT:
+        lines.append(f"- … and more not listed ({max(more, 1)}+ files)")
+    return (
+        "\n\n## Working directory\n"
+        "Files already here (paths relative to the working directory). Anything "
+        "not listed does not exist until you or a cell write it, so do not "
+        "read an output before you have produced it:\n" + "\n".join(lines)
+    )
 
 
 def _spec_to_task(spec: dict[str, Any]) -> str:

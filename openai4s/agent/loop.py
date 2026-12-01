@@ -395,6 +395,9 @@ class Agent:
     allow_delegate: bool = True
     frame_id: str | None = None  # this agent's frame in the store
     delegate_depth: int = 0  # 0 = root; children carry depth+1
+    # G-70: text appended to the first user message (a delegated child's
+    # working-directory listing). Empty leaves the message as it was.
+    first_turn_note: str = ""
     # Optional run-control seams used by delegated Agents. Standalone callers
     # leave both unset and retain the exact historical behavior.
     cancellation: object | None = field(default=None, repr=False)
@@ -1098,6 +1101,9 @@ class Agent:
         suggestion = skill_suggestion_note(self._skill_loader, task)
         if suggestion:
             fragment = (fragment + "\n\n" + suggestion) if fragment else suggestion
+        if self.first_turn_note:
+            note = self.first_turn_note
+            fragment = (fragment + "\n\n" + note) if fragment else note
         messages: list[dict] = [
             {"role": "system", "content": self._system_prompt()},
             {
@@ -1294,6 +1300,7 @@ class Agent:
                         ),
                         generation_recorder=self._generation_recorder,
                         live_output=self.live_output,
+                        corrective_grace=self.delegate_depth > 0,
                     ),
                     context_policy=context_policy,
                     event_sink=event_sink,
