@@ -6,7 +6,7 @@ OpenAI4S 以 git 子模块形式固定的源码树。它们不在 `openai4s` whe
 
 | 条目 | 说明 |
 | --- | --- |
-| [`OpenMHS`](OpenMHS) | [OpenMHS](https://mhs.openai4s.org)，开源的 Model Hardware Standard：SDK（`MHS/sdk/src`，导入名 `mhs`）、OpenAI4S 参考宿主（`integration/openai4s`，导入名 `openai4s_mhs`）和设备市场（`MHS/drivers`：799 台设备，315 台硬件设备跑在 fake 后端上，484 个仿真，其中 210 个带有真实上游模拟器的记录）。固定在提交 `9de2ec9e4b09ed035102c63717abdf3c19a99e02`，即本版本 OpenAI4S 测试过的提交。`openai4s/mhs_lab/openmhs.py` 会自动找到它，无需设置 `PYTHONPATH`。 |
+| [`OpenMHS`](OpenMHS) | [OpenMHS](https://mhs.openai4s.org)，开源的 Model Hardware Standard：SDK（`MHS/sdk/src`，导入名 `mhs`）、OpenAI4S 参考宿主（`integration/openai4s`，导入名 `openai4s_mhs`）和设备市场（`MHS/drivers`：799 台设备，315 台硬件设备跑在 fake 后端上，484 个仿真，其中 211 个带有真实上游模拟器的记录）。固定在提交 `cee7e0bd8c78fde258486adaae60dd9f2b43929e`，即本版本 OpenAI4S 测试过的提交。`openai4s/mhs_lab/openmhs.py` 会自动找到它，无需设置 `PYTHONPATH`。 |
 
 用 `git clone --recursive` 获取；已有检出可运行 `git submodule update --init third_party/OpenMHS`。没有子模块的安装运行
 `openai4s lab setup`，它会把同一个提交克隆到 `~/.openai4s/openmhs`。详见 [docs/openmhs_zh.md](../docs/openmhs_zh.md)。
