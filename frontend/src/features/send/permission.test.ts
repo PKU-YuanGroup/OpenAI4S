@@ -797,3 +797,44 @@ describe("G-92: the card body is the command and one plain sentence", () => {
     expect(card().card.querySelectorAll(".perm-more")).toHaveLength(0);
   });
 });
+
+describe("G-89: the domain card shows the agent's reason, marked as the agent's", () => {
+  const networkCard = {
+    decision_id: "d-g89",
+    frame_id: "f-1",
+    tool: "request_network_access",
+    title: "Requesting network access to eutils.ncbi.nlm.nih.gov",
+    target: "eutils.ncbi.nlm.nih.gov",
+    input: {
+      domain: "eutils.ncbi.nlm.nih.gov",
+      reason: "Fetch the GEO series   metadata\nfor GSE12345.",
+    },
+  };
+
+  it("renders the reason quoted, then who supplied it", () => {
+    renderPermissionCard(networkCard);
+    const node = card().card;
+    expect(node.querySelector(".perm-detail")!.textContent).toBe("eutils.ncbi.nlm.nih.gov");
+    const lines = node.querySelectorAll(".perm-ctx").map((l) => l.textContent);
+    expect(lines).toEqual([
+      "“Fetch the GEO series metadata for GSE12345.”",
+      "Reason supplied by the agent, not checked by OpenAI4S.",
+    ]);
+  });
+
+  it("says it in Chinese, and bounds a long reason", async () => {
+    const { permContext } = await import("./permission");
+    await setLang("zh");
+    const long = "x".repeat(2000);
+    const lines = permContext({ ...networkCard, input: { domain: "a.org", reason: long } }).lines;
+    expect(lines[0]!.length).toBeLessThan(700);
+    expect(lines[0]!.endsWith("…”")).toBe(true);
+    expect(lines[1]).toBe("以上理由由智能体提供，OpenAI4S 未核实。");
+  });
+
+  it("no reason, no attribution line", async () => {
+    const { permContext } = await import("./permission");
+    expect(permContext({ ...networkCard, input: { domain: "a.org", reason: "   " } }).lines).toEqual([]);
+    expect(permContext({ ...networkCard, input: { domain: "a.org" } }).lines).toEqual([]);
+  });
+});

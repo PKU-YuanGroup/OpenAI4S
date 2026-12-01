@@ -218,6 +218,8 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     subAgentNamed: "Asked by the sub-agent {0}",
     envReason: "The agent's reason: {0}",
     details: "Details",
+    networkReason: "“{0}”",
+    agentSupplied: "Reason supplied by the agent, not checked by OpenAI4S.",
   },
   zh: {
     downloadTo: "保存到工作区：{0}",
@@ -242,6 +244,8 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     subAgentNamed: "发起请求的子智能体：{0}",
     envReason: "智能体给出的原因：{0}",
     details: "详情",
+    networkReason: "“{0}”",
+    agentSupplied: "以上理由由智能体提供，OpenAI4S 未核实。",
   },
 };
 
@@ -298,6 +302,14 @@ export function permContext(m: PermEvent): {
     }
     lines.push(ctx("installKeep"));
     lines.push(ctx("installOnce"));
+  } else if (m.tool === "request_network_access") {
+    // G-89: the reason the agent gave for reaching this domain, quoted and
+    // marked as the agent's own words: it is model text, not a verified fact.
+    const reason = String(inp.reason || "").trim().replace(/\s+/g, " ");
+    if (reason) {
+      lines.push(ctx("networkReason", reason.length > 600 ? reason.slice(0, 600) + "…" : reason));
+      lines.push(ctx("agentSupplied"));
+    }
   } else if (m.tool === "env_use") {
     // SCI-21: the reason the model gave for the switch, in its own words.
     const reason = String(inp.reason || "").trim();
