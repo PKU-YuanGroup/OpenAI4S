@@ -19,7 +19,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`Customize.tsx`](Customize.tsx) | `#cust` 外壳、tablist、Esc / 背景关闭，以及 tab 内容下方的状态行：重复显示上一个操作报告的结果（`customizeNotice`；单靠 `hint()` 只会写到输入框下方，被弹窗挡住）。 |
 | [`Customize.test.tsx`](Customize.test.tsx) | 在输入框里拖选文字、到 Customize 或嵌套编辑器的遮罩上才松开，弹窗保持打开；在遮罩上按下仍会关闭。加载状态变化或嵌套编辑器开关不会让模态重新渲染；Skills 与 Memory tab 只在项目变化时重新渲染，不随每次会话列表更新重新渲染。 |
 | [`NotebookReplSetting.tsx`](NotebookReplSetting.tsx) | 「通用」页上的「Notebook 手动单元」开关（`GET`/`PUT /notebook/settings`）：默认关闭；`OPENAI4S_NOTEBOOK_REPL` 强制开启时、或团队模式下非管理员时锁定；改动后让已打开的 Notebook 重新读取。 |
-| [`GeneralTab.tsx`](GeneralTab.tsx) | 主题、布局、语言、实验室标签和 Notebook 手动单元开关；不向服务端读取任何东西。模型 key 在「模型」页，更新和诊断在「诊断与更新」页，语义判断层在「实验功能」页（M-22）。选主题、布局或语言只在原处更新对应的分段控件；语言控件还提供「跟随系统」（按浏览器语言顺序），在用户选定语言之前显示的就是它。 `LabTabSetting` 显示或隐藏实验室标签。 Notebook 开关放在「这台服务器」分组下，并写明它对所有窗口和用户生效（SYNC-27）。 |
+| [`GeneralTab.tsx`](GeneralTab.tsx) | 主题、布局、语言、实验室标签和 Notebook 手动单元开关；不向服务端读取任何东西。模型 key 在「模型」页，更新和诊断在「诊断与更新」页，语义判断层在「实验功能」页（M-22）。选主题、布局或语言只在原处更新对应的分段控件；语言控件还提供「跟随系统」（按浏览器语言顺序），在用户选定语言之前显示的就是它。 `LabTabSetting` 显示或隐藏实验室标签。 Notebook 开关放在「这台服务器」分组下，并写明它对所有窗口和用户生效（SYNC-27）。 G-42：`NotificationSettings`，三个开关（系统通知、提示音、标签页图标角标）；系统通知只在点击开关时向浏览器请求权限，被拒绝时会说明。 |
 | [`GeneralTab.test.tsx`](GeneralTab.test.tsx) | 选主题或布局只移动它自己的分段控件，不重新挂载，也不读取任何东西；「通用」页没有更新、实验功能或诊断区块；语言控件提供「跟随系统」，未保存选择时显示它，并把每次选择交给 `setLang`。 |
 | [`UpdateCheck.tsx`](UpdateCheck.tsx) | U2「版本与更新」一行（附录 B.2）：挂载只读本地 `GET /updates/status`；「检查更新」发 `{refresh:false}`、「强制重新检查」发 `{refresh:true}`。显示运行/最新版本、安装渠道、缓存年龄、检查时间、两词信任摘要（作者身份始终「未验证」），`unknown` 时显示原因码与上次已知答案及时间；只有 `up_to_date` 才显示「已是最新版本」。渠道的 refusal 命令仅作可复制文本、绝不执行——无下载、安装、重启、一键升级或轮询。 |
 | [`UpdateCheck.test.tsx`](UpdateCheck.test.tsx) | Vitest（HTTP 替身）：挂载只发一次本地 GET、无 POST；两个按钮分别恰发一次 `{refresh:false}` / `{refresh:true}`；双击只发一次 POST；429 显示有界等待；`unknown` 显示原因与上次答案；`admin_only` 拒绝后隐藏按钮；畸形载荷降级为「无法读取」；refusal 命令可复制且不存在安装/下载/重启动作；卸载后到达的答复被丢弃。 |
@@ -41,6 +41,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`memory-tab.css`](memory-tab.css) | 记忆页的功能内样式（VM 车道）：搜索框和页面内的“全部清空”确认（G-125）。 |
 | [`specialists-tab.css`](specialists-tab.css) | 专家页的功能内样式（VM 车道）：内置角色的“详情”折叠块（G-127），可用键盘访问，带可见焦点框。 |
 | [`NetworkSettings.test.tsx`](NetworkSettings.test.tsx) | G-26：三个输入框及其已存值、标签和优先的服务器变量；一次 PUT 发送去掉首尾空白的值；带凭据的地址得到“凭据该放哪里”的提示；团队成员只读；响应里没有 `install` 时按空值处理。G-96：联系邮箱输入框旁写明发送范围，保存去掉首尾空白的地址，团队成员只读。G-87：读取分类及其主机；一个开关只写自己的分类；团队成员锁定；`ask` 模式有名称和说明。G-86：每种模式只说一句话，其余放在默认折叠的 `LearnMore` 里。 |
+| [`NotificationSettings.test.tsx`](NotificationSettings.test.tsx) | G-42：设置 -> 通用里有三个带标签的通知开关，点击时各自调用对应的设置函数。 |
 | [`PermissionsTab.tsx`](PermissionsTab.tsx) | 按作用域的审批规则。没有打开会话时读取 `GET /permissions`，只列出全局规则。每条规则写明工具的用途，标题下的摘要从全局规则读出。规则的决定是乐观更新，服务端拒绝时回到原值。团队成员看到全局规则被锁定、「恢复默认」不可用，并各自写明原因。PERM-3：每个作用域的规则按类别（读文件、写文件、联网、装包与环境……）分成可折叠的组，组标题写明这些规则的实际效果（全部允许 / 需要批准 / 全部拒绝 / 混合），工具名和模式在组内。PERM-1：装包规则不能设为允许，添加规则的表单会说明原因。 |
 | [`SearchEngines.tsx`](SearchEngines.tsx) | 「网络」页的搜索引擎顺序：豆包固定置顶，备用引擎可拖动或用箭头排序、可开关，并可保存或移除 Tavily / You.com / SpecStream key（与关闭开关一样，移除不能让可用引擎归零）；`readOnly` 时只显示列表，没有 key 输入框，也不能修改。 |
 | [`PermissionsTab.test.tsx`](PermissionsTab.test.tsx) | 服务端接受的决定保持显示；被拒绝的决定回到规则原来的值（会触发重新渲染，下拉框随之复位）。没有会话时读取并列出全局规则及其说明和摘要；有会话时列出三个作用域。 |
