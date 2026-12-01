@@ -36,6 +36,7 @@ import { ProvisionPanel } from "../onboarding/ProvisionPanel";
 import { ot } from "../../features/onboarding/copy";
 import { ActionStatus, CustRow, Hdr, InfoRow, type ActionNote } from "./ui";
 import { ProviderCredentials } from "./ProviderCredentials";
+import { ClusterProfilesForm } from "./ClusterProfilesForm";
 
 /** The read-only check `POST /compute/remote` runs (gateway `_probe_remote_gpu`). */
 export function remoteProbeCommand(alias: string): string {
@@ -58,7 +59,7 @@ const computeCopy = copyLookup({
     "compute.otherTitle": "其他远程算力",
     "compute.nim":
       "NVIDIA NIM：智能体可以把作业发到 NVIDIA 托管的 NIM 服务，或本机 GPU 上的 NIM 容器。需要 Docker 和下面的密钥（托管用 NVIDIA_API_KEY，容器用 NGC_API_KEY）；密钥保存在凭据存储里，守护进程环境变量中已设置的优先。",
-    "compute.slurm": "Slurm 集群：用 `openai4s cluster` 命令提交并跟踪批处理作业（submit、list、cancel、logs）。",
+    "compute.slurm": "Slurm 集群：在下面编辑集群配置；用 `openai4s cluster` 命令提交并跟踪批处理作业（submit、list、cancel、logs）。",
     "compute.guide": "算力文档（docs/compute.md）",
     // SCI-19: what Add does before it is clicked.
     "remote.desc": "把 ~/.ssh/config 里的主机用作远程 GPU 算力。在检查之前，OpenAI4S 并不知道哪台主机有 GPU。",
@@ -84,7 +85,7 @@ const computeCopy = copyLookup({
     "compute.nim":
       "NVIDIA NIM: the agent can send jobs to NVIDIA's hosted NIM service or to a NIM container on a local GPU. It needs Docker and a key below (NVIDIA_API_KEY for hosted, NGC_API_KEY for containers); keys are kept in the credential store, and one set in the daemon's environment wins.",
     "compute.slurm":
-      "Slurm clusters: submit and follow batch jobs with the `openai4s cluster` command (submit, list, cancel, logs).",
+      "Slurm clusters: edit the cluster profiles below; submit and follow batch jobs with the `openai4s cluster` command (submit, list, cancel, logs).",
     "compute.guide": "Compute guide (docs/compute.md)",
     // SCI-19: what Add does before it is clicked.
     "remote.desc":
@@ -533,6 +534,8 @@ export function ComputeTab() {
               {/* G-82: the NIM keys, saved through the credentials broker. */}
               <ProviderCredentials provider="nvidia" />
               <span class="rt-line">{computeCopy("compute.slurm")}</span>
+              {/* G-83: the profiles in cluster.toml, as a form. */}
+              <ClusterProfilesForm />
               <a class="rt-line" href={COMPUTE_GUIDE_URL} target="_blank" rel="noopener noreferrer">
                 {computeCopy("compute.guide")}
               </a>

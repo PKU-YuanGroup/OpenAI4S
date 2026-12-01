@@ -111,6 +111,7 @@ from openai4s.server import (
     artifact_workbench_routes,
     attention_routes,
     auto_mode_routes,
+    cluster_config_routes,
     compute_credentials_routes,
     compute_session_routes,
     compute_tasks,
@@ -17908,6 +17909,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # Settings -> Compute: a provider's saved credentials (G-82).
             if compute_credentials_routes.handle(self, method, sub, store, cfg):
+                return
+            # Settings -> Compute: the cluster profiles form (G-83).
+            if cluster_config_routes.handle(self, method, sub, runner, cfg):
                 return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return
