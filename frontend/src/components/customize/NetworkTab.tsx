@@ -16,6 +16,7 @@ import { DoubaoSearchCard } from "./vendors/doubao";
 import { OllamaWebCard } from "./vendors/ollama";
 import { SearchEngines } from "./SearchEngines";
 import {
+  ContactEmailSetting,
   EgressModeSetting,
   InstallSourcesSetting,
   readNetworkSettings,
@@ -203,6 +204,11 @@ export function NetworkTab() {
       />
       <InstallSourcesSetting
         state={settings ? settings.install : null}
+        readOnly={readOnly}
+        onSaved={setSettings}
+      />
+      <ContactEmailSetting
+        state={settings ? settings.contact : null}
         readOnly={readOnly}
         onSaved={setSettings}
       />

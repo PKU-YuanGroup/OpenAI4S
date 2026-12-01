@@ -149,6 +149,13 @@ inside the sandbox.
 | **Data-dir permissions** | always on | the data dir is `0700` and the database (plus any `-wal`/`-shm`) is `0600`; POSIX only — Windows needs an ACL, and the posture reports `supported: false` there rather than claiming a boundary |
 | **Browser response headers** | always on | the app shell permits only external same-origin scripts; the exact vendored Ketcher editor document additionally needs `unsafe-eval` for its upstream runtime. App-origin Artifact bytes remain script-free. Executable HTML previews require a scoped grant on the other loopback origin, with a response-level sandbox and closed fetch directives. `nosniff`, framing policy, and `Referrer-Policy` apply at the response boundary. `Permissions-Policy` denies camera, geolocation and microphone everywhere except one directive: the workbench document itself (the shell at `/` and its deep links) gets `microphone=(self)` so composer voice input can ask for the microphone; satellite pages, previews, the sandbox origin and the API keep `microphone=()`; see the preview limitations below |
 
+An optional contact email (Settings → Network) is added on the wire only to
+requests whose HTTPS host and path are NCBI E-utilities (`email`, `tool`),
+Crossref or OpenAlex (`mailto`) and Europe PMC REST (`email`), matched exactly
+(`network_prefs.CONTACT_RECIPIENTS`): a look-alike or child host, another path,
+plain HTTP or another port gets nothing. It is removed from the final URL and
+from a failure's message before either reaches the transcript.
+
 `web_fetch` rejects loopback and private-network targets by default to reduce
 SSRF risk. `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
 override (useful for testing a service on `127.0.0.1`); it does not weaken the

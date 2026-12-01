@@ -34,6 +34,12 @@ export const netT = copyLookup({
     "install.credentials": "带用户名或密码的地址不会保存在这里；凭据请放进密钥存储或服务器的环境变量。",
     "install.saved": "代理与镜像已保存",
     "install.failed": "没有保存：{0}",
+    "contact.name": "联系邮箱（可选）",
+    "contact.desc":
+      "只在智能体查询 NCBI E-utilities（email 与 tool 参数）、Crossref 和 OpenAlex（mailto 参数）以及 Europe PMC（email 参数）时随请求发送，这些服务用它联系调用方；绝不发往其他任何地方，也不会出现在对话里。",
+    "contact.ph": "name@example.org",
+    "contact.saved": "联系邮箱已保存",
+    "contact.cleared": "联系邮箱已清除",
   },
   en: {
     "egress.name": "Outbound allowlist",
@@ -59,6 +65,12 @@ export const netT = copyLookup({
       "A URL with a user name or password is not saved here; keep credentials in the secret store or the server's environment.",
     "install.saved": "Proxy and mirrors saved",
     "install.failed": "Not saved: {0}",
+    "contact.name": "Contact email (optional)",
+    "contact.desc":
+      "Sent only with the agent's requests to NCBI E-utilities (email and tool parameters), Crossref and OpenAlex (mailto parameter) and Europe PMC (email parameter), which use it to reach the caller. Never sent anywhere else, and never shown in the conversation.",
+    "contact.ph": "name@example.org",
+    "contact.saved": "Contact email saved",
+    "contact.cleared": "Contact email cleared",
   },
 });
 
@@ -80,8 +92,11 @@ export type InstallState = {
   envOverrides: Partial<Record<InstallField, string>>;
 };
 
+/** G-96: the contact email and the hosts it is sent to. */
+export type ContactState = { email: string; recipients: string[] };
+
 /** The whole `GET /network/settings` body, as the page uses it. */
-export type NetworkSettings = { egress: EgressState; install: InstallState };
+export type NetworkSettings = { egress: EgressState; install: InstallState; contact: ContactState };
 
 function readInstall(raw: unknown): InstallState {
   const rec = asRecord(raw);
@@ -109,6 +124,10 @@ export function readNetworkSettings(body: unknown): NetworkSettings | null {
       modes: modes.length ? modes : ["off", "allowlist"],
     },
     install: readInstall(asRecord(body).install),
+    contact: {
+      email: asString(asRecord(asRecord(body).contact).email),
+      recipients: asList(asRecord(asRecord(body).contact).recipients).map((host) => String(host)),
+    },
   };
 }
 
@@ -296,6 +315,82 @@ export function InstallSourcesSetting({
             </button>
           </div>
         )}
+        <ActionStatus note={note} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * G-96: an optional contact email for the scholarly APIs that ask for one.
+ * The field says exactly which services receive it and that nothing else does.
+ */
+export function ContactEmailSetting({
+  state,
+  readOnly,
+  onSaved,
+}: {
+  state: ContactState | null;
+  readOnly: boolean;
+  onSaved: (next: NetworkSettings) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<ActionNote>(null);
+  if (!state) return null;
+  const value = draft ?? state.email;
+  const save = async (): Promise<void> => {
+    if (readOnly || busy) return;
+    setBusy(true);
+    try {
+      const next = await putSettings({ contact_email: value.trim() });
+      setDraft(null);
+      onSaved(next);
+      setNote({ text: netT(next.contact.email ? "contact.saved" : "contact.cleared") });
+    } catch (error) {
+      setNote({ text: netT("install.failed", apiErrorText(error)), err: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="cust-row net-contact" data-network-contact="">
+      <div class="info">
+        <label class="nm" for="network-contact-email">
+          {netT("contact.name")}
+        </label>
+        <div class="ds">{netT("contact.desc")}</div>
+        <div class="datapro-input-row">
+          <input
+            id="network-contact-email"
+            class="cust-input"
+            type="email"
+            autocomplete="email"
+            spellcheck={false}
+            disabled={readOnly || busy}
+            value={value}
+            placeholder={netT("contact.ph")}
+            onInput={(event) => setDraft((event.target as HTMLInputElement).value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void save();
+              }
+            }}
+          />
+          {readOnly ? null : (
+            <button
+              type="button"
+              class="solid-btn small"
+              data-action="network-contact-save"
+              disabled={busy}
+              onClick={() => void save()}
+            >
+              {t(busy ? "common.saving" : "common.save")}
+            </button>
+          )}
+        </div>
+        {readOnly ? <div class="ds">{roleT("role.adminOnly")}</div> : null}
         <ActionStatus note={note} />
       </div>
     </div>

@@ -425,9 +425,45 @@ def _open_http_response(
 ) -> Iterator[tuple[Any, str, str]]:
     """Open one guarded response and keep it live for the caller to consume.
 
+    G-96: a scholarly API that asks for a contact address (NCBI E-utilities,
+    Crossref, OpenAlex, Europe PMC) gets the one saved on Settings -> Network,
+    added on the wire only. The final URL handed back and a failure's message
+    never carry it, since both reach the transcript and the model provider.
+    """
+    from openai4s import network_prefs
+
+    contact = network_prefs.contact_email()
+    try:
+        with _open_guarded_response(
+            url,
+            timeout=timeout,
+            headers=headers,
+            method=method,
+            _max_redirects=_max_redirects,
+            _contact=contact,
+        ) as opened:
+            yield opened
+    except Exception as exc:
+        network_prefs.scrub_exception(exc, contact)
+        raise
+
+
+@contextlib.contextmanager
+def _open_guarded_response(
+    url: str,
+    *,
+    timeout: float = 30.0,
+    headers: dict | None = None,
+    method: str = "GET",
+    _max_redirects: int = 5,
+    _contact: str = "",
+) -> Iterator[tuple[Any, str, str]]:
+    """Open one guarded response and keep it live for the caller to consume.
+
     Redirects are followed manually so the SSRF and egress guards apply to every
     hop. The response is always closed when the caller finishes or raises.
     """
+    from openai4s.network_prefs import strip_contact, with_contact
 
     _require_network()
     method = str(method or "GET").upper()
@@ -456,7 +492,7 @@ def _open_http_response(
         if requests is not None:
             response = requests.request(
                 method,
-                cur,
+                with_contact(cur, _contact),
                 headers=hdrs,
                 timeout=timeout,
                 allow_redirects=False,
@@ -478,13 +514,15 @@ def _open_http_response(
                     raise RuntimeError(f"HTTP request failed with status {status_code}")
                 yield (
                     response.raw,
-                    response.url,
+                    strip_contact(response.url, _contact),
                     response.headers.get("Content-Type", ""),
                 )
                 return
             finally:
                 response.close()
-        req = urllib.request.Request(cur, headers=hdrs, method=method)
+        req = urllib.request.Request(
+            with_contact(cur, _contact), headers=hdrs, method=method
+        )
         try:
             # NOT `urlopen`. The stdlib opener follows redirects internally, so
             # every hop would not pass through the guards above.
@@ -513,7 +551,7 @@ def _open_http_response(
         with response:
             yield (
                 response,
-                response.geturl(),
+                strip_contact(response.geturl(), _contact),
                 response.headers.get("Content-Type", ""),
             )
             return

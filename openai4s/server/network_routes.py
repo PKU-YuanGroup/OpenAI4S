@@ -15,6 +15,9 @@ fields its body names and answers with the same object as the GET.
   reported under ``install`` with ``env_overrides`` naming a server variable
   that wins over a stored value. A URL with credentials is
   ``400 credentials_in_url``; any other bad URL ``400 invalid_network_url``.
+* ``contact_email`` (G-96): sent only to the scholarly APIs that ask for one
+  (``network_prefs.CONTACT_RECIPIENTS``), reported under ``contact`` with that
+  host list; an address that is not one is ``400 invalid_contact_email``.
 
 A PUT validates every field it names before it writes any. Writes are
 instance-wide, so in team mode they are an administrator's
@@ -47,6 +50,7 @@ def settings_body(store: Any) -> dict[str, Any]:
     return {
         "egress": egress.egress_mode_state(),
         "install": network_prefs.state(store),
+        "contact": network_prefs.contact_state(store),
     }
 
 

@@ -26,6 +26,7 @@ the page says which ones do. The values are read through the Store
 from __future__ import annotations
 
 import os
+import re
 import urllib.parse
 from collections.abc import Mapping
 from typing import Any
@@ -136,11 +137,14 @@ def read(store: Any = None) -> dict[str, str]:
 def validate(body: Mapping[str, Any]) -> dict[str, str]:
     """Setting key -> value for every field ``body`` names; raises on the first bad one."""
 
-    return {
+    staged = {
         key: validate_url(field, body.get(field))
         for field, key in URL_FIELDS.items()
         if field in body
     }
+    if "contact_email" in body:
+        staged[CONTACT_EMAIL] = validate_email(body.get("contact_email"))
+    return staged
 
 
 def save(store: Any, staged: Mapping[str, str]) -> None:
@@ -200,17 +204,197 @@ def state(store: Any = None) -> dict[str, Any]:
     return {**read(store), "env_overrides": env_overrides_in_effect()}
 
 
+# --------------------------------------------------------------------------- #
+#  G-96: a contact email for the scholarly APIs that ask for one
+# --------------------------------------------------------------------------- #
+CONTACT_EMAIL = "network_contact_email"
+#: The ``tool`` name NCBI E-utilities asks to be sent beside ``email``.
+CONTACT_TOOL = "openai4s"
+
+_EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+
+#: The only destinations the contact email is ever sent to: exact host, a path
+#: prefix, and the query parameters that carry it. HTTPS on the default port
+#: only; a look-alike or child host, another path or plain HTTP gets nothing.
+CONTACT_RECIPIENTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    # NCBI E-utilities: `email` and `tool` identify the caller to NCBI.
+    ("eutils.ncbi.nlm.nih.gov", "/entrez/eutils/", ("email", "tool")),
+    # Crossref and OpenAlex: `mailto` admits the request to the polite pool.
+    ("api.crossref.org", "/", ("mailto",)),
+    ("api.openalex.org", "/", ("mailto",)),
+    # Europe PMC REST: an optional `email` it may use about problems.
+    ("www.ebi.ac.uk", "/europepmc/webservices/rest/", ("email",)),
+)
+
+_CONTACT_PLACEHOLDER = "<contact email>"
+
+
+def validate_email(value: Any) -> str:
+    """The contact email to store (``""`` clears), or raise."""
+
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise NetworkPrefError(
+            "contact_email", "must be a string", "invalid_contact_email"
+        )
+    text = value.strip()
+    if not text:
+        return ""
+    if len(text) > 254 or not _EMAIL_RE.match(text):
+        raise NetworkPrefError(
+            "contact_email",
+            "must be one email address, such as name@example.org",
+            "invalid_contact_email",
+        )
+    return text
+
+
+def contact_state(store: Any = None) -> dict[str, Any]:
+    """What the Network page shows: the address and exactly where it goes."""
+
+    return {
+        "email": contact_email(store),
+        "recipients": [host for host, _path, _names in CONTACT_RECIPIENTS],
+    }
+
+
+def contact_email(store: Any = None) -> str:
+    """The stored contact email, or ``""`` when none is set or it is unusable."""
+
+    st = _store(store)
+    if st is None:
+        return ""
+    try:
+        raw = st.get_setting(CONTACT_EMAIL, None)
+    except Exception:  # noqa: BLE001 - an unreadable setting is no setting
+        return ""
+    try:
+        return validate_email(raw)
+    except NetworkPrefError:
+        return ""
+
+
+def _recipient(url: str) -> tuple[str, ...]:
+    """The parameter names ``url`` takes the contact email in, or ``()``."""
+
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return ()
+    if parts.scheme.lower() != "https" or port not in (None, 443):
+        return ()
+    if parts.username is not None or parts.password is not None:
+        return ()
+    for recipient_host, path_prefix, names in CONTACT_RECIPIENTS:
+        if host == recipient_host and parts.path.startswith(path_prefix):
+            return names
+    return ()
+
+
+def _contact_pairs(names: tuple[str, ...], email: str) -> list[tuple[str, str]]:
+    return [(name, CONTACT_TOOL if name == "tool" else email) for name in names]
+
+
+def with_contact(url: str, email: str | None = None) -> str:
+    """``url`` with the contact email added, for a recipient that asks for it.
+
+    Unchanged for every other URL, when no email is set, and for a parameter
+    the URL already names (the caller's own value stands).
+    """
+
+    if email is None:
+        email = contact_email()
+    if not email:
+        return url
+    names = _recipient(url)
+    if not names:
+        return url
+    parts = urllib.parse.urlsplit(url)
+    present = {name for name, _ in urllib.parse.parse_qsl(parts.query, True)}
+    extra = [pair for pair in _contact_pairs(names, email) if pair[0] not in present]
+    if not extra:
+        return url
+    query = parts.query + ("&" if parts.query else "") + urllib.parse.urlencode(extra)
+    return urllib.parse.urlunsplit(parts._replace(query=query))
+
+
+def strip_contact(url: str, email: str | None) -> str:
+    """Remove what :func:`with_contact` added, so it never reaches a transcript."""
+
+    if not email or not url or email not in urllib.parse.unquote_plus(url):
+        return url
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url
+    added = set(_contact_pairs(("email", "mailto", "tool"), email))
+    kept = [
+        pair for pair in urllib.parse.parse_qsl(parts.query, True) if pair not in added
+    ]
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(kept)))
+
+
+def scrub_text(text: str, email: str | None) -> str:
+    """Replace the contact email (raw or URL-encoded) in ``text``."""
+
+    if not email or not text:
+        return text
+    for form in {email, urllib.parse.quote(email), urllib.parse.quote_plus(email)}:
+        text = text.replace(form, _CONTACT_PLACEHOLDER)
+    return text
+
+
+def scrub_exception(exc: BaseException, email: str | None) -> None:
+    """Rewrite an exception's string arguments so its message omits the email.
+
+    A failed request's message can quote the URL it was sent to (``requests``
+    names it), and that message becomes the agent's observation -- which goes
+    to the model provider. The exception keeps its type.
+    """
+
+    if not email:
+        return
+    try:
+        if email not in str(exc) and urllib.parse.quote(email) not in str(exc):
+            return
+    except Exception:  # noqa: BLE001 - an unprintable exception has nothing to scrub
+        return
+    try:
+        exc.args = tuple(
+            scrub_text(arg if isinstance(arg, str) else str(arg), email)
+            for arg in exc.args
+        )
+    except Exception:  # noqa: BLE001 - best effort; the type is what callers read
+        pass
+
+
 __all__ = [
     "CONDA_CHANNEL_ALIAS",
+    "CONTACT_EMAIL",
+    "CONTACT_RECIPIENTS",
     "CREDENTIALS_REFUSAL",
     "NetworkPrefError",
     "PROXY_URL",
     "PYPI_INDEX_URL",
     "URL_FIELDS",
+    "contact_email",
+    "contact_state",
     "env_overrides_in_effect",
     "install_env_overrides",
     "read",
+    "scrub_exception",
+    "scrub_text",
     "state",
+    "strip_contact",
     "update",
+    "validate_email",
     "validate_url",
+    "with_contact",
 ]

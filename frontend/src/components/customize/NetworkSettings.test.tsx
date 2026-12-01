@@ -35,7 +35,12 @@ vi.mock("../../features/customize/host", async (importOriginal) => ({
   hint: mocks.hint,
 }));
 
-import { InstallSourcesSetting, readNetworkSettings, type NetworkSettings } from "./NetworkSettings";
+import {
+  ContactEmailSetting,
+  InstallSourcesSetting,
+  readNetworkSettings,
+  type NetworkSettings,
+} from "./NetworkSettings";
 
 type Node = { type?: unknown; props?: Record<string, unknown> & { children?: unknown } };
 
@@ -177,5 +182,50 @@ describe("G-26: proxy and package mirrors", () => {
     expect(parsed.install.values).toEqual({ proxy_url: "", conda_channel_alias: "", pypi_index_url: "" });
     expect(parsed.install.envOverrides).toEqual({});
     expect(readNetworkSettings({})).toBeNull();
+  });
+});
+
+describe("G-96: contact email", () => {
+  const withContact = (email: string) =>
+    readNetworkSettings({ ...body({}), contact: { email, recipients: ["eutils.ncbi.nlm.nih.gov"] } })!;
+
+  function renderContact(state: NetworkSettings, readOnly = false): Node[] {
+    hookCursor = 0;
+    return walk(ContactEmailSetting({ state: state.contact, readOnly, onSaved: (next) => (saved = next) }));
+  }
+
+  it("says exactly where the address goes, next to the field", () => {
+    const tree = renderContact(withContact(""));
+    const page = tree.map((node) => text(node.props?.children)).join("\n");
+    expect(page).toContain(
+      "Sent only with the agent's requests to NCBI E-utilities (email and tool parameters), Crossref and OpenAlex (mailto parameter) and Europe PMC (email parameter)",
+    );
+    expect(page).toContain("Never sent anywhere else");
+    const input = tree.find((node) => node.type === "input")!;
+    expect(input.props!.type).toBe("email");
+    expect(tree.find((node) => node.type === "label")!.props!.for).toBe(input.props!.id);
+  });
+
+  it("saves the trimmed address", async () => {
+    mocks.fetch.mockImplementation(() =>
+      Promise.resolve(response({ ...body({}), contact: { email: "pi@example.org", recipients: [] } })),
+    );
+    let tree = renderContact(withContact(""));
+    (tree.find((node) => node.type === "input")!.props!.onInput as (e: unknown) => void)({
+      target: { value: " pi@example.org " },
+    });
+    tree = renderContact(withContact(""));
+    (tree.find((node) => node.props?.["data-action"] === "network-contact-save")!.props!.onClick as () => void)();
+    await settle();
+    expect(JSON.parse(String((mocks.fetch.mock.calls[0]![1] as RequestInit).body))).toEqual({
+      contact_email: "pi@example.org",
+    });
+    expect(saved!.contact.email).toBe("pi@example.org");
+  });
+
+  it("is read-only for a team member", () => {
+    const tree = renderContact(withContact("pi@example.org"), true);
+    expect(tree.find((node) => node.type === "input")!.props!.disabled).toBe(true);
+    expect(tree.find((node) => node.props?.["data-action"] === "network-contact-save")).toBeUndefined();
   });
 });
