@@ -187,6 +187,21 @@ _COPY: dict[str, dict[str, str]] = {
             "done: {created} created, {updated} updated, {skipped} skipped, "
             "{failed} failed"
         ),
+        "setup.managed.using": (
+            "using '{tool}' to build managed environments under {root}{dry_run}"
+        ),
+        "setup.managed.done": (
+            "done: the environments are current; `openai4s env list` shows "
+            "them and `openai4s env rollback` returns to a previous one"
+        ),
+        "setup.managed.failed": (
+            "some environments did not build; the current ones are unchanged "
+            "(see above)"
+        ),
+        "setup.managed.in_place_hint": (
+            "(to build ordinary conda envs in your own conda instead: "
+            "`openai4s setup --in-place`)"
+        ),
         # `openai4s --help` (G-1): grouped, one plain line per command
         "help.usage": "openai4s [-h] [-V] [--data-dir PATH] <command> [options]",
         "help.intro": (
@@ -212,12 +227,13 @@ _COPY: dict[str, dict[str, str]] = {
             "check the install: model, runtime, sandbox, disk (no daemon needed)"
         ),
         "help.cmd.setup": (
-            "build the kernel conda envs (python, r, phylo, struct) in place; "
+            "build the kernel envs (python, r, phylo, struct) in the data dir; "
             "`env` builds them as generations you can roll back"
         ),
         "help.cmd.env": (
-            "build the kernel envs as verified generations you can roll back; "
-            "`setup` builds them in place"
+            "build the kernel envs as verified generations you can roll back "
+            "(what `setup` does for a profile); `setup --in-place` builds them "
+            "in place"
         ),
         "help.cmd.diagnostics": "write a redacted bundle to attach to a bug report",
         "help.cmd.update": (
@@ -359,6 +375,15 @@ _COPY: dict[str, dict[str, str]] = {
             "完成：创建 {created} 个，更新 {updated} 个，跳过 {skipped} 个，"
             "失败 {failed} 个"
         ),
+        "setup.managed.using": "使用 '{tool}' 在 {root} 下构建托管环境{dry_run}",
+        "setup.managed.done": (
+            "完成：环境已切换为当前版本；`openai4s env list` 可查看，"
+            "`openai4s env rollback` 可回到之前的版本"
+        ),
+        "setup.managed.failed": "有环境没有构建成功；当前使用的环境保持不变（见上文）",
+        "setup.managed.in_place_hint": (
+            "（如果想改为在你自己的 conda 里建普通环境：`openai4s setup --in-place`）"
+        ),
         "help.usage": "openai4s [-h] [-V] [--data-dir PATH] <命令> [选项]",
         "help.intro": (
             "OpenAI4S 命令行。新装好后依次运行：`openai4s init`（选择模型）→ "
@@ -378,10 +403,13 @@ _COPY: dict[str, dict[str, str]] = {
         "help.cmd.init": "选择模型并保存它的 API Key（首次使用）",
         "help.cmd.doctor": "检查安装：模型、运行时、沙箱、磁盘（不需要守护进程）",
         "help.cmd.setup": (
-            "就地构建内核用的 conda 环境（python、r、phylo、struct）；"
+            "在数据目录中构建内核环境（python、r、phylo、struct）；"
             "`env` 则把它们建成可回滚的版本"
         ),
-        "help.cmd.env": "把内核环境建成验证过、可回滚的版本；`setup` 则是就地构建",
+        "help.cmd.env": (
+            "把内核环境建成验证过、可回滚的版本（`setup` 按配置做的就是这个）；"
+            "`setup --in-place` 则是就地构建"
+        ),
         "help.cmd.diagnostics": "写出一个已脱敏的诊断包，附在问题报告里",
         "help.cmd.update": "检查新版本；--apply 在源码目录或 venv 安装上直接升级",
         "help.cmd.service": "登录时启动守护进程，崩溃后自动重启（launchd / systemd）",

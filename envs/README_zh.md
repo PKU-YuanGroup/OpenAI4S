@@ -3,7 +3,8 @@
 [English](README.md)
 
 `openai4s setup` 就是从这四份 conda 规格创建出四个可选任务环境的。它们属于执行平面；
-标准库控制平面不依赖其中任何一个。
+标准库控制平面不依赖其中任何一个。`openai4s setup` 默认把它们建成 `<data_dir>/environments`
+下的托管版本（`--in-place`：在你自己的 conda 里建普通环境）。
 
 ## 文件
 

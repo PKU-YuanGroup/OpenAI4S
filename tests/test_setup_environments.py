@@ -19,11 +19,14 @@ def _setup_args(
     dry_run: bool = False,
     update: bool = False,
 ) -> SimpleNamespace:
+    # G-19: these pin the in-place conda behaviour, now behind --in-place
+    # (a bare `setup` builds managed generations; tests/test_setup_managed.py).
     return SimpleNamespace(
         only=only,
         profile=profile,
         dry_run=dry_run,
         update=update,
+        in_place=True,
     )
 
 

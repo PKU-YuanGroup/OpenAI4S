@@ -249,7 +249,7 @@ or Settings → Compute → **Install additional packages** in the UI.
 
 This used to be implicit: `serve` resolved ~23 *unpinned* package names against PyPI on a background thread and installed them with `--break-system-packages`. That made booting the daemon mutate the user's interpreter, made two cold starts a week apart produce different environments, and made an offline cold start fail where nobody was looking. Diagnosis and mutation are now separate.
 
-Heavier toolchains live in ready-to-use Conda specs instead, so native dependencies are solved for the user's own macOS or Linux platform rather than copying one machine's build strings. Create the everyday Python + R pair with `./setup.sh --with-kernel-envs` or `openai4s setup --profile standard`; use `--update` (or `./setup.sh --update-kernel-envs`) to synchronize an existing environment without pruning user-installed packages. `openai4s setup` with no profile preserves the historical behavior of creating all four environments. Use `--dry-run` to preview and `--only <name>` for one. Specs live in [`envs/`](../envs):
+Heavier toolchains live in ready-to-use Conda specs instead, so native dependencies are solved for the user's own macOS or Linux platform rather than copying one machine's build strings. Create the everyday Python + R pair with `./setup.sh --with-kernel-envs` or `openai4s setup --profile standard`. By default `setup` builds managed generations under `<data_dir>/environments` -- the same transaction as `openai4s env apply`: each is verified before it becomes current, the previous one is kept for `openai4s env rollback`, nothing is written into your own conda installation, and a managed environment wins over a conda env of the same name. `--update` (or `./setup.sh --update-kernel-envs`) builds a fresh generation even when the spec is unchanged (packages you installed into the previous one are not carried over; it stays for rollback). `--in-place` keeps the earlier behaviour: ordinary conda envs named python, r, phylo and struct in your conda tool's own envs directory, where `--update` synchronizes an existing one without pruning user-installed packages. `openai4s setup` with no profile builds all four environments. Use `--dry-run` to preview and `--only <name>` for one. Specs live in [`envs/`](../envs):
 
 - **`python`** *(default)* — NumPy / pandas / SciPy / matplotlib / seaborn / Pillow / PDFium / SOCKS, plus scanpy / anndata / Leiden / UMAP / scikit-learn / RDKit / fair-esm.
 - **`struct`** — torch + fair-esm + biotite.
@@ -612,9 +612,12 @@ openai4s share create|update|list|revoke|enable|disable|status|import
 openai4s relay serve|gen-token                       # the public share relay, on a VPS
 
 # environments
-openai4s setup --profile standard          # build the Python + R conda envs in place
-openai4s setup --profile standard --update # sync Python + R, no pruning
+openai4s setup --profile standard          # build Python + R as managed generations
+                                           # under <data dir>/environments
+openai4s setup --profile standard --update # a fresh generation from the spec
 openai4s setup                             # build all four environments
+openai4s setup --in-place                  # ordinary conda envs in your own conda
+                                           # (--update there: sync, no pruning)
 openai4s env plan|apply|list|rollback|recover
                    # the same envs/*.yml specs as verified generations under the
                    # data dir, with rollback; the agent finds envs made either way

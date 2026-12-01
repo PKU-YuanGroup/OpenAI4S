@@ -11,8 +11,10 @@ usage() {
 Usage: ./setup.sh [OPTION]
 
   (no option)              install the lightweight control .venv
-  --with-kernel-envs       also create the standard Python + R Conda envs
-  --update-kernel-envs     create or update the standard Python + R Conda envs
+  --with-kernel-envs       also build the standard Python + R kernel envs
+                           (managed, under the OpenAI4S data directory)
+  --update-kernel-envs     rebuild them from the specs (the previous ones stay
+                           for `openai4s env rollback`)
   --no-link                do not link `openai4s` into ~/.local/bin
   -h, --help               show this help
 

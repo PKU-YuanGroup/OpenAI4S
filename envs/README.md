@@ -4,7 +4,9 @@
 
 The four conda specs that `openai4s setup` turns into optional task
 environments. They live in the execution plane; the standard-library control
-plane runs without any of them.
+plane runs without any of them. `openai4s setup` builds them as managed
+generations under `<data_dir>/environments` (`--in-place`: ordinary conda envs
+in your own conda).
 
 ## Files
 

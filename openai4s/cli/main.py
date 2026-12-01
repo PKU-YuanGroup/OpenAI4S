@@ -3109,10 +3109,55 @@ def _update_cmd(tool: str, prefix: Path, yml: Path) -> list[str]:
     return update_argv(tool, prefix, yml)
 
 
+def _setup_managed(args, say) -> int:
+    """`openai4s setup` without --in-place (G-19): `env apply` for a profile.
+
+    Applied generations under <data dir>/environments are what discovery
+    resolves first (they win a name collision with a conda env of the same
+    name), so building them by default keeps the product's envs out of the
+    user's own conda installation, where `python` and `r` are easily names
+    the user already has.
+    """
+    if args.only:
+        names = [args.only]
+    elif getattr(args, "profile", None):
+        names = list(_ENV_PROFILES[args.profile])
+    else:
+        names = list(_DEFAULT_ENVS)
+    tool = _find_conda_tool()
+    if not tool:
+        print(say("setup.no_conda"), file=sys.stderr)
+        print(say("setup.install_conda"), file=sys.stderr)
+        return 1
+    cfg = _prepared_config()
+    if cfg is None:
+        return 1
+    dry_run = bool(args.dry_run)
+    print(
+        say(
+            "setup.managed.using",
+            tool=tool,
+            root=Path(cfg.data_dir) / "environments",
+            dry_run=say("setup.dry_run") if dry_run else "",
+        )
+    )
+    code = cmd_env_apply(
+        argparse.Namespace(
+            names=names, repair=bool(getattr(args, "update", False)), dry_run=dry_run
+        )
+    )
+    if not dry_run:
+        print(say("setup.managed.done" if code == 0 else "setup.managed.failed"))
+    print(say("setup.managed.in_place_hint"))
+    return code
+
+
 def cmd_setup(args) -> int:
     from openai4s.cli.lang import phrases
 
     say = phrases()  # CLI-35: one language for the whole run
+    if not getattr(args, "in_place", False):
+        return _setup_managed(args, say)
     tool = _find_conda_tool()
     if not tool:
         print(say("setup.no_conda"), file=sys.stderr)
@@ -4777,15 +4822,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     pu = sub.add_parser(
         "setup",
-        help="build the kernel conda envs (python, r, phylo, struct) in place; "
-        "`env` builds them as generations you can roll back",
-        description="Create or update the kernel conda environments from "
-        "envs/*.yml with micromamba, mamba or conda, in place: each spec becomes "
-        "an ordinary conda env named python, r, phylo or struct in that tool's "
-        "own envs directory. An env of that name that already exists is skipped "
-        "unless --update is given. `openai4s env` builds the same specs instead "
-        "as verified generations under the OpenAI4S data directory, keeps the "
-        "previous one, and can roll back; the agent finds envs made either way.",
+        help="build the kernel envs (python, r, phylo, struct) in the data "
+        "dir; --in-place puts them in your own conda instead",
+        description="Build the kernel environments from envs/*.yml with "
+        "micromamba, mamba or conda. By default they are managed generations "
+        "under <data dir>/environments, exactly what `openai4s env apply` "
+        "builds: each is verified before it becomes current, the previous one "
+        "is kept, `openai4s env rollback` returns to it, and nothing is "
+        "written into your own conda installation. --in-place instead creates "
+        "ordinary conda envs named python, r, phylo or struct in that tool's "
+        "own envs directory (where names like `python` easily collide with "
+        "envs you already have); an env of that name that already exists is "
+        "then skipped unless --update is given. The agent finds envs made "
+        "either way, and a managed one wins a name collision.",
     )
     setup_selection = pu.add_mutually_exclusive_group()
     setup_selection.add_argument(
@@ -4807,7 +4856,19 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument(
         "--update",
         action="store_true",
-        help="update existing envs without pruning user-installed packages",
+        help="managed (default): build a fresh generation even when the spec "
+        "is unchanged, to pick up newer packages (the previous one stays for "
+        "`env rollback`; packages you installed into it are not carried "
+        "over). --in-place: update existing conda envs without pruning "
+        "packages you installed",
+    )
+    pu.add_argument(
+        "--in-place",
+        dest="in_place",
+        action="store_true",
+        help="create or update ordinary conda envs named python, r, phylo, "
+        "struct in your conda tool's own envs directory (the behaviour before "
+        "managed generations)",
     )
     pu.set_defaults(fn=cmd_setup)
 
@@ -4830,12 +4891,14 @@ def build_parser() -> argparse.ArgumentParser:
     pe = sub.add_parser(
         "env",
         help="build the kernel envs as verified generations you can roll back; "
-        "`setup` builds them in place",
+        "`setup` does the same for a profile, `setup --in-place` builds them in "
+        "place",
         description="Build the envs/*.yml specs as generations under "
         "<data dir>/environments: each apply builds a fresh environment, "
         "verifies it by starting its interpreter, and only then makes it "
         "current, keeping the previous generation for `env rollback`. "
-        "`openai4s setup` instead creates or updates ordinary conda envs in "
+        "`openai4s setup` runs this same apply for a profile; `openai4s setup "
+        "--in-place` instead creates or updates ordinary conda envs in "
         "place; the agent finds envs made either way.",
     )
     esub = pe.add_subparsers(dest="env_action", required=True)

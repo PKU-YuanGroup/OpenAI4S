@@ -230,7 +230,7 @@ def test_setup_in_place_survives_a_condarc_that_names_defaults(
     monkeypatch.setattr(cli, "_find_conda_tool", lambda: str(fake))
     monkeypatch.setattr(cli, "_existing_envs", lambda: {})
 
-    code = cli.main(["setup", "--only", "python"])
+    code = cli.main(["setup", "--in-place", "--only", "python"])
     out = capsys.readouterr()
 
     assert code == 0, out.err

@@ -599,11 +599,14 @@ def test_setup_and_env_help_say_how_they_differ(capsys):
     setup = _help_text(["setup"], capsys)
     env = _help_text(["env"], capsys)
 
+    # G-19: `setup` builds managed generations by default (what `env apply`
+    # builds); `setup --in-place` is the old ordinary-conda-env behaviour.
     assert "`env` builds them as generations you can roll back" in top
-    assert "`setup` builds them in place" in top
-    assert "`openai4s env` builds the same specs" in setup
+    assert "`setup --in-place` builds them in place" in top
+    assert "exactly what `openai4s env apply` builds" in setup
+    assert "--in-place instead creates ordinary conda envs" in setup
     assert "python, r, phylo or struct" in setup
-    assert "`openai4s setup` instead creates or updates ordinary conda envs" in env
+    assert "`openai4s setup --in-place` instead creates or updates ordinary" in env
 
 
 @pytest.mark.parametrize(
@@ -645,7 +648,15 @@ def test_setup_dry_run_names_the_conda_env_and_where_it_goes(
     monkeypatch.setattr(cli, "_envs_dir", lambda: tmp_path)
     monkeypatch.setattr(cli, "_existing_envs", lambda: {"r": existing_r})
     args = type(
-        "A", (), {"only": None, "profile": "standard", "dry_run": True, "update": False}
+        "A",
+        (),
+        {
+            "only": None,
+            "profile": "standard",
+            "dry_run": True,
+            "update": False,
+            "in_place": True,  # G-19: in-place conda envs are opt-in now
+        },
     )()
 
     assert cli.cmd_setup(args) == 0

@@ -509,7 +509,8 @@ def _setup(monkeypatch, capsys, tmp_path, *argv, tool="micromamba", rc=0, **spea
         return subprocess.CompletedProcess(cmd, rc)
 
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
-    code = cli.main(["setup", *argv])
+    # G-19: the in-place conda prose this pins is now behind --in-place.
+    code = cli.main(["setup", "--in-place", *argv])
     captured = capsys.readouterr()
     return types.SimpleNamespace(rc=code, out=captured.out, err=captured.err, ran=ran)
 
