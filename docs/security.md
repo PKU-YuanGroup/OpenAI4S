@@ -588,8 +588,9 @@ emitters pass ids, sizes, durations and reason codes only: never a prompt, a
 message, an error's text, a command, a target path, a key, a token or file
 contents, and every value still goes through the shape redaction below and
 loses home-directory and user@host identities. It never creates a data
-directory to log into. `OPENAI4S_LOG_FILE=0` turns it off. The diagnostics
-bundle collects it with the other logs.
+directory to log into. `openai4s logs` prints it (`--follow` keeps printing);
+`OPENAI4S_LOG_FILE=0` turns it off. The diagnostics bundle collects it with the
+other logs.
 
 Redaction is by **value shape, not field name**. A denylist of key names is not
 evidence that a log has no secrets in it — a credential stored under an

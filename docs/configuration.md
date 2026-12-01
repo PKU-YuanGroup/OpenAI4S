@@ -614,6 +614,9 @@ openai4s jupyter export ./kernel-specs  # pure-stdlib KernelSpec export
 openai4s jupyter install                # install user KernelSpecs
 
 # support and evidence
+openai4s logs [-n N] [--follow]      # the daemon's event log (<data dir>/logs/events.log):
+                                     # model calls with duration/retries/reason, tool
+                                     # errors, approval waits, kernel spawn/exit; --json
 openai4s diagnostics -o bundle.zip   # redacted support bundle; its report.json has
                                      # versions, postures, doctor's verdicts, recent runs
 openai4s verify-package <file>.openai4s-session.zip   # an exported session's hashes

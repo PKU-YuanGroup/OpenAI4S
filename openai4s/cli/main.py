@@ -1626,6 +1626,23 @@ def cmd_open(args) -> int:
     return 1
 
 
+def cmd_logs(args) -> int:
+    """Print the daemon's event log, `--follow` to keep printing (G-3)."""
+    from openai4s.cli import logs
+
+    cfg = _state_config()
+    refusal = _data_dir_not_a_directory(cfg)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        return 1
+    return logs.run(
+        Path(cfg.data_dir) / "logs",
+        tail=int(getattr(args, "tail", 50)),
+        as_json=bool(getattr(args, "json", False)),
+        follow_file=bool(getattr(args, "follow", False)),
+    )
+
+
 def _url_notes(cfg, *, endpoint=None, team_mode: bool = False) -> list[str]:
     """What a person needs beside the sign-in link (G-9), one line each.
 
@@ -4109,7 +4126,7 @@ def cmd_user(args) -> int:
 #: `openai4s.cli.lang`, so the overview follows the CLI's language.
 _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("everyday", ("serve", "open", "url", "status", "stop", "run")),
-    ("maintenance", ("init", "doctor", "setup", "env", "diagnostics")),
+    ("maintenance", ("init", "doctor", "logs", "setup", "env", "diagnostics")),
     (
         "advanced",
         (
@@ -4308,6 +4325,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="machine-readable diagnosis"
     )
     pinspect.set_defaults(fn=cmd_inspect_package)
+    plogs = sub.add_parser(
+        "logs",
+        help="show the daemon's event log",
+        description="Print <data dir>/logs/events.log, oldest first across its "
+        "rotated generations: the daemon's start and stop, each model call "
+        "(duration, retries, why it failed), tool errors, approval waits and "
+        "kernel spawns and exits. Ids, durations and reason codes only; no "
+        "prompts, messages or keys are ever written there. Needs no daemon.",
+    )
+    plogs.add_argument(
+        "-n",
+        "--tail",
+        type=int,
+        default=50,
+        metavar="N",
+        help="how many of the latest events to print (default 50; 0 prints all)",
+    )
+    plogs.add_argument(
+        "-f",
+        "--follow",
+        action="store_true",
+        help="keep printing new events as they are written, until Ctrl-C",
+    )
+    plogs.add_argument("--json", action="store_true", help="print the raw JSON lines")
+    plogs.set_defaults(fn=cmd_logs)
     pd = sub.add_parser(
         "diagnostics",
         help="write a redacted diagnostic bundle for a bug report (its "
