@@ -988,11 +988,14 @@ class _Host:
     # --- delegation (fan-out) --------------------------------------------
     def delegate(
         self,
-        request: Any,
+        request: Any = None,
         *,
         task: str | None = None,
         name: str | None = None,
         title: str | None = None,
+        context: str | None = None,
+        output_format: str | None = None,
+        constraints: list[str] | str | None = None,
         context_summary: str | None = None,
         output_schema: dict | None = None,
         steps: int | None = None,
@@ -1006,6 +1009,14 @@ class _Host:
         wait: bool = True,
     ) -> Any:
         """Spawn sub-agent(s). str/dict -> single; list -> list of results.
+
+        Brief a child in four parts (G-69): `context` (what is known and
+        done, exact file paths), `task` (the one thing to do, exact
+        commands), `output_format` (fields/files to return and the checks
+        that prove them) and `constraints` (what not to do). They reach the
+        child under fixed headings; a free-text `request` still works, and a
+        fan-out item (dict) may carry its own fields. `title` names the
+        child for the user.
 
         wait=True (default) blocks for the result(s); wait=False returns child
         handle(s) immediately for later host.collect. output_schema, when
@@ -1029,6 +1040,9 @@ class _Host:
                         "task": task,
                         "name": name,
                         "title": title,
+                        "context": context,
+                        "output_format": output_format,
+                        "constraints": constraints,
                         "context_summary": context_summary,
                         "output_schema": output_schema,
                         "steps": steps,

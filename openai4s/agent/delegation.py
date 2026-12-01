@@ -47,7 +47,12 @@ from openai4s.agent.models import KernelEnvSpec
 from openai4s.agent.runtime import CompactionPolicy
 from openai4s.config import Config
 from openai4s.host.delegation_policy import child_execution_policy
-from openai4s.host.delegation_view import role_of, title_of, titles_for
+from openai4s.host.delegation_view import (
+    PERSONA_OPENER,
+    role_of,
+    title_of,
+    titles_for,
+)
 from openai4s.observability import carry_context, delegate_step
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.storage.delegation import project_browser_artifact_evidence
@@ -2028,6 +2033,10 @@ class DelegationRunner:
         wait = spec.get("wait", True)
         if isinstance(request, list):
             items, is_list = request, True
+        elif request is None and spec.get("task"):
+            # G-69: a structured brief may carry its task in `task` alone;
+            # the one child inherits every field from the call.
+            items, is_list = [{}], False
         else:
             items, is_list = [request], False
         if len(items) > FANOUT_CAP:
@@ -2865,6 +2874,11 @@ def _normalize_item(item: Any, parent_spec: dict[str, Any]) -> dict[str, Any]:
             "task",
             "name",
             "context_summary",
+            # G-69: a fan-out shares its brief's context, output format and
+            # constraints; an item's own value wins.
+            "context",
+            "output_format",
+            "constraints",
             "output_schema",
             "model",
             "provider",
@@ -2940,7 +2954,80 @@ def _task_headline(spec: Mapping[str, Any], limit: int = 120) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+#: G-69: the fixed headings a structured brief reaches the child under.
+BRIEF_HEADINGS = (
+    ("context", "## Prior context"),
+    ("task", "## Current task"),
+    ("output_format", "## Output format"),
+    ("constraints", "## Constraints"),
+)
+
+
+def _brief_text(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return "\n".join(
+            f"- {str(item).strip()}" for item in value if str(item).strip()
+        )
+    return str(value or "").strip()
+
+
+def _structured_brief(spec: Mapping[str, Any]) -> str | None:
+    """The child's first message under fixed headings, or None for a free-text spec.
+
+    A spec is structured when it names any of ``context``, ``output_format``
+    or ``constraints``. Its task is ``task`` (or the free-text ``request``);
+    ``context_summary`` joins the prior context; a specialist persona the
+    Host service prepended to the task opens the message, above the headings.
+    """
+    if not any(spec.get(key) for key in ("context", "output_format", "constraints")):
+        return None
+    sections: dict[str, str] = {
+        "context": "\n\n".join(
+            part
+            for part in (
+                _brief_text(spec.get("context")),
+                _brief_text(spec.get("context_summary")),
+            )
+            if part
+        ),
+        "output_format": _brief_text(spec.get("output_format")),
+        "constraints": _brief_text(spec.get("constraints")),
+    }
+    task = spec.get("task")
+    request = spec.get("request")
+    if isinstance(request, Mapping):
+        request = request.get("task") or request.get("prompt") or request.get("request")
+    task_text = _brief_text(task) or _brief_text(
+        request if isinstance(request, str) else ""
+    )
+    if (
+        task
+        and isinstance(request, str)
+        and request.strip()
+        and request.strip() != task_text
+    ):
+        task_text = task_text + "\n\n" + request.strip()
+    persona = ""
+    persona_chars = spec.get("_persona_chars")
+    if (
+        type(persona_chars) is int
+        and 0 < persona_chars < len(task_text)
+        and task_text.startswith(PERSONA_OPENER)
+    ):
+        persona, task_text = task_text[:persona_chars], task_text[persona_chars:]
+    sections["task"] = task_text.strip() or "(no task provided)"
+    body = "\n\n".join(
+        f"{heading}\n{sections[key]}"
+        for key, heading in BRIEF_HEADINGS
+        if sections[key]
+    )
+    return (persona + body).strip()
+
+
 def _spec_to_task(spec: dict[str, Any]) -> str:
+    structured = _structured_brief(spec)
+    if structured is not None:
+        return structured
     parts: list[str] = []
     if spec.get("task"):
         parts.append(str(spec["task"]))

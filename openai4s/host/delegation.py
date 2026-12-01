@@ -154,6 +154,9 @@ class DelegationService:
             if system_prompt:
                 request = spec.get("request")
                 persona = f"{PERSONA_OPENER}{name}**.\n{system_prompt}\n\n"
+                if request is None and isinstance(spec.get("task"), str):
+                    # G-69: a structured brief carries its task in `task`.
+                    spec = {**spec, "task": persona + spec["task"]}
                 spec = {
                     **spec,
                     "request": _with_persona(request, persona),

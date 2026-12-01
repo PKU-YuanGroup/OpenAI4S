@@ -1296,7 +1296,7 @@
     }
   },
   {
-    "description": "Delegate one self-contained task to a sub-agent or specialist.",
+    "description": "Delegate one self-contained task to a sub-agent or specialist. Brief it in four parts: context (what is known and done, exact file paths), task (the one thing to do, exact commands), output_format (the fields or files to return, with checks such as row counts) and constraints (what not to do); give it a short distinct title.",
     "name": "delegate_task",
     "parameters": {
       "properties": {
@@ -1307,6 +1307,21 @@
           },
           "maxItems": 100,
           "type": "array"
+        },
+        "constraints": {
+          "description": "What the child must not do (e.g. 'Do not make figures or reports.').",
+          "items": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "context": {
+          "description": "Prior context: what is already known or done, inputs and exact file paths the child should use.",
+          "maxLength": 20000,
+          "type": "string"
         },
         "context_summary": {
           "maxLength": 20000,
@@ -1327,6 +1342,11 @@
           "minLength": 1,
           "type": "string"
         },
+        "output_format": {
+          "description": "What to hand back: fields, files, and the checks that prove it (e.g. row counts).",
+          "maxLength": 20000,
+          "type": "string"
+        },
         "output_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -1343,7 +1363,7 @@
           "type": "object"
         },
         "request": {
-          "description": "Self-contained task with inputs and desired output.",
+          "description": "Self-contained task with inputs and desired output (free text; or use task with the structured fields).",
           "maxLength": 100000,
           "minLength": 1,
           "type": "string"
@@ -1366,6 +1386,12 @@
           "minimum": 1,
           "type": "integer"
         },
+        "task": {
+          "description": "The one task to do now, with exact commands.",
+          "maxLength": 100000,
+          "minLength": 1,
+          "type": "string"
+        },
         "title": {
           "description": "Short name of this sub-task shown to the user (2-6 words, e.g. 'Positive correlation run'); distinct per child.",
           "maxLength": 80,
@@ -1380,9 +1406,7 @@
           "type": "boolean"
         }
       },
-      "required": [
-        "request"
-      ]
+      "required": []
     }
   },
   {

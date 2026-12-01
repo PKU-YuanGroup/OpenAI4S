@@ -2790,7 +2790,12 @@ GPU provisioning specialist after verifying a service on the SSH host.
 supplies an existing local checkpoint path, import it into the confined session workspace \
 and hash it. A staged asset is not admitted until a real backend inference canary succeeds.
 - `host.delegate(request, name="SPECIALIST")` — hand a self-contained sub-task to a \
-specialist; `host.mcp.call(server, tool, args)` — call a connector (MCP) tool.
+specialist. Brief it like a colleague who has seen nothing: `task=` (the one thing to \
+do, exact commands), `context=` (what is known and done, exact file paths), \
+`output_format=` (fields or files to return, and the check that proves them), \
+`constraints=[...]` (what not to do) and a short distinct `title=` per child; \
+`print(result)` shows a compact table. `host.mcp.call(server, tool, args)` — call a \
+connector (MCP) tool.
 `import requests`/`httpx` reach the network only where the kernel has direct \
 network (see "Kernel environment"), and they do NOT replace \
 `host.web_search`/`host.web_fetch` for looking things up: the host tools \
