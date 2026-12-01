@@ -166,7 +166,7 @@ gateway.py
 | [`titles.py`](titles.py) | 在后台根据第一条消息生成会话标题。模型配置延迟绑定，持久化和广播都做了防竞态处理。标题调用给推理模型留出思考空间（1024 个输出 token），回复为空或因长度截断时加大上限再问一次；仍无可用回复时，用第一句话截出的短标题（`heuristic_title`）替换提示词截断，并在该会话下一轮完成时再问一次（`regenerate_after_turn`）。可选设置 `title_model`（或 `OPENAI4S_TITLE_MODEL`）指定同一服务商、端点和密钥下更便宜的模型（G-33）。 |
 | [`turn_context.py`](turn_context.py) | Web 用户轮次在用户原话之外附带的、只给模型看的上下文：只追加到发给模型的那份消息里，从不写进存储的消息行。内容是本条消息所附文件的清单（相对工作目录的路径、大小、类型；小表格或文本文件再给最多五行预览和行数，读取走文件工具的校验打开路径），并说明一次：数据文件在内核里读取，不要用读文件工具分页翻（G-133）；以及自上一轮以来用户在共享内核里运行了 Notebook 单元的提示，附上执行日志记录的被赋值或删除的变量（G-75）。 |
 | [`trusted_capture.py`](trusted_capture.py) | 管理 Stage 1 会话级前台 Artifact 捕获、独立后台内核与面向用户的外部工作区变更三者之间的准入边界。同一线程的捕获和外部变更均可在各自类别内嵌套；另一所有者或任何跨类别重叠都会在工作区动作开始前失败即关闭。 |
-| [`usage_routes.py`](usage_routes.py) | G-128：设置 → 用量使用的 `GET /usage?days=7\|30&tz=`，数据来自 `GovernanceRepository.personal_usage`（Action Ledger 里每次调用的用量；不做新的计量）。团队模式下只读取调用者自己的会话，管理员也一样。 |
+| [`usage_routes.py`](usage_routes.py) | G-128：设置 → 用量使用的 `GET /usage?days=7\|30&tz=`，数据来自 `GovernanceRepository.personal_usage`（Action Ledger 里每次调用的用量；不做新的计量）。团队模式下只读取调用者自己的会话，管理员也一样。 G-129：`GET/PUT /usage/prices`（PUT 是实例级设置，团队模式下仅管理员）；设了任何价格后，`GET /usage` 在每个汇总项中加入 `cost` 和 `unpriced_calls`，并给出 `cost_estimate` `{currency, priced_models}`。 |
 | [`urls.py`](urls.py) | 服务端统一拥有的持久资源 URL。trusted completion 只接受非空的精确 version id，把它百分号编码到保留的 `/api/v1/artifacts/versions/{version_id}` 命名空间；该路径不会回退为 Artifact id 或文件名，flag-off 的旧 helper 也被隔离在这里，不再散落在 completion 文案中。 |
 | [`variable_inspector.py`](variable_inspector.py) | 通过一个很窄的 manager 协议请求，读取活着且空闲的 Python/R 命名空间，返回有界、净化过的变量预览。它不会创建会话，也不会创建 worker，更不会进入 Cell 事务。 |
 | [`volcengine_arkcli.py`](volcengine_arkcli.py) | 以固定命令集调用官方 Ark CLI：子进程只继承允许名单内的环境变量，输出有大小上限，JSON 和错误会先校验、脱敏，并且不经过 shell 拼接。 |

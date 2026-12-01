@@ -30,6 +30,29 @@ export const usageT = copyLookup({
     "usage.empty": "No model calls in this range.",
     "usage.open": "Open {0}",
     "usage.loading": "Reading usage…",
+    // G-129
+    "usage.cost": "Estimated cost",
+    "usage.costNote":
+      "An estimate from the prices entered in Settings → Models ({0}), not a bill: providers round, discount and charge differently. {1} calls of models without a price, or without reported usage, are not included.",
+    "usage.costNoteAll":
+      "An estimate from the prices entered in Settings → Models ({0}), not a bill: providers round, discount and charge differently.",
+    "usage.costNone": "To see an estimated cost, enter your price per million tokens for a model in Settings → Models.",
+    "prices.title": "Prices for the usage estimate",
+    "prices.sub":
+      "What a million tokens cost you, per model. Used only for the estimated cost on the Usage page; OpenAI4S fills in no prices of its own. Leave cached input empty to price it as new input.",
+    "prices.currency": "Currency",
+    "prices.model": "Model",
+    "prices.input": "New input / 1M",
+    "prices.cached": "Cached input / 1M",
+    "prices.output": "Output / 1M",
+    "prices.cachedEmpty": "as new input",
+    "prices.remove": "Remove",
+    "prices.add": "Add a model",
+    "prices.save": "Save prices",
+    "prices.saved": "Prices saved.",
+    "prices.problem.model": "Each priced row needs a model id.",
+    "prices.problem.required": "Each priced model needs a new-input and an output price.",
+    "prices.problem.number": "Prices must be numbers of zero or more.",
     // G-130
     "usage.cacheShare": "Input from cache",
     "usage.footnote":
@@ -61,6 +84,28 @@ export const usageT = copyLookup({
     "usage.empty": "这段时间没有模型调用。",
     "usage.open": "打开 {0}",
     "usage.loading": "正在读取用量…",
+    // G-129
+    "usage.cost": "估算费用",
+    "usage.costNote":
+      "按「设置 → 模型」里填写的价格（{0}）估算，不是账单：各服务商的取整、折扣和计费方式不同。有 {1} 次调用的模型没有填价格或没有报告用量，未计入。",
+    "usage.costNoteAll": "按「设置 → 模型」里填写的价格（{0}）估算，不是账单：各服务商的取整、折扣和计费方式不同。",
+    "usage.costNone": "要查看估算费用，请在「设置 → 模型」里为模型填写每百万 token 的价格。",
+    "prices.title": "用量估算使用的价格",
+    "prices.sub":
+      "按模型填写每百万 token 你实际支付的价格，只用于「用量」页的估算费用；OpenAI4S 不会自行填入任何价格。缓存输入留空则按新输入价格计算。",
+    "prices.currency": "货币",
+    "prices.model": "模型",
+    "prices.input": "新输入 / 百万",
+    "prices.cached": "缓存输入 / 百万",
+    "prices.output": "输出 / 百万",
+    "prices.cachedEmpty": "同新输入",
+    "prices.remove": "移除",
+    "prices.add": "添加模型",
+    "prices.save": "保存价格",
+    "prices.saved": "价格已保存。",
+    "prices.problem.model": "每一行填了价格的都需要模型 id。",
+    "prices.problem.required": "每个填了价格的模型都需要新输入价格和输出价格。",
+    "prices.problem.number": "价格必须是大于或等于 0 的数字。",
     // G-130
     "usage.cacheShare": "来自缓存的输入",
     "usage.footnote":

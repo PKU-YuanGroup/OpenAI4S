@@ -28,6 +28,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`MemoryTab.tsx`](MemoryTab.tsx) | Memory 开关 / 添加 / 编辑 / 删除，作用域显式发送。团队成员看到的开关是锁定的并写明原因，也没有「所有项目」作用域。 类型按名称列出并附一句用途说明，上下文一行说明新会话会带上什么（M-81）。 G-125：自动记忆开关及每日额度说明、对已加载记忆的搜索框、每行的来源标签（你 / 智能体 / 自动），以及带页面内确认的“全部清空”——确认里写明删除多少条且无法撤销。 |
 | [`MemoryTab.test.tsx`](MemoryTab.test.tsx) | 首次读取同时请求四项数据；写入进行中无论按几次保存，只添加一条记忆。 G-125：首次读取时也会请求自动记忆开关。 |
 | [`ModelsTab.tsx`](ModelsTab.tsx) | 添加表单的「模型」输入框可以用「获取模型列表」（`POST /model-profiles/discover`，与向导同一个列表）给出候选，也仍可填写任意 id。配置档、本机扫描、probe、capability-receipt badge。没有激活的配置档时，把 `GET /config/llm` 的在用模型（环境变量或已保存设置）显示为当前行。团队成员只能查看列表（没有添加表单、key 输入框、服务商面板、本机扫描和行内操作，也不显示接口地址），并会看到自己的 key 该放在哪里。 |
+| [`ModelPrices.tsx`](ModelPrices.tsx) | G-129：「设置 → 模型」末尾的价格编辑器（团队成员看不到）：一个货币，然后每个模型 id 一行（候选来自该读者调用过的模型），填写每百万新输入、缓存输入和输出 token 的价格；缓存输入可留空（按新输入价格）。不预先填入任何价格。用 `PUT /usage/prices` 保存，只用于「用量」页的估算。 |
 | [`ModelsTab.test.tsx`](ModelsTab.test.tsx) | 只靠 `.env` 配置、没有配置档的安装会显示在用模型，而不是「还没有配置模型」；已有激活配置档时不重复加行；读不到配置也不遮住配置档列表；靠环境变量密钥运行的配置档标成「密钥来自环境变量」，而不是「无密钥」；写入进行中无论按几次添加，本机模型只添加一次；新增、删除配置档或添加本机模型后，重新读取输入框旁 `#model-select` 的列表。NV-05：从失败轮次的「打开模型设置」进入时，这一页只读取本机设置（只发 GET，不 probe，不获取模型列表）。 |
 | [`NestedEditor.tsx`](NestedEditor.tsx) | Skill / specialist / connector / job 输出覆盖层。编辑表单要等第一次读取成功后才能保存。由「另存为技能」预填的 Skill 会把会话执行过的步骤列成复选框，勾选会重建正文，直到正文被手动修改（M-84）。 |
 | [`NestedEditor.test.tsx`](NestedEditor.test.tsx) | Skill 或 specialist 读取失败时显示错误和重试并禁止保存，空白字段不会覆盖服务端内容。 |
@@ -63,7 +64,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`index.ts`](index.ts) | 再导出 `Customize`。 |
 | [`ui.tsx`](ui.tsx) | 共用的 `Hdr` / `CustRow` / `Seg` / `Toggle`（`role="switch"` 并带 `aria-checked`）/ `Pill`，以及 `ActionStatus`：始终挂载的 live region，把操作结果显示在控件旁，而不是弹窗后面的会话状态行（SCI-04）。 |
 | [`usage.css`](usage.css) | G-128：用量页的时间范围切换、合计和表格；较宽的表只在自己的框里横向滚动，页面本身不会。 |
-| [`UsageTab.tsx`](UsageTab.tsx) | G-128：设置 → 用量（`GET /usage`）：7 天 / 30 天切换、合计，以及按天、按会话（点会话名可打开仍存在的会话）、按模型各一张表，每张都有调用次数、新输入、缓存输入和输出。数据来自服务器已存的每次调用用量；团队模式下只含读者自己的会话。每个读者都能看到。`UsageBody` 为测试而导出。 G-130：合计中加入「来自缓存的输入」（`cacheShare`，缓存部分占全部输入的比例），并用脚注说明缓存输入如何计数和计费。 |
+| [`UsageTab.tsx`](UsageTab.tsx) | G-128：设置 → 用量（`GET /usage`）：7 天 / 30 天切换、合计，以及按天、按会话（点会话名可打开仍存在的会话）、按模型各一张表，每张都有调用次数、新输入、缓存输入和输出。数据来自服务器已存的每次调用用量；团队模式下只含读者自己的会话。每个读者都能看到。`UsageBody` 为测试而导出。 G-130：合计中加入「来自缓存的输入」（`cacheShare`，缓存部分占全部输入的比例），并用脚注说明缓存输入如何计数和计费。 G-129：填了价格后，合计和每张表都增加「估算费用」（按所选货币），并注明这是估算、有多少次调用无法定价；没有价格时用一句话说明在哪里填写。 |
 | [`use-timer-lease.ts`](use-timer-lease.ts) | 绑 unmount 的 `useTimerLease` / `useAlive`。 |
 | [`ExperimentsTab.tsx`](ExperimentsTab.tsx) | 「实验功能」页的语义判断区块：披露确认、能力开关、TypeSafe key、连接测试。 |
 | [`ExperimentsTab.test.tsx`](ExperimentsTab.test.tsx) | 未确认披露不能打开；`env_off` 置灰开关；key 不回显；连接测试覆盖 ok / unavailable / disabled。 |

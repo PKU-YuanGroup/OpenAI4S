@@ -448,6 +448,7 @@ class GovernanceRepository:
         until_ms: int | None = None,
         user_id: str | None = None,
         tz_offset_minutes: int = 0,
+        cost_of: Callable[[str, dict[str, int]], float | None] | None = None,
     ) -> dict[str, Any]:
         """Token use from the model calls already recorded, by day, session and model.
 
@@ -462,6 +463,11 @@ class GovernanceRepository:
         provider's cache), ``cached_input``, ``output``, ``reasoning`` (part of
         ``output``) and ``unknown_calls``: calls whose usage the provider did
         not report, which are counted but add no tokens.
+
+        G-129: with ``cost_of(model, tokens)`` -- the user's own prices --
+        each bucket also carries ``cost`` (the estimate over the calls it could
+        price) and ``unpriced_calls`` (calls of a model without a price, or
+        without reported usage).
         """
         until = self._clock_ms() if until_ms is None else int(until_ms)
         params: list[Any] = []
@@ -491,7 +497,7 @@ class GovernanceRepository:
             rows = self._connection.execute(sql, params).fetchall()
 
         def bucket() -> dict[str, Any]:
-            return {
+            row: dict[str, Any] = {
                 "calls": 0,
                 "fresh_input": 0,
                 "cached_input": 0,
@@ -499,9 +505,19 @@ class GovernanceRepository:
                 "reasoning": 0,
                 "unknown_calls": 0,
             }
+            if cost_of is not None:
+                row.update(cost=0.0, unpriced_calls=0)
+            return row
 
-        def add(target: dict[str, Any], tokens: dict[str, int] | None) -> None:
+        def add(
+            target: dict[str, Any], tokens: dict[str, int] | None, cost: float | None
+        ) -> None:
             target["calls"] += 1
+            if cost_of is not None:
+                if cost is None:
+                    target["unpriced_calls"] += 1
+                else:
+                    target["cost"] += cost
             if tokens is None:
                 target["unknown_calls"] += 1
                 return
@@ -524,13 +540,18 @@ class GovernanceRepository:
         total = bucket()
         for session_id, model, raw, created, live, name, summary, project in rows:
             tokens = _call_tokens(raw)
-            add(total, tokens)
-            add(days.setdefault(day_of(int(created)), bucket()), tokens)
             model_key = str(model or "")
+            cost = (
+                cost_of(model_key, tokens)
+                if cost_of is not None and tokens is not None
+                else None
+            )
+            add(total, tokens, cost)
+            add(days.setdefault(day_of(int(created)), bucket()), tokens, cost)
             model_row = models.get(model_key)
             if model_row is None:
                 model_row = models[model_key] = {"model": model_key, **bucket()}
-            add(model_row, tokens)
+            add(model_row, tokens, cost)
             session = sessions.get(session_id)
             if session is None:
                 session = sessions[session_id] = {
@@ -542,10 +563,10 @@ class GovernanceRepository:
                     "models": {},
                     **bucket(),
                 }
-            add(session, tokens)
+            add(session, tokens, cost)
             session["last_call_at"] = max(session["last_call_at"], int(created))
             per_model = session["models"].setdefault(model_key, bucket())
-            add(per_model, tokens)
+            add(per_model, tokens, cost)
 
         def size(row: dict[str, Any]) -> int:
             return int(row["fresh_input"] + row["cached_input"] + row["output"])

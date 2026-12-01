@@ -107,7 +107,7 @@ describe("Settings -> Usage (G-128)", () => {
     expect(tables).toHaveLength(3);
     for (const table of tables) {
       const heads = all(table, (n) => n.type === "thead")[0]!;
-      expect(textOf(heads).split("|").slice(1)).toEqual(["Model calls", "New input", "Cached input", "Output"]);
+      expect(textOf(heads).split("|").filter(Boolean).slice(1)).toEqual(["Model calls", "New input", "Cached input", "Output"]);
     }
     expect(textOf(tables[0])).toContain("2026-12-01");
     const sessions = textOf(tables[1]);

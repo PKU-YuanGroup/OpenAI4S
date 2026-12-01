@@ -38,6 +38,7 @@ OpenAI4S 有两个嵌套循环。[`agent/`](./agent/) 里的外层循环在每�
 | [`parallel_search.py`](./parallel_search.py) | 可选启用、免 key 的 Parallel 搜索，经受策略防护的纯标准库 MCP 客户端发出；来源摘录作为网页搜索摘要返回。 |
 | [`mcp_protocol.py`](./mcp_protocol.py) | stdio 与 Streamable HTTP 客户端共用的 MCP 响应大小边界和带类型 transport 错误。 |
 | [`onboarding_profile.py`](./onboarding_profile.py) | G-30：首次设置里可选的「关于你的研究」三个回答（研究领域、常用数据、回答语言），都取自固定词表。按人保存在设置存储里（`research_profile`，团队模式下为 `research_profile:<用户 id>`）；单用户安装时还保存为一条标为用户本人所写的记忆（`source="user"`，分块 `profile`，全局范围），新回答会替换它，全部清空时删除它。不会发送到其他任何地方。 |
+| [`usage_prices.py`](./usage_prices.py) | G-129：用户按模型填写的价格（`model_prices` 设置：一种货币，每百万新输入 / 缓存输入 / 输出 token 的价格；缓存输入可不填，此时按新输入计价）的校验，以及「用量」页估算使用的 `call_cost`。不内置任何价格表。 |
 | [`onboarding.py`](./onboarding.py) | 无界面 CLI 以及 `GET/POST /api/v1/onboarding` 使用的首次模型/供应商配置，做成一个小服务是为了可测试。API key 一律经 secret broker 读写，绝不落成普通设置行：迁移之后那一行存的是一个引用，而无论 keychain 里那个值还在不在，引用本身都是 truthy——直接读原始值的话，一个已被手动吊销的 key 依然会被报成「已配置」。Web 投影脱敏且零出站。 |
 | [`permissions.py`](./permissions.py) | 进程级的权限 broker。它解析 allow/deny/ask 规则；需要用户拍板时，持久化一条审批请求并阻塞当前回合，同时处理取消与超时。无人值守的执行默认失败即拒绝，也仅仅是默认：运维把 `OPENAI4S_UNATTENDED_APPROVAL` 设成 `allow`，就等于主动选择了失败即放行，此后每一条无人应答的审批都会被放过。 |
 | [`pkgscan.py`](./pkgscan.py) | 扫描 Python、conda 和 R 环境里包的可用性并做名称归一化，全程不把这些包导入核心。 |

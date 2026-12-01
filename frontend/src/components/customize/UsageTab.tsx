@@ -5,6 +5,7 @@ import { closeCust } from "../../features/customize/actions";
 import { usageT } from "../../features/usage/copy";
 import {
   USAGE_RANGES,
+  formatCost,
   formatCount,
   readUsage,
   totalTokens,
@@ -16,14 +17,18 @@ import { useTabRead } from "./hooks";
 import { Hdr } from "./ui";
 import "./usage.css";
 
-/** The token columns every table shares: calls, new input, cached input, output. */
-function Cells({ row }: { row: UsageBucket }) {
+/**
+ * The token columns every table shares: calls, new input, cached input,
+ * output -- and, G-129, the estimated cost when some model has a price.
+ */
+function Cells({ row, currency }: { row: UsageBucket; currency: string }) {
   return (
     <>
       <td class="usage-num">{formatCount(row.calls)}</td>
       <td class="usage-num">{formatCount(row.fresh_input)}</td>
       <td class="usage-num">{formatCount(row.cached_input)}</td>
       <td class="usage-num">{formatCount(row.output)}</td>
+      {currency ? <td class="usage-num">{formatCost(row.cost || 0, currency)}</td> : null}
     </>
   );
 }
@@ -31,10 +36,12 @@ function Cells({ row }: { row: UsageBucket }) {
 function Table({
   label,
   first,
+  currency,
   children,
 }: {
   label: string;
   first: string;
+  currency: string;
   children: ComponentChildren;
 }) {
   return (
@@ -47,6 +54,7 @@ function Table({
             <th scope="col" class="usage-num">{usageT("usage.fresh")}</th>
             <th scope="col" class="usage-num">{usageT("usage.cached")}</th>
             <th scope="col" class="usage-num">{usageT("usage.output")}</th>
+            {currency ? <th scope="col" class="usage-num">{usageT("usage.cost")}</th> : null}
           </tr>
         </thead>
         <tbody>{children}</tbody>
@@ -127,6 +135,10 @@ export function UsageBody({ report }: { report: UsageReport }) {
     ["usage.cacheShare", cacheShare(total)],
     ["usage.output", formatCount(total.output)],
   ];
+  // G-129: only where the user entered a price, and always called an estimate.
+  const estimate = report.cost_estimate;
+  const currency = estimate?.currency || "";
+  if (estimate) stats.push(["usage.cost", formatCost(total.cost || 0, currency)]);
   return (
     <>
       <dl class="usage-totals" data-usage-totals="">
@@ -140,20 +152,27 @@ export function UsageBody({ report }: { report: UsageReport }) {
       {total.unknown_calls ? (
         <div class="usage-note">{usageT("usage.unknown", total.unknown_calls)}</div>
       ) : null}
+      <p class="usage-note" data-usage-cost-note="">
+        {estimate
+          ? total.unpriced_calls
+            ? usageT("usage.costNote", currency, total.unpriced_calls)
+            : usageT("usage.costNoteAll", currency)
+          : usageT("usage.costNone")}
+      </p>
       <p class="usage-note" data-usage-footnote="">
         {usageT("usage.footnote")}
       </p>
       <h3 class="usage-h">{usageT("usage.byDay")}</h3>
-      <Table label={usageT("usage.byDay")} first={usageT("usage.day")}>
+      <Table label={usageT("usage.byDay")} first={usageT("usage.day")} currency={currency}>
         {report.days.map((row) => (
           <tr key={row.day}>
             <th scope="row">{row.day}</th>
-            <Cells row={row} />
+            <Cells row={row} currency={currency} />
           </tr>
         ))}
       </Table>
       <h3 class="usage-h">{usageT("usage.bySession")}</h3>
-      <Table label={usageT("usage.bySession")} first={usageT("usage.session")}>
+      <Table label={usageT("usage.bySession")} first={usageT("usage.session")} currency={currency}>
         {report.sessions.map((row) => {
           const name = row.deleted
             ? usageT("usage.deleted")
@@ -174,17 +193,17 @@ export function UsageBody({ report }: { report: UsageReport }) {
                   </button>
                 )}
               </th>
-              <Cells row={row} />
+              <Cells row={row} currency={currency} />
             </tr>
           );
         })}
       </Table>
       <h3 class="usage-h">{usageT("usage.byModel")}</h3>
-      <Table label={usageT("usage.byModel")} first={usageT("usage.model")}>
+      <Table label={usageT("usage.byModel")} first={usageT("usage.model")} currency={currency}>
         {report.models.map((row) => (
           <tr key={row.model}>
             <th scope="row">{row.model || usageT("usage.noModel")}</th>
-            <Cells row={row} />
+            <Cells row={row} currency={currency} />
           </tr>
         ))}
       </Table>

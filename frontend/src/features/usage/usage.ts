@@ -15,6 +15,9 @@ export type UsageBucket = {
   output: number;
   reasoning: number;
   unknown_calls: number;
+  /** G-129: the estimate over the calls a price was entered for. */
+  cost?: number;
+  unpriced_calls?: number;
 };
 
 export type UsageDay = UsageBucket & { day: string };
@@ -33,6 +36,8 @@ export type UsageReport = {
   days: UsageDay[];
   sessions: UsageSession[];
   models: UsageModel[];
+  /** G-129: present only when some model has a price the user entered. */
+  cost_estimate: { currency: string; priced_models: string[] } | null;
 };
 
 export const USAGE_RANGES = [7, 30] as const;
@@ -49,7 +54,7 @@ function text(value: unknown): string {
 
 function bucket(raw: unknown): UsageBucket {
   const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  return {
+  const out: UsageBucket = {
     calls: count(row.calls),
     fresh_input: count(row.fresh_input),
     cached_input: count(row.cached_input),
@@ -57,6 +62,12 @@ function bucket(raw: unknown): UsageBucket {
     reasoning: count(row.reasoning),
     unknown_calls: count(row.unknown_calls),
   };
+  const cost = Number(row.cost);
+  if (row.cost != null && Number.isFinite(cost) && cost >= 0) {
+    out.cost = cost;
+    out.unpriced_calls = count(row.unpriced_calls);
+  }
+  return out;
 }
 
 function rows(raw: unknown): Record<string, unknown>[] {
@@ -80,7 +91,23 @@ export function sanitizeUsage(raw: unknown): UsageReport {
       deleted: item.deleted === true,
     })),
     models: rows(row.models).map((item) => ({ ...bucket(item), model: text(item.model) })),
+    cost_estimate: costEstimate(row.cost_estimate),
   };
+}
+
+function costEstimate(raw: unknown): UsageReport["cost_estimate"] {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  const currency = text(row.currency);
+  if (!/^[A-Z]{3}$/.test(currency)) return null;
+  const priced = Array.isArray(row.priced_models) ? row.priced_models.map(text).filter(Boolean) : [];
+  return { currency, priced_models: priced };
+}
+
+/** An estimated amount: two decimals, or four below one unit. */
+export function formatCost(amount: number, currency: string): string {
+  const digits = amount > 0 && amount < 1 ? 4 : 2;
+  return currency + " " + amount.toFixed(digits);
 }
 
 /** Minutes east of UTC, as the server's day boundaries want them. */

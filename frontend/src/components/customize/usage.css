@@ -91,3 +91,30 @@
 .usage-error {
   color: var(--danger);
 }
+/* G-129: the price editor in Settings -> Models. */
+.model-prices {
+  margin-top: 24px;
+}
+.model-prices-currency {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.model-prices-currency .cust-input {
+  width: 5em;
+}
+.model-prices-table .cust-input {
+  min-width: 6em;
+  box-sizing: border-box;
+}
+.model-prices-table .usage-price {
+  width: 7em;
+}
+.model-prices-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}

@@ -31,6 +31,7 @@ import { ot } from "../../features/onboarding/copy";
 import { CapabilityBadges } from "../onboarding/CapabilityBadges";
 import { useAlive } from "./use-timer-lease";
 import { useTabRead } from "./hooks";
+import { ModelPrices } from "./ModelPrices";
 import { Empty, Hdr, IconGhost, Note, Pill, Subhead } from "./ui";
 import { VolcenginePanel } from "./vendors/volcengine";
 
@@ -436,6 +437,8 @@ export function ModelsTab() {
       </div>
       </>
       )}
+      {/* G-129: prices for the Usage page's estimate (an admin's in team mode). */}
+      {readOnly ? null : <ModelPrices />}
     </div>
   );
 }
