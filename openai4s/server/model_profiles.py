@@ -1215,6 +1215,21 @@ class ModelProfileService:
             )
         return target
 
+    @staticmethod
+    def _picker_tags(provider: str, model: str, base_url: str) -> dict[str, Any]:
+        """G-45: the capability tags the composer's model menu shows.
+
+        Read from the same capability resolution a request uses; an entry the
+        table cannot place gets no tags rather than a guess.
+        """
+        try:
+            from openai4s.llm.capabilities import get_model_capabilities
+
+            caps = get_model_capabilities(provider, model, base_url=base_url or None)
+        except Exception:  # noqa: BLE001 - unknown is "no tags", never a failure
+            return {"vision": False, "reasoning": False}
+        return {"vision": bool(caps.vision), "reasoning": bool(caps.reasoning)}
+
     def models_payload(
         self, default_model_id: str, *, hide_endpoint: bool = False
     ) -> dict[str, Any]:
@@ -1263,6 +1278,13 @@ class ModelProfileService:
                 live,
                 live,
                 " · ".join(part for part in (live_provider, str(live)) if part),
+                # G-45: where the entry comes from, and what the model can do.
+                source="environment",
+                **self._picker_tags(
+                    live_provider,
+                    str(live),
+                    str(self.store.get_setting("llm_base_url") or ""),
+                ),
             )
         elif str(default_model_id or "").strip() in {"", "default", str(live)}:
             default_model_id = str(live_profile["id"])
@@ -1292,6 +1314,10 @@ class ModelProfileService:
                 model=model_id,
                 provider=provider,
                 base_url=base_url,
+                source="profile",
+                **self._picker_tags(
+                    provider, model_id, str(profile.get("base_url") or "")
+                ),
                 # The revision a choice of this entry pins now. A session pinned
                 # to an earlier one of the same profile shows the difference
                 # instead of this entry, so choosing it is a change that re-pins.

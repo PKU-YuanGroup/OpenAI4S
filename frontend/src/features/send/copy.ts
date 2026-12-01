@@ -303,6 +303,14 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.sideBusy": "The previous side question is still being answered",
     "composer2.sideFailed": "Could not answer the side question: {0}",
     "composer2.sideNoAnswer": "The model gave no answer.",
+    // G-45: the composer's model menu.
+    "composer2.model.menu": "Model",
+    "composer2.model.environment": "Server configuration",
+    "composer2.model.profile": "Saved model",
+    "composer2.model.vision": "Vision",
+    "composer2.model.reasoning": "Reasoning",
+    "composer2.model.more": "More models…",
+    "composer2.model.moreDesc": "Add, test and manage models in Settings",
   },
   zh: {
     "composer2.wrapUp": "现在收尾",
@@ -366,6 +374,13 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.sideBusy": "上一条顺带一问还在回答中",
     "composer2.sideFailed": "无法回答顺带一问：{0}",
     "composer2.sideNoAnswer": "模型没有给出回答。",
+    "composer2.model.menu": "模型",
+    "composer2.model.environment": "服务器配置",
+    "composer2.model.profile": "已保存的模型",
+    "composer2.model.vision": "看图",
+    "composer2.model.reasoning": "推理",
+    "composer2.model.more": "更多模型…",
+    "composer2.model.moreDesc": "在设置中添加、测试和管理模型",
   },
 };
 
