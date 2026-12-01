@@ -219,6 +219,9 @@ const COPY: CopyTable = {
     // G-110: from a file back to the step that produced it.
     "artifact.locate": "在对话中定位",
     "artifact.locate.missing": "在已加载的对话中找不到生成 {0} 的步骤或提到它的回答。",
+    // G-111: the project listing, one group per session.
+    "files.session.one": "{0} 个文件",
+    "files.session.many": "{0} 个文件",
   },
   en: {
     "artifact.invalidMetadata": "The response does not contain valid artifact metadata. Export stopped.",
@@ -430,6 +433,8 @@ const COPY: CopyTable = {
     "viewer.seq.alphabet.unknown": "unknown type",
     "artifact.locate": "Show in conversation",
     "artifact.locate.missing": "The step that produced {0}, or an answer that mentions it, is not in the loaded conversation.",
+    "files.session.one": "{0} file",
+    "files.session.many": "{0} files",
   },
 };
 

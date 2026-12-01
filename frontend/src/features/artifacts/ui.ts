@@ -4,7 +4,7 @@ import {
 } from "../../stores/artifacts";
 import { currentId, projects, sessions } from "../../stores/session";
 import { activeTab, dock, openTabs, provMode } from "../../stores/ui";
-import { api, apiErrorText, bytes, callWindow, el, icon, translate } from "./api";
+import { api, apiErrorText, callWindow, el, icon, translate } from "./api";
 import { artifactTabKey, newerVersionThan } from "./cache";
 import { filesT } from "./copy";
 import {
@@ -15,11 +15,12 @@ import {
 } from "./deeplink";
 import { labTabLabel, mountLab } from "../lab";
 import { computeTabLabel, mountCompute } from "../compute";
-import { artifactKind, browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, visibleArtifacts } from "./files-index";
+import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, visibleArtifacts } from "./files-index";
+import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
 import { answerVersionNote, filesIndexError, filesIndexItems, viewerVersionState } from "./state";
 import { abortPreviewReads } from "./api";
-import { pruneThumbReads, tileThumb, tileThumbBig } from "./thumbs";
+import { pruneThumbReads, tileThumb } from "./thumbs";
 import type { ArtifactDeepLink, ArtifactRow, VersionResolve } from "./types";
 
 export function addOpenTab(a: ArtifactRow): void {
@@ -397,8 +398,12 @@ export function renderFilesGrid(): void {
   paintFilesGrid();
 }
 
-/** The reader's choice to unfold the process files, kept across repaints. */
-let processFilesOpen = false;
+/** What the Files cards do, and the name a session group shows. */
+const cardActions: CardActions = {
+  open: (a) => presentViewer(a),
+  unhide: (a) => void unhideArtifact(a),
+  sessionName: (frameId) => sessionNameFor(frameId),
+};
 
 function paintFilesGrid(): void {
   const list = document.getElementById("results-list");
@@ -437,53 +442,9 @@ function paintFilesGrid(): void {
   // one click away, folded under the results and out of their count.
   const working = arts.filter(isProcessFile);
   if (count && working.length) count.textContent = String(arts.length - working.length);
-  const fold = working.length ? el("div", "files-process-grid") : null;
-  arts.forEach((a) => {
-    const hidden = (a.priority || 0) < 0;
-    const card = el("div", hidden ? "art art-hidden" : "art");
-    card.dataset.artifactId = a.id;
-    card.appendChild(tileThumbBig(a));
-    card.appendChild(
-      el("div", "a-name", ((a.priority || 0) > 0 ? "⭐ " : "") + (a.filename || "artifact")),
-    );
-    // G-105: one line on what the file holds, when the agent gave one.
-    if (typeof a.description === "string" && a.description.trim()) {
-      const desc = el("div", "a-desc", a.description.trim());
-      desc.title = a.description.trim();
-      card.appendChild(desc);
-    }
-    // ART-12: a kind a person reads ("表格"), not a MIME type that overflows.
-    const meta = el("div", "a-meta", filesT("files.filter.kind." + artifactKind(a)) + " · " + bytes(a.size_bytes));
-    meta.title = String(a.content_type || "");
-    card.appendChild(meta);
-    if (hidden) {
-      // Hidden used to be one-way: listed again only through "show hidden".
-      const row = el("div", "a-hidden");
-      row.appendChild(el("span", "a-hidden-badge", filesT("files.hiddenBadge")));
-      const unhide = el("button", "outline-btn small", filesT("artifact.unhide"));
-      unhide.setAttribute("type", "button");
-      unhide.onclick = (event: Event) => {
-        event.stopPropagation();
-        void unhideArtifact(a);
-      };
-      row.appendChild(unhide);
-      card.appendChild(row);
-    }
-    if (filesScope.value === "project") {
-      card.appendChild(el("div", "a-src", translate("files.fromSession", sessionNameFor(a.root_frame_id))));
-    }
-    card.onclick = () => presentViewer(a);
-    (fold && isProcessFile(a) ? fold : list).appendChild(card);
-  });
-  if (!fold) return;
-  const group = el("details", "files-process") as HTMLDetailsElement;
-  group.open = processFilesOpen;
-  group.ontoggle = () => {
-    processFilesOpen = group.open;
-  };
-  group.appendChild(el("summary", "files-process-label", filesT("files.process", working.length)));
-  group.appendChild(fold);
-  list.appendChild(group);
+  // G-111: the project listing is grouped by session.
+  if (filesScope.value === "project") paintSessionGroups(list, arts, cardActions);
+  else paintCards(list, arts, "frame", cardActions);
 }
 
 /** ART-12: put a hidden file back in the list. */

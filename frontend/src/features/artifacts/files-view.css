@@ -1,0 +1,81 @@
+/* G-111: the project listing, one collapsible group per session. The group
+   spans the whole Files grid; its body is a grid of the same cards. */
+.files-session {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.files-session + .files-session {
+  margin-top: 4px;
+}
+
+.files-session-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 4px;
+  cursor: pointer;
+  list-style: none;
+  border-radius: var(--radius, 8px);
+}
+
+.files-session-head::-webkit-details-marker {
+  display: none;
+}
+
+.files-session-head::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid var(--text-400, #6c6a64);
+  transition: transform 0.15s ease;
+}
+
+.files-session[open] > .files-session-head::before {
+  transform: rotate(90deg);
+}
+
+.files-session-head:hover {
+  background: var(--bg-100, #f5f0e8);
+}
+
+.files-session-head:focus-visible {
+  outline: 2px solid var(--accent-fill, #cc785c);
+  outline-offset: 2px;
+}
+
+.files-session-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-000, #141413);
+}
+
+.files-session-meta {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-400, #6c6a64);
+  white-space: nowrap;
+}
+
+.files-session-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+  padding: 4px 0 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .files-session-head::before {
+    transition: none;
+  }
+}

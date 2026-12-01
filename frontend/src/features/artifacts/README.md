@@ -26,6 +26,9 @@ F-17 artifacts + Files (M-03). Version cache, Files search/filter/pagination/dee
 | [`events.ts`](events.ts) | Remaining 32-line `artifact_created` body (app.js:5314-5346). |
 | [`files-index.test.ts`](files-index.test.ts) | Cursor lifecycle (filter/project drop), no array-route fallback, first page ≤50. |
 | [`files-index.ts`](files-index.ts) | B-06 `GET .../artifact-index` only. Filter fingerprint drops stale cursors. ART-12: `artifactKind` (the same category table as the server), `kind`/`hidden` filters, and `sortArtifactsForFiles` (starred first, then newest/oldest/name; it used to be the random id). |
+| [`files-view.ts`](files-view.ts) | The Files cards and their arrangement: `artCard`, `paintCards` (results, then ART-4's process files folded per group) and, G-111, `paintSessionGroups` -- in project scope one collapsible group per session in the listing's order, headed by the session name, its file count and the newest file's time; the reader's fold choices are kept across repaints. |
+| [`files-view.css`](files-view.css) | The session groups' heading (disclosure triangle, name, count and time) and body grid; no horizontal overflow at phone width. |
+| [`files-view.test.ts`](files-view.test.ts) | Grouping order and newest time, one open group per session with name and count, no per-card "from session" line, process files folded per group, fold choices kept, and the Files panel painting groups in project scope only. |
 | [`http-stub.ts`](http-stub.ts) | JSON `Response` stand-in for Vitest, with a real body stream so bounded reads behave as in the browser. |
 | [`index.ts`](index.ts) | Public re-exports. |
 | [`links.test.ts`](links.test.ts) | A plain click on a session Artifact link opens the Viewer; modified clicks, other sessions' Artifacts, exact-version and external links stay the browser's. |
