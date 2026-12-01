@@ -77,6 +77,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_action_timeline_service.py`](test_action_timeline_service.py) | 当 Timeline 把不该给用户看的东西显示出来时，来看这个文件。这个投影是公开的，所以测试大多在讲它扣下了什么——原始 payload、秘密、provider ID——以及它不许扣下什么，比如更早的那次 Tool 失败。 |
 | [`test_attempt_terminal_state.py`](test_attempt_terminal_state.py) | 当执行 attempt 的终态和 Cell 实际发生的事对不上时，来看这个文件。CLI 与 Web 两处写入方共用同一个判定：worker 返回的结果只会是 failed、interrupted 或 completed，traceback 里出现多少次 `timeout` 都一样；只有 watchdog 抛出的 `TimeoutError` 才记为 `timed_out`。 |
 | [`test_attention_view.py`](test_attention_view.py) | 跨 Session「需要处理」聚合。只读 GET 把 running/queued 执行、待批准、可恢复失败、view-only/blocked 会话，以及 live/unknown 远程计算合成固定 shape 的卡片；team 可见性在聚合、排序、limit 之前生效；服务端不返回任意 URL。六类 fixture 各一张卡，跨用户零泄漏，cursor 绑调用方 scope，冻结的 50-Session 页 p95 < 200ms，GET 不 spawn kernel、不打 provider、不 retry/approve/harvest。 |
+| [`test_attention_step.py`](test_attention_step.py) | G-34：待批准卡片的 `step` 给出工具和安全的目标（主机名、程序名），绝不含 URL、路径或密钥；其他卡片没有。 |
 | [`test_actions.py`](test_actions.py) | 两个外层循环共用的这一份回复解析。优先级规则钉在这里：原生调用压过代码 fence，没有闭合的 fence 永远不可执行，文档顺序里只有第一个 Cell 会跑。 |
 | [`test_admet_genetic.py`](test_admet_genetic.py) | 内置的 ADMET genetic Skill：能被发现、helper 的聚合是确定性的，以及它生成的 dashboard 会转义脚本和 HTML 定界符。 |
 | [`test_agent.py`](test_agent.py) | 全套里覆盖面最宽的一个模块——离线外层循环的完整链路。Code-as-Action 循环、没有 R 时 R Cell 软失败成一条 observation、token 估算、把一个 Cell 和它的 observation 压在同一个原子段里的 compaction，以及委派的上限。改坏了循环，通常先在这里露馅。 |

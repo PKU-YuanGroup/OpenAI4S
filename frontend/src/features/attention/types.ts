@@ -84,6 +84,8 @@ export type AttentionItem = {
   updated_at: number;
   target: AttentionTarget;
   action_hint: string;
+  /** G-34: a pending approval's tool and safe target; null otherwise. */
+  step: { tool: string; target: string | null } | null;
 };
 
 export type AttentionPage = {
@@ -116,6 +118,8 @@ export type AttentionCardModel = {
   actionHint: string;
   actionLabel: string;
   kindLabel: string;
+  /** G-34: "Stuck at: <step> · waiting <for>" for a decision; "" for progress. */
+  stuckLabel: string;
   navigation: AttentionNavigation;
 };
 
