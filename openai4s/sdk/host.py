@@ -1304,6 +1304,54 @@ class _Host:
             ],
         )
 
+    #: The most URLs one ``web_fetch_many`` call takes.
+    WEB_FETCH_MANY_MAX = 50
+
+    def web_fetch_many(
+        self,
+        urls: list[str],
+        *,
+        format: str = "markdown",
+        timeout: float = 30,
+        max_chars: int = 20000,
+        user_agent: str | None = None,
+    ) -> list[dict]:
+        """Fetch several URLs in one cell, in order (G-134).
+
+        Each URL is one ordinary ``host.web_fetch`` call, so each gets the
+        same permission, egress and SSRF checks and its own activity card.
+        A URL that fails does not stop the rest: its entry is
+        ``{"requested_url": url, "error": "..."}``. Every entry carries
+        ``requested_url``. At most ``WEB_FETCH_MANY_MAX`` URLs per call.
+        """
+        targets = [urls] if isinstance(urls, str) else list(urls)
+        if len(targets) > self.WEB_FETCH_MANY_MAX:
+            raise ValueError(
+                f"web_fetch_many takes at most {self.WEB_FETCH_MANY_MAX} URLs per "
+                f"call; got {len(targets)}. Call it again for the rest."
+            )
+        results: list[dict] = []
+        for url in targets:
+            try:
+                result = self.web_fetch(
+                    url,
+                    format=format,
+                    timeout=timeout,
+                    max_chars=max_chars,
+                    user_agent=user_agent,
+                )
+            except RuntimeError as error:
+                # A lost host channel ends the cell; anything else is this
+                # URL's answer. An interrupt is not an Exception and stops it.
+                if "host channel closed" in str(error):
+                    raise
+                results.append({"requested_url": url, "error": str(error)})
+                continue
+            entry = dict(result) if isinstance(result, dict) else {"result": result}
+            entry["requested_url"] = url
+            results.append(entry)
+        return results
+
     def web_download(
         self,
         url: str,
