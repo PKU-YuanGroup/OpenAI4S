@@ -476,6 +476,104 @@ def web_networking_paragraph(posture: Mapping[str, Any] | None = None) -> str:
     return WEB_NETWORK_OPEN
 
 
+# --- G-123: skills that may fit a request ------------------------------------
+# A whole task ran without searching or loading one skill: the catalogue is in
+# the system prompt as names and summaries, and nothing pointed at the two or
+# three that fit the request at hand. At the start of a user turn the existing
+# lexical search runs on the request, and up to three candidates whose own name
+# and summary share enough of the request's distinctive words go into the
+# model's copy of the message as one line. Nothing is loaded.
+
+#: How many candidates the line names.
+SKILL_SUGGESTION_MAX = 3
+#: How many ranked search results are considered for those places.
+_SKILL_SUGGESTION_POOL = 12
+#: A shared word counts only with at least this inverse document frequency in
+#: the skill corpus ("the", "and", "data", "single" do not).
+_SKILL_SUGGESTION_MIN_TOKEN_WEIGHT = 0.5
+#: ...at least this many such words shared with the skill's name/summary...
+_SKILL_SUGGESTION_MIN_TOKENS = 2
+#: ...weighing at least this much together. Measured on the bundled corpus:
+#: "differential expression volcano plot" clears it at 5-6, "summarise this",
+#: "What is OpenAI4S?" and "Run exactly this cell" stay at 0-0.7.
+_SKILL_SUGGESTION_MIN_WEIGHT = 3.0
+_SKILL_SUMMARY_CHARS = 110
+
+SKILL_SUGGESTION_PREFIX = (
+    "[System note: skills that may fit this request -- not loaded; load one "
+    "with `load_skill` only if it fits: "
+)
+
+
+def _skill_summary(description: str) -> str:
+    text = " ".join(str(description or "").split())
+    first = text.split(". ", 1)[0].rstrip(".")
+    if len(first) > _SKILL_SUMMARY_CHARS:
+        first = first[: _SKILL_SUMMARY_CHARS - 1].rstrip() + "…"
+    return first
+
+
+def skill_suggestion_note(source: Any, request: str) -> str:
+    """One context line naming up to three skills for ``request``, or ``""``.
+
+    ``source`` is a ``SkillLoader`` (the Web session's scoped loader) or the
+    Host skill service (the CLI's allowlist-aware view, which has ``loader``
+    and a ``search(spec)`` that applies the allowlist). A skill whose
+    readiness is ``needs_setup`` on this machine (a GPU it does not have, a
+    network posture it cannot get) is left out. Any failure yields ``""``: a
+    suggestion must never cost a turn.
+    """
+
+    text = str(request or "").strip()
+    if not text or source is None:
+        return ""
+    try:
+        from openai4s.skills_loader import loader as loader_mod
+        from openai4s.skills_loader.capabilities import compose_readiness
+
+        loader = getattr(source, "loader", None)
+        if loader is not None and callable(getattr(source, "search", None)):
+            rows = source.search({"query": text, "limit": _SKILL_SUGGESTION_POOL})
+        else:
+            loader = source
+            rows = source.search(text, limit=_SKILL_SUGGESTION_POOL)
+        index = getattr(loader, "_search_index", None)
+        if index is None or not rows:
+            return ""
+        query = loader_mod._query_tokens(text)
+        picked: list[str] = []
+        for row in rows:
+            skill = loader.get(str(row.get("name") or ""))
+            if skill is None:
+                continue
+            summary = loader_mod._summary_tokens(skill.name, skill.description)
+            shared = [
+                index.weight(token)
+                for token in query
+                if token in summary
+                and index.weight(token) >= _SKILL_SUGGESTION_MIN_TOKEN_WEIGHT
+            ]
+            if (
+                len(shared) < _SKILL_SUGGESTION_MIN_TOKENS
+                or sum(shared) < _SKILL_SUGGESTION_MIN_WEIGHT
+            ):
+                continue
+            readiness = compose_readiness(skill.requirements, skill.network)
+            if readiness.get("state") == loader_mod.NEEDS_SETUP:
+                continue
+            summary_text = _skill_summary(skill.description)
+            picked.append(
+                f"{skill.name} ({summary_text})" if summary_text else skill.name
+            )
+            if len(picked) == SKILL_SUGGESTION_MAX:
+                break
+    except Exception:  # noqa: BLE001 - a suggestion never breaks a turn
+        return ""
+    if not picked:
+        return ""
+    return SKILL_SUGGESTION_PREFIX + "; ".join(picked) + "]"
+
+
 _REGISTRY: dict[str, str] = {
     "summary_fork": SUMMARY_FORK,
     "conclusion_gate": CONCLUSION_GATE,

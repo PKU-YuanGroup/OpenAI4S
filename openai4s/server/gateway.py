@@ -100,6 +100,7 @@ from openai4s.observability import (
     reset_correlation_id,
     set_correlation_id,
 )
+from openai4s.prompts import skill_suggestion_note
 from openai4s.review import review_evidence
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.server import (
@@ -11501,6 +11502,11 @@ class SessionRunner:
                 manifest = attachment_manifest(self.store, st.workspace, attachments)
                 if manifest:
                     resolved = (resolved + "\n\n" + manifest).strip()
+            # G-123: up to three skills that may fit the request, as one line
+            # of model-only context; nothing is loaded.
+            suggestion = skill_suggestion_note(self._skills_for(st), title_text)
+            if suggestion:
+                resolved = (resolved + "\n\n" + suggestion).strip()
             if message_refs:
                 # Stamped after the row exists, not passed at INSERT: resolving
                 # can materialise a sibling session's file into this workspace,

@@ -1080,6 +1080,12 @@ class Agent:
         authorized_tests = self.authorize_test_commands() if explicit else []
         if authorized_tests:
             fragment += "\n\n" + _preauthorized_test_commands_note(authorized_tests)
+        # G-123: skills that may fit, as one line; the Web turn adds the same.
+        from openai4s.prompts import skill_suggestion_note
+
+        suggestion = skill_suggestion_note(self._skill_loader, task)
+        if suggestion:
+            fragment = (fragment + "\n\n" + suggestion) if fragment else suggestion
         messages: list[dict] = [
             {"role": "system", "content": self._system_prompt()},
             {
