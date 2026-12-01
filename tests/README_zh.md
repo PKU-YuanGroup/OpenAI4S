@@ -421,6 +421,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_share_service.py`](test_share_service.py) | 两阶段发布与生命周期：ready 快照、每 frame 一个活跃分享、bundle/view 共享同一 projection 身份、update 替换快照、读者 lease 阻止旧快照被 GC、撤销、按会话撤销，以及崩溃恢复。 |
 | [`test_share_viewer.py`](test_share_viewer.py) | 静态查看器资产可加载、router 能提供真实的外壳/JS/CSS；CLI `share` 子命令可解析；`relay gen-token` 打印 token。 |
 | [`test_session_title_service.py`](test_session_title_service.py) | 后台生成的会话标题。它跑在另一个线程上，所以测试大多是竞态：它不能覆盖掉用户刚刚打上去的标题；如果后台工作启动期间 `Store` 被换掉了，它得解析到新的那个。 |
+| [`test_session_title_reasoning.py`](test_session_title_reasoning.py) | G-33：用推理模型也能生成标题。因长度截断且没有文字的回复会加大上限再问一次；两次都不可用或服务商报错时，用第一句话截出的短标题（`heuristic_title`）替换提示词截断；该会话在下一轮完成后再问一次（只问一次，不覆盖用户改的名字或模型给的标题，也经由网关的 `run_message` 验证）；`title_model` 设置或 `OPENAI4S_TITLE_MODEL` 指定同一目的地上的模型。 |
 | [`test_setup_environments.py`](test_setup_environments.py) | 内置的 Python/R 环境 manifest，全程不碰 conda 就能验。两条承诺撑着这个模块：不显式要求更新，就绝不改动已有环境；更新只作用于探测到的 prefix，而且不做 prune，你自己装的包能活下来。它还钉住了 Python manifest 绝不用 pip 装 NumPy-1 ABI 的 RDKit，以及 `--only` 和 `--profile` 不能同时给。 |
 | [`test_single_cell_rna_analysis_skill.py`](test_single_cell_rna_analysis_skill.py) | 精选单细胞工作流的发现、sidecar 编译与检索；Harmony 元数据缺失/完全混杂及 reference 混用的结构化 preflight 失败；raw-count 与 donor 重复数门控；运行时生成的确定性配对 donor AnnData 完整运行，验证 counts layer、Artifact 和字节稳定 resume；另有 Pertpy Kang 2018 的可选 `network` 冒烟。 |
 | [`test_session_tool_catalog.py`](test_session_tool_catalog.py) | 关于会话 Tool 组合的两个测试。Host 先给 Dynamic Tool 的生命周期把住闸门，代理才在同一份目录里执行；渐进披露保留核心组，只激活相关的那几组。 |
