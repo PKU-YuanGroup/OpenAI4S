@@ -33,6 +33,9 @@ export const credT = copyLookup({
     "cred.addCustom": "Add a custom credential",
     "cred.customName": "Name (A-Z, 0-9, _)",
     "cred.add": "Add",
+    "cred.proxyPlaceholder": "https://login.ezproxy.example.edu/login?url=",
+    "cred.proxyNote":
+      "Used to give you links that open a paywalled paper through your library; OpenAI4S cannot sign in to the library for you. Current:",
     "cred.link": "All keys and tokens are listed in Settings → Credentials.",
     "cred.linkOpen": "Open Credentials",
   },
@@ -66,6 +69,8 @@ export const credT = copyLookup({
     "cred.addCustom": "添加自定义凭据",
     "cred.customName": "名称（A-Z、0-9、_）",
     "cred.add": "添加",
+    "cred.proxyPlaceholder": "https://login.ezproxy.example.edu/login?url=",
+    "cred.proxyNote": "用来给你通过图书馆打开付费论文的链接；OpenAI4S 无法替你登录图书馆。当前：",
     "cred.link": "所有密钥和令牌都列在 设置 → 凭据 中。",
     "cred.linkOpen": "打开凭据页",
   },

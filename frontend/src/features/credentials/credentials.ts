@@ -18,9 +18,14 @@ export type CredentialRow = {
   managed_on: string;
   /** The one API host a saved-here key is sent to; "" when none. */
   sent_to: string;
+  /** G-95: shown for the library proxy prefix, which is an address, not a secret. */
+  display: string;
 };
 
 export type CredentialList = { credentials: CredentialRow[]; backend: string };
+
+/** G-95: the library proxy prefix's id; the only row with a value shown. */
+export const PROXY_ID = "literature_proxy";
 
 /** Display order of the groups. */
 export const CREDENTIAL_GROUPS = [
@@ -54,6 +59,7 @@ export function sanitizeCredentials(raw: unknown): CredentialList {
       source: (["saved", "environment"].includes(text(item.source)) ? text(item.source) : "none") as CredentialRow["source"],
       managed_on: text(item.managed_on),
       sent_to: text(item.sent_to),
+      display: item.id === PROXY_ID ? text(item.display) : "",
     }))
     .filter((item) => item.id && item.label);
   return { credentials, backend: text(row.backend) };

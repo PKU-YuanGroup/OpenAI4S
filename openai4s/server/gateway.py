@@ -6407,6 +6407,15 @@ class SessionRunner:
         proj = self.store.get_project(st.project_id) if st.project_id else None
         if proj and (proj.get("context") or "").strip():
             ctx += "\n\nProject context:\n" + proj["context"].strip()
+        # G-95: literature access the user set up (named, never a key).
+        try:
+            from openai4s import literature_access as _literature
+
+            literature_line = _literature.prompt_line(self.store)
+            if literature_line:
+                ctx += "\n\n" + literature_line
+        except Exception:  # noqa: BLE001 - context is best-effort here
+            pass
         skills = self._skills_for(st)
         sctx = _maybe_call(getattr(skills, "system_context", ""))
         if sctx:

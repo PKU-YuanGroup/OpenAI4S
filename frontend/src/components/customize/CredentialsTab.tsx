@@ -10,6 +10,7 @@ import {
   readCredentials,
   removeCredential,
   saveCredential,
+  PROXY_ID,
   type CredentialList,
   type CredentialRow,
 } from "../../features/credentials/credentials";
@@ -33,6 +34,8 @@ function OwnRow({
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const id = "cred-" + row.id;
+  // G-95: the proxy prefix is an address the user may read back.
+  const proxy = row.id === PROXY_ID;
   const run = async (action: () => Promise<CredentialList>, done: string) => {
     setBusy(true);
     try {
@@ -49,12 +52,18 @@ function OwnRow({
       <input
         id={id}
         class="cust-input"
-        type="password"
+        type={proxy ? "url" : "password"}
         autocomplete="off"
         spellcheck={false}
         value={value}
         aria-label={row.label}
-        placeholder={row.configured ? credT("cred.placeholderReplace") : credT("cred.placeholder")}
+        placeholder={
+          proxy
+            ? credT("cred.proxyPlaceholder")
+            : row.configured
+              ? credT("cred.placeholderReplace")
+              : credT("cred.placeholder")
+        }
         onInput={(e) => setValue((e.currentTarget as HTMLInputElement).value)}
       />
       <button
@@ -105,7 +114,11 @@ export function CredentialRows({
                 <div class={"cred-state" + (row.configured ? " set" : "")}>{status(row)}</div>
                 {row.managed_on === "credentials" ? (
                   <div class="cred-note">
-                    {row.sent_to ? credT("cred.sentTo", row.sent_to) : credT("cred.storedOnly")}
+                    {row.id === PROXY_ID
+                      ? credT("cred.proxyNote") + (row.display ? " " + row.display : "")
+                      : row.sent_to
+                        ? credT("cred.sentTo", row.sent_to)
+                        : credT("cred.storedOnly")}
                   </div>
                 ) : null}
               </div>

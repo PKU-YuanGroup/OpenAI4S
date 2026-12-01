@@ -49,11 +49,37 @@ PRESETS: dict[str, dict[str, str]] = {
         "header": "x-api-key",
         "template": "{}",
     },
+    # G-95: publisher text-mining keys, both sent as headers to the
+    # publisher's own TDM API host. Springer Nature's key travels in the query
+    # string, where a fetch result would echo it, so it is not offered.
+    "elsevier_api_key": {
+        "group": "literature",
+        "label": "Elsevier API key (text and data mining)",
+        "host": "api.elsevier.com",
+        "header": "X-ELS-APIKey",
+        "template": "{}",
+    },
+    "wiley_tdm_token": {
+        "group": "literature",
+        "label": "Wiley TDM client token",
+        "host": "api.wiley.com",
+        "header": "Wiley-TDM-Client-Token",
+        "template": "{}",
+    },
 }
+
+#: G-95: the library proxy prefix. Not a secret; a plain setting
+#: (`literature_access`), listed and edited here beside the publisher keys.
+PROXY_ID = "literature_proxy"
 
 
 def setting_key(credential_id: str) -> str:
     return f"credential_{credential_id}"
+
+
+def has_saved(store: Any, cid: str) -> bool:
+    """Whether a page-owned credential has a value (never which)."""
+    return bool(_value(store, setting_key(cid), SCOPE))
 
 
 def custom_id(name: str) -> str:
@@ -266,6 +292,24 @@ def inventory(store: Any, *, skills_dir: Any = None) -> list[dict[str, Any]]:
                 "sent_to": preset.get("host") or "",
             }
         )
+    # G-95: the library proxy prefix, shown (it is an address, not a secret).
+    from openai4s import literature_access
+
+    prefix = literature_access.proxy_prefix(store)
+    rows.append(
+        {
+            **_row(
+                cid=PROXY_ID,
+                group="literature",
+                label="Library proxy prefix (EZproxy)",
+                configured=bool(prefix),
+                source="saved",
+                managed_on="credentials",
+            ),
+            "sent_to": "",
+            "display": prefix,
+        }
+    )
     for name in _custom_names(store):
         cid = custom_id(name)
         rows.append(
@@ -299,6 +343,13 @@ def _check_value(value: Any) -> str:
 def save(store: Any, cid: str, value: Any) -> None:
     """Save (or replace) a credential this page owns. KeyError for any other."""
 
+    if cid == PROXY_ID:
+        from openai4s import literature_access
+
+        if not str(value or "").strip():
+            raise ValueError("value is empty; remove the prefix instead")
+        literature_access.set_proxy_prefix(store, value)
+        return
     if cid not in PRESETS and not (
         cid.startswith("custom_") and cid[len("custom_") :] in _custom_names(store)
     ):
@@ -326,6 +377,11 @@ def add_custom(store: Any, name: Any, value: Any) -> str:
 def remove(store: Any, cid: str) -> None:
     """Remove a credential this page owns (and the stored secret behind it)."""
 
+    if cid == PROXY_ID:
+        from openai4s import literature_access
+
+        literature_access.set_proxy_prefix(store, "")
+        return
     names = _custom_names(store)
     custom = cid.startswith("custom_") and cid[len("custom_") :] in names
     if cid not in PRESETS and not custom:
