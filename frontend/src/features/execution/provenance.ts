@@ -15,6 +15,8 @@ import { artifactMetadataCacheKey, artifactMetadataTarget, artifactMetadataUrl, 
 import { bytes } from "../artifacts/api";
 import { filesT } from "../artifacts/copy";
 import { addOpenTab, setActiveTab } from "../artifacts/ui";
+import { renderReviewTab, reviewTabLabel } from "../artifacts/review-tab";
+import { mountReproduction } from "../artifacts/repro-panel";
 import type { ArtifactRow } from "../artifacts/types";
 import { renderMd } from "../md/render";
 import { resayProgress } from "../messages/progress";
@@ -137,14 +139,16 @@ export function showProvenance(a: unknown): void {
  * in the Chinese UI). `review` keeps its key; it shows where the file came
  * from ("由单元 4 生成"), so it reads Origin / 来源.
  */
-const SUBS = ["code", "exec", "messages", "environment", "review"] as const;
+const SUBS = ["code", "exec", "messages", "environment", "review", "checks"] as const;
 
 export function renderProvenanceInto(v: HTMLElement, a: unknown): void {
   const art = asArtifact(a);
   if (!art) return;
   const tabs = el("div", "prov-subtabs");
   SUBS.forEach((k) => {
-    const b = el("button", "prov-subtab" + (provSub.value === k ? " active" : ""), t("prov.sub." + k));
+    // G-109: `checks` is the Review tab (artifacts lane, its own copy table).
+    const label = k === "checks" ? reviewTabLabel() : t("prov.sub." + k);
+    const b = el("button", "prov-subtab" + (provSub.value === k ? " active" : ""), label);
     b.onclick = () => {
       provSub.value = k;
       rerenderViewer();
@@ -180,6 +184,8 @@ export function renderProvenanceInto(v: HTMLElement, a: unknown): void {
           env: cell.environment ? String(cell.environment) : undefined,
         }),
       );
+      // G-108: a generated standalone script above the Cell's own code.
+      mountReproduction(body, art);
     } else if (!lin) body.appendChild(el("div", "dock-empty", t("common.loading")));
     else if (downloadRecord(lin)) body.appendChild(downloadCard(downloadRecord(lin)!));
     else {
@@ -202,6 +208,11 @@ export function renderProvenanceInto(v: HTMLElement, a: unknown): void {
     void renderProvMessages(body, art);
   } else if (provSub.value === "review") {
     renderProvReview(body, art, lin);
+  } else if (provSub.value === "checks") {
+    const target = artifactMetadataCacheKey(art);
+    void renderReviewTab(body, art, () =>
+      provMode.value && provSub.value === "checks" &&
+      artifactMetadataCacheKey(asArtifact(dockArtifact.value)) === target);
   } else {
     body.appendChild(el("div", "dock-empty", "—"));
   }

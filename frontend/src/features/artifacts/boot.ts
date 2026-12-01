@@ -6,6 +6,7 @@ import { artifactCreatedSideEffects } from "./events";
 import { bindArtifactLinks } from "./links";
 import { loadArtifacts, setRenderConversationArtifactsImpl, setRenderFilesGridImpl } from "./load";
 import { renderSheet } from "./sheet";
+import { bindTabReorderShortcut } from "./tab-order";
 import {
   consumeArtifactDeepLink,
   dockClose,
@@ -57,6 +58,8 @@ export function bootArtifacts(target?: Target): void {
   installArtifacts(target);
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     bindArtifactLinks(document);
+    // G-113: Ctrl+Shift+←/→ moves the active file tab.
+    bindTabReorderShortcut(document);
   }
 }
 

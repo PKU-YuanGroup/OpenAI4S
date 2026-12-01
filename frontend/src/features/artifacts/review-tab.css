@@ -1,0 +1,129 @@
+/* G-109: Provenance -> Review. */
+.rv-card + .rv-card {
+  margin-top: 10px;
+}
+
+.rv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.rv-verdict {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-200, #efe9de);
+  color: var(--text-300, #55534e);
+}
+
+.rv-verdict-issues {
+  color: var(--danger, #b4232a);
+}
+
+.rv-when,
+.rv-earlier-row,
+.rv-foot {
+  font-size: 12px;
+  color: var(--text-400, #6c6a64);
+}
+
+.rv-summary,
+.rv-resolution,
+.rv-none {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--text-300, #55534e);
+}
+
+.rv-finding {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #e6dfd8);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rv-finding-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rv-sev {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--text-400, #6c6a64);
+}
+
+.rv-sev-high {
+  color: var(--danger, #b4232a);
+}
+
+.rv-title {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-000, #141413);
+  min-width: 0;
+}
+
+.rv-detail,
+.rv-evidence,
+.rv-outcome {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--text-200, #3d3d3a);
+  white-space: pre-wrap;
+}
+
+.rv-evidence,
+.rv-note {
+  color: var(--text-400, #6c6a64);
+}
+
+.rv-outcome {
+  font-weight: 550;
+}
+
+.rv-others {
+  margin-top: 10px;
+}
+
+.rv-others > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-400, #6c6a64);
+}
+
+.rv-others > summary:focus-visible {
+  outline: 2px solid var(--accent-fill, #cc785c);
+  outline-offset: 2px;
+}
+
+.rv-earlier {
+  margin-top: 12px;
+}
+
+.rv-earlier-h {
+  font-size: 13px;
+  font-weight: 550;
+  margin-bottom: 4px;
+}
+
+.rv-foot {
+  margin-top: 12px;
+  font-family: inherit;
+}
+
+/* Six Provenance tabs no longer fit a phone-width panel on one line: they
+   wrap instead of pushing the page sideways. */
+.prov-subtabs {
+  flex-wrap: wrap;
+  min-width: 0;
+}

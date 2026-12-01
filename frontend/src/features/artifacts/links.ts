@@ -20,6 +20,7 @@
 
 import { artifacts, dockArtifact } from "../../stores/artifacts";
 import { api } from "./api";
+import { locateProducer } from "./locate";
 import { answerVersionNote } from "./state";
 import type { ArtifactRow } from "./types";
 import { applyArtifactDeepLink, presentViewer } from "./ui";
@@ -125,12 +126,17 @@ export function openLinkedArtifact(click: ClickLike): boolean {
     if (!exact) return false;
     click.preventDefault();
     // The version the answer named, not the file's newer head: no ART-5 note.
-    if (exact.pinned) presentViewer({ ...exact.row, version_id: exact.versionId, _exactVersion: true });
+    const pinned = { ...exact.row, version_id: exact.versionId, _exactVersion: true };
+    if (exact.pinned) presentViewer(pinned);
     else void applyArtifactDeepLink({ artifactId: exact.row.id, versionId: exact.versionId }, exact.row);
+    // G-110: and the step that produced that version, in the transcript. The
+    // head row's producer is not an older version's: that one is read.
+    void locateProducer(exact.pinned ? pinned : { ...pinned, producing_cell_id: null });
     return true;
   }
   click.preventDefault();
   presentViewer(row);
+  void locateProducer(row);
   // History renders each message with its time; a live answer has none yet.
   const message = anchor && typeof anchor.closest === "function" ? (anchor.closest("[data-ts]") as HTMLElement | null) : null;
   const answeredAt = Number(message && message.dataset ? message.dataset.ts : 0);

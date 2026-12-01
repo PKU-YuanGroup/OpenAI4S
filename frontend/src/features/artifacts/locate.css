@@ -1,0 +1,17 @@
+/* G-110: the transcript node "Show in conversation" landed on. */
+.locate-flash {
+  outline: 2px solid var(--accent-fill, #cc785c);
+  outline-offset: 3px;
+  border-radius: var(--radius, 8px);
+  animation: locate-flash 1.6s ease;
+}
+
+@keyframes locate-flash {
+  0% { outline-color: transparent; }
+  20% { outline-color: var(--accent-fill, #cc785c); }
+  100% { outline-color: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .locate-flash { animation: none; }
+}
