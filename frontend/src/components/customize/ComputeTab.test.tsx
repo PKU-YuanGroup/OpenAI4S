@@ -333,7 +333,9 @@ describe("what the Compute tab says about remote compute", () => {
   it("names what exists: SSH hosts below, NVIDIA NIM, and `openai4s cluster` for Slurm, with the guide", async () => {
     const tree = await load();
     const shown = text(tree);
-    expect(shown).not.toContain("Modal");
+    // The false "Modal/SSH" offer stays gone; G-81's real Modal row is pinned
+    // at the end of this file.
+    expect(shown).not.toContain("Modal/SSH");
     expect(shown).not.toContain("cust.compute.gpuUnavailable");
     expect(shown).toContain("None on this machine.");
     expect(shown).toContain("Add an SSH host with a GPU below, or use NVIDIA NIM.");
@@ -879,5 +881,66 @@ describe("G-86: one sentence per Compute section, the rest behind Learn more", (
     expect(visible).toContain(
       "Run a long bash command or Python script in the background on this machine; watch its output and cancel it.",
     );
+  });
+});
+
+// G-81: Modal is a bundled byoc provider now. "Other remote compute" names it
+// in one sentence, says behind "Learn more" what it needs and that it has not
+// been tested against the live service, and saves its token pair through the
+// same credentials component as NVIDIA's keys.
+describe("G-81: the Modal row", () => {
+  /** Every node, following `desc` props too: `CustRow` carries its body there. */
+  function walk(node: unknown, visit: (node: Node) => void): void {
+    if (Array.isArray(node)) node.forEach((child) => walk(child, visit));
+    else if (node && typeof node === "object") {
+      const vnode = node as Node;
+      visit(vnode);
+      walk(vnode.props?.children, visit);
+      walk(vnode.props?.desc, visit);
+    }
+  }
+  function disclosed(node: unknown): string {
+    const out: string[] = [];
+    walk(node, (vnode) => {
+      if (vnode.type === "details") out.push(text(vnode));
+    });
+    return out.join("\n");
+  }
+  async function load(lang: "en" | "zh" = "en") {
+    await setLang(lang);
+    render();
+    effects.splice(0).forEach((effect) => effect());
+    await flush();
+    return render();
+  }
+
+  it("names Modal, keeps its details in a disclosure and offers its credentials", async () => {
+    const { ProviderCredentials } = await import("./ProviderCredentials");
+    const tree = await load();
+    const full = expanded(tree);
+    expect(text(full)).toContain(
+      "Modal: the agent can run jobs in Modal sandboxes on your own Modal account, with or without a GPU.",
+    );
+    const hidden = disclosed(full);
+    expect(hidden).toContain("the `modal` Python package");
+    expect(hidden).toContain("This provider has not yet been tested against the live Modal service.");
+    const providers: unknown[] = [];
+    walk(tree, (vnode) => {
+      if (vnode.type === ProviderCredentials) providers.push(vnode.props?.provider);
+    });
+    expect(providers).toEqual(["nvidia", "modal"]);
+  });
+
+  it("says the same in Chinese", async () => {
+    const full = expanded(await load("zh"));
+    expect(text(full)).toContain("Modal：智能体可以在你自己的 Modal 账号里用 Modal 沙箱运行作业");
+    expect(disclosed(full)).toContain("这个提供方还没有在真实的 Modal 服务上测试过。");
+    await setLang("en");
+  });
+
+  it("is not shown to a team member", async () => {
+    teamUser.value = { username: "bob", role: "member", kind: "user" };
+    const tree = await load();
+    expect(text(expanded(tree))).not.toContain("Modal");
   });
 });

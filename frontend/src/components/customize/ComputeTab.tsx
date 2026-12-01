@@ -52,8 +52,9 @@ const computeCopy = copyLookup({
   zh: {
     "compute.memberNote":
       "远程算力、安装依赖包和后台作业由本服务器的管理员管理；这里显示的是本机环境的只读信息。",
-    // SCI-18: the generated copy offered "Modal/SSH remote compute"; Modal does
-    // not exist, and nothing hands back a CPU approximation for GPU work.
+    // SCI-18: the generated copy offered "Modal/SSH remote compute" before any
+    // Modal provider existed, and nothing hands back a CPU approximation for
+    // GPU work. G-81 adds `byoc:modal`, named under "Other remote compute".
     // G-86: one sentence per section; the rest sits behind "Learn more".
     "compute.gpuNone": "本机没有 NVIDIA GPU。",
     "compute.gpuNoneMore":
@@ -63,6 +64,10 @@ const computeCopy = copyLookup({
     "compute.nim": "NVIDIA NIM：智能体可以把作业发到 NVIDIA 托管的 NIM 服务，或本机 GPU 上的 NIM 容器。",
     "compute.nimMore":
       "需要 Docker 和下面的密钥（托管用 NVIDIA_API_KEY，容器用 NGC_API_KEY）；密钥保存在凭据存储里，守护进程环境变量中已设置的优先。",
+    // G-81
+    "compute.modal": "Modal：智能体可以在你自己的 Modal 账号里用 Modal 沙箱运行作业，可带 GPU，也可不带。",
+    "compute.modalMore":
+      "需要在守护进程所用的 Python 环境里安装 `modal` 包，并在下面填入 Modal 令牌（ID 和密钥）；令牌保存在凭据存储里，守护进程环境变量中已设置的优先。这个提供方还没有在真实的 Modal 服务上测试过。",
     "compute.slurm": "Slurm 集群：在下面编辑集群配置；用 `openai4s cluster` 命令提交并跟踪批处理作业（submit、list、cancel、logs）。",
     "compute.guide": "算力文档（docs/compute.md）",
     // SCI-19: what Add does before it is clicked.
@@ -92,6 +97,10 @@ const computeCopy = copyLookup({
     "compute.nim": "NVIDIA NIM: the agent can send jobs to NVIDIA's hosted NIM service or to a NIM container on a local GPU.",
     "compute.nimMore":
       "It needs Docker and a key below (NVIDIA_API_KEY for hosted, NGC_API_KEY for containers); keys are kept in the credential store, and one set in the daemon's environment wins.",
+    // G-81
+    "compute.modal": "Modal: the agent can run jobs in Modal sandboxes on your own Modal account, with or without a GPU.",
+    "compute.modalMore":
+      "It needs the `modal` Python package installed in the Python environment the daemon runs, and a Modal token (ID and secret) below; the token is kept in the credential store, and one set in the daemon's environment wins. This provider has not yet been tested against the live Modal service.",
     "compute.slurm":
       "Slurm clusters: edit the cluster profiles below; submit and follow batch jobs with the `openai4s cluster` command (submit, list, cancel, logs).",
     "compute.guide": "Compute guide (docs/compute.md)",
@@ -551,6 +560,10 @@ export function ComputeTab() {
               <LearnMore>{computeCopy("compute.nimMore")}</LearnMore>
               {/* G-82: the NIM keys, saved through the credentials broker. */}
               <ProviderCredentials provider="nvidia" />
+              {/* G-81: Modal sandboxes; its token pair through the same broker. */}
+              <span class="rt-line">{computeCopy("compute.modal")}</span>
+              <LearnMore>{computeCopy("compute.modalMore")}</LearnMore>
+              <ProviderCredentials provider="modal" />
               <span class="rt-line">{computeCopy("compute.slurm")}</span>
               {/* G-83: the profiles in cluster.toml, as a form. */}
               <ClusterProfilesForm />
