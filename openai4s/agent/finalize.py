@@ -182,7 +182,11 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "minLength": 1,
             "maxLength": 4_000,
             "description": (
-                "The answer, grounded in work that actually completed. Shown "
+                "The answer, grounded in work that actually completed. Its "
+                "first sentence states the conclusion (e.g. '3 of 8 compounds "
+                "are reliable, 3 usable with caveats, 2 undetermined'). "
+                "Markdown is rendered: short paragraphs, sections named for "
+                "their content, and a table for per-item results. Shown "
                 "only when this reply has no text of its own: when the reply "
                 "text already answers, the user reads that text, so never "
                 "recap, restate or describe the reply here."
@@ -207,6 +211,32 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "items": {"type": "string", "minLength": 1, "maxLength": 1_000},
             "maxItems": 100,
             "description": "Optional artifact IDs, version IDs, or workspace paths.",
+        },
+        "deliverables": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": 1_000},
+                    "description": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                    },
+                    "primary": {"type": "boolean"},
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            "maxItems": 100,
+            "description": (
+                "Optional: per delivered file (workspace path), one line on "
+                "what it holds, e.g. 'all fitted parameters, one row per "
+                "compound'. Shown beside the file in the answer and in Files. "
+                "Mark the files the answer is for `primary: true`; the rest "
+                "are folded under 'Other files' (by default reports and "
+                "figures lead)."
+            ),
         },
         "limitations": {
             "type": "array",
@@ -284,6 +314,37 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "the recorded stdout of that cell, never from a claim."
             ),
         },
+        "review_outcomes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "finding": {"type": "integer", "minimum": 1, "maximum": 99},
+                    "outcome": {
+                        "type": "string",
+                        "enum": ["fixed", "not_reproduced", "unresolved"],
+                    },
+                    "note": {"type": "string", "maxLength": 500},
+                },
+                "required": ["finding", "outcome"],
+                "additionalProperties": False,
+            },
+            "maxItems": 50,
+            "description": (
+                "Only when this turn answers review findings: one entry per "
+                "finding, by its number, saying whether it was fixed (and the "
+                "corrected file saved), did not reproduce, or is unresolved."
+            ),
+        },
+        "reusable": {
+            "type": "boolean",
+            "description": (
+                "Optional: true when this work would be worth rerunning on "
+                "similar inputs (same layout, same pipeline); the user is "
+                "then offered to save it as a Skill. Nothing is saved for "
+                "them."
+            ),
+        },
         "task_status": {
             "type": "string",
             "enum": ["completed", "partial", "blocked", "failed"],
@@ -320,7 +381,9 @@ def finalize_response_tool_spec() -> ToolSpec:
             "Finish the current response with a structured, evidence-grounded "
             "completion. Call this only when it is the sole tool call in the "
             "assistant turn. It does not replace host.submit_output for a "
-            "Python scientific cell."
+            "Python scientific cell. Lead with the conclusion in one "
+            "sentence; put per-item results in a Markdown table; numeric "
+            "metrics are shown as a table."
         ),
         input_schema=finalize_response_schema(),
         strict=False,

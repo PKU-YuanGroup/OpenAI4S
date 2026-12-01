@@ -22,6 +22,7 @@ import { scienceSourceStatus } from "../features/artifacts/science-results";
 import { publicText } from "../features/scrub/scrub";
 import { answerVersionNote, viewerVersionState } from "../features/artifacts/state";
 import type { ArtifactRow } from "../features/artifacts/types";
+import { appendVectorTwinLink, vectorTwinLink, type VectorTwin } from "../features/artifacts/vector-twin";
 import { closeTab, openViewer } from "../features/artifacts/ui";
 import { detachArtifactEditor, renderArtifactEditor } from "../features/artifacts/editor-view";
 import {
@@ -49,6 +50,8 @@ type VersionRow = {
   /** P1-2: false when the exact read cannot serve this version; absent on older servers. */
   snapshot_available?: boolean;
   retrieval_source?: Record<string, unknown>;
+  /** G-101: an auto-captured figure's PDF twin; absent on older servers. */
+  vector_twin?: VectorTwin;
 };
 
 const RETRIEVAL_FIELD_ORDER = [
@@ -473,6 +476,8 @@ export async function showVersions(a: ArtifactRow): Promise<void> {
         view.target = "_blank";
         acts.appendChild(view);
       }
+      const pdf = vectorTwinLink(v.version_id, v.vector_twin, a.filename);
+      if (pdf) acts.appendChild(pdf);
       // Version diffs are served only by the Stage 9 workbench routes; with
       // the flag off every comparison answered 403 "artifact workbench is
       // disabled", so the button is not offered at all (ART-3).
@@ -641,6 +646,7 @@ function paintViewer(): void {
   acts.appendChild(maxBtn);
   acts.appendChild(dl);
   acts.appendChild(closeBtn);
+  void appendVectorTwinLink(acts, a, closeBtn);
   head.appendChild(acts);
   v.appendChild(head);
   if (provMode.value) {

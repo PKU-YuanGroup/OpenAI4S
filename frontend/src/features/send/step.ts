@@ -16,6 +16,7 @@ import { mdHighlight } from "../md/highlight";
 import { renderMd } from "../md/render";
 import { declinedMeta, declinedReason, declinedStep } from "../messages/declined";
 import { el } from "../messages/dom";
+import { figureCheckNote } from "../messages/figureCheck";
 import { down } from "../messages/scroll";
 import { adoptIntoLiveStream, ensure, placeInLiveStream, type LiveStream } from "../messages/stream";
 import { regroupCardTurn } from "../messages/stepGroup";
@@ -48,7 +49,12 @@ import {
   stepNetworkLabel,
   stepNetworkMeta,
 } from "./skill-network";
-import { reviewFailureText } from "./review-copy";
+import {
+  reviewFailureText,
+  reviewFirstRunText,
+  reviewOutcomeText,
+  reviewResolutionText,
+} from "./review-copy";
 import { stepSummaryFromParts, stepSummaryText, stepTitleText } from "./step-title";
 
 export type Step = {
@@ -439,13 +445,19 @@ export function stepBody(step: Step): HTMLElement {
   if (k === "review") {
     const issues = Array.isArray(out.issues) ? out.issues : [];
     if (out.verdict === "pass") return box;
-    issues.forEach((raw) => {
+    // G-103: each finding handed back to the agent shows how it ended.
+    const resolved = Array.isArray(rec(out.resolution).items) ? (rec(out.resolution).items as unknown[]) : [];
+    issues.forEach((raw, index) => {
       const issue = rec(raw);
       const row = el("div", "review-issue " + (issue.severity || "medium"));
       const head = el("div", "review-issue-head");
       head.appendChild(el("span", "review-severity", String(issue.severity || "medium")));
       head.appendChild(el("strong", null, String(issue.title || sendCopy("reviewFinding"))));
+      const settled = resolved.map(rec).find((item) => item.finding === index + 1);
+      const outcome = settled ? reviewOutcomeText(settled.outcome) : "";
+      if (outcome) head.appendChild(el("span", "review-outcome " + String(settled!.outcome), outcome));
       row.appendChild(head);
+      if (settled && settled.note) row.appendChild(el("div", "review-outcome-note", String(settled.note)));
       if (issue.detail) row.appendChild(el("div", "review-detail", String(issue.detail)));
       if (issue.evidence) {
         row.appendChild(el("div", "review-evidence", String(issue.evidence)));
@@ -736,6 +748,8 @@ function figureThumb(a: Record<string, unknown>): HTMLElement {
     fig.appendChild(el("div", "s-note s-fig-note", filesT("files.version.unrecorded")));
   }
   if (a.filename) fig.appendChild(el("figcaption", "s-fig-cap", String(a.filename)));
+  const check = figureCheckNote(a.figure_check);
+  if (check) fig.appendChild(check);
   if (typeof a.size_bytes === "number") fig.title += " · " + bytes(a.size_bytes);
   fig.onclick = (event?: Event) => {
     // The strip sits outside the head: a thumbnail opens its figure, never toggles the card.
@@ -769,6 +783,52 @@ function paintFigureStrip(handle: StepHandle): void {
   strip.innerHTML = "";
   strip.dataset.figures = key;
   figures.forEach((a) => strip!.appendChild(figureThumb(a)));
+}
+
+/**
+ * G-102: the first automatic review carries a one-time notice (what it does,
+ * which model, where to turn it off), under the head so a collapsed passing
+ * card still shows it.
+ */
+function paintReviewNotice(handle: StepHandle): void {
+  const { card, step } = handle;
+  if (step.kind !== "review") return;
+  const inp = rec(step.input);
+  let note = ownChild(card, "review-first-run");
+  if (inp.first_run_notice !== true) {
+    note?.remove();
+    return;
+  }
+  if (!note) {
+    note = el("div", "s-note review-first-run");
+    note.setAttribute("role", "note");
+    card.insertBefore(note, handle.body);
+  }
+  note.textContent = reviewFirstRunText(inp.model);
+}
+
+/**
+ * G-103: findings at or above the threshold went back to the agent as one
+ * follow-up turn; the card says how that ended (Fixed, Not reproduced,
+ * Unresolved), under the head so a collapsed card still shows it.
+ */
+function paintReviewResolution(handle: StepHandle): void {
+  const { card, step } = handle;
+  if (step.kind !== "review") return;
+  const status = rec(rec(step.output).resolution).status;
+  const text = reviewResolutionText(status);
+  let chip = ownChild(card, "review-resolution");
+  if (!text) {
+    chip?.remove();
+    return;
+  }
+  if (!chip) {
+    chip = el("div", "review-resolution");
+    chip.setAttribute("role", "status");
+    card.insertBefore(chip, handle.body);
+  }
+  chip.className = "review-resolution " + String(status);
+  chip.textContent = text;
 }
 
 function paintStepBody(handle: StepHandle): void {
@@ -890,6 +950,8 @@ export function relabelStepCards(): void {
   for (const handle of Object.values(registry)) {
     if (!handle.card.isConnected) continue;
     paintStepWords(handle);
+    paintReviewNotice(handle);
+    paintReviewResolution(handle);
     if (handle.step.kind === "delegate") {
       paintChildCount(handle.card);
       repaintSubagents(handle.card, handle.step);
@@ -934,6 +996,8 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   // I18N-1: the host words titles in English; an update can retitle a card.
   paintStepWords(handle);
   paintFigureStrip(handle);
+  paintReviewNotice(handle);
+  paintReviewResolution(handle);
   card.classList.toggle("s-net-limited", marksNetworkLimit(step));
   // A Saving step stays collapsed (M-50): its title and "N artifacts" say what
   // happened; the files, sizes and figures are one click away.

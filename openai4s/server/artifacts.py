@@ -2156,6 +2156,86 @@ class ArtifactManager:
             if source_descriptor is not None:
                 os.close(source_descriptor)
 
+    def _vector_twin_target(self, meta: Mapping[str, Any] | None) -> Path | None:
+        """The twin path, only when it is a direct child of trusted storage."""
+
+        target = vector_twin_path(meta)
+        if target is None:
+            return None
+        root = Path(os.path.abspath(self.data_dir / "artifact-versions"))
+        target = Path(os.path.abspath(target))
+        return target if target.parent == root else None
+
+    def attach_vector_twin(
+        self, version_id: str, workspace: Path, figure: str
+    ) -> dict | None:
+        """G-101: freeze the staged PDF of auto-captured ``figure`` beside the
+        snapshot of ``version_id``; returns ``{"format", "size_bytes"}``.
+
+        The staged copy is removed whatever happens. A symlink, a non-regular
+        file, an oversized one or bytes that are not a PDF are ignored.
+        """
+
+        staged = Path(workspace, *VECTOR_TWIN_STAGING, Path(figure).stem + ".pdf")
+        try:
+            try:
+                info = os.lstat(staged)
+            except OSError:
+                return None
+            if not stat.S_ISREG(info.st_mode) or not (
+                5 <= info.st_size <= _VECTOR_TWIN_MAX_BYTES
+            ):
+                return None
+            target = self._vector_twin_target(self.store.version_meta(version_id))
+            if target is None:
+                return None
+            if not target.exists():
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                descriptor = os.open(staged, flags)
+                with os.fdopen(descriptor, "rb") as handle:
+                    data = handle.read(_VECTOR_TWIN_MAX_BYTES + 1)
+                if len(data) > _VECTOR_TWIN_MAX_BYTES or not data.startswith(b"%PDF-"):
+                    return None
+                pending = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+                try:
+                    pending.write_bytes(data)
+                    os.replace(pending, target)
+                finally:
+                    pending.unlink(missing_ok=True)
+            return {"format": "pdf", "size_bytes": target.stat().st_size}
+        except OSError as error:
+            record_diagnostic(error, surface="artifacts:vector_twin")
+            return None
+        finally:
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def vector_twin_file(self, meta: Mapping[str, Any] | None) -> Path | None:
+        """The version's vector twin as a regular file in trusted storage."""
+
+        target = self._vector_twin_target(meta)
+        if target is None:
+            return None
+        try:
+            info = os.lstat(target)
+        except OSError:
+            return None
+        return target if stat.S_ISREG(info.st_mode) else None
+
+    def vector_twin_info(self, meta: Mapping[str, Any] | None) -> dict | None:
+        """``{"format": "pdf", "size_bytes": n}`` when the version has a twin."""
+
+        target = self.vector_twin_file(meta)
+        if target is None:
+            return None
+        try:
+            size = target.stat().st_size
+        except OSError:
+            return None
+        return {"format": "pdf", "size_bytes": size}
+
     def write_version_snapshot(
         self,
         version_id: str,
@@ -4167,6 +4247,7 @@ class ArtifactManager:
                 500, "Host Artifact receipt filename mapping is invalid"
             )
         figures: list[str] = []
+        figure_checks: list[dict] = []
         if language == "python" and run_system_cell is not None:
             try:
                 response = run_system_cell(
@@ -4178,6 +4259,10 @@ class ArtifactManager:
                             figures = json.loads(line[len("__OSFIGS__") :]) or []
                         except (ValueError, TypeError):
                             figures = []
+                    elif line.startswith("__OSFIGCHECK__"):
+                        figure_checks = parse_figure_checks(
+                            line[len("__OSFIGCHECK__") :]
+                        )
             except Exception:  # noqa: BLE001 — capture is best-effort
                 figures = []
         after = self.snapshot(session.workspace)
@@ -4245,6 +4330,11 @@ class ArtifactManager:
                 frozen.path.unlink(missing_ok=True)
             raise
         figure_set = set(figures)
+        checks_by_file = {
+            str(check["file"]): {k: v for k, v in check.items() if k != "file"}
+            for check in figure_checks
+            if check.get("file")
+        }
         files_written: list[str] = []
         artifacts: list[dict] = []
         # `language` and the session's frame id were already in scope here and
@@ -4326,6 +4416,16 @@ class ArtifactManager:
                     frozen_snapshot=frozen,
                 )
                 if metadata is not None:
+                    check = checks_by_file.get(relative)
+                    if check is not None:
+                        # G-99: shown on the figure's thumbnail in the card.
+                        metadata["figure_check"] = check
+                    if relative in figure_set and metadata.get("version_id"):
+                        twin = self.attach_vector_twin(
+                            str(metadata["version_id"]), session.workspace, relative
+                        )
+                        if twin is not None:
+                            metadata["vector_twin"] = twin
                     artifacts.append(metadata)
                 if relative not in figure_set:
                     files_written.append(relative)
@@ -4333,7 +4433,9 @@ class ArtifactManager:
             for frozen in frozen_receipts.values():
                 frozen.path.unlink(missing_ok=True)
             raise
-        return CaptureResult(figures, files_written, artifacts)
+        return CaptureResult(
+            figures, files_written, artifacts, figure_checks=figure_checks
+        )
 
     def capture_environment(
         self,
@@ -4735,16 +4837,44 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
     # report citing it could not be matched to it. The figure's own title
     # (its suptitle, else its first axes title) is appended to the name; the
     # "figure_cellN_" prefix stays, because image annotations read N from it.
+    #
+    # G-99: before a figure is saved and closed, the figure-style Skill's
+    # geometry check runs on it (`capture_check`: overlapping labels, labels
+    # outside the saved image, a legend over data), whether or not the Skill
+    # was loaded. Its module is loaded once per kernel from the bundled Skill
+    # next to the `openai4s` package and cached under a private name; without
+    # it or without matplotlib the check is skipped and nothing else changes.
+    # A failed Cell's figures are not checked, as they are not saved.
+    #
+    # G-101: an auto-saved figure is written at 200 dpi, and also as a PDF
+    # staged under the workspace's hidden `.openai4s/figure-vectors/`, which
+    # `capture` freezes beside the PNG version's snapshot as its vector twin
+    # (a dense figure, past `_VECTOR_TWIN_MAX_POINTS`, keeps only the PNG).
     return (
         "import json as __oj\n"
         "import re as __ore\n"
         "__osfigs=[]\n"
+        "__oschecks=[]\n"
+        "def __osfigcheck():\n"
+        " import sys as __s\n"
+        " __m=__s.modules.get('_openai4s_figure_check')\n"
+        " if __m is None:\n"
+        "  import importlib.util as __u, os as __o\n"
+        "  __p=__o.path.join(__o.path.dirname(__o.path.dirname(__o.path.abspath("
+        "__s.modules['openai4s'].__file__))),'skills','figure-style','kernel.py')\n"
+        "  __sp=__u.spec_from_file_location('_openai4s_figure_check',__p)\n"
+        "  __m=__u.module_from_spec(__sp)\n"
+        "  __sp.loader.exec_module(__m)\n"
+        "  __s.modules['_openai4s_figure_check']=__m\n"
+        " return __m\n"
         "try:\n"
         " import sys as __sys\n"
+        " import os as __oos\n"
         " __plt=__sys.modules.get('matplotlib.pyplot')\n"
         " if __plt is not None:\n"
         "  for __n in list(__plt.get_fignums()):\n"
         f"   __nm='figure_cell{index}_'+str(__n)+'.png'\n"
+        "   __t=''\n"
         "   try:\n"
         "    __f=__plt.figure(__n)\n"
         "    try:\n"
@@ -4757,14 +4887,175 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "    __kept=getattr(__f,'_openai4s_saved',False) is True\n"
         "    __drawn=any(getattr(__f,__a,None) for __a in ('axes','texts',"
         "'lines','patches','images','legends','artists','subfigs'))\n"
+        f"    if {bool(save)} and __drawn:\n"
+        "     try:\n"
+        "      __chk=__osfigcheck().capture_check(__f,__t or 'figure '+str(__n),"
+        "bbox_inches=(None if __kept else 'tight'))\n"
+        "      __src=getattr(__f,'_openai4s_saved_path',None) if __kept else __nm\n"
+        "      if __src:\n"
+        "       __src=__oos.path.relpath(__oos.path.abspath(__src))\n"
+        "       if __src.startswith('..'): __src=None\n"
+        "      __chk['file']=__src\n"
+        "      __chk['figure']=__t or 'figure '+str(__n)\n"
+        "      __oschecks.append(__chk)\n"
+        "     except Exception: pass\n"
         f"    if {bool(save)} and __drawn and not __kept:\n"
-        "     __f.savefig(__nm,dpi=130,bbox_inches='tight')\n"
+        "     __f.savefig(__nm,dpi=200,bbox_inches='tight')\n"
         "     __osfigs.append(__nm)\n"
+        "     try:\n"
+        "      __pts=sum(len(__l.get_xydata()) for __a in __f.axes"
+        " for __l in __a.get_lines())+sum(len(__c.get_offsets())"
+        " for __a in __f.axes for __c in __a.collections)\n"
+        f"      if __pts<={_VECTOR_TWIN_MAX_POINTS}:\n"
+        f"       __vd=__oos.path.join(*{VECTOR_TWIN_STAGING!r})\n"
+        "       __oos.makedirs(__vd,exist_ok=True)\n"
+        "       __f.savefig(__oos.path.join(__vd,__nm[:-4]+'.pdf'),"
+        "format='pdf',bbox_inches='tight')\n"
+        "     except Exception: pass\n"
         "    __plt.close(__n)\n"
         "   except Exception: pass\n"
         "except Exception: pass\n"
         "print('__OSFIGS__'+__oj.dumps(__osfigs))\n"
+        "print('__OSFIGCHECK__'+__oj.dumps(__oschecks))\n"
     )
+
+
+#: G-101: an auto-captured figure's vector twin is a secondary file of the
+#: PNG's own version, frozen beside its snapshot (``<snapshot>.vector.pdf``)
+#: rather than a second top-level Artifact. The capture snippet stages it in
+#: the workspace's hidden ``.openai4s/figure-vectors/`` (outside capture).
+VECTOR_TWIN_SUFFIX = ".vector.pdf"
+VECTOR_TWIN_STAGING = (".openai4s", "figure-vectors")
+_VECTOR_TWIN_MAX_BYTES = 32 * 1024 * 1024
+#: A figure with more plotted points than this keeps only its PNG: a vector
+#: copy of a dense scatter is slower to write and larger than the raster.
+_VECTOR_TWIN_MAX_POINTS = 200_000
+
+
+def vector_twin_path(meta: Mapping[str, Any] | None) -> Path | None:
+    """Where a version's vector twin lives: beside its snapshot, or nowhere."""
+
+    snapshot = (meta or {}).get("snapshot_path")
+    return Path(str(snapshot) + VECTOR_TWIN_SUFFIX) if snapshot else None
+
+
+_FIGURE_CHECK_MAX_FIGURES = 20
+_FIGURE_CHECK_MAX_ITEMS = 8
+
+
+def _check_text(value: Any, limit: int = 60) -> str:
+    text = " ".join(("" if value is None else str(value)).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def parse_figure_checks(raw: str) -> list[dict]:
+    """G-99: the capture snippet's ``__OSFIGCHECK__`` payload, bounded.
+
+    The line comes from the kernel, so every field is re-typed and cut here;
+    anything unreadable is dropped rather than trusted.
+    """
+
+    try:
+        items = json.loads(raw)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(items, list):
+        return []
+    checks: list[dict] = []
+    for item in items[:_FIGURE_CHECK_MAX_FIGURES]:
+        if not isinstance(item, dict):
+            continue
+
+        def texts(key: str) -> list[str]:
+            values = item.get(key)
+            if not isinstance(values, list):
+                return []
+            return [_check_text(v) for v in values[:_FIGURE_CHECK_MAX_ITEMS]]
+
+        overlaps = [
+            [_check_text(pair[0]), _check_text(pair[1])]
+            for pair in (item.get("overlaps") or [])[:_FIGURE_CHECK_MAX_ITEMS]
+            if isinstance(pair, (list, tuple)) and len(pair) == 2
+        ]
+        count = item.get("overlap_count")
+        file = item.get("file")
+        check = {
+            "figure": _check_text(item.get("figure")) or "figure",
+            "file": _check_text(file, 260) if isinstance(file, str) and file else None,
+            "overlaps": overlaps,
+            "overlap_count": (
+                count
+                if isinstance(count, int) and count >= len(overlaps)
+                else len(overlaps)
+            ),
+            "out_of_bounds": texts("out_of_bounds"),
+            "legend_over_data": texts("legend_over_data"),
+            "missing_cjk_font": item.get("missing_cjk_font") is True,
+            "round": max(0, min(int(item.get("round") or 0), 99)),
+            "rerender": item.get("rerender") is True,
+        }
+        check["clean"] = not (
+            check["overlap_count"]
+            or check["out_of_bounds"]
+            or check["legend_over_data"]
+            or check["missing_cjk_font"]
+        )
+        checks.append(check)
+    return checks
+
+
+def figure_check_observation(checks: list[dict] | None) -> str:
+    """G-99: the after-cell figure check as one observation line for the model.
+
+    Empty when no figure was checked. A figure with issues says what they are
+    and whether a re-render is still in budget (at most two per figure, the
+    figure-style rule); after that, what is left belongs in ``limitations``.
+    """
+
+    if not checks:
+        return ""
+    clean = [c for c in checks if c.get("clean")]
+    parts: list[str] = []
+    for check in checks:
+        if check.get("clean"):
+            continue
+        name = check.get("file") or check.get("figure") or "figure"
+        found: list[str] = []
+        count = int(check.get("overlap_count") or 0)
+        if count:
+            pairs = "; ".join(
+                f"{a!r} / {b!r}" for a, b in (check.get("overlaps") or [])[:3]
+            )
+            found.append(
+                f"{count} overlapping label pair{'s' if count != 1 else ''} ({pairs})"
+            )
+        if check.get("out_of_bounds"):
+            found.append(
+                "outside the saved image: "
+                + ", ".join(repr(t) for t in check["out_of_bounds"][:3])
+            )
+        if check.get("legend_over_data"):
+            found.append(
+                "legend covers data in "
+                + ", ".join(repr(t) for t in check["legend_over_data"][:3])
+            )
+        if check.get("missing_cjk_font"):
+            found.append("CJK text but no CJK font is installed (renders as boxes)")
+        if check.get("rerender"):
+            left = max(0, 2 - int(check.get("round") or 0))
+            advice = (
+                f"fix and re-render ({left} re-render{'s' if left != 1 else ''} "
+                "left), or keep it and list these under limitations"
+            )
+        else:
+            advice = "re-render budget spent: keep it and list these under limitations"
+        parts.append(f"{name}: " + ", ".join(found) + f" -- {advice}")
+    if clean:
+        parts.append(
+            f"{len(clean)} figure{'s' if len(clean) != 1 else ''} clean "
+            "(no overlapping or clipped labels, no legend over data)"
+        )
+    return "\n[figure check] " + " | ".join(parts)
 
 
 def is_text_editable(filename: str | None, content_type: str | None) -> bool:
@@ -4786,4 +5077,10 @@ def is_text_editable(filename: str | None, content_type: str | None) -> bool:
     )
 
 
-__all__ = ["ArtifactManager", "ArtifactOperationError", "is_text_editable"]
+__all__ = [
+    "ArtifactManager",
+    "ArtifactOperationError",
+    "figure_check_observation",
+    "is_text_editable",
+    "parse_figure_checks",
+]

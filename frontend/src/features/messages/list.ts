@@ -39,6 +39,8 @@ import { teamUser } from "../chrome/team-identity";
 import { historyT } from "./copy";
 import { renderSentAttachments } from "./attachments";
 import { renderMemoriesMark } from "./memories";
+import { reviewFollowupLabel } from "../send/review-copy";
+import { skillSuggestionChip } from "./skillSuggestion";
 import { el, messagesHost } from "./dom";
 import { continueMarker, failureMeta, isContinuePrompt } from "./failure";
 import { EXAMPLE_PROJECT, mountExampleCard } from "./example";
@@ -75,6 +77,10 @@ export type StoredMessage = {
   attachments?: unknown;
   /** The saved memories that turn's prompt carried (M-81). */
   memories?: unknown;
+  /** G-103: this turn handed review findings back to the agent. */
+  review_followup?: unknown;
+  /** G-107: this answer's work looks reusable; offer "Save as a skill". */
+  skill_suggestion?: unknown;
   failure?: { request_id?: unknown; code?: unknown; output_committed?: unknown } | null;
   cancelled?: { request_id?: unknown; execution_id?: unknown; reason?: unknown } | null;
   review_status?: unknown;
@@ -458,6 +464,14 @@ export function renderStored(
     // version (ART-16). Rows stored before SYNC-5 also hide the product's
     // annotation instructions. The stored row is unchanged.
     b.textContent = stripProjectRefSyntax(stripRefVersions(userBubbleText(planModeRequestText(text))));
+    const followup = m.review_followup;
+    if (followup && typeof followup === "object") {
+      // G-103: the platform's hand-back of review findings, not the user's words.
+      w.classList.add("review-followup");
+      w.appendChild(
+        el("div", "review-followup-label", reviewFollowupLabel((followup as { findings?: unknown }).findings)),
+      );
+    }
     w.appendChild(b);
     renderMessageRefChips(w, m.artifact_refs);
     renderProjectRefChips(w, text);
@@ -474,6 +488,8 @@ export function renderStored(
     md.innerHTML = renderMd(resayProgress(text));
     embedArtifactFigures(md);
     w.appendChild(md);
+    const suggestion = skillSuggestionChip(m.skill_suggestion);
+    if (suggestion) w.appendChild(suggestion);
     if (m.failure && m.failure.request_id) w.appendChild(failureMeta(m.failure));
     const review = m.review_status || (m.metadata && m.metadata.review_status);
     const reviewStatus = reviewStatusOf(m);
@@ -636,6 +652,8 @@ export function historyTurns(): HistoryTurns {
   let prose: string[] = [];
   let failure: StoredMessage["failure"] = null;
   let review: { status: string; truth: unknown } | null = null;
+  /** G-107: the turn's answer looked reusable; the chip closes the turn. */
+  let suggestion: unknown = null;
 
   const flush = (): void => {
     if (!group || !run.length) return;
@@ -666,6 +684,8 @@ export function historyTurns(): HistoryTurns {
       setMessageReviewBadge(wrap, review.status, review.truth);
       if (review.status !== "candidate") wrap.dataset.candidateResolved = "true";
     }
+    const chip = open ? null : skillSuggestionChip(suggestion);
+    if (chip) wrap.appendChild(chip);
     // A running turn's stored cards wait for its replay, which takes each one
     // into the live turn (`adoptIntoLiveStream`); it has no action row yet.
     if (open) dropEmptyProse(wrap);
@@ -674,6 +694,7 @@ export function historyTurns(): HistoryTurns {
     prose = [];
     failure = null;
     review = null;
+    suggestion = null;
   };
   /** A card renderer appends to its target: here, at the turn's current position. */
   const cardSink = (target: ParentNode, ts: number): ParentNode =>
@@ -714,6 +735,7 @@ export function historyTurns(): HistoryTurns {
       return;
     }
     const g = turn(target, item.t);
+    if (m.skill_suggestion) suggestion = m.skill_suggestion;
     const stopped = cancelledIdentity(m.cancelled);
     if (stopped) {
       // As the live stream ends a stopped turn: the marker closes its container.
@@ -1090,6 +1112,7 @@ export function showLiveUserMessage(
         fork_checkpoint_id: fork,
         artifact_refs: m.artifact_refs,
         annotations: m.annotations,
+        review_followup: m.review_followup,
       },
       host,
     );
@@ -1127,6 +1150,7 @@ export function showLiveUserMessage(
       annotations: m.annotations,
       attachments: m.attachments,
       memories: m.memories,
+      review_followup: m.review_followup,
     },
     host,
   );

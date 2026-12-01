@@ -1275,3 +1275,96 @@ describe("a fan-out named by its children, one sub-card each (G-67, G-68)", () =
     expect(card.querySelector(".s-lbl")!.textContent).not.toContain("[{");
   });
 });
+
+describe("G-102 the first automatic review says what it is", () => {
+  afterEach(async () => {
+    await setLang("en");
+  });
+
+  it("carries a notice naming the model and where to turn it off", async () => {
+    await setLang("en");
+    const card = buildStepCard({
+      step_id: "r-first",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      summary: "No issues found",
+      input: { mode: "auto", model: "cheap-reviewer", first_run_notice: true },
+      output: { verdict: "pass", issues: [] },
+    }).card as unknown as El;
+    const note = card.querySelector(".review-first-run")!;
+    expect(note.textContent).toContain("cheap-reviewer");
+    expect(note.textContent).toContain("Auto-review");
+    expect(note.textContent).toContain("session menu");
+    // Under the head, so the collapsed passing card still shows it.
+    expect(card.classes.has("open")).toBe(false);
+  });
+
+  it("names the session's model when no review model is set, in the UI language", async () => {
+    await setLang("zh");
+    const card = buildStepCard({
+      step_id: "r-first-zh",
+      kind: "review",
+      title: "Reviewer",
+      status: "running",
+      input: { mode: "auto", model: null, first_run_notice: true },
+    }).card as unknown as El;
+    const note = card.querySelector(".review-first-run")!;
+    expect(note.textContent).toContain("会话所用的模型");
+    expect(note.textContent).toContain("自动审核");
+  });
+
+  it("G-103: a card whose findings went back to the agent says how they ended", async () => {
+    await setLang("en");
+    const output = {
+      verdict: "issues",
+      issues: [
+        { severity: "high", title: "IC50 mismatch", detail: "3.2 vs 32" },
+        { severity: "medium", title: "n not stated" },
+      ],
+      resolution: {
+        status: "fixed",
+        items: [
+          { finding: 1, outcome: "fixed", note: "report v2 saved" },
+          { finding: 2, outcome: "not_reproduced", note: "n=3 is stated" },
+        ],
+      },
+    };
+    const card = buildStepCard({
+      step_id: "r-fixed",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      input: { mode: "auto" },
+      output,
+    }).card as unknown as El;
+    expect(card.querySelector(".review-resolution")!.textContent).toBe("Findings: Fixed");
+    const tags = card.querySelectorAll(".review-outcome").map((n) => n.textContent);
+    expect(tags).toEqual(["Fixed", "Not reproduced"]);
+    expect(card.querySelector(".review-outcome-note")!.textContent).toBe("report v2 saved");
+
+    await setLang("zh");
+    const pending = buildStepCard({
+      step_id: "r-pending",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      input: { mode: "auto" },
+      output: { ...output, resolution: { status: "in_progress", items: [{ finding: 1, outcome: null }] } },
+    }).card as unknown as El;
+    expect(pending.querySelector(".review-resolution")!.textContent).toBe("审核发现：已交回智能体核实中");
+    expect(pending.querySelectorAll(".review-outcome")).toHaveLength(0);
+  });
+
+  it("later reviews carry no notice", async () => {
+    const card = buildStepCard({
+      step_id: "r-later",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      input: { mode: "auto", model: "cheap-reviewer" },
+      output: { verdict: "pass", issues: [] },
+    }).card as unknown as El;
+    expect(card.querySelector(".review-first-run")).toBeNull();
+  });
+});

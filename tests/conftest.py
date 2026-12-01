@@ -132,6 +132,10 @@ os.environ["OPENAI4S_EGRESS"] = "off"
 # one extra model call. Scripted models answer in order, so the suite pins it
 # off; tests of capture delete the variable themselves.
 os.environ["OPENAI4S_MEMORY_AUTO_CAPTURE"] = "0"
+# G-102 made auto-review the product default: every completed Web turn would
+# make a reviewer model call, which offline means a request to the fake
+# provider. The suite pins the old default; tests of the new one delete it.
+os.environ["OPENAI4S_AUTO_REVIEW_DEFAULT"] = "off"
 # Keep the suite out of the developer's real login keychain, for the same
 # reason ~/.openai4s is redirected below. Left on `auto`, every Store that
 # touched a credential would write to it — and the broker's resolution
@@ -443,6 +447,8 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI4S_ALLOW_PRIVATE_FETCH", "0")
     # Re-applied per test — see the module-level default (G-87).
     monkeypatch.setenv("OPENAI4S_EGRESS", "off")
+    # Re-applied per test — see the module-level default (G-102).
+    monkeypatch.setenv("OPENAI4S_AUTO_REVIEW_DEFAULT", "off")
     # Never the developer's real keychain — see the module-level default.
     monkeypatch.setenv("OPENAI4S_SECRET_STORE", "plaintext")
     # Never the developer's real Ark CLI — see the module-level default.

@@ -41,6 +41,7 @@ from openai4s.agent.finalize import (
 from openai4s.agent.models import ExecutionOutcome, ModelReply, RunState
 from openai4s.agent.runtime import evidence_cell_id, format_observation
 from openai4s.llm.images import take_viewed_images
+from openai4s.server.artifacts import figure_check_observation
 from openai4s.server.completions import (
     action_narration,
     llm_retry_notice,
@@ -793,6 +794,11 @@ class WebActionExecutor:
                     result.get("id") if executed and isinstance(result, dict) else None,
                 ),
             )
+            if isinstance(cell_outcome, dict):
+                # G-99: the after-cell geometry check of the Cell's figures.
+                observation += figure_check_observation(
+                    cell_outcome.get("figure_checks")
+                )
             if count_code_blocks(reply.content) > 1 or has_incomplete_code_block(
                 reply.content
             ):

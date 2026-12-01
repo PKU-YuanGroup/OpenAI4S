@@ -153,9 +153,10 @@ class ProgressService:
         frame_id = self.get_frame_id()
         if not frame_id:
             return {"enabled": False, "reviews": []}
-        local_auto = self.store.get_setting(f"review:auto:{frame_id}")
-        if local_auto is None:
-            local_auto = self.store.get_setting("auto_review_enabled", "0")
+        # G-102: on unless the session or the instance setting says off.
+        from openai4s.server.reviews import auto_review_setting
+
+        local_auto = "1" if auto_review_setting(self.store, frame_id) else "0"
         reviewer_model = self.store.get_setting(f"review:model:{frame_id}")
         if reviewer_model in (None, ""):
             reviewer_model = self.store.get_setting("reviewer_model")

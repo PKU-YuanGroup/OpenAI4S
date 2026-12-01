@@ -10,8 +10,10 @@ import { eventFrameId, isStaleTurnEvent, mine } from "../ws/guards";
 import { hasWsHandler, registerWsHandler } from "../ws/registry";
 import type { WsMessage } from "../ws/types";
 import { storedCandidateOwnsChunk } from "./identity";
+import { messagesHost } from "./dom";
 import { showLiveUserMessage } from "./list";
 import { down } from "./scroll";
+import { showSkillSuggestion } from "./skillSuggestion";
 import { feed, startStream } from "./stream";
 import { noteModelWait } from "./turnStatus";
 
@@ -53,6 +55,13 @@ function handleModelWait(m: WsMessage): void {
   noteModelWait(m as unknown as Record<string, unknown>);
 }
 
+/** G-107: the answer just delivered looks reusable; offer "Save as a skill". */
+function handleSkillSuggestion(m: WsMessage): void {
+  const fid = eventFrameId(m);
+  if (!mine(fid) || isStaleTurnEvent(m)) return;
+  showSkillSuggestion(m, messagesHost());
+}
+
 function registerUnlessPresent(type: string, handler: (m: WsMessage) => void): void {
   if (!hasWsHandler(type)) registerWsHandler(type, handler);
 }
@@ -62,4 +71,5 @@ export function registerMessageHandlers(): void {
   registerUnlessPresent("text_chunk", handleTextChunk);
   registerUnlessPresent("user_message", handleUserMessage);
   registerUnlessPresent("model_wait", handleModelWait);
+  registerUnlessPresent("skill_suggestion", handleSkillSuggestion);
 }

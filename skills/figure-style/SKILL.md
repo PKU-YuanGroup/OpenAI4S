@@ -201,6 +201,12 @@ caption. Comparator series are labelled with what they *are*, not a role word.
 **5.7 Panel letters.** Bold, top-left, outside the axes box. Case follows the
 target venue's convention; `panel_letter(ax, 'a', case=...)` handles either.
 
+**5.8 CJK text.** Chinese, Japanese and Korean labels need a font with those
+glyphs, or every character renders as a box. `apply_figure_style()` adds the
+first installed CJK-capable family (`cjk_font()` names it) behind the primary
+font, so such labels need nothing else. With none installed, `layout_issues`
+warns once; install one (for example Noto Sans CJK) or label in English.
+
 ---
 
 ## 6. Chart-family guidance (by data shape)
@@ -322,6 +328,11 @@ outside the *saved* image: under `bbox_inches='tight'` (what
 `apply_figure_style` sets) a label past the canvas edge is inside the PNG and is
 not a finding. Pass `layout_issues` the `bbox_inches=`/`pad_inches=` you gave
 `savefig`, if you gave any.
+
+The platform also runs this check by itself after every Cell, on each figure
+the Cell left open, before it saves and closes them: the result is one
+`[figure check]` line in the Cell's observation and a line under the figure's
+thumbnail. It counts toward the same cap.
 
 **Cap: at most 2 geometry re-renders per figure.** Fix (move, shorten, stagger)
 and re-render only while `report["rerender"]` is True. After the second

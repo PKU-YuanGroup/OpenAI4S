@@ -11,6 +11,7 @@
  */
 
 import { API } from "../ws/connect";
+import { foldOtherFiles } from "./otherFiles";
 
 const IMAGE_NAME = /\.(png|jpe?g|gif|webp|svg)$/i;
 /** More than this and the answer turns into a gallery; the strip has the rest. */
@@ -32,12 +33,17 @@ export function embedArtifactFigures(root: RootLike | null | undefined): number 
   if (!root || typeof root.querySelectorAll !== "function" || typeof document === "undefined") {
     return 0;
   }
+  // G-106: the files the answer does not lead with fold first, and their
+  // images are not embedded.
+  foldOtherFiles(root as unknown as Parameters<typeof foldOtherFiles>[0]);
   let added = 0;
   for (const link of Array.from(root.querySelectorAll("a"))) {
     if (added >= MAX_MESSAGE_FIGURES) break;
     const href = link.getAttribute("href") || "";
     const name = String(link.textContent || "").trim();
     if (!href.startsWith(API + "/artifacts/") || !IMAGE_NAME.test(name)) continue;
+    const folded = typeof link.closest === "function" ? link.closest("details.answer-other-files") : null;
+    if (folded && String((folded as { tagName?: unknown }).tagName || "").toUpperCase() === "DETAILS") continue;
     const holder = (typeof link.closest === "function" ? link.closest("li") : null) || link.parentElement;
     if (!holder || holder.querySelector(".msg-fig")) continue;
     const img = document.createElement("img");

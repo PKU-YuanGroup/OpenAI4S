@@ -430,6 +430,12 @@ function paintFilesGrid(): void {
     card.appendChild(
       el("div", "a-name", ((a.priority || 0) > 0 ? "⭐ " : "") + (a.filename || "artifact")),
     );
+    // G-105: one line on what the file holds, when the agent gave one.
+    if (typeof a.description === "string" && a.description.trim()) {
+      const desc = el("div", "a-desc", a.description.trim());
+      desc.title = a.description.trim();
+      card.appendChild(desc);
+    }
     // ART-12: a kind a person reads ("表格"), not a MIME type that overflows.
     const meta = el("div", "a-meta", filesT("files.filter.kind." + artifactKind(a)) + " · " + bytes(a.size_bytes));
     meta.title = String(a.content_type || "");

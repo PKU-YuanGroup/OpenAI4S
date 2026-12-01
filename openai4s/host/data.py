@@ -1547,6 +1547,11 @@ class HostDataService:
         priority = int(spec.get("priority", 0))
         if priority:
             store.set_priority(record["artifact_id"], priority)
+        if spec.get("description"):
+            # G-105: one line on what the file holds, kept with its version.
+            from openai4s.server.artifact_notes import write_note
+
+            write_note(store, record["version_id"], description=spec["description"])
         response = dict(record)
         response["path"] = bound_snapshot or str(destination)
         return response

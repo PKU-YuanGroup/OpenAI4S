@@ -745,6 +745,10 @@ def completion_message(
     if summary and not _summary_already_visible(output, summary, previous):
         parts.append(summary)
 
+    # G-104: an answer the model organised itself (paragraphs, headings, a
+    # table) is the answer; the structured fields only add what it left out.
+    organised = has_markdown_structure(summary)
+    summary_said = _content_tokens(summary) if organised else set()
     structured = False
     for heading_en, heading_zh, keys in (
         ("Key findings:", "关键发现：", _FINDING_KEYS),
@@ -752,10 +756,19 @@ def completion_message(
         ("Limitations:", "限制与局限：", _LIMITATION_KEYS),
     ):
         value = _first_value(output, keys)
-        body = _structured_body(value)
+        if organised and isinstance(value, (list, tuple)):
+            value = [
+                item
+                for item in value
+                if not _already_said(_compact_value(item), summary_said)
+            ]
+        # G-104: metrics are a two-column table (never folded, owner rule).
+        table = keys is _METRIC_KEYS and isinstance(value, dict)
+        body = _metrics_table(value, zh) if table else _structured_body(value)
         structured = structured or bool(body)
         if body and _normalized(body) not in previous:
-            parts.append((heading_zh if zh else heading_en) + "\n" + body)
+            heading = heading_zh if zh else heading_en
+            parts.append(heading + ("\n\n" if table else "\n") + body)
 
     if not parts:
         fallback = _fallback_output_text(output)
@@ -789,6 +802,9 @@ def completion_message(
     # deliverables. They stay linked, on one line after the deliverables.
     deliverables = [item for item in artifact_lines if item[0] != "process"]
     process = [line for kind, line in artifact_lines if kind == "process"]
+    # G-106: twelve files, ten of them CSVs, were listed flat. The primary
+    # deliverables stay in the list; the rest fold under "Other files (n)".
+    deliverables, others = _primary_split(deliverables, artifacts)
     if deliverables:
         heading = "产物：" if zh else "Artifacts:"
         # ART-1: the list was flat and newest-first, so the report sat among
@@ -809,6 +825,11 @@ def completion_message(
         else:
             body = "\n".join(f"- {link}" for _kind, link in deliverables)
         parts.append(heading + "\n" + body)
+    if others:
+        heading = (
+            f"其他文件（{len(others)} 个）：" if zh else f"Other files ({len(others)}):"
+        )
+        parts.append(heading + "\n" + "\n".join(f"- {link}" for _k, link in others))
     if process:
         heading = (
             f"过程文件（脚本、日志、输入副本，{len(process)} 个）："
@@ -825,7 +846,7 @@ def completion_message(
         and not structured
         and not artifact_lines
         and sum(len(item) for item in fresh_bullets) <= len(summary)
-    )
+    ) or organised
     if fresh_bullets and not direct:
         heading = "完成内容：" if zh else "Completed work:"
         parts.insert(
@@ -952,6 +973,33 @@ def _first_value(output: Any, keys: tuple[str, ...]) -> Any:
         if value not in (None, "", [], {}):
             return value
     return None
+
+
+_MARKDOWN_BLOCK = re.compile(r"^\s*(?:#{1,6}\s|\|.*\||[-*+]\s|\d+[.)]\s|>\s)", re.M)
+
+
+def has_markdown_structure(text: str) -> bool:
+    """Whether ``text`` is organised Markdown: headings, lists, a table, a
+    quote or more than one paragraph -- not one block of prose."""
+
+    value = str(text or "").strip()
+    return bool(value) and ("\n\n" in value or bool(_MARKDOWN_BLOCK.search(value)))
+
+
+def _metrics_table(value: dict, zh: bool) -> str:
+    """G-104: metrics as a two-column Markdown table, values as submitted."""
+
+    def cell(text: str) -> str:
+        return " ".join(str(text).split()).replace("|", "/")
+
+    rows = [
+        f"| {cell(_readable_key(str(key))[:120])} | {cell(_compact_value(item))} |"
+        for key, item in list(value.items())[:20]
+    ]
+    if not rows:
+        return ""
+    head = "| 指标 | 数值 |" if zh else "| Metric | Value |"
+    return "\n".join([head, "| --- | --- |", *rows])[:4000]
 
 
 def _structured_body(value: Any) -> str:
@@ -1151,6 +1199,44 @@ _DELIVERABLE_GROUPS = (
 )
 
 
+#: G-106: with at most this many deliverables nothing is folded away.
+_FOLD_ABOVE = 5
+
+
+def _primary_split(
+    deliverables: list[tuple[str, str]], artifacts: Iterable[dict]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """``(primary, other)``: the files the answer leads with, and the rest.
+
+    Primary is what the model marked (``deliverables[].primary``, carried on
+    the rows as ``primary``), else the reports and figures. Nothing is folded
+    when that leaves no primary, no other, or at most :data:`_FOLD_ABOVE`
+    files in all.
+    """
+
+    if len(deliverables) <= _FOLD_ABOVE:
+        return deliverables, []
+    marks: dict[str, bool] = {}
+    for artifact in artifacts:
+        if isinstance(artifact, dict) and isinstance(artifact.get("primary"), bool):
+            label = str(artifact.get("filename") or "artifact")
+            marks[label.replace("[", "\\[").replace("]", "\\]")] = artifact["primary"]
+
+    def named(line: str) -> str:
+        return (
+            line[1 : line.index("]")] if line.startswith("[") and "]" in line else line
+        )
+
+    if any(marks.values()):
+        primary = [item for item in deliverables if marks.get(named(item[1])) is True]
+    else:
+        primary = [item for item in deliverables if item[0] in {"report", "image"}]
+    other = [item for item in deliverables if item not in primary]
+    if not primary or not other:
+        return deliverables, []
+    return primary, other
+
+
 def _deliverable_group(name: str) -> str:
     """The Files panel's own category for this filename (``ARTIFACT_KINDS``)."""
     suffix = name.rsplit(".", 1)[-1].lower() if "." in name else ""
@@ -1304,6 +1390,10 @@ def _artifact_lines(
         if key in seen:
             continue
         seen.add(key)
+        note = artifact.get("description")
+        if isinstance(note, str) and note.strip() and role != "process":
+            # G-105: what the file holds, in the model's own words.
+            line += " — " + " ".join(note.split())[:200]
         kind = role if role == "process" else _deliverable_group(name)
         lines.append((kind, line))
     return lines
