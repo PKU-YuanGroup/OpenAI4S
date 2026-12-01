@@ -306,6 +306,8 @@ INSTANCE_MUTATION_PATHS = frozenset(
     {
         "/compute/remote",
         "/kernel/install",
+        # Building the managed Python/R environments every session may run in.
+        "/environments/provision",
         "/connectors",
         "/skills",
         "/skills/import",

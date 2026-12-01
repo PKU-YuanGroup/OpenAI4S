@@ -338,6 +338,8 @@ export function ComputeTab() {
       {readiness && readiness.enabled ? (
         <EnvironmentCard
           readiness={readiness}
+          canBuild={!member}
+          onBuilt={() => refreshCustTab("compute")}
           action={
             <button
               type="button"

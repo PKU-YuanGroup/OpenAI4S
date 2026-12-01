@@ -261,6 +261,30 @@ def _default_runner(argv: Sequence[str], cwd: Path):
     )
 
 
+def managed_build_argv(
+    tool: str, prefix: str | os.PathLike[str], spec: str | os.PathLike[str]
+) -> list[str]:
+    """The command that builds one managed generation from a staged spec.
+
+    One place for every caller that builds a generation (the CLI's
+    ``env apply`` and the Web provisioning job), so a change to how the
+    package manager is invoked -- a channel flag, say -- cannot reach one
+    path and miss the other. ``micromamba``, ``mamba`` and ``conda`` all
+    accept this spelling; the spec's own ``nodefaults`` keeps a user's
+    ``.condarc`` ``defaults`` channel out of the solve.
+    """
+    return [
+        str(tool),
+        "env",
+        "create",
+        "--yes",
+        "--prefix",
+        str(prefix),
+        "-f",
+        str(spec),
+    ]
+
+
 @dataclass(frozen=True)
 class Generation:
     """One immutable build of one environment."""
@@ -1260,5 +1284,6 @@ __all__ = [
     "REPLACE",
     "STAGING",
     "SUPERSEDED",
+    "managed_build_argv",
     "verify_standard_environment",
 ]
