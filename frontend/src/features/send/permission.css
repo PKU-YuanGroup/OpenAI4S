@@ -10,3 +10,9 @@
 .perm-preview{margin-top:10px;font-size:12.5px;line-height:1.45;color:var(--text-200);overflow-wrap:anywhere}
 .perm-preview:empty{display:none}
 .perm-card.resolved .perm-preview{display:none}
+/* G-92: interpreter path, working directory and sandbox backend, collapsed */
+.perm-more{margin:-4px 0 10px}
+.perm-more>.perm-more-sum{cursor:pointer;font-size:12.5px;color:var(--text-300)}
+.perm-more>.perm-more-sum:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.perm-more>.perm-ctx{margin:4px 0 0;font-size:12.5px;color:var(--text-300)}
+.perm-card.resolved .perm-more{display:none}

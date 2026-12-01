@@ -592,6 +592,7 @@ describe("what a card says before the user decides", () => {
   it("says where a shell command runs and whether the sandbox holds", async () => {
     const { permContext } = await import("./permission");
     setLang("en");
+    // G-92: these are details, collapsed; the card body keeps none of them.
     const enforced = permContext({
       tool: "bash",
       input: {
@@ -601,8 +602,9 @@ describe("what a card says before the user decides", () => {
         python: "/envs/lab_env/bin/python",
         sandbox: { backend: "seatbelt", enforced: true, network: "blocked" },
       },
-    }).lines;
-    expect(enforced).toEqual([
+    });
+    expect(enforced.lines).toEqual([]);
+    expect(enforced.details).toEqual([
       "Runs in the lab_env environment (python → /envs/lab_env/bin/python)",
       "Working directory: /ws/f-1",
       "Kernel sandbox: on (seatbelt); network blocked",
@@ -739,5 +741,59 @@ describe("G-91: each scope says what it means, and the card previews the rule", 
     expect(node.querySelector(".perm-preview")!.textContent).toContain(
       "web_search_fallback · DuckDuckGo / Bing / Mojeek · for this conversation",
     );
+  });
+});
+
+describe("G-92: the card body is the command and one plain sentence", () => {
+  const longCwd = "/workspace/" + "nested/".repeat(20) + "f-1";
+  const shell = {
+    decision_id: "d-g92",
+    frame_id: "f-1",
+    tool: "bash",
+    target: "Rscript -e 'library(DESeq2)'",
+    input: {
+      command: "Rscript -e 'library(DESeq2)'",
+      cwd: longCwd,
+      environment: "base",
+      python: "/app/.venv/bin/python",
+      sandbox: { backend: "seatbelt", enforced: true, network: "blocked" },
+    },
+  };
+
+  it("moves the interpreter path, working directory and sandbox line into a closed details block", () => {
+    renderPermissionCard(shell);
+    const node = card().card;
+    // Body: the command bar and the one approval sentence, no paths.
+    expect(node.querySelector(".perm-detail")!.textContent).toBe("Rscript -e 'library(DESeq2)'");
+    const body = node.children.filter((c) => c.classes.has("perm-ctx")).map((c) => c.textContent);
+    expect(body).toEqual([]);
+    const more = node.querySelector(".perm-more")!;
+    expect(more.tagName).toBe("DETAILS");
+    expect((more as unknown as { open?: boolean }).open).toBeFalsy();
+    expect(more.querySelector(".perm-more-sum")!.textContent).toBe("Details");
+    const hidden = more.querySelectorAll(".perm-ctx").map((c) => c.textContent);
+    expect(hidden).toEqual([
+      "Runs in the base environment (python → /app/.venv/bin/python)",
+      `Working directory: ${longCwd}`,
+      "Kernel sandbox: on (seatbelt); network blocked",
+    ]);
+  });
+
+  it("an unenforced sandbox is a risk, so it stays in the body", () => {
+    renderPermissionCard({
+      ...shell,
+      decision_id: "d-g92b",
+      input: { ...shell.input, sandbox: { backend: "none", enforced: false } },
+    });
+    const node = card().card;
+    const body = node.children.filter((c) => c.classes.has("perm-ctx")).map((c) => c.textContent);
+    expect(body).toHaveLength(1);
+    expect(body[0]).toContain("not enforced");
+    expect(node.querySelector(".perm-more")!.textContent).not.toContain("not enforced");
+  });
+
+  it("a card with nothing to hide has no details block", () => {
+    renderPermissionCard({ decision_id: "d-g92c", frame_id: "f-1", tool: "bash", input: { command: "ls" } });
+    expect(card().card.querySelectorAll(".perm-more")).toHaveLength(0);
   });
 });

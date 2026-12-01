@@ -217,6 +217,7 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     subAgentTask: "Asked by the sub-agent working on: {0}",
     subAgentNamed: "Asked by the sub-agent {0}",
     envReason: "The agent's reason: {0}",
+    details: "Details",
   },
   zh: {
     downloadTo: "保存到工作区：{0}",
@@ -240,6 +241,7 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     subAgentTask: "发起请求的子智能体正在做：{0}",
     subAgentNamed: "发起请求的子智能体：{0}",
     envReason: "智能体给出的原因：{0}",
+    details: "详情",
   },
 };
 
@@ -255,10 +257,21 @@ function ctx(key: string, ...args: string[]): string {
  * Plain-text lines and code blocks a card needs so the user knows what they
  * are approving: which environment an install or shell command touches,
  * whether the kernel sandbox holds, and the full code of a dynamic tool.
+ *
+ * G-92: `details` are the implementation facts behind a shell command -- the
+ * interpreter path, the working directory, the sandbox backend -- shown in a
+ * collapsed block, so the card body is the command and one plain sentence. A
+ * sandbox that is not enforced stays in `lines`: that is a risk to decide on,
+ * not a detail.
  */
-export function permContext(m: PermEvent): { lines: string[]; code: Array<{ label: string; text: string }> } {
+export function permContext(m: PermEvent): {
+  lines: string[];
+  code: Array<{ label: string; text: string }>;
+  details: string[];
+} {
   const inp = rec(m.input);
   const lines: string[] = [];
+  const details: string[] = [];
   const code: Array<{ label: string; text: string }> = [];
   // SCI-21: two sub-agents of one kind ran side by side; the card said only
   // "Sub-agent". The request names which one, by its task.
@@ -292,13 +305,13 @@ export function permContext(m: PermEvent): { lines: string[]; code: Array<{ labe
     if (inp.local === true) lines.push(ctx("localEnv"));
   } else if (m.tool === "bash") {
     if (inp.environment) {
-      lines.push(ctx("runsIn", String(inp.environment), String(inp.python || "?")));
+      details.push(ctx("runsIn", String(inp.environment), String(inp.python || "?")));
     }
-    if (inp.cwd) lines.push(ctx("cwd", String(inp.cwd)));
+    if (inp.cwd) details.push(ctx("cwd", String(inp.cwd)));
     const sandbox = rec(inp.sandbox);
     if (Object.keys(sandbox).length) {
       if (sandbox.enforced === true) {
-        lines.push(
+        details.push(
           ctx(
             "sandboxOn",
             String(sandbox.backend || "sandbox"),
@@ -319,7 +332,7 @@ export function permContext(m: PermEvent): { lines: string[]; code: Array<{ labe
       code.push({ label: ctx("toolInput"), text: JSON.stringify(inp.input_schema, null, 2) });
     }
   }
-  return { lines, code };
+  return { lines, code, details };
 }
 
 /**
@@ -757,6 +770,13 @@ function buildPermissionCard(m: PermEvent): PermHandle {
   if (act.text) card.appendChild(el("div", "perm-detail" + (act.mono ? " mono" : ""), act.text));
   const context = permContext(m);
   context.lines.forEach((line) => card.appendChild(el("div", "perm-ctx", line)));
+  if (context.details.length) {
+    // G-92: paths and the sandbox backend, one click away, closed.
+    const more = el("details", "perm-more") as HTMLDetailsElement;
+    more.appendChild(el("summary", "perm-more-sum", ctx("details")));
+    context.details.forEach((line) => more.appendChild(el("div", "perm-ctx", line)));
+    card.appendChild(more);
+  }
   context.code.forEach((block, index) => {
     const wrap = el("details", "perm-codewrap") as HTMLDetailsElement;
     // The code a dynamic tool will run is the decision itself: open it.
