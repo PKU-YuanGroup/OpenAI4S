@@ -33,6 +33,15 @@ The public model-facing surface remains two tools:
   `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS=0` takes them out, and `=1` also
   records each successful search on a versioned Artifact (opt-in).
 
+Settings → Connectors lists these sources under **Built-in science sources**,
+each with a switch (G-115). A source switched off there is stored in the
+`science_sources_disabled` setting, left out of the catalog and the
+`database` values the model is offered, and refused if named anyway; the other
+sources are unaffected. The three governed by
+`OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` show as turned off for the server when
+the variable is `0`, and the switch cannot override that. In team mode only an
+administrator changes the switches.
+
 Every result uses the same envelope:
 
 ```json

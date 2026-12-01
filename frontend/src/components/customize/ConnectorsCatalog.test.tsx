@@ -1,0 +1,42 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLang } from "../../i18n/runtime";
+import { scienceSourceDescription } from "../../features/customize/copy";
+import { scienceSourcesState } from "./ConnectorsTab";
+
+// Lane VM: what Settings -> Connectors lists beside the MCP connector rows.
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+
+afterEach(async () => {
+  await setLang("en");
+});
+
+describe("the built-in science sources (G-115)", () => {
+  it("reads the route's rows and the server switch's variable", () => {
+    const state = scienceSourcesState({
+      sources: [{ id: "pubmed", label: "PubMed", status: "on", enabled: true }, null],
+      server_switch: { env: "OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS", extra_sources: true },
+    });
+    expect(state.rows.map((row) => row.id)).toEqual(["pubmed"]);
+    expect(state.env).toBe("OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS");
+    expect(scienceSourcesState({}).rows).toEqual([]);
+  });
+
+  it("describes every source the daemon ships in Chinese, and keeps the daemon's English", async () => {
+    const sources = ["science.py", "stage10_science.py"]
+      .map((file) => readFileSync(join(REPO, "openai4s", "host", file), "utf8"))
+      .join("\n");
+    const ids = [...sources.matchAll(/ScienceDatabase\(\s*"([a-z0-9_]+)",/g)].map((m) => m[1]!);
+    expect(ids.length).toBeGreaterThan(10);
+    await setLang("zh");
+    const english = (text: string) => /^[\x20-\x7e]*$/.test(text);
+    expect(ids.filter((id) => english(scienceSourceDescription({ id, description: "x" })))).toEqual([]);
+    await setLang("en");
+    expect(scienceSourceDescription({ id: "pubmed", description: "Biomedical citations." })).toBe(
+      "Biomedical citations.",
+    );
+  });
+});

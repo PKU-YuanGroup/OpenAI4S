@@ -170,6 +170,7 @@ class ScienceConnectorService:
         *,
         stage10: bool = False,
         extra_sources: bool | None = None,
+        disabled: frozenset[str] | None = None,
     ) -> None:
         self._fetch = fetch or self._default_fetch
         # Upstream responses observed during the call in flight. Reset per
@@ -183,13 +184,22 @@ class ScienceConnectorService:
 
             extra_sources = extra_sources_enabled()
         self._stage10 = bool(stage10) or bool(extra_sources)
+        # G-115: sources a person switched off on the Connectors page are not
+        # offered to the agent and are refused when named anyway.
+        if disabled is None:
+            from openai4s.host.science_sources import disabled_sources
+
+            disabled = disabled_sources()
+        self._disabled = frozenset(disabled)
 
     def _catalog(self) -> tuple[ScienceDatabase, ...]:
         if not self._stage10:
-            return DATABASES
-        from openai4s.host.stage10_science import STAGE10_DATABASES
+            catalog = DATABASES
+        else:
+            from openai4s.host.stage10_science import STAGE10_DATABASES
 
-        return DATABASES + STAGE10_DATABASES
+            catalog = DATABASES + STAGE10_DATABASES
+        return tuple(item for item in catalog if item.id not in self._disabled)
 
     def list_databases(self, domain: str = "all") -> dict[str, Any]:
         selected = str(domain or "all").strip().lower()
@@ -227,6 +237,12 @@ class ScienceConnectorService:
         timeout: float = 30.0,
     ) -> dict[str, Any]:
         database_id = str(database or "").strip().lower()
+        if database_id in self._disabled:
+            raise ScienceConnectorError(
+                f"scientific database {database_id!r} is switched off in "
+                "Settings -> Connectors; ask the user to switch it on, or use "
+                "another source"
+            )
         metadata = {item.id: item for item in self._catalog()}.get(database_id)
         if metadata is None:
             known = ", ".join(item.id for item in self._catalog())

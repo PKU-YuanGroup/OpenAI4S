@@ -118,6 +118,49 @@ export const specialistDetailsT = copyLookup({
   },
 });
 
+/**
+ * G-115: the built-in science sources on the Connectors page. The daemon
+ * describes each in English; these are the Chinese for the product's own
+ * entries, by id.
+ */
+const SCIENCE_SOURCE_ZH: Record<string, string> = {
+  zenodo: "已发布的数据集记录，含版本 DOI 和声明的文件信息；不下载文件。",
+  uniprot: "经审阅和未审阅的蛋白序列与功能记录。",
+  pdb: "实验测定的生物大分子结构条目。",
+  ensembl: "基因组注释，以及稳定的基因 / 转录本 / 蛋白标识符。",
+  chembl: "生物活性分子、类药性质和研发阶段。",
+  pubchem: "化合物身份和计算得到的理化性质。",
+  arxiv: "机器学习、物理、数学等领域的开放预印本。",
+  openalex: "学术作品、作者、概念、期刊、引用和开放获取状态。",
+  string: "蛋白互作、功能关联及其置信度分数。",
+  bindingdb: "实验测得的药物-靶点结合亲和力（Ki、Kd、IC50、EC50）和配体结构。",
+  clinvar: "临床观察到的变异、登记号和解读摘要。",
+  pubmed: "来自 MEDLINE 和 PubMed Central 的生物医学文献引文。",
+  clinicaltrials: "已登记的干预性和观察性临床研究。",
+};
+
+/** A built-in science source's description in the UI language. */
+export function scienceSourceDescription(row: Record<string, unknown>): string {
+  return zh(SCIENCE_SOURCE_ZH, String(row.id ?? "")) ?? String(row.description ?? "");
+}
+
+export const connectorsT = copyLookup({
+  zh: {
+    "conn.science.head": "内置科学数据源",
+    "conn.science.desc": "智能体可以直接检索的公开数据库。关掉其中一个，智能体就不会再用它。",
+    "conn.science.serverOff": "本服务器已关闭这个数据源（{0}=0），这里的开关无法打开它。",
+    "conn.science.failed": "无法读取内置数据源：{0}",
+    "conn.mcp.head": "MCP 连接器",
+  },
+  en: {
+    "conn.science.head": "Built-in science sources",
+    "conn.science.desc": "Public databases the agent searches directly. Switch one off and the agent no longer uses it.",
+    "conn.science.serverOff": "Turned off for this server ({0}=0); this switch cannot turn it on.",
+    "conn.science.failed": "Could not read the built-in sources: {0}",
+    "conn.mcp.head": "MCP connectors",
+  },
+});
+
 /** The badges beside a specialist's name. */
 const BADGE_ZH: Record<string, string> = {
   primary: "主智能体",

@@ -4,7 +4,13 @@ import { api, apiErrorText } from "../../features/customize/api";
 import { refreshCustTab } from "../../features/customize/actions";
 import { nestedEditor } from "../../features/customize/state";
 import { DATAPRO_CONNECTOR_ID } from "../../features/customize/vendors";
-import { connectorDescription, connectorIdBadge, settingsT } from "../../features/customize/copy";
+import {
+  connectorDescription,
+  connectorIdBadge,
+  connectorsT,
+  scienceSourceDescription,
+  settingsT,
+} from "../../features/customize/copy";
 import {
   asList,
   asString,
@@ -23,6 +29,12 @@ export function ConnectorsTab() {
     config: Record<string, unknown> | null;
     error: unknown;
   }>({ config: null, error: null });
+  // G-115: the built-in science sources behind science_search.
+  const [sources, setSources] = useState<{ rows: Record<string, unknown>[]; env: string; error: string | null }>({
+    rows: [],
+    env: "",
+    error: null,
+  });
   const [name, setName] = useState("");
   const [cmd, setCmd] = useState("");
   // SCI-04: adding from the directory and adding a custom server answer here.
@@ -32,15 +44,19 @@ export function ConnectorsTab() {
   useTabRead(
     "connectors",
     async (current) => {
-      const [d, dp] = await Promise.all([
+      const [d, dp, sci] = await Promise.all([
         api("/connectors"),
         api("/datapro/config")
           .then((config) => ({ config, error: null as unknown }))
           .catch((error) => ({ config: {} as Record<string, unknown>, error })),
+        api("/connectors/science-sources")
+          .then((body) => scienceSourcesState(body))
+          .catch((error) => ({ rows: [], env: "", error: apiErrorText(error) })),
       ]);
       if (!current()) return;
       setConns(asList(d.connectors) as Record<string, unknown>[]);
       setDatapro(dp);
+      setSources(sci);
       markCustomizeLoaded();
       try {
         const dir = await api("/connectors/directory");
@@ -60,6 +76,17 @@ export function ConnectorsTab() {
     <div>
       <Hdr title={t("cust.tab.connectors")} sub={settingsT("cust.connectors.desc")} />
       <DataProCard config={datapro.config} configError={datapro.error} />
+      <Subhead>{connectorsT("conn.science.head")}</Subhead>
+      <div class="cust-note">{connectorsT("conn.science.desc")}</div>
+      {sources.error ? (
+        <div class="cust-note prof-warn">{connectorsT("conn.science.failed", sources.error)}</div>
+      ) : null}
+      {sources.rows.map((row) => (
+        <ScienceSourceRow key={asString(row.id)} row={row} env={sources.env} />
+      ))}
+      {conns.some((k) => k.connector_id !== DATAPRO_CONNECTOR_ID) ? (
+        <Subhead>{connectorsT("conn.mcp.head")}</Subhead>
+      ) : null}
       {conns
         .filter((k) => k.connector_id !== DATAPRO_CONNECTOR_ID)
         .map((k) => (
@@ -159,6 +186,47 @@ export function ConnectorsTab() {
           <ActionStatus note={customNote} />
         </div>
       </div>
+    </div>
+  );
+}
+
+/** G-115: the `/connectors/science-sources` body as the section draws it. */
+export function scienceSourcesState(body: Record<string, unknown>): {
+  rows: Record<string, unknown>[];
+  env: string;
+  error: string | null;
+} {
+  const sw = body.server_switch && typeof body.server_switch === "object" ? (body.server_switch as Record<string, unknown>) : {};
+  return {
+    rows: asList(body.sources).filter((row) => row && typeof row === "object") as Record<string, unknown>[],
+    env: asString(sw.env),
+    error: null,
+  };
+}
+
+/**
+ * G-115: one built-in science source -- its name, what it holds and a switch
+ * stored on the server. A source the server turned off says so, and its
+ * switch cannot turn it on.
+ */
+export function ScienceSourceRow({ row, env }: { row: Record<string, unknown>; env: string }) {
+  const id = asString(row.id);
+  const serverOff = row.status === "server_off";
+  const enabled = useOptimisticToggle(row.enabled !== false, (on) =>
+    api(`/connectors/science-sources/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled: on }),
+    }),
+  );
+  const label = asString(row.label) || id;
+  return (
+    <div class="cust-row" data-science-source={id}>
+      <div class="info">
+        <div class="nm">{label}</div>
+        <div class="ds">{scienceSourceDescription(row)}</div>
+        {serverOff ? <div class="ds prof-warn">{connectorsT("conn.science.serverOff", env)}</div> : null}
+      </div>
+      <Toggle on={enabled.on && !serverOff} disabled={serverOff} label={label} onClick={enabled.toggle} />
     </div>
   );
 }

@@ -78,3 +78,107 @@ def test_they_obey_the_egress_allowlist(monkeypatch, tmp_path):
     finally:
         egress.attach_settings_store(None)
         egress.reset_grants()
+
+
+# ---- G-115: the Connectors page lists the sources, one switch each ----------
+
+
+def _api(tmp_path):
+    import io
+    import json
+
+    from openai4s.config import LLMConfig
+    from openai4s.server import gateway as gateway_mod
+    from openai4s.server import local_auth
+
+    class _Hub:
+        def emitter(self, root_frame_id):
+            return lambda event: None
+
+        def broadcast(self, root_frame_id, event):
+            return None
+
+    cfg = Config(
+        data_dir=tmp_path,
+        llm=LLMConfig(provider="deepseek", api_key="test-key"),
+        max_turns=1,
+    )
+    runner = gateway_mod.SessionRunner(cfg, _Hub())
+    handler_class = gateway_mod.make_handler(cfg, _Hub(), runner)
+    token = local_auth.read_token(tmp_path) or ""
+
+    def call(method, path, body=None):
+        handler = object.__new__(handler_class)
+        handler._correlation_id = "req-1"
+        sent: dict = {}
+        handler._send = (
+            lambda code, payload, ctype, extra=None, security=None: sent.update(
+                code=code, body=json.loads(payload.decode("utf-8"))
+            )
+        )
+        handler.command = method
+        handler.path = f"/api/v1{path}"
+        raw = json.dumps(body or {}).encode("utf-8")
+        handler.headers = {
+            "Content-Length": str(len(raw)) if body is not None else "0",
+            "Content-Type": "application/json",
+            local_auth.TOKEN_HEADER: token,
+        }
+        handler.rfile = io.BytesIO(raw if body is not None else b"")
+        handler._route(method)
+        return sent
+
+    return runner, call
+
+
+@pytest.fixture
+def page(tmp_path, monkeypatch):
+    monkeypatch.delenv(SOURCES_ENV, raising=False)
+    _runner, call = _api(tmp_path)
+    yield call
+    egress.attach_settings_store(None)
+
+
+def _status(body) -> dict[str, str]:
+    return {row["id"]: row["status"] for row in body["sources"]}
+
+
+def test_the_page_lists_every_built_in_source_with_its_status(page):
+    answer = page("GET", "/connectors/science-sources")
+    assert answer["code"] == 200
+    status = _status(answer["body"])
+    assert {"pubmed", "chembl", "uniprot", "zenodo", "clinvar"} <= set(status)
+    assert set(status.values()) == {"on"}
+    labels = {row["id"]: row["label"] for row in answer["body"]["sources"]}
+    assert labels["pubmed"] == "PubMed"
+
+
+def test_a_switched_off_source_is_not_offered_to_the_agent(page):
+    answer = page("PUT", "/connectors/science-sources/pubmed", {"enabled": False})
+    assert answer["code"] == 200
+    assert _status(answer["body"])["pubmed"] == "off"
+    assert "pubmed" not in _served()
+    assert "pubmed" not in _offered()
+    # Named anyway, it is refused before any request is made.
+    refused = ScienceSearchTool().execute(None, {"database": "pubmed", "query": "x"})
+    assert "switched off" in refused["error"]
+
+    page("PUT", "/connectors/science-sources/pubmed", {"enabled": True})
+    assert "pubmed" in _served()
+
+
+def test_a_bad_switch_is_refused(page):
+    assert page("PUT", "/connectors/science-sources/nope", {"enabled": False})[
+        "code"
+    ] == (404)
+    assert page("PUT", "/connectors/science-sources/pubmed", {"enabled": "no"})[
+        "code"
+    ] == (400)
+
+
+def test_the_server_switch_shows_as_server_off(page, monkeypatch):
+    monkeypatch.setenv(SOURCES_ENV, "0")
+    body = page("GET", "/connectors/science-sources")["body"]
+    assert _status(body)["clinvar"] == "server_off"
+    assert _status(body)["chembl"] == "on"
+    assert body["server_switch"]["extra_sources"] is False

@@ -114,6 +114,7 @@ from openai4s.server import (
     compute_session_routes,
     compute_tasks,
     connector_catalog,
+    connector_routes,
     contract,
     diagnostics_routes,
     env_provision_routes,
@@ -14681,7 +14682,7 @@ _PROTEIN_DESIGN_DESCRIPTION = (
 #: capture `/connectors/directory` and answer it as "no such connector" --
 #: changing a response clients already had. Verbs that existed before this
 #: distinction (GET, DELETE) keep their established behaviour.
-_CONNECTOR_SIBLINGS = frozenset({"directory"})
+_CONNECTOR_SIBLINGS = frozenset({"directory", "science-sources"})
 
 #: Descriptions the product itself shipped and may therefore reclaim. Listed
 #: exactly rather than sniffed for, so an operator's own wording survives.
@@ -17897,6 +17898,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # Settings -> Network values that change while the daemon runs.
             if network_routes.handle(self, method, sub, store):
+                return
+            # Settings -> Connectors: built-in science sources (G-115).
+            if connector_routes.handle(self, method, sub, store):
                 return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return
