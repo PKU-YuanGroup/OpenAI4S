@@ -514,6 +514,19 @@ _WEBUI_NAMED_HOSTS = {
     "rendered as an input hint only, never requested by the client",
     "mirrors.example.edu.cn": "placeholder of the Network page's conda and PyPI "
     "mirror fields; rendered as an input hint only, never requested by the client",
+    # G-43: the documentation entry in the sidebar footer and the palette.
+    "openai4s.org": "the project's published documentation (the same URL as "
+    "pyproject's Documentation), opened in a new tab only by the user's click; "
+    "never fetched by the client",
+    # G-95: placeholder of the Credentials page's library-proxy prefix field.
+    "login.ezproxy.example.edu": "placeholder of the literature-access proxy "
+    "prefix field (a reserved example name); rendered as an input hint only",
+    # G-84: placeholder of the object-storage endpoint field. A saved endpoint
+    # is sent to the daemon, which signs and makes the request after the egress
+    # check; the client never contacts object storage.
+    "s3.us-east-1.amazonaws.com": "placeholder of the object-storage endpoint "
+    "field in Settings; rendered as an input hint only, never requested by the "
+    "client",
 }
 
 #: Constructs that turn a URL into a request. An absolute URL on the same line
