@@ -598,6 +598,11 @@ openai4s status    # is it up? (plain URL, never the access token; --json for sc
                    # version, uptime, sandbox mode and whether it is active, memory,
                    # sessions running a turn, data dir, port
 openai4s stop      # stop the daemon; waits up to --timeout (default 30s), --force to SIGKILL
+openai4s service install|uninstall|status|print
+                   # a user-level launchd agent (macOS) / systemd user unit (Linux):
+                   # start at login, restart after a crash (throttled; systemd gives
+                   # up after 5 starts an hour), output in <data dir>/logs/service.out;
+                   # one unit per data dir; `print` shows it and touches nothing
 
 # work without the web UI
 openai4s run "…"   # one task in this terminal, no daemon; stored as a session the web UI shows

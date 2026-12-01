@@ -1677,6 +1677,24 @@ def cmd_open(args) -> int:
     return 1
 
 
+def cmd_service(args) -> int:
+    """`openai4s service install|uninstall|status|print` (G-12)."""
+    from openai4s.cli import service
+
+    cfg = _state_config()
+    refusal = _data_dir_not_a_directory(cfg)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        return 1
+    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
+    return service.run(
+        args.service_action,
+        cfg,
+        daemon_running=bool(pid and _daemon_alive(cfg, pid)),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+
+
 def cmd_logs(args) -> int:
     """Print the daemon's event log, `--follow` to keep printing (G-3)."""
     from openai4s.cli import logs
@@ -4246,7 +4264,10 @@ def cmd_user(args) -> int:
 #: `openai4s.cli.lang`, so the overview follows the CLI's language.
 _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("everyday", ("serve", "open", "url", "status", "stop", "run")),
-    ("maintenance", ("init", "doctor", "logs", "setup", "env", "diagnostics")),
+    (
+        "maintenance",
+        ("init", "doctor", "logs", "service", "setup", "env", "diagnostics"),
+    ),
     (
         "advanced",
         (
@@ -4392,7 +4413,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="start in the background and return once the daemon answers "
         "(Linux/macOS, including WSL2). Its output goes to "
         "<data dir>/logs/app.out and `openai4s stop` ends it. It is not "
-        "restarted after a crash or a reboot.",
+        "restarted after a crash or a reboot; `openai4s service install` "
+        "does that.",
     )
     ps.add_argument(
         "-v",
@@ -4445,6 +4467,33 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="machine-readable diagnosis"
     )
     pinspect.set_defaults(fn=cmd_inspect_package)
+    pservice = sub.add_parser(
+        "service",
+        help="keep the daemon running: start at login, restart after a crash",
+        description="Run the daemon under this computer's own supervisor: a "
+        "launchd agent on macOS, a systemd user unit on Linux (no root). It "
+        "starts `openai4s serve` for this data dir, port and host at login, "
+        "restarts it when it crashes (not when `openai4s stop` ends it), with "
+        "a throttle, and appends its output to <data dir>/logs/service.out. "
+        "One unit per data dir.",
+    )
+    svsub = pservice.add_subparsers(dest="service_action", required=True)
+    svi = svsub.add_parser("install", help="write the unit and load it")
+    svi.add_argument(
+        "--dry-run", action="store_true", help="say what would be done, do nothing"
+    )
+    svi.set_defaults(fn=cmd_service)
+    svu = svsub.add_parser("uninstall", help="unload the unit and remove it")
+    svu.add_argument(
+        "--dry-run", action="store_true", help="say what would be done, do nothing"
+    )
+    svu.set_defaults(fn=cmd_service)
+    svsub.add_parser(
+        "status", help="is the unit installed, and what the supervisor says"
+    ).set_defaults(fn=cmd_service)
+    svsub.add_parser(
+        "print", help="show the unit and its commands; touches nothing"
+    ).set_defaults(fn=cmd_service)
     plogs = sub.add_parser(
         "logs",
         help="show the daemon's event log",
