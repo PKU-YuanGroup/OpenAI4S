@@ -8,7 +8,7 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 
 | 文件 | 职责 |
 | --- | --- |
-| [`actions.ts`](actions.ts) | 会话菜单、导入导出、标题、取消。app.js:7411-7793。会话选项菜单里有运行环境选择（`notebook/envmenu.ts`）。 |
+| [`actions.ts`](actions.ts) | 会话菜单、导入导出、标题、取消。app.js:7411-7793。会话选项菜单里有运行环境选择（`notebook/envmenu.ts`）。 G-37：会话菜单的“置顶 / 取消置顶”。 |
 | [`api.ts`](api.ts) | `API`、`ApiError`、`api()`、`apiErrorText`。app.js:84-119。 |
 | [`binds.ts`](binds.ts) | 迟绑定，避免 dashboard 与 conversation 互相 import。 |
 | [`boot.ts`](boot.ts) | window 导出、`setLoadSessionsImpl`、工作台点击接线。Shell 的事件立即绑定，但首个视图要等语言分块加载完成（或加载失败、或超过 `I18N_ROUTE_WAIT_MS`）才路由：仪表盘列表、侧栏和打开的会话经 `t()` 渲染，字典到达后不会重绘。若等待超时，这些列表（仪表盘、侧栏、空会话）会在字典真正到达时重绘一次。切换语言时（app.js `rerenderI18n`）用已有数据重绘仪表盘列表、项目菜单、侧栏、未命名标题、空会话、输入框占位符（运行中的回合保留排队文案）、排队条、转录中的文件条和右侧面板，不发新请求。 G-38：绑定阅读游标（`bindReadCursor`）。 |
@@ -37,7 +37,7 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`imported.test.ts`](imported.test.ts) | 隔离的副本显示横幅并禁用输入框；普通会话不受影响；切到下一个普通会话时恢复输入框；已不在打开状态的会话的迟到结果被忽略。 |
 | [`index.ts`](index.ts) | 对外 re-export；import 时挂 window 名字。 |
 | [`lane.ts`](lane.ts) | 用 `isReady` 包一层，调用后续车道的 window 名字。 |
-| [`load.ts`](load.ts) | `loadSessions` 游标走页；`loadProjects` keyset 分页（不发 `offset`），项目目录与仪表盘搜索各自分页；文件夹、`renderSessions`。 |
+| [`load.ts`](load.ts) | `loadSessions` 游标走页；`loadProjects` keyset 分页（不发 `offset`），项目目录与仪表盘搜索各自分页；文件夹、`renderSessions`。 G-37：`renderSessions` 先画“已置顶”分组，文件夹和日期分组不再重复置顶的会话。 |
 | [`dashboard.projects.test.ts`](dashboard.projects.test.ts) | 非整页加载的重绘之后项目卡片显示什么，以及项目目录里存着什么。运行中徽标依据仪表盘最近读到的运行列表（`running=1`）标注，所以历史页里没有的运行会话照样计入，历史行里过期的运行标记则不计——包含 4 秒轮询取到的那批，否则重绘会在刚被该轮询清空的「运行中」卡片旁边画出「1 running」。搜索有自己的结果页，从不替换页眉、切换器和各处标签所读的目录，所以被搜索框筛掉的项目在「最近」里仍显示名称；目录刷新失败时保留原目录；从项目行打开项目失败时会提示。 |
 | [`deleted.ts`](deleted.ts) | SYNC-17：离开在另一个标签页或窗口里被删除的会话。收到 `session_status` `deleted` 目录事件时先从列表里去掉这一行，再重新打开它——此时读取是 404，于是落到「会话不存在」视图，输入框被禁用但内容保留，提示行说明它已在别处删除。`deleteSession` 会标记本标签页自己发起的删除，免得把自己的删除事件说成是别处删的。 |
 | [`deleted.test.ts`](deleted.test.ts) | 当前打开的会话在别处被删除时会带着提示离开；别的会话被删、或本标签页自己删除时不会；用户已切走后不再弹出提示。 |
@@ -54,6 +54,8 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`picker.ts`](picker.ts) | G-41：输入框 `#` 选择器的条目：先列本项目的会话（侧栏列表），再列其他项目的会话（一次 `/frames?limit=50` 读取，缓存一分钟；`otherProjectSessions` 最多等 1.5 秒），每条带项目名、最近活动时间和状态（`sessionStateLabel`）。 |
 | [`picker.test.ts`](picker.test.ts) | 按项目分组并带项目、时间和状态；一分钟最多读一次；读取失败或太慢时不列其他项目；分组标题不影响高亮行。 |
 | [`paging.ts`](paging.ts) | `MESSAGE_PAGE_SIZE=300`、`SESSION_MAX_PAGES=50`、排序/走页/过滤。 |
+| [`pins.ts`](pins.ts) | G-37：置顶会话（`GET/PUT/DELETE /session-pins`）、`pinnedForSidebar`（当前项目有实时行时用实时行）、会话菜单“置顶 / 取消置顶”的文案。 |
+| [`pins.test.ts`](pins.test.ts) | 通过守护进程读取和修改、读取失败保留已有行、优先用实时行、“已置顶”分组在侧栏顶部且只出现一次、空项目也显示。 |
 | [`navigation.ts`](navigation.ts) | 视图代际与同步的目录清理。刻意不承担列表读取归属：列表读取以所属项目为界。 |
 | [`copy.ts`](copy.ts) | 目录读取失败与重试、操作失败提示、输入框菜单标签（上下文用量、审阅中、开/关）、分享对话框、本地项目文件夹和本地历史标签、项目活动记录视图（`projectActivityCopy`），以及侧栏删除分支（`branchDeleteCopy`）的双语文案。 `dashCopy` 存放首页示例分析状态提示和「会话都在上方」这一行。 `displayProjectName`：种子示例项目在保持原名「Example project」时按界面语言显示。 |
 | [`load.navigation.test.ts`](load.navigation.test.ts) | 会话/文件夹/分页乱序、按项目划分的读取归属、读取失败及自动打开归属。 |

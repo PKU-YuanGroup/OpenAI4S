@@ -140,6 +140,7 @@ from openai4s.server import (
     repl_receipts,
     retrieval_source,
     sandbox_grants,
+    session_pin_routes,
     signin_codes,
     skill_import_routes,
     storage_routes,
@@ -18109,6 +18110,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # Settings -> Network values that change while the daemon runs.
             if network_routes.handle(self, method, sub, store):
+                return
+            # G-37: the caller's pinned sessions (top of the sidebar).
+            if session_pin_routes.handle(self, method, sub, store):
                 return
             # G-61: answering (and, while a plan is a draft, editing) the
             # agent's questions to the user.
