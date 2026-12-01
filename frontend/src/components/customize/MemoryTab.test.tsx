@@ -114,6 +114,8 @@ describe("MemoryTab first read", () => {
     const asked = mocks.fetch.mock.calls.map(([url]) => String(url).replace(/\?.*$/, ""));
     expect(asked.sort()).toEqual([
       "/api/v1/memory",
+      // G-125: the automatic-capture switch is read with the rest.
+      "/api/v1/memory/auto",
       "/api/v1/memory/categories",
       "/api/v1/memory/context",
       "/api/v1/memory/enabled",

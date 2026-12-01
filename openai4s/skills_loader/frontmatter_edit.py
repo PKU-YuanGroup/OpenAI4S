@@ -43,6 +43,12 @@ OWNED_FIELDS = ("name", "description", "origin")
 #: frontmatter, including keys this code has never heard of, is the seed.
 IMPORT_ORIGIN = "user"
 
+#: Where an imported Skill came from (G-120 / G-121), written by the import.
+IMPORT_SOURCE_FIELD = "imported_from"
+
+#: The source of a SKILL.md pasted into Settings -> Skills -> Import.
+IMPORT_SOURCE_PASTE = "paste"
+
 
 def _is_top_level_key(line: str) -> bool:
     """A `key:` at column 0. Indented lines belong to the block above."""
@@ -156,16 +162,33 @@ def rewrite(
     return f"---\n{frontmatter}\n---\n\n{(body or '').strip()}\n"
 
 
-def rewrite_import(original: str, *, name: str, description: str, body: str) -> str:
+def rewrite_import(
+    original: str,
+    *,
+    name: str,
+    description: str,
+    body: str,
+    imported_from: str = IMPORT_SOURCE_PASTE,
+) -> str:
     """Import overlay: origin is always ``user``; every other line is kept.
 
     ``original`` is the pasted SKILL.md, not an on-disk previous version. A
     new import has no previous file, so passing ``""`` here would rebuild
     from the three owned fields and drop requirements, capabilities,
     license, category, comments, and unknown nested keys.
+
+    G-120 / G-121: an import also records where it came from in
+    ``imported_from`` (``paste``, or ``github:owner/repo@commit/path``), which
+    the import owns: a value the pasted document carried is replaced. A later
+    edit through `rewrite` keeps it, because the editor does not own it.
     """
+    lines, old_body = split_document(original or "")
+    lines = _drop_field(lines, IMPORT_SOURCE_FIELD)
+    source = " ".join(str(imported_from or IMPORT_SOURCE_PASTE).split())
+    seeded = "---\n" + "\n".join([*lines, f"{IMPORT_SOURCE_FIELD}: {source}"])
+    seeded += "\n---\n\n" + old_body
     return rewrite(
-        original,
+        seeded,
         name=name,
         description=description,
         origin=IMPORT_ORIGIN,
@@ -175,6 +198,8 @@ def rewrite_import(original: str, *, name: str, description: str, body: str) -> 
 
 __all__ = [
     "IMPORT_ORIGIN",
+    "IMPORT_SOURCE_FIELD",
+    "IMPORT_SOURCE_PASTE",
     "OWNED_FIELDS",
     "rewrite",
     "rewrite_import",

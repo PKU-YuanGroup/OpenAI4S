@@ -18,9 +18,9 @@ records without scraping provider-specific pages.
 | `openalex` | OpenAlex Works API | multidisciplinary literature | work, DOI, authors, concepts, citations, OA state |
 | `string` | STRING REST API | biology | protein-protein interactions, partner, confidence scores |
 | `bindingdb` | BindingDB REST | biology, chemistry | experimental binding affinity (Ki, Kd, IC50, EC50), SMILES, ligand structure |
-| `clinvar` | ClinVar E-utilities (Stage 10 flag) | biology | variant accession, interpretation, gene |
-| `pubmed` | PubMed E-utilities (Stage 10 flag) | literature | PMID, title, journal, date |
-| `clinicaltrials` | ClinicalTrials.gov API v2 (Stage 10 flag) | biology, literature | NCT id, title, status |
+| `clinvar` | ClinVar E-utilities | biology | variant accession, interpretation, gene |
+| `pubmed` | PubMed E-utilities | literature | PMID, title, journal, date |
+| `clinicaltrials` | ClinicalTrials.gov API v2 | biology, literature | NCT id, title, status |
 
 The public model-facing surface remains two tools:
 
@@ -28,8 +28,19 @@ The public model-facing surface remains two tools:
   normalized result contract.
 - `science_search(database, query, limit?, cursor?, filters?, timeout?)`
   searches one source and returns typed records. The `database` values the
-  model is offered are the ones this daemon serves: the three Stage 10
-  sources appear only while `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` is on.
+  model is offered are the ones this daemon serves. ClinVar, PubMed and
+  ClinicalTrials.gov are served by default (G-116);
+  `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS=0` takes them out, and `=1` also
+  records each successful search on a versioned Artifact (opt-in).
+
+Settings → Connectors lists these sources under **Built-in science sources**,
+each with a switch (G-115). A source switched off there is stored in the
+`science_sources_disabled` setting, left out of the catalog and the
+`database` values the model is offered, and refused if named anyway; the other
+sources are unaffected. The three governed by
+`OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` show as turned off for the server when
+the variable is `0`, and the switch cannot override that. In team mode only an
+administrator changes the switches.
 
 Every result uses the same envelope:
 

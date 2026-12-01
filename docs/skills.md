@@ -10,9 +10,9 @@ skills/example_stats/
 
 Skills are consumed by **writing code**. The loader surfaces each `SKILL.md` to the model via *progressive disclosure* (only a one-line summary up front; the full doc is fetched on demand with `host.search_skills(query)`), the kernel bootstrap finder binds each permitted Skill package to its exact discovered directory, and the agent runs e.g. `from example_stats.kernel import summary`. A Skill's capability lands as **callable Python inside the kernel** — the same principle as the core paradigm, not another tool schema.
 
-## Bundled Skills (612)
+## Bundled Skills (613)
 
-The catalog has two maintenance tiers: 51 curated OpenAI4S Skills and a pinned,
+The catalog has two maintenance tiers: 52 curated OpenAI4S Skills and a pinned,
 read-only import of all 561 MIT-licensed
 [GPTomics/bioSkills](../skills/bioskills/) recipes. Every imported recipe is
 individually searchable and loadable, but the system prompt represents the
@@ -32,7 +32,7 @@ source commit, conversion rules, license, complete inventory, and per-file
 hashes live at its linked boundary; importing it installs no scientific
 packages and does not imply that every optional tool is ready locally.
 
-### Curated OpenAI4S Skills (51)
+### Curated OpenAI4S Skills (52)
 
 | category | Skills |
 |---|---|
@@ -48,7 +48,7 @@ packages and does not imply that every optional tool is ready locally.
 | **Reaction chemistry** | `reaction-atom-mapping` · `reaction-condition-recommendation` · `reaction-forward-prediction` · `reaction-yield-estimation` · `single-step-retrosynthesis` |
 | **Research workflow** | `literature-review` · `pdf-explore` · `paper-narrative` · `figure-composer` · `figure-style` · `indication-dossier` · `evidence-walkthrough` · `retrosynthesis_planning` · `mineral_spectra_analysis` · `admet_genetic` · `protein-mutation-enhancement` · `target_druggability_screening` |
 | **ML methodology / benchmarks** | `plan-ml-experiment` · `audit-dataset` · `evaluate-model` · `bioprobench` · `text-features` |
-| **Platform** | `remote-compute-nvidia` · `remote-compute-ssh` · `using-model-endpoint` · `volcengine-datapro` |
+| **Platform** | `remote-compute-nvidia` · `remote-compute-ssh` · `skill-authoring` · `using-model-endpoint` · `volcengine-datapro` |
 
 `example_stats` is the reference example Skill (pure-stdlib descriptive-statistics helpers).
 
@@ -116,7 +116,7 @@ nothing. `OPENAI4S_EXPERIMENTAL_JUDGMENT=0` is the kill switch.
 
 ## Writing a Skill
 
-1. Create `skills/<name>/SKILL.md` with a short YAML frontmatter (`name`, `description`, optional `origin`, `category`, `requirements: [gpu]`) followed by a body of **runnable code examples**.
+1. Create `skills/<name>/SKILL.md` with a short YAML frontmatter (`name`, `description`, optional `title`, `origin`, `category`, `requirements: [gpu]`) followed by a body of **runnable code examples**. `title` is the name Settings → Skills shows; without it the page shows a name made from the id (`did-analysis` → "DiD analysis"), and the id stays visible beside it and remains the key.
 2. Optionally add a `kernel.py` with importable helper functions.
    Skill directories are loaded as pinned namespace packages: executable
    `__init__.py` files are intentionally not run. Put all executable sidecar
@@ -248,6 +248,25 @@ project-local state uses
 `/api/v1/projects/<project_id>/skills/<name>/versions` and `.../rollback`. Project IDs are path-scoped and checked against the Store;
 bundled Skills never expose a rollback action.
 
+## Importing Skills from GitHub
+
+Settings → Skills → **Import from GitHub** takes `owner/repo[@ref][/path]`
+(G-121). The daemon downloads the repository archive through the shared
+guarded download (network switch, egress allowlist, SSRF guard on each
+redirect; at most 32 MiB) and reads it in memory with the installer's
+extraction rules before anything is written: an absolute path, a `..` segment,
+a drive letter or a NUL refuses the archive, a link member aborts it, and
+member count and file sizes are capped. Every directory holding `SKILL.md` is
+offered (plugin-marketplace layouts such as `plugins/*/skills/*` included); you
+pick which to import. Each picked Skill is installed as a personal Skill through
+the version store with `imported_from: github:owner/repo@<commit>/<dir>` in its
+frontmatter and the repository, commit and path in its version metadata, so the
+Skills page lists it under **Imported** with its source. A `kernel.py` sidecar
+is compile-checked by the install gate and never imported or run; one that does
+not compile is refused. A bundled Skill's name or directory wins: that import
+is refused. The routes are `POST /api/v1/skills/import/github/scan` and
+`.../install` (admin-only in team mode).
+
 ## Installing the Skill library elsewhere (`npx`)
 
 A Skill is a recipe, not an OpenAI4S API object, so the library is useful to
@@ -266,11 +285,11 @@ npx @pku-yuangroup/openai4s-skills@0.3.0 uninstall --all
 ```
 
 `npx @pku-yuangroup/openai4s-skills <command>` selects the latest npm release. The GitHub form
-follows the repository's default branch, whose current catalog contains 612
-Skills (51 curated + 561 pinned bioSkills):
+follows the repository's default branch, whose current catalog contains 613
+Skills (52 curated + 561 pinned bioSkills):
 
 ```bash
-npx github:PKU-YuanGroup/OpenAI4S install --all                  # the 51 curated Skills
+npx github:PKU-YuanGroup/OpenAI4S install --all                  # the 52 curated Skills
 npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # the 561 pinned recipes
 ```
 
@@ -309,7 +328,7 @@ absolute paths, `..`, drive letters and NUL are rejected, and a link member
 aborts the extraction rather than being skipped.
 
 **For an OpenAI4S user this is mostly redundant.** A wheel built from this
-checkout ships all 612 Skills and a bundled Skill takes precedence over a same-named one in
+checkout ships all 613 Skills and a bundled Skill takes precedence over a same-named one in
 `<data_dir>/user-skills`. The command exists to put these recipes in front of
 an agent that is not OpenAI4S.
 

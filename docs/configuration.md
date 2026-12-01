@@ -332,6 +332,21 @@ the example analysis* when a session list is empty, and the button posts
 should come up pre-populated. Either way the seed runs at most once — the two
 paths share one seeder.
 
+`OPENAI4S_MEMORY_AUTO_CAPTURE` (unset) — set to `0` to turn automatic memory
+capture off for the whole server (G-125). Memory itself is on unless someone
+switches it off in Settings → Memory; automatic capture is on unless the person
+(or this variable) turns it off. After a completed turn it makes at most one
+small metered model call on the user's message, saves up to three short
+durable preferences or facts labelled `auto`, and stops at 20 calls a day.
+
+`OPENAI4S_DEMO_CONNECTOR` (`0`) — set to `1` to offer the bundled demo MCP
+server (`example`: echo / now / calc / random_int) in Settings → Connectors and
+seed it at startup. It is a developer affordance, so a user's Connectors page
+no longer opens on it. With the flag off, startup removes a demo row an earlier
+version seeded, but only while it is still exactly the product's seed; a row
+you renamed or re-pointed stays. Running the example analysis adds the row it
+needs.
+
 `OPENAI4S_TOKEN` — the daemon access token, for CLI subcommands when the token
 file under the data dir is not readable by the calling user (a daemon running
 under another account). The token lives in `<data_dir>/access-token` on the
@@ -431,7 +446,7 @@ flag implicitly enables an earlier one or grants standing authority.
 | `stage7_guardian_enforcement` | `OPENAI4S_STAGE7_GUARDIAN_ENFORCEMENT` | Implemented opt-in: unattended `ask` may `allow_once` only for non-dangerous exact actions. The credential review fence promotes a matching default file `allow` to an audited `ask`; an attached human may decide it, while the headless deterministic policy refuses it before Guardian. Standing allow remains forbidden. |
 | `stage8_live_notebook_lineage` | `OPENAI4S_STAGE8_LIVE_NOTEBOOK_LINEAGE` | Implemented opt-in: official live Notebook on the shared kernel generation. Host-side Python/R read→version mapping and Cell write lineage are always on and no longer need this flag. |
 | `stage9_artifact_workbench` | `OPENAI4S_STAGE9_ARTIFACT_WORKBENCH` | Implemented opt-in: full-dataset CSV/Parquet paging/sort/filter/profile/export on the server, version diffs (the Compare button only appears with this flag), PDF/HTML locators in the next turn, and real vendored Ketcher 3.7.0. Without it the default table viewer still sorts, filters and shows all columns of the rows it read. |
-| `stage10_scientific_connectors` | `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` | Implemented opt-in: ClinVar, PubMed, and ClinicalTrials.gov with pagination, cache, honest errors, and versioned Artifact provenance. |
+| `stage10_scientific_connectors` | `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` | ClinVar, PubMed, and ClinicalTrials.gov (pagination, cache, honest errors) are offered **by default** since G-116; set the variable to `0` to take them out. Set to `1` it also turns on the opt-in versioned Artifact provenance of each search; the roadmap flag itself still defaults off. |
 | `stage11_durable_remote_compute` | `OPENAI4S_STAGE11_DURABLE_REMOTE_COMPUTE` | Implemented opt-in: the lazily constructed manager rehydrates/reconciles on first remote-compute access without resubmitting, and harvest Artifacts record remote env, input versions, job receipt, and checksums. |
 | `stage12_auto_mode_ga` | `OPENAI4S_STAGE12_AUTO_MODE_GA` | Implemented opt-in: GA kill-switch declaration. It does not turn earlier stages on. |
 

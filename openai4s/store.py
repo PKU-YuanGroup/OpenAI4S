@@ -5067,13 +5067,29 @@ class Store:
 
     # --- memories --------------------------------------------------------
     def add_memory(
-        self, *, content: str, block: str = "general", project_id: str = "default"
+        self,
+        *,
+        content: str,
+        block: str = "general",
+        project_id: str = "default",
+        source: str = "user",
     ) -> dict:
         return self._memories.add(
             content=content,
             block=block,
             project_id=project_id,
+            source=source,
         )
+
+    def search_memories(
+        self, project_id: str | None, query: str, *, limit: int = 20
+    ) -> list[dict]:
+        """G-125 / G-126: a scope's effective memories matching ``query``."""
+        return self._memories.search(project_id, query, limit=limit)
+
+    def clear_memories(self, project_id: str | None) -> int:
+        """G-125: delete every memory in a scope; the number deleted."""
+        return self._memories.clear(project_id)
 
     def update_memory(
         self,

@@ -31,5 +31,5 @@ JSON 都声明「这次运行应该做什么、做到什么才算做到」。根
 现有能力。loader 会在一个 `pack_version` 下冻结 manifest 的路径 ID、claim、
 execution mode、断言键、期望值和规范化内容 digest；未经评审的版本／digest
 更新就做语义改动，会被拒绝而不是悄悄改变基线。
-当前 `2026-08-16.2` manifest 强制要求 Reviewer 观察证明正式 workspace
-fingerprint 没有变化。
+当前 `2026-11-30.1` manifest 强制要求 Reviewer 观察证明正式 workspace
+fingerprint 没有变化，并记录 ClinVar 已在默认目录里（G-116；`2026-08-16.2` 记录的是不在）。

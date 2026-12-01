@@ -943,7 +943,7 @@ only. The other flags do not change that boolean.
 | `OPENAI4S_STAGE7_GUARDIAN_ENFORCEMENT` | `roadmap_features.stage7_guardian_enforcement` | false |
 | `OPENAI4S_STAGE8_LIVE_NOTEBOOK_LINEAGE` | `roadmap_features.stage8_live_notebook_lineage` | false |
 | `OPENAI4S_STAGE9_ARTIFACT_WORKBENCH` | `roadmap_features.stage9_artifact_workbench` | false |
-| `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` | `roadmap_features.stage10_scientific_connectors` | false |
+| `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` | `roadmap_features.stage10_scientific_connectors` | false (Artifact recording); its three sources are offered by default since G-116, and `0` takes them out |
 | `OPENAI4S_STAGE11_DURABLE_REMOTE_COMPUTE` | `roadmap_features.stage11_durable_remote_compute` | false |
 | `OPENAI4S_STAGE12_AUTO_MODE_GA` | `roadmap_features.stage12_auto_mode_ga` | false |
 

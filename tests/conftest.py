@@ -128,6 +128,10 @@ os.environ["OPENAI4S_ALLOW_FAKE_IP_DNS"] = "0"
 # written against `off`, so it pins `off` and tests of the new default set or
 # delete the variable themselves; the meaning of every other test is unchanged.
 os.environ["OPENAI4S_EGRESS"] = "off"
+# G-125 turned automatic memory capture on: after a completed turn it makes
+# one extra model call. Scripted models answer in order, so the suite pins it
+# off; tests of capture delete the variable themselves.
+os.environ["OPENAI4S_MEMORY_AUTO_CAPTURE"] = "0"
 # Keep the suite out of the developer's real login keychain, for the same
 # reason ~/.openai4s is redirected below. Left on `auto`, every Store that
 # touched a credential would write to it — and the broker's resolution

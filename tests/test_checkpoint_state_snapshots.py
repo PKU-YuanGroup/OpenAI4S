@@ -148,7 +148,11 @@ def test_checkpoint_captures_full_structured_state_and_survives_reopen(tmp_path)
         state["review"]["annotations"][0]["annotation_id"]
         == annotation["annotation_id"]
     )
-    assert state["memory"]["entries"] == [memory]
+    # The snapshot keeps the table's columns; G-125's `source` is derived from
+    # the id when a row is read, so it is compared through the id.
+    assert state["memory"]["entries"] == [
+        {key: value for key, value in memory.items() if key != "source"}
+    ]
     digest = snapshot["state_sha256"]
     store.close()
 

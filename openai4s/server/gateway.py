@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse
 
-from openai4s import datapro, execution_principal, memory_budget
+from openai4s import datapro, execution_principal, memory_budget, memory_prefs
 from openai4s.agent.actions import NO_NATIVE_COMPLETION_NUDGE
 from openai4s.agent.engine import AgentEngine
 from openai4s.agent.finalize import with_finalize_response
@@ -113,6 +113,8 @@ from openai4s.server import (
     auto_mode_routes,
     compute_session_routes,
     compute_tasks,
+    connector_catalog,
+    connector_routes,
     contract,
     diagnostics_routes,
     env_provision_routes,
@@ -121,6 +123,7 @@ from openai4s.server import (
     governance_routes,
     kernel_routes,
     local_auth,
+    memory_routes,
     mhs_lab_routes,
     network_routes,
     onboarding_routes,
@@ -134,6 +137,7 @@ from openai4s.server import (
     retrieval_source,
     sandbox_grants,
     signin_codes,
+    skill_import_routes,
     team_policy,
     team_routes,
     update_routes,
@@ -211,6 +215,7 @@ from openai4s.server.execution_coordinator import (
 )
 from openai4s.server.execution_views import ExecutionViewService
 from openai4s.server.global_views import GlobalResearchViewService
+from openai4s.server.memory_capture import MemoryAutoCapture
 from openai4s.server.model_discovery import LocalModelDiscoveryService
 from openai4s.server.model_profiles import (
     CREDENTIAL_SCOPE_MISMATCH as _CREDENTIAL_SCOPE_MISMATCH,
@@ -3271,6 +3276,24 @@ class SessionRunner:
                 if root_frame_id
                 else None
             ),
+        )
+        # G-125: post-turn memory capture, metered like a title call.
+        self.memory_capture = MemoryAutoCapture(
+            store=lambda: self.store,
+            chat_call=lambda messages, llm_cfg, **kwargs: chat(
+                messages, llm_cfg, **kwargs
+            ),
+            usage_sink=lambda root_frame_id, usage: (
+                record_session_llm_usage(
+                    self.store,
+                    root_frame_id,
+                    usage,
+                    unmeasured_kind="llm_overhead_unmeasured",
+                )
+                if root_frame_id
+                else None
+            ),
+            team_mode=lambda: bool(getattr(self.cfg, "team_mode", False)),
         )
         self.cells = CellExecutionService(
             CellExecutionPorts(
@@ -6365,7 +6388,12 @@ class SessionRunner:
         # long-term memory: inject saved memory blocks when the feature is on
         st.memories_applied = []
         try:
-            if self.store.get_setting("memory_enabled", "0") == "1":
+            if memory_prefs.memory_enabled(self.store):  # G-125: on by default
+                # G-126: when to read memory (`memory_search`) and when to
+                # write it (`host.remember`), said whether or not any exist.
+                from openai4s.host.memory import PROMPT_GUIDANCE
+
+                ctx += "\n\n" + PROMPT_GUIDANCE
                 # This session's project plus the global tier it inherits, and
                 # never every project. `or "all"` here meant a session with a
                 # falsy project_id seeded its system prompt with the whole
@@ -12650,6 +12678,11 @@ class SessionRunner:
                 self.titles.regenerate_after_turn(
                     root_frame_id, lambda: self._llm_cfg(st)
                 )
+                # G-125: at most one metered call that keeps durable
+                # preferences from the user's message (background, bounded).
+                self.memory_capture.after_turn(
+                    root_frame_id, st.project_id, user_text, lambda: self._llm_cfg(st)
+                )
             if status in {"failed", "blocked_by_guardian"}:
                 # While the lease is still held. A turn that fails inside this
                 # method returns normally -- the handler above caught the
@@ -14703,7 +14736,7 @@ _PROTEIN_DESIGN_DESCRIPTION = (
 #: capture `/connectors/directory` and answer it as "no such connector" --
 #: changing a response clients already had. Verbs that existed before this
 #: distinction (GET, DELETE) keep their established behaviour.
-_CONNECTOR_SIBLINGS = frozenset({"directory"})
+_CONNECTOR_SIBLINGS = frozenset({"directory", "science-sources"})
 
 #: Descriptions the product itself shipped and may therefore reclaim. Listed
 #: exactly rather than sniffed for, so an operator's own wording survives.
@@ -14766,7 +14799,7 @@ from openai4s.egress import EGRESS_GROUPS as _NETWORK_GROUPS
 
 
 def _memory_enabled(store) -> bool:
-    return store.get_setting("memory_enabled", "0") == "1"
+    return memory_prefs.memory_enabled(store)  # G-125: on unless turned off
 
 
 def _memory_scope(store, raw: Any) -> str:
@@ -17924,6 +17957,12 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # agent's questions to the user.
             if question_routes.handle(self, method, sub, store):
                 return
+            # Settings -> Connectors: built-in science sources (G-115).
+            if connector_routes.handle(self, method, sub, store):
+                return
+            # Settings -> Memory: capture switch, search, clear-all (G-125).
+            if memory_routes.handle(self, method, sub, q, store):
+                return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return
             # ---- identity / meta (local identity; behind the token gate) ----
@@ -21045,6 +21084,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 )
                 self._json(created, _skill_result_status(created))
                 return
+            # G-121: import Skills from a public GitHub repository.
+            if skill_import_routes.handle(self, method, sub, skill_customization):
+                return
             if sub == "/skills/import" and method == "POST":
                 b = self._body()
                 imported = skill_customization.import_document(
@@ -21517,7 +21559,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 )
                 return
             if sub == "/connectors/directory" and method == "GET":
-                self._json({"directory": _CONNECTOR_DIRECTORY})
+                # G-118: the demo server is a developer's, not a user's.
+                # G-117: entries from an optional directory URL follow.
+                self._json(
+                    connector_catalog.directory_body(store, _CONNECTOR_DIRECTORY)
+                )
                 return
             m = re.fullmatch(r"/connectors/([^/]+)/enabled", sub)
             if m and method in ("PUT", "PATCH"):
@@ -22091,7 +22137,14 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # will work"; it would not have, and the shape of the reply said it
             # would. Reserved names 404 like any unknown path.
             m = re.fullmatch(r"/memory/([^/]+)", sub)
-            if m and m.group(1) in ("categories", "context", "enabled"):
+            if m and m.group(1) in (
+                "categories",
+                "context",
+                "enabled",
+                "auto",
+                "search",
+                "clear",
+            ):
                 m = None
             if m and method == "PATCH":
                 # Scoped exactly like the DELETE below, and for the same
@@ -23606,7 +23659,12 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
         pass
     try:
         _seed_example_project(cfg)
-        _seed_example_connector(cfg)
+        # G-118: the demo MCP server only under the developer flag; an
+        # untouched seed from an earlier boot goes when the flag is off.
+        if connector_catalog.demo_connector_enabled():
+            _seed_example_connector(cfg)
+        else:
+            connector_catalog.retire_untouched_demo(get_store(cfg.db_path))
         _migrate_builtin_connector_commands(cfg)
         _seed_datapro_connector(cfg)
         handler = make_handler(cfg, hub, runner)
@@ -23865,7 +23923,7 @@ def _seed_example_connector(cfg: Config) -> None:
         store.upsert_connector(
             connector_id="example",
             name="Example",
-            description="Local demo MCP server: echo / now / calc / random_int.",
+            description=connector_catalog.SEEDED_DESCRIPTION,
             command=openai4s_python_module("openai4s.mcp_servers.example_server"),
             enabled=True,
         )
@@ -24331,6 +24389,9 @@ def _seed_demo_session(cfg: Config, runner: "SessionRunner") -> dict[str, int] |
     # two demo tools, scoped to this one conversation. A standing operator
     # `deny` rule still vetoes these (deny is absolute in resolve()), and
     # every other tool, connector and session keeps asking.
+    # G-118: boot no longer seeds the demo server for users; the example the
+    # user asked for brings it (the next boot retires the untouched row).
+    _seed_example_connector(cfg)
     for pattern in ("example/calc", "example/now"):
         store.set_permission_rule(
             scope="conversation",
