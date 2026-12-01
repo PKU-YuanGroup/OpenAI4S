@@ -26,7 +26,7 @@ import { openConversation, resumeWatch } from "./conversation";
 // hoisted function declaration, so the sessions<->send cycle resolves at call time.
 import { noteForStop, turnDone } from "../send/turn";
 import { sendCopy } from "../send/copy";
-import { loadModelOptions, reasoningEffortMenuItem } from "../send/modelOptions";
+import { loadModelOptions, reasoningEffortMenuItem, subagentModelMenuItem } from "../send/modelOptions";
 import { reviewRefusalText, reviewT } from "../send/review-copy";
 import { backgroundStoppedHint, refreshBackgroundCells } from "../send/background";
 import { scopedExecutionRequest } from "../timeline/execution-request";
@@ -331,6 +331,7 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
       onClick: () => $("#explore-toggle")?.click(),
     },
     reasoningEffortMenuItem(anchor, frameId, modelOptions),
+    subagentModelMenuItem(anchor, frameId, modelOptions, (models.value || []) as Array<{ id: string; name?: string }>),
     { sep: true },
     heading("groupReview"),
     {

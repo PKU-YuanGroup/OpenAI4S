@@ -254,6 +254,13 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.effortOff.unknown_model": "This model's reasoning setting is not known, so none is sent",
     "composer2.effortOff.unknown_provider": "This provider takes no reasoning-effort setting",
     "composer2.effortOff.no_model": "No model is available for this session yet",
+    // G-51: the model a sub-agent uses when its task names none.
+    "composer2.subagent": "Sub-agent model",
+    "composer2.subagentDesc": "The model a sub-agent uses when its task names none",
+    "composer2.subagentDefault": "Default ({0})",
+    "composer2.subagentMain": "Same as the main model",
+    "composer2.subagentSet": "Sub-agent model · {0}",
+    "composer2.subagentFailed": "Could not change the sub-agent model: {0}",
   },
   zh: {
     "composer2.wrapUp": "现在收尾",
@@ -276,6 +283,12 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.effortOff.unknown_model": "无法确定此模型的推理参数，因此不发送任何设置",
     "composer2.effortOff.unknown_provider": "此提供方不接受推理强度设置",
     "composer2.effortOff.no_model": "此会话还没有可用的模型",
+    "composer2.subagent": "子智能体模型",
+    "composer2.subagentDesc": "子智能体的任务没有指定模型时使用的模型",
+    "composer2.subagentDefault": "默认（{0}）",
+    "composer2.subagentMain": "与主模型相同",
+    "composer2.subagentSet": "子智能体模型 · {0}",
+    "composer2.subagentFailed": "无法修改子智能体模型：{0}",
   },
 };
 

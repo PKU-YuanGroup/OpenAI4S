@@ -5,7 +5,14 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "../../i18n/runtime";
-import { effortMenuModel, setReasoningEffort, type ModelOptions } from "./modelOptions";
+import {
+  SAME_AS_MAIN,
+  effortMenuModel,
+  setReasoningEffort,
+  setSubagentModel,
+  subagentMenuModel,
+  type ModelOptions,
+} from "./modelOptions";
 
 const options = (over: Partial<ModelOptions> = {}): ModelOptions => ({
   reasoning_effort: "",
@@ -69,5 +76,42 @@ describe("reasoning effort (G-44)", () => {
       ["PATCH", "/frames/f-1/model-options", { reasoning_effort: "medium" }],
       ["PATCH", "/frames/f-1/model-options", { reasoning_effort: "" }],
     ]);
+  });
+});
+
+describe("sub-agent model (G-51)", () => {
+  const list = [
+    { id: "mp-small", name: "Small" },
+    { id: "big-model", name: "big-model" },
+  ];
+
+  it("offers Default, the main model and every listed model, marking the session's choice", () => {
+    const fresh = subagentMenuModel(options({ default_subagent_model: "mp-small" }), list);
+    expect(fresh.label).toBe("Sub-agent model · Default (Small)");
+    expect(fresh.choices.map((c) => [c.value, c.label, c.current])).toEqual([
+      ["", "Default (Small)", true],
+      [SAME_AS_MAIN, "Same as the main model", false],
+      ["mp-small", "Small", false],
+      ["big-model", "big-model", false],
+    ]);
+    const main = subagentMenuModel(options({ subagent_model: SAME_AS_MAIN }), list);
+    expect(main.label).toBe("Sub-agent model · Same as the main model");
+    expect(main.choices[0]!.label).toBe("Default (Same as the main model)");
+    // A stored choice the list lost is still shown as current.
+    const gone = subagentMenuModel(options({ subagent_model: "mp-deleted" }), list);
+    expect(gone.choices.at(-1)).toEqual({ value: "mp-deleted", label: "mp-deleted", current: true });
+  });
+
+  it("patches the session override", async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: { body?: string }) => {
+        bodies.push(JSON.parse(init?.body || "{}"));
+        return { ok: true, status: 200, text: async () => "{}" };
+      }),
+    );
+    expect(await setSubagentModel("f-2", "mp-small")).toBe(true);
+    expect(bodies).toEqual([{ subagent_model: "mp-small" }]);
   });
 });

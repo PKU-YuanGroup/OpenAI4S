@@ -6,6 +6,13 @@
   wires it always reached. :func:`with_effort` puts the resolved choice on the
   turn's ``LLMConfig``, and ``openai4s.llm.reasoning`` maps it per wire, only
   where the capability table says it applies.
+* Sub-agent model (G-51). The ``subagent_model`` setting is the instance
+  default and ``subagent_model:{frame_id}`` a session's override, each a
+  model-list entry id (a saved profile's id, or a bare model id on the main
+  endpoint). :func:`subagent_model_spec` turns it into the ``model`` a
+  delegation spec that names none receives, so the capability and key-scope
+  checks of ``agent/child_model.py`` apply to it exactly as to a model the
+  spec named. Empty means "same as the main model".
 """
 
 from __future__ import annotations
@@ -18,6 +25,62 @@ from openai4s.server.errors import GatewayError
 
 #: The instance default for sessions that chose no effort.
 DEFAULT_EFFORT_KEY = "default_reasoning_effort"
+#: The instance default sub-agent model ("" = the main model).
+SUBAGENT_MODEL_KEY = "subagent_model"
+#: A session override meaning "the main model", whatever the default says.
+SAME_AS_MAIN = "__main__"
+_MAX_MODEL_ID = 512
+
+
+def _session_subagent_key(frame_id: str) -> str:
+    return f"{SUBAGENT_MODEL_KEY}:{frame_id}"
+
+
+def subagent_model_choice(store: Any, frame_id: str | None) -> tuple[str, str]:
+    """``(entry id or "", source)``: ``session``, ``default`` or ``main``."""
+
+    if frame_id:
+        own = store.get_setting(_session_subagent_key(frame_id))
+        if own == SAME_AS_MAIN:
+            return "", "session"
+        if own:
+            return str(own), "session"
+    instance = str(store.get_setting(SUBAGENT_MODEL_KEY) or "")
+    if instance:
+        return instance, "default"
+    return "", "main"
+
+
+def subagent_model_spec(store: Any, frame_id: str | None) -> Any:
+    """The ``model`` value a delegation spec naming none receives, or None."""
+
+    chosen, _source = subagent_model_choice(store, frame_id)
+    if not chosen:
+        return None
+    profile = next(
+        (
+            item
+            for item in store.list_model_profiles()
+            if str(item.get("id") or "") == chosen and not item.get("deleted_at")
+        ),
+        None,
+    )
+    if profile is None:
+        # A bare model id: the main endpoint, another model.
+        return chosen
+    spec = {
+        key: str(profile.get(key) or "").strip()
+        for key in ("provider", "model", "base_url")
+        if str(profile.get(key) or "").strip()
+    }
+    return spec or None
+
+
+def _validated_model_id(value: Any, field: str) -> str:
+    text = "" if value is None else str(value).strip()
+    if len(text) > _MAX_MODEL_ID or any(ord(ch) < 32 for ch in text):
+        raise GatewayError(400, f"{field} is not a model id", "invalid_model_id")
+    return text
 
 
 def session_effort(store: Any, frame_id: str | None) -> str:
@@ -101,15 +164,32 @@ def session_options(store: Any, frame_id: str, llm_cfg: Any) -> dict[str, Any]:
             "provider": str(getattr(llm_cfg, "provider", "") or ""),
             "model": str(getattr(llm_cfg, "model", "") or ""),
         },
+        # G-51: the override as stored ("" = inherit, "__main__" = main model),
+        # and what a delegation naming no model runs on.
+        "subagent_model": str(store.get_setting(_session_subagent_key(frame_id)) or ""),
+        "effective_subagent_model": subagent_model_choice(store, frame_id)[0],
+        "subagent_model_source": subagent_model_choice(store, frame_id)[1],
+        "default_subagent_model": str(store.get_setting(SUBAGENT_MODEL_KEY) or ""),
     }
 
 
 def patch_session(store: Any, frame_id: str, body: dict[str, Any]) -> None:
     """Validate every field the body names, then write them."""
 
-    if "reasoning_effort" in body:
-        effort = _validated_effort(body.get("reasoning_effort"))
+    effort = (
+        _validated_effort(body.get("reasoning_effort"))
+        if "reasoning_effort" in body
+        else None
+    )
+    subagent = (
+        _validated_model_id(body.get("subagent_model"), "subagent_model")
+        if "subagent_model" in body
+        else None
+    )
+    if effort is not None:
         store.update_frame(frame_id, effort=effort or None)
+    if subagent is not None:
+        store.set_setting(_session_subagent_key(frame_id), subagent)
 
 
 def instance_defaults(store: Any) -> dict[str, Any]:
@@ -120,17 +200,33 @@ def instance_defaults(store: Any) -> dict[str, Any]:
         "default_reasoning_effort": default_effort(store),
         "efforts": list(reasoning.EFFORTS),
         "env_reasoning_effort": legacy,
+        "subagent_model": str(store.get_setting(SUBAGENT_MODEL_KEY) or ""),
     }
 
 
 def put_instance_defaults(store: Any, body: dict[str, Any]) -> None:
-    if DEFAULT_EFFORT_KEY in body:
-        effort = _validated_effort(body.get(DEFAULT_EFFORT_KEY))
+    effort = (
+        _validated_effort(body.get(DEFAULT_EFFORT_KEY))
+        if DEFAULT_EFFORT_KEY in body
+        else None
+    )
+    subagent = (
+        _validated_model_id(body.get(SUBAGENT_MODEL_KEY), SUBAGENT_MODEL_KEY)
+        if SUBAGENT_MODEL_KEY in body
+        else None
+    )
+    if subagent == SAME_AS_MAIN:
+        subagent = ""
+    if effort is not None:
         store.set_setting(DEFAULT_EFFORT_KEY, effort)
+    if subagent is not None:
+        store.set_setting(SUBAGENT_MODEL_KEY, subagent)
 
 
 __all__ = [
     "DEFAULT_EFFORT_KEY",
+    "SAME_AS_MAIN",
+    "SUBAGENT_MODEL_KEY",
     "default_effort",
     "effective_effort",
     "instance_defaults",
@@ -138,5 +234,7 @@ __all__ = [
     "put_instance_defaults",
     "session_effort",
     "session_options",
+    "subagent_model_choice",
+    "subagent_model_spec",
     "with_effort",
 ]

@@ -7975,6 +7975,10 @@ class SessionRunner:
                     trusted_capture_lease=capture_lease,
                     env=child_env,
                     destination_credential=self._child_destination_credential(st),
+                    # G-51: the sub-agent model for a spec that names none.
+                    default_model=lambda: model_options.subagent_model_spec(
+                        self.store, st.root_frame_id
+                    ),
                 )
                 st.delegation_runner = runner
             else:
