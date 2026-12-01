@@ -555,3 +555,46 @@ def test_an_allowed_host_that_cannot_be_reached_is_a_502_not_a_refusal(harness):
     assert "request_network_access" not in status_line
     assert ep.Decision(False, "connect_failed", "pypi.org").status == 502
     assert ep.Decision(False, "not_allowlisted", "x.example").status == 403
+
+
+def test_decisions_reach_the_daemons_event_file_as_host_and_verdict(
+    harness, monkeypatch
+):
+    """The daemon persists `kernel.*` events, not module loggers: without this
+    a refused or allowed Cell request left no trace in `openai4s logs`."""
+
+    from openai4s import observability
+
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        observability,
+        "log_event",
+        lambda event, **fields: events.append((event, fields)) or {},
+    )
+    lease = harness["lease"]
+    request = urllib.request.Request(
+        "http://pypi.org/simple/secret-path?apikey=QUERYSECRET",
+        headers={"Authorization": "Bearer HEADERSECRET"},
+    )
+    with _opener(lease.url).open(request, timeout=10) as response:
+        response.read()
+    _raw(
+        lease.port,
+        (
+            "CONNECT evil.example:443 HTTP/1.1\r\n"
+            f"Proxy-Authorization: Basic {_auth(lease.token)}\r\n\r\n"
+        ).encode(),
+    )
+    _raw(lease.port, b"CONNECT pypi.org:443 HTTP/1.1\r\n\r\n")
+    assert events == [
+        ("kernel.egress", {"decision": "allow", "host": "pypi.org"}),
+        (
+            "kernel.egress",
+            {"decision": "deny:not_allowlisted", "host": "evil.example"},
+        ),
+        ("kernel.egress", {"decision": "deny:unauthenticated"}),
+    ]
+    assert observability.FILE_EVENT_PREFIXES and any(
+        "kernel.egress".startswith(prefix)
+        for prefix in observability.FILE_EVENT_PREFIXES
+    )

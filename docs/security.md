@@ -482,8 +482,10 @@ the client and its target is decided as a new request. A plain-HTTP request is
 forwarded as sent minus the proxy credential and the hop-by-hop connection
 headers, with `Connection: close`, so one connection carries exactly one
 decided request; a `Host` header that names a different authority than the URL
-is refused. The log line is the host and the decision, never a path, query,
-header, body or token. At most 64 connections are served at once; an idle
+is refused. The log line -- a `kernel.egress` event in the always-on
+`<data_dir>/logs/events.log`, so `openai4s logs` shows it -- is the host and the
+decision, never a path, query, header, body or token. At most 64 connections
+are served at once; an idle
 tunnel closes after five minutes.
 
 **A loaded `host_only` Skill pauses it.** A `host_only` manifest promises that
@@ -777,8 +779,11 @@ model-call attempt (start, end, duration, attempt number, retry with its delay,
 the stop reason, and a closed failure reason such as `timeout`,
 `rate_limited`, `auth`, `server_error` or `unreachable`), native tool errors
 (tool name, a closed reason, duration), approval waits (decision id, host
-method, outcome, how long it waited) and kernel spawn and exit (worker pid,
-kind, generation, exit code), plus the `unhandled_exception` line. The
+method, outcome, how long it waited), kernel spawn and exit (worker pid,
+kind, generation, exit code) and each egress-proxy decision for a Cell
+(`kernel.egress`: the host and the verdict, such as `allow` or
+`deny:not_allowlisted`; never a path, header or token), plus the
+`unhandled_exception` line. The
 emitters pass ids, sizes, durations and reason codes only: never a prompt, a
 message, an error's text, a command, a target path, a key, a token or file
 contents, and every value still goes through the shape redaction below and

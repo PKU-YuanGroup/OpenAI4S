@@ -714,12 +714,12 @@ class EgressProxy:
             try:
                 method, target, version, headers = _parse_head(head)
             except ProxyRequestError:
-                _LOG.info("egress proxy deny:bad_request")
+                _note("deny:bad_request")
                 self._reply(client, 400, "Bad Request", "malformed proxy request\n")
                 return
             lease = self._authenticate(_header(headers, "proxy-authorization"))
             if lease is None:
-                _LOG.info("egress proxy deny:unauthenticated")
+                _note("deny:unauthenticated")
                 self._reply(
                     client,
                     407,
@@ -747,7 +747,7 @@ class EgressProxy:
                         # name the server is asked for.
                         raise ProxyRequestError("Host header does not match")
             except ProxyRequestError:
-                _LOG.info("egress proxy deny:bad_request")
+                _note("deny:bad_request")
                 self._reply(client, 400, "Bad Request", "malformed proxy request\n")
                 return
 
@@ -758,7 +758,7 @@ class EgressProxy:
                 if upstream is None:
                     decision = Decision(False, "connect_failed", decision.host)
             if not decision.allowed:
-                _LOG.info("egress proxy deny:%s host=%s", decision.code, decision.host)
+                _note(f"deny:{decision.code}", decision.host)
                 self._reply(
                     client,
                     decision.status,
@@ -767,7 +767,7 @@ class EgressProxy:
                     marker="denied",
                 )
                 return
-            _LOG.info("egress proxy allow host=%s", decision.host)
+            _note("allow", decision.host)
             assert upstream is not None
             if method == "CONNECT":
                 client.sendall(
@@ -838,6 +838,31 @@ class EgressProxy:
                 client.close()
             except OSError:
                 pass
+
+
+def _note(decision: str, host: str = "") -> None:
+    """Record one decision: the host and the verdict, nothing else.
+
+    Two sinks. The module logger, for an embedder that configures logging;
+    and the daemon's always-on event file as ``kernel.egress`` (G-4's
+    ``kernel.`` family), so ``openai4s logs`` and a diagnostics bundle show
+    what a Cell reached and what it was refused. Never a path, query, header,
+    body or token -- neither is ever passed in.
+    """
+
+    if host:
+        _LOG.info("egress proxy %s host=%s", decision, host)
+    else:
+        _LOG.info("egress proxy %s", decision)
+    try:
+        from openai4s.observability import log_event
+
+        fields = {"decision": decision}
+        if host:
+            fields["host"] = host
+        log_event("kernel.egress", **fields)
+    except Exception:  # noqa: BLE001 - a log line must never fail a request
+        pass
 
 
 def _read_head(client: socket.socket) -> tuple[bytes | None, bytes]:
