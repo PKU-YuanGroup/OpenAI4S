@@ -51,6 +51,7 @@ import {
   actionTimelineOverviewVisualExtent,
   actionTimelineSelectionOverlaps,
   latestActionTimelineAttempt,
+  timelineCellTitle,
   timelineCost,
   timelineDurationValue,
   timelineEpochMs,
@@ -177,6 +178,9 @@ export function timelineGroupTitle(group: any): string {
     ? group.step_titles.filter((title: unknown) => typeof title === "string" && title)
     : [];
   if (steps.length) return steps.map((title) => stepTitleText(title)).join(" · ");
+  // G-55: a Cell's row by the Cell's own title, never its first line of code.
+  const cellTitle = timelineCellTitle(group, (id) => nbFindCell(id)?.title);
+  if (cellTitle) return cellTitle;
   return (group && group.title) || t("timeline.kind." + timelineKind(group || {}));
 }
 

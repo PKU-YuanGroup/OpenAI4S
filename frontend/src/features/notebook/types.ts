@@ -26,6 +26,8 @@ export type NotebookCell = {
   kernel_id?: string;
   language?: string;
   origin?: string | null;
+  /** The Cell's title as the server records it (`activity_title`, or the model's description; G-55). */
+  title?: string;
   source?: string;
   stdout?: string;
   stderr?: string;

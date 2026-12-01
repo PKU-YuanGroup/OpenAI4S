@@ -143,3 +143,16 @@
   max-height: 360px;
   overflow: auto;
 }
+
+/* G-55: a Cell's own title in its code head, between the kernel and the
+   status. It takes only the room left over, so the kernel and cell number
+   are never the part that is cut. */
+.os-code .oc-head .oc-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--on-dark-soft);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

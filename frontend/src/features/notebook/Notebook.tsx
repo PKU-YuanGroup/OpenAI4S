@@ -22,6 +22,7 @@ import { running } from "../../stores/stream";
 import { executionQueue } from "../../stores/timeline";
 import { activeTab, dock } from "../../stores/ui";
 import { publicText } from "../scrub/scrub";
+import { cellOwnTitle } from "../timeline/model";
 import { cellOutput, markNotebookSeen, nbCellKey, nbFindCell, notebookViewEntries, paintStreamedText, unseenNotebookCells } from "./cells";
 import {
   notebookArtifactState,
@@ -1324,6 +1325,14 @@ export function cellNode(e: NotebookCell): HTMLElement {
   const lg = el("span", "oc-lang");
   lg.appendChild(el("span", null, kernelLabel(e.language || k) + " [" + idx + "]"));
   head.appendChild(lg);
+  // G-55: the Cell's own title (the model's description), unless the code
+  // below already opens with it as a comment.
+  const ownTitle = cellOwnTitle(e.title, e.source);
+  if (ownTitle) {
+    const titleEl = el("span", "oc-title", ownTitle);
+    titleEl.title = ownTitle;
+    head.appendChild(titleEl);
+  }
   const right = el("div", "oc-right");
   right.appendChild(el("span", "nbc-status " + st, cellStatusLabel(String(st))));
   head.appendChild(right);
