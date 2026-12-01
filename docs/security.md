@@ -18,7 +18,11 @@ The sandbox makes the host filesystem read-only to a worker except for the
 session workspace and its private temporary directory. Raw worker network is
 blocked unless the trusted host-global
 `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` escape hatch is set. Host-side Web/MCP
-services remain available through audited Host RPC. This boundary covers
+services remain available through audited Host RPC. On macOS (single-user,
+egress mode `ask` or `allowlist`) a Cell can also reach allowlisted hosts over
+HTTP(S) through the Host egress proxy, the one port the sandbox re-opens; see
+[Kernel network through the egress proxy](#kernel-network-through-the-egress-proxy-g-76).
+Linux and team-mode Cells have no network. This boundary covers
 Python/R kernels and their subprocesses; the separate local `compute/jobs`
 surface remains a privileged local operation and must not be treated as an
 untrusted multi-tenant sandbox.
@@ -150,7 +154,7 @@ inside the sandbox.
 | **`dlopen` audit hook** | `OPENAI4S_SAFETY_AUDIT_HOOK` (on) | `sys.addaudithook` refuses `ctypes.dlopen` of a `.so` from an agent-writable path |
 | **Biosecurity screener** | `OPENAI4S_BIOSECURITY` (on) | trajectory screener (ALLOW / ESCALATE / BLOCK) on biosecurity-relevant content |
 | **Injection detector** | `OPENAI4S_INJECTION_SCAN` (on) | annotates tool-returned content (web / PDF / MCP) so the model treats it as **data, not instructions** |
-| **Egress allowlist** | `OPENAI4S_EGRESS`, else the Settings → Network switch (`egress_mode` setting, read per request; default `ask`) | `ask` (G-87): the agent's `web_fetch` / `web_download` to a host outside the categories switched on in Settings → Network raises the domain approval card, and an unattended run is refused naming the host and the setting; loopback never asks, nothing is hard-blocked, Cells are unaffected. `allowlist`: application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
+| **Egress allowlist** | `OPENAI4S_EGRESS`, else the Settings → Network switch (`egress_mode` setting, read per request; default `ask`) | `ask` (G-87): the agent's `web_fetch` / `web_download` to a host outside the categories switched on in Settings → Network raises the domain approval card, and an unattended run is refused naming the host and the setting; loopback never asks, nothing is hard-blocked for the Host tools, and Cell admission is unchanged. A Cell's own HTTP(S) through the egress proxy (macOS) is held to the same lists in `ask` and `allowlist`, with a 403 naming `request_network_access` instead of a card (G-76). `allowlist`: application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
 | **Fake-IP DNS bridge** | `OPENAI4S_ALLOW_FAKE_IP_DNS` (`off`) | accepts RFC 2544 `198.18.0.0/15` proxy answers only for a hostname in the built-in/user-approved egress catalog; IP literals and every other private/metadata range remain blocked |
 | **Remote-compute confinement** | `OPENAI4S_COMPUTE_CONFINEMENT` (`auto`) | the provider helper runs inside a real OS boundary — Seatbelt on macOS, bubblewrap on Linux — that puts the user's home out of reach — a `tmpfs` over it on Linux; on macOS a denial of `file-read-data` *and* `file-read-xattr`, since an xattr on macOS routinely holds the file's own bytes and `getxattr` was serving what `open` refused — confines writes to the job's stage directory, and (macOS) denies the keychain services, because the credential is read *by securityd* and no file rule covers that. `available()` proves it by establishing a boundary and probing it from inside, with the interpreter the helper runs under, not by `which`; the helper re-checks from inside before reading a credential and exits 71 without acting if it does not hold. **The network is deliberately not isolated** (`network_isolated: false`) — calling a provider's REST API is the helper's whole job, so outbound egress is a separate capability and is not enabled. `enforce` refuses `byoc:*` ops only where no boundary can be established: no `bwrap`/`sandbox-exec` on `PATH`, a host that fails the self-test (e.g. unprivileged user namespaces disabled, or an interpreter under `$HOME` that cannot start inside the boundary), or a platform with no backend — and it refuses on *every* op, not just submit. `auto` degrades visibly in those same cases; `off` skips the wrapping entirely (see [`docs/compute.md`](compute.md)) |
 | **Secret store** | `OPENAI4S_SECRET_STORE` (`auto`) | credentials behind an opaque reference in the system keychain (after a real round-trip self-test) or the process environment; `auto` **fails closed** when neither is available. Plaintext is reachable only by asking for it by name, and no obfuscated-file fallback exists |
@@ -242,7 +246,9 @@ Host, so the helpers cannot bypass their limit with raw sockets.
 The model is told the kernel's limits before it meets them. The Web and CLI
 system prompts carry a "Kernel environment" paragraph built from the sandbox
 configuration (`openai4s/kernel/constraints.py`; no worker, no self-test):
-whether direct network from Cells and `host.bash` is blocked, that installs
+whether direct network from Cells and `host.bash` is blocked, and where the
+egress proxy applies, which hosts they reach through it and that any other
+host means `request_network_access` (G-76), that installs
 into an existing environment are refused and `env_setup` / `host.env.create`
 is the route instead, that writes are confined to the workspace, and which
 Python and R the kernels run on (home written as `~`). A Cell whose package
@@ -334,8 +340,11 @@ chooses fail-closed startup. On a supported platform the remedy is macOS
 Seatbelt or Linux bubblewrap. Neither `ask`, the default, nor `off` adds
 this gate. A Cell that is already running is left alone; the mode is read
 again at the next Cell. `host.bash` inside a Cell is a subprocess of that
-kernel, so it inherits the kernel's network block. The host process's own
-domain check still applies before that subprocess is started.
+kernel, so it inherits the kernel's network block (and, on macOS, its egress
+proxy, which holds it to the same allowlist). The host process's own
+domain check still applies before that subprocess is started. The proxy does
+not change this gate: `network_policy` describes raw network and stays
+`blocked`.
 
 An R Cell is refused in a different shape from a Python Cell. Python bootstrap
 that fails before the worker is published raises
@@ -379,6 +388,127 @@ These limits are known and left for a later version:
 - The gate runs once per Cell. Code the interpreter runs while the worker
   process starts, including `.pth` files and `sitecustomize`, is outside
   the Cell admission check.
+
+### Kernel network through the egress proxy (G-76)
+
+Under an enforced sandbox a Cell has no raw network, so `requests`,
+`Bio.Entrez`, `pip download` and R's `download.file()` used to fail outright.
+There is now one path through that boundary, and only one: a forward proxy the
+daemon runs on loopback ([`security/egress_proxy.py`](../openai4s/security/egress_proxy.py)),
+which a sandboxed worker may reach and which decides every destination with the
+same allowlist the Host's web tools use. Raw network stays denied; the only new
+reachability is the proxy's port.
+
+**Who gets it.** A local kernel worker (Python or R) whose sandbox is enforced
+Seatbelt, single-user, with raw network blocked, when the egress mode is `ask`
+or `allowlist` and networking is enabled. The status of every kernel says which
+case applies in `egress_proxy` (`on`, `off`, `unsupported`, `unavailable`) with
+the reason in `detail`; the Security panel's "Kernel networking" row and
+Diagnostics (`resolved.kernel_network`) show the same, and the system prompt's
+networking paragraph and "Kernel environment" note say it to the model:
+
+| Posture | What a Cell can reach |
+|---|---|
+| macOS Seatbelt, single-user, egress `ask` or `allowlist` | HTTP(S) on ports 80/443 to the hosts in the categories switched on in Settings → Network and to domains approved through `request_network_access`; nothing else |
+| egress `off`, or `OPENAI4S_ALLOW_NETWORK=0` | nothing (the proxy is never handed out, and a kernel that still holds a token is refused) |
+| Linux bubblewrap | nothing: `egress_proxy=unsupported` (see below) |
+| team mode (`OPENAI4S_TEAM_MODE`, or a kernel with team read isolation) | nothing: `egress_proxy=unsupported` |
+| `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1`, sandbox `off` or degraded | anything, as before; no proxy is needed or given |
+
+**The sandbox side (macOS).** The profile gains exactly one rule, directly
+after `(deny network*)`: `(allow network-outbound (remote tcp
+"localhost:<port>"))`. No other network rule follows it, which matters because
+in SBPL an operation-specific deny survives a later broader allow; any new
+network rule placed after it has to be measured, not reasoned about. SBPL
+accepts only `localhost` or `*` as the host and `localhost` matches `::1` as
+well, so the proxy binds the same port on 127.0.0.1 and ::1 and nothing else
+can sit on the other family. The boundary self-test runs under this profile,
+then a second probe from inside it must get an answer from the proxy with the
+kernel's token and be refused (`EPERM`) another loopback port and an outside
+address; only then does the worker get the allowance and `HTTP_PROXY`,
+`HTTPS_PROXY`, `http_proxy`, `https_proxy` and `NO_PROXY` (loopback). Any
+failure leaves today's posture and says so. A worker's subprocesses, including
+`host.bash`, inherit the same variables and the same boundary.
+
+**The proxy side.** Per connection it requires the kernel's own token
+(`Proxy-Authorization: Basic`, random per kernel, revoked when the kernel
+closes), so another local process cannot use it as an open proxy. It serves
+`CONNECT host:port` (TLS end to end, never intercepted) and absolute-form
+`http://`, ports 80 and 443 only. A host name must be strictly a host name (a
+percent-escape, `@` or non-ASCII look-alike is refused before matching), and it
+must match the allowlist by the catalog's rule (suffix with the boundary dot,
+exact for the managed exact entries); an IP literal passes only an exact grant.
+Mode, categories and grants are read per request, so a switch on the Network
+page or an approval applies at the next request. Anything refused gets a 403
+whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
+failed tunnel) and body say to call `request_network_access`. The proxy never
+raises an approval card and never waits for one. An allowed host is resolved
+once; every answer must be globally routable -- loopback, RFC 1918, link-local
+(including 169.254.169.254), CGNAT (100.64/10, another cloud's metadata),
+multicast, reserved and documentation ranges, and IPv4 inside IPv6 (mapped,
+NAT64, 6to4) are refused, Teredo outright -- and the connection goes to an
+address from that same answer, so a rebinding resolver gets no second look.
+`OPENAI4S_ALLOW_PRIVATE_FETCH` does not apply here; the Fake-IP DNS bridge
+does, on the Host tools' terms. Redirects are not followed: a 3xx goes back to
+the client and its target is decided as a new request. A plain-HTTP request is
+forwarded as sent minus the proxy credential and the hop-by-hop connection
+headers, with `Connection: close`, so one connection carries exactly one
+decided request; a `Host` header that names a different authority than the URL
+is refused. The log line is the host and the decision, never a path, query,
+header, body or token. At most 64 connections are served at once; an idle
+tunnel closes after five minutes.
+
+**A loaded `host_only` Skill pauses it.** A `host_only` manifest promises that
+the Skill's helper code reaches only its declared domains, and that promise
+rested on the kernel having no network but the Host. The proxy cannot tell a
+Skill's helper from the agent's own code in the same interpreter, so while a
+declared `host_only` Skill is bound to the kernel's session, the proxy refuses
+that kernel (`skill_host_only`) and the Host tools stay the path. Loading such a
+Skill is still admitted: `network_policy` remains `blocked`.
+
+**Linux is not supported yet, on purpose.** bubblewrap's `--unshare-net` gives
+a Cell a private network namespace whose loopback is its own; it cannot reach
+the daemon's 127.0.0.1 at all. Reaching the proxy would need a bridge that
+keeps the namespace private -- the proxy listening on a unix socket visible
+inside the sandbox, and a small forwarder, started by the worker bootstrap
+inside the namespace, relaying its own 127.0.0.1 port to that socket -- and
+that changes the process tree the single-user interrupt path pins and adds a
+process to every Linux kernel. It was not built in this round because it could
+not be run under a real bubblewrap here, and a boundary that has never run on
+the platform it protects is the failure this document keeps recording. Until it
+exists, Linux kernels keep exactly today's posture: no proxy variables, a
+private network namespace, `egress_proxy=unsupported`, and a prompt that says
+Cells have no network. `harness.smoke.linux_sandbox` keeps its meaning.
+
+**Team mode is not supported, on purpose.** Approved domains
+(`request_network_access` grants) are process-wide, not per member, so one
+member's approval would widen every member's Cells. The proxy is therefore not
+offered to a team kernel; the Host tools, which check per request, remain the
+path.
+
+**What it does not protect against.** These are residuals, stated rather than
+implied:
+
+- An allowlisted host is a channel. A Cell can send data to any host it may
+  reach, and some catalog entries accept uploads (`github.com` in Package
+  indexes, for instance). Switch a category off where that matters; the proxy
+  honours the switch at the next request.
+- Domain fronting inside TLS. A `CONNECT` tunnel is not inspected, so a client
+  can name an allowlisted host in `CONNECT` and SNI and a different one in the
+  encrypted `Host` header; a CDN that serves both will route it. Plain HTTP is
+  checked (`Host` must match).
+- The token is in the worker's environment. Code in the Cell (the intended
+  client) can read it, and so can same-UID processes on the machine, which are
+  inside the operator trust boundary already. It grants only what the
+  allowlist grants, and dies with the kernel.
+- An open tunnel outlives a policy change. A switch to `off`, a category turned
+  off or a `host_only` Skill loaded applies to the next connection; one already
+  established runs until it closes or idles out.
+- The proxy dials directly. A proxy saved on Settings → Network (for package
+  installs) is not chained, so on a network that only allows egress through a
+  corporate proxy the kernel proxy's connections fail (`connect_failed`, 502).
+- DNS for an allowed host is resolved by the daemon. Only allowlisted names are
+  ever resolved, so the proxy offers no DNS channel for arbitrary names.
 
 ### Executable Artifact previews use a scoped alternate origin
 
