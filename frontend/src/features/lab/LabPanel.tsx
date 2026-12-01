@@ -209,6 +209,17 @@ export function labTabChoice(): "hidden" | "shown" | null {
   }
 }
 
+/**
+ * G-132: "set up" means the operator started the lab or added a device, which
+ * the status route reports as `prepared`. An importable OpenMHS (`available`,
+ * true on every source checkout through its submodule) is not enough.
+ */
+export function labIsPrepared(status: unknown): boolean {
+  if (!status || typeof status !== "object") return false;
+  const st = status as { available?: unknown; prepared?: unknown };
+  return st.available === true && st.prepared === true;
+}
+
 /** The lab's status became known. An explicit choice still wins over it. */
 export function noteLabPrepared(prepared: boolean): void {
   if (labPrepared === prepared) return;
@@ -629,7 +640,7 @@ export function LabPanel() {
     try {
       const st = (await api("/mhs-lab/status")) as LabStatus;
       setStatus(st);
-      noteLabPrepared(st.available === true);
+      noteLabPrepared(labIsPrepared(st));
       if (!st.available) return;
       const [act, res] = await Promise.all([api("/mhs-lab/activity?limit=200"), api("/mhs-lab/results")]);
       const a = act as { items: ActivityItem[]; counts: Record<string, Record<string, number>> };

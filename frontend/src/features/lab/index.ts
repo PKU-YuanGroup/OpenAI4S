@@ -1,20 +1,21 @@
 import { h, render } from "preact";
 import { LANG } from "../../i18n/runtime";
 import { api } from "../timeline/api";
-import { applyLabTabPreference, labTabChoice, LabPanel, noteLabPrepared } from "./LabPanel";
+import { applyLabTabPreference, labIsPrepared, labTabChoice, LabPanel, noteLabPrepared } from "./LabPanel";
 import "./lab.css";
 
 export { labCopy, labTabHidden, setLabTabHidden } from "./LabPanel";
 
 /**
- * Ask once whether the lab is set up, so its tab appears on its own when it
- * is. Skipped when the person already chose to show or hide the tab; a failed
- * read leaves the tab hidden, where Settings → General can still show it.
+ * Ask once whether the lab is set up (started or given a device: G-132), so
+ * its tab appears on its own when it is. Skipped when the person already chose
+ * to show or hide the tab; a failed read leaves the tab hidden, where
+ * Settings → General can still show it.
  */
-export function bootLabTab(): void {
-  if (labTabChoice()) return;
-  void api("/mhs-lab/status").then(
-    (status) => noteLabPrepared(!!status && (status as { available?: unknown }).available === true),
+export function bootLabTab(): Promise<void> {
+  if (labTabChoice()) return Promise.resolve();
+  return api("/mhs-lab/status").then(
+    (status) => noteLabPrepared(labIsPrepared(status)),
     () => undefined,
   );
 }
