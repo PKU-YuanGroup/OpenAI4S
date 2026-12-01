@@ -1081,6 +1081,29 @@ MAX_SCAN_ENTRIES = 100_000
 #: partial answer never looks exhaustive whichever budget ran out.
 MAX_SCAN_SECONDS = 10.0
 
+#: G-78: what a refused path is told to do instead. "Stay inside your working
+#: dir" named one of the two places that can be written while the Web prompt
+#: said to use /tmp, which the kernel sandbox makes read-only; a model that
+#: wrote a scratch script to /tmp was refused here and tried again. These are
+#: the two places a write lands: the workspace through the file tools, and the
+#: kernel's private temporary directory from a cell or host.bash.
+WORKSPACE_ESCAPE_HINT = (
+    "write_file and the other file tools reach only the session workspace: "
+    "give a path relative to it, e.g. 'results/table.csv'. For a scratch file "
+    "outside the workspace, write it from a cell to the kernel's private "
+    "temporary directory instead: tempfile.gettempdir() in Python, tempdir() "
+    "in R, $TMPDIR in host.bash (/tmp itself is read-only under the kernel "
+    "sandbox)"
+)
+
+
+def workspace_escape_error(relative: object) -> ValueError:
+    """The refusal for a path outside the workspace, naming where to write."""
+
+    return ValueError(
+        f"path escapes the workspace: {str(relative)!r} ({WORKSPACE_ESCAPE_HINT})"
+    )
+
 
 def _is_terminated(piece: str) -> bool:
     """Whether a ``splitlines(keepends=True)`` piece ends with a terminator.
@@ -1329,19 +1352,13 @@ class WorkspaceFileService:
             try:
                 path = path.relative_to(workspace)
             except ValueError:
-                raise ValueError(
-                    f"path escapes the workspace: {str(relative)!r} "
-                    "(stay inside your working dir)"
-                ) from None
+                raise workspace_escape_error(relative) from None
         parts: list[str] = []
         for part in path.parts:
             if part in ("", "."):
                 continue
             if part == "..":
-                raise ValueError(
-                    f"path escapes the workspace: {str(relative)!r} "
-                    "(stay inside your working dir)"
-                )
+                raise workspace_escape_error(relative)
             parts.append(part)
         return tuple(parts)
 
@@ -1369,10 +1386,7 @@ class WorkspaceFileService:
             target = candidate.resolve()
             inside = target.relative_to(workspace)
         except ValueError:
-            raise ValueError(
-                f"path escapes the workspace: {str(relative)!r} "
-                "(stay inside your working dir)"
-            ) from None
+            raise workspace_escape_error(relative) from None
         except (OSError, RuntimeError) as error:
             raise _UnsafeAliasInspection(
                 "secret alias inspection could not resolve a path"
@@ -1623,10 +1637,7 @@ class WorkspaceFileService:
         try:
             inside = target.relative_to(workspace)
         except ValueError:
-            raise ValueError(
-                f"path escapes the workspace: {relative!r} "
-                "(stay inside your working dir)"
-            )
+            raise workspace_escape_error(relative) from None
         # The denylist applied to the RESOLVED path, not only to the string the
         # caller wrote. `HostDispatcher` pre-gates the raw argument, which a
         # symlink walks straight around: with the workspace at `$HOME` (what
@@ -1694,8 +1705,10 @@ __all__ = [
     "BoundedTextReader",
     "UnsafeWorkspaceCandidate",
     "VerifiedWorkspaceFile",
+    "WORKSPACE_ESCAPE_HINT",
     "WorkspaceFileService",
     "is_credential_path",
     "is_secret_path",
     "splits_secret_directory",
+    "workspace_escape_error",
 ]

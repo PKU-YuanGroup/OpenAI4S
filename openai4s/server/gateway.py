@@ -2851,10 +2851,14 @@ CSV/JSON tables, a Markdown or HTML report, and any structure/sequence files the
 asks for — matching the shape of a top scientist's answer. Do the ENTIRE task \
 end-to-end (all steps), not just the first step.
 - No intermediate clutter: only write meaningful FINAL deliverables to the working dir. \
-Do NOT leave scratch/temp files (use /tmp or delete them). Reference any file over ~1 MB \
+Do NOT leave scratch/temp files there: put them in the kernel's private temporary \
+directory — `tempfile.gettempdir()` in a python cell, `tempdir()` in an R cell, \
+`$TMPDIR` in `host.bash` — or delete them. `/tmp` itself is read-only under the kernel \
+sandbox, and the native file tools (`write_file`, `edit_file`) reach only the working \
+dir, so a scratch file outside it is written from a cell. Reference any file over ~1 MB \
 by name in the summary instead of linking it. When you need a tool/repo (e.g. \
-`git clone`, download model weights, `pip install --target`), put it in /tmp or a scratch \
-dir OUTSIDE the working directory and run it from there — the working dir is for \
+`git clone`, download model weights), put it in that private temporary directory (it \
+lasts as long as the kernel) and run it from there — the working dir is for \
 deliverables only, NEVER a checkout of a cloned repo and its weights/examples.
 - If an input file is attached (mentioned in the task), it has been placed in your \
 working directory — just open it by its filename.
