@@ -853,8 +853,12 @@ class _Host:
         producing_cell_id: str | None = None,
         priority: int = 0,
         source: Any = None,
+        description: str | None = None,
     ) -> dict:
         """Register a workspace file as a versioned artifact. Returns {version_id,...}.
+
+        `description` is one line on what the file holds (G-105), shown beside
+        it in the answer and in Files.
 
         `input_version_ids` records data lineage edges from those inputs to
         this output.
@@ -878,6 +882,7 @@ class _Host:
                     "producing_cell_id": producing_cell_id,
                     "priority": priority,
                     "source": source,
+                    **({"description": description} if description else {}),
                 }
             ],
         )

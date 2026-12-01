@@ -148,6 +148,12 @@ from openai4s.server.agent_run import (
     WebEventSink,
     announce_llm_retries,
 )
+from openai4s.server.artifact_notes import (
+    annotate_completion_rows,
+)
+from openai4s.server.artifact_notes import (
+    with_descriptions as with_artifact_descriptions,
+)
 from openai4s.server.artifact_workbench import (
     ArtifactWorkbenchService,
     format_located_annotations,
@@ -12094,6 +12100,13 @@ class SessionRunner:
                     st.last_engine_completion is not None
                     and st.last_engine_completion is not cell_output
                 )
+                # G-105: each delivered file's one-line description, kept
+                # with its version and shown beside its link.
+                completion_rows = annotate_completion_rows(
+                    self.store,
+                    st.last_engine_completion or cell_output,
+                    completion_rows,
+                )
                 final_text = completion_message(
                     st.last_engine_completion or cell_output,
                     completion_rows,
@@ -20271,7 +20284,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 ]
                 offered = artifact_index.offered_artifacts(arts)
                 marks = store.artifact_role_marks(a["artifact_id"] for a in offered)
-                self._json([_artifact_json(a, marks) for a in offered])
+                self._json(
+                    with_artifact_descriptions(
+                        store, [_artifact_json(a, marks) for a in offered]
+                    )
+                )
                 return
             m = re.fullmatch(r"/projects/([^/]+)/artifacts", sub)
             if m and method == "GET":

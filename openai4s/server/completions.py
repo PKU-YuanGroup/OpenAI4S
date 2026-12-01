@@ -1304,6 +1304,10 @@ def _artifact_lines(
         if key in seen:
             continue
         seen.add(key)
+        note = artifact.get("description")
+        if isinstance(note, str) and note.strip() and role != "process":
+            # G-105: what the file holds, in the model's own words.
+            line += " — " + " ".join(note.split())[:200]
         kind = role if role == "process" else _deliverable_group(name)
         lines.append((kind, line))
     return lines

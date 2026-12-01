@@ -208,6 +208,28 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "maxItems": 100,
             "description": "Optional artifact IDs, version IDs, or workspace paths.",
         },
+        "deliverables": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": 1_000},
+                    "description": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            "maxItems": 100,
+            "description": (
+                "Optional: per delivered file (workspace path), one line on "
+                "what it holds, e.g. 'all fitted parameters, one row per "
+                "compound'. Shown beside the file in the answer and in Files."
+            ),
+        },
         "limitations": {
             "type": "array",
             "items": _TEXT_ITEM,
