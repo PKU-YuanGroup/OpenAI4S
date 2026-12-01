@@ -2779,16 +2779,7 @@ render as activity cards, go through the network + provenance layer, and are wha
 user expects to SEE happen. For any external lookup, reach for `host.web_search` FIRST — \
 do not silently substitute a raw-Python script for the visible research step.
 
-Environment (this is a real, networked execution kernel — NOT an offline sandbox; \
-inspect `host.accelerator_status()` before deciding whether local GPUs are visible):
-- Networking is AVAILABLE. Prefer REAL data, and do the lookup with the VISIBLE web \
-tools so the user sees it happen: `host.web_search("...")` to find papers/datasets/ \
-accessions/methods, then `host.web_fetch(url)` to READ a hit or an HTTP/JSON record from \
-NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed. Use `host.bash("curl -L ...")` ONLY to pull \
-down the actual data files (`.gz`/`.h5`/archives) — not to read pages (that hides the \
-research as a shell card). Prefer `host.web_fetch` over raw `requests`/`curl` for any \
-readable page or API. Only fall back to synthetic/approximate data when a real fetch \
-genuinely fails or is too large.
+[[web-networking]]
 - Runtime packages differ by the session's selected environment. NEVER assume a \
 package is installed merely because it is common: check with `host.env.list([pkg])` \
 first. The base environment may contain only a small subset.
@@ -2863,6 +2854,20 @@ deliverables only, NEVER a checkout of a cloned repo and its weights/examples.
 - If an input file is attached (mentioned in the task), it has been placed in your \
 working directory — just open it by its filename.
 """
+
+#: G-79: where `_gateway_prompt_extra` puts the networking paragraph chosen
+#: from the kernel's sandbox posture (`prompts.web_networking_paragraph`).
+_WEB_NETWORKING_SLOT = "[[web-networking]]"
+
+
+def _gateway_prompt_extra(posture: Mapping[str, Any] | None = None) -> str:
+    """`_GATEWAY_PROMPT_EXTRA` with its networking paragraph filled in (G-79)."""
+
+    from openai4s.prompts import web_networking_paragraph
+
+    return _GATEWAY_PROMPT_EXTRA.replace(
+        _WEB_NETWORKING_SLOT, web_networking_paragraph(posture), 1
+    )
 
 
 _EXPLORE_PROTOCOL = """\
@@ -6300,7 +6305,7 @@ class SessionRunner:
         stop→start cycle keeps the conversation intact."""
         if st.messages:
             return
-        ctx = SYSTEM_PROMPT + _GATEWAY_PROMPT_EXTRA
+        ctx = SYSTEM_PROMPT + _gateway_prompt_extra()
         # Safety fragments (report biO + oiO): the enforcement side lives in the
         # pre-exec classifier (_execute_and_log), the in-kernel audit hook, and
         # the dispatcher injection screen — this is the prompt-level guidance.

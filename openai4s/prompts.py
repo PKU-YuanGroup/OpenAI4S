@@ -21,6 +21,8 @@ The `render()` helper wraps a micro-call into a chat() invocation.
 
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 # --- summary fork (context compaction) -----------------------------------
 # Contract: the model is told it is a FORK of the session — a separate API call
 # whose output the system reads directly and the user never sees; a loud
@@ -401,6 +403,77 @@ def local_capability_note(
             line += f"; missing: {', '.join(lack)} (install on request)"
         line += "."
     return line + " Describe what you can do from these facts."
+
+
+# --- G-79: the Web prompt's networking paragraph -----------------------------
+# The Web prompt used to say "this is a real, networked execution kernel -- NOT
+# an offline sandbox" and send the model to `host.bash("curl ...")` for data
+# files, while the default sandbox denies Cells and host.bash any direct
+# network. The paragraph is now chosen from the same posture the "Kernel
+# environment" note reads (``kernel.constraints.expected_posture``).
+
+_WEB_ENVIRONMENT_HEADING = (
+    "Environment (inspect `host.accelerator_status()` before deciding whether "
+    "local GPUs are visible):"
+)
+
+#: Raw network allowed, or no OS sandbox: what the prompt has always said.
+WEB_NETWORK_OPEN = (
+    "Environment (this is a real, networked execution kernel — NOT an offline "
+    "sandbox; inspect `host.accelerator_status()` before deciding whether local "
+    "GPUs are visible):\n"
+    "- Networking is AVAILABLE. Prefer REAL data, and do the lookup with the "
+    'VISIBLE web tools so the user sees it happen: `host.web_search("...")` to '
+    "find papers/datasets/ accessions/methods, then `host.web_fetch(url)` to READ "
+    "a hit or an HTTP/JSON record from NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed. "
+    'Use `host.bash("curl -L ...")` ONLY to pull down the actual data files '
+    "(`.gz`/`.h5`/archives) — not to read pages (that hides the research as a "
+    "shell card). Prefer `host.web_fetch` over raw `requests`/`curl` for any "
+    "readable page or API. Only fall back to synthetic/approximate data when a "
+    "real fetch genuinely fails or is too large."
+)
+
+#: Enforcing sandbox with raw network denied (the default).
+WEB_NETWORK_HOST_ONLY = (
+    _WEB_ENVIRONMENT_HEADING + "\n"
+    "- Network: Cells and `host.bash` run inside the OS kernel sandbox with NO "
+    "direct network. `requests`, `urllib`, `httpx`, `curl`, `wget`, `git clone`, "
+    "`pip install` and `install.packages()` from a cell or `host.bash` fail with a "
+    "connection error; that is policy, not an outage, so do not retry them or "
+    "look for a proxy. Reach the network only through the Host tools, which the "
+    'user SEES as activity cards: `host.web_search("...")` to find papers/'
+    "datasets/accessions/methods, `host.web_fetch(url)` to READ a hit or an "
+    "HTTP/JSON record from NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed, "
+    "`science_search` (`host.science.search(db, query)` in a python cell) for a "
+    "structured database, and `host.web_download(url, path)` to pull down the "
+    "actual data files (`.gz`/`.h5`/archives). If a Host tool is refused because "
+    "the domain is outside the allowed list, call `request_network_access` with "
+    "the domain and a reason so the user can approve it; that widens what the "
+    "Host tools may reach, never a cell's own network. Prefer REAL data; only "
+    "fall back to synthetic/approximate data when a real fetch genuinely fails "
+    "or is too large."
+)
+
+
+def web_networking_paragraph(posture: Mapping[str, Any] | None = None) -> str:
+    """The Web prompt's "Environment" heading and networking bullet (G-79).
+
+    ``posture`` is ``kernel.constraints.expected_posture()``'s shape (mode,
+    backend, raw_network); by default it is read the same way, so this and the
+    "Kernel environment" note never disagree about the network.
+    """
+
+    if posture is None:
+        from openai4s.kernel.constraints import expected_posture
+
+        posture = expected_posture()
+    sandboxed = (
+        posture.get("backend") is not None
+        and str(posture.get("mode") or "").strip().lower() != "off"
+    )
+    if sandboxed and not posture.get("raw_network"):
+        return WEB_NETWORK_HOST_ONLY
+    return WEB_NETWORK_OPEN
 
 
 _REGISTRY: dict[str, str] = {
