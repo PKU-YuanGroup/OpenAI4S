@@ -30,6 +30,10 @@ export const usageT = copyLookup({
     "usage.empty": "No model calls in this range.",
     "usage.open": "Open {0}",
     "usage.loading": "Reading usage…",
+    // G-130
+    "usage.cacheShare": "Input from cache",
+    "usage.footnote":
+      "New input is context sent to the model for the first time. Cached input is context sent again that the provider read back from its prompt cache; most providers bill it at a fraction of the new-input price, so two runs with the same total can cost very different amounts. Output includes any reasoning tokens. The counts are the provider's own, as reported with each call.",
   },
   zh: {
     "usage.tab": "用量",
@@ -57,5 +61,9 @@ export const usageT = copyLookup({
     "usage.empty": "这段时间没有模型调用。",
     "usage.open": "打开 {0}",
     "usage.loading": "正在读取用量…",
+    // G-130
+    "usage.cacheShare": "来自缓存的输入",
+    "usage.footnote":
+      "新输入是第一次发给模型的上下文；缓存输入是再次发送、由服务商从提示缓存中读回的上下文，多数服务商只按新输入价格的一小部分计费，因此 token 总数相同的两次运行，费用可能相差很大。输出包含推理 token。这些数字都来自服务商随每次调用报告的用量。",
   },
 });

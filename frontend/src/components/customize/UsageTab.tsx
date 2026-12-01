@@ -108,15 +108,24 @@ export function UsageTab() {
   );
 }
 
+/** G-130: the cached part of all input, as a whole percent ("–" without input). */
+export function cacheShare(row: UsageBucket): string {
+  const input = row.fresh_input + row.cached_input;
+  return input ? Math.round((row.cached_input / input) * 100) + "%" : "–";
+}
+
 export function UsageBody({ report }: { report: UsageReport }) {
   const total = report.total;
   if (!total.calls) return <div class="usage-note">{usageT("usage.empty")}</div>;
-  const stats: Array<[string, number]> = [
-    ["usage.total", totalTokens(total)],
-    ["usage.calls", total.calls],
-    ["usage.fresh", total.fresh_input],
-    ["usage.cached", total.cached_input],
-    ["usage.output", total.output],
+  const stats: Array<[string, string]> = [
+    ["usage.total", formatCount(totalTokens(total))],
+    ["usage.calls", formatCount(total.calls)],
+    ["usage.fresh", formatCount(total.fresh_input)],
+    ["usage.cached", formatCount(total.cached_input)],
+    // G-130: how much of the input came back from the provider's cache, in
+    // the open rather than behind a hover.
+    ["usage.cacheShare", cacheShare(total)],
+    ["usage.output", formatCount(total.output)],
   ];
   return (
     <>
@@ -124,13 +133,16 @@ export function UsageBody({ report }: { report: UsageReport }) {
         {stats.map(([key, value]) => (
           <div class="usage-stat" key={key}>
             <dt>{usageT(key)}</dt>
-            <dd>{formatCount(value)}</dd>
+            <dd>{value}</dd>
           </div>
         ))}
       </dl>
       {total.unknown_calls ? (
         <div class="usage-note">{usageT("usage.unknown", total.unknown_calls)}</div>
       ) : null}
+      <p class="usage-note" data-usage-footnote="">
+        {usageT("usage.footnote")}
+      </p>
       <h3 class="usage-h">{usageT("usage.byDay")}</h3>
       <Table label={usageT("usage.byDay")} first={usageT("usage.day")}>
         {report.days.map((row) => (

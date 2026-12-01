@@ -63,7 +63,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`index.ts`](index.ts) | 再导出 `Customize`。 |
 | [`ui.tsx`](ui.tsx) | 共用的 `Hdr` / `CustRow` / `Seg` / `Toggle`（`role="switch"` 并带 `aria-checked`）/ `Pill`，以及 `ActionStatus`：始终挂载的 live region，把操作结果显示在控件旁，而不是弹窗后面的会话状态行（SCI-04）。 |
 | [`usage.css`](usage.css) | G-128：用量页的时间范围切换、合计和表格；较宽的表只在自己的框里横向滚动，页面本身不会。 |
-| [`UsageTab.tsx`](UsageTab.tsx) | G-128：设置 → 用量（`GET /usage`）：7 天 / 30 天切换、合计，以及按天、按会话（点会话名可打开仍存在的会话）、按模型各一张表，每张都有调用次数、新输入、缓存输入和输出。数据来自服务器已存的每次调用用量；团队模式下只含读者自己的会话。每个读者都能看到。`UsageBody` 为测试而导出。 |
+| [`UsageTab.tsx`](UsageTab.tsx) | G-128：设置 → 用量（`GET /usage`）：7 天 / 30 天切换、合计，以及按天、按会话（点会话名可打开仍存在的会话）、按模型各一张表，每张都有调用次数、新输入、缓存输入和输出。数据来自服务器已存的每次调用用量；团队模式下只含读者自己的会话。每个读者都能看到。`UsageBody` 为测试而导出。 G-130：合计中加入「来自缓存的输入」（`cacheShare`，缓存部分占全部输入的比例），并用脚注说明缓存输入如何计数和计费。 |
 | [`use-timer-lease.ts`](use-timer-lease.ts) | 绑 unmount 的 `useTimerLease` / `useAlive`。 |
 | [`ExperimentsTab.tsx`](ExperimentsTab.tsx) | 「实验功能」页的语义判断区块：披露确认、能力开关、TypeSafe key、连接测试。 |
 | [`ExperimentsTab.test.tsx`](ExperimentsTab.test.tsx) | 未确认披露不能打开；`env_off` 置灰开关；key 不回显；连接测试覆盖 ok / unavailable / disabled。 |
