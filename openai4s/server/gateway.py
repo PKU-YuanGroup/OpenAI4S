@@ -147,6 +147,7 @@ from openai4s.server import (
     team_policy,
     team_routes,
     update_routes,
+    usage_routes,
     ws_frames,
 )
 from openai4s.server.action_timeline import ActionTimelineService
@@ -18096,6 +18097,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             ):
                 return
             if diagnostics_routes.handle(self, method, sub, cfg=cfg):
+                return
+            # G-128: the personal Usage page.
+            if usage_routes.handle(self, method, sub, q, store=store):
                 return
             # One-click managed Python/R environments (G-16).
             if env_provision_routes.handle(self, method, sub, q, store=store, cfg=cfg):

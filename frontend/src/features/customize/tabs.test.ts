@@ -34,6 +34,7 @@ describe("F-19 tab state machine", () => {
       "network",
       "memory",
       "models",
+      "usage", // G-128
       "storage",
       "experiments",
       "diagnostics",

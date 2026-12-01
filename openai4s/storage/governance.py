@@ -24,6 +24,7 @@ invites hold credential digests, and the rest is governance state.
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 import sqlite3
 import threading
@@ -438,6 +439,128 @@ class GovernanceRepository:
             for r in rows
         ]
 
+    # --- personal usage page (G-128) -------------------------------------
+
+    def personal_usage(
+        self,
+        *,
+        since_ms: int,
+        until_ms: int | None = None,
+        user_id: str | None = None,
+        tz_offset_minutes: int = 0,
+    ) -> dict[str, Any]:
+        """Token use from the model calls already recorded, by day, session and model.
+
+        Read from the Action Ledger (``action_groups``): one row per model call
+        the Engine made, with the provider's usage as it was reported. Nothing
+        here meters anything new. ``user_id`` limits the read to the sessions
+        that person owns (team mode); ``None`` reads every session (a
+        single-user install). Sessions imported from a package are left out:
+        their calls were spent on another installation.
+
+        Each bucket carries ``calls``, ``fresh_input`` (input not read from the
+        provider's cache), ``cached_input``, ``output``, ``reasoning`` (part of
+        ``output``) and ``unknown_calls``: calls whose usage the provider did
+        not report, which are counted but add no tokens.
+        """
+        until = self._clock_ms() if until_ms is None else int(until_ms)
+        params: list[Any] = []
+        owner = ""
+        if user_id:
+            owner = (
+                " JOIN session_owners o ON o.session_id ="
+                " COALESCE(f.root_frame_id, g.root_frame_id) AND o.user_id = ?"
+            )
+            params.append(user_id)
+        params += [int(since_ms), until]
+        sql = (
+            "SELECT COALESCE(f.root_frame_id, g.root_frame_id), g.model, g.usage,"
+            " g.created_at, r.frame_id, r.name, r.task_summary, r.project_id"
+            " FROM action_groups g"
+            " LEFT JOIN frames f ON f.frame_id = g.root_frame_id"
+            " LEFT JOIN frames r ON r.frame_id ="
+            " COALESCE(f.root_frame_id, g.root_frame_id)"
+            + owner
+            + " WHERE g.created_at >= ? AND g.created_at <= ?"
+            " AND g.kind IN ('code','native_tools','finalize','no_action')"
+            " AND g.root_frame_id NOT IN (SELECT root_frame_id FROM action_groups"
+            " WHERE kind = 'session_import')"
+            " ORDER BY g.created_at"
+        )
+        with self._lock:
+            rows = self._connection.execute(sql, params).fetchall()
+
+        def bucket() -> dict[str, Any]:
+            return {
+                "calls": 0,
+                "fresh_input": 0,
+                "cached_input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "unknown_calls": 0,
+            }
+
+        def add(target: dict[str, Any], tokens: dict[str, int] | None) -> None:
+            target["calls"] += 1
+            if tokens is None:
+                target["unknown_calls"] += 1
+                return
+            for key, value in tokens.items():
+                target[key] += value
+
+        shift_s = int(tz_offset_minutes) * 60
+
+        def day_of(ms: int) -> str:
+            return time.strftime("%Y-%m-%d", time.gmtime(ms / 1000 + shift_s))
+
+        days: dict[str, dict[str, Any]] = {}
+        cursor = int(since_ms)
+        while cursor <= until:
+            days.setdefault(day_of(cursor), bucket())
+            cursor += 86_400_000
+        days.setdefault(day_of(until), bucket())
+        sessions: dict[str, dict[str, Any]] = {}
+        models: dict[str, dict[str, Any]] = {}
+        total = bucket()
+        for session_id, model, raw, created, live, name, summary, project in rows:
+            tokens = _call_tokens(raw)
+            add(total, tokens)
+            add(days.setdefault(day_of(int(created)), bucket()), tokens)
+            model_key = str(model or "")
+            model_row = models.get(model_key)
+            if model_row is None:
+                model_row = models[model_key] = {"model": model_key, **bucket()}
+            add(model_row, tokens)
+            session = sessions.get(session_id)
+            if session is None:
+                session = sessions[session_id] = {
+                    "session_id": session_id,
+                    "name": str(name or summary or ""),
+                    "project_id": project,
+                    "deleted": live is None,
+                    "last_call_at": 0,
+                    "models": {},
+                    **bucket(),
+                }
+            add(session, tokens)
+            session["last_call_at"] = max(session["last_call_at"], int(created))
+            per_model = session["models"].setdefault(model_key, bucket())
+            add(per_model, tokens)
+
+        def size(row: dict[str, Any]) -> int:
+            return int(row["fresh_input"] + row["cached_input"] + row["output"])
+
+        return {
+            "since_ms": int(since_ms),
+            "until_ms": until,
+            "total": total,
+            "days": [{"day": day, **row} for day, row in sorted(days.items())],
+            "sessions": sorted(
+                sessions.values(), key=lambda row: (-size(row), -row["last_call_at"])
+            ),
+            "models": sorted(models.values(), key=lambda row: -size(row)),
+        }
+
     # --- quotas (M2-6) ----------------------------------------------------
 
     def set_quota(
@@ -621,6 +744,48 @@ class GovernanceRepository:
                         kind=str(kind),
                         window=str(window),
                     )
+
+
+def _call_tokens(raw: Any) -> dict[str, int] | None:
+    """One model call's usage as the usage page counts it, or None if unknown.
+
+    ``input_tokens`` includes the part read from the provider's cache
+    (``cache_read``), so new input is the difference. A call with no usage
+    dict, or one whose input or output counter is missing or not a
+    non-negative integer, is unknown: counted as a call, never as zero tokens.
+    """
+    try:
+        usage = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(usage, dict):
+        return None
+
+    def count(key: str, required: bool) -> int | None:
+        value = usage.get(key)
+        if value is None:
+            return None if required else 0
+        if isinstance(value, bool):
+            return None
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if number >= 0 else None
+
+    input_tokens = count("input_tokens", True)
+    output = count("output_tokens", True)
+    cached = count("cache_read", False)
+    reasoning = count("reasoning_tokens", False)
+    if input_tokens is None or output is None or cached is None or reasoning is None:
+        return None
+    cached = min(cached, input_tokens)
+    return {
+        "fresh_input": input_tokens - cached,
+        "cached_input": cached,
+        "output": output,
+        "reasoning": min(reasoning, output),
+    }
 
 
 __all__ = [

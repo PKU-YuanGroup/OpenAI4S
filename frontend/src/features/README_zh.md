@@ -25,6 +25,7 @@
 | [`cloud/`](cloud/) | G-84：从产物菜单「导出到云存储」——把确切版本上传到 设置 → 存储 中设置的 S3 兼容存储桶，显示进度和预签名的结果链接。 |
 | [`compute/`](compute/) | G-72：「计算」停靠面板，即内核监视器——每个运行中内核的内存与 CPU（趋势线）、状态、空闲时长、运行过的单元数、最近的单元、「内存持续增长」徽标，以及按会话停止。 |
 | [`lab/`](lab/) | 与 Notebook 并列的实验室面板：OpenMHS 模拟实验室（设备与接入方式、实时回执、结果图表、证据校验、操作员急停/复位）。 |
+| [`usage/`](usage/) | G-128 设置 → 用量：调用者的模型调用按天、会话和模型汇总，新输入、缓存输入和输出分开。 |
 | [`timeline/`](timeline/) | F-15 Action Timeline：sanitize* / merge、虚拟化 ledger 孤岛、工作台 WS。 |
 | [`autocomplete/`](autocomplete/) | F-12 作曲框（`@/#/`）与编辑器自动补全。关键词表来自 F-08 `editorKeywords`。 |
 | [`send/`](send/) | F-11 发送全链、turn ticket、步骤/计划/权限/候选卡片、admission 追踪器。 |
