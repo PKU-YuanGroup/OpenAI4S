@@ -2766,9 +2766,11 @@ def _existing_envs() -> dict[str, Path]:
 def _create_cmd(tool: str, name: str, yml: Path) -> list[str]:
     """The env-creation argv for ``tool`` from spec file ``yml``.
 
-    micromamba/mamba/conda all accept ``env create -f <file>``; conda derives
-    the env name from the file's ``name:`` field."""
-    return [tool, "env", "create", "-f", str(yml)]
+    Solved from the spec's own channels only (G-17): see
+    `openai4s.cli.conda_argv` for why each tool spells that differently."""
+    from openai4s.cli.conda_argv import create_argv
+
+    return create_argv(tool, yml, name=name)
 
 
 def _update_cmd(tool: str, prefix: Path, yml: Path) -> list[str]:
@@ -2783,8 +2785,12 @@ def _update_cmd(tool: str, prefix: Path, yml: Path) -> list[str]:
 
     ``--prune`` is deliberately omitted so setup never removes packages the user
     installed after the initial environment creation.
+
+    Like :func:`_create_cmd`, solved from the spec's own channels only (G-17).
     """
-    return [tool, "env", "update", "-p", str(prefix), "-f", str(yml)]
+    from openai4s.cli.conda_argv import update_argv
+
+    return update_argv(tool, prefix, yml)
 
 
 def cmd_setup(args) -> int:
@@ -3021,16 +3027,11 @@ def cmd_env_apply(args) -> int:
             # The *staged* spec, never the live one: the manifest records the
             # hash taken under the apply lock, and building from a file that
             # can still be edited would make that hash describe something else.
-            return [
-                _tool,
-                "env",
-                "create",
-                "--yes",
-                "--prefix",
-                str(prefix),
-                "-f",
-                str(staged_spec),
-            ]
+            # Solved from that spec's channels only, so a `.condarc` naming
+            # `defaults` cannot stop the build at conda's terms check (G-17).
+            from openai4s.cli.conda_argv import create_argv
+
+            return create_argv(_tool, staged_spec, prefix=prefix, assume_yes=True)
 
         try:
             result = store.apply(
