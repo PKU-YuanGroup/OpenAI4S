@@ -279,6 +279,11 @@ command, a prefix of it (`python3 -c *`, `which *`) and `*` (never the default).
 A prefix is offered only for a single simple command (quote-aware: the `;` in
 `python3 -c "a; b"` is quoted), only from plain words, and never for a program
 whose arguments are themselves a command (`bash -c`, `env`, `sudo`, `xargs`, …).
+A two-word command (`Rscript analysis.R`) is proposed at its program
+(`Rscript *`). A prefix rule `<command> *` whose stem has no wildcard of its own
+also matches the bare `<command>`, so a rule saved as `Rscript analysis.R *`
+answers `Rscript analysis.R` itself and nothing else new (not
+`Rscript analysis.Rx`, not another program).
 Because `*` in a rule spans shell metacharacters, a wildcard `bash` allow rule
 authorizes only a target that is one simple command: `git *` allows
 `git push` but not `git x && curl … | sh`, which asks again unless a rule spells

@@ -348,10 +348,21 @@ export function rememberScopes(m: PermEvent): string[] {
  * offers a prefix only for a single simple command, and a wildcard bash rule
  * only ever covers single simple commands. Other tools start from their exact
  * target (a path, a domain, a server/tool), which does recur.
+ *
+ * G-90: a two-word command (`Rscript analysis.R`, `which python3`) is
+ * remembered at the program (`Rscript *`): its second word is the argument
+ * that changes from call to call, so `Rscript analysis.R *` asked again for
+ * the next script. The server also matches a `<command> *` rule against the
+ * bare `<command>`, so a rule already saved in that shape answers it.
  */
 export function defaultRememberPattern(m: PermEvent): string {
   const patterns = (m.suggested_patterns || []).filter((p) => !!p && p !== "*");
   if (m.tool === "bash") {
+    const words = String(m.target || "").trim().split(/\s+/).filter(Boolean);
+    if (words.length === 2) {
+      const program = patterns.find((p) => p === words[0] + " *");
+      if (program) return program;
+    }
     const prefix = patterns.find((p) => p.endsWith(" *"));
     if (prefix) return prefix;
   }

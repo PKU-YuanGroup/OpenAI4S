@@ -614,3 +614,47 @@ describe("what a card says before the user decides", () => {
     expect(open[0]).toContain("not enforced");
   });
 });
+
+describe("G-90: a remembered command is proposed so it comes back answered", () => {
+  it("a two-word command starts from the program, not from command + ` *`", async () => {
+    const { defaultRememberPattern } = await import("./permission");
+    const command = "/opt/R/bin/Rscript analysis_R.R";
+    expect(
+      defaultRememberPattern({
+        tool: "bash",
+        target: command,
+        suggested_patterns: [command, command + " *", "/opt/R/bin/Rscript *", "*"],
+      }),
+    ).toBe("/opt/R/bin/Rscript *");
+    expect(
+      defaultRememberPattern({
+        tool: "bash",
+        target: "which python3",
+        suggested_patterns: ["which python3", "which python3 *", "which *", "*"],
+      }),
+    ).toBe("which *");
+  });
+
+  it("a longer command keeps its most specific prefix", async () => {
+    const { defaultRememberPattern } = await import("./permission");
+    expect(
+      defaultRememberPattern({
+        tool: "bash",
+        target: 'python3 -c "print(1)"',
+        suggested_patterns: ['python3 -c "print(1)"', "python3 -c *", "python3 *", "*"],
+      }),
+    ).toBe("python3 -c *");
+  });
+
+  it("a two-word command with no program prefix offered never widens to `*`", async () => {
+    const { defaultRememberPattern } = await import("./permission");
+    // A wrapper (`bash x.sh`) gets no prefix from the server.
+    expect(
+      defaultRememberPattern({ tool: "bash", target: "bash x.sh", suggested_patterns: ["bash x.sh", "*"] }),
+    ).toBe("bash x.sh");
+    // A non-shell tool is unaffected.
+    expect(
+      defaultRememberPattern({ tool: "web_fetch", target: "a b", suggested_patterns: ["a b", "a *", "*"] }),
+    ).toBe("a b");
+  });
+});
