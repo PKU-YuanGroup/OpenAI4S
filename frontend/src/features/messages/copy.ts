@@ -81,6 +81,17 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     "turnProcess.seconds": "{0} s",
     "turnProcess.minutes": "{0} min",
     "turnProcess.hours": "{0} h {1} min",
+    "answerFiles.row.one": "1 row",
+    "answerFiles.row.many": "{0} rows",
+    "answerFiles.rowsAtLeast": "at least {0} rows",
+    "answerFiles.col.one": "1 column",
+    "answerFiles.col.many": "{0} columns",
+    "answerFiles.type.number": "number",
+    "answerFiles.type.text": "text",
+    "answerFiles.type.date": "date",
+    "answerFiles.type.boolean": "yes/no",
+    "answerFiles.type.empty": "empty",
+    "answerFiles.moreColumns": "+{0} more",
     "starter.litReview.prompt": "Search the web for advances in CRISPR base-editing off-target effects over the past three years, and synthesize a cited Markdown brief."
   },
   "zh": {
@@ -157,6 +168,17 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     "turnProcess.seconds": "{0} 秒",
     "turnProcess.minutes": "{0} 分钟",
     "turnProcess.hours": "{0} 小时 {1} 分钟",
+    "answerFiles.row.one": "1 行",
+    "answerFiles.row.many": "{0} 行",
+    "answerFiles.rowsAtLeast": "至少 {0} 行",
+    "answerFiles.col.one": "1 列",
+    "answerFiles.col.many": "{0} 列",
+    "answerFiles.type.number": "数值",
+    "answerFiles.type.text": "文本",
+    "answerFiles.type.date": "日期",
+    "answerFiles.type.boolean": "是/否",
+    "answerFiles.type.empty": "空",
+    "answerFiles.moreColumns": "另有 {0} 列",
     "starter.litReview.prompt": "在网上检索关于 CRISPR 碱基编辑脱靶效应的近三年进展，综合成一份带引用的 Markdown 简报。"
   }
 };

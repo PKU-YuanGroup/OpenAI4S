@@ -10,6 +10,9 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | --- | --- |
 | [`failure.ts`](failure.ts) | 实时与重开会话共用的失败提示；流式中断或重复动作停止后提供显式继续入口；要到 设置 → 模型 里解决的失败提供直达按钮（NV-05 新增 `llm_authentication_failed`、`llm_access_denied`、`llm_model_unavailable`、`llm_request_target_not_found` 和 `llm_endpoint_unreachable`；按第一版错误码保存的记录保留原来的说明和同一个按钮）。“继续”发送的固定文本也在这里：这一行在实时和重开时都显示成一条弱化的平台提示，而不是用户气泡。 |
 | [`failure.test.ts`](failure.test.ts) | 五种要到 设置 → 模型 里解决的失败（未配置 Key、Key 被拒、额度用完、模型不存在、连不上）各有中英文提示；失败行提供打开 设置 → 模型 的按钮且不重复原因；其他失败没有这个按钮。NV-05：五个新错误码各有自己的中英文说明和同一个「打开模型设置」按钮；第一版错误码保留原说明。 |
+| [`answerFiles.ts`](answerFiles.ts) | G-114：回答渲染后（经由 `figures.ts`，实时、重开与“加载更早”相同），服务器“Artifacts:”/“产物：”标题下的列表变成一个卡片网格，每个文件一张，按服务器的顺序排列，每张卡片标出所属种类（“Figures”）：上方是缩略图（图本身；Markdown 文件的渲染摘录，其中链接不可点击；脚本的着色摘录；表格的行 × 列——只读到前缀时为下限——以及各列类型），下方是文件自己的链接和一句话描述（G-105）。列表仍是列表，每项保留自己的链接（点击打开查看器，页面内查找能找到文件名，交付检查照常计数链接）；缩略图带 `aria-hidden`，点击等同点击链接。不符合服务器格式的列表（“本轮快照不可用”的形式、模型自己写的列表）和折叠的“其他文件”保持原样。卡片进入视野时才读取文本：摘录读前 16 KiB、表格读前 256 KiB，同时最多三个，经 `artifacts/api.ts` 的 `readArtifactPrefix`；读不到或其他类型的文件显示种类图标和扩展名。功能内文案（`answerFiles.*`）。 |
+| [`answerFiles.css`](answerFiles.css) | G-114：卡片网格（一行两张或更多，375 px 宽时也不超出对话栏）、缩略图、截断处的渐隐、超长文件名省略、两行描述、链接的可见焦点。 |
+| [`answerFiles.test.ts`](answerFiles.test.ts) | G-114，用一个能解析 `renderMd` 输出的小 DOM：两种语言的标题、按文件名判断种类、列类型与表格规模（精确与下限，两种语言）；服务器的 Markdown 变成每个文件一张卡片，链接、描述与存储的文本不变，图作为卡片的缩略图而不再全宽显示，摘录里没有可点的链接，表格给出规模和类型；点击缩略图打开链接；种类分组合成一个网格，卡片标出所属种类；“其他文件”和不认识的列表保持列表；读不到的文件显示扩展名，没有缩略图的种类不读取；实时与重开的渲染一致。 |
 | [`approval.test.ts`](approval.test.ts) | 标题、状态行和会话行徽标随未作答卡片及其答复变化；卡片滚入视野且不被跳转按钮遮住；卡片不在视野时跳转按钮指向它，之后恢复「最新」。 |
 | [`approval.ts`](approval.ts) | 等待批准是独立状态：当前会话里未作答的卡片决定输入框状态行、标签页标题前缀、会话行徽标（其他会话行用服务端的 `awaiting_approval`）和跳转按钮，并在卡片出现、会话打开时停在卡片上、以及从首页「去批准」进入时，把卡片的按钮滚到跳转按钮上方可见处。叶子模块：不引用 `sessions/` 或 `scroll.ts`。功能内文案。 |
 | [`attachments.ts`](attachments.ts) | M-10：用户消息随附发送的文件，作为芯片放在其 `.msg-refs` 行（`renderSentAttachments`）——发送页的气泡、其他标签页的 `user_message` 与刷新后已存储的 `attachments`（每项 `{artifact_id, name}`）画出同样的芯片；点击时才查找文件（重新打开的会话先画消息、后载入文件列表），找到即打开，否则提示它已不在本会话中。 |
@@ -25,8 +28,8 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | [`otherFiles.css`](otherFiles.css) | G-106：完成回答里折叠的“其他文件”块，摘要行有可见的键盘焦点。 |
 | [`otherFiles.test.ts`](otherFiles.test.ts) | 两种语言的标题都能识别；Markdown 渲染后它是紧跟列表的段落；这一对变成一个收起的 details，摘要就是标题。 |
 | [`otherFiles.ts`](otherFiles.ts) | G-106：完成回答渲染之后，服务端写的“其他文件（n 个）：”段落和其下的列表变成一个收起的 `<details>`（存储的文本不变）。`figures.ts` 先运行它，折叠列表里的图片不嵌入。 |
-| [`figures.ts`](figures.ts) | ART-8：消息渲染后，指向本守护进程图像制品（`/api/v1/artifacts/...`）的链接下方会显示该图，每条消息最多三张，让完成总结直接展示关键图，而不只是给链接。 |
-| [`copy.ts`](copy.ts) | 当前UI所属的双语历史恢复、“会话不存在”与反馈文案（评价保存在哪里、点踩原因框）；不改自动提取的语言文件。这里的键会覆盖生成词典中的同名条目：文献起始卡片写作「在网上检索…」，不再出现内部工具名 `web_search`（SET-4）。 步骤分组摘要文案（`stepGroup.*`，G-54）、处理过程行的文案（`turnProcess.*`，G-54）与并入卡片的单元说明中的 stderr 行数（`cellNote.*`，G-57）。 |
+| [`figures.ts`](figures.ts) | ART-8：消息渲染后，指向本守护进程图像制品（`/api/v1/artifacts/...`）的链接下方会显示该图，每条消息最多三张，让完成总结直接展示关键图，而不只是给链接。它先折叠“其他文件”（G-106），再把交付的文件变成卡片（G-114，`answerFiles.ts`）；卡片已显示的图不再另加一张。 |
+| [`copy.ts`](copy.ts) | 当前UI所属的双语历史恢复、“会话不存在”与反馈文案（评价保存在哪里、点踩原因框）；不改自动提取的语言文件。这里的键会覆盖生成词典中的同名条目：文献起始卡片写作「在网上检索…」，不再出现内部工具名 `web_search`（SET-4）。 步骤分组摘要文案（`stepGroup.*`，G-54）、处理过程行的文案（`turnProcess.*`，G-54）、文件卡片的表格文案（`answerFiles.*`，G-114）与并入卡片的单元说明中的 stderr 行数（`cellNote.*`，G-57）。 |
 | [`declined.ts`](declined.ts) | 拒绝不是失败：识别被拒绝的 Host 调用（步骤的 `output.error` "Permission denied: …"，或单元最后抛出的 "bash: / host.X error: Permission denied: …"，从不把系统 `PermissionError` 算进来），区分你拒绝的、规则拒绝的、等待批准时被「停止」取消的和审批超时的，并用界面语言给出状态与原因（功能内文案）。 |
 | [`declined.test.ts`](declined.test.ts) | 步骤与单元的拒绝分类、卡片上填写的原因算作你的拒绝、系统 `PermissionError` 与被捕获后又失败的单元仍算失败、中英文文案。 |
 | [`components.tsx`](components.tsx) | `HistoryLoadStatus`：可访问的历史状态/重试入口，由 Shell 挂在命令式消息宿主之外。 |
