@@ -3382,6 +3382,9 @@ class Store:
     def cell_count(self, root_frame_id: str) -> int:
         return self._frames.cell_count(root_frame_id)
 
+    def kernel_cell_summary(self, root_frame_id: str, generation_id: str) -> dict:
+        return self._frames.kernel_cell_summary(root_frame_id, generation_id)
+
     def latest_state_revision(self, root_frame_id: str) -> int:
         return self._frames.latest_state_revision(root_frame_id)
 

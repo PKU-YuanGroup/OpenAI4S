@@ -39,6 +39,9 @@ export type NotebookCell = {
   files_written?: string[];
   files_read?: string[];
   inlined_script?: NotebookInlinedScript | null;
+  /** G-72: the kernel process's peak RSS by the end of this Cell, and its CPU seconds. */
+  peak_rss_kb?: number | null;
+  cpu_seconds?: number | null;
   complete?: boolean;
   draft?: boolean;
   live?: boolean;

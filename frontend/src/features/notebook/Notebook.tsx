@@ -89,6 +89,8 @@ import { nbLabelT, nbT } from "./copy";
 import { ReplHistory, caretOnFirstLine, caretOnLastLine, indent, type EditorState } from "./editor";
 import { envLanguage, envSelectable, envSourceLabel } from "./envmenu";
 import { managedRProvides } from "./managedR";
+import { computeT } from "../compute/copy";
+import { formatBytes } from "../compute/monitor";
 import {
   manualCellsBusy,
   manualCellsSwitch,
@@ -479,6 +481,23 @@ export function CellIo({ cell }: { cell: NotebookCell }) {
 }
 
 /**
+ * G-72: what the kernel had used by the end of this Cell. `peak_rss_kb` is
+ * the process's high-water mark (VmHWM / ru_maxrss), recorded per Cell and
+ * shown nowhere; it is labelled as the kernel's, not the Cell's own share.
+ */
+export function CellUsage({ cell }: { cell: NotebookCell }) {
+  const peak = typeof cell.peak_rss_kb === "number" && cell.peak_rss_kb > 0 ? cell.peak_rss_kb : null;
+  const cpu = typeof cell.cpu_seconds === "number" && cell.cpu_seconds >= 0 ? cell.cpu_seconds : null;
+  if (peak == null && cpu == null) return null;
+  return (
+    <div class="nbc-usage" title={computeT("compute.cellUsageTitle")}>
+      {peak != null ? <span>{computeT("compute.cellUsage", formatBytes(peak * 1024))}</span> : null}
+      {cpu != null ? <span>{computeT("compute.cellCpu", cpu.toFixed(cpu < 10 ? 2 : 1))}</span> : null}
+    </div>
+  );
+}
+
+/**
  * SCI-23: why Rerun / Edit as new cell are grey. "This operation is not
  * exposed by the current server" read as a missing feature; it is the manual
  * cells switch, or another manual cell still running.
@@ -672,6 +691,7 @@ function CellView({ cell }: { cell: NotebookCell }) {
         <TableMount key={f} fname={f} cell={cell} />
       ))}
       {live ? null : <CellIo cell={cell} />}
+      {live ? null : <CellUsage cell={cell} />}
       {live && cell.origin === "user" && !cell.draft && replInterruptible.value ? <InterruptButton inCell /> : null}
       {live || cell.draft ? null : <CellActions cell={cell} />}
     </CellShell>

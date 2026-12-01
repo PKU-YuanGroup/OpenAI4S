@@ -989,6 +989,30 @@ class FrameRepository:
             ).fetchone()
         return row["n"] or 0
 
+    def kernel_cell_summary(
+        self, root_frame_id: str, generation_id: str
+    ) -> dict[str, Any]:
+        """Scientific Cells one kernel generation ran, and its latest (G-72)."""
+        where = (
+            "FROM execution_log WHERE root_frame_id=? AND generation_id=? "
+            "AND COALESCE(visibility,'scientific')='scientific'"
+        )
+        params = (root_frame_id, generation_id)
+        with self._lock:
+            count = self._connection.execute(
+                "SELECT COUNT(*) AS n " + where, params
+            ).fetchone()
+            last = self._connection.execute(
+                "SELECT cell_index,code,status,created_at " + where + " "
+                "ORDER BY COALESCE(state_revision,cell_index) DESC,"
+                "created_at DESC,rowid DESC LIMIT 1",
+                params,
+            ).fetchone()
+        return {
+            "cells_run": (count["n"] or 0) if count else 0,
+            "last_cell": dict(last) if last else None,
+        }
+
     def latest_state_revision(self, root_frame_id: str) -> int:
         """Return the durable session revision cursor used for the next Cell.
 

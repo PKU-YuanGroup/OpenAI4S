@@ -119,6 +119,7 @@ from openai4s.server import (
     example_session,
     file_routes,
     governance_routes,
+    kernel_monitor_routes,
     kernel_routes,
     local_auth,
     mhs_lab_routes,
@@ -17896,6 +17897,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # Settings -> Network values that change while the daemon runs.
             if network_routes.handle(self, method, sub, store):
+                return
+            # The kernel monitor (G-72): live workers' memory/CPU, and Stop.
+            if kernel_monitor_routes.handle(self, method, sub, q, runner, store):
                 return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return

@@ -44,6 +44,7 @@ import {
   CellActions,
   CellIo,
   CellList,
+  CellUsage,
   CellOutput,
   InlinedScript,
   KernelChips,
@@ -63,6 +64,7 @@ import { nbLabelT, nbT } from "./copy";
 import { kernelLabel } from "./labels";
 import { managedRProvides } from "./managedR";
 import { manualCellsSwitch, resetManualCellsSwitch } from "./manual-cells";
+import { computeT } from "../compute/copy";
 
 type VNode = {
   type?: unknown;
@@ -1104,5 +1106,30 @@ describe("Notebook read-only notice acts on the manual-cells switch (G-74)", () 
     expect(byAction(tree, "turn-on-manual-cells")).toBeNull();
     expect(byAction(tree, "open-notebook-settings")).toBeNull();
     expect(textOf(tree)).toContain(nbT("nb.readonly.record"));
+  });
+});
+
+// G-72: `peak_rss_kb` was recorded for every Cell and shown nowhere.
+describe("Notebook cell footer shows the kernel's peak memory (G-72)", () => {
+  it("names the kernel's peak memory and the Cell's CPU time", () => {
+    const text = textOf(CellUsage({ cell: { producing_cell_id: "c1", peak_rss_kb: 421888, cpu_seconds: 3.256 } }));
+    expect(text).toContain(computeT("compute.cellUsage", "412.0 MB"));
+    expect(text).toContain(computeT("compute.cellCpu", "3.26"));
+  });
+
+  it("shows nothing for a Cell without usage", () => {
+    expect(CellUsage({ cell: { producing_cell_id: "c1" } })).toBeNull();
+    expect(CellUsage({ cell: { producing_cell_id: "c1", peak_rss_kb: 0, cpu_seconds: null } })).toBeNull();
+  });
+
+  it("is part of a finished cell, not a running one", () => {
+    const finished = { producing_cell_id: "c-use", cell_id: "c-use", cell_index: 1, source: "x=1", status: "ok", peak_rss_kb: 2048 };
+    cells.value = [finished];
+    const tree = CellList({ entries: notebookDisplayEntries() });
+    expect(textOf(tree)).toContain(computeT("compute.cellUsage", "2.0 MB"));
+    cells.value = [];
+    liveCells.value = [{ ...finished, live: true, status: "running" }];
+    expect(textOf(CellList({ entries: notebookDisplayEntries() }))).not.toContain(computeT("compute.cellUsage", "2.0 MB"));
+    liveCells.value = [];
   });
 });

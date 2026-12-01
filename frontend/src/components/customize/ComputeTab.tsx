@@ -3,7 +3,9 @@ import { LANG, t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
 import { api, ApiError, apiErrorText } from "../../features/customize/api";
 import { isTeamMember } from "../../features/chrome/team-identity";
-import { refreshCustTab } from "../../features/customize/actions";
+import { closeCust, refreshCustTab } from "../../features/customize/actions";
+import { openKernelMonitor } from "../../features/compute";
+import { computeT } from "../../features/compute/copy";
 import { nestedEditor } from "../../features/customize/state";
 import {
   asList,
@@ -365,6 +367,20 @@ export function ComputeTab() {
           host.disk_free_gb || "?",
         )}
       />
+      {/* G-72: the live view of what each kernel uses, in the dock. */}
+      <CustRow name={computeT("compute.openName")} desc={computeT("compute.openDesc")}>
+        <button
+          type="button"
+          class="outline-btn small"
+          data-action="open-kernel-monitor"
+          onClick={() => {
+            closeCust();
+            openKernelMonitor();
+          }}
+        >
+          {computeT("compute.open")}
+        </button>
+      </CustRow>
       <InfoRow
         name="GPU"
         detail={
