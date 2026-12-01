@@ -272,15 +272,29 @@ def live(tmp_path):
     proc = _sleeper(48)
     kernel = _ProcKernel(proc)
     lease = state.kernels.ensure("python", "k", lambda: kernel)
-    for index, code in enumerate(["x = 1", "# Fit k-means\nmodel = fit(x)"], start=1):
-        runner.store.log_cell(
-            frame_id=frame_id,
-            root_frame_id=frame_id,
-            code=code,
-            result={"stdout": "", "usage": {"peak_rss_kb": 1000}},
-            cell_index=index,
-            generation_id=lease.generation_id,
+    runner.store.log_cell(
+        frame_id=frame_id,
+        root_frame_id=frame_id,
+        code="x = 1",
+        result={"stdout": "", "usage": {"peak_rss_kb": 1000}},
+        cell_index=1,
+        generation_id=lease.generation_id,
+    )
+    # A Web Cell leaves the log row's generation empty; its attempt carries it.
+    cell_id = runner.store.log_cell(
+        frame_id=frame_id,
+        root_frame_id=frame_id,
+        code="# Fit k-means\nmodel = fit(x)",
+        result={"stdout": "", "usage": {"peak_rss_kb": 1000}},
+        cell_index=2,
+    )
+    with runner.store._lock:
+        runner.store._conn.execute(
+            "INSERT INTO execution_attempts(attempt_id,group_id,producing_cell_id,"
+            "attempt_ordinal,generation_id,allocated_at) VALUES(?,?,?,?,?,?)",
+            ("xa-test", "g-test", cell_id, 0, lease.generation_id, 1),
         )
+        runner.store._conn.commit()
     yield runner, handler, frame_id, kernel, lease
     if proc.poll() is None:
         proc.kill()

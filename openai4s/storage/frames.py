@@ -992,10 +992,19 @@ class FrameRepository:
     def kernel_cell_summary(
         self, root_frame_id: str, generation_id: str
     ) -> dict[str, Any]:
-        """Scientific Cells one kernel generation ran, and its latest (G-72)."""
+        """Scientific Cells one kernel generation ran, and its latest (G-72).
+
+        The generation is read as ``list_cells`` reads it: the latest attempt
+        that recorded one, else the log row's own column (which a Web Cell
+        leaves empty).
+        """
         where = (
-            "FROM execution_log WHERE root_frame_id=? AND generation_id=? "
-            "AND COALESCE(visibility,'scientific')='scientific'"
+            "FROM execution_log AS e WHERE e.root_frame_id=? "
+            "AND COALESCE((SELECT a.generation_id FROM execution_attempts AS a "
+            "WHERE a.producing_cell_id=e.producing_cell_id "
+            "AND a.generation_id IS NOT NULL "
+            "ORDER BY a.attempt_ordinal DESC LIMIT 1),e.generation_id)=? "
+            "AND COALESCE(e.visibility,'scientific')='scientific'"
         )
         params = (root_frame_id, generation_id)
         with self._lock:
@@ -1003,9 +1012,9 @@ class FrameRepository:
                 "SELECT COUNT(*) AS n " + where, params
             ).fetchone()
             last = self._connection.execute(
-                "SELECT cell_index,code,status,created_at " + where + " "
-                "ORDER BY COALESCE(state_revision,cell_index) DESC,"
-                "created_at DESC,rowid DESC LIMIT 1",
+                "SELECT e.cell_index,e.code,e.status,e.created_at " + where + " "
+                "ORDER BY COALESCE(e.state_revision,e.cell_index) DESC,"
+                "e.created_at DESC,e.rowid DESC LIMIT 1",
                 params,
             ).fetchone()
         return {
