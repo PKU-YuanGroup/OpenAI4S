@@ -97,3 +97,14 @@ def test_advanced_commands_stay_reachable(capsys, argv):
         _cli().build_parser().parse_args(argv)
     assert stopped.value.code == 0
     assert "usage: openai4s " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [["serve"], ["env", "apply"], ["relay", "serve"]])
+def test_subcommand_usage_lines_name_only_the_command(capsys, argv):
+    """The custom top-level usage must not leak into every subcommand's own
+    usage line (`usage: openai4s [-h] [-V] <command> [options] serve ...`)."""
+    with pytest.raises(SystemExit):
+        _cli().build_parser().parse_args([*argv, "--help"])
+    out = capsys.readouterr().out
+    assert out.startswith(f"usage: openai4s {' '.join(argv)} ")
+    assert "<command>" not in out.splitlines()[0]

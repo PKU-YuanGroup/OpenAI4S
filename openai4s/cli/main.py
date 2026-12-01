@@ -4054,8 +4054,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     # The grouped overview above lists the commands; argparse's own flat
     # `{serve,status,...}` list is suppressed so each one is said once.
+    # `prog` keeps each subcommand's usage line `openai4s serve [...]`: argparse
+    # otherwise prefixes it with the custom top-level usage above.
     sub = p.add_subparsers(
-        dest="cmd", required=True, metavar="<command>", help=argparse.SUPPRESS
+        dest="cmd",
+        required=True,
+        metavar="<command>",
+        help=argparse.SUPPRESS,
+        prog="openai4s",
     )
 
     ps = sub.add_parser("serve", help="start the daemon")
