@@ -133,7 +133,9 @@ def test_missing_environments_are_explained_the_same_way_everywhere(
         "install single packages in Settings → Compute."
     )
 
-    # The startup banner.
+    # The startup banner. G-14: a plain start leaves this note to `openai4s
+    # doctor`; `serve --verbose` (this variable) still prints it.
+    monkeypatch.setenv("OPENAI4S_STARTUP_VERBOSE", "1")
     real_core_plan = preinstall.core_plan
     monkeypatch.setattr(
         preinstall,

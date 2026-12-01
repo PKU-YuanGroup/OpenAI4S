@@ -950,6 +950,11 @@ def cmd_serve(args) -> int:
     if cfg is None:
         return 1
     _apply_serve_overrides(args, cfg)
+    if getattr(args, "verbose", False):
+        # Read by the gateway's startup notes; a detached child inherits it.
+        from openai4s.server.local_auth import STARTUP_VERBOSE_ENV
+
+        os.environ[STARTUP_VERBOSE_ENV] = "1"
     if getattr(args, "detached", False):
         # The parent never claims the singleton: the detached child re-runs
         # this command and acquires the pidfile under its own pid, which is
@@ -1017,12 +1022,15 @@ def cmd_serve(args) -> int:
     # No sign-in line here: build_server has just printed the gateway's
     # startup notice with the same sentence (or team mode's /login address),
     # and printing ours too showed it twice in two wordings.
+    # G-14: with the gateway's one sign-in line, these make the whole
+    # three-line banner: address, data dir, how to sign in. The optional
+    # packages this Python lacks are `openai4s doctor`'s (or `--verbose`'s).
     print(
         f"openai4s listening at {_url(cfg, with_token=False)} "
-        f"(model={cfg.llm.model})",
+        f"(model={cfg.llm.model}); web UI ready, Ctrl-C to stop.",
         flush=True,
     )
-    print("web UI ready. Ctrl-C to stop.", flush=True)
+    print(f"data dir: {cfg.data_dir}", flush=True)
     if cfg.team_mode:
         # First boot of team mode with no accounts: print the bootstrap
         # command and start normally — never prompt, never block (M1-3).
@@ -1124,11 +1132,52 @@ def cmd_doctor(args) -> int:
         )
     else:
         result = doctor.report(_doctor_config(), language=language)
+    # G-14: the optional packages this Python lacks used to be the first line
+    # of every `serve`; they are a fact about the install, so doctor says them.
+    # Informational: they never change the verdict or the exit status.
+    optional_missing = _optional_packages_missing()
     if as_json:
+        result = {**result, "optional_packages_missing": optional_missing}
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
-        print(doctor.render(result, language=language))
+        rendered = doctor.render(result, language=language)
+        if optional_missing:
+            from openai4s.cli.lang import phrases
+
+            note = phrases(language)(
+                "doctor.optional_missing",
+                count=len(optional_missing),
+                names=", ".join(optional_missing),
+                remedy=_optional_packages_remedy(language),
+            )
+            # Under the checks, above the blank line and the verdict, which
+            # stays the last line (scripts and the language tests read it).
+            checks, _, verdict = rendered.rpartition("\n\n")
+            rendered = f"{checks}\n{note}\n\n{verdict}"
+        print(rendered)
     return {doctor.OK: 0, doctor.WARN: 1, doctor.FAIL: 2}[result["status"]]
+
+
+def _optional_packages_missing() -> list[str]:
+    """The optional scientific packages this Python lacks (pip names).
+
+    `missing_core` only reads package metadata: nothing is installed, and
+    nothing leaves the machine.
+    """
+    try:
+        from openai4s.kernel import preinstall
+
+        return [pip for pip, _module in preinstall.missing_core()]
+    except Exception:  # noqa: BLE001 - a note must not break doctor
+        return []
+
+
+def _optional_packages_remedy(language: str) -> str:
+    from openai4s import doctor
+
+    return doctor._COPY["zh" if language == "zh" else "en"][
+        "runtime.missing_envs.remedy"
+    ]
 
 
 def _diagnostics_bundle_note(path) -> str | None:
@@ -4156,6 +4205,15 @@ def build_parser() -> argparse.ArgumentParser:
         "(Linux/macOS, including WSL2). Its output goes to "
         "<data dir>/logs/app.out and `openai4s stop` ends it. It is not "
         "restarted after a crash or a reboot.",
+    )
+    ps.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="also print the startup notes a plain start leaves out, such as "
+        "the optional scientific packages this Python lacks (`openai4s "
+        "doctor` lists those too). Use it when something seems missing. No "
+        "risk.",
     )
     ps.set_defaults(fn=cmd_serve)
     pstatus = sub.add_parser("status", help="check daemon status")

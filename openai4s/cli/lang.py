@@ -238,6 +238,13 @@ _COPY: dict[str, dict[str, str]] = {
         "help.example.url": "print the sign-in link",
         "help.example.run": "one task in this terminal, no web UI",
         "help.more": "`openai4s <command> --help` shows a command's options.",
+        # doctor's informational note (G-14)
+        "doctor.optional_missing": (
+            "note: {count} optional scientific package(s) are not installed in "
+            "this Python: {names}. Nothing else is affected: a cell that imports "
+            "one fails until it is installed, and the agent asks before "
+            "installing one. {remedy}"
+        ),
     },
     "zh": {
         "error": "错误：{message}",
@@ -378,6 +385,11 @@ _COPY: dict[str, dict[str, str]] = {
         "help.example.url": "打印登录链接",
         "help.example.run": "在这个终端里跑一个任务，不开网页界面",
         "help.more": "`openai4s <命令> --help` 显示该命令的选项。",
+        "doctor.optional_missing": (
+            "提示：当前 Python 中有 {count} 个可选的科学计算包没有安装：{names}。"
+            "其他功能不受影响：导入这些包的单元在安装之前会失败，智能体安装前会先询问。"
+            "{remedy}"
+        ),
     },
 }
 

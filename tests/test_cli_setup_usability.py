@@ -426,7 +426,8 @@ def test_serve_names_the_way_to_sign_in_once_and_with_the_path_fallback(tmp_path
 
     banner = local_auth.startup_auth_banner("127.0.0.1", 8812, team_mode=False)
 
-    assert banner.splitlines()[-1].strip() == cli._sign_in_hint(cfg)
+    # G-14: the banner is one line ending in the same sentence.
+    assert banner.endswith(cli._sign_in_hint(cfg))
     assert "uv run openai4s url" in banner
 
 

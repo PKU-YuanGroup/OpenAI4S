@@ -23348,11 +23348,13 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
 
             readiness = standard_profile_readiness(enabled=True)
             if readiness.get("ready") is True:
-                print(
-                    "[openai4s] standard scientific profile is ready "
-                    "(local package metadata verified; no network or mutation).",
-                    file=sys.stderr,
-                )
+                # G-14: informational, so only under `serve --verbose`.
+                if local_auth.startup_verbose():
+                    print(
+                        "[openai4s] standard scientific profile is ready "
+                        "(local package metadata verified; no network or mutation).",
+                        file=sys.stderr,
+                    )
             else:
                 print(
                     "[openai4s] " + SessionRunner._readiness_failure_message(readiness),
@@ -23363,7 +23365,9 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
             from openai4s.kernel import preinstall
 
             plan = preinstall.core_plan()
-            if plan["missing"]:
+            # G-14: `openai4s doctor` reports these; startup only under
+            # `serve --verbose`, so a plain start is its three-line banner.
+            if plan["missing"] and local_auth.startup_verbose():
                 # One note, not a warning: the first line a fresh ./setup.sh
                 # install printed was a truncated list of "not installed"
                 # packages and a pointer at `openai4s setup` (conda, four

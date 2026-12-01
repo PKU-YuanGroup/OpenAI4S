@@ -162,12 +162,27 @@ def startup_auth_banner(host: str, port: int, *, team_mode: bool) -> str:
     if team_mode:
         return f"[openai4s] team mode: sign in at http://{authority}:{port}/login"
     # The same sentence `openai4s serve` used to print again right below it,
-    # with the fallback for a checkout whose .venv is not on PATH.
+    # with the fallback for a checkout whose .venv is not on PATH. One line
+    # (G-14): with `serve`'s address and data-dir lines it is the whole
+    # three-line startup banner.
     return (
-        "[openai4s] access token required.\n"
-        "  sign in: run `openai4s url` to print a sign-in link "
-        "(in the OpenAI4S folder without it on PATH: `uv run openai4s url`)"
+        "[openai4s] access token required -- sign in: run `openai4s url` to "
+        "print a sign-in link (in the OpenAI4S folder without it on PATH: "
+        "`uv run openai4s url`)"
     )
+
+
+#: Set by `openai4s serve --verbose` (or by hand): startup also prints the
+#: notes a plain start leaves to `openai4s doctor` (G-14), such as the
+#: optional scientific packages this Python lacks.
+STARTUP_VERBOSE_ENV = "OPENAI4S_STARTUP_VERBOSE"
+
+
+def startup_verbose(environ=None) -> bool:
+    """Whether startup should print its informational notes, not just the banner."""
+    env = os.environ if environ is None else environ
+    value = str(env.get(STARTUP_VERBOSE_ENV) or "").strip().lower()
+    return value in ("1", "true", "yes", "on")
 
 
 def matches(supplied: str | None, expected: str | None) -> bool:
@@ -182,11 +197,13 @@ def matches(supplied: str | None, expected: str | None) -> bool:
 
 
 __all__ = [
+    "STARTUP_VERBOSE_ENV",
     "TOKEN_FILENAME",
     "TOKEN_HEADER",
     "load_or_mint",
     "matches",
     "read_token",
     "startup_auth_banner",
+    "startup_verbose",
     "token_path",
 ]
