@@ -118,6 +118,37 @@
   margin-top: 0;
 }
 
+/* G-35: the header's global counts beside "N running": sessions waiting on
+   the person and the memory the running kernels hold. The brand row wraps
+   rather than pushing the page wider on a phone. */
+.dash-brand {
+  flex-wrap: wrap;
+  row-gap: 6px;
+  min-width: 0;
+}
+
+.dash-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-200);
+  white-space: nowrap;
+}
+
+.dash-count.waiting::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.dash-count.compute {
+  color: var(--text-400);
+  font-variant-numeric: tabular-nums;
+}
+
 /* A running card's title is often the whole first prompt: one line, the rest
    in its tooltip. */
 .dash-running .run-card .run-title {

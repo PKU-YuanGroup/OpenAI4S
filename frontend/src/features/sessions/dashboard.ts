@@ -742,6 +742,28 @@ function runningNotice(): HTMLElement {
   return box;
 }
 
+/**
+ * G-35: the sessions that wait on the person -- every "Needs attention" card's
+ * session, and a running one waiting for approval that the attention stream
+ * (newest sessions only) did not list -- each counted once.
+ */
+export function waitingFrameIds(attention: ReadonlySet<string>, running: readonly SessionLike[]): Set<string> {
+  const ids = new Set(attention);
+  for (const f of running) if (f.id && f.awaiting_approval) ids.add(f.id);
+  return ids;
+}
+
+/** The header's "N waiting on you", hidden at zero. */
+function paintWaitingCount(ids: ReadonlySet<string>): void {
+  const node = $("#dash-waiting-count");
+  if (!node) return;
+  if (ids.size) {
+    node.textContent = dashCopy("dash.count.waiting", ids.size);
+    node.title = dashCopy("dash.count.waitingTip");
+    node.classList.remove("hidden");
+  } else node.classList.add("hidden");
+}
+
 export function renderDashRunning(frames: SessionLike[]): void {
   // A running session waiting for a decision is listed under "Needs
   // attention" (approve / restore), not here as well.
@@ -756,6 +778,7 @@ export function renderDashRunning(frames: SessionLike[]): void {
       cnt.classList.remove("hidden");
     } else cnt.classList.add("hidden");
   }
+  paintWaitingCount(waitingFrameIds(attention, dashRunningRows(frames)));
   const sec = $("#dash-running");
   if (!sec) return;
   sec.innerHTML = "";

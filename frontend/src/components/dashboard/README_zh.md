@@ -9,6 +9,8 @@ F-13 工作台外壳。冻结 id 对齐 `tests/webui-contract.md`（`#dashboard`
 | 文件 | 职责 |
 | --- | --- |
 | [`DashHero.tsx`](DashHero.tsx) | `DashHeroText`：仪表盘的大标题和一句话介绍，文案来自 `copy.ts`，经 `onLanguageChange` 在切换语言时重绘。 |
+| [`DashCounts.tsx`](DashCounts.tsx) | G-35：`DashComputeCount`，页头的内核内存（如“内核内存 461.6 MB”），读侧栏算力行保持更新的内核监视器信号；首次读取前或没有内核运行时不显示。 |
+| [`DashCounts.test.tsx`](DashCounts.test.tsx) | 页头在运行数旁显示等你处理的数量和内核内存；每个等待中的会话只计一次；有内核运行时才显示内存。 |
 | [`ModelSelect.tsx`](ModelSelect.tsx) | composer 里的 `#model-select`，由 Customize 的模型 store 渲染。打开某个会话时显示该会话自己固定的模型（`composerSelection`），固定的配置已不在列表里时显示一个禁用的占位项；否则显示服务端默认。切换时调用 `chooseComposerModel`。 |
 | [`ModelSelect.test.tsx`](ModelSelect.test.tsx) | 每个 `/models` 条目一个选项且默认项选中；加载前只有一个空选项；切换 → `PUT /models/default`；被拒绝时恢复原选择。打开会话时：显示该会话的固定而非默认（未固定或属于别的会话 → 默认；不在列表里或修订号较早 → 禁用占位项，选该条目会改绑到它当前的修订号）；切换先改绑该会话（`POST /frames/{id}/model-binding {model_id}`）再 `PUT /models/default`，随后重新加载列表；改绑被拒时两者都不变并重读固定；选择已过期时重新加载列表；默认被拒（团队模式 `admin_only`）时保留会话的切换；两次快速选择按顺序发出且只有后一次会完成；已被取代的选择或用户已离开的会话收到的拒绝不改变任何东西；迟到的响应和慢到的固定读取都不会撤销切换；发送的 202 绑定会被采用，除非发送开始后又选过模型；列表里找不到的固定会让列表重新加载一次；较早选择的默认被拒不会撤销较新的选择；运行中的提示文案。没有打开的会话时，会告诉成员默认值由管理员设置。 |
 | [`Shell.tsx`](Shell.tsx) | 仪表盘 + 工作台 + composer + 项目模态的标记。仪表盘主视觉区（`.dash-hero`）放大标题、`#dash-new-project`（主操作）和 `#dash-import-session`；注意力流作为第二列挂进这里。`#dash-project-search` 是首页项目筛选框。会路由进工作台的路径（`routesToWorkspace`）首帧两个视图都不显示，只显示 `#route-loading`，因此深链接在语言分包加载期间不会先露出仪表盘。切换语言时 Shell 会重绘，所以其中不绑定任何由路由写入的值：`#conv-title` 用 `defaultValue`。G-73：侧栏导航末尾是 `#compute-summary`（`features/compute/Summary.tsx`）：运行中的内核数和它们占用的内存，点击打开内核监视器；停靠栏主体里有它的 `#dock-compute` 面板（G-72）。 |

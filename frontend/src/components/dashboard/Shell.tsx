@@ -10,6 +10,7 @@ import { TeamChip } from "../../features/chrome/team-chip";
 import { ComputeSummary } from "../../features/compute/Summary";
 import { a11yT, skipToContent } from "../../features/chrome/a11y-copy";
 import { DashHeroText } from "./DashHero";
+import { DashComputeCount } from "./DashCounts";
 import { ModelKeyNotice, ModelSelect } from "./ModelSelect";
 import "./dashboard.css";
 
@@ -70,6 +71,9 @@ export function Shell() {
               <span class="wm-beta">Beta</span>
             </div>
             <span id="dash-running-count" class="running-count hidden" />
+            {/* G-35: sessions waiting on the person (sessions/dashboard.ts) and kernel memory. */}
+            <span id="dash-waiting-count" class="dash-count waiting hidden" />
+            <DashComputeCount />
           </div>
           <div class="dash-actions">
             <div class="lang-seg" role="group" aria-label="Language / 语言">

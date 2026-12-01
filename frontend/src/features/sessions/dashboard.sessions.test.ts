@@ -710,3 +710,32 @@ describe("the Running list is its own read", () => {
     }
   });
 });
+
+// G-35: the header says how many sessions wait on the person, beside "N running".
+describe("the header's waiting count", () => {
+  beforeEach(() => {
+    dom["#dash-running"] = fakeEl();
+    dom["#dash-running-count"] = fakeEl();
+    dom["#dash-waiting-count"] = fakeEl();
+  });
+
+  it("counts the attention cards' sessions and a running one waiting for approval, once each", () => {
+    attentionCards.value = [
+      { frameId: "f-wait", sourceKind: "approval" } as AttentionCardModel,
+      { frameId: "f-wait", sourceKind: "recovery" } as AttentionCardModel,
+    ];
+    renderDashRunning([
+      { id: "f-wait", name: "Waiting fit", running: true, awaiting_approval: true },
+      { id: "f-old", name: "Older fit", running: true, awaiting_approval: true },
+      { id: "f-run", name: "Running fit", running: true },
+    ]);
+    const node = dom["#dash-waiting-count"]!;
+    expect(node.textContent).toBe(dashCopy("dash.count.waiting", 2));
+    expect(node.classList.contains("hidden")).toBe(false);
+  });
+
+  it("is hidden when nothing waits", () => {
+    renderDashRunning([{ id: "f-run", name: "Running fit", running: true }]);
+    expect(dom["#dash-waiting-count"]!.classList.contains("hidden")).toBe(true);
+  });
+});
