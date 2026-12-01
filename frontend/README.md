@@ -19,7 +19,7 @@ The workbench UI. Preact 10 + `@preact/signals` + TypeScript (strict) + Vite + V
 | [`PORTING_NOTES.md`](PORTING_NOTES.md) | Per-item map of old `app.js` line ranges onto new modules. F-03 has no domain kernel; F-04 maps `_serve_index` / package-data / `_WHEEL_REQUIRED`. |
 | [`tsconfig.json`](tsconfig.json) | Strict TypeScript for `src/` (`strict`, `noUncheckedIndexedAccess`, Preact `jsxImportSource`). |
 | [`tsconfig.node.json`](tsconfig.node.json) | Strict TypeScript for `vite.config.ts`. |
-| [`vite.config.ts`](vite.config.ts) | `base: '/static/dist/'`, no `@vitejs/plugin-legacy`, `modulePreload.polyfill: false`, `assetsInlineLimit: 0`, outDir `openai4s/server/webui/dist/`, `/static` proxy for fonts + `style.css` in `npm run dev`, and a post-build guard that rejects inline `<script>`. |
+| [`vite.config.ts`](vite.config.ts) | `base: '/static/dist/'`, no `@vitejs/plugin-legacy`, `modulePreload.polyfill: false`, `assetsInlineLimit: 0`, outDir `openai4s/server/webui/dist/`, `/static` proxy for fonts + `style.css` in `npm run dev`, and a post-build guard that rejects inline `<script>` (it checks the directory the build wrote, so `vite build --outDir <scratch>` never touches the committed tree). G-10: `renderBuiltUrl` keeps the shell's `/static/dist/...` URLs root-absolute (the gateway prefixes them under a base path) and makes every chunk, stylesheet and font URL inside the bundle relative, so one bundle serves the root and any sub-path. |
 
 `package.json` also exposes `extract-i18n` / `extract-i18n:check` (F-07; implementation lives in `src/i18n/extract-i18n.mjs`).
 

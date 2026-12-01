@@ -10,6 +10,7 @@
  *   the current view, for ⌘↵ / Ctrl+↵.
  */
 
+import { withBase } from "../../base-path";
 import { currentId } from "../../stores/session";
 import { rememberMention, type ComposerMention } from "../autocomplete/mentions";
 import { framePath } from "../sessions/dom";
@@ -53,9 +54,9 @@ export function mentionInComposer(token: string, pin?: ComposerMention | null): 
   return true;
 }
 
-/** A session's address (the router's deep link). */
+/** A session's address (the router's deep link), with the base path (G-10). */
 export function sessionHref(frameId: string, projectId?: string | null): string {
-  return framePath(frameId, projectId);
+  return withBase(framePath(frameId, projectId));
 }
 
 /** A file's address: its session, with the M-03 `?artifact=&version_id=` query. */
@@ -67,7 +68,7 @@ export function artifactHref(
 ): string {
   const query = new URLSearchParams({ artifact: artifactId });
   if (versionId) query.set("version_id", versionId);
-  return `${framePath(frameId, projectId)}?${query.toString()}`;
+  return `${sessionHref(frameId, projectId)}?${query.toString()}`;
 }
 
 type Opener = (url: string, target: string, features: string) => unknown;

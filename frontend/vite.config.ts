@@ -1,6 +1,6 @@
 import preact from "@preact/preset-vite";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
@@ -115,12 +115,20 @@ function scanHtmlForInlineScripts(dir: string): void {
   }
 }
 
-export function cspBuildGuard(outputDir = outDir): Plugin {
+/**
+ * `outputDir` defaults to the directory the build actually wrote: the
+ * configured `outDir`, or `vite build --outDir <dir>`'s, so a scratch build
+ * is checked (and documented) where it landed and never touches the
+ * committed tree.
+ */
+export function cspBuildGuard(outputDir?: string): Plugin {
   let isBuild = false;
+  let checkedDir = outputDir ?? outDir;
   return {
     name: "openai4s-csp-no-inline-scripts",
     configResolved(config) {
       isBuild = config.command === "build";
+      if (outputDir === undefined) checkedDir = resolve(config.root, config.build.outDir);
       for (const plugin of config.plugins) {
         const name = plugin.name;
         if (name === "vite:legacy" || name.startsWith("vite:legacy-")) {
@@ -148,12 +156,12 @@ export function cspBuildGuard(outputDir = outDir): Plugin {
     closeBundle() {
       // Output checks and docs belong to a build, including isolated tests.
       if (!isBuild) return;
-      if (!existsSync(outputDir)) {
-        throw new Error(`build output missing: ${outputDir}`);
+      if (!existsSync(checkedDir)) {
+        throw new Error(`build output missing: ${checkedDir}`);
       }
-      scanHtmlForInlineScripts(outputDir);
-      writeDistReadmes(outputDir, "Workbench build output", "Workbench 构建产物");
-      const assetsDir = join(outputDir, "assets");
+      scanHtmlForInlineScripts(checkedDir);
+      writeDistReadmes(checkedDir, "Workbench build output", "Workbench 构建产物");
+      const assetsDir = join(checkedDir, "assets");
       if (existsSync(assetsDir)) {
         writeDistReadmes(assetsDir, "Workbench hashed assets", "Workbench 哈希资源");
       }
@@ -168,6 +176,16 @@ export default defineConfig({
     cspBuildGuard(),
   ],
   base: "/static/dist/",
+  experimental: {
+    // G-10: the shell keeps its root-absolute `/static/dist/...` URLs (they
+    // are what the gateway serves, and it puts a base path in front of them
+    // when one is set); everything a chunk or a stylesheet loads -- lazy
+    // chunks, their CSS, fonts -- is relative to that chunk or stylesheet, so
+    // the same bundle runs at the root and under any prefix.
+    renderBuiltUrl(_filename, { hostType }) {
+      return hostType === "html" ? undefined : { relative: true };
+    },
+  },
   build: {
     outDir,
     emptyOutDir: true,

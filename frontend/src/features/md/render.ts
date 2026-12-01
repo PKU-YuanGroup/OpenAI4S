@@ -15,6 +15,7 @@
  * clicks (one delegated listener, like app.js).
  */
 
+import { API, withBase } from "../../base-path";
 import { t } from "../../i18n/runtime";
 import { esc, escQuote } from "./esc";
 import { mdHighlight } from "./highlight";
@@ -51,13 +52,17 @@ export function mdCodeBlock(code: string, lang: string): string {
  * written.
  */
 const LEGACY_ARTIFACT_HREF = /^\/api\/artifacts\/([^/?#]+)$/;
-const ARTIFACT_READER = "/api/v1/artifacts/";
 
+/**
+ * G-10: a path-absolute link in stored text names this app's root, so it is
+ * drawn with the base path in front (`withBase`); the text itself keeps the
+ * root-absolute form. Unset, `withBase` returns the link unchanged.
+ */
 function mdHref(href: string): string {
   const m = LEGACY_ARTIFACT_HREF.exec(href);
   const segment = m ? m[1] || "" : "";
-  if (!segment || segment === "." || segment === "..") return href;
-  return ARTIFACT_READER + segment;
+  if (!segment || segment === "." || segment === "..") return withBase(href);
+  return API + "/artifacts/" + segment;
 }
 
 const MDC0 = String.fromCharCode(0xe000);

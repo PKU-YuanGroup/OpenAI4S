@@ -18,6 +18,7 @@
  * Everything remembered lives in browser storage, every access wrapped.
  */
 
+import { withBase } from "../../base-path";
 import { copyLookup, type CopyTable } from "../../i18n/copy";
 import { LANG } from "../../i18n/runtime";
 import { getUpdateStatus } from "../customize/api";
@@ -224,7 +225,7 @@ export function showPointers(notes: Array<[string, WhatsNewEntry]>): boolean {
 /** The daemon's version, from the unauthenticated `/health`. */
 export async function runningVersion(fetcher: typeof fetch = fetch): Promise<string | null> {
   try {
-    const res = await fetcher("/health", { credentials: "same-origin" });
+    const res = await fetcher(withBase("/health"), { credentials: "same-origin" });
     if (!res.ok) return null;
     const body = (await res.json()) as { version?: unknown };
     return typeof body.version === "string" && body.version ? body.version : null;

@@ -1,4 +1,5 @@
 import { useEffect } from "preact/hooks";
+import { stripBase } from "../../base-path";
 import { HistoryLoadStatus } from "../../features/messages/components";
 import { finishArtifactsBoot } from "../../features/artifacts/boot";
 import { bindWorkbench } from "../../features/sessions/boot";
@@ -57,7 +58,7 @@ export function Shell() {
   // agrees with it; but nothing below may bind a value the router writes:
   // `#conv-title` takes a `defaultValue`, or a repaint would reset the name.
   const pendingRoute =
-    typeof location !== "undefined" && routesToWorkspace(String(location.pathname || ""));
+    typeof location !== "undefined" && routesToWorkspace(stripBase(String(location.pathname || "")));
 
   return (
     <>

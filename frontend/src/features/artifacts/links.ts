@@ -18,6 +18,7 @@
  * download), stays the browser's.
  */
 
+import { stripBase } from "../../base-path";
 import { artifacts, dockArtifact } from "../../stores/artifacts";
 import { api } from "./api";
 import { locateProducer } from "./locate";
@@ -33,9 +34,13 @@ type ClickLike = Pick<
   "altKey" | "button" | "ctrlKey" | "defaultPrevented" | "metaKey" | "preventDefault" | "shiftKey" | "target"
 >;
 
-/** The one path segment `pattern` captures, decoded, or null. */
+/**
+ * The one path segment `pattern` captures, decoded, or null. G-10: a rendered
+ * link carries the base path (`md/render.ts`), the patterns name the stored
+ * root-absolute form, so the base comes off first.
+ */
 function segment(pattern: RegExp, href: string | null | undefined): string | null {
-  const match = pattern.exec(String(href || ""));
+  const match = pattern.exec(stripBase(String(href || "")));
   if (!match) return null;
   try {
     return decodeURIComponent(match[1] || "") || null;

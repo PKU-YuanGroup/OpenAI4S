@@ -20,6 +20,7 @@ import { dockArtifact } from "../../stores/artifacts";
 import { cells, kernelFilter, liveCells } from "../../stores/notebook";
 import { currentId } from "../../stores/session";
 import { cellCardOnScreen } from "../messages/cellCard";
+import { API } from "../../base-path";
 import { api, callWindow } from "./api";
 import { filesT } from "./copy";
 import "./locate.css";
@@ -98,13 +99,14 @@ type LinkHost = { querySelectorAll: (selector: string) => ArrayLike<Element> };
 
 /**
  * The latest answer link to this artifact in the transcript: its head link
- * (`/api/v1/artifacts/<id>`) or the exact version shown (`…/versions/<vid>`).
+ * (`/api/v1/artifacts/<id>`) or the exact version shown (`…/versions/<vid>`),
+ * as the renderer drew it: with the base path in front (G-10).
  */
 export function answerLinkFor(host: LinkHost | null, a: ArtifactRow): HTMLElement | null {
   if (!host) return null;
-  const head = `/api/v1/artifacts/${encodeURIComponent(a.id)}`;
+  const head = `${API}/artifacts/${encodeURIComponent(a.id)}`;
   const version = shownVersionId(a);
-  const exact = version ? `/api/v1/artifacts/versions/${encodeURIComponent(version)}` : null;
+  const exact = version ? `${API}/artifacts/versions/${encodeURIComponent(version)}` : null;
   const anchors = Array.from(host.querySelectorAll(".md a[href]")) as HTMLElement[];
   for (let i = anchors.length - 1; i >= 0; i -= 1) {
     const href = anchors[i]!.getAttribute("href");
