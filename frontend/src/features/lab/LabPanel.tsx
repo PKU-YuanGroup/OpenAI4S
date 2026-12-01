@@ -19,7 +19,7 @@ const POLL_MS = 2000;
 const COPY: Record<"zh" | "en", Record<string, string>> = {
   zh: {
     title: "OpenMHS 实验室",
-    sub: "OpenMHS 设备市场共 799 台：315 台硬件设备跑在 fake 后端上，484 个是仿真，另有 3 台内置演示设备。其中 191 个仿真还可以在容器里跑它们真实的上游模拟器（先 python3 -m mhs sim build <id>，再 openai4s lab add <id> --backend sim）。端点强制安全，每条回执哈希链存证。",
+    sub: "OpenMHS 设备市场共 799 台：315 台硬件设备跑在 fake 后端上，484 个是仿真，另有 3 台内置演示设备。其中 202 个仿真还可以在容器里跑它们真实的上游模拟器（先 python3 -m mhs sim build <id>，再 openai4s lab add <id> --backend sim）。端点强制安全，每条回执哈希链存证。",
     setupTitle: "实验室（可选）",
     setupBody: "让智能体操作模拟的实验仪器（例如加样器、流动反应器、机械臂），每一步都留下可核查的记录。不做仪器相关的实验，可以不管这个标签，或者把它隐藏。",
     setupNeeds: "使用前需要下载 OpenMHS 仪器组件（下载约 35 MB，解压后在数据目录占约 150 MB，之后都在本机运行）。",
@@ -95,7 +95,7 @@ const COPY: Record<"zh" | "en", Record<string, string>> = {
   },
   en: {
     title: "OpenMHS Lab",
-    sub: "The OpenMHS market has 799 devices: 315 hardware devices on fake backends and 484 simulations, plus three built-in demo devices. 191 of the simulations can also run on their real upstream simulator in a container (openai4s lab add <id> --backend sim after python3 -m mhs sim build <id>). The endpoint enforces safety; every receipt is hash-chained.",
+    sub: "The OpenMHS market has 799 devices: 315 hardware devices on fake backends and 484 simulations, plus three built-in demo devices. 202 of the simulations can also run on their real upstream simulator in a container (openai4s lab add <id> --backend sim after python3 -m mhs sim build <id>). The endpoint enforces safety; every receipt is hash-chained.",
     setupTitle: "Lab (optional)",
     setupBody: "Lets the agent operate simulated lab instruments (liquid handlers, flow reactors, a robot arm), keeping a verifiable record of every step. If you do not run instrument experiments, ignore this tab or hide it.",
     setupNeeds: "It needs the OpenMHS instrument components first (about 35 MB to download, about 150 MB in your data directory; everything then runs on this machine).",
