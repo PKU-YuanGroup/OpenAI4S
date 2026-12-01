@@ -1,0 +1,545 @@
+"""G-108: a standalone reproduction script for one Artifact version, on demand.
+
+Provenance -> Code showed the raw code of the Cell that wrote a file. That
+code depends on the kernel state earlier Cells left behind (variables,
+imports, intermediate files), so it does not run on its own. This module
+builds a standalone script from the Cells the version actually depends on,
+with one model call, only when the user asks:
+
+* **Selection is deterministic and local.** The producing Cell; the Cells
+  that produced the versions it read, recursively, through the recorded
+  lineage edges; and, for each selected Cell, the latest earlier Cell that
+  wrote a variable it reads (``variable_reads`` / ``variable_writes`` of the
+  execution log), until nothing new is needed. Only Cells of the target's
+  language in the same session; at most :data:`MAX_CELLS`, the ones nearest
+  the target kept.
+* **What the model sees is code and names, never contents.** The selected
+  Cells' code with credential-shaped string literals, secret-named
+  assignments, key-bearing URL parts and home-directory paths redacted; the
+  names of the input files; the name of the file to recreate. No file bytes,
+  no outputs, no secrets.
+* **One metered call, cached per version.** The call goes through the
+  session's own model configuration, its quota gate and its usage sink (the
+  gateway's enforcing overhead meter). The result is stored with the exact
+  version in the settings table (``artifact_repro:<version_id>``, no
+  migration) and served from there until the user asks again.
+* **Clearly generated.** The cached record says which model wrote it, from
+  which Cells, when, and that it was generated; the UI labels it so and keeps
+  the raw Cell code beside it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import posixpath
+import re
+import threading
+import time
+from typing import Any, Callable, Iterable, Mapping
+
+from openai4s.observability import _looks_opaque, redact_identities, redact_url
+
+KEY_PREFIX = "artifact_repro:"
+PROMPT_VERSION = 1
+#: At most this many Cells go into one script.
+MAX_CELLS = 16
+#: Per-Cell and total code budgets for the prompt, in characters.
+MAX_CELL_CHARS = 12_000
+MAX_TOTAL_CHARS = 60_000
+#: Output room: a reasoning model spends some of it thinking first.
+MAX_TOKENS = 8192
+#: The longest the user waits on the button.
+TIMEOUT_S = 120.0
+#: Lineage is followed this many versions deep.
+MAX_DEPTH = 8
+
+_LANGUAGES = {"python": ("Python", "python", ".py"), "r": ("R", "r", ".R")}
+_FAILED = frozenset({"error", "failed", "interrupted", "cancelled"})
+_HIDDEN = frozenset({"system", "recovery"})
+
+_inflight: set[str] = set()
+_inflight_lock = threading.Lock()
+
+
+class ReproductionError(Exception):
+    """A refusal or failure the route turns into ``{error, code}``."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+# --------------------------------------------------------------------------
+# Cell selection
+# --------------------------------------------------------------------------
+
+
+def _language(cell: Mapping[str, Any] | None) -> str:
+    raw = str((cell or {}).get("language") or "python").strip().lower()
+    return "r" if raw in {"r", "rscript"} else raw
+
+
+def _key(cell: Mapping[str, Any]) -> str:
+    return str(cell.get("producing_cell_id") or "")
+
+
+def lineage_cells(
+    store: Any, version_id: str, root_frame_id: str
+) -> tuple[set[str], list[str]]:
+    """The Cells behind ``version_id`` through recorded lineage, and the
+    names of the inputs no Cell of this session produced."""
+
+    producers: set[str] = set()
+    external: list[str] = []
+    seen: set[str] = set()
+    frontier: list[tuple[str, int]] = [(version_id, 0)]
+    while frontier:
+        vid, depth = frontier.pop()
+        if vid in seen or depth > MAX_DEPTH:
+            continue
+        seen.add(vid)
+        meta = store.version_meta(vid) or {}
+        name = _file_name(meta.get("filename"))
+        cell_id = str(meta.get("producing_cell_id") or "")
+        cell = store.cell_detail(cell_id) if cell_id else None
+        if not cell or str(cell.get("root_frame_id") or "") != root_frame_id:
+            if vid != version_id and name and name not in external:
+                external.append(name)
+            continue
+        producers.add(cell_id)
+        try:
+            inputs = store.lineage_inputs(vid, producing_cell_id=cell_id)
+        except TypeError:
+            inputs = store.lineage_inputs(vid)
+        for item in inputs:
+            bound = str(item.get("version_id") or "")
+            if bound:
+                frontier.append((bound, depth + 1))
+            elif item.get("filename") or item.get("path"):
+                label = _file_name(item.get("filename") or item.get("path"))
+                if label and label not in external:
+                    external.append(label)
+    return producers, external
+
+
+def select_cells(
+    cells: list[Mapping[str, Any]],
+    target_id: str,
+    producers: Iterable[str] = (),
+) -> tuple[list[Mapping[str, Any]], bool]:
+    """The Cells a standalone script for ``target_id``'s output needs, in
+    execution order, and whether the :data:`MAX_CELLS` cap dropped any."""
+
+    order = {_key(cell): i for i, cell in enumerate(cells) if _key(cell)}
+    if target_id not in order:
+        return [], False
+    target = cells[order[target_id]]
+    language = _language(target)
+    usable = {
+        _key(cell)
+        for cell in cells
+        if _key(cell)
+        and _language(cell) == language
+        and str(cell.get("visibility") or "scientific") not in _HIDDEN
+    }
+    chosen = {target_id} | {p for p in producers if p in usable}
+    pending = list(chosen)
+    while pending:
+        cid = pending.pop()
+        position = order[cid]
+        for name in cells[position].get("variable_reads") or []:
+            for earlier in range(position - 1, -1, -1):
+                cell = cells[earlier]
+                wid = _key(cell)
+                if (
+                    wid not in usable
+                    or str(cell.get("status") or "").lower() in _FAILED
+                ):
+                    continue
+                if name in (cell.get("variable_writes") or []):
+                    if wid not in chosen:
+                        chosen.add(wid)
+                        pending.append(wid)
+                    break
+    picked = sorted(chosen, key=lambda cid: order[cid])
+    truncated = len(picked) > MAX_CELLS
+    if truncated:
+        # The target is last of its own dependencies; keep the nearest ones.
+        picked = picked[-MAX_CELLS:]
+        if target_id not in picked:
+            picked = picked[1:] + [target_id]
+    return [cells[order[cid]] for cid in picked], truncated
+
+
+def _file_name(raw: Any) -> str:
+    """A workspace-relative name, never an absolute path."""
+
+    text = str(raw or "").strip().replace("\\", "/")
+    if not text:
+        return ""
+    if text.startswith("/") or re.match(r"^[A-Za-z]:/", text):
+        return posixpath.basename(text)
+    return text[:240]
+
+
+def input_files(
+    selected: list[Mapping[str, Any]], external: Iterable[str]
+) -> list[str]:
+    """Files the script reads that none of its own Cells writes."""
+
+    written = {
+        _file_name(path)
+        for cell in selected
+        for path in (cell.get("files_written") or [])
+    }
+    found: list[str] = []
+    for name in list(external) + [
+        _file_name(path) for cell in selected for path in (cell.get("files_read") or [])
+    ]:
+        if name and name not in written and name not in found:
+            found.append(name)
+    return found[:64]
+
+
+# --------------------------------------------------------------------------
+# What the model is sent
+# --------------------------------------------------------------------------
+
+_STRING = re.compile(r"(?P<q>['\"])(?P<body>[^'\"\n]{8,})(?P=q)")
+#: A secret-named variable, argument or header: `api_key = "…"`,
+#: `token="…"`, `{"Authorization": "…"}`. Word-bounded so `tokenizer` and
+#: `author` are not taken for one.
+_SECRET_NAME = re.compile(
+    r"(?i)(?:^|[^a-z])(?:api[_-]?key|apikey|access[_-]?key|token|secret|"
+    r"passw(?:or)?d|passwd|credentials?|bearer|authorization)(?:[^a-z]|$)"
+)
+_KNOWN_PREFIX = ("sk-", "sk_", "ghp_", "gho_", "xox", "AKIA", "AIza", "hf_")
+
+
+def scrub_code(code: str) -> str:
+    """Cell code without the values a reproduction never needs: credential-
+    shaped string literals, values assigned to secret-named variables or
+    passed as secret-named arguments, credentials inside URLs, and the user
+    part of home-directory paths."""
+
+    out: list[str] = []
+    for line in str(code or "").splitlines():
+
+        def replace(match: re.Match[str], line: str = line) -> str:
+            body = match.group("body")
+            before = line[: match.start()]
+            named = bool(_SECRET_NAME.search(before.rsplit("(", 1)[-1][-48:]))
+            if (
+                named
+                or _looks_opaque(body)
+                or body.startswith(_KNOWN_PREFIX)
+                or body.lower().startswith("bearer ")
+            ):
+                return f"{match.group('q')}<redacted>{match.group('q')}"
+            if body.startswith(("http://", "https://")):
+                return f"{match.group('q')}{redact_url(body)}{match.group('q')}"
+            return match.group(0)
+
+        out.append(_STRING.sub(replace, line))
+    return redact_identities("\n".join(out))
+
+
+_SYSTEM = """You turn the notebook cells that produced one file into a single standalone {Language} script that recreates that file from its inputs.
+
+You are given, in execution order, the cells this file depends on (chosen from its recorded lineage and the variables those cells read), the names of the input files they read, and the name of the file to recreate. Rules:
+- Reply with the script only, in one fenced code block.
+- Keep the computation exactly as the cells do it. Do not invent data, parameters, steps or results that are not in the cells.
+- Leave out what does not contribute to the target file (exploratory prints, other figures, repeated checks).
+- Read the inputs from the listed relative paths and write the target file to its relative path.
+- Imports first, then the steps in order. No notebook magics.
+- The cells may call `host.*`, a helper object that exists only inside OpenAI4S. Replace such a call with a plain {Language} equivalent when there is a direct one; otherwise keep a clearly marked TODO comment saying what it did.
+- Values shown as <redacted> were removed before you saw them; keep them as placeholders for the reader to fill in.
+- Begin with a short comment header: what the script recreates, that it was generated from the recorded cells, and that it should be checked before use."""
+
+
+def build_messages(
+    language: str,
+    target: str,
+    inputs: list[str],
+    cells: list[Mapping[str, Any]],
+    truncated: bool,
+) -> list[dict[str, str]]:
+    """The two-message prompt: rules, then the cells (code and names only)."""
+
+    label, fence, _ext = _LANGUAGES.get(language, _LANGUAGES["python"])
+    parts = [
+        f"Target file: {target}",
+        f"Language: {label}",
+        "Input files (names only): "
+        + (", ".join(inputs) if inputs else "none recorded"),
+    ]
+    if truncated:
+        parts.append(
+            f"Only the {len(cells)} cells nearest the target are included; "
+            "earlier ones were left out."
+        )
+    budget = MAX_TOTAL_CHARS
+    for cell in cells:
+        code = scrub_code(str(cell.get("code") or ""))
+        if len(code) > MAX_CELL_CHARS:
+            code = code[:MAX_CELL_CHARS] + "\n# … (cell truncated)"
+        if len(code) > budget:
+            code = code[: max(0, budget)] + "\n# … (remaining code truncated)"
+        budget -= len(code)
+        index = cell.get("cell_index")
+        parts.append(
+            f"Cell {index if index is not None else '?'}:\n```{fence}\n{code}\n```"
+        )
+        if budget <= 0:
+            break
+    return [
+        {"role": "system", "content": _SYSTEM.format(Language=label)},
+        {"role": "user", "content": "\n\n".join(parts)},
+    ]
+
+
+_FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", re.S)
+
+
+def extract_script(content: str) -> str:
+    """The fenced script in a reply (the longest block), else the reply."""
+
+    blocks = [m.group(2) for m in _FENCE.finditer(str(content or ""))]
+    text = max(blocks, key=len) if blocks else str(content or "")
+    return text.strip("\n").rstrip() + "\n" if text.strip() else ""
+
+
+# --------------------------------------------------------------------------
+# The record, its status and the call
+# --------------------------------------------------------------------------
+
+
+def _cache_key(version_id: str) -> str:
+    return KEY_PREFIX + str(version_id)
+
+
+def cached(store: Any, version_id: str) -> dict[str, Any] | None:
+    try:
+        raw = store.get_setting(_cache_key(version_id))
+    except Exception:  # noqa: BLE001 - a cache miss, never a failure
+        return None
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(value, dict) or not isinstance(value.get("code"), str):
+        return None
+    return value
+
+
+@dataclasses.dataclass
+class Plan:
+    """What one version's script would be built from."""
+
+    artifact_id: str
+    version_id: str
+    filename: str
+    root_frame_id: str
+    project_id: str
+    language: str | None
+    cells: list[Mapping[str, Any]]
+    inputs: list[str]
+    truncated: bool
+
+    @property
+    def reason(self) -> str | None:
+        if not self.cells:
+            return "no_cell"
+        if self.language not in _LANGUAGES:
+            return "unsupported_language"
+        return None
+
+
+def plan(store: Any, artifact_id: str, version_id: str | None) -> Plan:
+    """Select the Cells for a version. ``KeyError`` for an unknown or foreign one."""
+
+    artifact = store.get_artifact(artifact_id)
+    if not artifact:
+        raise KeyError("artifact not found")
+    vid = version_id or str(artifact.get("latest_version_id") or "")
+    meta = store.version_meta(vid) if vid else None
+    if not meta or str(meta.get("artifact_id") or "") != artifact_id:
+        raise KeyError("artifact version not found")
+    root = str(artifact.get("root_frame_id") or "")
+    filename = _file_name(meta.get("filename") or artifact.get("filename")) or "output"
+    target_id = str(meta.get("producing_cell_id") or "")
+    target = store.cell_detail(target_id) if target_id else None
+    if not target or not root or str(target.get("root_frame_id") or "") != root:
+        return Plan(
+            artifact_id,
+            vid,
+            filename,
+            root,
+            str(artifact.get("project_id") or ""),
+            None,
+            [],
+            [],
+            False,
+        )
+    producers, external = lineage_cells(store, vid, root)
+    cells = store.list_cells(root)
+    selected, truncated = select_cells(cells, target_id, producers)
+    return Plan(
+        artifact_id,
+        vid,
+        filename,
+        root,
+        str(artifact.get("project_id") or ""),
+        _language(target),
+        selected,
+        input_files(selected, external),
+        truncated,
+    )
+
+
+def view(store: Any, p: Plan, *, model_ready: bool) -> dict[str, Any]:
+    """The Code tab's reproduction state for one version."""
+
+    reason = p.reason or (None if model_ready else "no_model")
+    with _inflight_lock:
+        busy = p.version_id in _inflight
+    return {
+        "artifact_id": p.artifact_id,
+        "version_id": p.version_id,
+        "filename": p.filename,
+        "language": p.language,
+        "available": reason is None,
+        "reason": reason,
+        "in_progress": busy,
+        "cells": [
+            {"cell_index": c.get("cell_index"), "producing_cell_id": _key(c)}
+            for c in p.cells
+        ],
+        "input_files": p.inputs,
+        "truncated": p.truncated,
+        "script": cached(store, p.version_id),
+    }
+
+
+def _script_name(filename: str, language: str) -> str:
+    stem = posixpath.splitext(posixpath.basename(filename))[0] or "output"
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or "output"
+    return f"reproduce_{stem}{_LANGUAGES[language][2]}"
+
+
+def generate(
+    store: Any,
+    p: Plan,
+    *,
+    llm_cfg: Any,
+    chat_call: Callable[..., Mapping[str, Any]],
+    usage_sink: Callable[[Any], None] | None = None,
+    quota_gate: Callable[[], None] | None = None,
+    now: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """One metered model call; the result cached with the version."""
+
+    if p.reason:
+        raise ReproductionError(
+            409,
+            "reproduction_unavailable",
+            "this version was not written by a Python or R Cell of its session",
+        )
+    from openai4s.llm.client import credential_missing
+    from openai4s.llm.usage import charge_call
+
+    try:
+        missing = credential_missing(llm_cfg)
+    except Exception:  # noqa: BLE001 - an unresolvable config: the call says why
+        missing = False
+    if missing:
+        raise ReproductionError(409, "reproduction_no_model", "no model is configured")
+    with _inflight_lock:
+        if p.version_id in _inflight:
+            raise ReproductionError(
+                409, "reproduction_in_progress", "a script is already being generated"
+            )
+        _inflight.add(p.version_id)
+    try:
+        if quota_gate is not None:
+            quota_gate()
+        cfg = llm_cfg
+        if dataclasses.is_dataclass(llm_cfg):
+            try:
+                cfg = dataclasses.replace(
+                    llm_cfg,
+                    timeout_s=min(
+                        float(getattr(llm_cfg, "timeout_s", TIMEOUT_S)), TIMEOUT_S
+                    ),
+                )
+                # `replace` refills an empty key from the environment; the
+                # destination is unchanged, so the session's own key is right.
+                cfg.api_key = getattr(llm_cfg, "api_key", "")
+            except Exception:  # noqa: BLE001 - keep the session's own config
+                cfg = llm_cfg
+        messages = build_messages(
+            str(p.language), p.filename, p.inputs, p.cells, p.truncated
+        )
+        try:
+            reply = chat_call(messages, cfg, max_tokens=MAX_TOKENS, temperature=0.1)
+        except BaseException as error:
+            charge_call(usage_sink, error)
+            raise ReproductionError(
+                502,
+                "reproduction_model_error",
+                " ".join(str(error).split())[:300] or type(error).__name__,
+            ) from error
+        charge_call(usage_sink, reply)
+        if str(reply.get("finish_reason") or "").lower() in {"length", "max_tokens"}:
+            raise ReproductionError(
+                502,
+                "reproduction_too_long",
+                "the model ran out of room before finishing",
+            )
+        code = extract_script(str(reply.get("content") or ""))
+        if not code.strip():
+            raise ReproductionError(
+                502, "reproduction_empty", "the model returned no script"
+            )
+        record = {
+            "code": code,
+            "language": p.language,
+            "filename": _script_name(p.filename, str(p.language)),
+            "model": str(reply.get("model") or getattr(cfg, "model", "") or ""),
+            "generated_at": int(now() * 1000),
+            "cell_indices": [c.get("cell_index") for c in p.cells],
+            "input_files": p.inputs,
+            "truncated": p.truncated,
+            "generated": True,
+            "prompt_version": PROMPT_VERSION,
+        }
+        store.set_setting(
+            _cache_key(p.version_id), json.dumps(record, ensure_ascii=False)
+        )
+        return record
+    finally:
+        with _inflight_lock:
+            _inflight.discard(p.version_id)
+
+
+__all__ = [
+    "KEY_PREFIX",
+    "MAX_CELLS",
+    "Plan",
+    "ReproductionError",
+    "build_messages",
+    "cached",
+    "extract_script",
+    "generate",
+    "input_files",
+    "lineage_cells",
+    "plan",
+    "scrub_code",
+    "select_cells",
+    "view",
+]

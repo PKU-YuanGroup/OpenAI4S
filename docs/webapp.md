@@ -434,6 +434,14 @@ Provenance has a **Review** tab: the automatic or requested reviews that looked
 at exactly the shown version, with the findings that name the file first and
 each finding's follow-up outcome (Fixed / Not reproduced / Unresolved); a
 version made after a review lists that review as one about an earlier version.
+Provenance → Code offers a **standalone reproduction script** above the code of
+the Cell that wrote the version: only on a click, one model call (counted in the
+session's usage) turns the Cells the version depends on (its recorded lineage
+and the variables they read) into a script that runs on its own. Only that code
+and the file names are sent, never file contents, with credential-shaped values
+replaced first. The script is cached with the version, labelled as generated
+(model, Cells, time) with Copy and Download; the raw Cell code stays below it.
+With no model configured the button is disabled and says so.
 
 Files 可组合文件名、按人能读懂的类型（表格、图片、报告与文档、代码、结构与序列、其他；前端与
 `GET .../artifact-index?kind=` 用同一张表）及上传/生成来源筛选。卡片、显示数量、空状态和
@@ -450,3 +458,4 @@ Files 可组合文件名、按人能读懂的类型（表格、图片、报告�
 点击回答里的文件名会在右侧打开文件，同时滚动到生成它的步骤。
 右侧打开的文件标签页可以拖到另一个标签页上重排，或按 Ctrl+Shift+← / →（在获得焦点的标签页上；焦点不在文本框时也作用于当前文件标签页）；固定标签页位置不变。
 溯源有「审阅」页签：列出检查过当前显示版本的自动或请求的审阅，先列提到该文件的发现，并显示每条发现的跟进结果（已修复 / 无法复现 / 未解决）；审阅之后生成的版本会把那次审阅列为对较早版本的审阅。
+溯源 → 代码在生成该版本的单元代码之上提供**独立运行的复现脚本**：只有点击才会调用一次模型（用量计入本会话），把这个版本依赖的单元（已记录的血缘及其读取的变量）整理成可以单独运行的脚本。只发送这些代码和文件名，从不发送文件内容，疑似凭据的值会先被替换。脚本按版本缓存，标明为模型生成（模型、单元、时间），可复制和下载；单元的原始代码仍在下方。没有配置模型时按钮禁用并说明原因。

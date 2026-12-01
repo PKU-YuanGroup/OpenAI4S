@@ -16,6 +16,7 @@ import { bytes } from "../artifacts/api";
 import { filesT } from "../artifacts/copy";
 import { addOpenTab, setActiveTab } from "../artifacts/ui";
 import { renderReviewTab, reviewTabLabel } from "../artifacts/review-tab";
+import { mountReproduction } from "../artifacts/repro-panel";
 import type { ArtifactRow } from "../artifacts/types";
 import { renderMd } from "../md/render";
 import { resayProgress } from "../messages/progress";
@@ -183,6 +184,8 @@ export function renderProvenanceInto(v: HTMLElement, a: unknown): void {
           env: cell.environment ? String(cell.environment) : undefined,
         }),
       );
+      // G-108: a generated standalone script above the Cell's own code.
+      mountReproduction(body, art);
     } else if (!lin) body.appendChild(el("div", "dock-empty", t("common.loading")));
     else if (downloadRecord(lin)) body.appendChild(downloadCard(downloadRecord(lin)!));
     else {
