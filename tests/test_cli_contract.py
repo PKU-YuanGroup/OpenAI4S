@@ -181,11 +181,13 @@ def test_root_help_lists_every_supported_subcommand_through_python_m():
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert (
-        "{serve,status,doctor,verify-package,inspect-package,diagnostics,stop,url,"
-        "run,init,setup,benchmark,env,jupyter,share,cluster,user,lab,relay}"
-        in proc.stdout
-    )
+    # G-1: the overview lists each command once, on its own line inside its
+    # group, instead of argparse's flat `{serve,status,...}`.
+    listed = {
+        line.split()[0]
+        for line in proc.stdout.splitlines()
+        if line.startswith("  ") and not line.startswith("   ")
+    }
     for command in (
         "serve",
         "status",
@@ -223,7 +225,7 @@ def test_root_help_lists_every_supported_subcommand_through_python_m():
         "cluster",
         "relay",
     ):
-        assert command in proc.stdout
+        assert command in listed, command
 
 
 def test_root_version_prints_the_declared_package_version(capsys):
