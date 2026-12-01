@@ -351,7 +351,7 @@ then
   # relaunch-sign-in:begin
   SIGN_IN_URL=""
   if "$PY" -m openai4s status >/dev/null 2>&1; then
-    SIGN_IN_URL="$("$PY" -m openai4s url 2>/dev/null | tail -n 1)" || SIGN_IN_URL=""
+    SIGN_IN_URL="$("$PY" -m openai4s url --token 2>/dev/null | tail -n 1)" || SIGN_IN_URL=""
     case "$SIGN_IN_URL" in
       http://*|https://*) ;;
       *) SIGN_IN_URL="" ;;

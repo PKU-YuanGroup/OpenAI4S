@@ -61,6 +61,8 @@ def _live(monkeypatch, config, alive=True):
     monkeypatch.setattr(module, "get_config", lambda **_: config)
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: alive)
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
+    # No daemon really answers here: an older daemon's long-lived form.
+    monkeypatch.setattr(module, "_signin_link", lambda *_a, **_k: None)
     return module
 
 

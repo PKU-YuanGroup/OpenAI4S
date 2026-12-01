@@ -41,6 +41,9 @@ def _live_daemon(tmp_path, monkeypatch, *, port=9876, team_mode=None):
     monkeypatch.setattr(module, "get_config", lambda **_: config)
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: True)
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
+    # No daemon really answers here: never dial out for a single-use code
+    # (tests/test_signin_codes.py covers that form).
+    monkeypatch.setattr(module, "_signin_link", lambda *_a, **_k: None)
     return module, config
 
 
@@ -50,7 +53,7 @@ def test_stdout_is_one_url_and_stderr_says_validity_and_remote_use(
     module, _ = _live_daemon(tmp_path, monkeypatch)
     local_auth.load_or_mint(tmp_path)
 
-    assert module.main(["url"]) == 0
+    assert module.main(["url", "--token"]) == 0
     out = capsys.readouterr()
 
     assert len(out.out.splitlines()) == 1
@@ -81,5 +84,5 @@ def test_no_credential_reaches_stderr(tmp_path, monkeypatch, capsys):
     module, _ = _live_daemon(tmp_path, monkeypatch)
     token = local_auth.load_or_mint(tmp_path)
 
-    assert module.main(["url"]) == 0
+    assert module.main(["url", "--token"]) == 0
     assert token not in capsys.readouterr().err

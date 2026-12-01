@@ -334,7 +334,14 @@ def test_the_exempt_set_stays_small_and_named(daemon):
     """Two paths, both readable without leaking anything. This is not style: the
     sweep above skips whatever is in this set, so widening it silently widens
     what the matrix stops checking."""
-    assert local_auth_exempt_paths() == {"/health", contract.API_ROOT + "/auth/status"}
+    # G-8 added `/signin`: it authenticates itself with a single-use code
+    # (GET never spends one; POST trades one for the cookie) and is covered by
+    # tests/test_signin_codes.py, not by this sweep.
+    assert local_auth_exempt_paths() == {
+        "/health",
+        contract.API_ROOT + "/auth/status",
+        "/signin",
+    }
 
 
 # -- the cookie, across a restart ---------------------------------------------

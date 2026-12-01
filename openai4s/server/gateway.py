@@ -129,6 +129,7 @@ from openai4s.server import (
     repl_receipts,
     retrieval_source,
     sandbox_grants,
+    signin_codes,
     team_policy,
     team_routes,
     update_routes,
@@ -438,7 +439,10 @@ _API_ROOT = contract.API_ROOT
 #: joins it because a client cannot be told it needs a token by a response it
 #: is not allowed to read -- and the route answers with a mode string only,
 #: never with any part of the token.
-_UNAUTHENTICATED_PATHS = frozenset({"/health", _API_ROOT + "/auth/status"})
+_UNAUTHENTICATED_PATHS = frozenset(
+    # `/signin` (G-8) authenticates itself with a single-use code.
+    {"/health", _API_ROOT + "/auth/status", "/signin"}
+)
 
 
 def _wants_html(headers) -> bool:
@@ -16673,6 +16677,18 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     from openai4s.server.health import health_payload
 
                     self._json(health_payload(cfg, runner))
+                    return
+                # G-8: the single-use sign-in link and the route the CLI mints
+                # its code from (logic in server/signin_codes.py).
+                if path == "/signin" and _team_auth is None:
+                    signin_codes.respond(
+                        self, method=method, query=parsed.query, auth_token=_auth_token
+                    )
+                    return
+                if path == _API_ROOT + signin_codes.MINT_ROUTE:
+                    signin_codes.respond_mint(
+                        self, method=method, team_mode=_team_auth is not None
+                    )
                     return
                 if method == "GET" and path == "/login":
                     # The team login page. Served in both modes (its script

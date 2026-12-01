@@ -1660,7 +1660,9 @@ def cmd_open(args) -> int:
         return 1
     endpoint = _live_endpoint(cfg)
     team_mode = _live_team_mode(cfg)
-    link = _sign_in_url(cfg, endpoint=endpoint, team_mode=team_mode)
+    # G-8: the single-use link `openai4s url` prints (one click on its Sign in
+    # page), or the long-lived form from a daemon that predates those.
+    link, _kind = _browser_link(cfg, endpoint, team_mode)
     origin = _url(cfg, with_token=False, endpoint=endpoint)
     if _open_in_browser(link):
         print(f"opened {origin} in your browser")
@@ -1692,7 +1694,50 @@ def cmd_logs(args) -> int:
     )
 
 
-def _url_notes(cfg, *, endpoint=None, team_mode: bool = False) -> list[str]:
+def _signin_link(cfg, endpoint=None) -> str | None:
+    """A single-use, three-minute sign-in link from the running daemon (G-8).
+
+    Minted by the daemon over an authenticated local call (the access token
+    in a header, never in the URL). None when there is no token to present,
+    no daemon answers, or the daemon predates single-use links.
+    """
+    from openai4s.server import contract, local_auth
+
+    token = _daemon_token(cfg)
+    if not token:
+        return None
+    base = _url(cfg, with_token=False, endpoint=endpoint).rstrip("/")
+    request = urllib.request.Request(
+        base + contract.API_ROOT + "/auth/signin-code", data=b"{}", method="POST"
+    )
+    request.add_header("Content-Type", "application/json")
+    request.add_header(local_auth.TOKEN_HEADER, token)
+    try:
+        with _open_daemon(request, timeout=5) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    path = payload.get("path") if isinstance(payload, dict) else None
+    if not isinstance(path, str) or not path.startswith("/signin?code="):
+        return None
+    return base + path
+
+
+def _browser_link(cfg, endpoint=None, team_mode: bool = False) -> tuple[str, str]:
+    """``(link, kind)`` to hand a person: ``single_use``, ``token`` or ``team``.
+
+    The single-use link when the daemon can mint one; the long-lived token
+    form only for a daemon that cannot (one that predates single-use links).
+    """
+    if team_mode:
+        return _sign_in_url(cfg, endpoint=endpoint, team_mode=True), "team"
+    link = _signin_link(cfg, endpoint)
+    if link:
+        return link, "single_use"
+    return _sign_in_url(cfg, endpoint=endpoint, team_mode=False), "token"
+
+
+def _url_notes(cfg, *, endpoint=None, kind: str = "token") -> list[str]:
     """What a person needs beside the sign-in link (G-9), one line each.
 
     How long the link works, and how to reach the daemon from another
@@ -1701,16 +1746,25 @@ def _url_notes(cfg, *, endpoint=None, team_mode: bool = False) -> list[str]:
     which an SSH forward to loopback serves under both names.
     """
     port = endpoint[1] if endpoint is not None else cfg.port
-    if team_mode:
+    if kind == "team":
         valid = (
             "valid: this is the sign-in page; it asks for your account and the "
             "link itself grants nothing."
         )
+    elif kind == "single_use":
+        valid = (
+            "valid: one sign-in, within 3 minutes. It opens a page with a Sign "
+            "in button, so a link preview cannot use it up; this browser then "
+            "stays signed in. Scripts that need the long-lived form: "
+            "`openai4s url --token`."
+        )
+    elif kind == "none":
+        return []
     else:
         valid = (
-            "valid: this link carries the daemon's access token. It signs a "
-            "browser in for 30 days and keeps working after restarts, so do "
-            "not share it."
+            "valid: this link carries the daemon's long-lived access token. It "
+            "signs a browser in for 30 days and keeps working after restarts, "
+            "so do not share it."
         )
     remote = (
         f"remote: from another computer, forward port {port} over SSH "
@@ -1729,19 +1783,36 @@ def cmd_url(args) -> int:
         return 1
     endpoint = _live_endpoint(cfg)
     team_mode = _live_team_mode(cfg)
-    print(_sign_in_url(cfg, endpoint=endpoint, team_mode=team_mode))
+    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
+    alive = bool(pid and _daemon_alive(cfg, pid))
+    fallback = False
+    if getattr(args, "token", False) and not team_mode:
+        # The long-lived form, for scripts and launchers (G-8).
+        link, kind = _sign_in_url(cfg, endpoint=endpoint, team_mode=False), "token"
+    elif alive or team_mode:
+        link, kind = _browser_link(cfg, endpoint, team_mode)
+        fallback = kind == "token"
+    else:
+        # No daemon to mint a single-use code: the plain address, and the
+        # warning below. `--token` still prints the long-lived form.
+        link, kind = _url(cfg, with_token=False, endpoint=endpoint), "none"
+    print(link)
     # G-9: how long the link works and how to use it from another computer.
     # On stderr, so stdout stays exactly one URL for `$(openai4s url)`.
-    for line in _url_notes(cfg, endpoint=endpoint, team_mode=team_mode):
+    for line in _url_notes(cfg, endpoint=endpoint, kind=kind):
         print(line, file=sys.stderr)
+    if fallback:
+        print(
+            "note: the running daemon did not issue a single-use link (it may "
+            "predate them; restart it to get them), so this is the long-lived "
+            "form.",
+            file=sys.stderr,
+        )
     # The URL still goes to stdout (scripts read it, and a daemon may be about
     # to start), but a link to a port nothing listens on is a dead end for a
     # person: say so on stderr, and name the usual cause — a daemon started
     # with a different data dir or port than this shell has.
-    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
-    if getattr(cfg, "pidfile", None) is not None and not (
-        pid and _daemon_alive(cfg, pid)
-    ):
+    if getattr(cfg, "pidfile", None) is not None and not alive:
         missing = "" if Path(cfg.data_dir).exists() else " (it does not exist)"
         print(
             "warning: no OpenAI4S daemon is running for data dir "
@@ -4425,7 +4496,23 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     pstop.set_defaults(fn=cmd_stop)
-    sub.add_parser("url", help="print the web UI url").set_defaults(fn=cmd_url)
+    purl = sub.add_parser(
+        "url",
+        help="print the web UI url",
+        description="Print a link that signs a browser in to the running "
+        "daemon. By default it is single use and lasts 3 minutes: it opens a "
+        "page with a Sign in button, so a link preview cannot use it up. The "
+        "link goes to stdout alone; how long it works and how to use it from "
+        "another computer go to stderr. In team mode it is the /login page.",
+    )
+    purl.add_argument(
+        "--token",
+        action="store_true",
+        help="print the long-lived form instead (/?token=<access token>), for "
+        "scripts and launchers: it keeps working until the token changes, so "
+        "keep it out of chats, tickets and logs",
+    )
+    purl.set_defaults(fn=cmd_url)
     sub.add_parser(
         "open",
         help="open the running daemon's web UI in your browser, signed in",

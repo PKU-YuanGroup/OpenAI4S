@@ -475,7 +475,9 @@ def _installed_cli_reports(monkeypatch, url):
     """`openai4s url` as the installed CLI answers it: one bootstrap line."""
 
     def installed_cli(argv, **_kwargs):
-        assert argv[-4:] == ["-I", "-m", "openai4s", "url"]
+        # G-8: the long-lived bootstrap is `url --token`; plain `url` is now a
+        # single-use sign-in page, which the smoke's cookie bootstrap cannot use.
+        assert argv[-5:] == ["-I", "-m", "openai4s", "url", "--token"]
         return _completed(0, f"{url}\n".encode())
 
     monkeypatch.setattr(subprocess, "run", installed_cli)

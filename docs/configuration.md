@@ -589,7 +589,9 @@ openai4s serve     # daemon + web UI (foreground; --detached to background,
                    # Starts with three lines: sign-in, address, data dir. Notes such
                    # as missing optional packages are doctor's; --verbose (or
                    # OPENAI4S_STARTUP_VERBOSE=1) prints them at startup too
-openai4s url       # the sign-in URL; it carries the access token, so keep it out of logs
+openai4s url       # a sign-in link: single use, 3 minutes, opens a Sign in page
+                   # (--token: the long-lived /?token= form for scripts; keep it
+                   # out of logs)
 openai4s open      # open the running daemon in your browser, signed in (ignores
                    # OPENAI4S_NO_OPEN; prints the link when no browser can start)
 openai4s status    # is it up? (plain URL, never the access token; --json for scripts):

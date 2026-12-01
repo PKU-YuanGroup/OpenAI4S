@@ -185,6 +185,16 @@ def startup_verbose(environ=None) -> bool:
     return value in ("1", "true", "yes", "on")
 
 
+def session_cookie(token: str) -> str:
+    """The ``Set-Cookie`` value that signs a browser in: the same cookie the
+    ``/?token=`` bootstrap sets, given here to the single-use ``/signin``
+    link (G-8) so the two cannot drift apart."""
+    return (
+        f"os_token={token}; Path=/; HttpOnly; SameSite=Strict; "
+        f"Max-Age={COOKIE_MAX_AGE_S}"
+    )
+
+
 def matches(supplied: str | None, expected: str | None) -> bool:
     """Constant-time comparison that tolerates absent values.
 
@@ -203,6 +213,7 @@ __all__ = [
     "load_or_mint",
     "matches",
     "read_token",
+    "session_cookie",
     "startup_auth_banner",
     "startup_verbose",
     "token_path",
