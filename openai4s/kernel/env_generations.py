@@ -268,21 +268,17 @@ def managed_build_argv(
 
     One place for every caller that builds a generation (the CLI's
     ``env apply`` and the Web provisioning job), so a change to how the
-    package manager is invoked -- a channel flag, say -- cannot reach one
-    path and miss the other. ``micromamba``, ``mamba`` and ``conda`` all
-    accept this spelling; the spec's own ``nodefaults`` keeps a user's
-    ``.condarc`` ``defaults`` channel out of the solve.
+    package manager is invoked cannot reach one path and miss the other.
+
+    The solve uses the spec's own channels only (G-17). ``nodefaults`` in the
+    spec is not enough for conda: its terms-of-service check reads the user's
+    ``.condarc`` channels before it opens the spec, so a ``defaults`` entry
+    there stops ``conda env create`` in two seconds. `conda_argv` spells the
+    isolation the way each tool accepts it.
     """
-    return [
-        str(tool),
-        "env",
-        "create",
-        "--yes",
-        "--prefix",
-        str(prefix),
-        "-f",
-        str(spec),
-    ]
+    from openai4s.kernel.conda_argv import create_argv
+
+    return create_argv(str(tool), spec, prefix=prefix, assume_yes=True)
 
 
 @dataclass(frozen=True)

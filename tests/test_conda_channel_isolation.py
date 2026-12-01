@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from openai4s.cli import conda_argv
+from openai4s.kernel import conda_argv
 
 ROOT = Path(__file__).resolve().parents[1]
 

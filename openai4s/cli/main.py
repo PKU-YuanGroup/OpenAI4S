@@ -3095,8 +3095,8 @@ def _create_cmd(tool: str, name: str, yml: Path) -> list[str]:
     """The env-creation argv for ``tool`` from spec file ``yml``.
 
     Solved from the spec's own channels only (G-17): see
-    `openai4s.cli.conda_argv` for why each tool spells that differently."""
-    from openai4s.cli.conda_argv import create_argv
+    `openai4s.kernel.conda_argv` for why each tool spells that differently."""
+    from openai4s.kernel.conda_argv import create_argv
 
     return create_argv(tool, yml, name=name)
 
@@ -3116,7 +3116,7 @@ def _update_cmd(tool: str, prefix: Path, yml: Path) -> list[str]:
 
     Like :func:`_create_cmd`, solved from the spec's own channels only (G-17).
     """
-    from openai4s.cli.conda_argv import update_argv
+    from openai4s.kernel.conda_argv import update_argv
 
     return update_argv(tool, prefix, yml)
 
@@ -3402,7 +3402,7 @@ def cmd_env_apply(args) -> int:
             # can still be edited would make that hash describe something else.
             # Solved from that spec's channels only, so a `.condarc` naming
             # `defaults` cannot stop the build at conda's terms check (G-17).
-            from openai4s.cli.conda_argv import create_argv
+            from openai4s.kernel.conda_argv import create_argv
 
             return create_argv(_tool, staged_spec, prefix=prefix, assume_yes=True)
 
