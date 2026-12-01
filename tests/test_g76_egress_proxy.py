@@ -535,3 +535,23 @@ def test_the_proxy_binds_loopback_only(harness):
     addresses = {listener.getsockname()[0] for listener in proxy._listeners}
     assert addresses <= {"127.0.0.1", "::1"}
     assert "127.0.0.1" in addresses
+
+
+def test_an_allowed_host_that_cannot_be_reached_is_a_502_not_a_refusal(harness):
+    """An allowlisted host that does not resolve (or answer) is a gateway
+    failure; calling it "Forbidden" would send the code to ask for access it
+    already has."""
+
+    lease = harness["lease"]
+    reply = _raw(
+        lease.port,
+        (
+            "CONNECT files.pythonhosted.org:443 HTTP/1.1\r\n"
+            f"Proxy-Authorization: Basic {_auth(lease.token)}\r\n\r\n"
+        ).encode(),
+    )
+    status_line = reply.split(b"\r\n", 1)[0].decode()
+    assert status_line.startswith("HTTP/1.1 502 Bad Gateway:")
+    assert "request_network_access" not in status_line
+    assert ep.Decision(False, "connect_failed", "pypi.org").status == 502
+    assert ep.Decision(False, "not_allowlisted", "x.example").status == 403

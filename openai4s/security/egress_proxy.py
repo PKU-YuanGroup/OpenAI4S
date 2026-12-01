@@ -127,7 +127,14 @@ class Decision:
                 f"Forbidden: {host} is not on the OpenAI4S egress allowlist; "
                 f"call request_network_access(domain={host})"
             )
-        return f"Forbidden: {_CODE_TEXT.get(self.code, self.code)}"
+        label = "Bad Gateway" if self.status == 502 else "Forbidden"
+        return f"{label}: {_CODE_TEXT.get(self.code, self.code)}"
+
+    @property
+    def status(self) -> int:
+        """403 for a policy refusal, 502 when an allowed host could not be reached."""
+
+        return 502 if self.code in {"unresolvable", "connect_failed"} else 403
 
     def body(self) -> str:
         host = self.host or "the target host"
@@ -752,12 +759,9 @@ class EgressProxy:
                     decision = Decision(False, "connect_failed", decision.host)
             if not decision.allowed:
                 _LOG.info("egress proxy deny:%s host=%s", decision.code, decision.host)
-                status = (
-                    502 if decision.code in {"unresolvable", "connect_failed"} else 403
-                )
                 self._reply(
                     client,
-                    status,
+                    decision.status,
                     decision.reason_phrase(),
                     decision.body(),
                     marker="denied",
