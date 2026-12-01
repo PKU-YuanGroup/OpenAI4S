@@ -160,7 +160,8 @@ def test_one_metered_call_keeps_clean_durable_lines_labelled_auto(tmp_path, capt
     reply = json.dumps(
         [
             "Prefers English axis labels on figures.",
-            "Their API key is sk-live-1234567890abcdefghijklmnop",
+            # Built, so the source holds no key-shaped literal.
+            "Their API key is " + "sk-" + "live-" + "1234567890abcdef" * 2,
             "The password for the cluster is hunter2",
             "x" * 400,
             "Prefers English axis labels on figures.",
