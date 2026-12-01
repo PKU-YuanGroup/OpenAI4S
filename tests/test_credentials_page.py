@@ -20,10 +20,11 @@ from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
 
 CANARIES = {
-    "github": "ghp_CANARY0000github0000token0000value",
+    # Not shaped like real tokens: the source secret scan would flag them.
+    "github": "CANARY-github-0000-token-value",
     "s2": "s2-CANARY-0000-semantic-scholar-key",
     "custom": "CANARY-custom-0000-lab-instrument-key",
-    "llm": "sk-CANARY-0000-llm-key-for-the-list",
+    "llm": "CANARY-llm-0000-key-for-the-list",
 }
 
 
