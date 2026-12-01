@@ -883,9 +883,28 @@ class _Host:
         )
 
     def view_image(
-        self, version_id: str | None = None, *, path: str | None = None
+        self,
+        version_id: str | None = None,
+        *,
+        path: str | None = None,
+        crop: Any = None,
     ) -> dict:
-        """Render an image artifact in the host UI."""
+        """Show an image (an artifact version or a workspace file) to the user.
+
+        It renders a card in the host UI; the pixels are not returned to the
+        calling cell or the model. G-98: the bundled figure Skills call
+        ``host.view_image("figure.png", crop=box)``, which raised TypeError,
+        so a positional file name is taken as ``path`` and ``crop`` is
+        accepted (the card shows the whole image).
+        """
+        del crop
+        if (
+            path is None
+            and isinstance(version_id, str)
+            and ("/" in version_id or "." in version_id)
+        ):
+            # Version ids are bare hex/UUID strings; a dot or slash is a file.
+            path, version_id = version_id, None
         return self._call("view_image", [{"version_id": version_id, "path": path}])
 
     def artifact_marker(self, version_id: str) -> str:
@@ -1264,6 +1283,10 @@ class _Host:
         A result cut at ``max_chars`` has ``truncated: True``, ``total_chars``,
         ``next_offset`` and a ``note``; pass ``offset=result["next_offset"]``
         to read on.
+
+        A JSON response comes back parsed, whole, under ``result["json"]``
+        (up to 2 MB of body); otherwise ``result["json_error"]`` says why not.
+        ``content`` is then the body as sent, never re-indented.
         """
         return self._call(
             "web_fetch",
@@ -1280,6 +1303,54 @@ class _Host:
                 }
             ],
         )
+
+    #: The most URLs one ``web_fetch_many`` call takes.
+    WEB_FETCH_MANY_MAX = 50
+
+    def web_fetch_many(
+        self,
+        urls: list[str],
+        *,
+        format: str = "markdown",
+        timeout: float = 30,
+        max_chars: int = 20000,
+        user_agent: str | None = None,
+    ) -> list[dict]:
+        """Fetch several URLs in one cell, in order (G-134).
+
+        Each URL is one ordinary ``host.web_fetch`` call, so each gets the
+        same permission, egress and SSRF checks and its own activity card.
+        A URL that fails does not stop the rest: its entry is
+        ``{"requested_url": url, "error": "..."}``. Every entry carries
+        ``requested_url``. At most ``WEB_FETCH_MANY_MAX`` URLs per call.
+        """
+        targets = [urls] if isinstance(urls, str) else list(urls)
+        if len(targets) > self.WEB_FETCH_MANY_MAX:
+            raise ValueError(
+                f"web_fetch_many takes at most {self.WEB_FETCH_MANY_MAX} URLs per "
+                f"call; got {len(targets)}. Call it again for the rest."
+            )
+        results: list[dict] = []
+        for url in targets:
+            try:
+                result = self.web_fetch(
+                    url,
+                    format=format,
+                    timeout=timeout,
+                    max_chars=max_chars,
+                    user_agent=user_agent,
+                )
+            except RuntimeError as error:
+                # A lost host channel ends the cell; anything else is this
+                # URL's answer. An interrupt is not an Exception and stops it.
+                if "host channel closed" in str(error):
+                    raise
+                results.append({"requested_url": url, "error": str(error)})
+                continue
+            entry = dict(result) if isinstance(result, dict) else {"result": result}
+            entry["requested_url"] = url
+            results.append(entry)
+        return results
 
     def web_download(
         self,

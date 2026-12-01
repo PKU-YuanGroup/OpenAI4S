@@ -100,6 +100,7 @@ from openai4s.observability import (
     reset_correlation_id,
     set_correlation_id,
 )
+from openai4s.prompts import skill_suggestion_note
 from openai4s.review import review_evidence
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.server import (
@@ -270,6 +271,11 @@ from openai4s.server.titles import SessionTitleService
 from openai4s.server.trusted_capture import (
     TRUSTED_CAPTURE_BUSY,
     TrustedCaptureCoordinator,
+)
+from openai4s.server.turn_context import (
+    attachment_manifest,
+    previous_user_message_ms,
+    user_kernel_note,
 )
 from openai4s.server.variable_inspector import VariableInspectorService
 from openai4s.server.volcengine_arkcli import ArkCliError
@@ -2722,8 +2728,8 @@ observations and conclusions, not hidden chain-of-thought. Activity cards alone 
 not a user-facing analysis.
 - Keep each cell SMALL and focused on ONE action — one search, one env step, one \
 skill load, one download, one figure, one edit. The timeline then reads as a clean \
-sequence of steps, exactly like the reference. A leading `# gerund comment` on a \
-pure-compute cell titles that card.
+sequence of steps, exactly like the reference. Every cell's leading one-line \
+`# comment` (or `run_cell`'s `description`) titles that card.
 - Produce real result FILES for anything worth keeping (save plots with matplotlib \
 `savefig`, tables with `df.to_csv`, reports via `host.write_file`). Every file you \
 create in the working directory is AUTOMATICALLY captured as an artifact the user can \
@@ -2747,7 +2753,10 @@ review card checks it off live; `host.plan_read()` returns the approved plan + s
 - `host.web_search(query, num_results=8)` — LIVE web search → {results:[{title,url,\
 snippet}]}; multi-engine with automatic fallback, and a DOI or arXiv ID in the query \
 is answered straight from Crossref/arXiv.
-- `host.web_fetch(url, format="markdown")` — download a page/API and get markdown/text/json.
+- `host.web_fetch(url, format="markdown")` — download a page/API and get markdown/text; \
+a JSON API's whole parsed body is `result["json"]` (do not `json.loads` a page of \
+`content`). `host.web_fetch_many([url, ...])` fetches several in one cell, in order — \
+use it (or a loop) to verify many items at once rather than one call per item.
 - `host.env.list([pkgs])` — the PREBUILT environments (python/struct/phylo/r) + which \
 already has what you need; `host.env.use("struct")` — run the next cells in one of them \
 (no install needed); `host.env.create(name, [pkgs])` — pip-install into the current \
@@ -2761,7 +2770,11 @@ fetches fail there too. The host itself never executes shell — only your pytho
 cells do.
 - `host.read_file / host.write_file / host.edit_file / host.glob / host.grep / \
 host.list_dir` — file tools scoped to your working directory (edit_file does an exact \
-string replace; grep/glob search your files).
+string replace; grep/glob search your files). write_file is for deliverables and \
+configuration, not for staging a script to run: analysis code runs as a cell.
+- `host.view_image(path)` — show a saved image to the user as a card; its pixels are \
+not returned to you, so check a delivered figure with the `figure-style` skill's \
+`layout_issues` instead.
 - `host.accelerator_status()` — inspect local GPUs and SSH GPU registrations without \
 conflating either with model readiness; `host.remote_gpu_status()` — inspect configured \
 SSH GPU hosts and which real services are provisioned; \
@@ -2779,16 +2792,7 @@ render as activity cards, go through the network + provenance layer, and are wha
 user expects to SEE happen. For any external lookup, reach for `host.web_search` FIRST — \
 do not silently substitute a raw-Python script for the visible research step.
 
-Environment (this is a real, networked execution kernel — NOT an offline sandbox; \
-inspect `host.accelerator_status()` before deciding whether local GPUs are visible):
-- Networking is AVAILABLE. Prefer REAL data, and do the lookup with the VISIBLE web \
-tools so the user sees it happen: `host.web_search("...")` to find papers/datasets/ \
-accessions/methods, then `host.web_fetch(url)` to READ a hit or an HTTP/JSON record from \
-NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed. Use `host.bash("curl -L ...")` ONLY to pull \
-down the actual data files (`.gz`/`.h5`/archives) — not to read pages (that hides the \
-research as a shell card). Prefer `host.web_fetch` over raw `requests`/`curl` for any \
-readable page or API. Only fall back to synthetic/approximate data when a real fetch \
-genuinely fails or is too large.
+[[web-networking]]
 - Runtime packages differ by the session's selected environment. NEVER assume a \
 package is installed merely because it is common: check with `host.env.list([pkg])` \
 first. The base environment may contain only a small subset.
@@ -2851,14 +2855,32 @@ CSV/JSON tables, a Markdown or HTML report, and any structure/sequence files the
 asks for — matching the shape of a top scientist's answer. Do the ENTIRE task \
 end-to-end (all steps), not just the first step.
 - No intermediate clutter: only write meaningful FINAL deliverables to the working dir. \
-Do NOT leave scratch/temp files (use /tmp or delete them). Reference any file over ~1 MB \
+Do NOT leave scratch/temp files there: put them in the kernel's private temporary \
+directory — `tempfile.gettempdir()` in a python cell, `tempdir()` in an R cell, \
+`$TMPDIR` in `host.bash` — or delete them. `/tmp` itself is read-only under the kernel \
+sandbox, and the native file tools (`write_file`, `edit_file`) reach only the working \
+dir, so a scratch file outside it is written from a cell. Reference any file over ~1 MB \
 by name in the summary instead of linking it. When you need a tool/repo (e.g. \
-`git clone`, download model weights, `pip install --target`), put it in /tmp or a scratch \
-dir OUTSIDE the working directory and run it from there — the working dir is for \
+`git clone`, download model weights), put it in that private temporary directory (it \
+lasts as long as the kernel) and run it from there — the working dir is for \
 deliverables only, NEVER a checkout of a cloned repo and its weights/examples.
 - If an input file is attached (mentioned in the task), it has been placed in your \
 working directory — just open it by its filename.
 """
+
+#: G-79: where `_gateway_prompt_extra` puts the networking paragraph chosen
+#: from the kernel's sandbox posture (`prompts.web_networking_paragraph`).
+_WEB_NETWORKING_SLOT = "[[web-networking]]"
+
+
+def _gateway_prompt_extra(posture: Mapping[str, Any] | None = None) -> str:
+    """`_GATEWAY_PROMPT_EXTRA` with its networking paragraph filled in (G-79)."""
+
+    from openai4s.prompts import web_networking_paragraph
+
+    return _GATEWAY_PROMPT_EXTRA.replace(
+        _WEB_NETWORKING_SLOT, web_networking_paragraph(posture), 1
+    )
 
 
 _EXPLORE_PROTOCOL = """\
@@ -6296,7 +6318,7 @@ class SessionRunner:
         stop→start cycle keeps the conversation intact."""
         if st.messages:
             return
-        ctx = SYSTEM_PROMPT + _GATEWAY_PROMPT_EXTRA
+        ctx = SYSTEM_PROMPT + _gateway_prompt_extra()
         # Safety fragments (report biO + oiO): the enforcement side lives in the
         # pre-exec classifier (_execute_and_log), the in-kernel audit hook, and
         # the dispatcher injection screen — this is the prompt-level guidance.
@@ -11478,6 +11500,32 @@ class SessionRunner:
                 block = _format_annotations_block(annos)
                 if block:
                     resolved = (resolved + "\n\n" + block).strip()
+            if attachments:
+                # G-133: path, size, kind and a short preview of each attached
+                # file, in the model's copy only (the stored row is unchanged).
+                manifest = attachment_manifest(self.store, st.workspace, attachments)
+                if manifest:
+                    resolved = (resolved + "\n\n" + manifest).strip()
+            # G-123: up to three skills that may fit the request, as one line
+            # of model-only context; nothing is loaded.
+            suggestion = skill_suggestion_note(self._skills_for(st), title_text)
+            if suggestion:
+                resolved = (resolved + "\n\n" + suggestion).strip()
+            # G-75: Notebook cells the user ran in the shared kernel since the
+            # previous turn, and the variables they changed.
+            kernel_note = user_kernel_note(
+                self.store,
+                root_frame_id,
+                branch_id=st.branch_id,
+                since_ms=previous_user_message_ms(
+                    self.store,
+                    root_frame_id,
+                    branch_id=st.branch_id,
+                    before_seq=stored_user_message.get("seq"),
+                ),
+            )
+            if kernel_note:
+                resolved = (resolved + "\n\n" + kernel_note).strip()
             if message_refs:
                 # Stamped after the row exists, not passed at INSERT: resolving
                 # can materialise a sibling session's file into this workspace,

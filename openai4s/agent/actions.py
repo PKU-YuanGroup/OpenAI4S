@@ -229,7 +229,9 @@ def route_action(
                 arguments = calls[0].arguments or {}
                 return CodeCell(
                     str(arguments.get("language") or "python").strip().lower(),
-                    str(arguments["code"]),
+                    titled_cell_code(
+                        str(arguments["code"]), arguments.get("description")
+                    ),
                     tool_call=calls[0],
                 )
             calls = tuple(
@@ -246,9 +248,10 @@ def route_action(
 def _run_cell_problem(call: NativeToolCall) -> str | None:
     """Why one ``run_cell`` call cannot run as a cell, else ``None``.
 
-    Keys beyond ``language`` and ``code`` are ignored rather than refused: the
-    code is what runs, and a model that struggled to send a cell at all should
-    not lose the reply to a stray field. For the same reason a missing
+    Keys beyond ``language``, ``code`` and ``description`` are ignored rather
+    than refused, and so is a ``description`` that is not a string: the code
+    is what runs, and a model that struggled to send a cell at all should not
+    lose the reply to a stray field. For the same reason a missing
     ``language`` means Python: a live model sent ``run_cell`` with only
     ``code`` and the reply ran nothing.
     """
@@ -269,6 +272,38 @@ def _run_cell_problem(call: NativeToolCall) -> str | None:
     if not isinstance(code, str) or not code.strip():
         return "code must be a non-empty string"
     return None
+
+
+#: The longest ``run_cell`` description kept as a cell title.
+CELL_DESCRIPTION_MAX_CHARS = 120
+
+
+def titled_cell_code(code: str, description: object) -> str:
+    """``code`` with a ``run_cell`` description as its leading comment line.
+
+    G-55: a cell's title everywhere -- the Notebook, the step card, the
+    reopened transcript and the Action Timeline -- is its leading ``#``
+    comment, and without one the card read "Running analysis · cell 12" and
+    eighteen Timeline rows read "import pandas as pd". Writing the
+    description as that comment (``#`` is a comment in Python and R alike)
+    titles the cell through the one field every surface already reads, so
+    nothing new is stored and an absent description changes nothing. A code
+    whose first line already is that comment is left as it is.
+    """
+    if not isinstance(description, str):
+        return code
+    title = " ".join(description.split()).lstrip("#").strip()
+    if not title:
+        return code
+    if len(title) > CELL_DESCRIPTION_MAX_CHARS:
+        title = title[: CELL_DESCRIPTION_MAX_CHARS - 1].rstrip() + "…"
+    comment = f"# {title}"
+    for line in code.splitlines():
+        if line.strip():
+            if line.strip() == comment:
+                return code
+            break
+    return f"{comment}\n{code}"
 
 
 def run_cell_tool_spec() -> ToolSpec:
@@ -301,6 +336,16 @@ def run_cell_tool_spec() -> ToolSpec:
                     "type": "string",
                     "minLength": 1,
                     "description": "The complete code of the cell.",
+                },
+                "description": {
+                    "type": "string",
+                    "maxLength": CELL_DESCRIPTION_MAX_CHARS,
+                    "description": (
+                        "One short imperative sentence, in the language of the "
+                        "conversation, saying what this cell does (e.g. 'Fit a "
+                        "dose-response curve per compound'). It becomes the "
+                        "cell's title in the Notebook and the timeline."
+                    ),
                 },
             },
             "required": ["code"],

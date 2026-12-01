@@ -725,6 +725,39 @@ def content_window(content: str, *, offset: int = 0, max_chars: int = 20000) -> 
     return window
 
 
+#: G-77: the largest JSON body ``web_fetch`` parses and returns whole under
+#: ``json``. Bytes, not characters, because the parsed value crosses the
+#: kernel's host_response frame, whose cap is bytes; at 6 bytes per escaped
+#: character in the worst case this stays well inside it.
+MAX_JSON_BYTES = 2_000_000
+
+
+def _json_view(body: bytes, raw: str) -> dict:
+    """``{"json": value}`` for a JSON body that parses, else ``{"json_error"}``.
+
+    Over ``MAX_JSON_BYTES`` the body is not parsed, and the error says how to
+    get it instead: the text view in pages, or a download parsed in a cell.
+    """
+
+    if len(body) > MAX_JSON_BYTES:
+        return {
+            "json_error": (
+                f"the JSON body is {len(body):,} bytes, over the "
+                f"{MAX_JSON_BYTES:,}-byte limit for a parsed `json` value. Read "
+                "the text in pages with offset=<next_offset>, or save it with "
+                "host.web_download(url, path) and json.load() it in a cell."
+            )
+        }
+    try:
+        return {"json": json.loads(raw)}
+    except ValueError as error:
+        return {
+            "json_error": (
+                f"the body is not valid JSON ({error}); `content` holds it as text."
+            )
+        }
+
+
 def web_fetch(
     url: str,
     fmt: str = "markdown",
@@ -747,6 +780,11 @@ def web_fetch(
     ``content`` is at most ``max_chars`` characters starting at ``offset`` in
     the converted document (``content_window``); a cut one carries
     ``next_offset`` and a one-line ``note`` saying how to read on.
+
+    A JSON response (``fmt="json"`` or a JSON content type) is also returned
+    parsed, whole, under ``json`` when it is at most ``MAX_JSON_BYTES``;
+    otherwise ``json_error`` says why not and how to get it. Its ``content``
+    is the body as sent, never re-indented.
     """
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
@@ -770,21 +808,32 @@ def web_fetch(
     )
     raw = body.decode("utf-8", errors="replace")
     is_html = ("html" in ctype.lower()) or bool(re.search(r"(?i)<html", raw[:2000]))
+    parsed = _json_view(body, raw) if fmt == "json" or "json" in ctype.lower() else {}
     if fmt == "html":
         content = raw
     elif fmt == "json" or "json" in ctype.lower():
-        try:
-            content = json.dumps(json.loads(raw), ensure_ascii=False, indent=2)
-        except Exception:  # noqa: BLE001
-            content = raw
+        # G-77: the body as it was sent. It used to be loaded, pretty-printed
+        # with indent=2 and only then cut at max_chars, so a mid-size API
+        # answer came back as the first 20,000 characters of a document that
+        # no longer parsed (JSONDecodeError) and whose structure the model had
+        # to guess (KeyError) -- two wasted cells. The parsed value is now
+        # under `json`; this is the text view, paged with `offset`.
+        content = raw
     elif is_html:
         content = _html_to_markdown(raw) if fmt == "markdown" else _strip_tags(raw)
     else:
         content = raw
+    window = content_window(content, offset=offset, max_chars=max_chars)
+    if "json" in parsed and window.get("truncated"):
+        window["note"] = (
+            f"{window['note']}; the whole body is already parsed under `json` "
+            "-- use that rather than json.loads() on this text"
+        )
     return {
         "url": final_url,
         "content_type": ctype,
-        **content_window(content, offset=offset, max_chars=max_chars),
+        **window,
+        **parsed,
         # The response exactly as it came off the wire, before decoding and
         # before any reformatting. `content` above has been through
         # `decode(errors="replace")` — which maps every invalid byte sequence

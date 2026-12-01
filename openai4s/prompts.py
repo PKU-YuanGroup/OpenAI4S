@@ -21,6 +21,8 @@ The `render()` helper wraps a micro-call into a chat() invocation.
 
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 # --- summary fork (context compaction) -----------------------------------
 # Contract: the model is told it is a FORK of the session — a separate API call
 # whose output the system reads directly and the user never sees; a loud
@@ -401,6 +403,175 @@ def local_capability_note(
             line += f"; missing: {', '.join(lack)} (install on request)"
         line += "."
     return line + " Describe what you can do from these facts."
+
+
+# --- G-79: the Web prompt's networking paragraph -----------------------------
+# The Web prompt used to say "this is a real, networked execution kernel -- NOT
+# an offline sandbox" and send the model to `host.bash("curl ...")` for data
+# files, while the default sandbox denies Cells and host.bash any direct
+# network. The paragraph is now chosen from the same posture the "Kernel
+# environment" note reads (``kernel.constraints.expected_posture``).
+
+_WEB_ENVIRONMENT_HEADING = (
+    "Environment (inspect `host.accelerator_status()` before deciding whether "
+    "local GPUs are visible):"
+)
+
+#: Raw network allowed, or no OS sandbox: what the prompt has always said.
+WEB_NETWORK_OPEN = (
+    "Environment (this is a real, networked execution kernel — NOT an offline "
+    "sandbox; inspect `host.accelerator_status()` before deciding whether local "
+    "GPUs are visible):\n"
+    "- Networking is AVAILABLE. Prefer REAL data, and do the lookup with the "
+    'VISIBLE web tools so the user sees it happen: `host.web_search("...")` to '
+    "find papers/datasets/ accessions/methods, then `host.web_fetch(url)` to READ "
+    "a hit or an HTTP/JSON record from NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed. "
+    'Use `host.bash("curl -L ...")` ONLY to pull down the actual data files '
+    "(`.gz`/`.h5`/archives) — not to read pages (that hides the research as a "
+    "shell card). Prefer `host.web_fetch` over raw `requests`/`curl` for any "
+    "readable page or API. Only fall back to synthetic/approximate data when a "
+    "real fetch genuinely fails or is too large."
+)
+
+#: Enforcing sandbox with raw network denied (the default).
+WEB_NETWORK_HOST_ONLY = (
+    _WEB_ENVIRONMENT_HEADING + "\n"
+    "- Network: Cells and `host.bash` run inside the OS kernel sandbox with NO "
+    "direct network. `requests`, `urllib`, `httpx`, `curl`, `wget`, `git clone`, "
+    "`pip install` and `install.packages()` from a cell or `host.bash` fail with a "
+    "connection error; that is policy, not an outage, so do not retry them or "
+    "look for a proxy. Reach the network only through the Host tools, which the "
+    'user SEES as activity cards: `host.web_search("...")` to find papers/'
+    "datasets/accessions/methods, `host.web_fetch(url)` to READ a hit or an "
+    "HTTP/JSON record from NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed, "
+    "`science_search` (`host.science.search(db, query)` in a python cell) for a "
+    "structured database, and `host.web_download(url, path)` to pull down the "
+    "actual data files (`.gz`/`.h5`/archives). If a Host tool is refused because "
+    "the domain is outside the allowed list, call `request_network_access` with "
+    "the domain and a reason so the user can approve it; that widens what the "
+    "Host tools may reach, never a cell's own network. Prefer REAL data; only "
+    "fall back to synthetic/approximate data when a real fetch genuinely fails "
+    "or is too large."
+)
+
+
+def web_networking_paragraph(posture: Mapping[str, Any] | None = None) -> str:
+    """The Web prompt's "Environment" heading and networking bullet (G-79).
+
+    ``posture`` is ``kernel.constraints.expected_posture()``'s shape (mode,
+    backend, raw_network); by default it is read the same way, so this and the
+    "Kernel environment" note never disagree about the network.
+    """
+
+    if posture is None:
+        from openai4s.kernel.constraints import expected_posture
+
+        posture = expected_posture()
+    sandboxed = (
+        posture.get("backend") is not None
+        and str(posture.get("mode") or "").strip().lower() != "off"
+    )
+    if sandboxed and not posture.get("raw_network"):
+        return WEB_NETWORK_HOST_ONLY
+    return WEB_NETWORK_OPEN
+
+
+# --- G-123: skills that may fit a request ------------------------------------
+# A whole task ran without searching or loading one skill: the catalogue is in
+# the system prompt as names and summaries, and nothing pointed at the two or
+# three that fit the request at hand. At the start of a user turn the existing
+# lexical search runs on the request, and up to three candidates whose own name
+# and summary share enough of the request's distinctive words go into the
+# model's copy of the message as one line. Nothing is loaded.
+
+#: How many candidates the line names.
+SKILL_SUGGESTION_MAX = 3
+#: How many ranked search results are considered for those places.
+_SKILL_SUGGESTION_POOL = 12
+#: A shared word counts only with at least this inverse document frequency in
+#: the skill corpus ("the", "and", "data", "single" do not).
+_SKILL_SUGGESTION_MIN_TOKEN_WEIGHT = 0.5
+#: ...at least this many such words shared with the skill's name/summary...
+_SKILL_SUGGESTION_MIN_TOKENS = 2
+#: ...weighing at least this much together. Measured on the bundled corpus:
+#: "differential expression volcano plot" clears it at 5-6, "summarise this",
+#: "What is OpenAI4S?" and "Run exactly this cell" stay at 0-0.7.
+_SKILL_SUGGESTION_MIN_WEIGHT = 3.0
+_SKILL_SUMMARY_CHARS = 110
+
+SKILL_SUGGESTION_PREFIX = (
+    "[System note: skills that may fit this request -- not loaded; load one "
+    "with `load_skill` only if it fits: "
+)
+
+
+def _skill_summary(description: str) -> str:
+    text = " ".join(str(description or "").split())
+    first = text.split(". ", 1)[0].rstrip(".")
+    if len(first) > _SKILL_SUMMARY_CHARS:
+        first = first[: _SKILL_SUMMARY_CHARS - 1].rstrip() + "…"
+    return first
+
+
+def skill_suggestion_note(source: Any, request: str) -> str:
+    """One context line naming up to three skills for ``request``, or ``""``.
+
+    ``source`` is a ``SkillLoader`` (the Web session's scoped loader) or the
+    Host skill service (the CLI's allowlist-aware view, which has ``loader``
+    and a ``search(spec)`` that applies the allowlist). A skill whose
+    readiness is ``needs_setup`` on this machine (a GPU it does not have, a
+    network posture it cannot get) is left out. Any failure yields ``""``: a
+    suggestion must never cost a turn.
+    """
+
+    text = str(request or "").strip()
+    if not text or source is None:
+        return ""
+    try:
+        from openai4s.skills_loader import loader as loader_mod
+        from openai4s.skills_loader.capabilities import compose_readiness
+
+        loader = getattr(source, "loader", None)
+        if loader is not None and callable(getattr(source, "search", None)):
+            rows = source.search({"query": text, "limit": _SKILL_SUGGESTION_POOL})
+        else:
+            loader = source
+            rows = source.search(text, limit=_SKILL_SUGGESTION_POOL)
+        index = getattr(loader, "_search_index", None)
+        if index is None or not rows:
+            return ""
+        query = loader_mod._query_tokens(text)
+        picked: list[str] = []
+        for row in rows:
+            skill = loader.get(str(row.get("name") or ""))
+            if skill is None:
+                continue
+            summary = loader_mod._summary_tokens(skill.name, skill.description)
+            shared = [
+                index.weight(token)
+                for token in query
+                if token in summary
+                and index.weight(token) >= _SKILL_SUGGESTION_MIN_TOKEN_WEIGHT
+            ]
+            if (
+                len(shared) < _SKILL_SUGGESTION_MIN_TOKENS
+                or sum(shared) < _SKILL_SUGGESTION_MIN_WEIGHT
+            ):
+                continue
+            readiness = compose_readiness(skill.requirements, skill.network)
+            if readiness.get("state") == loader_mod.NEEDS_SETUP:
+                continue
+            summary_text = _skill_summary(skill.description)
+            picked.append(
+                f"{skill.name} ({summary_text})" if summary_text else skill.name
+            )
+            if len(picked) == SKILL_SUGGESTION_MAX:
+                break
+    except Exception:  # noqa: BLE001 - a suggestion never breaks a turn
+        return ""
+    if not picked:
+        return ""
+    return SKILL_SUGGESTION_PREFIX + "; ".join(picked) + "]"
 
 
 _REGISTRY: dict[str, str] = {

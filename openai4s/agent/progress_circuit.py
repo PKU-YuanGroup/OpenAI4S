@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -114,6 +115,61 @@ SAME_TARGET_NOTE = (
     "load it in one ```python cell instead of paging it through tool calls. "
     "The turn is stopped if this keeps repeating."
 )
+
+# G-135: a soft budget per user turn. One task ran to 2.3M tokens widening a
+# literature search until a person pressed "Stop and send now"; it delivered
+# four minutes later from what it already had. Nothing in the loop ever asked
+# whether the request was already met. Past a number of model calls or of
+# input tokens in one turn the Engine now asks once, and once more at twice
+# the threshold. It never stops the turn; the rules above are unchanged.
+CONVERGENCE_CALLS_ENV = "OPENAI4S_TURN_SOFT_BUDGET_CALLS"
+CONVERGENCE_INPUT_TOKENS_ENV = "OPENAI4S_TURN_SOFT_BUDGET_INPUT_TOKENS"
+DEFAULT_CONVERGENCE_CALLS = 60
+DEFAULT_CONVERGENCE_INPUT_TOKENS = 1_200_000
+#: How many soft-budget notes one turn may carry: at the threshold and at
+#: twice it.
+CONVERGENCE_MAX_NOTES = 2
+CONVERGENCE_NOTE_MARKER = "[system] NOTE: soft budget"
+CONVERGENCE_NOTE = (
+    ENGINE_NOTE_PREFIX
+    + " soft budget, reminder {ordinal} of 2: this turn has made {calls} model "
+    "calls and read about {tokens:,} input tokens without finishing. Before the "
+    "next step, check the user's request against what you already have. If it "
+    "is satisfied, or the evidence you have answers it, finish now "
+    "(finalize_response, or host.submit_output(...) from a python cell) and say "
+    "what is still uncertain. Continue only with a step the request still needs."
+)
+
+
+def _positive_env(name: str, default: int) -> int | None:
+    """An integer threshold from the environment; ``None`` when switched off."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return default
+    return value if value > 0 else None
+
+
+def convergence_thresholds() -> tuple[int | None, int | None]:
+    """``(model calls, input tokens)`` per turn; ``None`` turns one off."""
+    return (
+        _positive_env(CONVERGENCE_CALLS_ENV, DEFAULT_CONVERGENCE_CALLS),
+        _positive_env(CONVERGENCE_INPUT_TOKENS_ENV, DEFAULT_CONVERGENCE_INPUT_TOKENS),
+    )
+
+
+def _input_tokens(usage: Any) -> int:
+    if not isinstance(usage, Mapping):
+        return 0
+    for key in ("input_tokens", "prompt_tokens"):
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return max(0, int(value))
+    return 0
+
 
 _USER_KIND = "user"
 _NATIVE_KIND = "native_tools"
@@ -254,6 +310,39 @@ def circuit_from_state(state: RunState) -> ProgressCircuit | None:
     return value if isinstance(value, ProgressCircuit) else None
 
 
+def attach_convergence_note(
+    circuit: ProgressCircuit,
+    outcome: ExecutionOutcome,
+    thresholds: tuple[int | None, int | None] | None = None,
+) -> ExecutionOutcome:
+    """Put a due soft-budget reminder on what the model reads next (G-135).
+
+    It rides on the last tool result or user observation of ``outcome`` -- a
+    cell's observation is a user message, a native batch's is its last tool
+    result -- and is counted as sent only once it is attached, so an outcome
+    with nowhere to carry it leaves it due for the next one.
+    """
+    level = circuit.pending_convergence_level(thresholds)
+    if not level:
+        return outcome
+    note = CONVERGENCE_NOTE.format(
+        ordinal=level, calls=circuit.model_calls, tokens=circuit.input_tokens
+    )
+    history = [dict(message) for message in outcome.history_messages]
+    for message in reversed(history):
+        content = message.get("content")
+        if message.get("role") in {"tool", "user"} and isinstance(content, str):
+            message["content"] = content + note
+            break
+    else:
+        return outcome
+    circuit.convergence_notes = level
+    observation = outcome.observation
+    if isinstance(observation, str):
+        observation += note
+    return replace(outcome, history_messages=tuple(history), observation=observation)
+
+
 def reconstruct_progress_circuit(
     groups: Sequence[Mapping[str, Any]],
 ) -> ProgressCircuit:
@@ -331,6 +420,14 @@ class ProgressCircuit:
     #: it is rebuilt with the rest and is due only on the reply that set it.
     reminder: tuple[str, str, int, str] | None = None
     trip_reason: str | None = None
+    #: G-135: model calls and input tokens this turn, and how many soft-budget
+    #: notes it has carried. They never trip the circuit. A rebuild counts the
+    #: epoch's groups and their recorded usage, and reads the notes back off
+    #: the results the model read, so none is sent twice. Budget, not
+    #: progress state: two circuits that agree on every loop rule are equal.
+    model_calls: int = field(default=0, compare=False)
+    input_tokens: int = field(default=0, compare=False)
+    convergence_notes: int = field(default=0, compare=False)
 
     @property
     def tripped(self) -> bool:
@@ -357,6 +454,26 @@ class ProgressCircuit:
         if reason == PROGRESS_REASON_SAME_TARGET:
             return SAME_TARGET_NOTE.format(tool=tool, count=count, target=target)
         return SAME_ACTION_NOTE.format(tool=tool, count=count)
+
+    def observe_model_call(self, usage: Any) -> None:
+        """Count one model call of this turn and the input tokens it read."""
+        self.model_calls += 1
+        self.input_tokens += _input_tokens(usage)
+
+    def pending_convergence_level(
+        self, thresholds: tuple[int | None, int | None] | None = None
+    ) -> int:
+        """The soft-budget reminder now due (1 or 2), else 0."""
+        calls_limit, tokens_limit = (
+            thresholds if thresholds is not None else convergence_thresholds()
+        )
+        level = 0
+        for multiple in range(1, CONVERGENCE_MAX_NOTES + 1):
+            if (calls_limit and self.model_calls >= calls_limit * multiple) or (
+                tokens_limit and self.input_tokens >= tokens_limit * multiple
+            ):
+                level = multiple
+        return level if level > self.convergence_notes else 0
 
     def observe_routed_action(self, action: Action | None, reply: ModelReply) -> None:
         """A prose reply is observed here; native/code/finalize wait for execution.
@@ -505,6 +622,18 @@ class ProgressCircuit:
 
     def observe_group(self, group: Mapping[str, Any]) -> None:
         kind = str(group.get("kind") or "")
+        if kind in {_NATIVE_KIND, _FINALIZE_KIND, _CODE_KIND, _NO_ACTION_KIND}:
+            self.observe_model_call(group.get("usage"))
+            if CONVERGENCE_NOTE_MARKER in _result_text(
+                [
+                    event
+                    for event in group.get("events") or ()
+                    if isinstance(event, Mapping)
+                ]
+            ):
+                self.convergence_notes = min(
+                    CONVERGENCE_MAX_NOTES, self.convergence_notes + 1
+                )
         if kind == _NATIVE_KIND:
             calls, results = _group_calls_and_results(group)
             self.observe_native_batch(calls, results)
@@ -826,6 +955,13 @@ def _result_text(value: Any) -> str:
 
 
 __all__ = [
+    "CONVERGENCE_CALLS_ENV",
+    "CONVERGENCE_INPUT_TOKENS_ENV",
+    "CONVERGENCE_MAX_NOTES",
+    "CONVERGENCE_NOTE",
+    "CONVERGENCE_NOTE_MARKER",
+    "DEFAULT_CONVERGENCE_CALLS",
+    "DEFAULT_CONVERGENCE_INPUT_TOKENS",
     "LONG_TEXT_MIN_CHARS",
     "LONG_TEXT_THRESHOLD",
     "MALFORMED_THRESHOLD",
@@ -845,9 +981,11 @@ __all__ = [
     "SIMILAR_ERROR_THRESHOLD",
     "UNSENT_CELL_THRESHOLD",
     "ProgressCircuit",
+    "attach_convergence_note",
     "attach_progress_circuit",
     "canonical_arguments",
     "circuit_from_state",
+    "convergence_thresholds",
     "fingerprint_native_calls",
     "is_provider_transient_error",
     "normalize_tool_error",

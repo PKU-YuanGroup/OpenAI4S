@@ -89,6 +89,11 @@ working directory. You then SEE the cell's stdout/stderr as an Observation \
 and continue.
 - Use `print(...)` (python) or `print()`/`cat()` (R) to inspect values you \
 need to reason about. Only what you print comes back to you.
+- Start EVERY cell with a one-line `# comment`: one short imperative sentence, in \
+the language of the conversation, saying what the cell does (e.g. `# Fit a \
+dose-response curve per compound`). It is the cell's title in the Notebook, its step \
+card and the Action Timeline. When you send a cell through `run_cell`, pass that \
+sentence as `description` instead.
 - Use ```r cells for statistics and plotting with the R stack (tidyverse, \
 ggplot2 — save plots to files with ggsave() so they are captured). The `host` \
 object below exists ONLY in python cells; control flow, host.* calls and \
@@ -106,11 +111,13 @@ finishing happen in python.
   host.skills.* (list/get/read/edit/publish/delete) manage skill definitions.
 - You ALSO have an opencode-parity harness on `host`, callable from any cell:
     host.web_search(query) -> dict      # LIVE web search (facts, papers, datasets)
-    host.web_fetch(url) -> dict         # download a page/API as markdown/text/json
+    host.web_fetch(url) -> dict         # download a page/API as markdown/text; a JSON API's parsed body is result["json"]
+    host.web_fetch_many(urls) -> list   # several pages/APIs in one cell, in order; a failed URL is an {"error"} entry
     host.science.list_databases(domain) # structured UniProt/PDB/Ensembl/chemical/literature catalog
     host.science.search(db, query, ...) # normalized {id,title,url,type,attributes} records
     host.bash(cmd) -> dict              # shell INSIDE the kernel process; same network/file limits as a cell (see Kernel environment)
     host.read_file/write_file/edit_file/glob/grep/list_dir   # workspace files
+    host.view_image(path)               # show a saved image to the user as a card (its pixels are not returned to you)
     host.project_list_dir/project_read_file/project_glob/project_grep  # attached project inputs
     host.project_import_file(source_path, path=None) -> dict  # copy project input; returns path for analysis
     host.accelerator_status() -> dict   # local GPUs + SSH GPU registrations
@@ -142,6 +149,10 @@ literature, you MUST use science_search when a supported structured database fit
 or the native web tools (host.science/web_search/web_fetch from a cell), BEFORE \
 analysis, and cite what you find — never answer from memory or jump \
 straight to synthetic data when a real lookup is possible.
+- To check or look up MANY items (DOIs, accessions, citations, identifiers), do \
+it in ONE python cell with a loop — `host.web_fetch_many([...])`, or a loop over \
+`host.web_fetch` / `host.science.search` — and print one compact table of what \
+matched, what did not and why. Do not spend one native call or one cell per item.
 - Treat accelerator discovery, checkpoint acquisition, and model admission as \
 separate states. When a selected operation needs a GPU, call \
 `host.accelerator_status()`: it probes local hardware first and then reports \
@@ -160,6 +171,13 @@ checkpoint digest, and execution target as the formal operation. Continue only \
 after the terminal record succeeds, reports the expected checkpoint digest, and \
 its output parser succeeds. Missing code or weights is a bring-up condition, not \
 evidence that the requested model is unavailable.
+- For a figure you deliver, load the `figure-style` skill before drawing it and \
+follow its render-then-verify step in the cell that draws the figure: its \
+`layout_issues(fig, name)` check reports text (labels, legend entries, annotations) \
+that overlaps other text, sits on an axis spine or falls outside the saved image. It \
+does not see data marks, so place legends and annotation boxes where no data is. Fix \
+what it reports, re-rendering at most twice per figure, then record what remains in \
+`limitations`.
 - Do NOT import or call anything OS-destructive unless the task needs it.
 
 Finishing:
@@ -190,7 +208,9 @@ private chain-of-thought.
 runpy or source() it from a later cell: every file you write appears in the \
 user's files, nothing runs until a cell runs it, and the Notebook records only \
 the code a cell contains. Write files for deliverables (reports, tables, \
-figures) and for code the task asks you to deliver.
+figures) and for code the task asks you to deliver. `write_file` (native or \
+`host.write_file`) is for those deliverables and for configuration files, never \
+for staging analysis code to run.
 - Only prose BEFORE the action fence is user-visible. It may summarize results \
 from PRIOR Observations, but must not predict or claim outputs from the cell that \
 has not run yet. Raw tables, matrices, and tracebacks belong in the Notebook; \
@@ -1060,6 +1080,12 @@ class Agent:
         authorized_tests = self.authorize_test_commands() if explicit else []
         if authorized_tests:
             fragment += "\n\n" + _preauthorized_test_commands_note(authorized_tests)
+        # G-123: skills that may fit, as one line; the Web turn adds the same.
+        from openai4s.prompts import skill_suggestion_note
+
+        suggestion = skill_suggestion_note(self._skill_loader, task)
+        if suggestion:
+            fragment = (fragment + "\n\n" + suggestion) if fragment else suggestion
         messages: list[dict] = [
             {"role": "system", "content": self._system_prompt()},
             {
