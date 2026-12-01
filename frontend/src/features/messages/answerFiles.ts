@@ -242,11 +242,11 @@ export function cardAnswerFiles(root: ParentNode | null | undefined): number {
         }
       });
       while (list.firstChild) list.removeChild(list.firstChild);
-      list.classList.add("answer-files");
+      markGrid(list);
       cards.forEach((li) => list.appendChild(li));
       made += cards.length;
     } else if (allFiles(list)) {
-      list.classList.add("answer-files");
+      markGrid(list);
       for (const li of elementKids(list)) {
         cardItem(li, fileItemLink(li) as HTMLAnchorElement, "");
         made += 1;
@@ -254,6 +254,12 @@ export function cardAnswerFiles(root: ParentNode | null | undefined): number {
     }
   }
   return made;
+}
+
+/** The grid is still a list: Safari drops a styled-away list's role unless it is said. */
+function markGrid(list: HTMLElement): void {
+  list.classList.add("answer-files");
+  list.setAttribute("role", "list");
 }
 
 function cardItem(li: HTMLElement, link: HTMLAnchorElement, group: string): void {

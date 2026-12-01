@@ -351,6 +351,7 @@ describe("a finished answer's files (G-114)", () => {
     const md = renderAnswer();
     const list = md.querySelector("ul") as FakeEl;
     expect(list.classList.contains("answer-files")).toBe(true);
+    expect(list.getAttribute("role")).toBe("list");
     const made = cards(md);
     expect(made.map((card) => card.className)).toEqual([
       "af-card af-markdown",
