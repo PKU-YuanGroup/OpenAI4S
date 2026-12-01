@@ -23,6 +23,14 @@ Python/R kernels and their subprocesses; the separate local `compute/jobs`
 surface remains a privileged local operation and must not be treated as an
 untrusted multi-tenant sandbox.
 
+One file outside those two is writable on macOS: LLVM OpenMP's registration
+file, `/private/tmp/__KMP_REGISTERED_LIB_<pid>`, matched by an anchored
+pattern, never `/tmp` itself. libomp hardcodes that path (macOS has no
+`/dev/shm`, and the runtime ignores `TMPDIR`), and without it every Cell or
+`Rscript` that loads libomp printed `OMP: Warning #179`. A team-mode kernel
+does not get the allowance. On Linux bubblewrap's private `/dev/shm` already
+takes the registration, so no rule is needed there.
+
 For a team-mode local Cell (including a first-action `exec_background` worker),
 the verified policy additionally hides the entire OpenAI4S data directory,
 other members' `users/<name>` areas in writable `OPENAI4S_DATA_ROOTS`, and the
@@ -483,8 +491,9 @@ Artifact and grant responses still frame nothing (`default-src 'none'`).
 ### The Notebook REPL is off by default
 
 The web UI's right-hand Notebook is a **read-only execution trace** by default:
-it shows the code the agent ran and its output, and says where manual cells are
-turned on. Manual cells (the REPL) are a switch in Settings → General, off by
+it shows the code the agent ran and its output, and its notice turns manual
+cells on with one button when the reader may change the switch (otherwise it
+opens Settings on it). Manual cells (the REPL) are a switch in Settings → General, off by
 default and persisted in the settings store (`GET`/`PUT /notebook/settings`).
 In team mode only an admin can change it, because it lets every member run
 arbitrary code from the Notebook panel; members can read it.
@@ -801,7 +810,12 @@ to log and safe to sit in a row. Covered today: `llm_api_key`,
 `tavily_api_key`, `you_api_key`, `specstream_api_key` (scope `search`), the shared `agent_plan_key`
 used by DataPro and Doubao Search, `ollama_web_api_key` (scope `ollama_web`),
 `typesafe_api_key` (scope `judgment`), the per-profile `api_key` of every saved
-model profile, and every connector `env` value.
+model profile, every connector `env` value, and a BYOC provider's declared
+`secret_env` saved from Settings → Compute (scope `compute`, row
+`compute_secret_<name>`; the daemon's environment still wins, and the value
+reaches the provider helper only over its stdin credential channel), and the
+object-storage access key id and secret used by "Export to cloud storage"
+(scope `object_storage`; they sign the upload and are never returned).
 
 Legacy v1 system-keychain references contain no Store ownership evidence. They
 are never read, claimed, or deleted automatically; the UI reports the

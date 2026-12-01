@@ -156,3 +156,30 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* G-74: the read-only notice's own buttons, under its sentence; they wrap
+   rather than widen the panel. */
+.nb-readonly-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.nb-readonly-actions .solid-btn {
+  cursor: pointer;
+}
+.nb-readonly-actions .solid-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* G-72: the kernel's peak memory and the Cell's CPU time, under its files. */
+.nbc-usage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 4px;
+  color: var(--text-400);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}

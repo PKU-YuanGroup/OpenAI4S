@@ -2506,9 +2506,15 @@ class ComputeManager:
     def _provider_creds(self, prov: dict) -> dict:
         """Collect the provider's declared secret env vars into the auth
         payload the helper reads from stdin. The provider.json's
-        ``helperEnv``/``secret_env`` lists which env keys to forward."""
+        ``helperEnv``/``secret_env`` lists which env keys to forward.
+
+        G-82: a declared secret the daemon's environment does not set may
+        have been saved from Settings -> Compute through the credentials
+        broker; the environment still wins (``compute/credentials.py``)."""
+        from openai4s.compute import credentials
+
         keys = prov["meta"].get("secret_env") or []
-        return {k: os.environ[k] for k in keys if k in os.environ}
+        return credentials.collect(self._store, list(keys), os.environ)
 
     # --- submit -----------------------------------------------------------
     def submit(

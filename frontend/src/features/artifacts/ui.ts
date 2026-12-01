@@ -14,6 +14,7 @@ import {
   versionResolveMessage,
 } from "./deeplink";
 import { labTabLabel, mountLab } from "../lab";
+import { computeTabLabel, mountCompute } from "../compute";
 import { artifactKind, browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, visibleArtifacts } from "./files-index";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
 import { answerVersionNote, filesIndexError, filesIndexItems, viewerVersionState } from "./state";
@@ -143,6 +144,16 @@ export function renderDockTabs(): void {
     tab.onclick = () => setActiveTab(pane.id);
     bar.appendChild(tab);
   }
+  // G-72: the kernel monitor joins the strip once it has been opened (from
+  // the sidebar summary or Settings → Compute), as Files does.
+  if (activeTab.value === "compute") computeTabShown = true;
+  if (computeTabShown) {
+    const compute = tabBtn("button", "grid", computeTabLabel());
+    if (compute.dataset) compute.dataset.dockTab = "compute";
+    if (activeTab.value === "compute") compute.classList.add("active");
+    compute.onclick = () => setActiveTab("compute");
+    bar.appendChild(compute);
+  }
   // ART-15: Files stays a tab once the dock has shown it, so opening a file
   // from the list no longer makes the way back disappear.
   if (activeTab.value === "files") filesTabShown = true;
@@ -163,10 +174,12 @@ export function renderDockTabs(): void {
 
 /** The Files tab joins the strip the first time the Files pane is shown. */
 let filesTabShown = false;
+/** Likewise the Compute tab (G-72). */
+let computeTabShown = false;
 
 export function showDockPane(pane: string): void {
   if (typeof document === "undefined") return;
-  ["viewer", "notebook", "lab", "timeline", "files", ...extraPanes.map((x) => x.id)].forEach((p) => {
+  ["viewer", "notebook", "lab", "timeline", "files", "compute", ...extraPanes.map((x) => x.id)].forEach((p) => {
     const n = document.getElementById("dock-" + p);
     if (n) n.classList.toggle("hidden", p !== pane);
   });
@@ -230,12 +243,15 @@ export function setActiveTab(tab: string, selectArtifact = true): void {
           ? "timeline"
           : tab === "files"
             ? "files"
-            : "viewer";
+            : tab === "compute"
+              ? "compute"
+              : "viewer";
   if (pane !== "viewer") abortPreviewReads(viewerEl());
   showDockPane(pane);
   if (extra) extra.render();
   else if (tab === "notebook") callWindow("renderNotebook");
   else if (tab === "lab") mountLab();
+  else if (tab === "compute") mountCompute();
   else if (tab === "timeline") {
     callWindow("loadWorkbenchState", currentId.value);
     callWindow("renderActionTimeline");

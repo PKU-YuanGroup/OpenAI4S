@@ -222,7 +222,7 @@ You don't have to hand-configure model services. Register an SSH GPU host in **S
 
 | env var | for |
 |---|---|
-| `NVIDIA_API_KEY` / `NGC_API_KEY` | NVIDIA NIM (`hosted` / `self_hosted`) |
+| `NVIDIA_API_KEY` / `NGC_API_KEY` | NVIDIA NIM (`hosted` / `self_hosted`). Either can instead be saved in **Settings → Compute**, through the credentials broker (keychain or environment injection, never returned to the browser), with a connection test that reads NVIDIA's model list once with the key; a value in the daemon's environment wins over a saved one. The test has not been run against the live service from the offline suite. |
 | `OPENAI4S_FOLD_SSH` · `OPENAI4S_FOLD_SCRIPT` · `OPENAI4S_FOLD_JOBS_DIR` | `host.fold` over SSH |
 | `OPENAI4S_ESM_JOBS_DIR` | `host.score_mutations` scratch dir |
 

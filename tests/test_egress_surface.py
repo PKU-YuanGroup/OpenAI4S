@@ -59,6 +59,16 @@ _EGRESS_MODULES = frozenset(
 #: and is out of scope (see the module docstring), and `server/gateway.py`
 #: mentions `import requests` only inside a prompt string shown to the model.
 _DECLARED: dict[str, str] = {
+    "openai4s/compute/credentials.py": (
+        "G-82: Settings -> Compute's Test connection for a BYOC provider's "
+        "saved key (NVIDIA: one GET of its model list). Pressed by the user, "
+        "after egress.check_url; the key is never echoed."
+    ),
+    "openai4s/server/object_storage.py": (
+        "G-84: Export to cloud storage -- one SigV4-signed PUT of a verified "
+        "Artifact version to the S3-compatible endpoint an operator set in "
+        "Settings -> Storage, after egress.check_url."
+    ),
     "openai4s/webtools.py": (
         "the agent's web fetch. Follows redirects manually so the SSRF guard "
         "applies to every hop, and consults the egress allowlist per hop."
@@ -240,8 +250,15 @@ def test_the_surface_is_small_enough_to_review():
     URL, fetched only when an operator starts an environment build on a
     machine with no conda-family tool, and never executed before its SHA-256
     matches a pinned table and its size the published one.
+
+    It grew from seventeen for two user-pressed Settings actions:
+    `compute/credentials.py` (G-82), one GET of a BYOC provider's model list
+    to test a saved key, and `server/object_storage.py` (G-84), one
+    SigV4-signed PUT of a verified Artifact version to the S3-compatible
+    endpoint an operator configured. Both run `egress.check_url` first and
+    never echo a credential.
     """
-    assert len(_DECLARED) <= 17
+    assert len(_DECLARED) <= 19
 
 
 def test_the_scan_finds_a_planted_call():

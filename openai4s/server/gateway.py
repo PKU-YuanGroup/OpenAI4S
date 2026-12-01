@@ -111,6 +111,8 @@ from openai4s.server import (
     artifact_workbench_routes,
     attention_routes,
     auto_mode_routes,
+    cluster_config_routes,
+    compute_credentials_routes,
     compute_session_routes,
     compute_tasks,
     connector_catalog,
@@ -121,11 +123,13 @@ from openai4s.server import (
     example_session,
     file_routes,
     governance_routes,
+    kernel_monitor_routes,
     kernel_routes,
     local_auth,
     memory_routes,
     mhs_lab_routes,
     network_routes,
+    object_storage_routes,
     onboarding_routes,
     orchestration_routes,
     package_runtime,
@@ -138,6 +142,7 @@ from openai4s.server import (
     sandbox_grants,
     signin_codes,
     skill_import_routes,
+    storage_routes,
     team_policy,
     team_routes,
     update_routes,
@@ -18114,6 +18119,21 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # Settings -> Memory: capture switch, search, clear-all (G-125).
             if memory_routes.handle(self, method, sub, q, store):
+                return
+            # The kernel monitor (G-72): live workers' memory/CPU, and Stop.
+            if kernel_monitor_routes.handle(self, method, sub, q, runner, store):
+                return
+            # Settings -> Storage (G-85): data folder usage, clear the cache.
+            if storage_routes.handle(self, method, sub, q, cfg):
+                return
+            # Settings -> Compute: a provider's saved credentials (G-82).
+            if compute_credentials_routes.handle(self, method, sub, store, cfg):
+                return
+            # Settings -> Compute: the cluster profiles form (G-83).
+            if cluster_config_routes.handle(self, method, sub, runner, cfg):
+                return
+            # Export an Artifact version to S3-compatible storage (G-84).
+            if object_storage_routes.handle(self, method, sub, store, sandbox_delivery):
                 return
             if artifact_index_routes.handle(self, method, sub, q, store):
                 return

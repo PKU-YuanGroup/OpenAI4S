@@ -22,6 +22,8 @@ Per-lane domain modules. F-08 adds the pure-function kernels; later items add `c
 | [`ws/`](ws/) | WebSocket cursor protocol, handler registry, `connectWS`. |
 | [`artifacts/`](artifacts/) | F-17 Files + version cache + scientific renderer glue (M-03). |
 | [`notebook/`](notebook/) | Notebook dock: cell merge/live protocol, CellList keyed by producing_cell_id, kernel chips/REPL. |
+| [`cloud/`](cloud/) | G-84: "Export to cloud storage" from an Artifact's menu -- the exact version to the S3-compatible bucket set up in Settings → Storage, with progress and a presigned result link. |
+| [`compute/`](compute/) | G-72: the Compute dock pane, a kernel monitor -- every live kernel's memory and CPU (sparklines), state, idle time, Cells run, last Cell, a Growing badge, and Stop per session. |
 | [`lab/`](lab/) | Lab dock beside the Notebook: the OpenMHS simulated lab (devices and their access paths, live receipts, results charts, evidence verification, operator e-stop/reset). |
 | [`timeline/`](timeline/) | F-15 Action Timeline: sanitize* / merge, virtualized ledger island, workbench WS. |
 | [`autocomplete/`](autocomplete/) | F-12 composer (`@/#/`) and editor autocomplete. Keywords from F-08 `editorKeywords`. |
