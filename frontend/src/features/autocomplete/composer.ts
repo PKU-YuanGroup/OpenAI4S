@@ -28,6 +28,8 @@ import { effProject } from "../customize/host";
 import { $, el, grow } from "../sessions/dom";
 import { renderComposerRefChips } from "../sessions/transcript";
 import { keyHintRow, pickerKeyHints } from "../chrome/keys";
+import type { SessionLike } from "../sessions/paging";
+import { otherProjectSessions, sessionPickerItems } from "../sessions/picker";
 import { loadSkillsCatalog } from "./catalog";
 import { acT } from "./copy";
 import { acDetectFrom, type ComposerDetect } from "./detect";
@@ -37,7 +39,6 @@ import {
   mergeArtifactCandidates,
   rankComposerItems,
   rankSkillItems,
-  sessionToAcItem,
   SKILL_AC_ROWS,
   skillToAcItem,
   type AcItem,
@@ -480,8 +481,18 @@ export function acRender(): void {
   box.innerHTML = "";
   const list = el("div", "ac-list");
   setAttr(list, "role", "listbox");
+  const rows: HTMLElement[] = [];
+  let group: string | undefined;
   ac.items.forEach((it, i) => {
+    // G-41: a heading where the `#` rows change group (this project / other projects).
+    if (it.group && it.group !== group) {
+      group = it.group;
+      const head = el("div", "ac-group", it.group);
+      setAttr(head, "role", "presentation");
+      list.appendChild(head);
+    }
     const row = el("div", "ac-item" + (i === ac.idx ? " on" : ""));
+    rows.push(row);
     setAttr(row, "role", "option");
     setAttr(row, "aria-selected", i === ac.idx ? "true" : "false");
     row.appendChild(el("span", "ac-lbl", ac.trigger + (it.label || "")));
@@ -504,7 +515,7 @@ export function acRender(): void {
   box.classList.remove("hidden");
   placeAboveComposer(box);
   // The list is rebuilt each render; keep the highlighted row in view.
-  const on = list.children[ac.idx] as HTMLElement | undefined;
+  const on = rows[ac.idx];
   if (on && typeof on.scrollIntoView === "function") on.scrollIntoView({ block: "nearest" });
 }
 
@@ -628,11 +639,12 @@ function scheduleFileSearch(seq: number): Promise<void> {
 async function finishOther(seq: number, d: ComposerDetect): Promise<void> {
   let items: AcItem[] = [];
   if (d.trigger === "#") {
-    const rows = (sessions.value || []) as Array<{
-      name?: string;
-      task_summary?: string;
-    }>;
-    items = rows.map(sessionToAcItem);
+    // G-41: this project's sessions, then the other projects', with time and state.
+    items = sessionPickerItems(
+      (sessions.value || []) as SessionLike[],
+      await otherProjectSessions(),
+      projectId() || null,
+    );
   } else if (d.trigger === "/") {
     // A failed read offers nothing this time; the next `/` asks again.
     const sk = await loadSkillsCatalog().catch(() => []);

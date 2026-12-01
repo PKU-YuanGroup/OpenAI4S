@@ -585,9 +585,11 @@ describe("composer autocomplete after an async load", () => {
     await acUpdate();
     expect(ac.open).toBe(true);
     expect(ac.items.map((item) => item.insert)).toEqual(["alpha", "alpine"]);
-    expect(urls).toHaveLength(0);
+    // G-41: the one request is the other projects' session list, read at once.
+    const notSessions = (): string[] => urls.filter((url) => !url.includes("/frames?limit=50"));
+    expect(notSessions()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(AC_DEBOUNCE_MS);
-    expect(urls).toHaveLength(0);
+    expect(notSessions()).toHaveLength(0);
   });
 });
 

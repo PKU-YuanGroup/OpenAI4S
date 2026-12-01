@@ -51,6 +51,8 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`markdown-export.ts`](markdown-export.ts) | “导出为 Markdown”（TEAM-12）：每个回合一节，按执行顺序附上每个单元的源码和截断后的输出，图片产物以 data URI 内嵌在产生它的单元下，站内链接只保留文字。 |
 | [`markdown-export.test.ts`](markdown-export.test.ts) | 每个回合一个标题、代码与输出按顺序且不含完成调用、图片内嵌在其单元下且不留 `/api/` 链接、长输出被截断、只在预算内内嵌图片。 |
 | [`paging.test.ts`](paging.test.ts) | 分页常量、会话排序、走页/去重、仪表盘过滤。 |
+| [`picker.ts`](picker.ts) | G-41：输入框 `#` 选择器的条目：先列本项目的会话（侧栏列表），再列其他项目的会话（一次 `/frames?limit=50` 读取，缓存一分钟；`otherProjectSessions` 最多等 1.5 秒），每条带项目名、最近活动时间和状态（`sessionStateLabel`）。 |
+| [`picker.test.ts`](picker.test.ts) | 按项目分组并带项目、时间和状态；一分钟最多读一次；读取失败或太慢时不列其他项目；分组标题不影响高亮行。 |
 | [`paging.ts`](paging.ts) | `MESSAGE_PAGE_SIZE=300`、`SESSION_MAX_PAGES=50`、排序/走页/过滤。 |
 | [`navigation.ts`](navigation.ts) | 视图代际与同步的目录清理。刻意不承担列表读取归属：列表读取以所属项目为界。 |
 | [`copy.ts`](copy.ts) | 目录读取失败与重试、操作失败提示、输入框菜单标签（上下文用量、审阅中、开/关）、分享对话框、本地项目文件夹和本地历史标签、项目活动记录视图（`projectActivityCopy`），以及侧栏删除分支（`branchDeleteCopy`）的双语文案。 `dashCopy` 存放首页示例分析状态提示和「会话都在上方」这一行。 `displayProjectName`：种子示例项目在保持原名「Example project」时按界面语言显示。 |

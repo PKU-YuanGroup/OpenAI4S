@@ -118,3 +118,5 @@ body.sidebar-collapsed .col-resizer-side{display:none}
 .shortcuts-list{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:8px 16px;margin:0;align-items:baseline}
 .shortcuts-list dt{display:flex;flex-wrap:wrap;gap:4px;margin:0}
 .shortcuts-list dd{margin:0;font-size:14px;color:var(--text-000,#141413);overflow-wrap:anywhere}
+/* G-41: the `#` picker's group headings (this project / other projects). */
+.composer-ac .ac-group{padding:8px 8px 4px;font-size:12px;font-weight:500;color:var(--text-400,#6c6a64)}
