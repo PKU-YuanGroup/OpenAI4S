@@ -430,6 +430,10 @@ Clicking a file name in an answer opens it in the panel and also scrolls to the
 step that produced it. Open file tabs in the right panel reorder by dragging one
 onto another, or with Ctrl+Shift+← / → (on the focused tab, or on the active
 file tab while focus is outside a text field); the fixed tabs keep their places.
+Provenance has a **Review** tab: the automatic or requested reviews that looked
+at exactly the shown version, with the findings that name the file first and
+each finding's follow-up outcome (Fixed / Not reproduced / Unresolved); a
+version made after a review lists that review as one about an earlier version.
 
 Files 可组合文件名、按人能读懂的类型（表格、图片、报告与文档、代码、结构与序列、其他；前端与
 `GET .../artifact-index?kind=` 用同一张表）及上传/生成来源筛选。卡片、显示数量、空状态和
@@ -445,3 +449,4 @@ Files 可组合文件名、按人能读懂的类型（表格、图片、报告�
 查看器菜单的「在对话中定位」会把对话滚动到生成当前版本的步骤（并展开它所在的步骤组）；没有单元写过的文件则定位到链接它的回答；其他会话的文件会先打开那个会话。
 点击回答里的文件名会在右侧打开文件，同时滚动到生成它的步骤。
 右侧打开的文件标签页可以拖到另一个标签页上重排，或按 Ctrl+Shift+← / →（在获得焦点的标签页上；焦点不在文本框时也作用于当前文件标签页）；固定标签页位置不变。
+溯源有「审阅」页签：列出检查过当前显示版本的自动或请求的审阅，先列提到该文件的发现，并显示每条发现的跟进结果（已修复 / 无法复现 / 未解决）；审阅之后生成的版本会把那次审阅列为对较早版本的审阅。

@@ -107,6 +107,7 @@ from openai4s.server import (
     artifact_index,
     artifact_index_routes,
     artifact_preview_routes,
+    artifact_provenance_routes,
     artifact_refs,
     artifact_workbench_routes,
     attention_routes,
@@ -18136,6 +18137,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             if object_storage_routes.handle(self, method, sub, store, sandbox_delivery):
                 return
             if artifact_index_routes.handle(self, method, sub, q, store):
+                return
+            # Provenance -> Review (G-109) and the reproduction script (G-108).
+            if artifact_provenance_routes.handle(self, method, sub, q, runner, store):
                 return
             # ---- identity / meta (local identity; behind the token gate) ----
             if sub == "/me":

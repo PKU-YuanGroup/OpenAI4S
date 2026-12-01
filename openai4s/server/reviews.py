@@ -675,6 +675,13 @@ class ReviewService:
             result["reviewed_artifacts"] = [
                 artifact["artifact_id"] for artifact in changed
             ]
+            # G-109: the exact version of each file the review looked at, so
+            # Provenance -> Review can show these findings on that version.
+            result["reviewed_versions"] = {
+                artifact["artifact_id"]: artifact["latest_version_id"]
+                for artifact in changed
+                if artifact.get("latest_version_id")
+            }
             summary = result.get("summary") or "No issues found"
             self.store.update_step(
                 step_id,
