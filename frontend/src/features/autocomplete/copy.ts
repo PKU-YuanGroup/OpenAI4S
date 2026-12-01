@@ -20,6 +20,11 @@ const COPY: CopyTable = {
     "ac.files.fromSession": "来自「{0}」",
     "ac.files.version": "第 {0} 版，共 {1} 版",
     "ac.files.versionsHint": "← → 选择版本",
+    // G-50: the / picker's commands, "Show all" and unrunnable skills.
+    "ac.skills.showAll": "显示全部（另有 {0} 个）",
+    "ac.skills.needs": "本机无法运行：需要 {0}",
+    "ac.command.btw": "顺带问一句，不打断当前会话",
+    "ac.command": "命令",
   },
   en: {
     "ac.skills.all": "{0} skills · type a name, a word from the description, or a Chinese keyword",
@@ -35,6 +40,10 @@ const COPY: CopyTable = {
     "ac.files.fromSession": "from “{0}”",
     "ac.files.version": "version {0} of {1}",
     "ac.files.versionsHint": "← → choose a version",
+    "ac.skills.showAll": "Show all ({0} more)",
+    "ac.skills.needs": "Cannot run here: needs {0}",
+    "ac.command.btw": "Ask a side question without interrupting the session",
+    "ac.command": "Command",
   },
 };
 

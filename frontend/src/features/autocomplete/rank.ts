@@ -16,6 +16,10 @@ export type AcItem = {
   mention?: ComposerMention;
   /** G-49: which part of the `@` picker the row belongs to. */
   section?: FileSection;
+  /** G-50: a `/` row for a skill that cannot run on this machine. */
+  dimmed?: boolean;
+  /** G-50: a `/` row that is not a skill: a command, or "Show all". */
+  kind?: "command" | "show-all";
 };
 
 /** G-49: the `@` picker's sections, in the order they are shown. */
@@ -129,6 +133,8 @@ export function skillToAcItem(s: {
   name?: string | null;
   description?: string | null;
   collection?: unknown;
+  group?: unknown;
+  readiness?: unknown;
 }): AcItem {
   const item: AcItem = {
     label: s.displayName || s.name || "",
@@ -136,12 +142,83 @@ export function skillToAcItem(s: {
     sub: s.description || "",
   };
   const collection = typeof s.collection === "string" ? s.collection : "";
-  skillFacts.set(item, { curated: !s.collection, collection });
+  const readiness = (s.readiness && typeof s.readiness === "object" ? s.readiness : {}) as {
+    state?: unknown;
+    missing?: unknown;
+  };
+  skillFacts.set(item, {
+    curated: !s.collection,
+    collection,
+    // G-50: a curated skill or one written or imported here -- anything but
+    // a member of a large collection, which waits behind "Show all".
+    featured: !s.collection,
+    // Only a requirement this machine was seen to lack makes a skill
+    // unrunnable; one nobody can check locally is not held against it.
+    missing:
+      readiness.state === "needs_setup" && Array.isArray(readiness.missing)
+        ? readiness.missing.map(String)
+        : [],
+  });
   return item;
 }
 
 /** Collection membership per skill row, kept off the shared `AcItem` shape. */
-const skillFacts = new WeakMap<AcItem, { curated: boolean; collection: string }>();
+const skillFacts = new WeakMap<
+  AcItem,
+  { curated: boolean; collection: string; featured?: boolean; missing?: string[] }
+>();
+
+/** G-50: what a skill needs that this machine lacks ([] when it can run). */
+export function skillMissing(item: AcItem): string[] {
+  return skillFacts.get(item)?.missing || [];
+}
+
+export type SkillArrangement = {
+  /** The rows to show: recent, then curated (or the ranked matches), runnable first. */
+  rows: AcItem[];
+  /** Skills left behind "Show all": the rest of the catalog, unrunnable ones included. */
+  hidden: number;
+};
+
+/**
+ * G-50: the `/` picker's order. With nothing typed it offers the skills used
+ * here recently and the curated ones; with a query, the runnable matches with
+ * recent ones first. A skill this machine cannot run (a GPU skill without a
+ * GPU) is kept behind "Show all" and, once shown, dimmed with its reason
+ * (`reason(missing)` becomes the start of its line).
+ */
+export function arrangeSkillPicker(
+  items: AcItem[],
+  query: string,
+  recent: readonly string[],
+  showAll: boolean,
+  reason: (missing: string[]) => string,
+): SkillArrangement {
+  const ranked = rankSkillItems(items, query, { byCollection: true });
+  const recentRank = new Map(recent.map((name, index) => [name, index]));
+  const runnable = ranked.filter((item) => !skillMissing(item).length);
+  const unrunnable = ranked.filter((item) => skillMissing(item).length);
+  const isRecent = (item: AcItem) => recentRank.has(item.insert);
+  const recentFirst = [...runnable.filter(isRecent)].sort(
+    (a, b) => (recentRank.get(a.insert) ?? 0) - (recentRank.get(b.insert) ?? 0),
+  );
+  const rest = runnable.filter((item) => !isRecent(item));
+  const primary = (query || "").trim()
+    ? [...recentFirst, ...rest]
+    : [...recentFirst, ...rest.filter((item) => skillFacts.get(item)?.featured !== false)];
+  const others = rest.filter((item) => !primary.includes(item));
+  if (!showAll) return { rows: primary, hidden: others.length + unrunnable.length };
+  const dimmed = unrunnable.map((item) => ({
+    ...item,
+    dimmed: true,
+    sub: [reason(skillMissing(item)), item.sub].filter(Boolean).join(" · "),
+  }));
+  dimmed.forEach((row, index) => {
+    const facts = skillFacts.get(unrunnable[index]!);
+    if (facts) skillFacts.set(row, facts);
+  });
+  return { rows: [...primary, ...others, ...dimmed], hidden: 0 };
+}
 
 /**
  * K2 leftover: `/bioskills` named a collection, but a member's name and

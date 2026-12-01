@@ -33,6 +33,7 @@ import { acT } from "./copy";
 import { acDetectFrom, type ComposerDetect } from "./detect";
 import { rememberMention } from "./mentions";
 import {
+  arrangeSkillPicker,
   artifactToAcItem,
   bySection,
   mergeArtifactCandidates,
@@ -454,6 +455,7 @@ function hidePopup(): void {
 
 export function acClose(): void {
   acSeq += 1;
+  skillShowAll = false;
   acAcceptArmed = false;
   cancelFileSearch();
   forgetApplied();
@@ -572,11 +574,14 @@ export function acRender(): void {
       setAttr(head, "role", "presentation");
       list.appendChild(head);
     }
-    const row = el("div", "ac-item" + (i === ac.idx ? " on" : ""));
+    const row = el(
+      "div",
+      "ac-item" + (i === ac.idx ? " on" : "") + (it.dimmed ? " ac-dim" : "") + (it.kind === "show-all" ? " ac-more" : ""),
+    );
     rows.push(row);
     setAttr(row, "role", "option");
     setAttr(row, "aria-selected", i === ac.idx ? "true" : "false");
-    row.appendChild(el("span", "ac-lbl", ac.trigger + (it.label || "")));
+    row.appendChild(el("span", "ac-lbl", (it.kind === "show-all" ? "" : ac.trigger) + (it.label || "")));
     if (it.sub) {
       row.appendChild(el("span", "ac-sub", it.sub));
       // The description is cut to one line; the whole of it on hover.
@@ -604,6 +609,14 @@ export function acRender(): void {
 export function acPick(i: number): void {
   const it = ac.items[i];
   if (!it) return;
+  if (it.kind === "show-all") {
+    // G-50: the whole catalog, this time; nothing is inserted.
+    skillShowAll = true;
+    const now = acDetect();
+    if (now && now.trigger === "/") showSkillPopup(lastSkillCatalog, now);
+    return;
+  }
+  if (ac.trigger === "/" && it.kind !== "command") rememberRecentSkill(it.insert);
   const c = $("#composer") as HTMLTextAreaElement | null;
   if (!c) return;
   const val = c.value;
@@ -759,6 +772,41 @@ async function finishOther(seq: number, d: ComposerDetect): Promise<void> {
   acRender();
 }
 
+/** G-50: whether the `/` picker shows the whole catalog this time it is open. */
+let skillShowAll = false;
+/** The catalog the `/` picker last arranged, for "Show all". */
+let lastSkillCatalog: AcItem[] = [];
+
+const RECENT_SKILLS_KEY = "openai4s.recentSkills";
+const RECENT_SKILLS_MAX = 8;
+
+/** Skills this browser picked recently, newest first (a per-viewer convenience). */
+export function recentSkills(): string[] {
+  try {
+    const raw = JSON.parse(globalThis.localStorage?.getItem(RECENT_SKILLS_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((name): name is string => typeof name === "string").slice(0, RECENT_SKILLS_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberRecentSkill(name: string): void {
+  if (!name) return;
+  try {
+    const next = [name, ...recentSkills().filter((item) => item !== name)].slice(0, RECENT_SKILLS_MAX);
+    globalThis.localStorage?.setItem(RECENT_SKILLS_KEY, JSON.stringify(next));
+  } catch {
+    /* storage unavailable: the picker still works, without the recent row order */
+  }
+}
+
+/** G-50: the commands the `/` picker offers beside skills. */
+function commandRows(query: string): AcItem[] {
+  const q = (query || "").toLowerCase();
+  if (!"btw".startsWith(q)) return [];
+  return [{ label: "btw", insert: "btw", sub: acT("ac.command.btw"), kind: "command" }];
+}
+
 function skillFooter(total: number, matches: number, shown: number, query: string): string {
   if (!query) {
     return shown < total ? acT("ac.skills.allMore", total, shown) : acT("ac.skills.all", total);
@@ -779,15 +827,24 @@ function showSkillPopup(catalog: AcItem[], now: ComposerDetect): void {
     acClose();
     return;
   }
+  lastSkillCatalog = catalog;
   const ranked = rankSkillItems(catalog, now.query, { byCollection: true });
   if (!ranked.length && now.afterCjk && /^[^\x00-\x7f]/.test(now.query)) {
     // "和/或" is prose, not a skill lookup that failed.
     acClose();
     return;
   }
-  const shown = ranked.slice(0, SKILL_AC_ROWS);
+  // G-50: curated and recent skills first; the rest (and what this machine
+  // cannot run, dimmed with the reason) behind "Show all".
+  const arranged = arrangeSkillPicker(catalog, now.query, recentSkills(), skillShowAll, (missing) =>
+    acT("ac.skills.needs", missing.join(", ")),
+  );
+  const shown = [...commandRows(now.query), ...arranged.rows.slice(0, SKILL_AC_ROWS)];
+  if (arranged.hidden > 0) {
+    shown.push({ label: acT("ac.skills.showAll", arranged.hidden), insert: "", sub: "", kind: "show-all" });
+  }
   acFooter = ranked.length
-    ? skillFooter(catalog.length, ranked.length, shown.length, now.query)
+    ? skillFooter(catalog.length, ranked.length, Math.min(arranged.rows.length, SKILL_AC_ROWS), now.query)
     : acT("ac.skills.none", now.query);
   const keep = sameAnchor(now);
   ac.open = shown.length > 0;
