@@ -575,8 +575,10 @@ def default_env_name() -> str:
     """Which env a brand-new session's kernel runs in.
 
     ``OPENAI4S_DEFAULT_ENV`` wins; otherwise prefer the general-purpose
-    ``python`` conda env (stocked so common tasks need no install), falling back
-    to ``base`` when no conda envs were discovered."""
+    ``python`` env -- the applied managed generation when there is one (it
+    wins the name over a scanned Conda env), else a ``python`` Conda env
+    ``openai4s setup`` built in place -- falling back to ``base``, the
+    daemon's own interpreter, when neither exists."""
     override = os.environ.get("OPENAI4S_DEFAULT_ENV", "").strip()
     envs = discover_environments()
     names = {e.name for e in envs}
@@ -585,6 +587,53 @@ def default_env_name() -> str:
     if "python" in names:
         return "python"
     return "base"
+
+
+def default_kernel_environment() -> Environment | None:
+    """The environment a kernel with no explicit selection runs in (G-23).
+
+    ``None`` means the daemon's own interpreter. Both the Web session (through
+    :func:`default_env_name`) and ``openai4s run`` resolve the same answer,
+    so a CLI run no longer executes in the application's virtualenv -- with
+    its test and lint tooling recorded as the artifact's environment -- while
+    a managed ``python`` generation sits next to it unused.
+    """
+    environment = get_environment(default_env_name())
+    if environment is None or environment.name == "base":
+        return None
+    if environment.interpreter is None:
+        return None
+    return environment
+
+
+def environment_name_for_bin(bin_dir: str | os.PathLike[str] | None) -> str:
+    """The name of the environment whose ``bin`` directory this is.
+
+    The session's environment is carried as its ``bin`` directory
+    (``active_env_bin``), and its name used to be read back as that
+    directory's parent -- right for ``<conda>/envs/python/bin``, but a
+    managed generation lives at ``<root>/python/generations/<id>/prefix/bin``,
+    so the kernel reported running in "prefix" and an install card named
+    "prefix" as its target. Discovery is asked first; the generation layout
+    is recognised without it; anything else keeps the old reading.
+    """
+    if not bin_dir:
+        return "base"
+    target = Path(bin_dir)
+    try:
+        for environment in discover_environments():
+            if environment.bin_dir and Path(environment.bin_dir) == target:
+                return environment.name
+    except Exception:  # noqa: BLE001 - discovery is a refinement here
+        pass
+    parents = target.parents
+    if (
+        len(target.parts) >= 5
+        and target.parent.name == "prefix"
+        and parents[2].name == "generations"
+    ):
+        return parents[3].name
+    return target.parent.name
 
 
 def list_environments(with_packages: bool = True) -> list[dict]:

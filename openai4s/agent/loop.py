@@ -482,16 +482,19 @@ class Agent:
             # the parent session's R selection (existing retarget mechanism).
             if self.env.r_env and self.dispatcher.active_r_env is None:
                 self.dispatcher.active_r_env = self.env.r_env
-            # env_list/env_use derive the "current" name from active_env_bin's
-            # parent directory, so only seed it when that projection is true
-            # (a conda-shaped root named after the env).
+            # env_list/env_use/env_create derive the "current" name from
+            # active_env_bin, so only seed it when that projection is true (a
+            # conda-shaped root named after the env, or a managed generation).
             if (
                 self.env.env_root
                 and self.env.env_name
                 and self.dispatcher.active_env_bin is None
-                and Path(self.env.env_root).name == self.env.env_name
             ):
-                self.dispatcher.active_env_bin = str(Path(self.env.env_root) / "bin")
+                from openai4s.kernel.environments import environment_name_for_bin
+
+                env_bin = str(Path(self.env.env_root) / "bin")
+                if environment_name_for_bin(env_bin) == self.env.env_name:
+                    self.dispatcher.active_env_bin = env_bin
         # Wire a real delegation runner unless this IS a leaf. The runner owns
         # a ThreadPoolExecutor and is therefore run-scoped; ``run()`` recreates
         # it after teardown when this Agent instance is reused.

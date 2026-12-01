@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from openai4s.tools.base import Tool
@@ -54,7 +53,9 @@ class EnvListTool(Tool):
     @staticmethod
     def current_environment_name(runtime: EnvironmentToolContext) -> str:
         if runtime.active_env_bin:
-            return Path(runtime.active_env_bin).parent.name
+            from openai4s.kernel.environments import environment_name_for_bin
+
+            return environment_name_for_bin(runtime.active_env_bin)
         return "base"
 
     def execute(self, runtime: EnvironmentToolContext, arguments: dict) -> dict:

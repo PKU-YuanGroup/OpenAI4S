@@ -19,12 +19,17 @@ def install_target(active_env_bin: str | None) -> tuple[str | None, str]:
     """
     if not active_env_bin:
         return sys.executable, "base"
+    from openai4s.kernel.environments import environment_name_for_bin
+
     bindir = Path(active_env_bin)
+    # A managed generation's bin sits under `.../generations/<id>/prefix`;
+    # its parent directory's name ("prefix") is not the environment's.
+    environment = environment_name_for_bin(bindir)
     for name in ("python", "python3"):
         candidate = bindir / name
         if candidate.exists():
-            return str(candidate), bindir.parent.name
-    return None, bindir.parent.name
+            return str(candidate), environment
+    return None, environment
 
 
 class EnvCreateTool(Tool):
