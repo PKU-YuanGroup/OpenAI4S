@@ -19,6 +19,7 @@ import {
 import { useOptimisticToggle, useTabRead } from "./hooks";
 import { Icon } from "./icons";
 import { ActionStatus, Empty, Hdr, IconGhost, Pill, Toggle, type ActionNote } from "./ui";
+import "./skills-tab.css";
 
 type Skill = Record<string, unknown>;
 
@@ -173,6 +174,18 @@ function SkillDetail({ s, scope, children }: { s: Skill; scope: string; children
   );
 }
 
+/**
+ * G-122: the name a row shows and the id beside it. The server's
+ * `displayName` is the declared title or a name made from the id; the id stays
+ * the key (enable switch, `/` mention, routes) and is shown as secondary text
+ * whenever it reads differently.
+ */
+export function skillRowNames(s: Skill): { shown: string; id: string | null } {
+  const id = asString(s.name);
+  const shown = asString(s.displayName) || id;
+  return { shown, id: id && id !== shown ? id : null };
+}
+
 function skillScope(s: Skill): "project" | "bundled" | "personal" {
   if (s.scope === "project") return "project";
   if (s.scope === "bundled") return "bundled";
@@ -294,7 +307,7 @@ function CollectionRows({
 
 export function SkillRow({ s, pid }: { s: Skill; pid: string | null }) {
   const scope = skillScope(s);
-  const name = asString(s.displayName || s.name);
+  const { shown: name, id: shownId } = skillRowNames(s);
   const note = skillReadinessNote(s);
   const domains = skillNetworkDomains(s);
   const network = domains ? skillNetworkCopy(domains) : null;
@@ -346,6 +359,11 @@ export function SkillRow({ s, pid }: { s: Skill; pid: string | null }) {
             <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
             <span>{name}</span>
           </button>{" "}
+          {shownId ? (
+            <>
+              <code class="skill-id">{shownId}</code>{" "}
+            </>
+          ) : null}
           <Pill>{t(`skill.scope.${scope}`)}</Pill>
         </div>
         {open ? (

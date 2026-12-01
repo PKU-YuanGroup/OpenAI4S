@@ -1,0 +1,9 @@
+/* Settings -> Skills: feature-local rules for SkillsTab.tsx. */
+
+/* G-122: the id beside a Skill's display name, as secondary text. */
+#cust .skill-id {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-300);
+  overflow-wrap: anywhere;
+}

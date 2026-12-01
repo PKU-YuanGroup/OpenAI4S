@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from openai4s import execution_principal
-from openai4s.skills_loader import SkillLoader, SkillVersionService, frontmatter_edit
+from openai4s.skills_loader import (
+    SkillLoader,
+    SkillVersionService,
+    display_names,
+    frontmatter_edit,
+)
 from openai4s.skills_loader.capabilities import (
     NETWORK_MODES,
     InvalidSkillCapability,
@@ -517,10 +522,16 @@ class SkillCustomizationService:
             output.append(
                 {
                     "name": name,
-                    "displayName": (
-                        (item.get("displayName") or item.get("title") or name)
-                        if isinstance(item, dict)
-                        else name
+                    # G-122: the declared title, else a name made from the
+                    # id; the id itself stays `name`, the key and the row's
+                    # secondary text.
+                    "displayName": display_names.display_name(
+                        str(name or ""),
+                        (
+                            str(item.get("displayName") or item.get("title") or "")
+                            if isinstance(item, dict)
+                            else ""
+                        ),
                     ),
                     "description": (
                         (item.get("description") or "")

@@ -34,6 +34,7 @@ from pathlib import Path
 
 from openai4s.capabilities import CapabilityStateService
 from openai4s.config import Config, get_config
+from openai4s.skills_loader import display_names
 from openai4s.skills_loader.capabilities import (
     NetworkCapability,
     compose_readiness,
@@ -473,6 +474,13 @@ class Skill:
     collection: str | None = None
     #: Closed-set network declaration. Never an authorization.
     network: NetworkCapability = field(default_factory=unknown_capability)
+    #: G-122: the frontmatter ``title`` a person reads, when one is declared.
+    #: The id (``name``) stays the key everywhere.
+    title: str = ""
+
+    @property
+    def display_name(self) -> str:
+        return display_names.display_name(self.name, self.title)
 
     @property
     def read_only(self) -> bool:
@@ -1428,6 +1436,7 @@ class SkillLoader:
                     sidecar_sha256=sidecar_sha256,
                     collection=collection,
                     network=network,
+                    title=display_names.declared_title(meta),
                 )
                 for kind, identity, spelling in current_identities:
                     claimed_identities[identity] = (
@@ -1800,6 +1809,9 @@ class SkillLoader:
             rows.append(
                 {
                     "name": s.name,
+                    # G-122: a declared title a person reads ("" when none);
+                    # `name` stays the key.
+                    "title": s.title,
                     "description": s.description,
                     "origin": s.origin,
                     "distribution_scope": s.source,

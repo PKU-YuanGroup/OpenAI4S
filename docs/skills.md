@@ -116,7 +116,7 @@ nothing. `OPENAI4S_EXPERIMENTAL_JUDGMENT=0` is the kill switch.
 
 ## Writing a Skill
 
-1. Create `skills/<name>/SKILL.md` with a short YAML frontmatter (`name`, `description`, optional `origin`, `category`, `requirements: [gpu]`) followed by a body of **runnable code examples**.
+1. Create `skills/<name>/SKILL.md` with a short YAML frontmatter (`name`, `description`, optional `title`, `origin`, `category`, `requirements: [gpu]`) followed by a body of **runnable code examples**. `title` is the name Settings → Skills shows; without it the page shows a name made from the id (`did-analysis` → "DiD analysis"), and the id stays visible beside it and remains the key.
 2. Optionally add a `kernel.py` with importable helper functions.
    Skill directories are loaded as pinned namespace packages: executable
    `__init__.py` files are intentionally not run. Put all executable sidecar
