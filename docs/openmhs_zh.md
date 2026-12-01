@@ -15,7 +15,7 @@ openai4s serve                               # 打开 Notebook 旁边的“实�
 ```
 
 `--recursive` 会拉取 `third_party/OpenMHS` 子模块，固定在 OpenMHS 提交
-`2b057e79a1020cc520aeb49866af48e7c0e14def`，即本版本测试过的提交。OpenAI4S
+`75188b9a7ac911644a15c19110b6e52016011cf0`，即本版本测试过的提交。OpenAI4S
 会自动找到它：不用设置 `PYTHONPATH`，也不用手写设置文件。`openai4s lab add`
 以 fake 后端安装设备、启动实验室（3 台内置演示设备加上你安装的设备）、注册连接器。
 智能体的指令仍走平时的主机权限策略。
@@ -24,7 +24,7 @@ openai4s serve                               # 打开 Notebook 旁边的“实�
 用 `pip` 安装的 OpenAI4S？`openai4s lab setup` 会把同一个提交下载到
 `~/.openai4s/openmhs`（实验室面板里的 **一键准备 OpenMHS** 按钮也一样）：下载约 35 MB，
 落盘约 150 MB。没有 git 时，下载
-<https://github.com/PKU-YuanGroup/OpenMHS/archive/2b057e79a1020cc520aeb49866af48e7c0e14def.tar.gz>，
+<https://github.com/PKU-YuanGroup/OpenMHS/archive/75188b9a7ac911644a15c19110b6e52016011cf0.tar.gz>，
 解压后把 `OPENAI4S_OPENMHS` 指到那个目录。其他 `lab` 命令不会悄悄下载：`search`、`show`、`add` 和 `up` 在终端里先询问，
 在脚本里直接拒绝，只有加 `--yes` 才下载。在工作台里，其余都是一次点击：实验室标签页 →
 **设备市场** → **安装**。
@@ -32,7 +32,7 @@ openai4s serve                               # 打开 Notebook 旁边的“实�
 ## 设备市场：799 台设备
 
 [OpenMHS 市场](https://mhs.openai4s.org/market/) 收录了 799 台在 fake 后端通过契约检查的
-设备：315 台硬件设备（以 fake 后端提供，不需要真实仪器）和 484 个仿真。其中 191 个仿真还可以
+设备：315 台硬件设备（以 fake 后端提供，不需要真实仪器）和 484 个仿真。其中 196 个仿真还可以
 在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再
 `openai4s lab add <id> --backend sim`）。每个条目都有介绍、可读取/可设置/可执行的内容、
 上游仓库和许可证。
