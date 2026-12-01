@@ -201,6 +201,7 @@ _COPY: dict[str, dict[str, str]] = {
         "help.group.advanced": "Advanced:",
         "help.cmd.serve": "start the daemon and the web UI (./start.sh does this)",
         "help.cmd.url": "print the link that signs you in to the web UI",
+        "help.cmd.open": "open the web UI in your browser, already signed in",
         "help.cmd.status": "say whether the daemon is running, and where",
         "help.cmd.stop": "stop the daemon",
         "help.cmd.run": (
@@ -359,6 +360,7 @@ _COPY: dict[str, dict[str, str]] = {
         "help.group.advanced": "高级：",
         "help.cmd.serve": "启动守护进程和网页界面（./start.sh 做的就是这个）",
         "help.cmd.url": "打印登录网页界面的链接",
+        "help.cmd.open": "在浏览器中打开网页界面，并且已经登录",
         "help.cmd.status": "守护进程是否在运行、在哪个地址",
         "help.cmd.stop": "停止守护进程",
         "help.cmd.run": "在这个终端里跑一个任务，不需要守护进程或网页界面",

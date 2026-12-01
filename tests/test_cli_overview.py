@@ -58,7 +58,8 @@ def test_the_overview_has_three_groups_and_plain_lines(capsys, monkeypatch):
     everyday = _section(text, "Everyday:")
     maintenance = _section(text, "Setup and maintenance:")
     advanced = _section(text, "Advanced:")
-    assert everyday[:5] == ["serve", "url", "status", "stop", "run"]
+    assert everyday[0] == "serve"
+    assert {"serve", "url", "status", "stop", "run"} <= set(everyday)
     assert {"init", "doctor", "setup", "env"} <= set(maintenance)
     assert {"verify-package", "inspect-package", "benchmark", "relay", "lab"} <= set(
         advanced

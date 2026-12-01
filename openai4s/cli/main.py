@@ -1575,6 +1575,57 @@ def cmd_lab(args) -> int:
     return lab_main(list(args.lab_args))
 
 
+def _open_in_browser(url: str) -> bool:
+    """Hand ``url`` to the default browser; False when none could be started."""
+    try:
+        import webbrowser
+
+        return bool(webbrowser.open(url))
+    except Exception:  # noqa: BLE001 - no browser is an answer, not a crash
+        return False
+
+
+def cmd_open(args) -> int:
+    """Open the running daemon's web UI in the default browser, signed in (G-2).
+
+    `serve` opens a tab once, at startup; after that the only way back in was
+    `openai4s url` and a copy-paste. This is the explicit request, so
+    OPENAI4S_NO_OPEN (which silences the implicit open at startup) does not
+    apply. With no daemon running it opens nothing and says how to start one.
+    """
+    cfg = _state_config()
+    refusal = _data_dir_not_a_directory(cfg)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        return 1
+    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
+    if not (pid and _daemon_alive(cfg, pid)):
+        print(
+            f"error: no OpenAI4S daemon is running for data dir {cfg.data_dir}. "
+            "Start one with `openai4s serve` (it opens the browser itself) or "
+            "`openai4s serve --detached` to keep this terminal, then run "
+            "`openai4s open` again. If it was started with another data dir or "
+            "port, pass the same --data-dir / OPENAI4S_PORT here.",
+            file=sys.stderr,
+        )
+        return 1
+    endpoint = _live_endpoint(cfg)
+    team_mode = _live_team_mode(cfg)
+    link = _sign_in_url(cfg, endpoint=endpoint, team_mode=team_mode)
+    origin = _url(cfg, with_token=False, endpoint=endpoint)
+    if _open_in_browser(link):
+        print(f"opened {origin} in your browser")
+        return 0
+    # No browser here (a server, an SSH session): the link is the way in.
+    print(
+        "could not start a browser here; open this link yourself "
+        "(`openai4s url` prints it again, with how to reach it remotely):",
+        file=sys.stderr,
+    )
+    print(link)
+    return 1
+
+
 def _url_notes(cfg, *, endpoint=None, team_mode: bool = False) -> list[str]:
     """What a person needs beside the sign-in link (G-9), one line each.
 
@@ -4057,7 +4108,7 @@ def cmd_user(args) -> int:
 #: keep it healthy, and the rest. Each line is `help.cmd.<name>` in
 #: `openai4s.cli.lang`, so the overview follows the CLI's language.
 _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("everyday", ("serve", "url", "status", "stop", "run")),
+    ("everyday", ("serve", "open", "url", "status", "stop", "run")),
     ("maintenance", ("init", "doctor", "setup", "env", "diagnostics")),
     (
         "advanced",
@@ -4284,6 +4335,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pstop.set_defaults(fn=cmd_stop)
     sub.add_parser("url", help="print the web UI url").set_defaults(fn=cmd_url)
+    sub.add_parser(
+        "open",
+        help="open the running daemon's web UI in your browser, signed in",
+        description="Open the running daemon's web UI in the default browser, "
+        "already signed in. Unlike the tab `serve` opens at startup, this "
+        "ignores OPENAI4S_NO_OPEN: you asked for it. With no daemon running it "
+        "says how to start one; with no browser available it prints the link.",
+    ).set_defaults(fn=cmd_open)
 
     pr = sub.add_parser(
         "run",
