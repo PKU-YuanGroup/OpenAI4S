@@ -20,6 +20,7 @@ import {
   ContactEmailSetting,
   EgressModeSetting,
   InstallSourcesSetting,
+  LearnMore,
   readNetworkSettings,
   type NetworkSettings,
 } from "./NetworkSettings";
@@ -32,6 +33,8 @@ const nt = copyLookup({
   zh: {
     "network.desc":
       "应用联网：OpenAI4S 替智能体发出的请求——网页搜索、读取网页、科学数据库、下载数据，由下面的开关和白名单控制；调用模型服务不受影响。内核联网：单元里运行的代码自己上网，默认由沙盒阻止，这里的设置不会放开它。",
+    "network.sub": "控制 OpenAI4S 替智能体发出的联网请求。",
+    "allowlist.sub": "下面已开启的分类里的域名，智能体可以直接访问。",
     "network.allowName": "应用联网",
     "network.enabledDesc": "已开启 — 智能体可以检索文献、查询科学数据库、读取网页和下载数据",
     "network.disabledDesc": "已关闭 — 智能体不再联网检索，只用本地知识和已有文件",
@@ -52,6 +55,8 @@ const nt = copyLookup({
   en: {
     "network.desc":
       "App networking: requests OpenAI4S makes for the agent — web search, reading web pages, science databases, downloading data — governed by the switch and allowlist below; calls to the model service are not affected. Kernel networking: code running in cells going online itself, blocked by the sandbox by default; nothing here opens it.",
+    "network.sub": "Controls the requests OpenAI4S makes online for the agent.",
+    "allowlist.sub": "The agent reaches hosts in the categories switched on below without asking.",
     "network.allowName": "App networking",
     "network.enabledDesc": "On — the agent can search literature, query science databases, read web pages and download data",
     "network.disabledDesc": "Off — the agent does not search online and uses only local knowledge and existing files",
@@ -159,7 +164,9 @@ export function NetworkTab() {
       {/* ENV-3: "the agent's web_search / web_fetch / bash and code requests"
           put code in cells under a switch that never reached it: the switch
           governs the app's own requests, the kernel sandbox governs code. */}
-      <Hdr title={t("cust.network.title")} sub={nt("network.desc")} />
+      {/* G-86: one sentence; the app-vs-kernel explanation is one click away. */}
+      <Hdr title={t("cust.network.title")} sub={nt("network.sub")} />
+      <LearnMore>{nt("network.desc")}</LearnMore>
       {readOnly ? (
         <div data-admin-only="">
           <Note>{roleT("role.network.member")}</Note>
@@ -194,7 +201,8 @@ export function NetworkTab() {
           data-egress-mode={settings ? settings.egress.mode : allow.mode}
         >
           <div class="nm">{nt("allowlist.title")}</div>
-          <div class="ds">{nt("allowlist.skills")}</div>
+          <div class="ds">{nt("allowlist.sub")}</div>
+          <LearnMore>{nt("allowlist.skills")}</LearnMore>
           {allow.granted.length ? (
             <div class="ds">{nt("allowlist.granted", allow.granted.join(", "))}</div>
           ) : null}

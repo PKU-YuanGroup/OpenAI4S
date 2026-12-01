@@ -295,8 +295,30 @@ describe("G-87: allowlist categories and the ask mode", () => {
     );
     const page = tree.map((node) => text(node.props?.children)).join("\n");
     expect(page).toContain("Ask outside the lists (default)");
-    expect(page).toContain("an unattended run is refused");
+    expect(page).toContain("An unattended run is refused");
     const labels = tree.filter((node) => node.type === "button").map((node) => text(node.props?.children));
     expect(labels).toEqual(["Off", "Ask outside the lists", "Allowlist only"]);
+  });
+});
+
+describe("G-86: one sentence per section, the rest behind a disclosure", () => {
+  it("the mode row says one sentence and keeps the rest in a closed Learn more", () => {
+    for (const mode of ["off", "ask", "allowlist"]) {
+      hookCursor = 0;
+      const state = readNetworkSettings({
+        egress: { mode, source: "setting", modes: ["off", "ask", "allowlist"] },
+      })!;
+      const tree = walk(EgressModeSetting({ state: state.egress, readOnly: false, onSaved: () => undefined }));
+      const info = tree.find((node) => node.props?.class === "info")!;
+      const sentence = text(
+        (info.props!.children as unknown[]).find((child) => (child as Node)?.props?.class === "ds"),
+      );
+      // One sentence: a single full stop (or 。) at the end.
+      expect(sentence.replace(/[.。]$/, "")).not.toMatch(/[.。] /);
+      const more = tree.find((node) => node.type === "details")!;
+      expect(more.props!.class).toBe("net-more");
+      expect(more.props!.open).toBeUndefined();
+      expect(text(more.props!.children)).toContain("Learn more");
+    }
   });
 });

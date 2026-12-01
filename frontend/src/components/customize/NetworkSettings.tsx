@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
@@ -5,6 +6,7 @@ import { api, apiErrorText } from "../../features/customize/api";
 import { asList, asRecord, asString, hint } from "../../features/customize/host";
 import { roleT } from "../../features/customize/roles";
 import { ActionStatus, Toggle, type ActionNote } from "./ui";
+import "./network-settings.css";
 
 /**
  * Settings -> Network values that change while the daemon runs
@@ -18,13 +20,17 @@ export const netT = copyLookup({
     "egress.mode.ask": "白名单外询问",
     "egress.mode.allowlist": "仅白名单",
     "egress.desc.off": "关闭：应用联网不受下列分组限制。",
-    "egress.desc.ask":
-      "白名单外询问（默认）：智能体读取网页或下载文件时，域名不在下面已开启的分类里就先弹出审批卡；无人值守的运行会被拒绝。不阻止任何请求，也不影响单元运行。",
+    "egress.desc.ask": "白名单外询问（默认）：域名不在下面已开启的分类里时，先弹出审批卡。",
+    "egress.more.ask":
+      "适用于智能体读取网页和下载文件。无人值守的运行会被拒绝，并写明域名和这项设置。不阻止任何请求，也不影响单元运行；本机地址从不询问。",
+    "egress.more.allowlist":
+      "智能体的网页读取、搜索和下载只能访问下列分类里的域名和你批准过的域名，其他域名直接被拒绝，智能体可以申请放行。新的单元还要求内核沙盒已证明能阻止直接联网。",
+    "egress.more.off": "不检查域名。内核里的代码仍由沙盒阻止直接联网，这一页的设置不会放开它。",
+    "more": "了解更多",
     "category.on": "{0}：已开启",
     "category.off": "{0}：已关闭",
     "category.failed": "没有保存这个分类：{0}",
-    "egress.desc.allowlist":
-      "仅白名单：应用联网只能访问下列分组里的域名和你批准过的域名，访问其他域名会弹出审批卡；新的单元还要求内核沙盒能阻止直接联网。",
+    "egress.desc.allowlist": "仅白名单：只能访问下列分类里的域名和你批准过的域名。",
     "egress.env": "由服务器上的 OPENAI4S_EGRESS={0} 决定，它优先于这一页。要在这里选择，请去掉这个变量并重启服务器。",
     "egress.saved": "出网白名单：{0}",
     "egress.failed": "没有保存出网白名单设置：{0}",
@@ -54,12 +60,18 @@ export const netT = copyLookup({
     "egress.mode.allowlist": "Allowlist only",
     "egress.desc.off": "Off: app networking is not limited to the groups below.",
     "egress.desc.ask":
-      "Ask outside the lists (default): before the agent reads a page or downloads a file from a host that is not in a category switched on below, an approval card asks you; an unattended run is refused. Nothing is blocked outright and cells are not affected.",
+      "Ask outside the lists (default): a host outside the categories switched on below asks you first.",
+    "egress.more.ask":
+      "Applies to the agent reading pages and downloading files. An unattended run is refused, naming the host and this setting. Nothing is blocked outright, cells are not affected, and local addresses never ask.",
+    "egress.more.allowlist":
+      "The agent's page reads, searches and downloads reach only the domains in the categories below and the ones you approved; any other domain is refused and the agent can ask for it. A new cell also needs a kernel sandbox proven to block direct network.",
+    "egress.more.off": "No domain is checked. Code in cells is still kept off the network by the kernel sandbox; nothing here opens it.",
+    "more": "Learn more",
     "category.on": "{0}: on",
     "category.off": "{0}: off",
     "category.failed": "The category was not saved: {0}",
     "egress.desc.allowlist":
-      "Allowlist only: app networking reaches only the domains in the groups below and the ones you approved; any other domain asks you on an approval card, and a new cell also needs a kernel sandbox that blocks direct network.",
+      "Allowlist only: only the domains in the categories below and the ones you approved are reachable.",
     "egress.env":
       "Set by OPENAI4S_EGRESS={0} on this server, which wins over this page. To choose here, unset it and restart the server.",
     "egress.saved": "Outbound allowlist: {0}",
@@ -184,6 +196,25 @@ function modeDescription(mode: string): string {
   return label === key ? "" : label;
 }
 
+function modeDetails(mode: string): string {
+  const key = "egress.more." + mode;
+  const label = netT(key);
+  return label === key ? "" : label;
+}
+
+/**
+ * G-86: a section says one sentence; the rest is one click away, closed.
+ * Keyboard reachable through the native summary, with a visible focus ring.
+ */
+export function LearnMore({ children }: { children: ComponentChildren }) {
+  return (
+    <details class="net-more">
+      <summary>{netT("more")}</summary>
+      <div class="ds">{children}</div>
+    </details>
+  );
+}
+
 /**
  * G-88: the egress mode, switched at runtime. Locked with the reason when
  * `OPENAI4S_EGRESS` decides it, and for a team member.
@@ -224,6 +255,7 @@ export function EgressModeSetting({
       <div class="info">
         <div class="nm">{netT("egress.name")}</div>
         <div class="ds">{modeDescription(state.mode)}</div>
+        {modeDetails(state.mode) ? <LearnMore>{modeDetails(state.mode)}</LearnMore> : null}
         {reason ? (
           <div class="ds" data-egress-locked={envLocked ? "env" : "member"}>
             {reason}
