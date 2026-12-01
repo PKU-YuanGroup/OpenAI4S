@@ -19,6 +19,7 @@ import {
 import { markCustomizeLoaded } from "../../features/customize/load";
 import { useOptimisticToggle, useTabRead } from "./hooks";
 import { ActionStatus, Hdr, IconGhost, Pill, Subhead, Toggle, type ActionNote } from "./ui";
+import { CredentialsLink } from "./CredentialsTab";
 import { DataProCard } from "./vendors/datapro";
 import "./connectors-tab.css";
 
@@ -88,6 +89,7 @@ export function ConnectorsTab() {
   return (
     <div>
       <Hdr title={t("cust.tab.connectors")} sub={settingsT("cust.connectors.desc")} />
+      <CredentialsLink />
       <DataProCard config={datapro.config} configError={datapro.error} />
       <Subhead>{connectorsT("conn.science.head")}</Subhead>
       <div class="cust-note">{connectorsT("conn.science.desc")}</div>

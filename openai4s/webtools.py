@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import collections
 import contextlib
+import contextvars
 import errno
 import hashlib
 import html as _html
@@ -448,6 +449,41 @@ def _open_http_response(
         raise
 
 
+#: G-94: headers the daemon adds to a request only while it is addressed to
+#: one exact HTTPS host (a saved API key for that host's API). Set around a
+#: call with `bound_headers`; never part of what a fetch returns.
+_BOUND_HEADERS: contextvars.ContextVar[dict[str, dict[str, str]] | None] = (
+    contextvars.ContextVar("openai4s_bound_headers", default=None)
+)
+
+
+@contextlib.contextmanager
+def bound_headers(table: dict[str, dict[str, str]] | None) -> Iterator[None]:
+    """Add ``table[host]`` to every hop of a guarded request to exactly ``host``.
+
+    A redirect to any other host (or to plain http) goes without them, so a
+    key is only ever sent where it was saved for.
+    """
+    token = _BOUND_HEADERS.set(
+        {str(h).lower(): dict(v) for h, v in (table or {}).items()} or None
+    )
+    try:
+        yield
+    finally:
+        _BOUND_HEADERS.reset(token)
+
+
+def _hop_headers(base: dict, url: str) -> dict:
+    table = _BOUND_HEADERS.get()
+    if not table:
+        return base
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() != "https":
+        return base
+    extra = table.get((parts.hostname or "").lower())
+    return {**base, **extra} if extra else base
+
+
 @contextlib.contextmanager
 def _open_guarded_response(
     url: str,
@@ -493,7 +529,7 @@ def _open_guarded_response(
             response = requests.request(
                 method,
                 with_contact(cur, _contact),
-                headers=hdrs,
+                headers=_hop_headers(hdrs, cur),
                 timeout=timeout,
                 allow_redirects=False,
                 stream=True,
@@ -521,7 +557,7 @@ def _open_guarded_response(
             finally:
                 response.close()
         req = urllib.request.Request(
-            with_contact(cur, _contact), headers=hdrs, method=method
+            with_contact(cur, _contact), headers=_hop_headers(hdrs, cur), method=method
         )
         try:
             # NOT `urlopen`. The stdlib opener follows redirects internally, so

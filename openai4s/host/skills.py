@@ -150,6 +150,12 @@ class SkillService:
             # refusal would confirm the skill is there, which is most of what
             # an enumerator wants from a name it guessed.
             return {"error": f"no such skill: {name!r}"}
+        # G-97: a skill whose model or data licence restricts commercial use
+        # carries a notice, and is refused under a commercial use intent until
+        # someone confirms a licence for it (Settings -> Licensing).
+        licence = self._licence_gate(skill)
+        if licence and "error" in licence:
+            return {"error": licence["error"]}
         try:
             content = (skill.root / "SKILL.md").read_text("utf-8")
         except Exception:  # noqa: BLE001 - loader doc is the compatibility fallback
@@ -172,7 +178,22 @@ class SkillService:
         if network is not None:
             payload["capabilities"] = network.public_dict()
             payload["network_manifest_digest"] = network.digest
+        if licence:
+            payload["license_notice"] = licence["license_notice"]
         return payload
+
+    def _licence_gate(self, skill: Any) -> dict | None:
+        from openai4s import licensing
+        from openai4s.store import get_store
+
+        root = getattr(skill, "root", None)
+        if root is None:
+            return None
+        try:
+            store = get_store(self.cfg.db_path)
+        except Exception:  # noqa: BLE001 - no store: no recorded intent either
+            return None
+        return licensing.gate(store, str(skill.name), root)
 
     def search(self, spec: dict) -> list:
         self.loader.discover()

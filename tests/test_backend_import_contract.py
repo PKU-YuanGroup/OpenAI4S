@@ -93,6 +93,12 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # alternative was `host/endpoints.py` reaching for `_guard_url`
             # across a package boundary, which this test refused.
             "guard_url",
+            # G-94: the Host adds a key saved on Settings -> Credentials to a
+            # fetch addressed to exactly that key's API host, per redirect hop,
+            # inside `_open_guarded_response`. The context manager is how the
+            # dispatcher says which keys apply without the key ever being a
+            # `web_fetch` argument a cell could see or pass.
+            "bound_headers",
             "network_allowed",
             # Shared transfer preflight and cancellation are consumed by both
             # the URL downloader and the exact dataset importer.

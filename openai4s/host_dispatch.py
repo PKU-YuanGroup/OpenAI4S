@@ -2617,8 +2617,14 @@ class HostDispatcher:
             )
 
     def _fetch_web(self, url: str, **options: Any) -> dict[str, Any]:
-        from openai4s import webtools
+        from openai4s import credentials_inventory, webtools
 
+        # G-94: a key saved on the Credentials page for exactly this API host
+        # is added by the daemon, never handed to the kernel or the model.
+        bound = credentials_inventory.headers_for_fetch(self.store, url)
+        if bound:
+            with webtools.bound_headers(bound):
+                return webtools.web_fetch(url, **options)
         if (
             self._ollama_web_service.configured()
             and options.get("fmt", "markdown") in ("markdown", "text")

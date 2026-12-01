@@ -43,6 +43,9 @@ import { NestedEditor } from "./NestedEditor";
 import { ExperimentsTab } from "./ExperimentsTab";
 import { DiagnosticsTab } from "./DiagnosticsTab";
 import { StorageTab } from "./StorageTab";
+import { UsageTab } from "./UsageTab";
+import { CredentialsTab } from "./CredentialsTab";
+import { LicensingTab } from "./LicensingTab";
 import { UpdateCheck } from "./UpdateCheck";
 import { SettingsNav, settingsMaximized } from "./SettingsNav";
 import { a11yT } from "../../features/chrome/a11y-copy";
@@ -80,8 +83,14 @@ function ActiveTab() {
       return <MemoryTab />;
     case "models":
       return <ModelsTab />;
+    case "usage":
+      return <UsageTab />;
+    case "credentials":
+      return <CredentialsTab />;
     case "storage":
       return <StorageTab />;
+    case "licensing":
+      return <LicensingTab />;
     case "experiments":
       return (
         <Settled>

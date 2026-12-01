@@ -19,7 +19,10 @@ export const CUST_TABS = [
   "network",
   "memory",
   "models",
+  "usage",
+  "credentials",
   "storage",
+  "licensing",
   "experiments",
   "diagnostics",
 ] as const;
@@ -40,6 +43,9 @@ export const CUST_TAB_I18N: Record<CustTab, string> = {
   network: "cust.network.title",
   memory: "cust.memory.title",
   models: "cust.tab.models",
+  usage: "cust.tab.usage",
+  credentials: "cust.tab.credentials",
+  licensing: "cust.tab.licensing",
   storage: "cust.tab.storage",
   experiments: "cust.tab.experiments",
   diagnostics: "cust.tab.diagnostics",
@@ -47,8 +53,8 @@ export const CUST_TAB_I18N: Record<CustTab, string> = {
 
 /** The tab names the generated dictionaries do not carry. */
 const tabT = copyLookup({
-  zh: { "cust.tab.experiments": "实验功能", "cust.tab.diagnostics": "诊断与更新", "cust.tab.storage": "存储" },
-  en: { "cust.tab.experiments": "Experimental", "cust.tab.diagnostics": "Diagnostics", "cust.tab.storage": "Storage" },
+  zh: { "cust.tab.experiments": "实验功能", "cust.tab.diagnostics": "诊断与更新", "cust.tab.storage": "存储", "cust.tab.usage": "用量", "cust.tab.credentials": "凭据", "cust.tab.licensing": "许可" },
+  en: { "cust.tab.experiments": "Experimental", "cust.tab.diagnostics": "Diagnostics", "cust.tab.storage": "Storage", "cust.tab.usage": "Usage", "cust.tab.credentials": "Credentials", "cust.tab.licensing": "Licensing" },
 });
 
 /** A tab's name in the interface language. */
@@ -57,7 +63,12 @@ export function custTabLabel(tab: CustTab): string {
 }
 
 /** Pages about running this server: an admin's (or a single user's), not a team member's. */
-export const OPERATOR_TABS: ReadonlySet<CustTab> = new Set<CustTab>(["storage", "experiments", "diagnostics"]);
+export const OPERATOR_TABS: ReadonlySet<CustTab> = new Set<CustTab>([
+  "credentials",
+  "storage",
+  "experiments",
+  "diagnostics",
+]);
 
 const TAB_SET: ReadonlySet<string> = new Set(CUST_TABS);
 

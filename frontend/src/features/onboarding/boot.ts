@@ -1,5 +1,6 @@
 import { fetchOnboarding } from "./api";
 import { clearResumeMarker, readResumeMarker, resolveResume } from "./machine";
+import { researchProfile } from "./profile";
 import type { OnboardingStatus } from "./status";
 
 export type WindowBag = Record<string, unknown>;
@@ -37,6 +38,9 @@ export async function startOnboarding(
     await mount();
     return;
   }
+  // G-30: the reader's "about your work" answers order the examples and
+  // starter prompts; the read that decides the wizard already carries them.
+  researchProfile.value = status.research_profile;
   if (wizardWanted(status)) {
     await mount();
     return;

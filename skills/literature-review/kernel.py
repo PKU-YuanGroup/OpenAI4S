@@ -122,6 +122,68 @@ def quote_doi_path(doi: str) -> str:
     )
 
 
+#: G-95: publisher text-and-data-mining APIs, by DOI prefix. The user saves a
+#: key on Settings -> Credentials; OpenAI4S adds it to the request itself, so
+#: this code never sees it.
+_PUBLISHER_TDM = (
+    (
+        "elsevier",
+        ("10.1016/",),
+        "https://api.elsevier.com/content/article/doi/{doi}?httpAccept=text/plain",
+    ),
+    (
+        "wiley",
+        ("10.1002/", "10.1111/"),
+        "https://api.wiley.com/onlinelibrary/tdm/v1/articles/{doi}",
+    ),
+)
+
+
+def publisher_fulltext_url(doi: str) -> tuple[str, str] | None:
+    """(publisher, TDM API URL) for a DOI an Elsevier or Wiley key can read, else None."""
+    clean = doi.strip().removeprefix("https://doi.org/").lower()
+    for publisher, prefixes, template in _PUBLISHER_TDM:
+        if clean.startswith(prefixes):
+            return publisher, template.format(doi=quote_doi_path(clean))
+    return None
+
+
+def fetch_publisher_fulltext(doi: str, timeout: float = 30) -> dict:
+    """Full text through the publisher's TDM API, when the user saved its key.
+
+    Returns ``{"ok": True, "publisher", "text"}`` or ``{"ok": False,
+    "publisher", "reason"}``. A refusal (no key saved, or the key does not
+    cover the article) is reported as such; never a guessed text."""
+    target = publisher_fulltext_url(doi)
+    if target is None:
+        return {
+            "ok": False,
+            "publisher": None,
+            "reason": "no publisher API for this DOI",
+        }
+    publisher, url = target
+    try:
+        response = lr_sdk().web_fetch(
+            url, format="text", timeout=timeout, max_chars=LITREV_MAX_CHARS
+        )
+    except Exception as exc:  # the Host's soft errors arrive as RuntimeError
+        return {
+            "ok": False,
+            "publisher": publisher,
+            "reason": f"{type(exc).__name__}: {exc}",
+        }
+    if response.get("error"):
+        return {"ok": False, "publisher": publisher, "reason": str(response["error"])}
+    text = str(response.get("content") or "")
+    if not text.strip():
+        return {
+            "ok": False,
+            "publisher": publisher,
+            "reason": "the publisher returned no text",
+        }
+    return {"ok": True, "publisher": publisher, "text": text}
+
+
 def crossref_year(m: dict) -> int | None:
     """Safely extract the publication year from a CrossRef `message` record."""
     dp = (m.get("published") or {}).get("date-parts") or [[None]]

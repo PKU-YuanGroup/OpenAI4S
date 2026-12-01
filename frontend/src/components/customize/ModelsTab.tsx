@@ -31,6 +31,8 @@ import { ot } from "../../features/onboarding/copy";
 import { CapabilityBadges } from "../onboarding/CapabilityBadges";
 import { useAlive } from "./use-timer-lease";
 import { useTabRead } from "./hooks";
+import { ModelPrices } from "./ModelPrices";
+import { CredentialsLink } from "./CredentialsTab";
 import { Empty, Hdr, IconGhost, Note, Pill, Subhead } from "./ui";
 import { VolcenginePanel } from "./vendors/volcengine";
 
@@ -231,6 +233,7 @@ export function ModelsTab() {
   return (
     <div>
       <Hdr title={t("cust.tab.models")} sub={t("cust.models.subtitle2")} />
+      <CredentialsLink />
       {readOnly ? (
         <div data-admin-only="">
           <Note>{roleT("role.models.member")}</Note>
@@ -436,6 +439,8 @@ export function ModelsTab() {
       </div>
       </>
       )}
+      {/* G-129: prices for the Usage page's estimate (an admin's in team mode). */}
+      {readOnly ? null : <ModelPrices />}
     </div>
   );
 }

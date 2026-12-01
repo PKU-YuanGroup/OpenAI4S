@@ -23,6 +23,7 @@ OpenAI4S 有两个嵌套循环。[`agent/`](./agent/) 里的外层循环在每�
 | [`bash_capability.py`](./bash_capability.py) | 保存语言无关的版本标记和命令摘要，短时、一次性的 shell capability 靠它们完成绑定。 |
 | [`capabilities.py`](./capabilities.py) | 通过仓储接口判定某个 capability 或 specialist profile 在给定作用域下是否启用。 |
 | [`config.py`](./config.py) | 零依赖加载 `.env`，并定义 `LLMConfig`、`SecurityConfig`、`ShareConfig` 和全局 `Config` 数据类。只有 LLM 的 key、base URL 和 model id 走分层解析：先按供应商的变量，再看通用的 `OPENAI4S_LLM_*`，再退到供应商的内置默认值；key 还会最后兜底到该供应商惯用的变量（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 等）。其余字段各按自己的默认值来：端口和回合上限读一个环境变量，读不到就用字面默认值；`data_dir` 和 `skills_dir` 退回算出来的路径（`~/.openai4s` 和仓库里的 `skills/`）；`egress_allowlist` 根本不读环境变量，它直接复制自 `egress.EGRESS_GROUPS`。`ensure_dirs()` 还会把数据目录以及它创建的每个子目录收紧成仅属主可访问：那里放着凭据数据库、artifact 和日志，而按进程 umask 创建的话，本机每个账号都读得到。 |
+| [`credentials_inventory.py`](./credentials_inventory.py) | G-94：这台安装保存的所有凭据的统一列表（模型 key 和配置档、搜索 key、连接器环境变量、BYOC 计算密钥、对象存储、判定服务 key）及各自的管理位置——只有名称和状态，从不包含值——以及凭据页自己经由 SecretBroker（scope `credentials`）保存的条目：GitHub 令牌、Semantic Scholar key、自定义条目。`bound_headers` / `headers_for_fetch` 只在 HTTPS 请求发往对应的那个 API 主机时，才让守护进程带上已保存的 key。 |
 | [`datapro.py`](./datapro.py) | 唯一受管的火山方舟 DataPro connector：固定且公开的 transport 元数据、只经 SecretBroker 解析的 Agent Plan Key（只在 Ark 活跃时复用其 key）、严格的 `structuredContent.code` 判定、凭据脱敏，以及供网页与 Agent 共用的查询结果 Artifact payload。 |
 | [`doubao_search.py`](./doubao_search.py) | 固定、纯标准库的豆包搜索客户端。每次有界 POST 前才从当前 Store 解析共用 Agent Plan Key，拒绝重定向、清除上游反射的凭据，并把经过验证的 `Result.WebResults` 归一成现有 `web_search` 工具的结果。 |
 | [`ollama_web.py`](./ollama_web.py) | 通过固定云端接口提供 Ollama 网页搜索和抓取，限制响应大小、校验凭据作用域、清除反射密钥，并遵守现有网络控制。 |
@@ -33,10 +34,14 @@ OpenAI4S 有两个嵌套循环。[`agent/`](./agent/) 里的外层循环在每�
 | [`host_dispatch.py`](./host_dispatch.py) | 内核 `host_call` RPC 的兼容与组合 facade。一次调用要先过权限、审批、审计、回放、筛查和步骤事件策略，才会落到具体的 Host 服务上。 |
 | [`http_deadline.py`](./http_deadline.py) | 鉴权 HTTP exchange 共用的纯标准库绝对截止机制。定制 HTTP(S) connection 只把当前 live socket 交给短时 watchdog，使 TCP connect、proxy CONNECT、TLS、响应状态/Header 与 body 读取共用一份墙钟预算；每条退出路径都会取消并 join timer。系统 DNS 解析仍是明确记录的标准库不可取消边界。 |
 | [`jobs.py`](./jobs.py) | 在本进程内运行后台计算任务，限制同时活跃的任务数，并按字节、在二进制读取上限制输出缓冲——按字符设上限、又读的是文本管道，那道上限只在 `readline` 已经把任务在下一个换行符之前打印的全部内容分配出来*之后*才做裁剪。终态由唯一一处判定，且判定之后不再被覆盖；停止一个任务走的是与内核 shell 执行器同一套进程组逻辑，因为真正要紧的场景恰恰是 shell 退出了、它拉起的活儿没退。注册表在内存里，但每个任务还会在数据目录下留下一份原子写入的回执：以前重启一次，一个跑了四小时的任务就直接从 Jobs 面板上消失，所以现在未完成的任务会以终态 `abandoned` 被重新收编——不复活，也刻意既不叫 `failed`（那是在指责命令本身）也不叫 `cancelled`（那是在声称有人想停它）。 |
+| [`licensing.py`](./licensing.py) | G-97：用途（`use_intent`：非商用、商用或未设置）；在 SKILL.md 中声明 `commercial_use: restricted` 的技能（加载时附带提示；用途为商用时，未确认许可前拒绝加载，`licensing_confirmed_skills`）；以及从随附内容读取的第三方许可（内置的网页组件、前端运行时依赖、内置技能的 LICENSE / UPSTREAM.json 和 bioSkills 的 MANIFEST.json）。 |
+| [`literature_access.py`](./literature_access.py) | G-95：图书馆（EZproxy 类）代理前缀，作为经过校验的普通设置保存，只用来给用户提供经图书馆打开的链接；以及 `prompt_line`：告诉智能体保存了哪些出版商文本挖掘 key（Elsevier、Wiley；从不包含 key 本身）以及如何通过代理给出链接。key 本身是 `credentials_inventory` 的预设条目，只由守护进程发送给出版商的 TDM API 主机。 |
 | [`mcp_client.py`](./mcp_client.py) | 纯标准库 MCP 客户端 facade 与进程级 manager。stdio JSON-RPC 仍是默认 transport；显式的受管 connector 可以分派到 Streamable HTTP sibling。连接覆盖工具、资源与 prompt，带绝对截止时间并按 connector id 单飞构建。服务器发起的 sampling 仍不在范围内。 |
 | [`mcp_http.py`](./mcp_http.py) | 纯标准库 MCP Streamable HTTP transport：独立 JSON-RPC POST、JSON/SSE 响应、协商后的 session 与协议版本、有界响应体、网络策略/SSRF 检查，并拒绝重定向以免鉴权 Header 被带往另一 origin。 |
 | [`parallel_search.py`](./parallel_search.py) | 可选启用、免 key 的 Parallel 搜索，经受策略防护的纯标准库 MCP 客户端发出；来源摘录作为网页搜索摘要返回。 |
 | [`mcp_protocol.py`](./mcp_protocol.py) | stdio 与 Streamable HTTP 客户端共用的 MCP 响应大小边界和带类型 transport 错误。 |
+| [`onboarding_profile.py`](./onboarding_profile.py) | G-30：首次设置里可选的「关于你的研究」三个回答（研究领域、常用数据、回答语言），都取自固定词表。按人保存在设置存储里（`research_profile`，团队模式下为 `research_profile:<用户 id>`）；单用户安装时还保存为一条标为用户本人所写的记忆（`source="user"`，分块 `profile`，全局范围），新回答会替换它，全部清空时删除它。不会发送到其他任何地方。 |
+| [`usage_prices.py`](./usage_prices.py) | G-129：用户按模型填写的价格（`model_prices` 设置：一种货币，每百万新输入 / 缓存输入 / 输出 token 的价格；缓存输入可不填，此时按新输入计价）的校验，以及「用量」页估算使用的 `call_cost`。不内置任何价格表。 |
 | [`onboarding.py`](./onboarding.py) | 无界面 CLI 以及 `GET/POST /api/v1/onboarding` 使用的首次模型/供应商配置，做成一个小服务是为了可测试。API key 一律经 secret broker 读写，绝不落成普通设置行：迁移之后那一行存的是一个引用，而无论 keychain 里那个值还在不在，引用本身都是 truthy——直接读原始值的话，一个已被手动吊销的 key 依然会被报成「已配置」。Web 投影脱敏且零出站。 |
 | [`permissions.py`](./permissions.py) | 进程级的权限 broker。它解析 allow/deny/ask 规则；需要用户拍板时，持久化一条审批请求并阻塞当前回合，同时处理取消与超时。无人值守的执行默认失败即拒绝，也仅仅是默认：运维把 `OPENAI4S_UNATTENDED_APPROVAL` 设成 `allow`，就等于主动选择了失败即放行，此后每一条无人应答的审批都会被放过。 |
 | [`pkgscan.py`](./pkgscan.py) | 扫描 Python、conda 和 R 环境里包的可用性并做名称归一化，全程不把这些包导入核心。 |

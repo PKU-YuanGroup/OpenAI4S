@@ -35,6 +35,7 @@ import { EnvironmentCard } from "../onboarding/ReadinessPanel";
 import { ProvisionPanel } from "../onboarding/ProvisionPanel";
 import { ot } from "../../features/onboarding/copy";
 import { ActionStatus, CustRow, Hdr, InfoRow, type ActionNote } from "./ui";
+import { CredentialsLink } from "./CredentialsTab";
 import { ProviderCredentials } from "./ProviderCredentials";
 import { ClusterProfilesForm } from "./ClusterProfilesForm";
 import { LearnMore } from "./NetworkSettings";
@@ -360,6 +361,7 @@ export function ComputeTab() {
   return (
     <div>
       <Hdr title={t("cust.compute.title")} sub={t("cust.compute.desc")} />
+      <CredentialsLink />
       {readiness && readiness.enabled ? (
         <EnvironmentCard
           readiness={readiness}

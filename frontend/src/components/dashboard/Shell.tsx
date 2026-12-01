@@ -3,7 +3,7 @@ import { HistoryLoadStatus } from "../../features/messages/components";
 import { finishArtifactsBoot } from "../../features/artifacts/boot";
 import { bindWorkbench } from "../../features/sessions/boot";
 import { routesToWorkspace } from "../../features/sessions/dom";
-import { projectFilesCopy } from "../../features/sessions/copy";
+import { projectFilesCopy, projectInstructionsCopy } from "../../features/sessions/copy";
 import { browseTypedProjectFolder } from "../../features/sessions/projects";
 import { callLane } from "../../features/send/host";
 import { TeamChip } from "../../features/chrome/team-chip";
@@ -569,13 +569,14 @@ export function Shell() {
               data-i18n-ph="projModal.desc.placeholder"
               placeholder="Shown in the project list"
             />
-            <label data-i18n="projModal.ctx.label">Agent Context</label>
+            <label for="pm-ctx">{projectInstructionsCopy("label")}</label>
             <textarea
               id="pm-ctx"
               rows={3}
-              data-i18n-ph="projModal.ctx.placeholder"
-              placeholder="Included in every agent's prompt for this project"
+              placeholder={projectInstructionsCopy("placeholder")}
+              aria-describedby="pm-ctx-help"
             />
+            <p id="pm-ctx-help" class="project-folder-note">{projectInstructionsCopy("note")}</p>
             <p id="pm-error" class="project-folder-error hidden" role="alert" />
             <div class="form-actions">
               <button id="pm-delete" class="outline-btn danger hidden" data-i18n="common.delete" type="button">

@@ -120,13 +120,16 @@ from openai4s.server import (
     connector_catalog,
     connector_routes,
     contract,
+    credentials_routes,
     diagnostics_routes,
     env_provision_routes,
+    example_routes,
     example_session,
     file_routes,
     governance_routes,
     kernel_monitor_routes,
     kernel_routes,
+    licensing_routes,
     local_auth,
     memory_routes,
     mhs_lab_routes,
@@ -149,6 +152,7 @@ from openai4s.server import (
     team_policy,
     team_routes,
     update_routes,
+    usage_routes,
     ws_frames,
 )
 from openai4s.server.action_timeline import ActionTimelineService
@@ -6406,6 +6410,15 @@ class SessionRunner:
         proj = self.store.get_project(st.project_id) if st.project_id else None
         if proj and (proj.get("context") or "").strip():
             ctx += "\n\nProject context:\n" + proj["context"].strip()
+        # G-95: literature access the user set up (named, never a key).
+        try:
+            from openai4s import literature_access as _literature
+
+            literature_line = _literature.prompt_line(self.store)
+            if literature_line:
+                ctx += "\n\n" + literature_line
+        except Exception:  # noqa: BLE001 - context is best-effort here
+            pass
         skills = self._skills_for(st)
         sctx = _maybe_call(getattr(skills, "system_context", ""))
         if sctx:
@@ -18140,6 +18153,15 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             if diagnostics_routes.handle(self, method, sub, cfg=cfg):
                 return
+            # G-128: the personal Usage page.
+            if usage_routes.handle(self, method, sub, q, store=store):
+                return
+            # G-94: one list of the stored credentials.
+            if credentials_routes.handle(self, method, sub, store=store, cfg=cfg):
+                return
+            # G-97: use intent, licence-restricted skills, third-party notices.
+            if licensing_routes.handle(self, method, sub, store=store, cfg=cfg):
+                return
             # One-click managed Python/R environments (G-16).
             if env_provision_routes.handle(self, method, sub, q, store=store, cfg=cfg):
                 return
@@ -18679,6 +18701,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
 
             # ---- projects ----
+            # G-29: example sessions from other fields (offline, no model call).
+            if example_routes.handle(self, method, sub, runner=runner, cfg=cfg):
+                return
             if sub == "/example/session" and method in ("GET", "POST"):
                 # The example analysis, on demand. It used to run itself on
                 # first boot; see `_demo_seed_enabled` for why that was wrong.
