@@ -569,8 +569,12 @@ Host-RPC limitations.
 
 Every subcommand, in the order a new installation meets them. `openai4s
 <command> --help` has the details. In a checkout set up by `./setup.sh` the
-command lives in `.venv/bin`, which is not on `PATH`: run it as `uv run
-openai4s …` from that folder, or `source .venv/bin/activate` first.
+command lives in `.venv/bin`; setup.sh links it into `~/.local/bin` when
+nothing is there yet (or only a link an earlier run made), so any terminal
+with `~/.local/bin` on `PATH` finds it. It never overwrites another file
+there: it prints the `export PATH=…` line to use instead, and `--no-link`
+skips the link. Without it, run `uv run openai4s …` from that folder, or
+`source .venv/bin/activate` first.
 
 ```bash
 # get started

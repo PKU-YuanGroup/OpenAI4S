@@ -13,13 +13,18 @@ Usage: ./setup.sh [OPTION]
   (no option)              install the lightweight control .venv
   --with-kernel-envs       also create the standard Python + R Conda envs
   --update-kernel-envs     create or update the standard Python + R Conda envs
+  --no-link                do not link `openai4s` into ~/.local/bin
   -h, --help               show this help
 
 The kernel-env options require micromamba, mamba, or conda on PATH.
+By default the `openai4s` command is linked into ~/.local/bin so a new
+terminal finds it; an existing file there that is not such a link is left
+alone, and the one-line command to use instead is printed.
 EOF
 }
 
 kernel_envs_mode="none"
+link_cli="yes"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --with-kernel-envs)
@@ -27,6 +32,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     --update-kernel-envs)
       kernel_envs_mode="update"
+      ;;
+    --no-link)
+      link_cli="no"
       ;;
     -h|--help)
       usage
@@ -86,7 +94,51 @@ if [ "$kernel_envs_mode" != "none" ]; then
   fi
 fi
 
+# 5) put `openai4s` on PATH (G-15). The CLI lives in .venv/bin, which a new
+#    terminal does not have on PATH, so link it into ~/.local/bin -- but only
+#    where nothing is, or where a link this script made before is (one whose
+#    target is some checkout's .venv/bin/openai4s). A foreign file is never
+#    touched; the one-line alternative is printed instead. POSIX sh only.
+cli_target="$PWD/.venv/bin/openai4s"
+link_dir="${HOME:-}/.local/bin"
+link_path="$link_dir/openai4s"
+on_path="no"
+linked="no"
+if [ "$link_cli" = "yes" ] && [ -n "${HOME:-}" ] && [ -x "$cli_target" ]; then
+  ours="no"
+  if [ -L "$link_path" ]; then
+    case "$(readlink "$link_path")" in
+      */.venv/bin/openai4s) ours="yes" ;;
+    esac
+  elif [ ! -e "$link_path" ]; then
+    ours="yes"
+  fi
+  if [ "$ours" = "yes" ]; then
+    if mkdir -p "$link_dir" && ln -sfn "$cli_target" "$link_path"; then
+      linked="yes"
+      echo "· linked $link_path -> $cli_target"
+    else
+      echo "warn: could not link $link_path; run \`uv run openai4s <command>\` from this folder" >&2
+    fi
+  else
+    echo "· $link_path already exists and was not made by this script; left alone."
+    echo "  to run \`openai4s\` from any terminal, add this to your shell profile:"
+    echo "    export PATH=\"$PWD/.venv/bin:\$PATH\""
+  fi
+  case ":${PATH:-}:" in
+    *":$link_dir:"*) on_path="yes" ;;
+  esac
+fi
+
 echo "· setup complete — launch with ./start.sh"
-# The CLI lives in .venv/bin, which a new terminal does not have on PATH.
-echo "  other commands: \`uv run openai4s <command>\` from this folder, or"
-echo "  \`source .venv/bin/activate\` once per terminal and then \`openai4s <command>\`"
+if [ "$linked" = "yes" ] && [ "$on_path" = "yes" ]; then
+  echo "  other commands: \`openai4s <command>\` from any terminal"
+elif [ "$linked" = "yes" ]; then
+  # Linked, but ~/.local/bin is not on this shell's PATH (common on macOS).
+  echo "  other commands: \`openai4s <command>\` once ~/.local/bin is on PATH:"
+  echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
+  echo "  until then: \`uv run openai4s <command>\` from this folder"
+else
+  echo "  other commands: \`uv run openai4s <command>\` from this folder, or"
+  echo "  \`source .venv/bin/activate\` once per terminal and then \`openai4s <command>\`"
+fi
