@@ -226,6 +226,8 @@ const COPY: CopyTable = {
     "files.view.label": "布局",
     "files.view.grid": "网格",
     "files.view.list": "列表",
+    // G-113: file tabs reorder.
+    "tab.reorder.hint": "拖动，或按 Ctrl+Shift+← / → 移动这个标签页",
   },
   en: {
     "artifact.invalidMetadata": "The response does not contain valid artifact metadata. Export stopped.",
@@ -442,6 +444,7 @@ const COPY: CopyTable = {
     "files.view.label": "Layout",
     "files.view.grid": "Grid",
     "files.view.list": "List",
+    "tab.reorder.hint": "Drag, or press Ctrl+Shift+← / →, to move this tab",
   },
 };
 

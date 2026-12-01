@@ -21,6 +21,7 @@ import { loadArtifacts, loadProjectArtifacts } from "./load";
 import { answerVersionNote, filesIndexError, filesIndexItems, filesView, viewerVersionState } from "./state";
 import { abortPreviewReads } from "./api";
 import { pruneThumbReads, tileThumb } from "./thumbs";
+import { bindFileTab, setTabStripRepaint } from "./tab-order";
 import type { ArtifactDeepLink, ArtifactRow, VersionResolve } from "./types";
 
 export function addOpenTab(a: ArtifactRow): void {
@@ -107,7 +108,7 @@ export function renderDockTabs(): void {
   ((openTabs.value as ArtifactRow[]) || []).forEach((a) => {
     const named = dockTabLabel(a);
     const tab = tabBtn("div", artIcon(a), named.label);
-    tab.title = named.title;
+    tab.title = named.title + "\n" + filesT("tab.reorder.hint");
     if (activeTab.value === artifactTabKey(a)) tab.classList.add("active");
     const close = el("span", "t-close");
     close.innerHTML = icon("x", 14);
@@ -117,11 +118,14 @@ export function renderDockTabs(): void {
       closeTab(artifactTabKey(a));
     };
     tab.appendChild(close);
-    tab.onclick = () => {
+    const open = () => {
       dockArtifact.value = a;
       provMode.value = false;
       setActiveTab(artifactTabKey(a));
     };
+    tab.onclick = open;
+    // G-113: focusable, opens on Enter/Space, reorders by drag or Ctrl+Shift+←/→.
+    bindFileTab(tab, a, open);
     fileTabs.push(tab);
   });
   const notebook = tabBtn("button", "notebook", "Notebook");
@@ -172,6 +176,8 @@ export function renderDockTabs(): void {
     (active as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 }
+
+setTabStripRepaint(() => renderDockTabs());
 
 /** The Files tab joins the strip the first time the Files pane is shown. */
 let filesTabShown = false;

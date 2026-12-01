@@ -427,7 +427,9 @@ The Viewer menu's **Show in conversation** scrolls the transcript to the step
 that produced the shown version (opening its step group), or to the answer that
 links a file no Cell wrote; a file of another session opens that session first.
 Clicking a file name in an answer opens it in the panel and also scrolls to the
-step that produced it.
+step that produced it. Open file tabs in the right panel reorder by dragging one
+onto another, or with Ctrl+Shift+← / → (on the focused tab, or on the active
+file tab while focus is outside a text field); the fixed tabs keep their places.
 
 Files 可组合文件名、按人能读懂的类型（表格、图片、报告与文档、代码、结构与序列、其他；前端与
 `GET .../artifact-index?kind=` 用同一张表）及上传/生成来源筛选。卡片、显示数量、空状态和
@@ -442,3 +444,4 @@ Files 可组合文件名、按人能读懂的类型（表格、图片、报告�
 上一会话的迟到响应和产物事件不能覆盖当前卡片。
 查看器菜单的「在对话中定位」会把对话滚动到生成当前版本的步骤（并展开它所在的步骤组）；没有单元写过的文件则定位到链接它的回答；其他会话的文件会先打开那个会话。
 点击回答里的文件名会在右侧打开文件，同时滚动到生成它的步骤。
+右侧打开的文件标签页可以拖到另一个标签页上重排，或按 Ctrl+Shift+← / →（在获得焦点的标签页上；焦点不在文本框时也作用于当前文件标签页）；固定标签页位置不变。
