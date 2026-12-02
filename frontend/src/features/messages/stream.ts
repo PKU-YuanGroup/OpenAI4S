@@ -23,6 +23,7 @@ import {
   type MdCutState,
 } from "./cut";
 import { toolMetaLabel, type StreamingPreHandle } from "./delta";
+import { labelCardKernel } from "./cellBody";
 import { buildActivityCard, cellCardOnScreen, markKernelRestarted, resetActivityCard } from "./cellCard";
 import { foldCellNote } from "./cellNote";
 import { noteProse } from "./stepGroup";
@@ -338,6 +339,8 @@ export function feed(
       // analysis · cell 2" in English above the code (CHAT-6).
       // Not a success check until the cell says so (cardState.ts).
       if (!suba) markCardRunning(card, event);
+      // H-35: the code block's header names the language and environment.
+      if (!suba && event) labelCardKernel(card, event.language, event.kernel_id);
       // H-3: the server compared this Cell's kernel with the previous one.
       if (!suba && event && event.kernel_restarted === true) markKernelRestarted(card);
       if (!stored || !adoptIntoLiveStream(card)) {

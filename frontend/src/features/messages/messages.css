@@ -417,13 +417,141 @@
 /* G-58: the running cell's last lines of output, without opening its card
    (cardState.ts `showLiveTail`). The column is bottom-aligned, so what does
    not fit is clipped at the top and the newest line stays in view. */
-.activity.live-tail:not(.open) pre {
+.activity.live-tail:not(.open) > .a-body {
+  display: block;
+}
+
+.activity.live-tail:not(.open) > .a-body > .a-code,
+.activity.live-tail:not(.open) .a-output > .a-out-head {
+  display: none;
+}
+
+.activity.live-tail:not(.open) .a-output > pre.a-out {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   line-height: 1.5;
   max-height: 6em;
   overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/*
+ * H-35: an opened cell card's code and output, two blocks (cellBody.ts). The
+ * code block's header names the language and environment and has a Copy
+ * button; the numbers are a separate column that is never selected, and the
+ * code does not wrap, so each number stays on its line (a long line scrolls).
+ */
+.activity > .a-body {
+  display: none;
+  min-width: 0;
+  margin: 2px 6px 8px 30px;
+}
+
+.activity.open > .a-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.activity > .a-body > [hidden] {
+  display: none;
+}
+
+.activity .a-code .oc-head {
+  min-height: 0;
+  padding: 4px 6px 4px 12px;
+}
+
+.activity .a-code .a-copy {
+  padding: 2px 8px;
+  border: 0.5px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-000);
+  color: var(--text-300);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.activity .a-code .a-copy:hover {
+  color: var(--text-100);
+}
+
+.activity .a-code .a-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.activity .a-code .a-lines {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.activity .a-code .a-lines > .a-gutter,
+.activity .a-code .a-lines > pre.a-src {
+  margin: 0;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.activity .a-code .a-lines > .a-gutter {
+  padding-left: 10px;
+  padding-right: 8px;
+  border-right: 0.5px solid var(--border);
+  color: var(--text-400);
+  text-align: right;
+  white-space: pre;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.activity .a-code .a-lines > pre.a-src {
+  display: block;
+  max-height: none;
+  overflow-x: auto;
+  padding-left: 10px;
+  padding-right: 10px;
+  color: var(--text-200);
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.activity .a-output > .a-out-head {
+  margin: 0 0 4px;
+  color: var(--text-400);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.activity .a-output > pre.a-out {
+  display: block;
+  max-height: 280px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 0.5px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-100);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 560px) {
+  .activity > .a-body {
+    margin-inline-start: 8px;
+  }
 }
 
 /*

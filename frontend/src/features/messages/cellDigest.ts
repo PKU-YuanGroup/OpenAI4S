@@ -14,7 +14,6 @@
  */
 
 import { LIVE_OUTPUT_TRUNCATION } from "../stream/cap";
-import { OUTPUT_DIVIDER } from "./delta";
 import { el } from "./dom";
 
 /** About 60 characters, the ellipsis included. */
@@ -84,10 +83,8 @@ export function paintDigest(card: HTMLElement, full: string): void {
  * carries no `stdout` of its own (an older server) still lets the head digest.
  */
 export function streamedOutput(card: HTMLElement): string {
-  const text = String(card.querySelector("pre")?.textContent || "");
-  const divider = "\n" + OUTPUT_DIVIDER + "\n";
-  const at = text.indexOf(divider);
-  return at < 0 ? "" : text.slice(at + divider.length);
+  // H-35: the output has its own block (`cellBody.ts`).
+  return String(card.querySelector("pre.a-out")?.textContent || "");
 }
 
 /** The digest a settled card's cell earns, painted; a card still running gets none. */

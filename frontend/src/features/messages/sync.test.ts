@@ -1236,9 +1236,9 @@ describe("a turn's code cells, live and reopened", () => {
     expect(messages().querySelectorAll(".activity")).toHaveLength(1);
     expect(transcriptShape()).toEqual(["msg user", "turn:process(open),md,activity ok,md"]);
     // The title is on the head, not echoed as the body's first line (CHAT-6).
-    expect(messages().querySelector(".activity pre")?.textContent).toBe(
-      CODE_1 + "\n----- output -----\nrow 0\nrow 1\nrow 2\n",
-    );
+    // H-35: the code and the output are two blocks, without the divider.
+    expect(messages().querySelector(".activity pre.a-src")?.textContent).toBe(CODE_1);
+    expect(messages().querySelector(".activity pre.a-out")?.textContent).toBe("row 0\nrow 1\nrow 2\n");
   });
 
   it("keeps a recorded Cell's duration when the replay streams into its reopened card (NB-4)", async () => {
