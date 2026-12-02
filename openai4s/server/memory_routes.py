@@ -13,6 +13,22 @@
   ``400 memory_clear_unconfirmed`` and nothing is deleted -- the page's
   in-page confirmation step sends it.
 
+H-40: automatic capture proposes; a person decides.
+
+* ``GET /memory/pending?project_id=[&frame_id=]``: what capture proposed and
+  nobody has decided -- ``{"project_id", "pending": [...], "held": [...]}``.
+  Each row is a memory row plus ``status`` and ``sessions`` (how many
+  independent sessions proposed it). ``held`` rows are claims about the person
+  still waiting for a second session (H-42). ``frame_id`` keeps what that one
+  session proposed (the "remembered ..." line under an answer).
+* ``POST /memory/{id}/confirm?project_id=``: the row becomes ``confirmed`` and
+  is in effect from the next prompt on; answers the row.
+* ``POST /memory/{id}/dismiss?project_id=``: the row becomes ``dismissed``:
+  hidden everywhere and never proposed again; answers ``{"ok", "memory_id",
+  "status"}``.
+  Both answer ``404 memory_not_found`` outside the scope and
+  ``409 memory_not_pending`` for a row that is not awaiting review.
+
 Scopes go through the same team-mode guard as the other memory routes. The
 gateway calls this module ahead of its ``/memory/{id}`` handlers.
 """
@@ -25,6 +41,7 @@ from typing import Any
 from openai4s import memory_prefs
 from openai4s.server import contract
 from openai4s.server.errors import GatewayError
+from openai4s.storage.memories import CONFIRMED, DISMISSED, MemoryLimitError
 
 _AUTO_GET = contract.RouteSpec("memory.auto.get", "GET", r"/memory/auto", mutates=False)
 _AUTO_PUT = contract.RouteSpec("memory.auto.put", "PUT", r"/memory/auto", mutates=True)
@@ -32,8 +49,22 @@ _SEARCH = contract.RouteSpec(
     "memory.search.get", "GET", r"/memory/search", mutates=False
 )
 _CLEAR = contract.RouteSpec("memory.clear.post", "POST", r"/memory/clear", mutates=True)
+_PENDING = contract.RouteSpec(
+    "memory.pending.get", "GET", r"/memory/pending", mutates=False
+)
+_CONFIRM = contract.RouteSpec(
+    "memory.confirm.post", "POST", r"/memory/([^/]+)/confirm", mutates=True
+)
+_DISMISS = contract.RouteSpec(
+    "memory.dismiss.post", "POST", r"/memory/([^/]+)/dismiss", mutates=True
+)
 
-ROUTES = contract.validate_routes((_AUTO_GET, _AUTO_PUT, _SEARCH, _CLEAR))
+ROUTES = contract.validate_routes(
+    (_AUTO_GET, _AUTO_PUT, _SEARCH, _CLEAR, _PENDING, _CONFIRM, _DISMISS)
+)
+
+_DECISIONS = {"confirm": CONFIRMED, "dismiss": DISMISSED}
+_DECISION_STATUS = {"memory_not_found": 404, "memory_not_pending": 409}
 
 
 def _today() -> str:
@@ -49,6 +80,13 @@ def handle(self: Any, method: str, sub: str, q: dict, store: Any) -> bool:
     """Answer a route this module owns, or report that it does not own it."""
 
     path = sub.split("?")[0]
+    if _PENDING.match(method, path):
+        _pending(self, q, store)
+        return True
+    decision = _CONFIRM.match(method, path) or _DISMISS.match(method, path)
+    if decision:
+        _decide(self, q, store, decision.group(1), path.rsplit("/", 1)[1])
+        return True
     if path not in ("/memory/auto", "/memory/search", "/memory/clear"):
         return False
     if _AUTO_GET.match(method, path):
@@ -89,6 +127,38 @@ def handle(self: Any, method: str, sub: str, q: dict, store: Any) -> bool:
         self._json({"deleted": store.clear_memories(scope), "project_id": scope})
         return True
     return False
+
+
+def _query_scope(q: dict, what: str) -> str:
+    scope = str((q.get("project_id") or [""])[0] or "").strip()
+    if not scope:
+        raise GatewayError(
+            400, f"{what} requires a project_id", "memory_scope_required"
+        )
+    return scope
+
+
+def _pending(self: Any, q: dict, store: Any) -> None:
+    scope = _query_scope(q, "the memory review queue")
+    self._team_guard_memory_scope(scope)
+    frame_id = str((q.get("frame_id") or [""])[0] or "").strip() or None
+    queue = store.memories.review(scope, root_frame_id=frame_id)
+    self._json({"project_id": scope, **queue})
+
+
+def _decide(self: Any, q: dict, store: Any, memory_id: str, verb: str) -> None:
+    scope = _query_scope(q, f"to {verb} a memory")
+    self._team_guard_memory_scope(scope)
+    try:
+        row = store.memories.set_status(memory_id, scope, _DECISIONS[verb])
+    except MemoryLimitError as error:
+        raise GatewayError(
+            _DECISION_STATUS.get(error.code, 400), str(error), error.code
+        ) from error
+    if verb == "confirm":
+        self._json(row)
+    else:
+        self._json({"ok": True, "memory_id": memory_id, "status": DISMISSED})
 
 
 __all__ = ["ROUTES", "handle"]

@@ -243,7 +243,8 @@ def test_execution_uses_normal_turn_and_preserves_status_semantics(
     args, kwargs = calls[0]
     assert args[:2] == (session.root_frame_id, session.project_id)
     assert args[3] == "test-model"
-    assert kwargs == {"plan": False}
+    # H-48: the execution prompt is the harness's, and says so.
+    assert kwargs == {"plan": False, "origin": "plan_execution"}
     seed = args[2]
     assert "[s1] Score：rank candidates" in seed
     assert seed.index("[s1] Score") < seed.index("[s2] Review")
@@ -297,7 +298,7 @@ def test_execution_guards_and_revision_prompt(tmp_path):
         "{title, rationale, confidence, steps:[{id,title,detail,deliverables}]}"
         in args[2]
     )
-    assert kwargs == {"plan": True}
+    assert kwargs == {"plan": True, "origin": "plan_revision"}
 
     plan = store.create_plan(
         frame_id=session.root_frame_id,
@@ -412,7 +413,7 @@ def test_resume_runs_the_turn_and_reports_how_many_steps_it_took(tmp_path):
 
     seen = {}
 
-    def _run_message(root_frame_id, project_id, seed, model, plan=False):
+    def _run_message(root_frame_id, project_id, seed, model, plan=False, origin=None):
         seen["seed"] = seed
         # The plan is `executing` while the turn runs, not before and not after.
         seen["status_during"] = store.get_plan(plan_id)["status"]
@@ -645,7 +646,7 @@ def test_the_revision_seed_follows_the_plan_and_is_not_instructed_twice(tmp_path
     service.run_revision(frame_id, "science", "add a validation step")
     args, kwargs = calls.pop()
     seed = args[2]
-    assert kwargs == {"plan": True}
+    assert kwargs == {"plan": True, "origin": "plan_revision"}
     assert response_language(seed) == "en", seed
     assert seed.startswith("[Plan Mode]")
     assert "add a validation step" in seed
@@ -716,7 +717,7 @@ def test_a_completed_turn_that_left_a_step_in_progress_does_not_complete_the_pla
     plan = _draft_with_two_steps(store, frame_id)
     plan_id = plan["plan_id"]
 
-    def run_message(root_frame_id, project_id, seed, model, plan=False):
+    def run_message(root_frame_id, project_id, seed, model, plan=False, origin=None):
         # The host.plan_update sequence recorded for the Chromium frame.
         store.set_plan_step_status(plan_id, "s1", "in_progress")
         store.set_plan_step_status(plan_id, "s1", "completed")
@@ -740,7 +741,7 @@ def test_a_completed_resume_that_left_a_step_in_progress_pauses_again(tmp_path):
     store.set_plan_step_status(plan_id, "s1", "completed")
     store.update_plan(plan_id, status="paused")
 
-    def run_message(root_frame_id, project_id, seed, model, plan=False):
+    def run_message(root_frame_id, project_id, seed, model, plan=False, origin=None):
         store.set_plan_step_status(plan_id, "s2", "in_progress")
         return {"status": "completed", "frame_id": root_frame_id}
 
@@ -756,7 +757,7 @@ def test_a_completed_turn_that_settled_every_step_still_completes_the_plan(tmp_p
     frame_id = store.new_frame(kind="turn", project_id="science")
     plan_id = _draft_with_two_steps(store, frame_id)["plan_id"]
 
-    def run_message(root_frame_id, project_id, seed, model, plan=False):
+    def run_message(root_frame_id, project_id, seed, model, plan=False, origin=None):
         store.set_plan_step_status(plan_id, "s1", "completed")
         store.set_plan_step_status(plan_id, "s2", "in_progress")
         store.set_plan_step_status(plan_id, "s2", "completed")

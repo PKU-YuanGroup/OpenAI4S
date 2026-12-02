@@ -813,7 +813,10 @@ class CheckpointStateRepository:
         memories = [
             dict(row)
             for row in self._bounded_rows(
-                "SELECT memory_id,project_id,block,content,created_at,updated_at "
+                # H-40: the review state travels too, or restoring a checkpoint
+                # would turn a pending capture into a confirmed memory.
+                "SELECT memory_id,project_id,block,content,created_at,updated_at,"
+                "status,evidence "
                 "FROM memories WHERE project_id=? ORDER BY created_at,memory_id "
                 "LIMIT ?",
                 (project_id, MAX_MEMORIES + 1),
@@ -1180,8 +1183,10 @@ class CheckpointStateRepository:
                 # `updated_at` too: retention asks when a memory was last
                 # touched, so restoring a corrected memory without it would
                 # re-expire the correction on the original's clock.
+                # A checkpoint from before H-40 has no status: its rows were
+                # in effect, so they come back confirmed.
                 "INSERT INTO memories(memory_id,project_id,block,content,"
-                "created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                "created_at,updated_at,status,evidence) VALUES(?,?,?,?,?,?,?,?)",
                 (
                     item["memory_id"],
                     project_id,
@@ -1189,6 +1194,8 @@ class CheckpointStateRepository:
                     item.get("content"),
                     int(item.get("created_at") or 0),
                     item.get("updated_at"),
+                    item.get("status") or "confirmed",
+                    item.get("evidence"),
                 ),
             )
 

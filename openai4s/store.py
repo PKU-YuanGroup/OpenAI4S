@@ -432,7 +432,9 @@ CREATE TABLE IF NOT EXISTS memories (
     block         TEXT,               -- memory block name
     content       TEXT,
     created_at    INTEGER NOT NULL,
-    updated_at    INTEGER             -- last edit; NULL means never edited
+    updated_at    INTEGER,            -- last edit; NULL means never edited
+    status        TEXT NOT NULL DEFAULT 'confirmed',  -- v47: pending until confirmed
+    evidence      TEXT                -- v47: JSON list of sessions that proposed it
 );
 
 CREATE TABLE IF NOT EXISTS managed_endpoints (
@@ -1785,6 +1787,7 @@ class Store:
                     ),
                     45: ("message_admissions", self._apply_message_admissions),
                     46: ("repl_admissions", self._apply_repl_admissions),
+                    47: ("memory_review_state", self._apply_memory_review_state),
                 },
             )
             if report["migrated"]:
@@ -1843,6 +1846,17 @@ class Store:
         or rewritten.
         """
         create_repl_admissions_schema(conn)
+
+    def _apply_memory_review_state(self, conn: sqlite3.Connection) -> None:
+        """Version 47: a memory's review status and the sessions behind it.
+
+        H-40: automatic capture writes ``pending`` rows that are not injected
+        until a person confirms them. Existing rows become ``confirmed`` (they
+        were already in effect), and ``evidence`` stays NULL for them.
+        """
+        from openai4s.storage.memories import create_memory_review_schema
+
+        create_memory_review_schema(conn)
 
     def _apply_execution_log_inlined_script(self, conn: sqlite3.Connection) -> None:
         """Version 44: the script a run-this-file Cell executed, kept with it.
@@ -5076,13 +5090,22 @@ class Store:
         block: str = "general",
         project_id: str = "default",
         source: str = "user",
+        status: str = "confirmed",
+        evidence: list[str] | None = None,
     ) -> dict:
         return self._memories.add(
             content=content,
             block=block,
             project_id=project_id,
             source=source,
+            status=status,
+            evidence=evidence,
         )
+
+    @property
+    def memories(self) -> MemoryRepository:
+        """H-40: the review queue (pending / held) beside the facade above."""
+        return self._memories
 
     def search_memories(
         self, project_id: str | None, query: str, *, limit: int = 20

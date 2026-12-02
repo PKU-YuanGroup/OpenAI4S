@@ -2,16 +2,59 @@
 
 Memory only ever grew when someone typed into the Memory page or the agent
 called ``host.remember``. After a completed Web turn this makes at most one
-small model call that reads the user's own message -- never the agent's answer,
-never a file, never tool output -- and asks for durable preferences or facts
+small model call that reads the user's own message -- never the agent's answer
+(only its limitations, H-49), never a file, never tool output -- and asks for
+durable preferences or facts
 about the person's work ("plots in English", "works on zebrafish"). What comes
 back is filtered again here: one short line each, nothing credential-shaped,
 nothing already remembered. Each is saved labelled ``auto``.
 
+H-40: proposed, not imposed. A real run's capture saved one-off task
+constraints ("do not install packages", "deliver as docx", "show a plan
+first") as standing preferences, and every later session obeyed them. The
+extractor now labels each item ``durable`` or ``task`` and only durable ones
+are kept; an unlabelled item counts as not durable. And what is kept starts
+``pending``: listed for a one-click confirmation (``GET /memory/pending``) and
+never injected, searched or exported until a person confirms it.
+
+H-43: where it goes and what it is. Every capture used to land in the global
+tier labelled ``preference`` -- 33 of 34 rows in one run -- so a qPCR task's
+constraints followed the person into an unrelated simulation. Each item now
+names a category (``user`` / ``preference`` / ``project`` / ``fact``, the
+Memory page's own blocks) and whom it is about; it is stored in the current
+project unless it is a statement about the person (``user`` or
+``preference``), which alone goes to the global tier.
+
+H-41: near-duplicates merge. Dedupe was an exact, case-insensitive match, so
+"prefers Chinese" was stored in nine wordings. The same call now also shows
+the extractor the scope's existing memories (``m1`` ... ``mN``) and it answers
+``add``, ``merge`` (``into`` an existing one) or ``skip`` per item; what it
+still lets through is caught by a character-similarity check against every
+existing row, dismissed ones included. A merge into a still-proposed row
+records this session as evidence (and, from the model, the newer wording); a
+merge into a confirmed or dismissed row changes nothing.
+
+H-42: a profile is corroborated, not inferred once. A probe that only asked
+whether DESeq2, limma and Seurat were installed left "works in
+bioinformatics, habitually uses DESeq2, limma, Seurat". A claim about the
+person whose package or tool name the message mentions only in sentences that
+check, test or ask whether something is installed is dropped; and a ``user``
+(profile) claim is ``held`` -- not even proposed -- until a second, different
+session proposes it too, when it becomes ``pending``.
+
+H-49: what the task learned. The extractor read only the question, so what a
+task found out -- a package missing, a site blocked, which export route works
+here -- was never kept and the next session hit it again. The turn's
+limitations (the structured completion's ``limitations``, else the
+Limitations section of the answer) now go to the same call as "findings from
+the task", from which only project facts may come; a turn whose message says
+nothing durable, or a harness-composed one, is still asked about them.
+
 Bounds, all of them enforced before the call is made:
 
 * memory on and the person's capture switch on (``memory_prefs``);
-* a message long enough to say anything (``MIN_MESSAGE_CHARS``);
+* a message long enough to say anything (``MIN_MESSAGE_CHARS``), or findings
+  from the task (H-49);
 * the daily allowance (``memory_prefs.DAILY_CALL_CAP`` calls).
 
 The call is metered like a title call (non-enforcing overhead row on the
@@ -22,6 +65,7 @@ session's project, never the global tier every member inherits.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import threading
@@ -29,7 +73,14 @@ import time
 from typing import Any, Callable
 
 from openai4s import memory_prefs
-from openai4s.storage.memories import GLOBAL_SCOPE, MemoryLimitError
+from openai4s.storage.memories import (
+    DISMISSED,
+    GLOBAL_SCOPE,
+    HELD,
+    PENDING,
+    REVIEW_STATUSES,
+    MemoryLimitError,
+)
 
 #: A shorter message says nothing durable; no call is made for it.
 MIN_MESSAGE_CHARS = 20
@@ -41,18 +92,112 @@ MAX_SOURCE_CHARS = 2000
 MAX_ITEMS = 3
 MAX_ITEM_CHARS = 200
 
-CAPTURE_MAX_TOKENS = 300
+CAPTURE_MAX_TOKENS = 600
+
+#: H-40: what each proposed item is labelled. Only ``durable`` is kept.
+DURABLE = "durable"
+TASK = "task"
+LIFETIMES = (DURABLE, TASK)
+
+#: H-43: the Memory page's blocks. ``user`` is who the person is (field, role,
+#: organisms, tools they habitually use); ``preference`` how they want the
+#: agent to work everywhere; ``project`` this project's aims, data, conventions
+#: and design decisions; ``fact`` something learned about this environment or
+#: data.
+USER, PREFERENCE, PROJECT, FACT = "user", "preference", "project", "fact"
+CATEGORIES = (USER, PREFERENCE, PROJECT, FACT)
+#: Only these may be about the person and go to the global tier.
+PERSON_CATEGORIES = (USER, PREFERENCE)
+#: Whom an item is about.
+PERSON, PROJECT_SCOPE = "person", "project"
+ABOUT = (PERSON, PROJECT_SCOPE)
+
+#: H-41: what the extractor does with each item, given the existing memories.
+ADD, MERGE, SKIP = "add", "merge", "skip"
+ACTIONS = (ADD, MERGE, SKIP)
+#: The most existing memories shown to the extractor (newest first), and how
+#: much of each.
+MAX_EXISTING = 40
+MAX_EXISTING_CHARS = 200
+#: Two lines at least this similar (difflib ratio over their letters and
+#: digits, case folded) are one memory, whatever the extractor answered.
+SIMILARITY_THRESHOLD = 0.8
+
+#: H-42: a ``user`` (profile) claim is held until this many different
+#: sessions have proposed it; only then is it put to the person.
+CORROBORATING_SESSIONS = 2
+
+#: H-49: where a structured completion says what the task could not do or
+#: found about its environment (the keys the completion renderer reads).
+FINDINGS_KEYS = ("limitations", "caveats", "限制", "局限性")
+#: The most of those findings the extractor reads.
+MAX_FINDINGS_CHARS = 1500
+MAX_FINDINGS_LINES = 10
+#: A prose answer's own Limitations section, for a turn with no structured
+#: completion ("## Limitations", "**Caveats:**", "限制与局限：").
+_FINDINGS_HEADING = re.compile(
+    r"(?i)^(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:limitations?|caveats?|known issues|"
+    r"environment notes?|限制与局限|限制|局限性?|注意事项)[^\n]{0,40}$"
+)
+_ANY_HEADING = re.compile(
+    r"^(?:#{1,6}\s|(?:\*\*|__)[^\n]+(?:\*\*|__)\s*[:：]?\s*$|[^\n]{1,40}[:：]$)"
+)
+_LIST_MARKER = re.compile(r"^(?:[-*+•]\s+|\d+[.)]\s+)")
+
+#: H-42: a clause with one of these is a check, not a habit: a name that
+#: appears only in such clauses says nothing about what the person uses. A
+#: bare "install" is not one ("do not install packages" checks nothing).
+_PROBE_CUES = re.compile(
+    r"(?i)(?<![a-z])(check(s|ed|ing)?|test(s|ed|ing)?|verif(y|ies|ied|ying)|"
+    r"whether|installed|available|availability|probe[sd]?)(?![a-z])"
+    r"|是否|有没有|装没装|装了没|装了吗|检查|测试|验证|可用"
+)
+#: Clauses: sentence ends, semicolons and commas -- not the enumeration
+#: comma, so "检查 DESeq2、limma 是否安装" stays one clause.
+_SENTENCES = re.compile(r"[^.!?;,。！？；，\n]+")
+_NAMES = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*")
+#: Words a claim and a message share without naming anything.
+_COMMON = frozenset(
+    "a an and or of in on for to with by at as is are be it its this that "
+    "these those the user users person they them their he she his her i me "
+    "my we our you your use uses using used usually often always prefer "
+    "prefers works work s t d ll re ve m".split()
+)
 
 _SYSTEM = (
     "You maintain a research assistant's long-term memory about its user. "
-    "Read the user's message and extract at most three DURABLE preferences or "
-    "facts about the user or their research work that would still help in a "
-    "future, unrelated session: preferred languages, tools or conventions, "
-    "their field, organisms or systems they study, how they like results "
-    "presented. Do NOT extract details of this one task, data values, file "
-    "contents, paths, URLs, credentials, keys, passwords, or anyone's contact "
-    "details. Write each as one short sentence in the message's language. "
-    "Reply with a JSON array of strings only, or [] when nothing is durable."
+    "Read the user's message and propose at most three preferences or facts "
+    'about the user or their research work. Label each one. "durable": it '
+    "would still help in a future, unrelated session -- preferred languages, "
+    "tools or conventions, their field, organisms or systems they study, how "
+    'they like results presented. "task": a constraint or detail of this one '
+    'request, even when phrased as always or never -- for example "do not '
+    'install packages", "show me a plan first", "deliver it as docx", "if a '
+    'site needs a login, use another source". Only durable items are kept, so '
+    'when in doubt say task. Give each a category: "user" (who the person '
+    'is: field, role, organisms, tools they habitually use), "preference" '
+    '(how they want the assistant to work in every project), "project" (this '
+    'project\'s aims, data, conventions, design decisions) or "fact" '
+    "(something learned about this environment or data). And say whom it is "
+    'about: "person" only for a statement about the person themselves, '
+    '"project" for everything else. A tool, package or method the message '
+    "only checks, tests or asks whether it is installed is not something the "
+    "person habitually uses. Do NOT propose data values, file contents, "
+    "paths, URLs, credentials, keys, passwords, or anyone's contact details. "
+    "Write each as one short sentence in the message's language. When "
+    "existing memories are listed (m1, m2, ...), compare each item with them: "
+    '"action" is "add" for something new, "merge" with "into" set to that '
+    'memory\'s id when the item restates, refines or corrects it, and "skip" '
+    'when an existing memory already says it. "Findings from the task", '
+    "when given, are what this task learned about its environment and data "
+    "-- what was missing, blocked or worked; they are not the user's words, "
+    'so from them propose only "project" or "fact" items that would save a '
+    "later session in this project from finding it out again, never anything "
+    "about the person. Reply with a JSON array only, "
+    'each element {"text": "...", "lifetime": "durable" or "task", '
+    '"category": "...", "scope": "person" or "project", "action": "add", '
+    '"merge" or "skip", "into": "m1" or null}, or [] when nothing is worth '
+    "keeping."
 )
 
 #: Words that mark a line as being about a credential, whatever its shape.
@@ -83,8 +228,25 @@ def acceptable(item: Any) -> str | None:
     return text
 
 
-def parse_items(content: str) -> list[str]:
-    """The extractor's JSON array, filtered; [] for anything else."""
+def _label(value: Any, allowed: tuple[str, ...]) -> str | None:
+    text = str(value or "").strip().casefold()
+    return text if text in allowed else None
+
+
+def parse_candidates(content: str) -> list[dict]:
+    """The extractor's JSON array of labelled items, filtered; [] otherwise.
+
+    Each kept item is ``{"text", "lifetime", "category", "scope"}``. A bare
+    string or an item with no recognisable lifetime is not durable by anyone's
+    say-so and is dropped (H-40): the extractor was asked to label, and an
+    unlabelled answer is the one-off constraint the label exists to catch.
+
+    H-43: ``scope`` is ``person`` only when the item says so *and* its
+    category is one that can be about the person; everything else is the
+    project's, and a project item is always ``project`` or ``fact``. An
+    unknown category becomes ``preference`` for a person item and ``fact`` for
+    a project one.
+    """
 
     raw = str(content or "").strip()
     start, end = raw.find("["), raw.rfind("]")
@@ -96,14 +258,175 @@ def parse_items(content: str) -> list[str]:
         return []
     if not isinstance(values, list):
         return []
-    kept: list[str] = []
+    kept: list[dict] = []
+    seen: set[str] = set()
     for value in values:
-        text = acceptable(value)
-        if text and text.casefold() not in {k.casefold() for k in kept}:
-            kept.append(text)
+        if not isinstance(value, dict):
+            continue
+        text = acceptable(value.get("text"))
+        lifetime = _label(value.get("lifetime"), LIFETIMES)
+        if not text or lifetime is None or text.casefold() in seen:
+            continue
+        seen.add(text.casefold())
+        about = _label(value.get("scope"), ABOUT) or PROJECT_SCOPE
+        category = _label(value.get("category"), CATEGORIES) or (
+            PREFERENCE if about == PERSON else FACT
+        )
+        if category not in PERSON_CATEGORIES:
+            about = PROJECT_SCOPE
+        elif about == PROJECT_SCOPE:
+            # A "preference" for this project is one of its conventions; kept
+            # as `preference` it would hide every global preference there
+            # (a project's own block overrides the global one).
+            category = PROJECT
+        # H-41: what to do with it; an unknown action is an add, which the
+        # similarity check still catches.
+        action = _label(value.get("action"), ACTIONS) or ADD
+        into = str(value.get("into") or "").strip().casefold() or None
+        kept.append(
+            {
+                "text": text,
+                "lifetime": lifetime,
+                "category": category,
+                "scope": about,
+                "action": action,
+                "into": into if action == MERGE else None,
+            }
+        )
         if len(kept) >= MAX_ITEMS:
             break
     return kept
+
+
+def _letters(text: str) -> str:
+    return "".join(re.findall(r"\w+", str(text or "").casefold()))
+
+
+def similarity(a: str, b: str) -> float:
+    """How alike two memory lines are, 0..1, ignoring case and punctuation."""
+
+    left, right = _letters(a), _letters(b)
+    if not left or not right:
+        return 0.0
+    if left == right:
+        return 1.0
+    return difflib.SequenceMatcher(None, left, right, autojunk=False).ratio()
+
+
+def closest(text: str, rows: list[dict]) -> dict | None:
+    """The existing row ``text`` repeats (at ``SIMILARITY_THRESHOLD``), if any."""
+
+    best, score = None, 0.0
+    for row in rows:
+        value = similarity(text, str(row.get("content") or ""))
+        if value > score:
+            best, score = row, value
+    return best if score >= SIMILARITY_THRESHOLD else None
+
+
+def probe_only(text: str, source: str) -> bool:
+    """H-42: does ``text`` rest on a name the message only checked for?
+
+    True when one of the claim's Latin-script names (a package, tool or
+    language: ``DESeq2``, ``limma``, ``R``) appears in the message only in
+    clauses that check, test or ask whether something is installed.
+    """
+
+    sentences = [part for part in _SENTENCES.findall(source or "") if part.strip()]
+    for name in set(_NAMES.findall(text or "")):
+        folded = name.casefold()
+        if folded in _COMMON or (len(name) == 1 and not name.isupper()):
+            continue
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", re.IGNORECASE
+        )
+        hits = [part for part in sentences if pattern.search(part)]
+        if hits and all(_PROBE_CUES.search(part) for part in hits):
+            return True
+    return False
+
+
+def _clip(text: str) -> str:
+    line = " ".join(str(text or "").split())
+    if len(line) <= MAX_EXISTING_CHARS:
+        return line
+    return line[: MAX_EXISTING_CHARS - 1] + "…"
+
+
+def _list_items(value: Any) -> list[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [" ".join(str(item).split()) for item in value if str(item).strip()]
+
+
+def _answer_section(answer: str) -> list[str]:
+    """The lines under a "Limitations" / "限制" heading of a prose answer."""
+
+    lines: list[str] = []
+    inside = False
+    for raw in str(answer or "").splitlines():
+        line = raw.strip()
+        if _FINDINGS_HEADING.match(line):
+            inside = True
+            continue
+        if not inside:
+            continue
+        if _ANY_HEADING.match(line):
+            if lines:
+                break
+            continue
+        text = _LIST_MARKER.sub("", line).strip()
+        if text:
+            lines.append(text)
+        if len(lines) >= MAX_FINDINGS_LINES:
+            break
+    return lines
+
+
+def turn_findings(completion: Any, answer: str = "") -> str:
+    """H-49: what a finished turn reported about its environment, as lines.
+
+    The structured completion's ``limitations`` (or ``caveats`` / ``限制`` /
+    ``局限性``) when it has them, else the lines under a Limitations heading
+    of the answer the person read; at most ``MAX_FINDINGS_CHARS``. Never the
+    findings or metrics: those are data values, which memory does not keep.
+    """
+
+    spec = completion if isinstance(completion, dict) else {}
+    output = spec.get("output", completion)
+    lines: list[str] = []
+    if isinstance(output, dict):
+        for key in FINDINGS_KEYS:
+            lines = _list_items(output.get(key))
+            if lines:
+                break
+    if not lines:
+        lines = _answer_section(answer)
+    text = "\n".join(f"- {line}" for line in lines[:MAX_FINDINGS_LINES])
+    return text[:MAX_FINDINGS_CHARS]
+
+
+def extractor_input(source: str, existing: list[dict], findings: str = "") -> str:
+    """The extractor's user message: the person's message, (H-49) what the
+    task found, then (H-41) the existing memories it may merge into, as
+    ``m1`` ... ``mN``. Just the message when there is nothing else."""
+
+    if not existing and not findings:
+        return source
+    parts: list[str] = []
+    if source:
+        parts.append(f"User's message:\n{source}")
+    if findings:
+        parts.append(f"Findings from the task (not the user's words):\n{findings}")
+    if existing:
+        listed = "\n".join(
+            f"m{index}: {_clip(row.get('content') or '')}"
+            for index, row in enumerate(existing, 1)
+        )
+        parts.append(f"Existing memories:\n{listed}")
+    return "\n\n".join(parts)
 
 
 class MemoryAutoCapture:
@@ -143,8 +466,15 @@ class MemoryAutoCapture:
         project_id: str | None,
         user_text: str,
         llm_cfg: Any | Callable[[], Any],
+        *,
+        completion: Any = None,
+        answer: str = "",
     ) -> None:
-        """Start a capture for a completed turn on a background thread."""
+        """Start a capture for a completed turn on a background thread.
+
+        H-49: ``completion`` (the turn's structured completion) and ``answer``
+        (the text the person read) are where its findings come from.
+        """
 
         if not memory_prefs.server_allows_auto():
             return  # no thread at all while the server switch is off
@@ -152,7 +482,10 @@ class MemoryAutoCapture:
         def target() -> None:
             try:
                 cfg = llm_cfg() if callable(llm_cfg) else llm_cfg
-                self.capture(root_frame_id, project_id, user_text, cfg)
+                findings = turn_findings(completion, answer)
+                self.capture(
+                    root_frame_id, project_id, user_text, cfg, findings=findings
+                )
             except Exception:  # noqa: BLE001 - capture must never break a turn
                 return
 
@@ -166,6 +499,8 @@ class MemoryAutoCapture:
         project_id: str | None,
         user_text: str,
         llm_cfg: Any,
+        *,
+        findings: str = "",
     ) -> list[dict]:
         """Run one capture now; the memories it saved."""
 
@@ -177,33 +512,107 @@ class MemoryAutoCapture:
             return []
         source = re.sub(r"\s+", " ", user_text or "").strip()[:MAX_SOURCE_CHARS]
         if len(source) < MIN_MESSAGE_CHARS:
+            source = ""
+        findings = str(findings or "").strip()[:MAX_FINDINGS_CHARS]
+        # H-49: what the task found is worth a call even when the person said
+        # nothing durable (or nothing at all: a harness-composed turn).
+        if not source and not findings:
             return []
         if not memory_prefs.take_call(store, _today(self._clock), user_id):
             return []
-        items = parse_items(self._ask(source, llm_cfg, root_frame_id))
-        if not items:
-            return []
-        scope = (project_id or "default") if self._team_mode() else GLOBAL_SCOPE
-        known = {
-            str(row.get("content") or "").casefold()
-            for row in store.list_memories(project_id=scope)
-        }
+        # H-43: the project by default; only a statement about the person goes
+        # to the global tier -- and never in team mode, where that tier is
+        # every member's.
+        project_scope = project_id or "default"
+        person_scope = project_scope if self._team_mode() else GLOBAL_SCOPE
+        # Every state, dismissed included: what a person turned down is not
+        # proposed again. The extractor is shown what is not dismissed.
+        existing = store.memories.candidates(
+            list(dict.fromkeys([project_scope, person_scope]))
+        )
+        shown = [row for row in existing if row["status"] != DISMISSED]
+        shown = shown[:MAX_EXISTING]
+        aliases = {f"m{index}": row for index, row in enumerate(shown, 1)}
+        candidates = parse_candidates(
+            self._ask(extractor_input(source, shown, findings), llm_cfg, root_frame_id)
+        )
+        if not source:
+            # H-49: with no words of the person's, nothing is about the person.
+            candidates = [item for item in candidates if item["scope"] != PERSON]
+        # H-40: a one-off constraint of this task is not a standing preference.
+        items = [item for item in candidates if item["lifetime"] == DURABLE]
+        # H-42: a package the message only checked for is not a habit.
+        items = [
+            item
+            for item in items
+            if not (item["scope"] == PERSON and probe_only(item["text"], source))
+        ]
         saved: list[dict] = []
         for item in items:
-            if item.casefold() in known:
+            if item["action"] == SKIP:
                 continue
+            # H-41: the extractor's merge first, then the similarity check
+            # for what it let through as new.
+            target = aliases.get(item["into"] or "")
+            wording = item["text"] if target is not None else None
+            if target is None:
+                target = closest(item["text"], existing)
+            if target is not None:
+                revised = self._merge(store, target, wording, root_frame_id)
+                if revised is not None:
+                    saved.append(revised)
+                    sessions = [*(target.get("evidence") or []), root_frame_id]
+                    target.update(revised, evidence=list(dict.fromkeys(sessions)))
+                continue
+            scope = person_scope if item["scope"] == PERSON else project_scope
             try:
-                saved.append(
-                    store.add_memory(
-                        content=item,
-                        block="preference",
-                        project_id=scope,
-                        source="auto",
-                    )
+                row = store.add_memory(
+                    content=item["text"],
+                    block=item["category"],
+                    project_id=scope,
+                    source="auto",
+                    # H-40: proposed, not in effect until confirmed. H-42: a
+                    # profile claim is held until another session says it too.
+                    status=HELD if item["category"] == USER else PENDING,
+                    evidence=[root_frame_id],
                 )
             except MemoryLimitError:
                 break
+            saved.append(row)
+            existing.append({**row, "evidence": [root_frame_id]})
         return saved
+
+    @staticmethod
+    def _merge(
+        store: Any, target: dict, wording: str | None, root_frame_id: str
+    ) -> dict | None:
+        """Fold an item into the row it repeats; the revised row, or None.
+
+        Only a still-proposed row changes: it gains this session as evidence
+        and, when the extractor chose the merge, the newer wording. A confirmed
+        memory is the person's and a dismissed one was turned down -- neither
+        is touched, and nothing new is proposed beside them.
+
+        H-42: a held profile claim that now has ``CORROBORATING_SESSIONS``
+        different sessions behind it moves to ``pending``.
+        """
+
+        if target.get("status") not in REVIEW_STATUSES:
+            return None
+        evidence = list(target.get("evidence") or [])
+        content = wording if wording and wording != target.get("content") else None
+        if root_frame_id in evidence and content is None:
+            return None
+        sessions = list(dict.fromkeys([*evidence, root_frame_id]))
+        corroborated = (
+            target.get("status") == HELD and len(sessions) >= CORROBORATING_SESSIONS
+        )
+        return store.memories.revise_proposal(
+            target["memory_id"],
+            content=content,
+            evidence=sessions,
+            status=PENDING if corroborated else None,
+        )
 
     def _ask(self, source: str, llm_cfg: Any, root_frame_id: str) -> str:
         from openai4s.llm.usage import charge_call
@@ -240,10 +649,35 @@ class MemoryAutoCapture:
 
 
 __all__ = [
+    "ACTIONS",
+    "ADD",
+    "CATEGORIES",
+    "CORROBORATING_SESSIONS",
+    "FINDINGS_KEYS",
+    "MAX_FINDINGS_CHARS",
+    "DURABLE",
+    "FACT",
+    "LIFETIMES",
+    "MAX_EXISTING",
     "MAX_ITEMS",
     "MAX_ITEM_CHARS",
+    "MERGE",
     "MIN_MESSAGE_CHARS",
+    "SIMILARITY_THRESHOLD",
+    "SKIP",
     "MemoryAutoCapture",
+    "PERSON",
+    "PERSON_CATEGORIES",
+    "PREFERENCE",
+    "PROJECT",
+    "PROJECT_SCOPE",
+    "TASK",
+    "USER",
     "acceptable",
-    "parse_items",
+    "closest",
+    "extractor_input",
+    "parse_candidates",
+    "probe_only",
+    "similarity",
+    "turn_findings",
 ]

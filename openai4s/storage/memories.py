@@ -32,9 +32,10 @@ being discovered by noticing the agent forgot something.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from openai4s.memory_budget import (
     MAX_MEMORIES_PER_SCOPE,
@@ -107,6 +108,83 @@ def _with_source(row: dict) -> dict:
     return {**row, "source": source_of(row.get("memory_id", ""))}
 
 
+#: H-40: a memory's review state. ``confirmed`` is in effect: listed, searched
+#: and injected. ``pending`` was proposed by automatic capture and waits for a
+#: person's one-click confirmation; ``held`` is a claim about the person that
+#: still needs a second, independent session before it is even proposed
+#: (H-42). ``dismissed`` was turned down: kept, hidden everywhere, only so the
+#: capture does not propose it again.
+CONFIRMED = "confirmed"
+PENDING = "pending"
+HELD = "held"
+DISMISSED = "dismissed"
+MEMORY_STATUSES = (CONFIRMED, PENDING, HELD, DISMISSED)
+#: The states a person is asked about.
+REVIEW_STATUSES = (PENDING, HELD)
+
+#: How many dismissed rows one scope keeps for the capture to compare against.
+#: Older ones are deleted when another is dismissed; they hold no one's words.
+DISMISSED_KEEP = 100
+
+_COLUMNS = "memory_id,project_id,block,content,created_at,updated_at,status,evidence"
+
+
+def create_memory_review_schema(conn: sqlite3.Connection) -> None:
+    """Migration 47: ``status`` and ``evidence`` on ``memories``.
+
+    Additive. Every existing row becomes ``confirmed`` -- it was already in
+    effect, and taking it out of prompts now would change what a person has
+    been relying on -- and keeps a NULL ``evidence``.
+    """
+    from openai4s.storage.migrations import _is_duplicate_column
+
+    for ddl in (
+        "ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed'",
+        "ALTER TABLE memories ADD COLUMN evidence TEXT",
+    ):
+        try:
+            conn.execute(ddl)
+        except sqlite3.OperationalError as error:
+            if not _is_duplicate_column(error):
+                raise
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_memories_scope_status "
+        "ON memories(project_id, status)"
+    )
+
+
+def _evidence_list(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    try:
+        values = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(values, list):
+        return []
+    return [str(value) for value in values if str(value or "").strip()]
+
+
+def _row_dict(row: Any) -> dict:
+    return _with_source(
+        {
+            "memory_id": row["memory_id"],
+            "project_id": row["project_id"],
+            "block": row["block"],
+            "content": row["content"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "status": row["status"] or CONFIRMED,
+        }
+    )
+
+
+def _review_dict(row: Any) -> dict:
+    """A row as the review queue shows it: how many sessions proposed it."""
+
+    return {**_row_dict(row), "sessions": len(set(_evidence_list(row["evidence"])))}
+
+
 #: The most rows a memory search returns.
 MAX_SEARCH_RESULTS = 20
 
@@ -136,8 +214,14 @@ class MemoryRepository:
         block: str = "general",
         project_id: str = "default",
         source: str = "user",
+        status: str = CONFIRMED,
+        evidence: Iterable[str] | None = None,
     ) -> dict:
         """Insert one memory, or refuse before inserting anything.
+
+        ``status`` is ``confirmed`` for what a person or the agent wrote;
+        automatic capture writes ``pending`` (or ``held``) with the session it
+        came from in ``evidence`` (H-40).
 
         Both limits are checked ahead of the INSERT, and the count is checked
         inside the same lock that performs it. Pruning afterwards would mean
@@ -169,16 +253,24 @@ class MemoryRepository:
             raise MemoryLimitError(
                 f"unknown memory source {source!r}", code="memory_source_invalid"
             )
+        if status not in (CONFIRMED, PENDING, HELD):
+            raise MemoryLimitError(
+                f"a new memory cannot start as {status!r}",
+                code="memory_status_invalid",
+            )
+        sessions = list(dict.fromkeys(str(s) for s in (evidence or ()) if s))
         now = self._clock_ms()
         memory_id = f"{_SOURCE_PREFIX[source]}{uuid.uuid4().hex[:12]}"
         cutoff = now - RETENTION_MS
         with self._lock:
+            # A dismissed row is kept only for the capture to compare with; it
+            # holds no slot.
             counts = self._connection.execute(
                 "SELECT COUNT(*) total, "
                 "  SUM(CASE WHEN COALESCE(updated_at, created_at) >= ? "
                 "      THEN 1 ELSE 0 END) live "
-                "FROM memories WHERE project_id=?",
-                (cutoff, scope),
+                "FROM memories WHERE project_id=? AND status != ?",
+                (cutoff, scope, DISMISSED),
             ).fetchone()
             stored = int(counts["total"] or 0)
             live = int(counts["live"] or 0)
@@ -207,9 +299,17 @@ class MemoryRepository:
                     code="memory_scope_full_expired",
                 )
             self._connection.execute(
-                "INSERT INTO memories(memory_id,project_id,block,content,created_at) "
-                "VALUES(?,?,?,?,?)",
-                (memory_id, scope, block, text, now),
+                "INSERT INTO memories(memory_id,project_id,block,content,created_at,"
+                "status,evidence) VALUES(?,?,?,?,?,?,?)",
+                (
+                    memory_id,
+                    scope,
+                    block,
+                    text,
+                    now,
+                    status,
+                    json.dumps(sessions) if sessions else None,
+                ),
             )
             self._connection.commit()
         return {
@@ -219,6 +319,7 @@ class MemoryRepository:
             "content": text,
             "created_at": now,
             "updated_at": None,
+            "status": status,
             "source": source,
         }
 
@@ -345,22 +446,12 @@ class MemoryRepository:
                 return None
             self._connection.commit()
             row = self._connection.execute(
-                "SELECT memory_id,project_id,block,content,created_at,updated_at "
-                "FROM memories WHERE memory_id=?",
+                f"SELECT {_COLUMNS} FROM memories WHERE memory_id=?",
                 (memory_id,),
             ).fetchone()
         if row is None:  # pragma: no cover - deleted between UPDATE and SELECT
             return None
-        return _with_source(
-            {
-                "memory_id": row["memory_id"],
-                "project_id": row["project_id"],
-                "block": row["block"],
-                "content": row["content"],
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-            }
-        )
+        return _row_dict(row)
 
     def delete(self, memory_id: str, project_id: str | None = None) -> bool:
         """Delete one memory *from a named scope*; True when a row went.
@@ -403,12 +494,15 @@ class MemoryRepository:
             for key, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
         ]
 
-    def _rows(self, scopes: list[str] | None, block: str | None) -> list[dict]:
-        sql = (
-            "SELECT memory_id,project_id,block,content,created_at,updated_at "
-            "FROM memories WHERE 1=1"
-        )
-        params: list[Any] = []
+    def _select(
+        self,
+        scopes: list[str] | None,
+        block: str | None,
+        statuses: Iterable[str],
+    ) -> list[Any]:
+        wanted = list(statuses)
+        sql = f"SELECT {_COLUMNS} FROM memories WHERE status IN ({','.join('?' for _ in wanted)})"
+        params: list[Any] = list(wanted)
         if scopes is not None:
             placeholders = ",".join("?" for _ in scopes)
             sql += f" AND project_id IN ({placeholders})"
@@ -420,20 +514,159 @@ class MemoryRepository:
         # standing context, and `memory_budget.select` truncates from the end.
         sql += " ORDER BY COALESCE(updated_at, created_at) DESC"
         with self._lock:
-            rows = self._connection.execute(sql, params).fetchall()
+            return self._connection.execute(sql, params).fetchall()
+
+    def _rows(self, scopes: list[str] | None, block: str | None) -> list[dict]:
+        # H-40: only what is in effect. A pending capture is listed by
+        # `review`, and is never injected, searched or exported until a
+        # person confirms it.
+        return [_row_dict(row) for row in self._select(scopes, block, (CONFIRMED,))]
+
+    @staticmethod
+    def _scopes_for(scope: str) -> list[str] | None:
+        if scope == ALL_PROJECTS:
+            return None
+        if scope == GLOBAL_SCOPE:
+            return [GLOBAL_SCOPE]
+        return [scope, GLOBAL_SCOPE]
+
+    def review(
+        self, project_id: str | None, *, root_frame_id: str | None = None
+    ) -> dict:
+        """H-40: what automatic capture proposed and nobody has decided yet.
+
+        ``pending`` waits for a one-click confirmation; ``held`` is a claim
+        about the person still waiting for a second session (H-42). A project
+        scope includes the global tier, as reads do. ``root_frame_id`` keeps
+        only what that session proposed or corroborated.
+        """
+        scope = _scope(project_id)
+        rows = self._select(self._scopes_for(scope), None, REVIEW_STATUSES)
+        if root_frame_id:
+            rows = [
+                row for row in rows if root_frame_id in _evidence_list(row["evidence"])
+            ]
+        queue: dict[str, list[dict]] = {PENDING: [], HELD: []}
+        for row in rows:
+            queue[str(row["status"])].append(_review_dict(row))
+        return queue
+
+    def candidates(self, scopes: list[str]) -> list[dict]:
+        """Every row in ``scopes`` the capture must not repeat, in any state.
+
+        Each carries ``evidence`` (the sessions behind it) so a merge can add
+        to it. Dismissed rows are included: proposing them again is the
+        repetition a dismissal is meant to stop.
+        """
+        rows = self._select(list(scopes), None, MEMORY_STATUSES)
         return [
-            _with_source(
-                {
-                    "memory_id": row["memory_id"],
-                    "project_id": row["project_id"],
-                    "block": row["block"],
-                    "content": row["content"],
-                    "created_at": row["created_at"],
-                    "updated_at": row["updated_at"],
-                }
-            )
+            {**_row_dict(row), "evidence": _evidence_list(row["evidence"])}
             for row in rows
         ]
+
+    def set_status(self, memory_id: str, project_id: str | None, status: str) -> dict:
+        """Confirm or dismiss one proposed memory in a named scope.
+
+        Only ``pending`` and ``held`` rows move; anything else is refused with
+        a code, so a stale card cannot resurrect a dismissed row or rewrite a
+        confirmed one. Confirming touches ``updated_at``: retention counts from
+        the moment a person said yes.
+        """
+        scope = _scope(project_id)
+        if scope == ALL_PROJECTS:
+            raise MemoryLimitError(
+                f"{ALL_PROJECTS!r} is a read-only view; name the project that "
+                "owns this memory",
+                code="memory_scope_invalid",
+            )
+        if status not in (CONFIRMED, DISMISSED):
+            raise MemoryLimitError(
+                f"a proposed memory can be confirmed or dismissed, not {status!r}",
+                code="memory_status_invalid",
+            )
+        now = self._clock_ms()
+        with self._lock:
+            row = self._connection.execute(
+                f"SELECT {_COLUMNS} FROM memories WHERE memory_id=? AND project_id=?",
+                (memory_id, scope),
+            ).fetchone()
+            if row is None:
+                raise MemoryLimitError(
+                    f"no memory {memory_id!r} in scope {scope!r}",
+                    code="memory_not_found",
+                )
+            if row["status"] not in REVIEW_STATUSES:
+                raise MemoryLimitError(
+                    f"memory {memory_id!r} is {row['status']}, not awaiting review",
+                    code="memory_not_pending",
+                )
+            self._connection.execute(
+                "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
+                (status, now, memory_id),
+            )
+            if status == DISMISSED:
+                self._connection.execute(
+                    "DELETE FROM memories WHERE project_id=? AND status=? AND "
+                    "memory_id NOT IN (SELECT memory_id FROM memories WHERE "
+                    "project_id=? AND status=? ORDER BY "
+                    "COALESCE(updated_at, created_at) DESC LIMIT ?)",
+                    (scope, DISMISSED, scope, DISMISSED, DISMISSED_KEEP),
+                )
+            self._connection.commit()
+            fresh = self._connection.execute(
+                f"SELECT {_COLUMNS} FROM memories WHERE memory_id=?", (memory_id,)
+            ).fetchone()
+        return _row_dict(fresh) if fresh is not None else {}
+
+    def revise_proposal(
+        self,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        evidence: Iterable[str] | None = None,
+        status: str | None = None,
+    ) -> dict | None:
+        """Change a still-proposed memory: its wording, sessions or state.
+
+        Only ``pending`` and ``held`` rows: automatic capture never rewrites
+        what a person confirmed or dismissed. ``None`` when nothing matched.
+        """
+        assignments: list[str] = []
+        params: list[Any] = []
+        if content is not None:
+            text = str(content).strip()
+            if not text or len(text) > MAX_MEMORY_CHARS:
+                return None
+            assignments.append("content=?")
+            params.append(text)
+        if evidence is not None:
+            sessions = list(dict.fromkeys(str(s) for s in evidence if s))
+            assignments.append("evidence=?")
+            params.append(json.dumps(sessions) if sessions else None)
+        if status is not None:
+            if status not in REVIEW_STATUSES:
+                return None
+            assignments.append("status=?")
+            params.append(status)
+        if not assignments:
+            return None
+        assignments.append("updated_at=?")
+        params.append(self._clock_ms())
+        params.extend([memory_id, *REVIEW_STATUSES])
+        with self._lock:
+            cursor = self._connection.execute(
+                f"UPDATE memories SET {', '.join(assignments)} "
+                "WHERE memory_id=? AND status IN (?,?)",
+                params,
+            )
+            if not cursor.rowcount:
+                self._connection.rollback()
+                return None
+            self._connection.commit()
+            row = self._connection.execute(
+                f"SELECT {_COLUMNS} FROM memories WHERE memory_id=?", (memory_id,)
+            ).fetchone()
+        return _review_dict(row) if row is not None else None
 
     def search(
         self,

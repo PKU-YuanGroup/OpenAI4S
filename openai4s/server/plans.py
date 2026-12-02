@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from openai4s.host.progress import SETTLED_STEP_STATUSES
+from openai4s.server import message_origin
 from openai4s.server.completions import response_language
 from openai4s.store import Store
 
@@ -176,6 +177,7 @@ class MessageRunner(Protocol):
         model: str | None = None,
         *,
         plan: bool = False,
+        origin: str | None = None,
     ) -> dict[str, Any]: ...
 
 
@@ -882,6 +884,8 @@ class PlanService:
             self.resume_seed(plan, remaining),
             model,
             plan=False,
+            # H-48: the harness wrote this prompt; the person did not.
+            origin=message_origin.PLAN_RESUME,
         )
         turn_status = result.get("status")
         if turn_status == "completed":
@@ -959,6 +963,8 @@ class PlanService:
             self.execution_seed(plan),
             model,
             plan=False,
+            # H-48: the harness wrote this prompt; the person did not.
+            origin=message_origin.PLAN_EXECUTION,
         )
         turn_status = result.get("status")
         if turn_status == "completed":
@@ -1024,6 +1030,8 @@ class PlanService:
             seed,
             model,
             plan=True,
+            # H-48: harness instructions around the person's change requests.
+            origin=message_origin.PLAN_REVISION,
         )
 
 
