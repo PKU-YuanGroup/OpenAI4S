@@ -7,18 +7,27 @@ saving project facts: what the data is, which design decisions were taken,
 what this environment's pitfalls are.
 
 Now that is a field of the structured completion, ``project_facts`` (one
-short sentence each, ``[]`` for none), which the harness stores as the
-project's memories when the turn completes -- confirmed, source ``agent``,
-each shown in the conversation with an undo (``host/memory.py``). And it is
-a wrap-up step the turn is held to, once, beside H-22's pipeline script: a
-Web analysis turn that ran analysis cells and produced deliverables, while
-memory is on, is reminded once when its completion has no ``project_facts``
-at all; the next completion is accepted whatever it says.
+short sentence each, ``[]`` for none). And it is a wrap-up step the turn is
+held to, once, beside H-22's pipeline script: a Web analysis turn that ran
+analysis cells and produced deliverables, while memory is on, is reminded
+once when its completion has no ``project_facts`` at all; the next completion
+is accepted whatever it says.
+
+Proposed, not imposed. The facts were first stored ``confirmed`` with an
+undo. Three real turns then stored four: one useful, one a one-off
+requirement of that task, and two restatements of a preference the same turn
+had already saved with ``host.remember`` -- reworded enough to pass the
+duplicate check -- and each was in every later prompt until someone noticed
+and undid it. So a completion's facts are now what automatic capture's are
+(H-40): ``pending`` rows in the session's project, source ``agent``, listed
+under the answer with Keep and Dismiss (``memory_proposed``,
+``GET /memory/pending``) and in no prompt, search or export until a person
+keeps them. A run nobody reads leaves proposals, not memories.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping, MutableMapping
+from typing import Any, Mapping, MutableMapping
 
 from openai4s import memory_prefs
 from openai4s.server.pipeline_wrapup import _NOT_DONE, _output_of
@@ -37,8 +46,8 @@ _ASK = (
     "know so it does not find it out again: what the data is (files, layout, "
     "units), design decisions taken and why, and this environment's pitfalls "
     "(a missing package, a blocked site, the export route that works) -- one "
-    "short sentence each, at most 5, saved as this project's memories; give "
-    "`project_facts: []` when there is nothing worth keeping"
+    "short sentence each, at most 5, put to the user as proposed memories for "
+    "this project; give `project_facts: []` when there is nothing worth keeping"
 )
 _NOTE = (
     "[Completion not accepted yet: wrap-up step, asked once] Before "
@@ -101,44 +110,47 @@ class ProjectFactsWrapup:
         return _NOTE
 
 
-def save(
-    store: Any,
-    root_frame_id: str,
-    completion: Any,
-    *,
-    on_step: Callable[[dict], None] | None = None,
-) -> list[dict]:
-    """Store a completed turn's ``project_facts`` as the project's memories.
+def save(store: Any, root_frame_id: str, completion: Any) -> list[dict]:
+    """Propose a completed turn's ``project_facts`` as the project's memories.
 
     Each passes the capture's own line filter (one short line, nothing
-    credential-shaped); a fact already known in the project or the global
-    tier, in any state, is not saved again. Nothing while memory is off.
+    credential-shaped) and is stored ``pending`` in the session's project,
+    source ``agent``, with this session as its evidence: listed for a Keep or
+    a Dismiss, in effect only once kept. A fact already known in the project
+    or the global tier, in any state, is not proposed again -- nor is the
+    second of two facts in one completion that say the same thing. Nothing
+    while memory is off. The rows proposed, for ``memory_proposed``.
     """
 
     facts = declared_facts(completion) or []
     # H-59: nor while this session's own memory switch is off.
     if not facts or not memory_prefs.memory_enabled(store, root_frame_id):
         return []
-    from openai4s.host import memory as memory_service
-    from openai4s.server.memory_capture import acceptable
+    from openai4s.host.memory import session_scope
+    from openai4s.server.memory_capture import acceptable, closest
+    from openai4s.storage.memories import GLOBAL_SCOPE, PENDING, MemoryLimitError
 
-    saved: list[dict] = []
+    scope = session_scope(store, root_frame_id)
+    known = store.memories.candidates(list(dict.fromkeys([scope, GLOBAL_SCOPE])))
+    proposed: list[dict] = []
     for fact in facts[:MAX_FACTS]:
         text = acceptable(fact)
-        if text is None:
+        if text is None or closest(text, known) is not None:
             continue
-        result = memory_service.remember(
-            store,
-            root_frame_id,
-            text,
-            BLOCK,
-            by=memory_service.BY_COMPLETION,
-            root_frame_id=root_frame_id,
-            on_step=on_step,
-        )
-        if result.get("change"):
-            saved.append(result["change"])
-    return saved
+        try:
+            row = store.add_memory(
+                content=text,
+                block=BLOCK,
+                project_id=scope,
+                source="agent",
+                status=PENDING,
+                evidence=[root_frame_id],
+            )
+        except MemoryLimitError:
+            break
+        proposed.append(row)
+        known.append(row)
+    return proposed
 
 
 __all__ = [

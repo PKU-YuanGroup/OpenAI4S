@@ -2,11 +2,16 @@
 
 The prompt said when to call ``host.remember``; in eight real sessions it was
 called zero times, and every saved memory came from reading the user's
-messages. Now the structured completion has a ``project_facts`` field the
-harness stores as the project's memories (confirmed, source ``agent``, each an
-undoable ``memory`` step), and a Web analysis turn that delivered files while
-memory is on is asked for it once -- beside H-22's pipeline-script step --
-before its completion is accepted.
+messages. Now the structured completion has a ``project_facts`` field, and a
+Web analysis turn that delivered files while memory is on is asked for it
+once -- beside H-22's pipeline-script step -- before its completion is
+accepted.
+
+The facts are proposals. They were first stored confirmed with an undo; three
+real turns then stored four, of which one was useful, one a one-off
+requirement and two restatements of a preference the same turn had already
+saved. They are now ``pending`` rows (source ``agent``) put to the person with
+Keep and Dismiss, as automatic capture's are, and in no prompt until kept.
 """
 
 from __future__ import annotations
@@ -224,7 +229,7 @@ def test_the_finalize_door_holds_the_turn_once(tmp_path):
 # --- what is kept ------------------------------------------------------------
 
 
-def test_the_facts_are_kept_as_the_projects_memories_each_undoable(tmp_path):
+def test_the_facts_are_proposed_and_take_effect_only_when_kept(tmp_path):
     store, alpha = _store(tmp_path)
     frame = store.new_frame(kind="turn", project_id=alpha, status="ready")
     # A proposal the user turned down.
@@ -232,16 +237,17 @@ def test_the_facts_are_kept_as_the_projects_memories_each_undoable(tmp_path):
         content="Plots use English labels", project_id=alpha, status="pending"
     )
     store.memories.set_status(turned_down["memory_id"], alpha, "dismissed")
-    steps: list[dict] = []
+    counts = "Counts are in data/counts.tsv, genes by samples, raw integers"
+    pip = "pip cannot reach PyPI here; use the conda env"
     completion = {
         "output": {
             "summary": "Done.",
             "project_facts": [
-                "Counts are in data/counts.tsv, genes by samples, raw integers",
+                counts,
                 "Plots use English labels",  # turned down before: not again
                 "The API token for GEO is abc123",  # credential-shaped
                 "two\nlines",
-                "pip cannot reach PyPI here; use the conda env",
+                pip,
                 "f4",
                 "f5",
                 "f6 is past the cap",
@@ -249,28 +255,89 @@ def test_the_facts_are_kept_as_the_projects_memories_each_undoable(tmp_path):
         },
         "completion_bullets": ["Plotted fig1"],
     }
-    changes = project_facts.save(store, frame, completion, on_step=steps.append)
+    proposed = project_facts.save(store, frame, completion)
 
-    saved = [c["after"]["content"] for c in changes]
-    assert saved == [
-        "Counts are in data/counts.tsv, genes by samples, raw integers",
-        "pip cannot reach PyPI here; use the conda env",
+    assert [row["content"] for row in proposed] == [counts, pip]
+    for row in proposed:
+        assert row["status"] == "pending" and row["source"] == "agent"
+        assert row["block"] == "project" and row["project_id"] == alpha
+    stored = {r["content"]: r for r in store.memories.candidates([alpha])}
+    assert stored[counts]["evidence"] == [frame]
+    assert "f6 is past the cap" not in stored
+
+    # Proposed is not in effect: not listed, not searched, not in the prompt.
+    assert store.list_memories(alpha) == []
+    assert store.search_memories(alpha, "counts") == []
+    # It waits in this session's queue, where the page reads it after a reload.
+    queue = store.memories.review(alpha, root_frame_id=frame)
+    assert {r["content"] for r in queue["pending"]} == {counts, pip}
+    assert store.memories.review(alpha, root_frame_id="another")["pending"] == []
+
+    # Keep one: that one is in effect from here on, the other still waits.
+    store.memories.set_status(stored[counts]["memory_id"], alpha, "confirmed")
+    assert [r["content"] for r in store.list_memories(alpha)] == [counts]
+    assert [r["content"] for r in store.search_memories(alpha, "counts")] == [counts]
+    # Neither is proposed a second time: one is in effect, one is waiting.
+    assert project_facts.save(store, frame, completion) == []
+
+
+def test_a_dismissed_fact_is_gone_and_does_not_come_back(tmp_path):
+    store, alpha = _store(tmp_path)
+    frame = store.new_frame(kind="turn", project_id=alpha, status="ready")
+    record = {**_DONE, "project_facts": ["The cycler exports one sheet per plate"]}
+    (row,) = project_facts.save(store, frame, record)
+    store.memories.set_status(row["memory_id"], alpha, "dismissed")
+    assert store.list_memories(alpha) == []
+    assert store.memories.review(alpha)["pending"] == []
+    later = store.new_frame(kind="turn", project_id=alpha, status="ready")
+    assert project_facts.save(store, later, record) == []
+
+
+def test_a_fact_already_known_is_not_proposed(tmp_path):
+    store, alpha = _store(tmp_path)
+    frame = store.new_frame(kind="turn", project_id=alpha, status="ready")
+    # In effect in this project, and in the tier every project inherits.
+    store.add_memory(content="Reads are 150 bp paired-end", project_id=alpha)
+    store.add_memory(content="Figures use English labels", project_id="global")
+    record = {
+        **_DONE,
+        "project_facts": [
+            "Reads are 150 bp paired-end.",
+            "figures use English labels",
+            # And the same thing said twice in one completion.
+            "Counts are raw integers in data/counts.tsv",
+            "Counts are raw integers in data/counts.tsv.",
+        ],
+    }
+    proposed = project_facts.save(store, frame, record)
+    assert [row["content"] for row in proposed] == [
+        "Counts are raw integers in data/counts.tsv"
     ]
-    rows = {r["content"]: r for r in store.memories.candidates([alpha]) if r["source"]}
-    kept = rows["Counts are in data/counts.tsv, genes by samples, raw integers"]
-    assert kept["status"] == "confirmed" and kept["source"] == "agent"
-    assert kept["block"] == "project" and kept["evidence"] == [frame]
-    assert "f6 is past the cap" not in rows
-    assert all(c["by"] == "completion" for c in changes)
-    assert changes[0]["undo"]["method"] == "DELETE"
-    assert changes[0]["undo"]["path"].startswith(f"/memory/{kept['memory_id']}?")
-    ends = [s for s in steps if s["phase"] == "end"]
-    assert [s["output"]["memory"] for s in ends] == changes
-    begins = [s for s in steps if s["phase"] == "begin"]
-    assert {s["kind"] for s in begins} == {"memory"}
 
 
-def test_nothing_is_kept_while_memory_is_off(tmp_path):
+def test_host_remember_is_still_a_deliberate_write(tmp_path):
+    from openai4s.host import memory as memory_service
+
+    store, alpha = _store(tmp_path)
+    frame = store.new_frame(kind="turn", project_id=alpha, status="ready")
+    steps: list[dict] = []
+    result = memory_service.remember(
+        store,
+        frame,
+        "Plates are read on the cold-room cycler",
+        "project",
+        root_frame_id=frame,
+        on_step=steps.append,
+    )
+    assert set(result) == {"ok", "memory_id"}
+    (row,) = store.list_memories(alpha)
+    assert row["memory_id"] == result["memory_id"] and row["source"] == "agent"
+    (end,) = [s for s in steps if s["phase"] == "end"]
+    assert end["output"]["memory"]["undo"]["method"] == "DELETE"
+    assert end["output"]["memory"]["by"] == "agent"
+
+
+def test_nothing_is_proposed_while_memory_is_off(tmp_path):
     store, alpha = _store(tmp_path)
     frame = store.new_frame(kind="turn", project_id=alpha, status="ready")
     store.set_setting("memory_enabled", "0")
@@ -304,22 +371,24 @@ def _finalize_with_facts(messages, cfg, on_delta=None, **kwargs):
 
 
 class _Hub:
+    def __init__(self):
+        self.sent: list[tuple[str, dict]] = []
+
     def emitter(self, root_frame_id):
         return lambda event: None
 
     def broadcast(self, root_frame_id, event):
-        return None
+        self.sent.append((root_frame_id, event))
 
 
-def test_a_completed_web_turn_keeps_its_facts_in_the_conversation(
-    monkeypatch, tmp_path
-):
+def test_a_completed_web_turn_puts_its_facts_to_the_person(monkeypatch, tmp_path):
     cfg = Config(
         data_dir=tmp_path,
         llm=LLMConfig(provider="deepseek", api_key="test-key"),
         max_turns=2,
     )
-    runner = gateway_mod.SessionRunner(cfg, _Hub())
+    hub = _Hub()
+    runner = gateway_mod.SessionRunner(cfg, hub)
     store = runner.store
     store.create_project(name="alpha", description="", context="")
     alpha = {p["name"]: p["project_id"] for p in store.list_projects()}["alpha"]
@@ -338,12 +407,27 @@ def test_a_completed_web_turn_keeps_its_facts_in_the_conversation(
 
     result = runner.run_message(frame_id, alpha, "Normalise the counts")
     assert result["status"] == "completed", result.get("error")
-    (row,) = store.list_memories(alpha)
+    # Nothing is in effect, and nothing was recorded as an agent's change.
+    assert store.list_memories(alpha) == []
+    assert [s for s in store.list_steps(frame_id) if s.get("kind") == "memory"] == []
+    (row,) = store.memories.review(alpha, root_frame_id=frame_id)["pending"]
     assert row["content"] == "Counts are in data/counts.tsv, raw integers"
     assert row["block"] == "project" and row["source"] == "agent"
-    (step,) = [s for s in store.list_steps(frame_id) if s.get("kind") == "memory"]
-    output = step.get("output")
-    output = json.loads(output) if isinstance(output, str) else output
-    assert output["memory"]["memory_id"] == row["memory_id"]
-    assert output["memory"]["by"] == "completion"
-    assert step["status"] == "done"
+    # The session is told once, with the row's own scope for Keep and Dismiss.
+    proposed = [e for f, e in hub.sent if e.get("type") == "memory_proposed"]
+    assert proposed == [
+        {
+            "type": "memory_proposed",
+            "frame_id": frame_id,
+            "memories": [
+                {
+                    "memory_id": row["memory_id"],
+                    "project_id": alpha,
+                    "block": "project",
+                    "content": "Counts are in data/counts.tsv, raw integers",
+                    "status": "pending",
+                }
+            ],
+        }
+    ]
+    assert {f for f, e in hub.sent if e.get("type") == "memory_proposed"} == {frame_id}

@@ -7,14 +7,15 @@
  * Now each change has a row under the answer, in the UI language:
  *
  * - the agent's own changes -- `host.remember`, `memory_update`,
- *   `memory_forget`, and the facts a completion names (H-46) -- are already
- *   stored, so their row offers Undo. They arrive as `memory` steps
- *   (`output.memory` is the change record, `undo` the request that reverses
- *   it); a reload draws them from the stored steps (`list.ts`);
- * - what the automatic capture proposed is `pending` until a person decides,
- *   so its row offers Keep and Dismiss (`POST /memory/{id}/confirm` /
- *   `dismiss`, scoped by the row's own `project_id`). It arrives as the
- *   `memory_proposed` event; a reload reads `GET /memory/pending`.
+ *   `memory_forget` -- are already stored, so their row offers Undo. They
+ *   arrive as `memory` steps (`output.memory` is the change record, `undo`
+ *   the request that reverses it); a reload draws them from the stored steps
+ *   (`list.ts`);
+ * - what the automatic capture proposed, and the project facts a completion
+ *   names (H-46), is `pending` until a person decides, so its row offers
+ *   Keep and Dismiss (`POST /memory/{id}/confirm` / `dismiss`, scoped by the
+ *   row's own `project_id`). It arrives as the `memory_proposed` event; a
+ *   reload reads `GET /memory/pending`.
  *
  * A turn that noted nothing gets no line. The rows sit in one `.mem-note`
  * that is the turn's own (not a step card), so the turn's process fold never

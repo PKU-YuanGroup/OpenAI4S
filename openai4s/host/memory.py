@@ -38,8 +38,8 @@ PROMPT_GUIDANCE = (
     "returns; the user sees each change and can undo it. When you finish a "
     "task, list in the completion's `project_facts` what a later session in "
     "this project should know (what the data is, design decisions taken, "
-    "this environment's pitfalls); they are saved as this project's "
-    "memories. Never store secrets, "
+    "this environment's pitfalls); they are put to the user as proposed "
+    "memories for this project. Never store secrets, "
     "credentials, file contents or data values, and do not save details that "
     "only matter for the current task."
 )
@@ -102,7 +102,6 @@ STEP_KIND = "memory"
 
 #: Who made a change, as the change record says it.
 BY_AGENT = "agent"
-BY_COMPLETION = "completion"
 
 _TITLES = {
     "remember": "Remembered",
@@ -312,7 +311,6 @@ def remember(
     content: Any,
     block: Any = None,
     *,
-    by: str = BY_AGENT,
     root_frame_id: str | None = None,
     on_step: Callable[[dict], None] | None = None,
 ) -> dict:
@@ -337,9 +335,7 @@ def remember(
     existing = [
         row
         for row in store.memories.candidates(list(dict.fromkeys([scope, GLOBAL_SCOPE])))
-        # H-46: a fact a completion names is not saved beside anything already
-        # known in any state -- proposed, or turned down -- as capture does.
-        if by == BY_COMPLETION or row.get("status") == CONFIRMED
+        if row.get("status") == CONFIRMED
     ]
     same = closest(text, existing)
     if same is not None:
@@ -361,18 +357,14 @@ def remember(
         project_id=row["project_id"],
         before=None,
         after=row,
-        by=by,
     )
     announce(on_step, change)
-    if by != BY_AGENT:
-        return {"ok": True, "memory_id": row["memory_id"], "change": change}
     # `host.remember`'s answer keeps its shape; the step carries the change.
     return {"ok": True, "memory_id": row["memory_id"]}
 
 
 __all__ = [
     "BY_AGENT",
-    "BY_COMPLETION",
     "MAX_CONTENT_CHARS",
     "MAX_RESULTS",
     "STEP_KIND",

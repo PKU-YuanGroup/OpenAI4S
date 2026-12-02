@@ -247,9 +247,10 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "not find it out again, one short sentence each: what the data "
                 "is (files, layout, units), design decisions taken and why, and "
                 "this environment's pitfalls (a missing package, a blocked "
-                "site, the export route that works). Saved as this project's "
-                "memories; the user can undo each. [] when there is nothing "
-                "worth keeping. Never results, data values or credentials."
+                "site, the export route that works). Put to the user as "
+                "proposed memories for this project; each is kept only when "
+                "the user keeps it. [] when there is nothing worth keeping. "
+                "Never results, data values or credentials."
             ),
         },
         "findings": {

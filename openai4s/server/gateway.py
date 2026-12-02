@@ -13161,17 +13161,20 @@ class SessionRunner:
                 self.titles.regenerate_after_turn(
                     root_frame_id, lambda: self._llm_cfg(st)
                 )
-                # H-46: the completion's `project_facts`, kept as the
-                # project's memories (each an undoable `memory` step), before
-                # the capture below compares against what is known.
+                # H-46: the completion's `project_facts`, put to the user as
+                # proposed project memories (Keep / Dismiss under the answer,
+                # as the capture's are), before the capture below compares
+                # against what is known.
                 self._best_effort(
                     "project_facts",
-                    lambda: project_facts.save(
-                        self.store,
+                    lambda: self.memory_capture.announce(
                         root_frame_id,
-                        st.last_engine_completion
-                        or getattr(st.dispatcher, "last_output", None),
-                        on_step=getattr(st.dispatcher, "on_step", None),
+                        project_facts.save(
+                            self.store,
+                            root_frame_id,
+                            st.last_engine_completion
+                            or getattr(st.dispatcher, "last_output", None),
+                        ),
                     ),
                 )
                 # G-125: at most one metered call that keeps durable

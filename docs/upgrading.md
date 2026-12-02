@@ -76,7 +76,8 @@ What an API client sees change:
   `execution_id` of its own.
 - Memory is reviewed before it takes effect. Every memory row carries
   `status`. What a person or the agent writes is `confirmed`, as before. What
-  automatic capture extracts is `pending`, or `held` for a claim about the
+  automatic capture extracts, and what a completion lists in `project_facts`,
+  is `pending`, or `held` for a claim about the
   person that only one session has made, and is not put in a prompt until
   someone keeps it; `GET /memory` and `GET /memory/search` list only memories
   in effect. `GET /memory/pending` lists what awaits a decision.
