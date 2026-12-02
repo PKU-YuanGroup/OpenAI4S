@@ -100,9 +100,9 @@ def _result_view(record: Mapping[str, Any] | None) -> dict[str, Any] | None:
     result = record.get("result") if record else None
     if not isinstance(result, Mapping):
         return None
-    from openai4s.host_dispatch import _delegate_child_view
+    from openai4s.host_dispatch import delegate_child_view
 
-    view = _delegate_child_view(dict(result))
+    view = delegate_child_view(dict(result))
     environment = view.pop("environment", None)
     if isinstance(environment, Mapping) and environment.get("env_name"):
         view["env_name"] = _text(environment.get("env_name"), 80)

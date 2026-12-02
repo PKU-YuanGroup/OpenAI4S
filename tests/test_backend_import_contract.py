@@ -34,7 +34,10 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
     "openai4s.host_dispatch": frozenset(
         # `step_view`: the chat's step-card wording of a Host call, which the
         # Action Timeline reuses so both name a call alike (VIEW-1).
-        {"HostDispatcher", "build_dispatcher", "step_view"}
+        # `delegate_child_view`: the step card's bounded view of one child
+        # result, which the sub-agent's own page reuses so both describe a
+        # child alike (H-74).
+        {"HostDispatcher", "build_dispatcher", "delegate_child_view", "step_view"}
     ),
     # `open_store`: the already-open singleton for a path, or None -- for
     # passive Diagnostics reads that must never open or migrate a Store (SET-3).

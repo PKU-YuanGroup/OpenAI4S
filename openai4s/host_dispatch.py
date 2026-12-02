@@ -1019,6 +1019,15 @@ def _delegate_summary_text(result: dict) -> str:
     return ""
 
 
+def delegate_child_view(result: dict) -> dict:
+    """The step card's bounded view of one child result.
+
+    Public so the sub-agent's own page (H-74) describes a child exactly as
+    its card does, without reaching into this facade's private helpers.
+    """
+    return _delegate_child_view(result)
+
+
 def _delegate_child_view(result: dict) -> dict:
     """Bounded structured projection of one child result for the step card."""
     environment = result.get("environment")
