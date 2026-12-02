@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 import uuid
 from typing import Any, Callable, Iterable
@@ -252,11 +253,44 @@ def _stem(word: str) -> str:
     return word
 
 
+#: R1-MEM-20: one spelling for forms the endings above cannot join. British
+#: -ise/-isation/-yse and -our become -ize/-ization/-yze and -or, a noun in
+#: -ification its verb in -ify, and a plural in -ies a plural in -ys. Each
+#: needs a few letters before it, so short words keep apart ("four" / "for",
+#: "scour" / "score", "advise", "flies" only meets "fly").
+_SPELLINGS = (
+    (
+        re.compile(r"(?<=[a-z]{4})is(?=(?:e|es|ed|ing|er|ers|ation|ations)$)"),
+        "iz",
+    ),
+    (re.compile(r"(?<=[a-z]{3})ys(?=(?:e|es|ed|ing|er|ers)$)"), "yz"),
+    (re.compile(r"(?<=[a-z]{3})our(?=(?:s|ed|ing|al|ite|ites|ful|less)?$)"), "or"),
+    (re.compile(r"(?<=[a-z]{3})ifications?$"), "ify"),
+    (re.compile(r"(?<=[a-z]{2})ies$"), "ys"),
+)
+
+
+def _spelling(word: str) -> str:
+    for pattern, replacement in _SPELLINGS:
+        word = pattern.sub(replacement, word)
+    return word
+
+
+def _joined(term: str, word: str) -> bool:
+    if term + "s" == word or word + "s" == term:  # "id" / "ids"
+        return True
+    short, long = sorted((_stem(term), _stem(word)), key=len)
+    return short == long or (len(short) >= 4 and long.startswith(short))
+
+
 def _same_word(term: str, word: str) -> bool:
     """``word`` is ``term`` in another form, or one starts the other.
 
     Only between words of letters: a value ("hg19", "0.05") and a CJK pair
-    match exactly or not at all.
+    match exactly or not at all. R1-MEM-20: the forms one spelling joins
+    ("normalise" / "normalization", "colour" / "color", "quantification" /
+    "quantify", "copies" / "copy") are compared too, as well as -- never
+    instead of -- the words as written.
     """
 
     if term == word:
@@ -265,10 +299,10 @@ def _same_word(term: str, word: str) -> bool:
         term.isascii() and word.isascii()
     ):
         return False
-    if term + "s" == word or word + "s" == term:  # "id" / "ids"
+    if _joined(term, word):
         return True
-    short, long = sorted((_stem(term), _stem(word)), key=len)
-    return short == long or (len(short) >= 4 and long.startswith(short))
+    left, right = _spelling(term), _spelling(word)
+    return (left, right) != (term, word) and _joined(left, right)
 
 
 class MemoryRepository:

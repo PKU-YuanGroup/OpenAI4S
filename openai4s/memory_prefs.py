@@ -24,6 +24,9 @@ from typing import Any
 ENABLED_KEY = "memory_enabled"
 AUTO_KEY = "memory_auto_capture"
 CALLS_KEY = "memory_auto_calls"
+#: R1-MEM-22: today's proposed memory lines refused by the line filter, by
+#: reason -- what the owner sees instead of silence.
+REFUSED_KEY = "memory_auto_refused"
 
 #: Capture calls allowed per day (per person in team mode).
 DAILY_CALL_CAP = 20
@@ -146,6 +149,37 @@ def take_call(store: Any, day: str, user_id: str | None = None) -> bool:
         return True
 
 
+def refused_today(store: Any, day: str, user_id: str | None = None) -> dict[str, int]:
+    """R1-MEM-22: ``{reason: count}`` of memory lines refused on ``day``."""
+
+    try:
+        raw = store.get_setting(_key(REFUSED_KEY, user_id), "") or ""
+        record = json.loads(raw) if raw else {}
+    except Exception:  # noqa: BLE001 - a corrupt counter counts as nothing
+        return {}
+    if not isinstance(record, dict) or record.get("day") != day:
+        return {}
+    counts = record.get("counts")
+    if not isinstance(counts, dict):
+        return {}
+    return {
+        str(reason): int(count)
+        for reason, count in counts.items()
+        if isinstance(count, int) and count > 0
+    }
+
+
+def note_refused(store: Any, day: str, reason: str, user_id: str | None = None) -> None:
+    """Count one refused memory line under ``reason`` for ``day``."""
+
+    with _LOCK:
+        counts = refused_today(store, day, user_id)
+        counts[reason] = counts.get(reason, 0) + 1
+        store.set_setting(
+            _key(REFUSED_KEY, user_id), json.dumps({"day": day, "counts": counts})
+        )
+
+
 def state(store: Any, day: str, user_id: str | None = None) -> dict[str, Any]:
     """What the Memory page shows about automatic capture."""
 
@@ -155,6 +189,8 @@ def state(store: Any, day: str, user_id: str | None = None) -> dict[str, Any]:
         "server_off": not server_allows_auto(),
         "calls_today": calls_today(store, day, user_id),
         "daily_cap": DAILY_CALL_CAP,
+        # R1-MEM-22: what the line filter refused today, by reason.
+        "refused_today": refused_today(store, day, user_id),
     }
 
 
@@ -171,9 +207,12 @@ __all__ = [
     "CALLS_KEY",
     "DAILY_CALL_CAP",
     "ENABLED_KEY",
+    "REFUSED_KEY",
     "auto_capture_enabled",
     "calls_today",
     "memory_enabled",
+    "note_refused",
+    "refused_today",
     "server_allows_auto",
     "set_auto_capture",
     "state",

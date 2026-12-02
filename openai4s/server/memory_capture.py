@@ -37,7 +37,8 @@ the agent proposed in its completion (H-46) never rewords it. R1-MEM-12: a
 merge into a confirmed row that corrects it (``corrects``: another value, a
 negation added or dropped, a content word swapped) is a proposal to replace
 it -- ``replaces`` on the row, old -> new in ``memory_proposed`` -- and Keep
-takes the old one out of effect.
+takes the old one out of effect. R1-MEM-16: a skip ("an existing memory
+already says it") records this session on that memory as a merge does.
 
 H-42: a profile is corroborated, not inferred once. A probe that only asked
 whether DESeq2, limma and Seurat were installed left "works in
@@ -66,8 +67,10 @@ are not put to the person yet (H-42), so they are not in it.
 Bounds, all of them enforced before the call is made:
 
 * memory on and the person's capture switch on (``memory_prefs``);
-* a message long enough to say anything (``MIN_MESSAGE_CHARS``), or findings
-  from the task (H-49);
+* a message long enough to say anything (``MIN_MESSAGE_CHARS``) and not one
+  that only asks (R1-MEM-25: a one-line question, ``only_asks``),
+  or findings from the task (H-49) that this session's capture has not read
+  yet (R1-MEM-26);
 * the daily allowance (``memory_prefs.DAILY_CALL_CAP`` calls).
 
 The call is metered like a title call (non-enforcing overhead row on the
@@ -86,6 +89,10 @@ import time
 from typing import Any, Callable
 
 from openai4s import memory_prefs
+
+# R1-MEM-30: `_same_word` is the search's word-form match ("clustering" /
+# "clusters", "normalise" / "normalization"), so a rewording is compared
+# word by word.
 from openai4s.storage.memories import (
     CONFIRMED,
     DISMISSED,
@@ -95,6 +102,7 @@ from openai4s.storage.memories import (
     PENDING,
     REVIEW_STATUSES,
     MemoryLimitError,
+    _same_word,
     source_of,
 )
 
@@ -104,9 +112,14 @@ MIN_MESSAGE_CHARS = 20
 #: The most of the user's message the extractor reads.
 MAX_SOURCE_CHARS = 2000
 
-#: The most memories one capture saves, and how long each may be.
+#: The most memories one capture saves, and how long each is asked to be.
 MAX_ITEMS = 3
 MAX_ITEM_CHARS = 200
+#: R1-MEM-17: how long a kept line may be. A fact a little over what was asked
+#: for is kept whole: dropped, it was lost without a word (a
+#: ``host.submit_output`` completion is never told the length), and cut, it
+#: could lose the clause that qualifies it. A paragraph is still refused.
+MAX_LINE_CHARS = 300
 
 CAPTURE_MAX_TOKENS = 600
 
@@ -149,6 +162,9 @@ FINDINGS_KEYS = ("limitations", "caveats", "限制", "局限性")
 #: The most of those findings the extractor reads.
 MAX_FINDINGS_CHARS = 1500
 MAX_FINDINGS_LINES = 10
+#: R1-MEM-26: how many sessions' already-read findings lines are kept (in
+#: memory: after a restart a line is read at most once more).
+MAX_SESSIONS_READ = 256
 #: A prose answer's own Limitations section, for a turn with no structured
 #: completion ("## Limitations", "**Caveats:**", "限制与局限：").
 _FINDINGS_HEADING = re.compile(
@@ -180,6 +196,57 @@ _COMMON = frozenset(
     "prefers works work s t d ll re ve m".split()
 )
 
+#: R1-MEM-25: a message that only asks states nothing to keep: one short line
+#: that asks for information.
+MAX_ASKING_CHARS = 200
+#: A sentence end inside the message (not the dot of 0.05 or counts.tsv).
+_SENTENCE_END = re.compile(r"[.!?;](?=\s)|[。！？；]")
+#: A request put as a question is an instruction, and an instruction can carry
+#: a standing preference ("in Chinese as usual"): it is read as before.
+_REQUEST = re.compile(
+    r"(?i)^(?:please|kindly|can you|could you|would you|will you|can we|"
+    r"could we|would you mind)\b|\bplease\b"
+    r"|^(?:请|麻烦|帮我|帮忙|能不能|能否|可不可以|可否|可以|能)"
+    r"|(?:可以|好|行)吗[？?]?$"
+)
+#: What makes an asking line state something after all: a standing rule, a
+#: reason given as fact, or the person saying who they are or what they use.
+_STATES = re.compile(
+    r"(?i)\b(?:always|never|from now on|going forward|in (?:the )?future|"
+    r"by default|every time|each time|whenever|as usual|as always|as before|"
+    r"prefer\w*|remember|rather than|instead|stop using|keep using|call me|"
+    r"don'?t|do not|given|since|because|considering)\b"
+    r"|(?:^|[,:;]\s*|\b(?:and|but|so|as)\s+)(?:i|we)(?:['’](?:m|re)\b|\s+(?:am|are|"
+    r"work|study|use|usually|mostly|only|have|tend|run)\b)"
+    r"|(?:^|[,:;]\s*)(?:my|our)\s+(?:lab|group|team|field|research|work)\b"
+    r"|以后|今后|往后|从现在|从今|总是|一直|始终|永远|每次|默认|统一|不要|别再|"
+    r"记住|改用|偏好|习惯|照旧|照常|老样子|既然|因为|由于|鉴于|考虑到"
+    r"|我们?(?:是|在|做|研究|用|一般|通常|主要|实验室|组|课题组)|我的实验室"
+)
+
+
+def only_asks(text: str) -> bool:
+    """R1-MEM-25: is ``text`` one short line that only asks for information?
+
+    A question ("Which normalisation does this use?", "用的是哪种标准化？").
+    Not an instruction, nor a request put as a question ("Can you ...?",
+    "请……", "……好吗？"), nor a question that says something as well: a
+    standing rule ("always", "以后"), a reason given as fact ("since",
+    "因为"), who the person is or what they use ("I work on", "我们实验室"),
+    or a second sentence. The capture reads those as before.
+    """
+
+    raw = str(text or "").strip()
+    if not raw or "\n" in raw or len(raw) > MAX_ASKING_CHARS:
+        return False
+    body = raw.rstrip(".!?。！？ ")
+    if not body or _SENTENCE_END.search(body):
+        return False
+    if _REQUEST.search(raw) or _STATES.search(raw):
+        return False
+    return raw[-1] in "?？" or body.endswith(("吗", "呢"))
+
+
 _SYSTEM = (
     "You maintain a research assistant's long-term memory about its user. "
     "Read the user's message and propose at most three preferences or facts "
@@ -204,7 +271,8 @@ _SYSTEM = (
     "existing memories are listed (m1, m2, ...), compare each item with them: "
     '"action" is "add" for something new, "merge" with "into" set to that '
     'memory\'s id when the item restates, refines or corrects it, and "skip" '
-    'when an existing memory already says it. "Findings from the task", '
+    'with "into" set to the id of an existing memory that already says it. '
+    '"Findings from the task", '
     "when given, are what this task learned about its environment and data "
     "-- what was missing, blocked or worked; they are not the user's words, "
     'so from them propose only "project" or "fact" items that would save a '
@@ -217,9 +285,14 @@ _SYSTEM = (
 )
 
 #: Words that mark a line as being about a credential, whatever its shape.
+#: R1-MEM-18: not a bare "pass" -- samples pass QC, a second pass, reads that
+#: pass the filter.
 _SECRET_WORDS = re.compile(
-    r"(?i)\b(pass(word|wd)?|secret|token|api[\s_-]?key|private[\s_-]?key|"
-    r"credential|ssh[\s_-]?key|密码|密钥|口令|令牌)\b"
+    r"(?i)\b(pass(word|wd|phrase|code)|secret|token|api[\s_-]?key|private[\s_-]?key|"
+    r"credential|ssh[\s_-]?key)\b"
+    # R1-MEM-19: no \b around a Chinese word -- there is none between two
+    # Chinese characters. Not the genetic code (遗传密码, 密码子) nor 密码学.
+    r"|(?<!遗传)密码(?![子学])|密钥|秘钥|口令|令牌"
 )
 
 
@@ -227,21 +300,94 @@ def _today(clock: Callable[[], float]) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(clock()))
 
 
+#: R1-MEM-22: endings of data and code files, which a fact names ("the counts
+#: are in counts_matrix_2026_batch3.tsv") and the log redactor reads as a key.
+_FILE_EXTENSIONS = frozenset(
+    "tsv csv txt json yaml yml toml xlsx xls parquet feather arrow h5 h5ad hdf5 "
+    "loom mtx rds rda rdata npz npy pkl zarr fa fasta fna faa fq fastq gz bz2 "
+    "zip tar tgz bam sam cram bai crai vcf bcf bed bedgraph bigwig bw gtf gff "
+    "gff3 mzml mzxml pdb cif sdf mol2 png pdf svg jpg jpeg tif tiff py r ipynb "
+    "rmd qmd md html log sh nf smk".split()
+)
+#: One piece of a file name between separators: a word, a number, or the two
+#: run together once ("batch3", "GRCh38", "L001", "5prime", "2026"). A key
+#: interleaves them ("4f9a8b7c", "wJalrXUtnF") and fails.
+_NAME_PIECE = re.compile(r"\d{0,14}[A-Z]*[a-z]*\d{0,14}[a-z]?")
+#: Where well-known keys start; such a token is never a file name.
+_KEY_PREFIX = re.compile(
+    r"(?i)^(?:[spr]k[-_]|gh[pousr]_|github_pat_|glpat-|xox[abposr]-|akia|asia|"
+    r"aiza|ya29\.|hf_|npm_|pypi-|eyj)"
+)
+
+
+def _file_name(token: str) -> bool:
+    """R1-MEM-22: ``token`` names a data or code file, not a credential.
+
+    It ends in a known file extension or has directories, no part of it
+    starts like a known key, and every piece between ``/ . _ -`` reads as a
+    name -- so a key, a hex or base64 run, stays refused with or without an
+    extension glued on.
+    """
+
+    segments = token.split("/")
+    if any(_KEY_PREFIX.match(segment) for segment in segments):
+        return False
+    parts = segments[-1].split(".")
+    if parts[-1].lower() not in _FILE_EXTENSIONS and len(segments) < 2:
+        return False
+    while len(parts) > 1 and parts[-1].lower() in _FILE_EXTENSIONS:
+        parts.pop()
+    pieces = re.split(r"[/._-]", "/".join([*segments[:-1], ".".join(parts)]))
+    return all(_NAME_PIECE.fullmatch(piece) for piece in pieces if piece)
+
+
+def _credential_shaped(text: str) -> bool:
+    """A token ``redact_text`` would hide, unless it is a file name.
+
+    The decision is the capture's own: ``redact_text`` is shared with the
+    logs and telemetry, where hiding a file name costs nothing.
+    """
+
+    from openai4s.observability import redact_text
+
+    if redact_text(text) == text:
+        return False
+    for word in text.split(" "):
+        if redact_text(word) == word:
+            continue
+        token = word.strip("\"'`,;:()[]{}<>").rstrip(".")
+        if "://" in token or not _file_name(token):
+            return True
+    return False
+
+
+def refusal(item: Any) -> str | None:
+    """Why one extracted line may not be stored, or ``None`` when it may.
+
+    R1-MEM-22: the reason is counted (``memory_prefs.note_refused``), so a
+    refusal is not silence.
+    """
+
+    if not isinstance(item, str) or not " ".join(item.split()):
+        return "empty"
+    text = " ".join(item.split())
+    if "\n" in item.strip():
+        return "multi_line"
+    if len(text) > MAX_LINE_CHARS:
+        return "too_long"
+    if "```" in text:
+        return "code"
+    if _SECRET_WORDS.search(text) or _credential_shaped(text):
+        return "credential"
+    return None
+
+
 def acceptable(item: Any) -> str | None:
     """One extracted line as it may be stored, or ``None``."""
 
-    if not isinstance(item, str):
+    if refusal(item) is not None:
         return None
-    text = " ".join(item.split())
-    if not text or len(text) > MAX_ITEM_CHARS or "\n" in item.strip():
-        return None
-    if "```" in text or _SECRET_WORDS.search(text):
-        return None
-    from openai4s.observability import redact_text
-
-    if redact_text(text) != text:  # a credential-shaped token inside it
-        return None
-    return text
+    return " ".join(str(item).split())
 
 
 def _label(value: Any, allowed: tuple[str, ...]) -> str | None:
@@ -249,8 +395,13 @@ def _label(value: Any, allowed: tuple[str, ...]) -> str | None:
     return text if text in allowed else None
 
 
-def parse_candidates(content: str) -> list[dict]:
+def parse_candidates(
+    content: str, on_refused: Callable[[str], None] | None = None
+) -> list[dict]:
     """The extractor's JSON array of labelled items, filtered; [] otherwise.
+
+    R1-MEM-22: ``on_refused`` hears the reason for each line the filter
+    refuses.
 
     Each kept item is ``{"text", "lifetime", "category", "scope"}``. A bare
     string or an item with no recognisable lifetime is not durable by anyone's
@@ -279,7 +430,10 @@ def parse_candidates(content: str) -> list[dict]:
     for value in values:
         if not isinstance(value, dict):
             continue
-        text = acceptable(value.get("text"))
+        reason = refusal(value.get("text"))
+        if reason not in (None, "empty") and on_refused is not None:
+            on_refused(reason)
+        text = " ".join(str(value.get("text")).split()) if reason is None else None
         lifetime = _label(value.get("lifetime"), LIFETIMES)
         if not text or lifetime is None or text.casefold() in seen:
             continue
@@ -306,7 +460,8 @@ def parse_candidates(content: str) -> list[dict]:
                 "category": category,
                 "scope": about,
                 "action": action,
-                "into": into if action == MERGE else None,
+                # R1-MEM-16: a skip names the memory that already says it.
+                "into": into if action in (MERGE, SKIP) else None,
             }
         )
         if len(kept) >= MAX_ITEMS:
@@ -338,8 +493,34 @@ _NEGATIONS = frozenset(
 )
 
 
+#: R1-MEM-15: phrases that retract what a memory said without a negation word
+#: or a number ("Seurat instead of Scanpy", "turned out to be wrong",
+#: "switched to Nextflow", 改用, 有误). Not "now", "replaced" or 错误: a
+#: restatement says those as often as a correction does.
+_RETRACTS = re.compile(
+    r"(?i)(?<![a-z])(?:instead of|rather than|in place of|any ?more|turned out|"
+    r"wrong|incorrect|mistaken|outdated|out of date|obsolete|deprecated|"
+    r"superseded|(?:switch|chang|mov)(?:e|ed|es|ing)? (?:from|to|over))(?![a-z])"
+    r"|改用|改为|改成|换成|换用|而是|有误|错了|是错的|过时|弃用|废弃|取代"
+)
+
+
 def _words(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", _CJK_CHAR.sub(r" \1 ", str(text or "").casefold()))
+
+
+#: R1-MEM-23: Chinese characters one rewording swaps for another without
+#: changing the fact -- particles, copulas, locatives, light verbs, "and"
+#: ("阈值是" / "阈值为", "本项目" / "这个项目", "用 GAPDH" / "是 GAPDH").
+#: Not 或 (or), 可 / 能 / 会 (may), 把 / 被, 从 / 到 / 向 or pronouns: a
+#: swap of those changes what the line says.
+_CJK_FILLERS = frozenset(
+    "的了着过是为在于里内中用使以采进做和与及跟也都就本这个些一共总要需吗呢吧啊"
+)
+
+
+def _fillers(words: list[str]) -> bool:
+    return bool(words) and all(word in _CJK_FILLERS for word in words)
 
 
 def contradicts(a: str, b: str) -> bool:
@@ -354,9 +535,10 @@ def contradicts(a: str, b: str) -> bool:
     left, right = _words(a), _words(b)
     matcher = difflib.SequenceMatcher(None, left, right, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "replace":
-            return True
         if tag != "equal" and _NEGATIONS & {*left[i1:i2], *right[j1:j2]}:
+            return True
+        # R1-MEM-23: one Chinese filler for another is a rewording.
+        if tag == "replace" and not (_fillers(left[i1:i2]) and _fillers(right[j1:j2])):
             return True
     return False
 
@@ -375,10 +557,15 @@ def corrects(new: str, old: str) -> bool:
     "0.01" for "0.05", "96" for "384"), adds or drops a negation, or --
     between two lines alike enough to be one memory -- swaps one content
     word for another ("Chinese" for "English", 中 for 英).
+
+    R1-MEM-15: or ``new`` retracts something in words the old line does not
+    use ("Seurat instead of Scanpy", "turned out to be wrong", 改用).
     """
 
     left, right = _words(old), _words(new)
     if bool(_NEGATIONS & set(left)) != bool(_NEGATIONS & set(right)):
+        return True
+    if _RETRACTS.search(new or "") and not _RETRACTS.search(old or ""):
         return True
     before, after = _values(left), _values(right)
     if before - after and after - before:
@@ -393,6 +580,8 @@ def corrects(new: str, old: str) -> bool:
         and j2 - j1 == 1
         and left[i1] not in plain
         and right[j1] not in plain
+        # R1-MEM-23: 是 for 为 rewords; 中 for 英 still corrects.
+        and not _fillers([left[i1], right[j1]])
         for tag, i1, i2, j1, j2 in matcher.get_opcodes()
     )
 
@@ -411,6 +600,58 @@ def closest(text: str, rows: list[dict]) -> dict | None:
         if value > score and not contradicts(text, content):
             best, score = row, value
     return best if score >= SIMILARITY_THRESHOLD else None
+
+
+def _content_words(text: str) -> set[str]:
+    return {
+        word
+        for word in _words(text)
+        if word not in _COMMON and word not in _CJK_FILLERS
+    }
+
+
+def restates(new: str, old: str) -> bool:
+    """R1-MEM-30: does ``new`` say what ``old`` says, in other words?
+
+    For the rows a person turned down or had forgotten, which character
+    similarity misses once the words move ("Uses Seurat for single-cell
+    clustering." / "The user clusters single-cell data with Seurat."). Every
+    content word of ``old`` is in ``new`` in some form, ``new`` adds at most
+    one, and the two carry the same numbers and negation, with no retraction
+    added. ``old`` needs two content words: one is too little to recognise.
+    """
+
+    left, right = _words(new), _words(old)
+    if _values(left) != _values(right):
+        return False
+    if bool(_NEGATIONS.intersection(left)) != bool(_NEGATIONS.intersection(right)):
+        return False
+    if _RETRACTS.search(new or "") and not _RETRACTS.search(old or ""):
+        return False
+    mine, theirs = _content_words(new), _content_words(old)
+    if len(theirs) < 2:
+        return False
+    if not all(any(_same_word(word, other) for other in mine) for word in theirs):
+        return False
+    extra = [w for w in mine if not any(_same_word(w, other) for other in theirs)]
+    return len(extra) <= 1
+
+
+def turned_down(
+    text: str, rows: list[dict], statuses: tuple[str, ...] = (DISMISSED, FORGOTTEN)
+) -> dict | None:
+    """R1-MEM-30: the dismissed or forgotten row ``text`` repeats, if any --
+    near-identical (:func:`closest`) or the same in other words
+    (:func:`restates`)."""
+
+    gone = [row for row in rows if row.get("status") in statuses]
+    same = closest(text, gone) if gone else None
+    if same is not None:
+        return same
+    return next(
+        (row for row in gone if restates(text, str(row.get("content") or ""))),
+        None,
+    )
 
 
 def probe_only(text: str, source: str) -> bool:
@@ -539,6 +780,32 @@ class MemoryAutoCapture:
         self._thread_factory = thread_factory
         self._clock = clock
         self._broadcast = broadcast
+        # R1-MEM-26: per session, the findings lines the extractor has read.
+        self._read: dict[str, set[str]] = {}
+        self._read_lock = threading.Lock()
+
+    @staticmethod
+    def _line_key(line: str) -> str:
+        return " ".join(line.split()).casefold()
+
+    def _unread(self, root_frame_id: str, findings: str) -> list[str]:
+        """R1-MEM-26: the lines of ``findings`` not yet read in this session."""
+
+        with self._read_lock:
+            read = set(self._read.get(root_frame_id, ()))
+        return [
+            line
+            for line in findings.splitlines()
+            if line.strip() and self._line_key(line) not in read
+        ]
+
+    def _mark_read(self, root_frame_id: str, lines: list[str]) -> None:
+        with self._read_lock:
+            read = self._read.pop(root_frame_id, set())
+            read.update(self._line_key(line) for line in lines)
+            self._read[root_frame_id] = read  # the most recent session last
+            while len(self._read) > MAX_SESSIONS_READ:
+                self._read.pop(next(iter(self._read)))
 
     def _owner(self, store: Any, root_frame_id: str) -> str | None:
         if not self._team_mode():
@@ -645,9 +912,15 @@ class MemoryAutoCapture:
         if not memory_prefs.session_memory_enabled(store, root_frame_id):
             return []
         source = re.sub(r"\s+", " ", user_text or "").strip()[:MAX_SOURCE_CHARS]
-        if len(source) < MIN_MESSAGE_CHARS:
+        # R1-MEM-25: nor a message that only asks for information.
+        if len(source) < MIN_MESSAGE_CHARS or only_asks(user_text):
             source = ""
         findings = str(findings or "").strip()[:MAX_FINDINGS_CHARS]
+        # R1-MEM-26: a line this session's capture already read (a review
+        # follow-up or a plan step repeating the turn's limitations) is not
+        # read again; only what is new to the session is.
+        lines = self._unread(root_frame_id, findings)
+        findings = "\n".join(lines)
         # H-49: what the task found is worth a call even when the person said
         # nothing durable (or nothing at all: a harness-composed turn).
         if not source and not findings:
@@ -667,8 +940,17 @@ class MemoryAutoCapture:
         shown = [row for row in existing if row["status"] not in (DISMISSED, FORGOTTEN)]
         shown = shown[:MAX_EXISTING]
         aliases = {f"m{index}": row for index, row in enumerate(shown, 1)}
+        reply = self._ask(
+            extractor_input(source, shown, findings), llm_cfg, root_frame_id
+        )
+        # Only once read: a call that failed leaves its lines for the next turn.
+        self._mark_read(root_frame_id, lines)
         candidates = parse_candidates(
-            self._ask(extractor_input(source, shown, findings), llm_cfg, root_frame_id)
+            reply,
+            # R1-MEM-22: a refused line is counted where the owner sees it.
+            lambda reason: memory_prefs.note_refused(
+                store, _today(self._clock), reason, user_id
+            ),
         )
         if not source:
             # H-49: with no words of the person's, nothing is about the person.
@@ -683,14 +965,25 @@ class MemoryAutoCapture:
         ]
         saved: list[dict] = []
         for item in items:
-            if item["action"] == SKIP:
-                continue
             # H-41: the extractor's merge first, then the similarity check
             # for what it let through as new.
             target = aliases.get(item["into"] or "")
+            if item["action"] == SKIP:
+                # R1-MEM-16: "an existing memory already says it" is this
+                # session saying it again: evidence for a proposal, and a held
+                # profile claim's second session (H-42). Never a row the item
+                # corrects, never a new row.
+                if target is not None and corrects(
+                    item["text"], str(target.get("content") or "")
+                ):
+                    target = None
+                if target is None:
+                    target = closest(item["text"], existing)
+                if target is None:
+                    continue
             # R1-MEM-12: a merge that corrects a memory in effect is a
             # proposal to replace it; merged, it changed nothing.
-            if (
+            elif (
                 target is not None
                 and target.get("status") == CONFIRMED
                 and corrects(item["text"], str(target.get("content") or ""))
@@ -704,7 +997,7 @@ class MemoryAutoCapture:
                 if row is not None:
                     saved.append(row)
                 continue
-            wording = item["text"] if target is not None else None
+            wording = item["text"] if item["action"] == MERGE and target else None
             if target is None:
                 target = closest(item["text"], existing)
             if target is not None:
@@ -713,6 +1006,10 @@ class MemoryAutoCapture:
                     saved.append(revised)
                     sessions = [*(target.get("evidence") or []), root_frame_id]
                     target.update(revised, evidence=list(dict.fromkeys(sessions)))
+                continue
+            # R1-MEM-30: nor what a person turned down or had forgotten, said
+            # again in other words.
+            if turned_down(item["text"], existing) is not None:
                 continue
             scope = person_scope if item["scope"] == PERSON else project_scope
             try:
@@ -867,9 +1164,12 @@ __all__ = [
     "DURABLE",
     "FACT",
     "LIFETIMES",
+    "MAX_ASKING_CHARS",
     "MAX_EXISTING",
     "MAX_ITEMS",
     "MAX_ITEM_CHARS",
+    "MAX_LINE_CHARS",
+    "MAX_SESSIONS_READ",
     "MERGE",
     "MIN_MESSAGE_CHARS",
     "SIMILARITY_THRESHOLD",
@@ -887,8 +1187,12 @@ __all__ = [
     "contradicts",
     "corrects",
     "extractor_input",
+    "only_asks",
     "parse_candidates",
     "probe_only",
+    "refusal",
+    "restates",
     "similarity",
     "turn_findings",
+    "turned_down",
 ]

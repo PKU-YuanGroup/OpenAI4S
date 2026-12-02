@@ -4879,12 +4879,28 @@ class SessionPackageService:
                 self.store.update_plan(
                     plan["plan_id"], step_status=dict(item["step_status"])
                 )
+        # R1-MEM-29: a memory forgotten on this installation is not brought
+        # back in effect by importing a package exported before the forget.
+        from openai4s.server.memory_capture import closest
+        from openai4s.storage.memories import FORGOTTEN, GLOBAL_SCOPE
+
+        scopes = [str(p.get("project_id")) for p in self.store.list_projects()]
+        forgotten = [
+            row
+            for row in self.store.memories.candidates(
+                list(dict.fromkeys([*scopes, "default", GLOBAL_SCOPE]))
+            )
+            if row.get("status") == FORGOTTEN
+        ]
         for item in memories.get("memories") or []:
+            content = str(item.get("content") or "")
+            if forgotten and closest(content, forgotten) is not None:
+                continue
             try:
                 self.store.add_memory(
                     project_id=new_project,
                     block=str(item.get("block") or "general"),
-                    content=str(item.get("content") or ""),
+                    content=content,
                 )
             except MemoryLimitError:
                 # An imported package is someone else's data and may carry rows

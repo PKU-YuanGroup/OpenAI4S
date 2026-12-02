@@ -48,6 +48,13 @@ PROMPT_GUIDANCE = (
     "only matter for the current task."
 )
 
+#: R1-MEM-27: what ``remember`` answers for a memory that was forgotten.
+FORGOTTEN_NOTE = (
+    "remember: a memory saying this was taken out of effect ({memory_id}, "
+    "forgotten), so it is not saved again. If the user asks for it back, they "
+    "can undo that change; to change a memory in effect, use memory_update."
+)
+
 #: A memory longer than this is cut in the result, with a marker.
 MAX_CONTENT_CHARS = 600
 
@@ -328,10 +335,20 @@ def remember(
     proposal). A near-duplicate of a memory already in effect in the
     project, or of the global tier, is not saved twice: the existing id is
     returned with ``duplicate: true`` and no change is recorded.
+
+    R1-MEM-27: nor is a near-duplicate of a memory taken out of effect
+    (``forgotten``): a person who had it forgotten restating it in passing
+    does not put it back in every prompt. Refused as a soft-fail naming the
+    forgotten id; the person brings it back with that change's undo.
     """
 
-    from openai4s.server.memory_capture import closest
-    from openai4s.storage.memories import CONFIRMED, GLOBAL_SCOPE, MemoryLimitError
+    from openai4s.server.memory_capture import closest, turned_down
+    from openai4s.storage.memories import (
+        CONFIRMED,
+        FORGOTTEN,
+        GLOBAL_SCOPE,
+        MemoryLimitError,
+    )
 
     text = " ".join(str(content or "").split()) if content is not None else ""
     if not text:
@@ -340,14 +357,15 @@ def remember(
     if not memory_prefs.session_memory_enabled(store, frame_id):
         return {"error": "remember: " + memory_prefs.SESSION_OFF_NOTE}
     scope = session_scope(store, frame_id)
-    existing = [
-        row
-        for row in store.memories.candidates(list(dict.fromkeys([scope, GLOBAL_SCOPE])))
-        if row.get("status") == CONFIRMED
-    ]
+    rows = store.memories.candidates(list(dict.fromkeys([scope, GLOBAL_SCOPE])))
+    existing = [row for row in rows if row.get("status") == CONFIRMED]
     same = closest(text, existing)
     if same is not None:
         return {"ok": True, "memory_id": same["memory_id"], "duplicate": True}
+    # R1-MEM-30: the same in other words too.
+    gone = turned_down(text, rows, (FORGOTTEN,))
+    if gone is not None:
+        return {"error": FORGOTTEN_NOTE.format(memory_id=gone["memory_id"])}
     try:
         row = store.add_memory(
             content=str(content).strip(),
@@ -373,6 +391,7 @@ def remember(
 
 __all__ = [
     "BY_AGENT",
+    "FORGOTTEN_NOTE",
     "MAX_CONTENT_CHARS",
     "MAX_RESULTS",
     "STEP_KIND",

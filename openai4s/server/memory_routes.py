@@ -1,8 +1,9 @@
 """Settings -> Memory routes added beside the gateway's ``/memory`` handlers (G-125).
 
 * ``GET /memory/auto``: automatic capture's state for the caller --
-  ``{"enabled", "switch", "calls_today", "daily_cap"}``. ``enabled`` is false
-  while memory itself is off even when the switch is on.
+  ``{"enabled", "switch", "calls_today", "daily_cap", "refused_today"}``.
+  ``enabled`` is false while memory itself is off even when the switch is on;
+  ``refused_today`` (R1-MEM-22) counts today's refused memory lines by reason.
 * ``PUT /memory/auto`` with ``{"enabled": bool}``: the caller's capture switch
   (a person's own in team mode; the instance's otherwise).
 * ``GET /memory/search?project_id=&q=``: the scope's effective memories that

@@ -171,6 +171,8 @@ SETTING_KEYS = {
     "session's memory switch (H-59)",
     ("memory_prefs.py", "_key(AUTO_KEY, user_id)"): "none: per person",
     ("memory_prefs.py", "_key(CALLS_KEY, user_id)"): "none: per person",
+    # R1-MEM-22: refused capture lines per day, counted like the calls.
+    ("memory_prefs.py", "_key(REFUSED_KEY, user_id)"): "none: per person",
     ("network_prefs.py", "key"): "none: fixed network fields",
     ("onboarding_profile.py", "setting_key(user_id)"): "none: per person",
     ("search_settings.py", "setting"): "none: fixed search fields",

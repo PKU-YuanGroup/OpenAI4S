@@ -1238,6 +1238,11 @@ class CheckpointStateRepository:
         doing (`_own_memory_moves`); every other difference is left as it is
         and counted in ``left_as_is``. A memory moved to another scope
         (H-47) or deleted by a person is never written back.
+
+        R1-MEM-28: nor is a memory that is forgotten now. A revert to before
+        the ``memory_forget`` put it back in effect; it now stays forgotten
+        (left as it is, its undo still the way back) -- and is not deleted
+        either, so the capture keeps comparing against it.
         """
 
         snapshot = {str(item["memory_id"]): item for item in memories}
@@ -1257,6 +1262,9 @@ class CheckpointStateRepository:
             then = _memory_state(snapshot.get(memory_id))
             now = _memory_state(current.get(memory_id))
             if then == now:
+                continue
+            if now is not None and now[2] == "forgotten":
+                left += 1
                 continue
             if not _reachable(then, now, moves.get(memory_id, set())):
                 left += 1
