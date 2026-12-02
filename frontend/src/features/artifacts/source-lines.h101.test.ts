@@ -100,6 +100,18 @@ describe("numbered source (H-101)", () => {
     expect(lineCount("a\n\n")).toBe(2);
   });
 
+  it("gives the gutter and the source one set of line metrics", () => {
+    // In the workbench `.viewer-body pre` restyles the source; a gutter with
+    // its own metrics drifted a pixel a line (seen in the browser).
+    const css = readFileSync(new URL("./source-lines.css", import.meta.url), "utf8");
+    const shared = /\.renderer-lines > \.renderer-gutter,\s*\.renderer-lines > pre\.renderer-source \{([^}]*)\}/.exec(css);
+    for (const property of ["font-family", "font-size", "line-height", "padding-top", "padding-bottom"]) {
+      expect(shared?.[1]).toContain(property);
+    }
+    const own = /\.renderer-lines > \.renderer-gutter \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(own).not.toMatch(/font|line-height|padding-top|padding-bottom|padding:/);
+  });
+
   it("keeps the gutter out of every selection", () => {
     const css = readFileSync(new URL("./source-lines.css", import.meta.url), "utf8");
     const rule = /\.renderer-gutter \{([^}]*)\}/.exec(css);

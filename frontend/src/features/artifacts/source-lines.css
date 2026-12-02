@@ -37,14 +37,26 @@
 }
 .renderer-lines > .renderer-gutter {
   box-sizing: border-box;
-  padding: 16px 10px 16px 12px;
+  padding-left: 12px;
+  padding-right: 10px;
   border-right: 0.5px solid var(--border, #e6dfd8);
-  font: 12.5px/1.58 var(--mono, ui-monospace, monospace);
   color: var(--text-400, #6c6a64);
   text-align: right;
   white-space: pre;
   -webkit-user-select: none;
   user-select: none;
+}
+/* One set of line metrics for both columns, pinned here: the viewer's
+   `.viewer-body pre` (12px, 14px padding) outranks `.renderer-source`
+   (12.5px, 16px), and a gutter that copied either one drifted off its
+   lines by a pixel a line. This selector outranks both. */
+.renderer-lines > .renderer-gutter,
+.renderer-lines > pre.renderer-source {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.58;
+  padding-top: 14px;
+  padding-bottom: 14px;
 }
 .renderer-lines > .renderer-source {
   white-space: pre;
