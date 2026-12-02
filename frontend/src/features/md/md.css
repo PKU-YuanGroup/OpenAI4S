@@ -10,3 +10,33 @@
   vertical-align: -0.1em;
   pointer-events: none;
 }
+
+/* H-105: footnote references and the notes listed under the document. */
+.md sup.md-fnref {
+  font-size: 0.75em;
+  line-height: 0;
+  margin-left: 0.08em;
+}
+.md sup.md-fnref a,
+.md a.md-fn-back {
+  border-bottom: 0;
+  text-decoration: none;
+}
+.md .md-footnotes {
+  margin-top: 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, #e6dfd8);
+  font-size: 0.9em;
+  color: var(--text-300, #55534e);
+}
+.md .md-footnotes ol {
+  margin: 0;
+  padding-left: 1.6em;
+}
+.md .md-footnotes li:focus {
+  outline: 2px solid var(--accent-line, #e3b9a8);
+  outline-offset: 2px;
+}
+.md a.md-fn-back {
+  margin-left: 0.25em;
+}

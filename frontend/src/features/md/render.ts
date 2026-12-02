@@ -18,6 +18,13 @@
 import { withBase } from "../../base-path";
 import { t } from "../../i18n/runtime";
 import { esc, escQuote } from "./esc";
+import {
+  collectFootnotes,
+  footnoteContext,
+  footnoteRef,
+  footnoteSection,
+  type FootnoteContext,
+} from "./footnotes";
 import { mdHighlight } from "./highlight";
 
 const COPY_ICON =
@@ -71,6 +78,11 @@ const mdCodeRestore = new RegExp(MDC0 + "(\\d+)" + MDC1, "g");
 const MDM0 = String.fromCharCode(0xe002);
 const MDM1 = String.fromCharCode(0xe003);
 const mdMathRestore = new RegExp(MDM0 + "(\\d+)" + MDM1, "g");
+const MDF0 = String.fromCharCode(0xe004);
+const MDF1 = String.fromCharCode(0xe005);
+const mdNoteRestore = new RegExp(MDF0 + "(\\d+)" + MDF1, "g");
+/** H-105: a footnote reference, `[^label]`. */
+const FOOTNOTE_REF = /\[\^([^\]\s]+)\]/g;
 
 /** Rendering options. Defaults keep every other markdown surface unchanged. */
 export type MdRenderOptions = {
@@ -95,6 +107,9 @@ export type MdRenderOptions = {
    */
   relativeImages?: boolean;
 };
+
+/** What `renderMd` hands its own inline calls: the document's footnotes (H-105). */
+type MdInternalOptions = MdRenderOptions & { footnotes?: FootnoteContext };
 
 type MdMath = { tex: string; display: boolean };
 
@@ -206,6 +221,16 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
   });
   const maths: MdMath[] = [];
   if (options.math) t = tokenizeMath(t, maths);
+  const notes: string[] = [];
+  const footnotes = (options as MdInternalOptions).footnotes;
+  if (footnotes) {
+    t = t.replace(FOOTNOTE_REF, (m: string, label: string) => {
+      const ref = footnoteRef(footnotes, label, options.resources !== "none");
+      if (ref == null) return m;
+      notes.push(ref);
+      return MDF0 + (notes.length - 1) + MDF1;
+    });
+  }
   t = esc(t);
   // esc() now also escapes quotes (F-08). Capture groups interpolated into a
   // double-quoted HTML attribute still go through escQuote so an alt/href/src
@@ -267,6 +292,7 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
       return math ? mathElement(math.tex, math.display) : m;
     });
   }
+  if (notes.length) t = t.replace(mdNoteRestore, (m: string, k: string) => notes[+k] ?? m);
   return t;
 }
 
@@ -407,7 +433,15 @@ export function renderMd(src: string | null | undefined, options: MdRenderOption
   const lines = String(src == null ? "" : src)
     .replace(/\r\n?/g, "\n")
     .split("\n");
-  return renderLines(lines, 0, options);
+  // H-105: footnote definitions leave the body and are listed at the end.
+  const notes = collectFootnotes(lines);
+  if (!notes) return renderLines(lines, 0, options);
+  const inner: MdInternalOptions = { ...options, footnotes: footnoteContext(notes.defs) };
+  const html = renderLines(notes.body, 0, inner);
+  return (
+    html +
+    footnoteSection(inner.footnotes!, (text) => mdInline(text, inner), options.resources !== "none")
+  );
 }
 
 function renderLines(lines: string[], quoteDepth: number, options: MdRenderOptions): string {
