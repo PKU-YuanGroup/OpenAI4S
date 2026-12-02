@@ -928,6 +928,14 @@ def completion_message(
             else f"Working files (scripts, logs, input copies; {len(process)}):"
         )
         parts.append(heading + " " + ("、" if zh else ", ").join(process))
+    if others or process:
+        # H-27: 33 files were written and no number on the screen was 33.
+        # The rows above add up to this total.
+        parts.append(
+            _files_total(
+                len(deliverables) + len(pipeline_lines), len(others), len(process), zh
+            )
+        )
 
     # CHAT-5: a direct answer -- one paragraph, nothing structured, no files --
     # is not followed by a "Completed work" list that only restates it. The
@@ -1693,6 +1701,33 @@ _DELIVERABLE_GROUPS = (
     ("code", "Code", "代码"),
     ("other", "Other", "其他"),
 )
+
+
+def _files_total(listed: int, other: int, working: int, zh: bool) -> str:
+    """H-27: the answer's file count, split into the rows it shows."""
+
+    total = listed + other + working
+    if zh:
+        pieces = [
+            f"{label} {count} 个"
+            for label, count in (
+                ("结果", listed),
+                ("其他文件", other),
+                ("过程文件", working),
+            )
+            if count
+        ]
+        return f"共 {total} 个文件：" + "、".join(pieces) + "。"
+    pieces = [
+        f"{count} {label}"
+        for label, count in (
+            ("listed above", listed),
+            ("other", other),
+            ("working", working),
+        )
+        if count
+    ]
+    return f"{total} files in all: " + ", ".join(pieces) + "."
 
 
 #: G-106: with at most this many deliverables nothing is folded away.
