@@ -94,7 +94,13 @@ def _service(store, reply):
 REPLY = json.dumps(
     [
         {"text": "Do not install packages.", "lifetime": "task"},
-        {"text": "Wants figure labels in English.", "lifetime": "durable"},
+        {
+            "text": "Wants figure labels in English.",
+            "lifetime": "durable",
+            # H-43: a statement about the person, so the global tier.
+            "category": "preference",
+            "scope": "person",
+        },
         "Analyses qPCR plates.",  # unlabelled: not durable by anyone's say-so
     ]
 )

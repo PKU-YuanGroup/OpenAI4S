@@ -157,8 +157,19 @@ def capture_on(monkeypatch):
 
 
 def _durable(*texts):
-    """The extractor's reply: each item labelled durable (H-40)."""
-    return json.dumps([{"text": text, "lifetime": "durable"} for text in texts])
+    """The extractor's reply: each item a durable statement about the person
+    (H-40 lifetime, H-43 category and scope)."""
+    return json.dumps(
+        [
+            {
+                "text": text,
+                "lifetime": "durable",
+                "category": "preference",
+                "scope": "person",
+            }
+            for text in texts
+        ]
+    )
 
 
 def test_one_metered_call_keeps_clean_durable_lines_labelled_auto(tmp_path, capture_on):
@@ -249,7 +260,15 @@ def test_parse_candidates_takes_only_a_json_array_of_labelled_short_lines():
     assert parse_candidates("no json here") == []
     assert parse_candidates(
         'Sure: [{"text": "a fact about them", "lifetime": "durable"}] done'
-    ) == [{"text": "a fact about them", "lifetime": "durable"}]
+    ) == [
+        # H-43: no category or scope given -> the project's fact.
+        {
+            "text": "a fact about them",
+            "lifetime": "durable",
+            "category": "fact",
+            "scope": "project",
+        }
+    ]
     assert parse_candidates('{"not": "a list"}') == []
     # H-40: an unlabelled line is not durable by anyone's say-so.
     assert parse_candidates('["a fact about them"]') == []

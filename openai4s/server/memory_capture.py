@@ -16,6 +16,14 @@ are kept; an unlabelled item counts as not durable. And what is kept starts
 ``pending``: listed for a one-click confirmation (``GET /memory/pending``) and
 never injected, searched or exported until a person confirms it.
 
+H-43: where it goes and what it is. Every capture used to land in the global
+tier labelled ``preference`` -- 33 of 34 rows in one run -- so a qPCR task's
+constraints followed the person into an unrelated simulation. Each item now
+names a category (``user`` / ``preference`` / ``project`` / ``fact``, the
+Memory page's own blocks) and whom it is about; it is stored in the current
+project unless it is a statement about the person (``user`` or
+``preference``), which alone goes to the global tier.
+
 Bounds, all of them enforced before the call is made:
 
 * memory on and the person's capture switch on (``memory_prefs``);
@@ -56,6 +64,19 @@ DURABLE = "durable"
 TASK = "task"
 LIFETIMES = (DURABLE, TASK)
 
+#: H-43: the Memory page's blocks. ``user`` is who the person is (field, role,
+#: organisms, tools they habitually use); ``preference`` how they want the
+#: agent to work everywhere; ``project`` this project's aims, data, conventions
+#: and design decisions; ``fact`` something learned about this environment or
+#: data.
+USER, PREFERENCE, PROJECT, FACT = "user", "preference", "project", "fact"
+CATEGORIES = (USER, PREFERENCE, PROJECT, FACT)
+#: Only these may be about the person and go to the global tier.
+PERSON_CATEGORIES = (USER, PREFERENCE)
+#: Whom an item is about.
+PERSON, PROJECT_SCOPE = "person", "project"
+ABOUT = (PERSON, PROJECT_SCOPE)
+
 _SYSTEM = (
     "You maintain a research assistant's long-term memory about its user. "
     "Read the user's message and propose at most three preferences or facts "
@@ -66,11 +87,18 @@ _SYSTEM = (
     'request, even when phrased as always or never -- for example "do not '
     'install packages", "show me a plan first", "deliver it as docx", "if a '
     'site needs a login, use another source". Only durable items are kept, so '
-    "when in doubt say task. Do NOT propose data values, file contents, paths, "
-    "URLs, credentials, keys, passwords, or anyone's contact details. Write "
-    "each as one short sentence in the message's language. Reply with a JSON "
-    'array only, each element {"text": "...", "lifetime": "durable" or '
-    '"task"}, or [] when nothing is worth keeping.'
+    'when in doubt say task. Give each a category: "user" (who the person '
+    'is: field, role, organisms, tools they habitually use), "preference" '
+    '(how they want the assistant to work in every project), "project" (this '
+    'project\'s aims, data, conventions, design decisions) or "fact" '
+    "(something learned about this environment or data). And say whom it is "
+    'about: "person" only for a statement about the person themselves, '
+    '"project" for everything else. Do NOT propose data values, file contents, '
+    "paths, URLs, credentials, keys, passwords, or anyone's contact details. "
+    "Write each as one short sentence in the message's language. Reply with a "
+    'JSON array only, each element {"text": "...", "lifetime": "durable" or '
+    '"task", "category": "...", "scope": "person" or "project"}, or [] when '
+    "nothing is worth keeping."
 )
 
 #: Words that mark a line as being about a credential, whatever its shape.
@@ -109,10 +137,16 @@ def _label(value: Any, allowed: tuple[str, ...]) -> str | None:
 def parse_candidates(content: str) -> list[dict]:
     """The extractor's JSON array of labelled items, filtered; [] otherwise.
 
-    Each kept item is ``{"text", "lifetime"}``. A bare string or an item with
-    no recognisable lifetime is not durable by anyone's say-so and is dropped
-    (H-40): the extractor was asked to label, and an unlabelled answer is the
-    one-off constraint the label exists to catch.
+    Each kept item is ``{"text", "lifetime", "category", "scope"}``. A bare
+    string or an item with no recognisable lifetime is not durable by anyone's
+    say-so and is dropped (H-40): the extractor was asked to label, and an
+    unlabelled answer is the one-off constraint the label exists to catch.
+
+    H-43: ``scope`` is ``person`` only when the item says so *and* its
+    category is one that can be about the person; everything else is the
+    project's, and a project item is always ``project`` or ``fact``. An
+    unknown category becomes ``preference`` for a person item and ``fact`` for
+    a project one.
     """
 
     raw = str(content or "").strip()
@@ -135,7 +169,20 @@ def parse_candidates(content: str) -> list[dict]:
         if not text or lifetime is None or text.casefold() in seen:
             continue
         seen.add(text.casefold())
-        kept.append({"text": text, "lifetime": lifetime})
+        about = _label(value.get("scope"), ABOUT) or PROJECT_SCOPE
+        category = _label(value.get("category"), CATEGORIES) or (
+            PREFERENCE if about == PERSON else FACT
+        )
+        if category not in PERSON_CATEGORIES:
+            about = PROJECT_SCOPE
+        elif about == PROJECT_SCOPE:
+            # A "preference" for this project is one of its conventions; kept
+            # as `preference` it would hide every global preference there
+            # (a project's own block overrides the global one).
+            category = PROJECT
+        kept.append(
+            {"text": text, "lifetime": lifetime, "category": category, "scope": about}
+        )
         if len(kept) >= MAX_ITEMS:
             break
     return kept
@@ -220,23 +267,30 @@ class MemoryAutoCapture:
         items = [item for item in candidates if item["lifetime"] == DURABLE]
         if not items:
             return []
-        scope = (project_id or "default") if self._team_mode() else GLOBAL_SCOPE
+        # H-43: the project by default; only a statement about the person goes
+        # to the global tier -- and never in team mode, where that tier is
+        # every member's.
+        project_scope = project_id or "default"
+        person_scope = project_scope if self._team_mode() else GLOBAL_SCOPE
         # Every state, dismissed included: what a person turned down is not
         # proposed again.
         known = {
             str(row.get("content") or "").casefold()
-            for row in store.memories.candidates([scope])
+            for row in store.memories.candidates(
+                list(dict.fromkeys([project_scope, person_scope]))
+            )
         }
         saved: list[dict] = []
         for item in items:
             text = item["text"]
             if text.casefold() in known:
                 continue
+            scope = person_scope if item["scope"] == PERSON else project_scope
             try:
                 saved.append(
                     store.add_memory(
                         content=text,
-                        block="preference",
+                        block=item["category"],
                         project_id=scope,
                         source="auto",
                         # H-40: proposed, not in effect until confirmed.
@@ -284,13 +338,21 @@ class MemoryAutoCapture:
 
 
 __all__ = [
+    "CATEGORIES",
     "DURABLE",
+    "FACT",
     "LIFETIMES",
     "MAX_ITEMS",
     "MAX_ITEM_CHARS",
     "MIN_MESSAGE_CHARS",
     "MemoryAutoCapture",
+    "PERSON",
+    "PERSON_CATEGORIES",
+    "PREFERENCE",
+    "PROJECT",
+    "PROJECT_SCOPE",
     "TASK",
+    "USER",
     "acceptable",
     "parse_candidates",
 ]
