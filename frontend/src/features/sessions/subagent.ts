@@ -15,10 +15,11 @@ import { effect } from "@preact/signals";
 
 import { copyLookup } from "../../i18n/copy";
 import { _titleName, currentId, project, sessions, sessionsLoading } from "../../stores/session";
-import { running } from "../../stores/stream";
+import { running, stepEls } from "../../stores/stream";
+import { revealInTranscript } from "../artifacts/locate";
 import { applyArtifactDeepLink, dockOpen } from "../artifacts/ui";
 import { publicText } from "../scrub/scrub";
-import { childUsagePill, delegationCopy, roleBadge } from "../send/delegationCard";
+import { childUsagePill, delegationChildren, delegationCopy, roleBadge } from "../send/delegationCard";
 import { API } from "./api";
 import { binds } from "./binds";
 import { $, el, enableComposer, setTitle } from "./dom";
@@ -120,12 +121,63 @@ function pre(text: unknown, cls: string): HTMLElement {
   return el("pre", cls, publicText(text, 6000));
 }
 
+/**
+ * R1-UIC-8: the parent's delegation card that started `childFid`, among the
+ * step cards on screen: the delegation step whose children name that frame.
+ */
+export function delegationCardFor(childFid: string): HTMLElement | null {
+  const registry = stepEls.peek() as Record<string, { card?: HTMLElement; step?: Rec } | undefined> | null;
+  const messages = $("#messages");
+  for (const handle of Object.values(registry || {})) {
+    const step = handle?.step;
+    const card = handle?.card;
+    if (!step || !card || step.kind !== "delegate" || !messages || !messages.contains(card)) continue;
+    if (delegationChildren(step).some((child) => child.frame_id === childFid)) return card;
+  }
+  return null;
+}
+
+/** How many frames the parent's transcript is given to paint its cards. */
+const PAINT_FRAMES = 60;
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 16);
+  });
+}
+
+/**
+ * R1-UIC-8: "Back to parent session" landed wherever the parent's open left
+ * the transcript (its end), with the delegation card folded in the finished
+ * turn's process. Once the parent is open, its card for this child is opened,
+ * scrolled to the middle and flashed, as "Show in conversation" does.
+ */
+export async function backToParent(page: SubagentPage): Promise<boolean> {
+  const parent = page.parent?.frame_id;
+  if (!parent) return false;
+  await binds.openConversation(parent, page.project_id || project.value);
+  for (let i = 0; i <= PAINT_FRAMES; i += 1) {
+    if (currentId.peek() !== parent) return false;
+    const card = delegationCardFor(page.frame_id);
+    if (card) {
+      // The open's own scroll to its newest message is a frame away; it
+      // lands first, then this one.
+      await nextFrame();
+      if (currentId.peek() !== parent || delegationCardFor(page.frame_id) !== card) return false;
+      revealInTranscript(card);
+      return true;
+    }
+    await nextFrame();
+  }
+  return false;
+}
+
 function backButton(page: SubagentPage): HTMLElement {
   const back = el("button", "cl-dismiss subagent-back", subagentT("subagentPage.back"));
   back.setAttribute("type", "button");
-  const parent = page.parent?.frame_id;
   back.onclick = () => {
-    if (parent) void binds.openConversation(parent, page.project_id || project.value);
+    void backToParent(page);
   };
   return back;
 }
