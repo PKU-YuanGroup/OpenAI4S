@@ -1018,6 +1018,7 @@ class _Host:
         unrestricted: bool | None = None,
         require_artifacts: list[str] | None = None,
         retries: int | None = None,
+        inputs: list[str] | None = None,
         wait: bool = True,
     ) -> Any:
         """Spawn sub-agent(s). str/dict -> single; list -> list of results.
@@ -1037,7 +1038,11 @@ class _Host:
         globs) the child must have produced — missing ones downgrade its
         task_status to at most partial. retries (0-2, clamped; wait=True only)
         re-runs a partial/blocked/failed child with its previous limitations
-        appended to the request.
+        appended to the request. inputs (H-77) names working-directory files
+        every child must use as given (a script, data): their sha256 is
+        recorded before any child starts and checked when each ends; each
+        result carries `inputs` (unchanged or not), the child's declared
+        `deviations`, and `inputs_check.same_bytes` across the call.
 
         The answer is the result dict (a list of them for a fan-out), and
         printing it shows one compact row per child (G-71); read fields by
@@ -1065,6 +1070,7 @@ class _Host:
                         "unrestricted": unrestricted,
                         "require_artifacts": require_artifacts,
                         "retries": retries,
+                        "inputs": inputs,
                         "wait": wait,
                     }
                 ],

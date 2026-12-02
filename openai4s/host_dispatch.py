@@ -1047,6 +1047,11 @@ def _delegate_child_view(result: dict) -> dict:
             key: int(result["usage"].get(key) or 0)
             for key in ("input_tokens", "output_tokens")
         }
+    # H-77: the attached inputs re-hashed after the child, what it declared,
+    # and the call's cross-child comparison.
+    for key in ("inputs", "deviations", "inputs_check"):
+        if result.get(key) is not None:
+            view[key] = result[key]
     missing = result.get("missing_artifacts")
     if isinstance(missing, list) and missing:
         view["missing_artifacts"] = [str(item)[:200] for item in missing[:50]]

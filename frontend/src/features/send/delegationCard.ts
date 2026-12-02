@@ -56,6 +56,20 @@ const COPY = {
     none: "—",
     usagePill: "{0} tokens",
     usageTitle: "This sub-agent ran for {0} and used {1} tokens ({2} in · {3} out)",
+    kvInputs: "Inputs",
+    kvDeviations: "Deviations",
+    inputUnchanged: "{0} · sha256 {1} · unchanged",
+    inputChanged: "{0} · sha256 {1} · changed during the run",
+    inputMissing: "{0} · sha256 {1} · missing after the run",
+    deviationsNone: "none declared",
+    deviationsSilent: "not reported",
+    inputsSame: "Inputs: {0} — the same bytes, unchanged, in {1}",
+    inputsSameOne: "this sub-agent",
+    inputsSameMany: "all {0} sub-agents",
+    inputsDiffer: "Inputs: {0} changed or differed in {1} of {2}",
+    inputsDeviated: "{0} declared a deviation",
+    inputsSilent: "{0} did not say whether it deviated",
+    inputsClean: "no deviations declared",
   },
   zh: {
     one: "子智能体 · {0}",
@@ -87,6 +101,20 @@ const COPY = {
     none: "—",
     usagePill: "{0} token",
     usageTitle: "这个子智能体运行了 {0}，用了 {1} token（输入 {2} · 输出 {3}）",
+    kvInputs: "输入文件",
+    kvDeviations: "偏离",
+    inputUnchanged: "{0} · sha256 {1} · 未改动",
+    inputChanged: "{0} · sha256 {1} · 运行中被改动",
+    inputMissing: "{0} · sha256 {1} · 运行后不见了",
+    deviationsNone: "申报无偏离",
+    deviationsSilent: "未申报",
+    inputsSame: "输入文件：{0}——{1}用的是同一份字节，且未改动",
+    inputsSameOne: "这个子智能体",
+    inputsSameMany: "全部 {0} 个子智能体",
+    inputsDiffer: "输入文件：{0} 在 {2} 个中有 {1} 个被改动或不一致",
+    inputsDeviated: "{0} 个申报了偏离",
+    inputsSilent: "{0} 个没有说明是否偏离",
+    inputsClean: "均申报无偏离",
   },
 } as const;
 
@@ -242,7 +270,63 @@ export function childDetailRows(child: Rec): Array<[CopyKey, string]> {
       delegationCopy("tokens", formatTokens(Number(usage.input_tokens) || 0), formatTokens(Number(usage.output_tokens) || 0)),
     ]);
   }
+  const inputs = Array.isArray(child.inputs) ? child.inputs.map(rec) : [];
+  if (inputs.length) {
+    rows.push(["kvInputs", inputs.slice(0, 20).map(inputLine).join("\n")]);
+    const declared = child.deviations;
+    rows.push([
+      "kvDeviations",
+      Array.isArray(declared)
+        ? declared.length
+          ? strings(declared, 20, 300).join("\n")
+          : delegationCopy("deviationsNone")
+        : delegationCopy("deviationsSilent"),
+    ]);
+  }
   return rows;
+}
+
+function shortHash(value: unknown): string {
+  return typeof value === "string" ? value.slice(0, 12) : "?";
+}
+
+/** H-77: one attached file, its recorded hash, and what the run did to it. */
+function inputLine(item: Rec): string {
+  const name = publicText(item.path, 120);
+  const hash = shortHash(item.sha256);
+  if (item.unchanged === true) return delegationCopy("inputUnchanged", name, hash);
+  if (item.sha256_after == null) return delegationCopy("inputMissing", name, hash);
+  return delegationCopy("inputChanged", name, hash);
+}
+
+/**
+ * H-77: the call's verdict on its attached inputs, from the comparison the
+ * runner stamped on each child ("Inputs: sim.py — the same bytes, unchanged,
+ * in all 3 sub-agents · no deviations declared"). Null without inputs.
+ */
+export function inputsVerdict(out: Rec): HTMLElement | null {
+  const children = Array.isArray(out.children) ? out.children.map(rec) : [out];
+  const check = children.map((child) => rec(child.inputs_check)).find((item) => Array.isArray(item.files));
+  if (!check) return null;
+  const files = (check.files as unknown[]).map(rec);
+  const names = files.map((file) => publicText(file.path, 80) + (file.sha256 ? ` (sha256 ${shortHash(file.sha256)})` : ""));
+  const total = Number(check.children) || children.length;
+  const same = check.same_bytes === true;
+  const parts: string[] = [];
+  if (same) {
+    const who = total === 1 ? delegationCopy("inputsSameOne") : delegationCopy("inputsSameMany", String(total));
+    parts.push(delegationCopy("inputsSame", names.join(", "), who));
+  } else {
+    const bad = files.filter((file) => file.same !== true).map((file) => publicText(file.path, 80));
+    const worst = Math.max(...files.map((file) => (Number(file.children) || 0) - (Number(file.unchanged) || 0)), 0);
+    parts.push(delegationCopy("inputsDiffer", bad.join(", "), String(worst || 1), String(total)));
+  }
+  const deviated = Number(check.deviations) || 0;
+  const silent = Number(check.silent) || 0;
+  if (deviated) parts.push(delegationCopy("inputsDeviated", String(deviated)));
+  if (silent) parts.push(delegationCopy("inputsSilent", String(silent)));
+  if (!deviated && !silent) parts.push(delegationCopy("inputsClean"));
+  return el("div", "dlg-inputs " + (same && !deviated ? "same" : "differ"), parts.join(" · "));
 }
 
 /**

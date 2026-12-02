@@ -30,3 +30,7 @@
 .dlg-copy-raw{align-self:flex-start;padding:2px 8px;border:1px solid var(--border);border-radius:var(--radius);background:transparent;color:var(--text-300);font:inherit;font-size:11.5px;cursor:pointer}
 .dlg-copy-raw:hover{background:var(--bg-200)}
 .dlg-copy-raw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* H-77: did every child run the attached inputs' recorded bytes */
+.dlg-inputs{font-size:12px;padding:4px 8px;border-radius:var(--radius);border:1px solid var(--border);color:var(--text-200);overflow-wrap:anywhere}
+.dlg-inputs.differ{border-color:var(--warn);color:var(--warn-text);background:var(--warn-bg)}

@@ -36,6 +36,7 @@ import {
   delegationRoster,
   delegationSpecDetails,
   delegationTitle,
+  inputsVerdict,
   nestInSubagent,
   repaintSubagents,
   roleBadge,
@@ -366,6 +367,9 @@ function delegateStepBody(_inp: Record<string, unknown>, out: Record<string, unk
   } else {
     wrap.appendChild(delegateResultRow(out, false));
   }
+  // H-77: whether every child ran the attached inputs' recorded bytes.
+  const verdict = inputsVerdict(out);
+  if (verdict) wrap.appendChild(verdict);
   // H-75: a label/value table per child; the raw envelope is "Copy raw data".
   wrap.appendChild(delegationDetails(out));
   return wrap;

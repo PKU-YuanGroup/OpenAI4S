@@ -37,6 +37,14 @@ from openai4s.agent.child_model import (
     CredentialResolver,
     child_llm_config,
 )
+from openai4s.agent.delegation_inputs import (
+    InputError,
+    check_inputs,
+    compare_inputs,
+    declared_deviations,
+    inputs_brief,
+    resolve_inputs,
+)
 from openai4s.agent.delegation_workspace import (
     materialize_outputs_into_parent,
     prepare_child_scratch,
@@ -1800,6 +1808,7 @@ class DelegationRunner:
                 "artifacts": self._child_artifacts(child_frame_id),
                 "artifact_refs": self._publish_scratch(child, scratch, child_frame_id),
                 **self._child_usage(child, child_frame_id),
+                **_input_report(spec, child_workspace, None),
             }
             self._attach_artifact_evidence(failed, child_frame_id)
             child.finish_failed(detail, failed)
@@ -1852,6 +1861,7 @@ class DelegationRunner:
             "request_id": child.request_id,
             "attempt_id": child.attempt_id,
             **self._child_usage(child, child_frame_id),
+            **_input_report(spec, child_workspace, submitted.get("output")),
         }
         self._attach_artifact_evidence(out, child_frame_id)
         schema = spec.get("output_schema")
@@ -2205,6 +2215,9 @@ class DelegationRunner:
                     "retries requires wait: true — collect an asynchronous "
                     "child and re-delegate explicitly instead"
                 )
+        # H-77: hash every attached file once, before budget or rows; a file
+        # that cannot be named by its bytes refuses the call.
+        self._resolve_attached_inputs(child_specs)
         identity = delegation_identity(spec)
         if identity is not None and len(child_specs) == 1:
             with self._tree.lock:
@@ -2284,7 +2297,29 @@ class DelegationRunner:
             for child, future in zip(children, futures):
                 child.set_future(future)
             results = [future.result() for future in futures]
+        results = _with_inputs_check(results)
         return results if is_list else results[0]
+
+    def _resolve_attached_inputs(self, child_specs: list[dict[str, Any]]) -> None:
+        """H-77: record each attached file's hash on the child specs.
+
+        One call's children that name the same inputs share one resolution,
+        so a fan-out compares every child against the same recorded bytes.
+        """
+        resolved: dict[str, list[dict]] = {}
+        for child_spec in child_specs:
+            # Runner-owned: a caller-supplied `_inputs` would be a forged hash.
+            child_spec.pop("_inputs", None)
+            raw = child_spec.get("inputs")
+            if raw is None:
+                continue
+            key = repr(raw)
+            if key not in resolved:
+                try:
+                    resolved[key] = resolve_inputs(raw, self.workspace)
+                except InputError as error:
+                    raise DelegationError(f"delegate inputs: {error}") from error
+            child_spec["_inputs"] = resolved[key]
 
     def children(self) -> list[dict[str, Any]]:
         with self._tree.lock:
@@ -2932,6 +2967,8 @@ def _normalize_item(item: Any, parent_spec: dict[str, Any]) -> dict[str, Any]:
             "unrestricted",
             "require_artifacts",
             "retries",
+            # H-77: a fan-out's attached files are every child's inputs.
+            "inputs",
             "_rl_parent_context",
             # SCI-21: each item carries the same specialist persona prefix.
             "_persona_chars",
@@ -3144,7 +3181,46 @@ def workspace_manifest(directory: str | os.PathLike[str] | None) -> str:
     )
 
 
+def _input_report(
+    spec: Mapping[str, Any], workspace: str | Path | None, output: Any
+) -> dict[str, Any]:
+    """H-77: the attached files re-hashed where the child ran, and what it
+    declared. Empty for a child given no inputs, so its envelope is as before."""
+    attached = spec.get("_inputs")
+    if not isinstance(attached, list) or not attached:
+        return {}
+    return {
+        "inputs": check_inputs(attached, workspace),
+        "deviations": declared_deviations(output),
+    }
+
+
+def _with_inputs_check(results: list[Any]) -> list[Any]:
+    """H-77: stamp the call's cross-child input comparison on each envelope
+    that carries an input check, so the parent reads the verdict directly."""
+    check = compare_inputs(results)
+    if check is None:
+        return results
+    return [
+        (
+            {**result, "inputs_check": check}
+            if isinstance(result, dict) and result.get("inputs")
+            else result
+        )
+        for result in results
+    ]
+
+
 def _spec_to_task(spec: dict[str, Any]) -> str:
+    task = _spec_to_task_text(spec)
+    attached = spec.get("_inputs")
+    if isinstance(attached, list) and attached:
+        # H-77: the attached files, by hash, and the rule for using them.
+        task = task + "\n\n" + inputs_brief(attached)
+    return task
+
+
+def _spec_to_task_text(spec: dict[str, Any]) -> str:
     structured = _structured_brief(spec)
     if structured is not None:
         return structured
