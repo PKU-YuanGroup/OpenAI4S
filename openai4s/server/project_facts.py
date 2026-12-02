@@ -120,6 +120,9 @@ def save(store: Any, root_frame_id: str, completion: Any) -> list[dict]:
     or the global tier, in any state, is not proposed again -- nor is the
     second of two facts in one completion that say the same thing. Nothing
     while memory is off. The rows proposed, for ``memory_proposed``.
+
+    R1-MEM-21: a repeat of this project's still-pending fact from another
+    session adds that session to its evidence and is returned too.
     """
 
     facts = declared_facts(completion) or []
@@ -135,7 +138,27 @@ def save(store: Any, root_frame_id: str, completion: Any) -> list[dict]:
     proposed: list[dict] = []
     for fact in facts[:MAX_FACTS]:
         text = acceptable(fact)
-        if text is None or closest(text, known) is not None:
+        if text is None:
+            continue
+        repeated = closest(text, known)
+        if repeated is not None:
+            # R1-MEM-21: a fact of this project still waiting for a person,
+            # stated again by another session, gains that session -- and is
+            # put to the person there too. Never a row in another state or
+            # another scope: a profile claim is not the agent's to corroborate.
+            sessions = list(repeated.get("evidence") or [])
+            if (
+                repeated.get("status") == PENDING
+                and repeated.get("project_id") == scope
+                and root_frame_id not in sessions
+            ):
+                sessions.append(root_frame_id)
+                revised = store.memories.revise_proposal(
+                    repeated["memory_id"], evidence=sessions
+                )
+                if revised is not None:
+                    proposed.append(revised)
+                    repeated.update(revised, evidence=sessions)
             continue
         try:
             row = store.add_memory(
@@ -149,7 +172,7 @@ def save(store: Any, root_frame_id: str, completion: Any) -> list[dict]:
         except MemoryLimitError:
             break
         proposed.append(row)
-        known.append(row)
+        known.append({**row, "evidence": [root_frame_id]})
     return proposed
 
 
