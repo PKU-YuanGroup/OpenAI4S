@@ -133,7 +133,10 @@ DISMISSED_KEEP = 100
 #: -- the person's own words -- out, and the Undo then found nothing.
 FORGOTTEN_KEEP = 100
 
-_COLUMNS = "memory_id,project_id,block,content,created_at,updated_at,status,evidence"
+_COLUMNS = (
+    "memory_id,project_id,block,content,created_at,updated_at,status,evidence,"
+    "replaces"
+)
 
 
 def create_memory_review_schema(conn: sqlite3.Connection) -> None:
@@ -158,6 +161,21 @@ def create_memory_review_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS ix_memories_scope_status "
         "ON memories(project_id, status)"
     )
+
+
+def create_memory_replaces_schema(conn: sqlite3.Connection) -> None:
+    """Migration 51: ``replaces`` on ``memories`` (R1-MEM-12).
+
+    The id of the confirmed memory a proposed correction would replace. NULL
+    for every other row, so additive; a re-run finds the column there.
+    """
+    from openai4s.storage.migrations import _is_duplicate_column
+
+    try:
+        conn.execute("ALTER TABLE memories ADD COLUMN replaces TEXT")
+    except sqlite3.OperationalError as error:
+        if not _is_duplicate_column(error):
+            raise
 
 
 def _evidence_list(raw: Any) -> list[str]:
@@ -223,12 +241,14 @@ class MemoryRepository:
         source: str = "user",
         status: str = CONFIRMED,
         evidence: Iterable[str] | None = None,
+        replaces: str | None = None,
     ) -> dict:
         """Insert one memory, or refuse before inserting anything.
 
         ``status`` is ``confirmed`` for what a person or the agent wrote;
         automatic capture writes ``pending`` (or ``held``) with the session it
-        came from in ``evidence`` (H-40).
+        came from in ``evidence`` (H-40), and, for a correction, the id of the
+        memory it would replace in ``replaces`` (R1-MEM-12).
 
         Both limits are checked ahead of the INSERT, and the count is checked
         inside the same lock that performs it. Pruning afterwards would mean
@@ -265,6 +285,12 @@ class MemoryRepository:
                 f"a new memory cannot start as {status!r}",
                 code="memory_status_invalid",
             )
+        replaces = str(replaces or "").strip() or None
+        if replaces is not None and status == CONFIRMED:
+            raise MemoryLimitError(
+                "only a proposal can replace a memory",
+                code="memory_status_invalid",
+            )
         sessions = list(dict.fromkeys(str(s) for s in (evidence or ()) if s))
         now = self._clock_ms()
         memory_id = f"{_SOURCE_PREFIX[source]}{uuid.uuid4().hex[:12]}"
@@ -299,7 +325,7 @@ class MemoryRepository:
                 )
             self._connection.execute(
                 "INSERT INTO memories(memory_id,project_id,block,content,created_at,"
-                "status,evidence) VALUES(?,?,?,?,?,?,?)",
+                "status,evidence,replaces) VALUES(?,?,?,?,?,?,?,?)",
                 (
                     memory_id,
                     scope,
@@ -308,6 +334,7 @@ class MemoryRepository:
                     now,
                     status,
                     json.dumps(sessions) if sessions else None,
+                    replaces,
                 ),
             )
             self._connection.commit()
@@ -320,6 +347,7 @@ class MemoryRepository:
             "updated_at": None,
             "status": status,
             "source": source,
+            **({"replaces": replaces} if replaces else {}),
         }
 
     def _occupied(self, scope: str, status: str, cutoff: int) -> tuple[int, int]:
@@ -585,19 +613,45 @@ class MemoryRepository:
             ]
         queue: dict[str, list[dict]] = {PENDING: [], HELD: []}
         for row in rows:
-            queue[str(row["status"])].append(_review_dict(row))
+            item = _review_dict(row)
+            replaced = self.replaced_memory(row["replaces"], row["project_id"])
+            if replaced is not None:
+                item["replaces"] = replaced
+            queue[str(row["status"])].append(item)
         return queue
+
+    def replaced_memory(self, memory_id: str | None, scope: str) -> dict | None:
+        """R1-MEM-12: ``{"memory_id", "content"}`` of the memory a proposal in
+        ``scope`` would replace, while it is still in effect there; else
+        ``None`` (Keep then simply adds the proposal)."""
+
+        if not memory_id:
+            return None
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT memory_id,content FROM memories WHERE memory_id=? "
+                "AND project_id=? AND status=?",
+                (memory_id, scope, CONFIRMED),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"memory_id": row["memory_id"], "content": row["content"]}
 
     def candidates(self, scopes: list[str]) -> list[dict]:
         """Every row in ``scopes`` the capture must not repeat, in any state.
 
         Each carries ``evidence`` (the sessions behind it) so a merge can add
-        to it. Dismissed rows are included: proposing them again is the
-        repetition a dismissal is meant to stop.
+        to it, and a proposed correction ``replaces`` (R1-MEM-12). Dismissed
+        rows are included: proposing them again is the repetition a dismissal
+        is meant to stop.
         """
         rows = self._select(list(scopes), None, MEMORY_STATUSES)
         return [
-            {**_row_dict(row), "evidence": _evidence_list(row["evidence"])}
+            {
+                **_row_dict(row),
+                "evidence": _evidence_list(row["evidence"]),
+                **({"replaces": row["replaces"]} if row["replaces"] else {}),
+            }
             for row in rows
         ]
 
@@ -608,6 +662,12 @@ class MemoryRepository:
         a code, so a stale card cannot resurrect a dismissed row or rewrite a
         confirmed one. Confirming touches ``updated_at``: retention counts from
         the moment a person said yes.
+
+        R1-MEM-12: confirming a proposed correction takes the memory it
+        ``replaces`` out of effect as :meth:`forget` does (``forgotten``,
+        restorable), in the same transaction, and the answer names it under
+        ``replaced``. One in, one out, so no limit is checked. A replaced
+        memory no longer in effect leaves the confirmation a plain one.
         """
         scope = _scope(project_id)
         if scope == ALL_PROJECTS:
@@ -637,20 +697,45 @@ class MemoryRepository:
                     f"memory {memory_id!r} is {row['status']}, not awaiting review",
                     code="memory_not_pending",
                 )
-            if status == CONFIRMED:
+            replaced = None
+            if status == CONFIRMED and row["replaces"]:
+                # Only in the proposal's own scope: a person deciding there
+                # may not take a memory out of effect anywhere else.
+                replaced = self._connection.execute(
+                    "SELECT memory_id,project_id,content FROM memories "
+                    "WHERE memory_id=? AND project_id=? AND status=?",
+                    (row["replaces"], scope, CONFIRMED),
+                ).fetchone()
+            if status == CONFIRMED and replaced is None:
                 # Kept, it competes with the memories in effect (`_occupied`).
                 self._refuse_full(scope, CONFIRMED, now - RETENTION_MS)
             self._connection.execute(
                 "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
                 (status, now, memory_id),
             )
+            if replaced is not None:
+                self._connection.execute(
+                    "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
+                    (FORGOTTEN, now, replaced["memory_id"]),
+                )
+                self._prune(scope, FORGOTTEN, FORGOTTEN_KEEP)
             if status == DISMISSED:
                 self._prune(scope, DISMISSED, DISMISSED_KEEP)
             self._connection.commit()
             fresh = self._connection.execute(
                 f"SELECT {_COLUMNS} FROM memories WHERE memory_id=?", (memory_id,)
             ).fetchone()
-        return _row_dict(fresh) if fresh is not None else {}
+        if fresh is None:
+            return {}
+        if replaced is None:
+            return _row_dict(fresh)
+        return {
+            **_row_dict(fresh),
+            "replaced": {
+                "memory_id": replaced["memory_id"],
+                "content": replaced["content"],
+            },
+        }
 
     def forget(self, memory_id: str, project_id: str | None) -> dict:
         """H-45: take a confirmed memory out of effect, undoably.

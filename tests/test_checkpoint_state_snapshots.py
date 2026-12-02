@@ -199,6 +199,7 @@ def test_checkpoint_captures_full_structured_state_and_survives_reopen(tmp_path)
         {
             **{key: value for key, value in memory.items() if key != "source"},
             "evidence": None,
+            "replaces": None,  # R1-MEM-12: only a proposed correction has one
         }
     ]
     digest = snapshot["state_sha256"]

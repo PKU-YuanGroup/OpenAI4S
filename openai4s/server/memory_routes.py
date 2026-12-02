@@ -22,8 +22,12 @@ H-40: automatic capture proposes; a person decides.
   still waiting for a second session (H-42). ``frame_id`` keeps what that one
   session proposed (the "remembered ..." line under an answer). A team
   member is not shown the global tier's rows: they may not decide them.
+  R1-MEM-12: a proposed correction also has ``replaces`` (``memory_id``,
+  ``content``): the memory in effect it would replace.
 * ``POST /memory/{id}/confirm?project_id=``: the row becomes ``confirmed`` and
-  is in effect from the next prompt on; answers the row.
+  is in effect from the next prompt on; answers the row. A row with
+  ``replaces`` takes that memory out of effect (``forgotten``, restorable)
+  and the answer names it under ``replaced``.
 * ``POST /memory/{id}/dismiss?project_id=``: the row becomes ``dismissed``:
   hidden everywhere and never proposed again; answers ``{"ok", "memory_id",
   "status"}``.

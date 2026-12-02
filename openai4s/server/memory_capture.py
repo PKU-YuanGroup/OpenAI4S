@@ -33,7 +33,11 @@ still lets through is caught by a character-similarity check against every
 existing row, dismissed ones included. A merge into a still-proposed row
 records this session as evidence (and, from the model, the newer wording); a
 merge into a confirmed or dismissed row changes nothing, and one into a fact
-the agent proposed in its completion (H-46) never rewords it.
+the agent proposed in its completion (H-46) never rewords it. R1-MEM-12: a
+merge into a confirmed row that corrects it (``corrects``: another value, a
+negation added or dropped, a content word swapped) is a proposal to replace
+it -- ``replaces`` on the row, old -> new in ``memory_proposed`` -- and Keep
+takes the old one out of effect.
 
 H-42: a profile is corroborated, not inferred once. A probe that only asked
 whether DESeq2, limma and Seurat were installed left "works in
@@ -83,6 +87,7 @@ from typing import Any, Callable
 
 from openai4s import memory_prefs
 from openai4s.storage.memories import (
+    CONFIRMED,
     DISMISSED,
     FORGOTTEN,
     GLOBAL_SCOPE,
@@ -356,6 +361,42 @@ def contradicts(a: str, b: str) -> bool:
     return False
 
 
+def _values(words: list[str]) -> set[str]:
+    return {word for word in words if any(ch.isdigit() for ch in word)}
+
+
+def corrects(new: str, old: str) -> bool:
+    """R1-MEM-12: does ``new`` correct ``old`` rather than restate it?
+
+    The extractor merges an item that restates, refines or corrects a
+    memory, and a restatement is worded differently, so :func:`contradicts`
+    (any replaced word) would call nearly every merge a correction. A
+    correction here changes a value (a word with a digit: "hg38" for "hg19",
+    "0.01" for "0.05", "96" for "384"), adds or drops a negation, or --
+    between two lines alike enough to be one memory -- swaps one content
+    word for another ("Chinese" for "English", 中 for 英).
+    """
+
+    left, right = _words(old), _words(new)
+    if bool(_NEGATIONS & set(left)) != bool(_NEGATIONS & set(right)):
+        return True
+    before, after = _values(left), _values(right)
+    if before - after and after - before:
+        return True
+    if similarity(new, old) < SIMILARITY_THRESHOLD:
+        return False
+    plain = _COMMON | _NEGATIONS
+    matcher = difflib.SequenceMatcher(None, left, right, autojunk=False)
+    return any(
+        tag == "replace"
+        and i2 - i1 == 1
+        and j2 - j1 == 1
+        and left[i1] not in plain
+        and right[j1] not in plain
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes()
+    )
+
+
 def closest(text: str, rows: list[dict]) -> dict | None:
     """The existing row ``text`` repeats (at ``SIMILARITY_THRESHOLD``), if any.
 
@@ -560,6 +601,12 @@ class MemoryAutoCapture:
                 "block": row.get("block"),
                 "content": row.get("content"),
                 "status": PENDING,
+                # R1-MEM-12: the memory a correction would replace (old -> new).
+                **(
+                    {"replaces": row["replaces"]}
+                    if isinstance(row.get("replaces"), dict)
+                    else {}
+                ),
             }
             for row in saved or []
             if row.get("status") == PENDING and row.get("memory_id")
@@ -641,6 +688,22 @@ class MemoryAutoCapture:
             # H-41: the extractor's merge first, then the similarity check
             # for what it let through as new.
             target = aliases.get(item["into"] or "")
+            # R1-MEM-12: a merge that corrects a memory in effect is a
+            # proposal to replace it; merged, it changed nothing.
+            if (
+                target is not None
+                and target.get("status") == CONFIRMED
+                and corrects(item["text"], str(target.get("content") or ""))
+            ):
+                try:
+                    row = self._replace(
+                        store, item["text"], target, existing, root_frame_id
+                    )
+                except MemoryLimitError:
+                    break
+                if row is not None:
+                    saved.append(row)
+                continue
             wording = item["text"] if target is not None else None
             if target is None:
                 target = closest(item["text"], existing)
@@ -668,6 +731,58 @@ class MemoryAutoCapture:
             saved.append(row)
             existing.append({**row, "evidence": [root_frame_id]})
         return saved
+
+    def _replace(
+        self,
+        store: Any,
+        text: str,
+        target: dict,
+        existing: list[dict],
+        root_frame_id: str,
+    ) -> dict | None:
+        """R1-MEM-12: propose ``text`` as the replacement of ``target``.
+
+        One proposal per memory: a still-undecided replacement of it gains
+        this session (and the newer wording) as any merge does; a replacement
+        a person dismissed, or a row that already says ``text``, is not
+        proposed again. Otherwise a new proposal goes in the target's own
+        scope and category, ``held`` for a claim about the person (H-42).
+        The row returned carries ``replaces`` (id and text of the memory).
+        """
+
+        replaces = {"memory_id": target["memory_id"], "content": target["content"]}
+        for row in existing:
+            if row.get("replaces") != target["memory_id"]:
+                continue
+            if row.get("status") in REVIEW_STATUSES:
+                revised = self._merge(store, row, text, root_frame_id)
+                if revised is not None:
+                    sessions = [*(row.get("evidence") or []), root_frame_id]
+                    row.update(revised, evidence=list(dict.fromkeys(sessions)))
+                    return {**revised, "replaces": replaces}
+                return None
+            if row.get("status") == DISMISSED and not corrects(
+                text, str(row.get("content") or "")
+            ):
+                return None
+        again = closest(text, [row for row in existing if row is not target])
+        if again is not None:
+            revised = self._merge(store, again, None, root_frame_id)
+            if revised is not None:
+                sessions = [*(again.get("evidence") or []), root_frame_id]
+                again.update(revised, evidence=list(dict.fromkeys(sessions)))
+            return revised
+        row = store.memories.add(
+            content=text,
+            block=target["block"],
+            project_id=target["project_id"],
+            source="auto",
+            status=HELD if target["block"] == USER else PENDING,
+            evidence=[root_frame_id],
+            replaces=target["memory_id"],
+        )
+        existing.append({**row, "evidence": [root_frame_id]})
+        return {**row, "replaces": replaces}
 
     @staticmethod
     def _merge(
@@ -770,6 +885,7 @@ __all__ = [
     "acceptable",
     "closest",
     "contradicts",
+    "corrects",
     "extractor_input",
     "parse_candidates",
     "probe_only",

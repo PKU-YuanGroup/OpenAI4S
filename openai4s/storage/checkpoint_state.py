@@ -869,9 +869,10 @@ class CheckpointStateRepository:
             dict(row)
             for row in self._bounded_rows(
                 # H-40: the review state travels too, or restoring a checkpoint
-                # would turn a pending capture into a confirmed memory.
+                # would turn a pending capture into a confirmed memory; and
+                # R1-MEM-12 what a proposed correction would replace.
                 "SELECT memory_id,project_id,block,content,created_at,updated_at,"
-                "status,evidence "
+                "status,evidence,replaces "
                 "FROM memories WHERE project_id=? ORDER BY created_at,memory_id "
                 "LIMIT ?",
                 (project_id, MAX_MEMORIES + 1),
@@ -1279,8 +1280,8 @@ class CheckpointStateRepository:
                     # A checkpoint from before H-40 has no status: its rows
                     # were in effect, so they come back confirmed.
                     "INSERT INTO memories(memory_id,project_id,block,content,"
-                    "created_at,updated_at,status,evidence) "
-                    "VALUES(?,?,?,?,?,?,?,?)",
+                    "created_at,updated_at,status,evidence,replaces) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
                     (
                         memory_id,
                         project_id,
@@ -1290,6 +1291,7 @@ class CheckpointStateRepository:
                         item.get("updated_at"),
                         item.get("status") or "confirmed",
                         item.get("evidence"),
+                        item.get("replaces"),
                     ),
                 )
             else:

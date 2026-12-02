@@ -1812,6 +1812,7 @@ class Store:
                         "execution_log_egress_blocked",
                         self._apply_execution_log_egress_blocked,
                     ),
+                    51: ("memory_replaces", self._apply_memory_replaces),
                 },
             )
             if report["migrated"]:
@@ -1918,6 +1919,17 @@ class Store:
         except sqlite3.OperationalError as error:
             if not _is_duplicate_column(error):
                 raise
+
+    def _apply_memory_replaces(self, conn: sqlite3.Connection) -> None:
+        """Version 51: the memory a proposed correction would replace.
+
+        R1-MEM-12 (H-41): one nullable TEXT column on ``memories``. Only a
+        proposal the capture made from a correction carries it; every
+        existing row keeps NULL.
+        """
+        from openai4s.storage.memories import create_memory_replaces_schema
+
+        create_memory_replaces_schema(conn)
 
     def _apply_execution_log_inlined_script(self, conn: sqlite3.Connection) -> None:
         """Version 44: the script a run-this-file Cell executed, kept with it.
