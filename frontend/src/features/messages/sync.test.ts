@@ -1143,8 +1143,8 @@ describe("a turn's code cells, live and reopened", () => {
       "process(closed)",
       "md :: Loading the plate.",
       // H-30: each head ends with its last printed line or its exception.
-      "activity.has-steps.ok :: Load the plate3 output linesrow 2",
-      "step.step-artifact :: Load the plate2 artifacts",
+      // H-25: the cell's Saving step is "· 2 artifacts" on its own row.
+      "activity.ok :: Load the plate3 output lines2 artifactsrow 2",
       "md :: The plate loaded.",
       "activity.failed :: Fit the modelFailed · 3 output linesValueError: bad shape",
       "md :: This cell failed.",

@@ -70,8 +70,9 @@ export function paintDigest(card: HTMLElement, full: string): void {
   }
   if (!span) {
     span = el("span", "a-digest");
-    const meta = head.querySelector(".meta");
-    if (meta && meta.nextSibling) head.insertBefore(span, meta.nextSibling);
+    // After the line count and the H-25 "· N artifacts", whichever came first.
+    const anchor = head.querySelector(".a-artifacts") || head.querySelector(".meta");
+    if (anchor && anchor.nextSibling) head.insertBefore(span, anchor.nextSibling);
     else head.appendChild(span);
   }
   span.textContent = clipDigest(full);

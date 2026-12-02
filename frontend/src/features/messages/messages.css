@@ -385,6 +385,43 @@
   content: "· ";
 }
 
+/* H-25: a cell's Saving step merged into its card (send/step.ts): "· 2
+   artifacts" on the cell's head, no second head for the step, its figures
+   under the cell's head, its file list only while the cell card is open. A
+   failed or limited capture keeps its own head, so it is still said. */
+.activity .a-head .a-artifacts {
+  flex: none;
+  margin-inline-start: -6px;
+  color: var(--text-400);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.activity .a-head .a-artifacts::before {
+  content: "· ";
+}
+
+.activity > .a-saved > .step {
+  max-width: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.activity > .a-saved > .step:not(.err):not(.warn) > .s-head {
+  display: none;
+}
+
+.activity:not(.open) > .a-saved > .step > .s-body {
+  display: none;
+}
+
+.activity > .a-saved > .step > .s-thumbs {
+  padding-inline-start: 30px;
+}
+
 /* H-30: the cell's last printed line or its exception, at the end of its head
    (cellDigest.ts). It gives way to the title, then is cut with an ellipsis. */
 .activity .a-head .a-digest {

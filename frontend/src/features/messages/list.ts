@@ -734,6 +734,9 @@ export function historyTurns(): HistoryTurns {
       // The turn a card would join: a plan update repaints that turn's plan
       // card instead of appending another (`send/step.ts`).
       turn: group ? group.wrap : null,
+      // H-25: words written since the turn's last card, not painted yet: a
+      // Saving step after them is not that card's Cell's (`send/step.ts`).
+      proseAfter: run.length > 0,
       appendChild(node: Node): Node {
         const g = turn(target, ts);
         flush();
@@ -753,13 +756,15 @@ export function historyTurns(): HistoryTurns {
     }
     if (item.kind !== "msg") {
       const render = item.kind === "perm" ? renderStoredPermissionImpl : renderStoredStepImpl;
-      if (render) render(item.v, cardSink(target, item.t));
+      const card = render ? render(item.v, cardSink(target, item.t)) : null;
       // A review follows the answer, minutes later when it is run on demand:
       // its time is not part of how long the turn's work took.
       if (!(item.kind === "step" && (item.v as { kind?: unknown } | null)?.kind === "review")) latest();
       // As live: a step after a Cell's card makes that card its quieter head
-      // (`send/step.ts` `demoteToolCard`).
-      if (item.kind === "step" && group) {
+      // (`send/step.ts` `demoteToolCard`); a Saving step merged into the
+      // Cell's own row does not (H-25).
+      const merged = !!(card as Element | null)?.parentElement?.classList.contains("a-saved");
+      if (item.kind === "step" && group && !merged) {
         const cells = group.wrap.querySelectorAll(":scope > .activity");
         cells[cells.length - 1]?.classList.add("has-steps");
       }

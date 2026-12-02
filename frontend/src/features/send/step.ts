@@ -939,6 +939,7 @@ export function relabelStepCards(): void {
   for (const handle of Object.values(registry)) {
     if (!handle.card.isConnected) continue;
     paintStepWords(handle);
+    paintCellArtifacts(handle);
     paintReviewNotice(handle);
     paintReviewer(handle);
     paintReviewResolution(handle);
@@ -986,6 +987,7 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   // I18N-1: the host words titles in English; an update can retitle a card.
   paintStepWords(handle);
   paintFigureStrip(handle);
+  paintCellArtifacts(handle);
   paintReviewNotice(handle);
   paintReviewer(handle);
   paintReviewResolution(handle);
@@ -1137,6 +1139,62 @@ export function foldDownloadDecision(card: HTMLElement, request: { tool?: unknow
   return true;
 }
 
+/**
+ * H-25: one row per cell. A cell that saved files left two rows with the same
+ * title: its own card and the capture's "Saving … · 2 artifacts" step right
+ * under it (the gateway emits that step after the cell's output, before its
+ * finish). A Saving step whose turn's last card is a Cell's own card, with no
+ * words written since, goes inside that card: the card's head ends with
+ * "· 2 artifacts", the step's own head is not shown, its figures stay under
+ * the cell's head (CHAT-4) and its file list opens with the cell. A step that
+ * failed keeps its head, so the failure is still said.
+ */
+function cellThatSaved(step: Step, turn: Element | null | undefined): HTMLElement | null {
+  if (step.kind !== "artifact" || !turn) return null;
+  const kids = Array.from(turn.children) as HTMLElement[];
+  for (let i = kids.length - 1; i >= 0; i -= 1) {
+    const node = kids[i] as HTMLElement;
+    if (node.classList.contains("md")) {
+      if ((node.textContent || "").trim()) return null;
+      continue;
+    }
+    const cell = node.classList.contains("activity") && !node.classList.contains("subagent");
+    return cell && !ownChild(node, "a-saved") ? node : null;
+  }
+  return null;
+}
+
+function nestInCell(cell: HTMLElement, handle: StepHandle): void {
+  const box = el("div", "a-saved");
+  cell.insertBefore(box, ownChild(cell, "a-body") || null);
+  box.appendChild(handle.card);
+  // Its file list is part of the cell's opened body, painted now.
+  handle.card.classList.add("open");
+  if (handle.bodyStale) paintStepBody(handle);
+  paintCellArtifacts(handle);
+}
+
+/** "· 2 artifacts" on the head of the cell card a Saving step is merged into. */
+function paintCellArtifacts(handle: StepHandle): void {
+  const box = handle.card.parentElement;
+  if (!box || !box.classList.contains("a-saved")) return;
+  const head = ownChild(box.parentElement as HTMLElement, "a-head");
+  if (!head) return;
+  // The words the step's own row said ("2 artifacts", 2 个产物), in the UI language.
+  const words = handle.step.status === "done" ? stepSummaryWords(handle.step) : "";
+  let badge = ownChild(head, "a-artifacts");
+  if (!words) {
+    badge?.remove();
+    return;
+  }
+  if (!badge) {
+    badge = el("span", "a-artifacts");
+    const meta = ownChild(head, "meta");
+    head.insertBefore(badge, (meta && (meta.nextSibling as HTMLElement | null)) || null);
+  }
+  badge.textContent = words;
+}
+
 function ownChild(node: HTMLElement, cls: string): HTMLElement | undefined {
   return (Array.from(node.children) as HTMLElement[]).find((kid) => kid.classList.contains(cls));
 }
@@ -1159,7 +1217,9 @@ function paintChildCount(card: HTMLElement): void {
 }
 
 function isNested(card: HTMLElement): boolean {
-  // Directly in a card's `.s-children`, or in a sub-agent's sub-card there.
+  // Directly in a card's `.s-children`, or in a sub-agent's sub-card there;
+  // or merged into its Cell's card (H-25).
+  if (card.parentElement?.classList.contains("a-saved")) return true;
   for (let up = card.parentElement, hops = 0; up && hops < 3; up = up.parentElement, hops++) {
     if (up.classList.contains("s-children")) return true;
   }
@@ -1242,11 +1302,14 @@ export function addLiveStep(m: Record<string, unknown>): void {
   // Read before this step is registered: "the step just before" is not itself.
   const delegation = delegationParent(step);
   const download = delegation ? null : downloadThatSaved(step);
+  // H-25: words streamed since the cell, not painted yet, count as written.
+  const cell = delegation || download || st.text.trim() ? null : cellThatSaved(step, st.wrap);
   const handle = buildStepCard(step, LAZY_BODY);
   if (m.step_id) stepRegistry()[String(m.step_id)] = handle;
-  if (delegation || download) {
+  if (delegation || download || cell) {
     if (delegation) nestUnderDelegation(delegation, handle.card, step);
     else if (download) nestInStep(download, handle.card);
+    else if (cell) nestInCell(cell, handle);
     liveStream.value = st;
     down();
     return;
@@ -1301,6 +1364,9 @@ export function renderStoredStep(s: Step, target?: ParentNode | null): HTMLEleme
   if (merged) return merged.card;
   const delegation = delegationParent(s);
   const download = delegation ? null : downloadThatSaved(s);
+  // H-25: as the stream merged it into its Cell's card.
+  const sink = target as { turn?: Element | null; proseAfter?: boolean } | null | undefined;
+  const cell = delegation || download || sink?.proseAfter ? null : cellThatSaved(s, sink?.turn);
   const handle = buildStepCard(s, LAZY_BODY);
   if (s.step_id) stepRegistry()[String(s.step_id)] = handle;
   handle.card.dataset.ts = String(s.created_at || 0);
@@ -1314,6 +1380,10 @@ export function renderStoredStep(s: Step, target?: ParentNode | null): HTMLEleme
   }
   if (download) {
     nestInStep(download, handle.card);
+    return handle.card;
+  }
+  if (cell) {
+    nestInCell(cell, handle);
     return handle.card;
   }
   (target || (typeof document !== "undefined" ? document.getElementById("messages") : null))?.appendChild(
