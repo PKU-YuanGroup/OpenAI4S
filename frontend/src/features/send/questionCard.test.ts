@@ -155,10 +155,12 @@ describe("the question card (G-61)", () => {
     expect(options.map((o) => o.tag)).toEqual(["button", "button", "button"]);
     expect(options.map((o) => o.attrs.role)).toEqual(["radio", "radio", "radio"]);
     expect(byClass(card, "q-badge").map(text)).toEqual(["Recommended"]);
-    expect(text(options[0]!)).toContain("Pros: Valid for any m");
-    expect(text(options[1]!)).toContain("Cons: rho >= -1/(m-1)");
+    // H-81: pros and cons are folded until "Show details".
+    byClass(card, "q-more")[0]!.onclick!();
+    expect(text(byClass(card, "q-option")[0]!)).toContain("Pros: Valid for any m");
+    expect(text(byClass(card, "q-option")[1]!)).toContain("Cons: rho >= -1/(m-1)");
 
-    options[1]!.onclick!();
+    byClass(card, "q-option")[1]!.onclick!();
     expect(byClass(card, "q-option")[1]!.attrs["aria-checked"]).toBe("true");
     // Keyboard focus comes back to the option just chosen.
     expect((byClass(card, "q-option")[1] as unknown as { focused: boolean }).focused).toBe(true);

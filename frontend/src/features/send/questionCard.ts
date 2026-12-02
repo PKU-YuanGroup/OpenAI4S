@@ -13,6 +13,12 @@
  *
  * Plain buttons and a textarea throughout, so every control is reachable by
  * keyboard; nothing in the card is wider than the conversation column.
+ *
+ * H-81: the card fits a 900-pixel-high window. An option shows its label and
+ * one line of its description; the rest of the description, the pros and the
+ * cons open for the chosen option, or for every option with "Show details".
+ * The question and its options scroll inside the card (`.q-body`), whose
+ * height is bounded by the viewport, so Back / Skip / Next stay in view.
  */
 
 import "./question.css";
@@ -68,6 +74,8 @@ const COPY = {
     change: "Change answers",
     saved: "Answers changed: the plan will use them when you approve it",
     review: "Review your answers",
+    moreDetails: "Show details",
+    lessDetails: "Hide details",
   },
   zh: {
     title: "智能体在继续之前有问题想问你",
@@ -91,6 +99,8 @@ const COPY = {
     change: "修改回答",
     saved: "回答已修改：批准计划时会按新的回答执行",
     review: "检查你的回答",
+    moreDetails: "显示详情",
+    lessDetails: "收起详情",
   },
 } as const;
 
@@ -180,7 +190,14 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
   // A repaint rebuilds the controls; keyboard focus returns to the one used.
   let focusKey = "";
   const focusables: Record<string, HTMLElement> = {};
+  // H-81: every option's details shown (the "Show details" toggle), and the
+  // scrolling body of the last paint, so a repaint on the same page keeps
+  // the user's scroll position.
+  let showAll = false;
+  let body: HTMLElement | null = null;
+  let bodyPage = -1;
   const paint = (): void => {
+    const keepScroll = body && bodyPage === draft.page ? body.scrollTop || 0 : 0;
     card.innerHTML = "";
     for (const key of Object.keys(focusables)) delete focusables[key];
     const q = questions[draft.page];
@@ -188,10 +205,27 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
     const pick = draft.picks[q.id]!;
     const head = el("div", "q-head");
     head.appendChild(el("div", "q-eyebrow", questionCopy("title")));
-    if (questions.length > 1) head.appendChild(el("div", "q-page", questionCopy("page", draft.page + 1, questions.length)));
+    const meta = el("div", "q-meta");
+    if (questions.length > 1) meta.appendChild(el("div", "q-page", questionCopy("page", draft.page + 1, questions.length)));
+    if (q.options.some((o) => o.description || o.pros || o.cons)) {
+      const more = el("button", "q-more", questionCopy(showAll ? "lessDetails" : "moreDetails"));
+      more.setAttribute("type", "button");
+      more.setAttribute("aria-expanded", showAll ? "true" : "false");
+      focusables.more = more;
+      more.onclick = () => {
+        showAll = !showAll;
+        focusKey = "more";
+        paint();
+      };
+      meta.appendChild(more);
+    }
+    head.appendChild(meta);
     card.appendChild(head);
-    if (q.header) card.appendChild(el("div", "q-header", publicText(q.header, 40)));
-    card.appendChild(el("div", "q-text", publicText(q.question, 500)));
+    body = el("div", "q-body");
+    bodyPage = draft.page;
+    card.appendChild(body);
+    if (q.header) body.appendChild(el("div", "q-header", publicText(q.header, 40)));
+    body.appendChild(el("div", "q-text", publicText(q.question, 500)));
     const group = el("div", "q-options");
     group.setAttribute("role", "radiogroup");
     group.setAttribute("aria-label", publicText(q.question, 200));
@@ -206,9 +240,13 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
       top.appendChild(el("span", "q-option-label", publicText(option.label, 80)));
       if (option.recommended) top.appendChild(el("span", "q-badge", questionCopy("recommended")));
       btn.appendChild(top);
-      if (option.description) btn.appendChild(el("div", "q-option-d", publicText(option.description, 300)));
-      if (option.pros) btn.appendChild(el("div", "q-option-pc pro", questionCopy("pros") + ": " + publicText(option.pros, 200)));
-      if (option.cons) btn.appendChild(el("div", "q-option-pc con", questionCopy("cons") + ": " + publicText(option.cons, 200)));
+      // H-81: collapsed, an option is its label and one line of description.
+      const open = showAll || selected;
+      if (option.description) {
+        btn.appendChild(el("div", "q-option-d" + (open ? "" : " clamp"), publicText(option.description, 300)));
+      }
+      if (open && option.pros) btn.appendChild(el("div", "q-option-pc pro", questionCopy("pros") + ": " + publicText(option.pros, 200)));
+      if (open && option.cons) btn.appendChild(el("div", "q-option-pc con", questionCopy("cons") + ": " + publicText(option.cons, 200)));
       btn.onclick = () => {
         pick.choice = pick.choice === option.label && !pick.agent ? null : option.label;
         pick.agent = false;
@@ -233,7 +271,7 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
       paint();
     };
     group.appendChild(agent);
-    card.appendChild(group);
+    body.appendChild(group);
     const own = el("textarea", "q-own") as HTMLTextAreaElement;
     own.setAttribute("aria-label", questionCopy("own"));
     own.placeholder = questionCopy("own");
@@ -243,7 +281,7 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
       pick.text = own.value;
       if (own.value.trim()) pick.agent = false;
     };
-    card.appendChild(own);
+    body.appendChild(own);
     const nav = el("div", "q-nav");
     if (draft.page > 0) {
       const back = el("button", "outline-btn small", questionCopy("back"));
@@ -285,6 +323,7 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
     nav.appendChild(go);
     focusables.go = go;
     card.appendChild(nav);
+    if (keepScroll) body.scrollTop = keepScroll;
     const target = focusKey ? focusables[focusKey] : undefined;
     focusKey = "";
     if (target && typeof target.focus === "function") target.focus();

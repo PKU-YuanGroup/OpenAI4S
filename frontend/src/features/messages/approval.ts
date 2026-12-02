@@ -40,7 +40,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     "question.title": "(Answer needed) ",
     "question.badge": "Your answer",
     "question.badgeTip": "Waiting for your answer to the agent's question. Click to open",
-    "question.placeholder": "The agent is waiting for your answer on the card above. A message sent here waits until the turn ends",
+    "question.placeholder": "Answer the question card above first. A message sent now waits until the turn ends",
     "question.reminder": "Still waiting for your answer: in about {0} min the agent decides by itself",
   },
   zh: {
@@ -54,7 +54,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     "question.title": "（待回答）",
     "question.badge": "待回答",
     "question.badgeTip": "智能体在等你回答它的问题，点击打开",
-    "question.placeholder": "智能体在等你回答上面的提问卡。现在在这里发送的消息会等到本回合结束",
+    "question.placeholder": "请先回答上面的提问卡。现在发送的消息会等到本回合结束",
     "question.reminder": "仍在等你回答：约 {0} 分钟后智能体会自己决定",
   },
 };
