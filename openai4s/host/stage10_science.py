@@ -353,6 +353,16 @@ def search_pubmed(
         if not isinstance(row, dict):
             continue
         title = _string(row.get("title") or pmid)
+        # R1-LIT-7: the DOI is an article id; older records carry it only
+        # there, with an empty elocationid.
+        doi = next(
+            (
+                _string(item.get("value"))
+                for item in row.get("articleids") or []
+                if isinstance(item, dict) and item.get("idtype") == "doi"
+            ),
+            "",
+        ) or _string((row.get("elocationid") or "").replace("doi: ", ""))
         records.append(
             _record(
                 pmid,
@@ -363,7 +373,7 @@ def search_pubmed(
                     "pmid": pmid,
                     "journal": _string(row.get("fulljournalname") or row.get("source")),
                     "pubdate": _string(row.get("pubdate")),
-                    "doi": _string((row.get("elocationid") or "").replace("doi: ", "")),
+                    "doi": doi,
                 },
             )
         )
