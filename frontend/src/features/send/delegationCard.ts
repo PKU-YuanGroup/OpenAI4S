@@ -16,8 +16,10 @@
 
 import "./delegation.css";
 import { LANG } from "../../i18n/runtime";
+import { copyFailedText, copyText } from "../chrome/clipboard";
 import { el } from "../messages/dom";
 import { publicText } from "../scrub/scrub";
+import { formatElapsedLong, formatTokens } from "./progress";
 
 type Rec = Record<string, unknown>;
 
@@ -39,6 +41,19 @@ const COPY = {
     spec: "Delegation spec",
     hideSpec: "Hide delegation spec",
     role: "Role: {0}",
+    showDetails: "Show details",
+    hideDetails: "Hide details",
+    copyRaw: "Copy raw data",
+    copied: "Copied",
+    kvStatus: "Status",
+    kvConclusion: "Conclusion",
+    kvError: "Error",
+    kvLimitations: "Limitations",
+    kvFiles: "Files",
+    kvDuration: "Duration",
+    kvTokens: "Tokens",
+    tokens: "{0} in · {1} out",
+    none: "—",
   },
   zh: {
     one: "子智能体 · {0}",
@@ -55,6 +70,19 @@ const COPY = {
     spec: "委派规格",
     hideSpec: "收起委派规格",
     role: "角色：{0}",
+    showDetails: "显示详情",
+    hideDetails: "收起详情",
+    copyRaw: "复制原始数据",
+    copied: "已复制",
+    kvStatus: "状态",
+    kvConclusion: "结论",
+    kvError: "错误",
+    kvLimitations: "限制",
+    kvFiles: "文件",
+    kvDuration: "用时",
+    kvTokens: "Token",
+    tokens: "输入 {0} · 输出 {1}",
+    none: "—",
   },
 } as const;
 
@@ -164,6 +192,97 @@ export function delegationSpecDetails(input: Rec): HTMLElement | null {
     const show = body.style.display === "none";
     body.style.display = show ? "block" : "none";
     toggle.textContent = delegationCopy(show ? "hideSpec" : "spec");
+    toggle.setAttribute("aria-expanded", show ? "true" : "false");
+  };
+  wrap.appendChild(toggle);
+  wrap.appendChild(body);
+  return wrap;
+}
+
+function strings(value: unknown, limit: number, chars: number): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => (typeof item === "string" ? item : item && typeof item === "object" ? String((item as Rec).filename || (item as Rec).path || "") : ""))
+    .map((item) => publicText(item, chars))
+    .filter(Boolean)
+    .slice(0, limit);
+}
+
+/** The files one child's card lists, each once. */
+export function childFiles(child: Rec): string[] {
+  return Array.from(new Set(strings(child.artifacts, 50, 160)));
+}
+
+/**
+ * H-75: one child's details as label/value rows, in reading order. A row is
+ * left out when the child carries nothing for it; the internal counters
+ * (turn budget, frame id, request ids) are never a row.
+ */
+export function childDetailRows(child: Rec): Array<[CopyKey, string]> {
+  const rows: Array<[CopyKey, string]> = [["kvStatus", delegationCopy(childOutcome(child))]];
+  const summary = typeof child.summary === "string" ? child.summary.trim() : "";
+  rows.push(["kvConclusion", summary ? publicText(summary, 600) : delegationCopy("none")]);
+  if (child.error) rows.push(["kvError", publicText(child.error, 400)]);
+  const limits = strings(child.limitations, 8, 300);
+  if (limits.length) rows.push(["kvLimitations", limits.join("\n")]);
+  const files = childFiles(child);
+  if (files.length) rows.push(["kvFiles", files.join(", ")]);
+  const seconds = Number(child.duration_s);
+  if (child.duration_s != null && Number.isFinite(seconds) && seconds >= 0) {
+    rows.push(["kvDuration", formatElapsedLong(seconds * 1000)]);
+  }
+  const usage = rec(child.usage);
+  if (usage.input_tokens != null || usage.output_tokens != null) {
+    rows.push([
+      "kvTokens",
+      delegationCopy("tokens", formatTokens(Number(usage.input_tokens) || 0), formatTokens(Number(usage.output_tokens) || 0)),
+    ]);
+  }
+  return rows;
+}
+
+function detailTable(child: Rec, index: number, many: boolean): HTMLElement {
+  const block = el("div", "dlg-kv");
+  if (many) block.appendChild(el("div", "dlg-kv-head", childLabel(child, index)));
+  const list = el("dl", "dlg-kv-list");
+  for (const [key, value] of childDetailRows(child)) {
+    list.appendChild(el("dt", "dlg-kv-k", delegationCopy(key)));
+    list.appendChild(el("dd", "dlg-kv-v", value));
+  }
+  block.appendChild(list);
+  return block;
+}
+
+/**
+ * H-75: "Show details" opens a label/value table per child (conclusion,
+ * limitations, files, duration, tokens). The bounded raw envelope is no
+ * longer printed: "Copy raw data" puts it on the clipboard.
+ */
+export function delegationDetails(out: Rec): HTMLElement {
+  const children = Array.isArray(out.children) ? out.children.map(rec) : [out];
+  const wrap = el("div", "s-out dlg-details");
+  const toggle = el("button", "s-out-tgl", delegationCopy("showDetails"));
+  toggle.setAttribute("type", "button");
+  toggle.setAttribute("aria-expanded", "false");
+  const body = el("div", "dlg-details-body");
+  body.style.display = "none";
+  children.forEach((child, index) => body.appendChild(detailTable(child, index, children.length > 1)));
+  const raw = typeof out.raw === "string" && out.raw ? out.raw : JSON.stringify(out, null, 2);
+  const copy = el("button", "dlg-copy-raw", delegationCopy("copyRaw"));
+  copy.setAttribute("type", "button");
+  copy.onclick = (event?: Event) => {
+    event?.stopPropagation?.();
+    void copyText(raw).then((ok) => {
+      copy.textContent = ok ? delegationCopy("copied") : copyFailedText();
+      setTimeout(() => (copy.textContent = delegationCopy("copyRaw")), 1600);
+    });
+  };
+  body.appendChild(copy);
+  toggle.onclick = (event?: Event) => {
+    event?.stopPropagation?.();
+    const show = body.style.display === "none";
+    body.style.display = show ? "block" : "none";
+    toggle.textContent = delegationCopy(show ? "hideDetails" : "showDetails");
     toggle.setAttribute("aria-expanded", show ? "true" : "false");
   };
   wrap.appendChild(toggle);

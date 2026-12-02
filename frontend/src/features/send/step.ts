@@ -31,6 +31,7 @@ import { sendCopy } from "./copy";
 import { questionStepBody } from "./questionCard";
 import {
   delegatedStepCount,
+  delegationDetails,
   delegationRoster,
   delegationSpecDetails,
   delegationTitle,
@@ -309,9 +310,7 @@ function delegateResultRow(view: Record<string, unknown>, compact: boolean): HTM
   const label = view.title || (view.name !== view.role ? view.name : "") || view.child_id;
   if (label) head.appendChild(el("span", "dlg-name", publicText(label, 120)));
   if (typeof view.role === "string" && view.role) head.appendChild(roleBadge(view.role));
-  if (view.turns != null && view.max_turns) {
-    head.appendChild(el("span", "dlg-pill", t("step.delegate.turns", view.turns, view.max_turns)));
-  }
+  // H-75: the turn budget is an internal counter, not card text.
   const environment = rec(view.environment);
   const envName = environment.env_name || environment.python;
   if (envName) head.appendChild(el("span", "dlg-pill", publicText(envName, 80)));
@@ -364,23 +363,8 @@ function delegateStepBody(_inp: Record<string, unknown>, out: Record<string, unk
   } else {
     wrap.appendChild(delegateResultRow(out, false));
   }
-  const raw =
-    typeof out.raw === "string" && out.raw ? out.raw : JSON.stringify(out, null, 2);
-  const details = el("div", "s-out");
-  const tgl = el("button", "s-out-tgl", t("step.delegate.showDetails"));
-  const json = el("div", "s-json");
-  json.textContent = raw;
-  json.style.display = "none";
-  tgl.onclick = () => {
-    const show = json.style.display === "none";
-    json.style.display = show ? "block" : "none";
-    tgl.textContent = show
-      ? t("step.delegate.hideDetails")
-      : t("step.delegate.showDetails");
-  };
-  details.appendChild(tgl);
-  details.appendChild(json);
-  wrap.appendChild(details);
+  // H-75: a label/value table per child; the raw envelope is "Copy raw data".
+  wrap.appendChild(delegationDetails(out));
   return wrap;
 }
 
