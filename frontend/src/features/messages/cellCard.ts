@@ -14,6 +14,7 @@
  */
 
 import { paintIcon } from "../icons/paths";
+import { backgroundJob } from "../notebook/backgroundJob";
 import { settleStoredCellCard } from "./cardState";
 import { buildCardBody, labelCardKernel } from "./cellBody";
 import { historyT } from "./copy";
@@ -102,7 +103,10 @@ const CHAT_ORIGINS = new Set(["agent", "example"]);
 /**
  * The Cells the conversation showed a card for: the agent's own and the
  * example session's seed (a Notebook REPL cell never had one), with the time
- * they ran (a daemon that predates the field cannot place them).
+ * they ran (a daemon that predates the field cannot place them). A background
+ * job's Notebook row never had one either: the conversation shows the job as
+ * its end note (`backgroundNote.ts`), so a reopen no longer draws it as
+ * "cell 2" and counts it in "ran 2 cells" (R1-UIA-10).
  */
 export function chatCells(entries: unknown): StoredCell[] {
   if (!Array.isArray(entries)) return [];
@@ -113,7 +117,8 @@ export function chatCells(entries: unknown): StoredCell[] {
         typeof cell === "object" &&
         CHAT_ORIGINS.has(String(cell.origin)) &&
         typeof cell.producing_cell_id === "string" &&
-        Number(cell.started_at) > 0,
+        Number(cell.started_at) > 0 &&
+        !backgroundJob(cell),
     ),
   );
 }

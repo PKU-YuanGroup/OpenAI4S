@@ -12,6 +12,8 @@ F-14 Notebook 面板。Cell 合并与 live 协议从 `app.js`（9765-9910）移�
 | --- | --- |
 | [`types.ts`](types.ts) | `NotebookCell` / kernel 状态 / 滚动容器类型。 `NotebookCell.title`：服务器记录的单元标题（G-55）。 |
 | [`labels.ts`](labels.ts) | `kernelLabel` / `kernelIdFromEnv`（app.js:10063-10075）。 |
+| [`backgroundJob.ts`](backgroundJob.ts) | R1-UIA-10：已结束的后台任务在 Notebook 里的那一行（TEAM-11：内核为 "python — background"，单元 id 是任务 id `exec-…`）要两个标记同时满足才算（名为 "background" 的 conda 环境也有这个内核 id，但没有任务 id）；凡是画单元行的地方都显示为该任务：Notebook 与执行日志标签页的代码块标题（`cellHeadLabel`：“Python [2] · 后台任务 exec-… · 已完成”）、来源标题（“由后台任务 exec-… 生成 · 已完成”）；对话里不为它画卡片（`messages/cellCard.ts` 的 `chatCells`）。文案在 `copy.ts`。 |
+| [`backgroundJob.r1.test.ts`](backgroundJob.r1.test.ts) | R1-UIA-10：两个标记缺一不可；结束状态（已完成 / 失败 / 已停止 / 运行中）的中英文；`cellNode` 用任务作为该行的标题；`chatCells` 不收它。 |
 | [`cell-title.test.ts`](cell-title.test.ts) | G-55：单元的代码头部把模型给的描述显示为标题；生成的标题、没有标题、或代码已以该注释开头时不显示。 |
 | [`cells.ts`](cells.ts) | 合并、draft/start/chunk/finished、`_seenChunks`、每 cell 输出 signal、`loadExecutionLog`、`paintStreamedText`（新的 `<pre>` 从零开始）、`notebookViewEntries`（阅读门控下一次渲染可以绘制的列表）。未变化的已完成记录沿用同一个投影对象（执行日志重新加载后也是），memo 的 cell 视图因此可以跳过它们。 实时单元保留 `notebook_cell_start` 给出的标题，与执行日志记录一致（G-55）。 |
 | [`managedR.ts`](managedR.ts) | G-20：托管 `r` 环境自带的 R 包（`envs/r.yml` 里直接列出的 `r-*` 包加上 tidyverse 的成员），按 `pkgscan.normalize_pkg` 的规则归一化，让失败的 R 单元能说明构建这个环境是否有用。`tests/test_managed_r_parity.py` 保证它和服务端的 `managed_r_packages()` 一致。 |

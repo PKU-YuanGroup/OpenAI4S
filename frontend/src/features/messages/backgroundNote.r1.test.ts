@@ -67,9 +67,22 @@ const note = (seconds: number): StoredMessage => ({
   background_exec: RECORD,
 });
 
-async function reopen(msgs: StoredMessage[]): Promise<string[]> {
+/** R1-UIA-10: the job's own Notebook row (TEAM-11), stored when it ended. */
+const jobRow = (start: number, end: number): StoredCell => ({
+  producing_cell_id: "exec-1",
+  kernel_id: "python — background",
+  cell_index: 2,
+  origin: "agent",
+  source: "time.sleep(5)",
+  stdout: "bg-done\n",
+  status: "ok",
+  started_at: Date.parse(at(start)),
+  finished_at: Date.parse(at(end)),
+});
+
+async function reopen(msgs: StoredMessage[], cells: StoredCell[] = [cell]): Promise<string[]> {
   messages().replaceChildren();
-  const items: HistoryItem[] = interleaveHistory(msgs, [], [], [cell]);
+  const items: HistoryItem[] = interleaveHistory(msgs, [], [], cells);
   await new Promise<void>((resolve) => scheduleFramedRender(items, { host: messages(), openTail: false, onDone: resolve }));
   return shape();
 }
@@ -134,6 +147,42 @@ describe("a background job's end note, live and reopened (R1-UIA-9)", () => {
     expect(live[live.length - 1]).toBe("note");
     expect(live[1]).toContain("stopped");
     expect(live[1]).not.toContain("note");
+  });
+
+  it("the job's own Notebook row is no Cell card: a reopen still counts 1 cell (R1-UIA-10)", async () => {
+    liveCell();
+    onEvent(chunk("Started it; it runs on its own.\n"));
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    appendBackgroundNote(RECORD);
+    const live = shape();
+
+    const msgs: StoredMessage[] = [
+      { role: "user", content: "Run it in the background", message_id: "m-1", created_at: at(0) },
+      { role: "assistant", content: "Started it; it runs on its own.", message_id: "m-2", created_at: at(2) },
+      note(40),
+    ];
+    expect(await reopen(msgs, [cell, jobRow(3, 40)])).toEqual(live);
+    // While the turn waits for it, too.
+    messages().replaceChildren();
+    renderStored({ role: "user", content: "Run it in the background", message_id: "m-1" });
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    liveCell();
+    onEvent(chunk("Waiting for the job.\n"));
+    appendBackgroundNote({ ...RECORD, exec_id: "exec-2" });
+    onEvent(chunk("The job printed bg-done.\n"));
+    turnDone("completed", { type: "frame_update", status: "completed" });
+    const waited = shape();
+    expect(waited[1]).toContain("ran 1 cell");
+    const reopened = await reopen(
+      [
+        { role: "user", content: "Run it in the background", message_id: "m-1", created_at: at(0) },
+        { role: "assistant", content: "Waiting for the job.", message_id: "m-2", created_at: at(2) },
+        { ...note(8), background_exec: { ...RECORD, exec_id: "exec-2" } },
+        { role: "assistant", content: "The job printed bg-done.", message_id: "m-3", created_at: at(9) },
+      ],
+      [cell, { ...jobRow(3, 8), producing_cell_id: "exec-2" }],
+    );
+    expect(reopened).toEqual(waited);
   });
 
   it("never draws a second note for one job", () => {

@@ -20,6 +20,7 @@ import { mountReproduction } from "../artifacts/repro-panel";
 import type { ArtifactRow } from "../artifacts/types";
 import { renderMd } from "../md/render";
 import { resayProgress } from "../messages/progress";
+import { backgroundJob, backgroundJobProducedBy } from "../notebook/backgroundJob";
 import { iconEl, notebookExportLink } from "../notebook/chrome";
 import { cellNode, renderNotebook } from "../notebook/Notebook";
 import type { NotebookCell } from "../notebook/types";
@@ -636,8 +637,18 @@ export function renderProvReview(
   }
   const card = el("div", "prov-card");
   if (cell) {
+    // R1-UIA-10: a background job's Notebook row is that job, not "cell 2".
+    const job = backgroundJob({
+      kernel_id: cell.kernel_id,
+      producing_cell_id: producer?.producing_cell_id,
+      status: cell.exit_status || cell.status,
+    });
     card.appendChild(
-      el("div", "prov-h", t("prov.review.producedBy", cell.cell_index != null ? cell.cell_index : "?")),
+      el(
+        "div",
+        "prov-h",
+        job ? backgroundJobProducedBy(job) : t("prov.review.producedBy", cell.cell_index != null ? cell.cell_index : "?"),
+      ),
     );
     card.appendChild(
       el(
