@@ -121,7 +121,8 @@ Connectors like the others. A result's `title`, `url` and a short `snippet`
   by offset (Crossref stops at 10,000). A query that is exactly a DOI reads
   `/works/{doi}`. A 404 there is an empty result with a `note` saying Crossref
   holds no record of the DOI (another registration agency may, so
-  `verify_dois` asks doi.org). Supplementary-file records (Crossref type
+  `verify_dois` reads its DataCite record -- title, creators, year -- and
+  asks doi.org whether it is registered). Supplementary-file records (Crossref type
   `component`) are left out of a page, and the `note` counts them. A
   retracted work keeps its `retraction` status and the snippet says so.
 - **Europe PMC** uses the `lite` result type and its `cursorMark`. A DOI, PMCID

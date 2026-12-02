@@ -483,7 +483,7 @@
     }
   },
   {
-    "description": "Check up to 100 DOIs in one call against their registration records (Crossref, then doi.org): per DOI whether it is registered, its title, year, journal and type, and whether it was retracted, corrected or has an expression of concern.",
+    "description": "Check up to 100 DOIs in one call against their registration records (Crossref, then DataCite, then doi.org): per DOI whether it is registered, its title, year, journal and type, and whether it was retracted, corrected or has an expression of concern. When you check a reference someone cited, put it in `references` as {doi, title, first_author, year} instead of in `dois`, so a DOI whose record has another title, first author or year is reported as MISMATCH. Rows come back in order: `dois` first, then `references`.",
     "name": "verify_dois",
     "parameters": {
       "properties": {
@@ -495,7 +495,38 @@
             "type": "string"
           },
           "maxItems": 100,
-          "minItems": 1,
+          "type": "array"
+        },
+        "references": {
+          "description": "Cited references to compare with each DOI's record: {doi, title, first_author, year}.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "doi": {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              "first_author": {
+                "maxLength": 300,
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              "year": {
+                "maximum": 2100,
+                "minimum": 1500,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "doi"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
           "type": "array"
         },
         "timeout": {
@@ -505,9 +536,7 @@
           "type": "number"
         }
       },
-      "required": [
-        "dois"
-      ]
+      "required": []
     }
   },
   {
