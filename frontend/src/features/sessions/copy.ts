@@ -284,14 +284,13 @@ export function optionsMenuCopy(
     | "groupSession"
     | "groupSettings"
     | "runtimeDesc"
-    | "computeDesc"
     | "delegationDesc"
     | "autoReviewDesc"
     | "reviewerModelDesc"
     | "reviewFollowup"
     | "reviewFollowupDesc"
-    | "memoryDesc"
-    | "specialistDesc",
+    | "memoryOffInSettings"
+    | "noSpecialists",
 ): string {
   const copy = LANG === "en" ? {
     groupModes: "How the agent works",
@@ -299,29 +298,28 @@ export function optionsMenuCopy(
     groupSession: "This session",
     groupSettings: "Open Settings",
     runtimeDesc: "Pick the Python / R environment this session's code runs in",
-    computeDesc: "Settings → Compute: environment status, installed packages, remote GPU, background jobs",
     // SCI-34: every row says what it does, not only the two modes.
     delegationDesc: "Hands parts of a task to sub-agents in parallel",
     autoReviewDesc: "A second model checks each answer",
     reviewerModelDesc: "The model that does that check",
     reviewFollowup: "Fix review findings",
     reviewFollowupDesc: "Hands what the review found back to the agent once to verify and fix",
-    memoryDesc: "What the agent keeps between sessions",
-    specialistDesc: "Roles the agent can hand work to",
+    // H-59: the session's switch cannot turn on what Settings turned off.
+    memoryOffInSettings: "off in Settings",
+    noSpecialists: "No specialists to choose from",
   } : {
     groupModes: "工作方式",
     groupReview: "审阅",
     groupSession: "本会话",
     groupSettings: "打开设置",
     runtimeDesc: "选择这个会话的代码在哪个 Python / R 环境里运行",
-    computeDesc: "设置 → 计算：环境状态、已装的包、远程 GPU、后台任务",
     delegationDesc: "把任务的一部分交给并行的子智能体",
     autoReviewDesc: "由另一个模型检查每次回答",
     reviewerModelDesc: "做这次检查的模型",
     reviewFollowup: "修复审核发现",
     reviewFollowupDesc: "把审核发现交回智能体核实并修正一次",
-    memoryDesc: "智能体在会话之间记住的内容",
-    specialistDesc: "智能体可以把工作交给的角色",
+    memoryOffInSettings: "已在设置中关闭",
+    noSpecialists: "没有可选的专家",
   };
   return copy[key];
 }

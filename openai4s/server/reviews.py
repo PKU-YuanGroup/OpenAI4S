@@ -742,7 +742,15 @@ class ReviewService:
                         except Exception:  # accounting must not replace the result
                             pass
                         try:
-                            record_review_llm_usage(self.store, root_frame_id, usage)
+                            # H-57: a follow-up's re-check is its own purpose.
+                            record_review_llm_usage(
+                                self.store,
+                                root_frame_id,
+                                usage,
+                                purpose=(
+                                    "review_recheck" if mode == "recheck" else "review"
+                                ),
+                            )
                         except Exception:  # noqa: BLE001 - same contract
                             pass
                     review_done.set()

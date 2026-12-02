@@ -195,7 +195,9 @@ def ask(
             ) from error
         usage = reply.get("usage") if isinstance(reply, Mapping) else None
         if usage:
-            runner._record_overhead_usage(root_frame_id, usage)  # noqa: SLF001
+            runner._record_overhead_usage(  # noqa: SLF001
+                root_frame_id, usage, "side_question"
+            )
         answer = str((reply or {}).get("content") or "").strip()
         return {
             "ok": True,

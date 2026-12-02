@@ -35,13 +35,60 @@ def _key(base: str, user_id: str | None) -> str:
     return f"{base}:{user_id}" if user_id else base
 
 
-def memory_enabled(store: Any) -> bool:
-    """True unless memory was switched off."""
+#: H-59: memory switched off for one session (``<key>:<session root>`` = "0").
+SESSION_KEY = "memory:session"
+#: What the agent is told when its session has memory off.
+SESSION_OFF_NOTE = "memory is turned off for this session"
+
+
+def _session_root(store: Any, frame_id: str) -> str:
+    try:
+        scope = store.resolve_frame_scope(frame_id)
+        return str(scope.get("root_frame_id") or frame_id)
+    except Exception:  # noqa: BLE001 - an unresolved frame is its own root
+        return frame_id
+
+
+def session_memory_enabled(store: Any, frame_id: str | None) -> bool:
+    """H-59: False when this session's own memory switch is off.
+
+    Off means the session neither reads saved memories (no injection, no
+    ``memory_search``) nor writes any (no capture after its turns, no
+    ``host.remember`` / ``memory_update`` / ``memory_forget``). A delegated
+    child follows its session.
+    """
+
+    if not frame_id:
+        return True
+    try:
+        root = _session_root(store, str(frame_id))
+        return str(store.get_setting(f"{SESSION_KEY}:{root}", "1") or "1") != "0"
+    except Exception:  # noqa: BLE001 - an unreadable switch leaves it on
+        return True
+
+
+def set_session_memory(store: Any, root_frame_id: str, enabled: bool) -> None:
+    store.set_setting(f"{SESSION_KEY}:{root_frame_id}", "1" if enabled else "0")
+
+
+def memory_enabled(store: Any, frame_id: str | None = None) -> bool:
+    """True unless memory was switched off (H-59: or off for this session)."""
 
     try:
-        return str(store.get_setting(ENABLED_KEY, "1") or "1") != "0"
+        if str(store.get_setting(ENABLED_KEY, "1") or "1") == "0":
+            return False
     except Exception:  # noqa: BLE001 - an unreadable Store injects nothing
         return False
+    return session_memory_enabled(store, frame_id)
+
+
+def off_note(store: Any, frame_id: str | None, verb: str = "") -> str:
+    """Why memory is off for this call, in the words the agent is shown."""
+
+    prefix = f"{verb}: " if verb else ""
+    if memory_enabled(store):
+        return prefix + SESSION_OFF_NOTE
+    return prefix + "memory is turned off in Settings -> Memory"
 
 
 #: The operator's kill switch: a false value turns automatic capture off for

@@ -64,12 +64,12 @@ def search(store: Any, frame_id: str | None, query: str, limit: Any = None) -> d
     text = " ".join(str(query or "").split())
     if not text:
         return {"error": "memory_search: query is empty"}
-    if not memory_prefs.memory_enabled(store):
+    if not memory_prefs.memory_enabled(store, frame_id):
         return {
             "query": text,
             "count": 0,
             "memories": [],
-            "note": "memory is turned off in Settings -> Memory",
+            "note": memory_prefs.off_note(store, frame_id),
         }
     try:
         cap = int(limit) if limit is not None else MAX_RESULTS
@@ -219,8 +219,8 @@ def _find(store: Any, scopes: list, memory_id: str) -> dict | None:
 def _target(store: Any, frame_id: str | None, spec: dict, verb: str, team_mode: bool):
     """The confirmed row ``spec['memory_id']`` names, or a soft-fail dict."""
 
-    if not memory_prefs.memory_enabled(store):
-        return {"error": f"{verb}: memory is turned off in Settings -> Memory"}
+    if not memory_prefs.memory_enabled(store, frame_id):
+        return {"error": memory_prefs.off_note(store, frame_id, verb)}
     memory_id = str(spec.get("memory_id") or "").strip()
     if not memory_id:
         return {"error": f"{verb}: memory_id is required (from memory_search)"}
@@ -330,6 +330,9 @@ def remember(
     text = " ".join(str(content or "").split()) if content is not None else ""
     if not text:
         return {"error": "remember: empty content"}
+    # H-59: a session with its memory switched off writes none.
+    if not memory_prefs.session_memory_enabled(store, frame_id):
+        return {"error": "remember: " + memory_prefs.SESSION_OFF_NOTE}
     scope = session_scope(store, frame_id)
     existing = [
         row

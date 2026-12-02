@@ -181,7 +181,14 @@ def test_a_session_that_ended_before_the_upgrade_is_not_unread(tmp_path):
     upgraded = _Client(tmp_path)
     try:
         names = [row["name"] for row in upgraded.store.schema_state()["applied"]]
-        assert names[-1] == "session_seen_marks"
+        # 48 ran again on the rewound database; later migrations sit above it.
+        assert names.index("memory_review_state") < names.index("session_seen_marks")
+        assert {
+            row[0]
+            for row in upgraded.store._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        } >= {"session_seen_marks"}
         assert (
             upgraded.store._conn.execute(
                 "SELECT COUNT(*) FROM frames WHERE ended_at IS NOT NULL"

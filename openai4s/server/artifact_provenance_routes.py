@@ -83,7 +83,9 @@ def _generate(runner: Any, store: Any, plan: artifact_reproduction.Plan) -> dict
         llm_cfg=runner._llm_cfg(state),
         # Resolved at call time, so a late monkeypatch of `llm.chat` holds.
         chat_call=lambda messages, cfg, **kwargs: llm.chat(messages, cfg, **kwargs),
-        usage_sink=lambda usage: runner._record_overhead_usage(root, usage),
+        usage_sink=lambda usage: runner._record_overhead_usage(
+            root, usage, "reproduction"
+        ),
         quota_gate=lambda: runner.enforce_llm_quota(root),
     )
 

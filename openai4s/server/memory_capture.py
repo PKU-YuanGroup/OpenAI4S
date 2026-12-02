@@ -554,6 +554,9 @@ class MemoryAutoCapture:
             return []
         if not memory_prefs.auto_capture_enabled(store, user_id):
             return []
+        # H-59: nothing is captured from a session with its memory off.
+        if not memory_prefs.session_memory_enabled(store, root_frame_id):
+            return []
         source = re.sub(r"\s+", " ", user_text or "").strip()[:MAX_SOURCE_CHARS]
         if len(source) < MIN_MESSAGE_CHARS:
             source = ""

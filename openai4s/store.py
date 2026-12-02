@@ -790,6 +790,9 @@ QUERY_DENYLIST = frozenset(
         "invites",
         "usage_ledger",
         "quotas",
+        # H-57: per-call metering and its purposes, the operator's data too.
+        "llm_usage_calls",
+        "llm_turn_purposes",
         # Orchestration state: submission tokens are credentials of a sort
         # (they are what INV-8 reconciliation matches on), and a workload's
         # spec carries another user's command line.
@@ -1801,6 +1804,7 @@ class Store:
                     46: ("repl_admissions", self._apply_repl_admissions),
                     47: ("memory_review_state", self._apply_memory_review_state),
                     48: ("session_seen_marks", self._apply_session_seen_marks),
+                    49: ("usage_purpose", self._apply_usage_purpose),
                 },
             )
             if report["migrated"]:
@@ -1880,6 +1884,16 @@ class Store:
         as unseen, so the first start does not list every old session.
         """
         create_session_seen_schema(conn)
+
+    def _apply_usage_purpose(self, conn: sqlite3.Connection) -> None:
+        """Version 49: what each metered model call was spent on (H-57).
+
+        Additive: two new, empty tables. No existing row is read or
+        rewritten; agent calls recorded before it read as "unattributed".
+        """
+        from openai4s.storage.governance import create_usage_purpose_schema
+
+        create_usage_purpose_schema(conn)
 
     def _apply_execution_log_inlined_script(self, conn: sqlite3.Connection) -> None:
         """Version 44: the script a run-this-file Cell executed, kept with it.

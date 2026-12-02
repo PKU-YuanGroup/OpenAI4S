@@ -3,8 +3,9 @@
  *
  * Send itself is unchanged: it sends, or queues while a turn runs. The menu
  * offers the two other ways to send the draft: "Plan first" (this message in
- * plan mode, without switching plan mode on for the next ones) and "Ask a
- * side question" (G-47, answered beside the conversation, never in it).
+ * plan mode, without switching plan mode on for the next ones), "Ask a
+ * side question" (G-47, answered beside the conversation, never in it) and
+ * "Continue in a new session" (H-79, `messages/continuationNote.ts`).
  */
 
 import { onLanguageChange } from "../../i18n/runtime";
@@ -12,6 +13,7 @@ import { hint, openMenu, type MenuItem } from "../sessions/chrome";
 import { grow } from "../sessions/dom";
 import { composerT } from "./copy";
 import { askSideQuestion, sideQuestionText, sideQuestionUnavailable } from "./sideQuestion";
+import { continueMenuItem } from "../messages/continuationNote";
 
 function composer(): HTMLTextAreaElement | null {
   return typeof document === "undefined" ? null : (document.getElementById("composer") as HTMLTextAreaElement | null);
@@ -51,6 +53,7 @@ export function sendMenuItems(sendPlan: (text: string) => unknown): MenuItem[] {
         });
       },
     },
+    continueMenuItem(),
   ];
 }
 

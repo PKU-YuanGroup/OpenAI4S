@@ -109,6 +109,61 @@ def create_governance_schema(conn: sqlite3.Connection) -> None:
     apply_ddl_script(conn, GOVERNANCE_SCHEMA)
 
 
+#: H-57: what each metered model call was spent on. Free-form on disk; named
+#: here so the call sites and the Usage page cannot drift on spelling.
+PURPOSE_AGENT = "agent"
+PURPOSE_DELEGATION = "delegation"
+PURPOSE_REVIEW = "review"
+PURPOSE_REVIEW_RECHECK = "review_recheck"
+PURPOSE_REVIEW_FOLLOWUP = "review_followup"
+PURPOSE_MEMORY = "memory"
+PURPOSE_TITLE = "title"
+PURPOSE_SIDE_QUESTION = "side_question"
+PURPOSE_COMPACTION = "compaction"
+PURPOSE_SCREENING = "screening"
+PURPOSE_KERNEL_LLM = "kernel_llm"
+PURPOSE_CONTINUATION = "continuation"
+PURPOSE_REPRODUCTION = "reproduction"
+#: A call that reached the meter without saying what it was for.
+PURPOSE_OTHER = "other"
+#: An agent call recorded before calls carried a purpose.
+PURPOSE_UNATTRIBUTED = "unattributed"
+
+#: H-57 (migration 49). The Action Ledger already holds one row per agent
+#: model call; these two tables add what it lacked:
+#:   llm_usage_calls   one row per metered model call that is NOT an agent
+#:                     call (title, review, memory capture, side question,
+#:                     summarizer, screeners, in-kernel ``host.llm``...), which
+#:                     until now reached no per-call record at all;
+#:   llm_turn_purposes the purpose of each agent turn's calls, keyed like the
+#:                     Action Ledger rows they describe. A turn recorded
+#:                     before this table existed has no row: "unattributed".
+USAGE_PURPOSE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS llm_usage_calls (
+    call_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    root_frame_id TEXT NOT NULL,
+    frame_id      TEXT,
+    purpose       TEXT NOT NULL DEFAULT '',
+    model         TEXT NOT NULL DEFAULT '',
+    usage         TEXT,
+    created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_llm_usage_calls_created
+    ON llm_usage_calls(created_at);
+CREATE TABLE IF NOT EXISTS llm_turn_purposes (
+    root_frame_id TEXT NOT NULL,
+    turn_id       TEXT NOT NULL,
+    purpose       TEXT NOT NULL,
+    PRIMARY KEY (root_frame_id, turn_id)
+);
+"""
+
+
+def create_usage_purpose_schema(conn: sqlite3.Connection) -> None:
+    """Idempotent DDL for migration 49 (H-57)."""
+    apply_ddl_script(conn, USAGE_PURPOSE_SCHEMA)
+
+
 def invite_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -468,6 +523,14 @@ class GovernanceRepository:
         each bucket also carries ``cost`` (the estimate over the calls it could
         price) and ``unpriced_calls`` (calls of a model without a price, or
         without reported usage).
+
+        H-57: the model calls that are not agent calls (``llm_usage_calls``:
+        titles, reviews, memory capture, side questions, the summarizer, the
+        screeners, ``host.llm``) are read too, and ``purposes`` splits every
+        call by what it was spent on. The day, session and model tables count
+        the same calls, so all four add up to the same total. An agent call
+        recorded before purposes existed is ``unattributed``; a call that
+        reached the meter without a purpose is ``other``.
         """
         until = self._clock_ms() if until_ms is None else int(until_ms)
         params: list[Any] = []
@@ -481,11 +544,14 @@ class GovernanceRepository:
         params += [int(since_ms), until]
         sql = (
             "SELECT COALESCE(f.root_frame_id, g.root_frame_id), g.model, g.usage,"
-            " g.created_at, r.frame_id, r.name, r.task_summary, r.project_id"
+            " g.created_at, r.frame_id, r.name, r.task_summary, r.project_id,"
+            " p.purpose"
             " FROM action_groups g"
             " LEFT JOIN frames f ON f.frame_id = g.root_frame_id"
             " LEFT JOIN frames r ON r.frame_id ="
             " COALESCE(f.root_frame_id, g.root_frame_id)"
+            " LEFT JOIN llm_turn_purposes p ON p.root_frame_id = g.root_frame_id"
+            " AND p.turn_id = g.turn_id"
             + owner
             + " WHERE g.created_at >= ? AND g.created_at <= ?"
             " AND g.kind IN ('code','native_tools','finalize','no_action')"
@@ -493,8 +559,34 @@ class GovernanceRepository:
             " WHERE kind = 'session_import')"
             " ORDER BY g.created_at"
         )
+        side_params: list[Any] = []
+        side_owner = ""
+        if user_id:
+            side_owner = (
+                " JOIN session_owners o ON o.session_id = c.root_frame_id"
+                " AND o.user_id = ?"
+            )
+            side_params.append(user_id)
+        side_params += [int(since_ms), until]
+        side_sql = (
+            "SELECT c.root_frame_id, c.model, c.usage, c.created_at, r.frame_id,"
+            " r.name, r.task_summary, r.project_id, c.purpose"
+            " FROM llm_usage_calls c"
+            " LEFT JOIN frames r ON r.frame_id = c.root_frame_id"
+            + side_owner
+            + " WHERE c.created_at >= ? AND c.created_at <= ?"
+            " ORDER BY c.created_at"
+        )
         with self._lock:
-            rows = self._connection.execute(sql, params).fetchall()
+            agent_rows = [
+                (*row[:8], row[8] or PURPOSE_UNATTRIBUTED)
+                for row in self._connection.execute(sql, params).fetchall()
+            ]
+            side_rows = [
+                (*row[:8], row[8] or PURPOSE_OTHER)
+                for row in self._connection.execute(side_sql, side_params).fetchall()
+            ]
+        rows = sorted(agent_rows + side_rows, key=lambda row: int(row[3] or 0))
 
         def bucket() -> dict[str, Any]:
             row: dict[str, Any] = {
@@ -537,8 +629,19 @@ class GovernanceRepository:
         days.setdefault(day_of(until), bucket())
         sessions: dict[str, dict[str, Any]] = {}
         models: dict[str, dict[str, Any]] = {}
+        purposes: dict[str, dict[str, Any]] = {}
         total = bucket()
-        for session_id, model, raw, created, live, name, summary, project in rows:
+        for (
+            session_id,
+            model,
+            raw,
+            created,
+            live,
+            name,
+            summary,
+            project,
+            purpose,
+        ) in rows:
             tokens = _call_tokens(raw)
             model_key = str(model or "")
             cost = (
@@ -567,6 +670,14 @@ class GovernanceRepository:
             session["last_call_at"] = max(session["last_call_at"], int(created))
             per_model = session["models"].setdefault(model_key, bucket())
             add(per_model, tokens, cost)
+            purpose_key = str(purpose or PURPOSE_OTHER)
+            purpose_row = purposes.get(purpose_key)
+            if purpose_row is None:
+                purpose_row = purposes[purpose_key] = {
+                    "purpose": purpose_key,
+                    **bucket(),
+                }
+            add(purpose_row, tokens, cost)
 
         def size(row: dict[str, Any]) -> int:
             return int(row["fresh_input"] + row["cached_input"] + row["output"])
@@ -580,7 +691,47 @@ class GovernanceRepository:
                 sessions.values(), key=lambda row: (-size(row), -row["last_call_at"])
             ),
             "models": sorted(models.values(), key=lambda row: -size(row)),
+            "purposes": sorted(
+                purposes.values(), key=lambda row: (-size(row), -row["calls"])
+            ),
         }
+
+    # --- per-call purpose (H-57) -------------------------------------------
+
+    def record_llm_call(
+        self,
+        *,
+        root_frame_id: str,
+        frame_id: str | None,
+        purpose: str,
+        model: str,
+        usage: dict[str, int] | None,
+    ) -> None:
+        """One metered model call that is not an agent call, with its purpose."""
+        with self._lock:
+            self._connection.execute(
+                "INSERT INTO llm_usage_calls(root_frame_id, frame_id, purpose,"
+                " model, usage, created_at) VALUES(?,?,?,?,?,?)",
+                (
+                    root_frame_id,
+                    frame_id,
+                    purpose,
+                    model,
+                    json.dumps(usage) if usage else None,
+                    self._clock_ms(),
+                ),
+            )
+            self._connection.commit()
+
+    def record_turn_purpose(self, frame_id: str, turn_id: str, purpose: str) -> None:
+        """What one agent turn's calls were for; the first answer stands."""
+        with self._lock:
+            self._connection.execute(
+                "INSERT OR IGNORE INTO llm_turn_purposes(root_frame_id, turn_id,"
+                " purpose) VALUES(?,?,?)",
+                (frame_id, turn_id, purpose),
+            )
+            self._connection.commit()
 
     # --- quotas (M2-6) ----------------------------------------------------
 
@@ -818,7 +969,23 @@ __all__ = [
     "KIND_LLM_OUTPUT_TOKENS",
     "KIND_SESSIONS_CREATED",
     "QuotaExceeded",
+    "PURPOSE_AGENT",
+    "PURPOSE_COMPACTION",
+    "PURPOSE_CONTINUATION",
+    "PURPOSE_DELEGATION",
+    "PURPOSE_KERNEL_LLM",
+    "PURPOSE_MEMORY",
+    "PURPOSE_OTHER",
+    "PURPOSE_REPRODUCTION",
+    "PURPOSE_REVIEW",
+    "PURPOSE_REVIEW_FOLLOWUP",
+    "PURPOSE_REVIEW_RECHECK",
+    "PURPOSE_SCREENING",
+    "PURPOSE_SIDE_QUESTION",
+    "PURPOSE_TITLE",
+    "PURPOSE_UNATTRIBUTED",
     "create_governance_schema",
+    "create_usage_purpose_schema",
     "invite_digest",
 ]
 
@@ -1122,7 +1289,9 @@ def record_principal_llm_usage(
         pass
 
 
-def record_review_llm_usage(store: Any, root_frame_id: str, usage: Any) -> None:
+def record_review_llm_usage(
+    store: Any, root_frame_id: str, usage: Any, *, purpose: str = PURPOSE_REVIEW
+) -> None:
     """Charge a Reviewer call, without letting an unmeasurable one lock a window.
 
     Measured tokens go to the enforced kinds: a review is real spend, not
@@ -1141,7 +1310,11 @@ def record_review_llm_usage(store: Any, root_frame_id: str, usage: Any) -> None:
     the endpoint whose silence would refuse them.
     """
     record_session_llm_usage(
-        store, root_frame_id, usage, unmeasured_kind="llm_review_unmeasured"
+        store,
+        root_frame_id,
+        usage,
+        unmeasured_kind="llm_review_unmeasured",
+        purpose=purpose,
     )
 
 
@@ -1183,7 +1356,47 @@ def record_screening_llm_usage(store: Any, root_frame_id: str, usage: Any) -> No
         usage,
         unmeasured_kind="llm_screening_unmeasured",
         kind_prefix="llm_screening",
+        purpose=PURPOSE_SCREENING,
     )
+
+
+def _record_call_purpose(
+    store: Any,
+    frame_id: str,
+    usage: Any,
+    purpose: str | None,
+    model: str | None,
+    turn_id: str | None,
+) -> None:
+    """H-57: the per-call purpose record. Its own try: never fails the call."""
+    try:
+        from openai4s.llm.usage import measured_usage
+
+        governance = getattr(store, "governance", None)
+        if governance is None or not frame_id:
+            return
+        frame = str(frame_id)
+        try:
+            root = str(store.resolve_frame_scope(frame)["root_frame_id"] or frame)
+        except Exception:  # noqa: BLE001 - an unresolved frame is its own root
+            root = frame
+        if turn_id:
+            governance.record_turn_purpose(
+                frame,
+                str(turn_id),
+                PURPOSE_DELEGATION if root != frame else (purpose or PURPOSE_AGENT),
+            )
+            return
+        counters = dict(measured_usage(usage))
+        governance.record_llm_call(
+            root_frame_id=root,
+            frame_id=frame,
+            purpose=str(purpose or PURPOSE_OTHER),
+            model=str(model or getattr(usage, "model", "") or ""),
+            usage=counters or None,
+        )
+    except Exception:  # noqa: BLE001 - metering must not break the call
+        pass
 
 
 def record_session_llm_usage(
@@ -1193,8 +1406,18 @@ def record_session_llm_usage(
     *,
     unmeasured_kind: str | None = None,
     kind_prefix: str = "llm",
+    purpose: str | None = None,
+    model: str | None = None,
+    turn_id: str | None = None,
 ) -> None:
     """Charge one provider call's tokens to the session's owner (M2-5).
+
+    H-57: and record what the call was for, in every install (not only a
+    team one), so the Usage page can split the spend. ``purpose`` names it;
+    a call that names none is recorded as ``other`` rather than dropped. An
+    agent call (``turn_id`` given, its tokens already in the Action Ledger)
+    records only its turn's purpose, so nothing is counted twice; a
+    delegated child's turn is ``delegation`` whatever its runner said.
 
     The single metering hook for every LLM call the daemon makes on a
     SESSION's behalf: the turn ledger, the reviewer, the in-kernel
@@ -1215,6 +1438,7 @@ def record_session_llm_usage(
     With no ownership row it reads and never writes (INV-1). Metering must
     never break the call it meters, so every failure here is swallowed.
     """
+    _record_call_purpose(store, root_frame_id, usage, purpose, model, turn_id)
     try:
         # Inside the try, not above it: reading the evidence off a
         # caller-supplied usage object is metering work like the rest, and the

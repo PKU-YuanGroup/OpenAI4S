@@ -118,6 +118,8 @@ from openai4s.server import (
     compute_tasks,
     connector_catalog,
     connector_routes,
+    continuation,
+    continuation_routes,
     contract,
     credentials_routes,
     diagnostics_routes,
@@ -151,6 +153,7 @@ from openai4s.server import (
     sandbox_grants,
     session_activity,
     session_memory,
+    session_options,
     session_pin_routes,
     session_seen_routes,
     side_question_routes,
@@ -339,7 +342,7 @@ from openai4s.server.skill_sidecars import GenerationSidecarRecorder
 from openai4s.server.skill_suggestion import decide as decide_skill_suggestion
 from openai4s.server.skill_suggestion import stored as _skill_suggestion_stored
 from openai4s.server.skills import SKILL_FAILURE_STATUS, SkillCustomizationService
-from openai4s.server.titles import SessionTitleService
+from openai4s.server.titles import SessionTitleService, heuristic_title
 from openai4s.server.trusted_capture import (
     TRUSTED_CAPTURE_BUSY,
     TrustedCaptureCoordinator,
@@ -3374,6 +3377,7 @@ class SessionRunner:
                     root_frame_id,
                     usage,
                     unmeasured_kind="llm_overhead_unmeasured",
+                    purpose="title",
                 )
                 if root_frame_id
                 else None
@@ -3391,6 +3395,7 @@ class SessionRunner:
                     root_frame_id,
                     usage,
                     unmeasured_kind="llm_overhead_unmeasured",
+                    purpose="memory",
                 )
                 if root_frame_id
                 else None
@@ -6068,7 +6073,7 @@ class SessionRunner:
         if not root_frame_id:
             return
         self._add_frame_tokens_best_effort(root_frame_id, usage)
-        record_review_llm_usage(self.store, root_frame_id, usage)
+        record_review_llm_usage(self.store, root_frame_id, usage, purpose="review")
 
     def _add_frame_tokens_best_effort(self, root_frame_id: str, usage: Any) -> None:
         """The legacy per-frame counter half, which is a display projection.
@@ -6088,7 +6093,9 @@ class SessionRunner:
         except Exception:  # noqa: BLE001 - metering never breaks the call
             pass
 
-    def _record_overhead_usage(self, root_frame_id: str, usage: Any) -> None:
+    def _record_overhead_usage(
+        self, root_frame_id: str, usage: Any, purpose: str | None = None
+    ) -> None:
         """Charge a daemon-owned call to a session: both halves.
 
         Used by the context summarizer and by the V2 scientific Reviewer.
@@ -6105,7 +6112,8 @@ class SessionRunner:
         call are real spend and belong in the window.
         """
         self._add_frame_tokens_best_effort(root_frame_id, usage)
-        record_session_llm_usage(self.store, root_frame_id, usage)
+        # H-57: the caller names the purpose; none is recorded as "other".
+        record_session_llm_usage(self.store, root_frame_id, usage, purpose=purpose)
 
     def _record_screening_usage(self, root_frame_id: str, usage: Any) -> None:
         """Charge a pre-execution screener's tokens to a session.
@@ -6664,6 +6672,7 @@ class SessionRunner:
                 st.project_id,
                 st.memory_query
                 or session_memory.session_query(self.store, st.root_frame_id),
+                st.root_frame_id,
             )
             session_memory.record(st, section)
             st.memory_section = session_memory.suffix(section)
@@ -11828,7 +11837,12 @@ class SessionRunner:
             # Nor is a `@project:<path>` token: the title is what was asked.
             title_text = artifact_refs.title_text(title_text)
             if not (composed or frame.get("name") or frame.get("task_summary")):
-                title_placeholder = re.sub(r"\s+", " ", title_text).strip()[:80]
+                # H-34: a rule-made title at once (the first sentence, cut
+                # cleanly); the model title replaces it when it arrives.
+                title_placeholder = (
+                    heuristic_title(title_text)
+                    or re.sub(r"\s+", " ", title_text).strip()[:80]
+                )
                 self.store.update_frame(root_frame_id, task_summary=title_placeholder)
             # Written with the row, so neither can outlive it: the files it was
             # sent with (M-10) and the saved memories this turn's system prompt
@@ -11917,6 +11931,13 @@ class SessionRunner:
             )
             if kernel_note:
                 resolved = (resolved + "\n\n" + kernel_note).strip()
+            # H-79: a session continued from another carries that session's
+            # summary and file references into its first turn's model copy.
+            carried = continuation.first_turn_context(
+                self.store, root_frame_id, st.messages
+            )
+            if carried:
+                resolved = (carried + "\n\n" + resolved).strip()
             if message_refs:
                 # Stamped after the row exists, not passed at INSERT: resolving
                 # can materialise a sibling session's file into this workspace,
@@ -12045,6 +12066,8 @@ class SessionRunner:
                 tool_policy_resolver=getattr(
                     st.dispatcher, "control_tool_policy", None
                 ),
+                # H-57: a turn answering review findings is metered as such.
+                purpose=("review_followup" if st.review_followup else None),
             )
             bind_evidence_scope = getattr(
                 st.dispatcher, "set_task_evidence_scope", None
@@ -13789,7 +13812,7 @@ class SessionRunner:
                 tool_catalog=tool_catalog,
                 # H-46: and the project facts worth keeping, asked with it.
                 wrapup_check=project_facts.ProjectFactsWrapup(
-                    store=self.store, pipeline=wrapup
+                    store=self.store, pipeline=wrapup, root_frame_id=st.root_frame_id
                 ).check,
                 # H-9: a review follow-up does not silently re-run recorded Cells.
                 rerun_guard=(
@@ -13856,7 +13879,7 @@ class SessionRunner:
                     # it and both halves have to be wired here.
                     quota_gate=lambda: self.enforce_llm_quota(st.root_frame_id),
                     usage_sink=lambda usage: self._record_overhead_usage(
-                        st.root_frame_id, usage
+                        st.root_frame_id, usage, "compaction"
                     ),
                 ),
                 # G-48: a queued message marked "Insert at next step" joins
@@ -19700,6 +19723,12 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 if _followup_stored(mm)
                                 else {}
                             ),
+                            # H-79: a continued session's link back.
+                            **(
+                                {"continuation": continuation.stored(mm)}
+                                if continuation.stored(mm)
+                                else {}
+                            ),
                             **_message_candidate_identity(mm),
                         }
                         for mm in msgs
@@ -19727,11 +19756,18 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             m = re.fullmatch(r"/frames/([^/]+)/review-settings", sub)
             if m and method in ("GET", "PUT", "PATCH"):
                 fid = m.group(1)
-                if not store.get_frame(fid):
+                frame = store.get_frame(fid)
+                if not frame:
                     self._json({"error": "frame not found"}, 404)
                     return
+                # H-59: this session's memory switch and specialists.
+                options_root = str(frame.get("root_frame_id") or fid)
+                options_project = frame.get("project_id") or "default"
                 if method in ("PUT", "PATCH"):
                     b = self._body()
+                    session_options.apply(
+                        store, options_root, options_project, b, _BUILTIN_AGENTS
+                    )
                     if "auto_review" in b:
                         store.set_setting(
                             f"review:auto:{fid}", "1" if b.get("auto_review") else "0"
@@ -19770,6 +19806,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         "inherits_auto_review": local_auto is None,
                         # G-103: review findings go back to the agent.
                         "review_followup": review_followup_enabled(store, fid),
+                        **session_options.read(
+                            store, options_root, options_project, _BUILTIN_AGENTS
+                        ),
                     }
                 )
                 return
@@ -21067,6 +21106,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # G-47: a side question, answered without touching the session.
             if side_question_routes.handle(
+                self, method, sub, runner, store, lambda *a, **k: chat(*a, **k)
+            ):
+                return
+            # H-79: continue this session's work in a new session.
+            if continuation_routes.handle(
                 self, method, sub, runner, store, lambda *a, **k: chat(*a, **k)
             ):
                 return
