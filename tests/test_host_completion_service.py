@@ -100,8 +100,11 @@ def test_irregular_and_suffix_past_tense_rules_remain_case_sensitive_to_words():
     assert validate_completion_bullets(["Made the dataset"]) is None
     assert validate_completion_bullets(["SAVED the model"]) is None
     assert validate_completion_bullets(["Computed the score"]) is None
+    # R2-1: the comma after the verb is not part of the word. This bullet was
+    # refused for it, and each refusal costs a whole model call.
+    assert validate_completion_bullets(["Computed, then saved the score"]) is None
     assert "past-tense verb" in validate_completion_bullets(
-        ["Computed, then saved the score"]
+        ["Compute, then save the score"]
     )
 
 
