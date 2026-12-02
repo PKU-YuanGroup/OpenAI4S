@@ -181,8 +181,13 @@ describe("provenance reads keep failure, absence, and ownership distinct", () =>
     first.reject(new Error("stale B failure")); await settle();
     expect(button(firstView)).toBeUndefined(); expect(text(latest)).not.toContain("stale B failure");
     expect(fetchRecentMessages).toHaveBeenLastCalledWith("owner-C", 500);
+    // H-96: the exec tab reads that owner's log, read-only (provenance.h96.test.ts).
+    const logs: string[] = [];
+    setExecutionFetch(async (url) => { logs.push(url); return response({ entries: [], kernels: [] }); });
     provSub.value = "exec";
-    expect(text(view())).toContain(provenanceT("otherNotebook"));
+    const exec = view(); await settle();
+    expect(logs).toEqual(["/api/v1/frames/owner-C/execution-log"]);
+    expect(text(exec)).toContain(provenanceT("execSource"));
   });
 });
 
