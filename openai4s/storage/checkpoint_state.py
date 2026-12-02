@@ -1172,13 +1172,18 @@ class CheckpointStateRepository:
     def _restore_memories(
         self, memories: list[dict[str, Any]], project_id: str
     ) -> None:
-        self._reject_foreign_ids(
-            "memories", "memory_id", "project_id", project_id, memories
-        )
+        # H-47: a person can move a memory to another scope. A checkpoint
+        # taken before the move still lists it here, and refusing it as a
+        # foreign identity failed every revert and branch switch to that
+        # checkpoint and left the session locked. It stays where it was
+        # moved; nothing is written into another scope.
+        moved = self._moved_memory_ids(memories, project_id)
         self._connection.execute(
             "DELETE FROM memories WHERE project_id=?", (project_id,)
         )
         for item in memories:
+            if str(item["memory_id"]) in moved:
+                continue
             self._connection.execute(
                 # `updated_at` too: retention asks when a memory was last
                 # touched, so restoring a corrected memory without it would
@@ -1198,6 +1203,25 @@ class CheckpointStateRepository:
                     item.get("evidence"),
                 ),
             )
+
+    def _moved_memory_ids(
+        self, memories: Sequence[Mapping[str, Any]], project_id: str
+    ) -> set[str]:
+        """The snapshot's memory ids another scope owns now (moved since)."""
+        ids = [str(item["memory_id"]) for item in memories]
+        moved: set[str] = set()
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            moved.update(
+                str(row["memory_id"])
+                for row in self._connection.execute(
+                    f"SELECT memory_id FROM memories WHERE memory_id IN ({marks}) "
+                    "AND project_id!=?",
+                    (*chunk, project_id),
+                ).fetchall()
+            )
+        return moved
 
     def _reject_foreign_ids(
         self,
