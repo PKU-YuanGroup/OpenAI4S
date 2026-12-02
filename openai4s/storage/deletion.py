@@ -8,6 +8,7 @@ it never unlinks a path itself.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable
 from typing import Any
@@ -613,6 +614,7 @@ class SessionDeletionRepository:
                 f"session_id IN {self._marks(roots)}",
                 roots,
             )
+            self._drop_proposal_evidence_locked(roots, deleted_rows)
             for root in roots:
                 for key in (
                     f"review:auto:{root}",
@@ -719,6 +721,47 @@ class SessionDeletionRepository:
                 roots + roots,
             ).fetchall()
         )
+
+    def _drop_proposal_evidence_locked(
+        self, roots: tuple[str, ...], deleted_rows: dict[str, int]
+    ) -> None:
+        """Take deleted sessions out of the memory review queue (H-40/H-42).
+
+        A ``pending`` or ``held`` memory is a sentence the capture or a
+        completion drew from a session, waiting for a person's decision, with
+        the sessions behind it in ``evidence``. One that only a deleted session
+        proposed goes with it; one that others proposed too loses that session
+        (so it no longer corroborates a held profile claim). What a person kept
+        or turned down is left as it is.
+        """
+
+        gone = set(roots)
+        changed: dict[str, list[str]] = {}
+        for root in roots:
+            rows = self._connection.execute(
+                "SELECT memory_id,evidence FROM memories "
+                "WHERE status IN ('pending','held') AND instr(evidence, ?) > 0",
+                (json.dumps(root),),
+            ).fetchall()
+            for row in rows:
+                try:
+                    sessions = json.loads(row["evidence"])
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(sessions, list):
+                    changed[str(row["memory_id"])] = [
+                        str(item) for item in sessions if str(item) not in gone
+                    ]
+        for memory_id, left in changed.items():
+            if left:
+                self._connection.execute(
+                    "UPDATE memories SET evidence=? WHERE memory_id=?",
+                    (json.dumps(left), memory_id),
+                )
+            else:
+                self._delete_counted(
+                    deleted_rows, "memories", "memory_id=?", (memory_id,)
+                )
 
     def _delete_counted(
         self,
