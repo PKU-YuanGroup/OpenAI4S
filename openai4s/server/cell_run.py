@@ -552,6 +552,82 @@ def _kernel_exit_detail(exit_code: int | None) -> str:
     return f"exit code {exit_code}"
 
 
+def _kernel_exit_detail_zh(exit_code: int | None) -> str:
+    """`_kernel_exit_detail` in Chinese, from the same exit status alone."""
+    if exit_code is None:
+        return "退出状态未知"
+    if exit_code in (-9, 137):
+        return f"退出码 {exit_code}：被 SIGKILL 信号终止，通常是内存不足"
+    if exit_code < 0:
+        try:
+            name = signal.Signals(-exit_code).name
+        except ValueError:
+            name = ""
+        return f"被信号 {-exit_code}" + (f"（{name}）" if name else "") + "终止"
+    return f"退出码 {exit_code}"
+
+
+def kernel_cell_death_narration(exit_code: int | None, language: str = "en") -> str:
+    """H-4: the conversation's line after a Cell whose kernel died (the turn goes on).
+
+    The generic failure narration quoted the Cell's English error, request id
+    and code inside a Chinese sentence; this says the same thing in one
+    language, from the exit status alone.
+    """
+    if language == "zh":
+        return (
+            f"这个单元运行时内核进程退出了（{_kernel_exit_detail_zh(exit_code)}）。"
+            "内核会在下一个单元重新启动，此前的变量和导入都已不在；智能体会接着处理。"
+        )
+    return (
+        f"The kernel process exited while this cell ran "
+        f"({_kernel_exit_detail(exit_code)}). The kernel restarts with the next "
+        "cell, and variables and imports from earlier cells are gone; the agent "
+        "carries on."
+    )
+
+
+#: The Web turn's failure code once kernel deaths end it (H-1 / H-2).
+KERNEL_TURN_FAILURE_CODE = "kernel_execution_failed"
+
+
+def kernel_turn_failure_code(exc: BaseException) -> str | None:
+    """The stable code for a turn a kernel death ended, else ``None``."""
+    return KERNEL_TURN_FAILURE_CODE if isinstance(exc, KernelWorkerExited) else None
+
+
+def kernel_turn_failure_text(exc: BaseException, language: str = "en") -> str | None:
+    """H-4: what a turn ended by a kernel death tells the user, in their language.
+
+    Which Cell, how the process ended, and what happens to the kernel next --
+    from the exception's typed fields only, never from what the worker wrote.
+    The kernel is not respawned at the moment of death: the next Cell starts a
+    fresh one, which is what the sentence says.
+    """
+    if not isinstance(exc, KernelWorkerExited):
+        return None
+    executed = getattr(exc, "cell_execution", None)
+    index = getattr(executed, "cell_index", None)
+    deaths = int(getattr(exc, "consecutive_deaths", 0) or 0)
+    if language == "zh":
+        cell = f"第 {index} 个单元" if index else "一个单元"
+        repeated = f"内核已连续退出 {deaths} 次，" if deaths > 1 else ""
+        return (
+            f"**{cell}运行时内核进程退出了**（{_kernel_exit_detail_zh(exc.exit_code)}）。"
+            f"{repeated}本轮已停止。内核没有自动重启：下一个单元会启动新的内核，"
+            "此前的变量和导入都已不在。已完成的步骤和结果都已保留，可以点“继续”接着做。"
+        )
+    cell = f"cell {index}" if index else "a cell"
+    repeated = f"It exited {deaths} times in a row, so " if deaths > 1 else "So "
+    return (
+        f"**The kernel process exited while {cell} was running** "
+        f"({_kernel_exit_detail(exc.exit_code)}). {repeated}this turn stopped. "
+        "The kernel was not restarted automatically: the next cell starts a fresh "
+        "kernel, and variables and imports from earlier cells are gone. Completed "
+        "steps and their results are kept; press Continue to carry on."
+    )
+
+
 CELL_TIMEOUT_MESSAGE = (
     "the cell exceeded its time limit and was stopped; the kernel was reset, so "
     "variables from earlier cells were cleared"

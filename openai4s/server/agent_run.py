@@ -43,6 +43,7 @@ from openai4s.agent.runtime import evidence_cell_id, format_observation
 from openai4s.kernel.errors import KernelWorkerExited
 from openai4s.llm.images import take_viewed_images
 from openai4s.server.artifacts import figure_check_observation
+from openai4s.server.cell_run import kernel_cell_death_narration
 from openai4s.server.completions import (
     action_narration,
     llm_retry_notice,
@@ -524,6 +525,9 @@ class WebEventSink:
     # and the same status line is not said twice in a row.
     _actions_routed: int = field(default=0, init=False)
     _last_visible: str = field(default="", init=False)
+    # H-4: the exit status of the Cell whose kernel just died, set by the
+    # executor and read once by the next outcome narration.
+    kernel_death: tuple[int | None] | None = field(default=None, init=False)
 
     def emit(self, event: AgentEvent) -> None:
         # Persist the canonical engine event before projecting it to transient
@@ -593,14 +597,19 @@ class WebEventSink:
         elif isinstance(event, OutcomeProduced):
             if self._code_draft is not None:
                 self._code_draft.clear("action_finished")
+            death, self.kernel_death = self.kernel_death, None
             if self.narrate_actions and not self.cancelled():
                 self._publish(
-                    outcome_narration(
-                        self._current_action,
-                        event.outcome,
-                        self.language,
-                        had_public_prose=bool(self.model_prose),
-                        local_paths=self.local_paths,
+                    (
+                        kernel_cell_death_narration(death[0], self.language)
+                        if death is not None
+                        else outcome_narration(
+                            self._current_action,
+                            event.outcome,
+                            self.language,
+                            had_public_prose=bool(self.model_prose),
+                            local_paths=self.local_paths,
+                        )
                     ),
                     before_action=False,
                 )
@@ -856,7 +865,10 @@ class WebActionExecutor:
             executed is None
             or self.consecutive_kernel_deaths >= MAX_CONSECUTIVE_KERNEL_DEATHS
         ):
+            # H-4: the turn's failure sentence says how many deaths ended it.
+            exc.consecutive_deaths = self.consecutive_kernel_deaths  # type: ignore[attr-defined]
             raise exc
+        self.events.kernel_death = (exc.exit_code,)
         return {
             "result": dict(getattr(executed, "result", None) or {}),
             "executed": True,

@@ -200,7 +200,12 @@ from openai4s.server.auto_budget import (
     verifiable_token_usage,
 )
 from openai4s.server.auto_mode import AutoModeService, resolve_effective_selection
-from openai4s.server.cell_run import CellExecutionPorts, CellExecutionService
+from openai4s.server.cell_run import (
+    CellExecutionPorts,
+    CellExecutionService,
+    kernel_turn_failure_code,
+    kernel_turn_failure_text,
+)
 from openai4s.server.completion_gate import (
     CompletionGateService,
     message_review_metadata,
@@ -10428,6 +10433,10 @@ class SessionRunner:
         guidance = llm_setup_message(exc, zh=zh)
         if guidance is not None:
             return guidance
+        # H-4: a kernel death says which Cell, how it ended and what is next.
+        kernel_text = kernel_turn_failure_text(exc, language)
+        if kernel_text is not None:
+            return kernel_text
         if failure_code == "llm_deadline_exceeded":
             return (
                 "**模型调用已达到总时限。** 请缩小请求后在当前会话继续。"
@@ -12095,7 +12104,7 @@ class SessionRunner:
                 # client can say what to do and offer Settings instead of
                 # "retry". The recovery ledger below knows none of them and
                 # records `runtime_error`, as it did.
-                stable_failure_code = llm_error_kind(e)
+                stable_failure_code = llm_error_kind(e) or kernel_turn_failure_code(e)
                 safe, _status_code = public_exception(
                     e,
                     surface="web:turn",
