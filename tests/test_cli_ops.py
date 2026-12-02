@@ -292,9 +292,9 @@ def test_lab_setup_fetches_the_pinned_commit_not_a_tag(tmp_path, monkeypatch):
     dest = tmp_path / "openmhs"
 
     assert openmhs.fetch(dest=dest, quiet=True) == dest
-    assert openmhs.PINNED_REF == "5ffa2bc58ff31a6016693af068d65f5d477b9b07"
+    assert openmhs.PINNED_REF == "14929172ee8a6b97aa2675280248be7cb707d8a4"
     assert openmhs._archive_url(openmhs.PINNED_REF).endswith(
-        "/archive/5ffa2bc58ff31a6016693af068d65f5d477b9b07.tar.gz"
+        "/archive/14929172ee8a6b97aa2675280248be7cb707d8a4.tar.gz"
     )
     assert [call[1:] for call in calls] == [
         ["init", "--quiet", str(dest)],
