@@ -41,6 +41,7 @@ from openai4s.security.fsprobe import (
     lstat_is_symlink,
     open_file_nofollow,
     open_folder_nofollow,
+    unlink_file_nofollow,
     write_file_nofollow,
 )
 from openai4s.server.errors import record_diagnostic
@@ -3625,7 +3626,7 @@ class ArtifactManager:
                 if lstat_is_symlink(candidate):
                     continue
                 resolved = candidate.resolve(strict=False)
-                allowed = False
+                allowed: Path | None = None
                 for root in trusted_roots:
                     lexical_root = Path(os.path.abspath(root))
                     resolved_root = root.resolve()
@@ -3634,11 +3635,15 @@ class ArtifactManager:
                     ) and (
                         resolved == resolved_root or resolved_root in resolved.parents
                     ):
-                        allowed = True
+                        allowed = resolved_root
                         break
-                if not allowed:
+                if allowed is None:
                     continue
-                candidate.unlink()
+                # R1-ART-17: removed inside its folder, opened below the
+                # trusted root without following a link and held, so a
+                # folder swapped for a link after the checks above is
+                # refused rather than followed.
+                unlink_file_nofollow(allowed, resolved.relative_to(allowed).parts)
             except OSError:
                 pass
         self._notify(
