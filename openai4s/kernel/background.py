@@ -583,6 +583,11 @@ class BackgroundExecutor:
         try:
             note(
                 {
+                    "exec_id": job.exec_id,
+                    "started_at": job.started_at,
+                    # A person's Stop (the turn's, or the strip's), as opposed
+                    # to the agent's own exec_interrupt (H-86).
+                    "stop_requested": bool(job.stop_requested),
                     "code": job.code,
                     "origin": job.origin,
                     "status": status,

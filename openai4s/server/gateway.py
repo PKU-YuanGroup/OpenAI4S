@@ -200,6 +200,12 @@ from openai4s.server.auto_budget import (
     verifiable_token_usage,
 )
 from openai4s.server.auto_mode import AutoModeService, resolve_effective_selection
+from openai4s.server.background_record import (
+    BackgroundOutcomeRecorder,
+    claim_background_notes,
+    project_message_background_exec,
+    record_background_finished,
+)
 from openai4s.server.cell_run import (
     CellExecutionPorts,
     CellExecutionService,
@@ -2255,6 +2261,10 @@ class SessionState:
         # message/REPL ticket being submitted.
         self.admission_lock = threading.Lock()
         self.cancel = threading.Event()
+        # H-86: model notes for background jobs that ended, taken at the next
+        # model-call boundary (`background_record.claim_background_notes`).
+        self.background_notes: list[str] = []
+        self.background_notes_lock = threading.Lock()
         # Stage 7 binds Guardian's denial circuit to the exact durable Auto Run
         # that owns this turn.  The permission broker callback can arrive from
         # inside a Host RPC, so these stay on the session rather than in a local
@@ -6806,11 +6816,18 @@ class SessionRunner:
         # every trusted foreground capture boundary.
         # ART-5: the same lifetime captures what the job wrote when it ends --
         # foreground capture only sees files changed during a Cell.
-        dispatcher.background_execution_lease = lambda: BackgroundCaptureLifetime(
-            self.artifacts,
-            st,
-            st.trusted_capture.background(),
-            self.hub.emitter(st.root_frame_id),
+        # H-86: when an agent's job ends, the conversation and the model are
+        # told (state, who stopped it, duration, last output line).
+        dispatcher.background_execution_lease = lambda: BackgroundOutcomeRecorder(
+            BackgroundCaptureLifetime(
+                self.artifacts,
+                st,
+                st.trusted_capture.background(),
+                self.hub.emitter(st.root_frame_id),
+            ),
+            lambda record: record_background_finished(
+                self.store, st, record, self.hub.emitter(st.root_frame_id)
+            ),
         )
         # H-84: a Stop or a new user message ends an `exec_wait` early.
         dispatcher.background_wait_interrupt = lambda: self._background_wait_interrupt(
@@ -13611,11 +13628,15 @@ class SessionRunner:
                 ),
                 # G-48: a queued message marked "Insert at next step" joins
                 # this turn before its next model call. Never a plan turn.
+                # H-86: so do the notes of background jobs that ended.
                 take=lambda _state: (
                     ()
                     if st.plan or st.cancel.is_set()
-                    else steering.claim_steering(
-                        self, st, action_ledger=action_ledger, emit=emit
+                    else (
+                        *claim_background_notes(st, action_ledger),
+                        *steering.claim_steering(
+                            self, st, action_ledger=action_ledger, emit=emit
+                        ),
                     )
                 ),
             ),
@@ -19379,6 +19400,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             **(
                                 {"cancelled": _message_cancelled(mm)}
                                 if _message_cancelled(mm)
+                                else {}
+                            ),
+                            # H-86: absent unless this row records a
+                            # background job's end.
+                            **(
+                                {
+                                    "background_exec": (
+                                        project_message_background_exec(mm)
+                                    )
+                                }
+                                if project_message_background_exec(mm)
                                 else {}
                             ),
                             **(
