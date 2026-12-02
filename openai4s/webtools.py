@@ -581,6 +581,57 @@ def _would_go_out(url: str) -> bool:
 #: absent -- it is a cache answer, not a redirect, and has no Location.
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
+#: R1-NET-8: left as written when a URL is made fit for a request line: the
+#: reserved characters, and ``%`` so an existing escape is not encoded twice.
+_URL_KEEP = "%/:?#[]@!$&'()*+,;=~"
+
+
+def _ascii_url(url: str) -> str:
+    """``url`` with what a request line cannot carry percent-encoded.
+
+    ``http.client`` refuses a space and any non-ASCII character in a request
+    target, so ``https://zh.wikipedia.org/wiki/蛋白质`` or a query with a
+    space failed (``UnicodeEncodeError`` / ``InvalidURL``) before any request
+    was made (R1-NET-8). Encoded the way an address bar does it: UTF-8, with
+    existing escapes and reserved characters left as written. The host is not
+    touched (the client encodes an international name itself), and a URL that
+    is already ASCII without a space is returned unchanged.
+    """
+    url = url.strip()
+    if url.isascii() and " " not in url:
+        return url
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url  # the request fails naming the URL as it was written
+    return urllib.parse.urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            urllib.parse.quote(parts.path, safe=_URL_KEEP),
+            urllib.parse.quote(parts.query, safe=_URL_KEEP),
+            urllib.parse.quote(parts.fragment, safe=_URL_KEEP),
+        )
+    )
+
+
+def _redirect_target(base: str, location: str) -> str:
+    """Where a ``Location`` header points, as a URL the next hop can request.
+
+    The HTTP clients hand header bytes back as Latin-1, so a server that puts
+    raw UTF-8 in ``Location`` is read back as the bytes it sent and those are
+    percent-encoded (R1-NET-8); text that is not Latin-1 is already decoded.
+    An ASCII location without a space is joined as it was sent.
+    """
+    location = location.strip()
+    if location.isascii() and " " not in location:
+        return urllib.parse.urljoin(base, location)
+    try:
+        raw = location.encode("latin-1")
+    except UnicodeEncodeError:
+        raw = location.encode("utf-8")
+    return urllib.parse.urljoin(base, urllib.parse.quote(raw, safe=_URL_KEEP))
+
 
 @contextlib.contextmanager
 def _open_http_response(
@@ -686,7 +737,7 @@ def _open_guarded_response(
     except ImportError:
         requests = None  # type: ignore
 
-    cur = url
+    cur = _ascii_url(url)
     from openai4s import egress
 
     # R1-NET-3: a redirect hop is decided by the rule the first request was
@@ -719,7 +770,7 @@ def _open_guarded_response(
             )
             try:
                 if response.is_redirect and response.headers.get("Location"):
-                    cur = urllib.parse.urljoin(cur, response.headers["Location"])
+                    cur = _redirect_target(cur, response.headers["Location"])
                     hops += 1
                     redirected = True
                     continue
@@ -754,7 +805,7 @@ def _open_guarded_response(
             location = (error.headers or {}).get("Location") if error.headers else None
             if error.code in _REDIRECT_CODES and location:
                 error.close()
-                cur = urllib.parse.urljoin(cur, location)
+                cur = _redirect_target(cur, location)
                 hops += 1
                 redirected = True
                 continue
@@ -1142,7 +1193,7 @@ def web_probe(
 
     hdrs = {"User-Agent": user_agent or _UA, "Accept": "*/*"}
 
-    request = urllib.request.Request(url, headers=hdrs, method="HEAD")
+    request = urllib.request.Request(_ascii_url(url), headers=hdrs, method="HEAD")
     with _pinned(pin):
         opener = _no_redirect_opener()
     try:
