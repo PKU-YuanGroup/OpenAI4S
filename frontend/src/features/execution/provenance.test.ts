@@ -465,3 +465,50 @@ describe("a file a sub-agent wrote reads as the sub-agent's (R1-UIA-17)", () => 
     expect(texts("turn").head).toBe("produced by cell 1");
   });
 });
+
+// R1-UIA-19: the Origin card printed "python · ok · python — background" and
+// "turn frame · f-803c05384250" on a zh page (SCN-BGFILE's bg_out.csv).
+describe("the Origin card's runtime and record lines are worded (R1-UIA-19)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("document", {
+      createElement: () => new Node(), getElementById: () => null, querySelectorAll: () => [],
+      documentElement: { lang: "", setAttribute: () => {} },
+    });
+  });
+  afterEach(async () => { await setLang("en"); });
+  function metas(interaction: Record<string, unknown>, producer: Record<string, unknown>, captures: unknown[] = []): string[] {
+    const root = new Node();
+    renderProvReview(root as unknown as HTMLElement, { id: "a", root_frame_id: "f-803c05384250" }, {
+      ...empty,
+      producer,
+      captures,
+      interactions: [{ kind: "cell", cell_index: 2, language: "python", exit_status: "ok", ...interaction }],
+    } as never);
+    return walk(root).filter((n) => n.className === "prov-meta").map((n) => n.textContent);
+  }
+  const job = { kind: "cell", frame_id: "f-803c05384250", frame_kind: "turn", producing_cell_id: "exec-58de10b3906b", cell_recorded: true };
+  const cell = { ...job, producing_cell_id: "c-1" };
+
+  it("a background job's file: the runtime and outcome in the UI language, the session's record", async () => {
+    await setLang("zh");
+    const lines = metas({ kernel_id: "python — background" }, job);
+    expect(lines).toContain("Python · 完成");
+    expect(lines).toContain("会话记录：f-803c05384250");
+    expect(lines.join(" ")).not.toMatch(/background|turn frame| ok /);
+    await setLang("en");
+    expect(metas({ kernel_id: "python — background" }, job)).toContain("Session record: f-803c05384250");
+  });
+
+  it("a Cell's kernel is named only when it is not just the language", async () => {
+    await setLang("en");
+    expect(metas({ kernel_id: "python" }, cell)).toContain("Python · ok");
+    expect(metas({ kernel_id: "python — struct", exit_status: "error" }, cell)).toContain("Python · error · Python — struct");
+    await setLang("zh");
+    expect(metas({ kernel_id: "python", exit_status: "interrupted" }, cell)).toContain("Python · 已中断");
+  });
+
+  it("a frame kind it has no words for keeps the kind and id", async () => {
+    await setLang("en");
+    expect(metas({ kernel_id: "python" }, { ...cell, frame_kind: "review" })).toContain("review frame · f-803c05384250");
+  });
+});

@@ -78,6 +78,8 @@ const COPY = {
     // R1-UIA-17: a file a sub-agent wrote, bound to the Cell that delegated it (R2-8).
     delegatedBy: "Written by a sub-agent (cell {0} delegated the work)",
     delegateFrame: "Sub-agent record: {0}",
+    // R1-UIA-19: a producer in the session's own turn frame.
+    sessionFrame: "Session record: {0}",
   },
   zh: {
     invalid: "响应未包含有效的溯源记录。",
@@ -150,6 +152,7 @@ const COPY = {
     wroteNotSaved: "{0} 没有保存为产物",
     delegatedBy: "由子智能体写出（单元 {0} 委派了这项工作）",
     delegateFrame: "子智能体记录：{0}",
+    sessionFrame: "会话记录：{0}",
   },
 };
 
