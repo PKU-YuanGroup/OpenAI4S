@@ -32,6 +32,7 @@ import { api, apiErrorText, ApiError } from "./api";
 import { provenanceT } from "./copy";
 import "./provenance.css";
 import { validateEnvironment, validateLineage } from "./validation";
+import { buildWroteRow } from "./wrote";
 import {
   captureInRootNotebook,
   emptyLineage,
@@ -225,7 +226,7 @@ export function renderProvenanceInto(v: HTMLElement, a: unknown): void {
     body.appendChild(notebookExportLink(art.root_frame_id));
     const list = (cells.value || []) as NotebookCell[];
     if (!list.length) body.appendChild(el("div", "dock-empty", t("prov.exec.noRecords")));
-    list.forEach((e) => body.appendChild(cellNode(e)));
+    list.forEach((e) => body.appendChild(execLogCell(e)));
   } else if (provSub.value === "environment") {
     void renderProvEnvironment(body, art);
   } else if (provSub.value === "messages") {
@@ -463,7 +464,20 @@ async function renderSourceExecLog(body: HTMLElement, art: ArtifactRow): Promise
   body.appendChild(head);
   body.appendChild(notebookExportLink(frameId));
   if (!list.length) body.appendChild(el("div", "dock-empty", t("prov.exec.noRecords")));
-  list.forEach((cell) => body.appendChild(cellNode(cell)));
+  list.forEach((cell) => body.appendChild(execLogCell(cell)));
+}
+
+/**
+ * R1-UIB-14: a cell of the Execution Log tab with the files it wrote. H-39
+ * put the "Wrote" row under each cell of Notebook -> Executed code only, so
+ * this tab showed the same cell without it; the row comes from the same
+ * record (`files_written`, `figures`, `output_artifacts`).
+ */
+function execLogCell(cell: NotebookCell): HTMLElement {
+  const node = cellNode(cell);
+  const wrote = buildWroteRow(cell);
+  if (wrote) node.appendChild(wrote);
+  return node;
 }
 
 async function renderProvMessages(body: HTMLElement, art: ArtifactRow): Promise<void> {
