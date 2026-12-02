@@ -53,6 +53,7 @@ import { cancelFrame, scheduleFrame } from "./raf";
 import { isPlanModeRequest, planModeRequestText, planSeed, planSeedMarker } from "./planPrompt";
 import { isProgressLine, resayProgress } from "./progress";
 import { cancelledIdentity, stoppedMarker } from "./stopped";
+import { backgroundExecRecord, backgroundNoteRow } from "./backgroundNote";
 import { cellCardOnScreen, chatCells, renderStoredCell, type StoredCell } from "./cellCard";
 import { foldCellNote } from "./cellNote";
 import { noteProse } from "./stepGroup";
@@ -87,6 +88,8 @@ export type StoredMessage = {
   skill_suggestion?: unknown;
   failure?: { request_id?: unknown; code?: unknown; output_committed?: unknown } | null;
   cancelled?: { request_id?: unknown; execution_id?: unknown; reason?: unknown } | null;
+  /** H-86: this row records a background job's end (`backgroundNote.ts`). */
+  background_exec?: unknown;
   review_status?: unknown;
   metadata?: { review_status?: unknown };
   [key: string]: unknown;
@@ -430,6 +433,13 @@ export function renderStored(
 ): HTMLElement | null {
   const text = messageText(m);
   if (!text.trim()) return null;
+  const ended = m.role !== "user" ? backgroundExecRecord(m.background_exec) : null;
+  if (ended) {
+    const row = backgroundNoteRow(ended);
+    row.dataset.ts = String(new Date(String(m.created_at || "")).getTime() || 0);
+    (target || messagesHost())?.appendChild(row);
+    return row;
+  }
   const stopped = m.role !== "user" ? cancelledIdentity(m.cancelled) : null;
   if (stopped) {
     // The stopped marker row renders as the marker the live stream showed.
@@ -754,6 +764,14 @@ export function historyTurns(): HistoryTurns {
     const m = item.v as StoredMessage;
     const text = messageText(m);
     if (!text.trim()) return;
+    // H-86: a background job's end is a note where it happened, not prose of
+    // the turn it lands in, and not part of how long that turn took.
+    const ended = m.role !== "user" ? backgroundExecRecord(m.background_exec) : null;
+    if (ended) {
+      flush();
+      (group ? group.wrap : target).appendChild(backgroundNoteRow(ended));
+      return;
+    }
     if (m.role === "user") {
       end();
       renderStored(m, target);
@@ -824,6 +842,7 @@ export function lastStoredTurnKey(rows: StoredMessage[]): string | null {
     const text = messageText(m);
     if (!text.trim()) continue;
     if (m.role === "user") return turnTextKey(prose.join("\n\n"));
+    if (backgroundExecRecord(m.background_exec)) continue;
     // A stopped marker ends its turn: rows after it are a turn of their own.
     if (cancelledIdentity(m.cancelled)) {
       if (prose.length) return turnTextKey(prose.join("\n\n"));

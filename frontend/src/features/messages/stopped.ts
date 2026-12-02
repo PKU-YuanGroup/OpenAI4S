@@ -19,6 +19,7 @@ import { currentId } from "../../stores/session";
 import { hint } from "../sessions/chrome";
 import { markCardStopped } from "./cardState";
 import { el } from "./dom";
+import { continuePrompt } from "./failure";
 import type { LiveStream } from "./stream";
 
 /** The `stop` glyph from sessions/icon, inlined to keep this lane's import graph. */
@@ -31,16 +32,14 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     "turn.stopped.user": "Stopped by user",
     "turn.stopped.autoBudget": "Stopped: the Auto Mode budget was reached",
     "turn.continue": "Continue",
-    "turn.continue.title": "Ask the agent to carry on from where it stopped",
-    "turn.continue.message": "Continue",
+    "turn.continue.title": "Ask the agent to carry on from the recorded results, without redoing finished steps",
     "turn.continue.draft": "Send or clear the draft in the composer first: this button sends its own message.",
   },
   zh: {
     "turn.stopped.user": "已由用户停止",
     "turn.stopped.autoBudget": "已停止：已达到自动模式预算",
     "turn.continue": "继续",
-    "turn.continue.title": "让智能体从停下的地方接着做",
-    "turn.continue.message": "继续",
+    "turn.continue.title": "让智能体基于已记录的结果接着做，不重做已完成的步骤",
     "turn.continue.draft": "请先发送或清空输入框里的草稿：这个按钮会发送它自己的消息。",
   },
 };
@@ -104,7 +103,9 @@ function continueButton(box: HTMLElement): HTMLButtonElement {
     if (!isReady(send)) return;
     button.disabled = true;
     try {
-      await (send as (text: string) => unknown)(stoppedT("turn.continue.message"));
+      // H-85: the same continuation a recoverable failure sends; the server's
+      // stop note tells the model recorded results stand.
+      await (send as (text: string) => unknown)(continuePrompt());
     } finally {
       button.disabled = false;
     }

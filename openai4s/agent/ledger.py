@@ -361,6 +361,21 @@ class RuntimeActionLedger:
             assistant_message=_redact_message(normalized, frozenset()),
         )
 
+    def append_system(self, content: str) -> dict:
+        """One host note between model calls, rebuilt where it was sent (H-86)."""
+
+        return self.store.append_action_group(
+            root_frame_id=self.root_frame_id,
+            branch_id=self.branch_id,
+            turn_id=self.turn_id,
+            kind="system",
+            provider=self.provider,
+            model=self.model,
+            # The Action Timeline titles the row with it.
+            assistant_content=str(content),
+            assistant_message={"role": "system", "content": str(content)},
+        )
+
     def emit(self, event: AgentEvent) -> None:
         if isinstance(event, ReplyReceived):
             self._reply = event.reply

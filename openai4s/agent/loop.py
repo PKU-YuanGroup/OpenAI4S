@@ -106,6 +106,7 @@ finishing happen in python.
     host.delegate(request) -> result   # spawn leaf sub-agent(s); str/dict->one, list->list; print() shows a compact table
     host.exec_background(code) -> {"exec_id": "..."}  # launch a long cell
     host.exec_peek(exec_id) -> dict     # poll background stdout/status
+    host.exec_wait(exec_id, timeout)    # block until it ends; to wait, prefer the native exec_wait tool over any sleep cell
     host.exec_interrupt(exec_id)        # stop a background cell
     host.submit_output(output: dict, completion_bullets: list[str])  # FINISH
   host.skills.* (list/get/read/edit/publish/delete) manage skill definitions.

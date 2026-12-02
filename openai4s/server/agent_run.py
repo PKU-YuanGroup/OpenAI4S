@@ -40,8 +40,10 @@ from openai4s.agent.finalize import (
 )
 from openai4s.agent.models import ExecutionOutcome, ModelReply, RunState
 from openai4s.agent.runtime import evidence_cell_id, format_observation
+from openai4s.kernel.errors import KernelWorkerExited
 from openai4s.llm.images import take_viewed_images
 from openai4s.server.artifacts import figure_check_observation
+from openai4s.server.cell_run import kernel_cell_death_narration
 from openai4s.server.completions import (
     action_narration,
     llm_retry_notice,
@@ -57,6 +59,28 @@ from openai4s.tools import (
     scan_fenced_blocks,
     strip_fenced_blocks,
     tool_validation_error,
+)
+
+#: H-1: one kernel death is a failed Cell the model can recover from; a run of
+#: this many deaths in a row, with no Cell finishing between them, ends the turn.
+MAX_CONSECUTIVE_KERNEL_DEATHS = 3
+
+#: The line the model reads after the Cell whose kernel died. It says what the
+#: Cell's own error text cannot: that the turn goes on, and what was lost.
+KERNEL_DIED_NOTE = (
+    "[Kernel restarted] The kernel process died while this cell ran. A fresh "
+    "kernel runs the next cell: variables and imports from earlier cells are "
+    "gone, so re-run the imports and reload what the next step needs. Files "
+    "already written to the workspace and recorded results are unaffected; do "
+    "not redo finished steps."
+)
+
+#: H-3: the first line of the observation of a Cell that ran in a different
+#: kernel generation than the session's previous Cell in its language.
+KERNEL_RESTARTED_NOTE = (
+    "[Kernel restarted] This cell ran in a new kernel: the kernel was restarted "
+    "since the previous cell, so variables and imports from earlier cells are "
+    "gone unless this cell defined them again."
 )
 
 
@@ -510,6 +534,9 @@ class WebEventSink:
     # and the same status line is not said twice in a row.
     _actions_routed: int = field(default=0, init=False)
     _last_visible: str = field(default="", init=False)
+    # H-4: the exit status of the Cell whose kernel just died, set by the
+    # executor and read once by the next outcome narration.
+    kernel_death: tuple[int | None] | None = field(default=None, init=False)
 
     def emit(self, event: AgentEvent) -> None:
         # Persist the canonical engine event before projecting it to transient
@@ -579,14 +606,19 @@ class WebEventSink:
         elif isinstance(event, OutcomeProduced):
             if self._code_draft is not None:
                 self._code_draft.clear("action_finished")
+            death, self.kernel_death = self.kernel_death, None
             if self.narrate_actions and not self.cancelled():
                 self._publish(
-                    outcome_narration(
-                        self._current_action,
-                        event.outcome,
-                        self.language,
-                        had_public_prose=bool(self.model_prose),
-                        local_paths=self.local_paths,
+                    (
+                        kernel_cell_death_narration(death[0], self.language)
+                        if death is not None
+                        else outcome_narration(
+                            self._current_action,
+                            event.outcome,
+                            self.language,
+                            had_public_prose=bool(self.model_prose),
+                            local_paths=self.local_paths,
+                        )
                     ),
                     before_action=False,
                 )
@@ -694,6 +726,8 @@ class WebActionExecutor:
     # H-22: the turn's one wrap-up reminder (`PipelineWrapup.check`), asked at
     # both completion doors; it records in ``state.metadata`` that it was given.
     wrapup_check: Callable[[Any, Any], str | None] | None = None
+    # H-1: kernel deaths since the last Cell that finished; one executor per turn.
+    consecutive_kernel_deaths: int = field(default=0, init=False)
 
     def execute(
         self, action: Action | None, reply: ModelReply, state: RunState
@@ -784,7 +818,12 @@ class WebActionExecutor:
             self.apply_pending()
             # G-98: what an earlier, failed Cell viewed is not this Cell's.
             take_viewed_images(self.dispatcher())
-            cell_outcome = self.execute_cell(action)
+            try:
+                cell_outcome = self.execute_cell(action)
+            except KernelWorkerExited as exc:
+                cell_outcome = self._kernel_died(exc)
+            else:
+                self.consecutive_kernel_deaths = 0
             # ``execute_cell`` returns the gateway's full outcome dict; legacy
             # fakes (and any embedder) may still hand back the bare kernel
             # result, which always came from a real execution.
@@ -807,6 +846,11 @@ class WebActionExecutor:
                 observation += figure_check_observation(
                     cell_outcome.get("figure_checks")
                 )
+                if cell_outcome.get("kernel_died"):
+                    observation += "\n\n" + KERNEL_DIED_NOTE
+                if cell_outcome.get("kernel_restarted"):
+                    # H-3: first, so it is read before an error it explains.
+                    observation = KERNEL_RESTARTED_NOTE + "\n\n" + observation
             if count_code_blocks(reply.content) > 1 or has_incomplete_code_block(
                 reply.content
             ):
@@ -834,6 +878,29 @@ class WebActionExecutor:
                 images=take_viewed_images(dispatcher),
             )
         return self._legacy_or_nudge(reply, state)
+
+    def _kernel_died(self, exc: KernelWorkerExited) -> dict:
+        """H-1: the recorded failed Cell, or the raise once deaths repeat.
+
+        The Cell service has already persisted the Cell and its terminal
+        observation before raising. Without that record (a raise from some
+        other path) nothing can be handed back, so the turn fails as before.
+        """
+        executed = getattr(exc, "cell_execution", None)
+        self.consecutive_kernel_deaths += 1
+        if (
+            executed is None
+            or self.consecutive_kernel_deaths >= MAX_CONSECUTIVE_KERNEL_DEATHS
+        ):
+            # H-4: the turn's failure sentence says how many deaths ended it.
+            exc.consecutive_deaths = self.consecutive_kernel_deaths  # type: ignore[attr-defined]
+            raise exc
+        self.events.kernel_death = (exc.exit_code,)
+        return {
+            "result": dict(getattr(executed, "result", None) or {}),
+            "executed": True,
+            "kernel_died": True,
+        }
 
     def _capture_plan(
         self, action: Action | None, reply: ModelReply

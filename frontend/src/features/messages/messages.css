@@ -63,6 +63,22 @@
   flex: none;
 }
 
+/* H-86: a background job's end (messages/backgroundNote.ts). */
+.bg-exec-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  width: 100%;
+  max-width: var(--col);
+  margin: 8px auto 2px;
+  color: var(--text-400);
+  font-size: 13px;
+}
+
+.bg-exec-note .bg-exec-last {
+  overflow-wrap: anywhere;
+}
+
 /* CHAT-8: "Continue" beside the stopped marker; only the newest row may continue. */
 .msg-stopped .msg-continue {
   margin-inline-start: 0.75rem;

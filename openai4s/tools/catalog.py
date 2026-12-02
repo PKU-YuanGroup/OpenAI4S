@@ -326,6 +326,7 @@ _TOOL_GROUP = {
     "exec_background": "background",
     "exec_list": "background",
     "exec_peek": "background",
+    "exec_wait": "background",
     "exec_interrupt": "background",
     "list_mcp_servers": "mcp",
     "list_mcp_tools": "mcp",

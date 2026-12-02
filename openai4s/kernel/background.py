@@ -9,6 +9,9 @@ It returns an `exec_id` immediately. The agent then:
     host.exec_interrupt(exec_id) -> stop it. For a python cell this is a SINGLE
         SIGINT (the worker's one-shot handler keeps
         the kernel alive); it is idempotent.
+    host.exec_wait(exec_id, timeout) -> block until it ends, the timeout
+        passes, or the session asks the wait to end (a Stop or a new user
+        message); returns the state and the output tail.
 
 Each background job owns its OWN kernel subprocess (so a long cell never blocks
 the foreground kernel). stdout is streamed live into a thread-safe buffer that
@@ -20,6 +23,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from threading import Event
 from typing import Any
 
 #: Head cap on what a background cell's buffer retains, matching the worker's
@@ -47,6 +51,73 @@ _live_exec_ids: set[str] = set()
 PRUNE_INTERVAL_MS = 10 * 60 * 1000
 _prune_guard = threading.Lock()
 _receipt_prune_last_ms: int | None = None
+
+#: H-84: the longest one ``exec_wait`` may block, and how often it rechecks
+#: whether the session wants the wait to end. A wait holds no kernel: it is a
+#: thread waiting on the job's terminal event.
+MAX_WAIT_S = 3600.0
+DEFAULT_WAIT_S = 600.0
+_WAIT_POLL_S = 0.25
+#: What a wait report keeps of the output: its last lines, not the whole
+#: buffer (``exec_peek`` returns that).
+_WAIT_TAIL_LINES = 40
+_WAIT_TAIL_CHARS = 4000
+
+_WAIT_NOTES = {
+    "finished": "The job has ended; this is its final state.",
+    "timeout": (
+        "The wait timed out and the job is still running. Wait again, or "
+        "end this turn with a short status: the job keeps running and its "
+        "end is reported in the conversation."
+    ),
+    "user_message": (
+        "The user sent a message while you waited. The job is still "
+        "running. Reply to the user now and end this turn so the message is "
+        "answered; the job keeps running and its end is reported in the "
+        "conversation."
+    ),
+    "stopped": "The turn was stopped while you waited.",
+    "not_live": (
+        "This process holds no live job with this id; this is its stored " "receipt."
+    ),
+}
+
+
+def wait_report(
+    snapshot: dict, ended_by: str, waited_s: float, now_ms: int | None = None
+) -> dict:
+    """A compact ``exec_wait`` answer built from one peek/receipt snapshot."""
+
+    stdout = str(snapshot.get("stdout") or "")
+    lines = stdout.rstrip("\n").splitlines()
+    tail = "\n".join(lines[-_WAIT_TAIL_LINES:])
+    if len(tail) > _WAIT_TAIL_CHARS:
+        tail = tail[-_WAIT_TAIL_CHARS:]
+    started = snapshot.get("started_at")
+    ended = snapshot.get("ended_at")
+    end_ms = ended if isinstance(ended, int) else now_ms
+    duration = (
+        round((end_ms - started) / 1000.0, 1)
+        if isinstance(started, int) and isinstance(end_ms, int)
+        else None
+    )
+    report = {
+        "exec_id": snapshot.get("exec_id"),
+        "status": snapshot.get("status"),
+        "done": bool(snapshot.get("done")),
+        "ended_by": ended_by,
+        "waited_s": round(max(0.0, waited_s), 1),
+        "duration_s": duration,
+        "interrupted": bool(snapshot.get("interrupted")),
+        "error": snapshot.get("error"),
+        "output_tail": tail,
+        "output_chars": len(stdout),
+        "persistent": bool(snapshot.get("persistent")),
+        "note": _WAIT_NOTES.get(ended_by, ""),
+    }
+    if snapshot.get("receipt_degraded"):
+        report["receipt_degraded"] = True
+    return report
 
 
 def background_job_is_live(exec_id: str) -> bool:
@@ -105,6 +176,7 @@ class _BackgroundJob:
         "turn_id",
         "stop_requested",
         "origin",
+        "finished",
     )
 
     def __init__(self, exec_id: str, code: str, *, persistent: bool = False):
@@ -136,6 +208,8 @@ class _BackgroundJob:
         self.turn_id: str | None = None
         self.stop_requested = False
         self.origin = "agent"
+        # Set once the terminal state is published; ``exec_wait`` waits on it.
+        self.finished = Event()
 
     def _on_chunk(self, text: str) -> None:
         if not text:
@@ -448,6 +522,7 @@ class BackgroundExecutor:
                         job.interrupted = terminal_interrupted
                         job.ended_at = ended_at
                         job.status = terminal_status
+                    job.finished.set()
 
         try:
             thread = threading.Thread(target=_run, daemon=True)
@@ -508,6 +583,11 @@ class BackgroundExecutor:
         try:
             note(
                 {
+                    "exec_id": job.exec_id,
+                    "started_at": job.started_at,
+                    # A person's Stop (the turn's, or the strip's), as opposed
+                    # to the agent's own exec_interrupt (H-86).
+                    "stop_requested": bool(job.stop_requested),
                     "code": job.code,
                     "origin": job.origin,
                     "status": status,
@@ -707,6 +787,51 @@ class BackgroundExecutor:
 
     def peek(self, exec_id: str) -> dict:
         return self._get(exec_id).peek()
+
+    def wait(
+        self,
+        exec_id: str,
+        timeout_s: float = DEFAULT_WAIT_S,
+        *,
+        should_end: Any = None,
+    ) -> dict:
+        """Block until the job ends, ``timeout_s`` passes, or ``should_end``.
+
+        H-84: without this the agent polled with a foreground ``sleep`` cell,
+        holding its kernel and paying a model call per look. This holds no
+        kernel. ``should_end`` is the session's hook: it returns a reason
+        (``"stopped"``, ``"user_message"``) to end the wait early, or None.
+        """
+
+        job = self._get(exec_id)
+        timeout = min(max(0.0, float(timeout_s)), MAX_WAIT_S)
+        started = time.monotonic()
+        deadline = started + timeout
+        ended_by = "finished"
+        while not job.finished.is_set():
+            reason = None
+            if callable(should_end):
+                try:
+                    reason = should_end()
+                except Exception:  # noqa: BLE001 - a broken hook only waits
+                    reason = None
+            if reason:
+                ended_by = str(reason)
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                ended_by = "timeout"
+                break
+            job.finished.wait(min(_WAIT_POLL_S, remaining))
+        snapshot = job.peek()
+        if snapshot.get("done"):
+            ended_by = "finished"
+        return wait_report(
+            snapshot,
+            ended_by,
+            time.monotonic() - started,
+            now_ms=int(time.time() * 1000),
+        )
 
     def interrupt(self, exec_id: str) -> dict:
         job = self._get(exec_id)

@@ -201,7 +201,18 @@ from openai4s.server.auto_budget import (
     verifiable_token_usage,
 )
 from openai4s.server.auto_mode import AutoModeService, resolve_effective_selection
-from openai4s.server.cell_run import CellExecutionPorts, CellExecutionService
+from openai4s.server.background_record import (
+    BackgroundOutcomeRecorder,
+    claim_background_notes,
+    project_message_background_exec,
+    record_background_finished,
+)
+from openai4s.server.cell_run import (
+    CellExecutionPorts,
+    CellExecutionService,
+    kernel_turn_failure_code,
+    kernel_turn_failure_text,
+)
 from openai4s.server.completion_gate import (
     CompletionGateService,
     message_review_metadata,
@@ -2254,6 +2265,10 @@ class SessionState:
         # message/REPL ticket being submitted.
         self.admission_lock = threading.Lock()
         self.cancel = threading.Event()
+        # H-86: model notes for background jobs that ended, taken at the next
+        # model-call boundary (`background_record.claim_background_notes`).
+        self.background_notes: list[str] = []
+        self.background_notes_lock = threading.Lock()
         # Stage 7 binds Guardian's denial circuit to the exact durable Auto Run
         # that owns this turn.  The permission broker callback can arrive from
         # inside a Host RPC, so these stay on the session rather than in a local
@@ -3400,6 +3415,7 @@ class SessionRunner:
                 ),
                 bind_lineage=self._bind_notebook_lineage,
                 cancelled=self._cell_cancelled,
+                previous_generation=self._previous_cell_generation,
             )
         )
         self.recovery = SessionRecoveryService(
@@ -4200,6 +4216,30 @@ class SessionRunner:
             return list(executor.list_jobs())
         except Exception:  # noqa: BLE001 — unknown background state is occupied
             return [{"status": "running"}]
+
+    def _background_wait_interrupt(self, st: SessionState) -> str | None:
+        """Why an `exec_wait` in this session's turn should end now (H-84).
+
+        ``"stopped"`` once the turn is cancelled; ``"user_message"`` while a
+        message the user sent waits in this branch's queue (a held queue does
+        not count: nothing runs from it until the user acts). None otherwise.
+        """
+
+        if st.cancel.is_set():
+            return "stopped"
+        try:
+            snapshot = self.executions.snapshot(st.root_frame_id)
+        except Exception:  # noqa: BLE001 - an unreadable queue only waits
+            return None
+        branch_id = str(getattr(st, "branch_id", "") or "")
+        for item in snapshot.get("queue") or ():
+            owner = item.get("owner") or {}
+            if str(owner.get("kind") or "") != "agent" or item.get("held"):
+                continue
+            if item.get("branch_id") and str(item["branch_id"]) != branch_id:
+                continue
+            return "user_message"
+        return None
 
     def _background_active(self, st: SessionState) -> bool:
         return any(
@@ -6791,11 +6831,22 @@ class SessionRunner:
         # every trusted foreground capture boundary.
         # ART-5: the same lifetime captures what the job wrote when it ends --
         # foreground capture only sees files changed during a Cell.
-        dispatcher.background_execution_lease = lambda: BackgroundCaptureLifetime(
-            self.artifacts,
-            st,
-            st.trusted_capture.background(),
-            self.hub.emitter(st.root_frame_id),
+        # H-86: when an agent's job ends, the conversation and the model are
+        # told (state, who stopped it, duration, last output line).
+        dispatcher.background_execution_lease = lambda: BackgroundOutcomeRecorder(
+            BackgroundCaptureLifetime(
+                self.artifacts,
+                st,
+                st.trusted_capture.background(),
+                self.hub.emitter(st.root_frame_id),
+            ),
+            lambda record: record_background_finished(
+                self.store, st, record, self.hub.emitter(st.root_frame_id)
+            ),
+        )
+        # H-84: a Stop or a new user message ends an `exec_wait` early.
+        dispatcher.background_wait_interrupt = lambda: self._background_wait_interrupt(
+            st
         )
         self._configure_background_kernel_factory(st, dispatcher)
         # Refresh per-turn model/delegation wiring without replacing the stable
@@ -8152,6 +8203,20 @@ class SessionRunner:
             self._ensure_kernel(st)
             return None
         return f"unsupported kernel language: {language}"
+
+    def _previous_cell_generation(
+        self, st: SessionState, language: str, origin: str
+    ) -> str | None:
+        """H-3: the worker generation of the session's last recorded Cell."""
+        cells = self.store.list_cells(st.root_frame_id, branch_id=st.branch_id)
+        for cell in reversed(cells):
+            if (
+                str(cell.get("language") or "python") == language
+                and str(cell.get("origin") or "") == origin
+                and cell.get("generation_id")
+            ):
+                return str(cell["generation_id"])
+        return None
 
     def _cell_cancelled(self, st: SessionState) -> bool:
         """Whether the Cell about to start belongs to a cancelled execution.
@@ -10443,6 +10508,10 @@ class SessionRunner:
         guidance = llm_setup_message(exc, zh=zh)
         if guidance is not None:
             return guidance
+        # H-4: a kernel death says which Cell, how it ended and what is next.
+        kernel_text = kernel_turn_failure_text(exc, language)
+        if kernel_text is not None:
+            return kernel_text
         if failure_code == "llm_deadline_exceeded":
             return (
                 "**模型调用已达到总时限。** 请缩小请求后在当前会话继续。"
@@ -12049,6 +12118,14 @@ class SessionRunner:
                         or getattr(st.dispatcher, "last_output", None)
                     ),
                 )
+                # H-85: the note a ledger rebuild derives from this terminal.
+                stopped_note = (
+                    recovery_message("cancelled")
+                    if loop_reason == "cancelled"
+                    else None
+                )
+                if stopped_note is not None:
+                    st.messages.append(stopped_note)
                 if loop_reason == "max_turns":
                     status = "failed"
                     # A stable, non-exception code: this failure is a product
@@ -12123,7 +12200,7 @@ class SessionRunner:
                 # client can say what to do and offer Settings instead of
                 # "retry". The recovery ledger below knows none of them and
                 # records `runtime_error`, as it did.
-                stable_failure_code = llm_error_kind(e)
+                stable_failure_code = llm_error_kind(e) or kernel_turn_failure_code(e)
                 safe, _status_code = public_exception(
                     e,
                     surface="web:turn",
@@ -13621,11 +13698,15 @@ class SessionRunner:
                 ),
                 # G-48: a queued message marked "Insert at next step" joins
                 # this turn before its next model call. Never a plan turn.
+                # H-86: so do the notes of background jobs that ended.
                 take=lambda _state: (
                     ()
                     if st.plan or st.cancel.is_set()
-                    else steering.claim_steering(
-                        self, st, action_ledger=action_ledger, emit=emit
+                    else (
+                        *claim_background_notes(st, action_ledger),
+                        *steering.claim_steering(
+                            self, st, action_ledger=action_ledger, emit=emit
+                        ),
                     )
                 ),
             ),
@@ -14096,6 +14177,8 @@ class SessionRunner:
             # to a real failure).  The agent executor's evidence ledger keys
             # off this.
             "executed": executed.executed,
+            # H-3: the observation says when the kernel was replaced.
+            "kernel_restarted": executed.kernel_restarted,
         }
 
     def _emit_artifact_step(
@@ -19388,6 +19471,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             **(
                                 {"cancelled": _message_cancelled(mm)}
                                 if _message_cancelled(mm)
+                                else {}
+                            ),
+                            # H-86: absent unless this row records a
+                            # background job's end.
+                            **(
+                                {
+                                    "background_exec": (
+                                        project_message_background_exec(mm)
+                                    )
+                                }
+                                if project_message_background_exec(mm)
                                 else {}
                             ),
                             **(
