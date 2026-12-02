@@ -230,7 +230,7 @@ def _managed_r_bin() -> str | None:
     return None
 
 
-def _with_managed_r(path: str, lead: str) -> str:
+def _with_managed_r(path: str, lead: str | None) -> str:
     """Put the managed R's ``bin`` right after the kernel's own (H-54).
 
     Without it ``Rscript`` in a Python cell's subprocess resolved to whatever
@@ -240,10 +240,19 @@ def _with_managed_r(path: str, lead: str) -> str:
     Nothing new becomes executable: the prefix is already readable by a cell
     and the sandbox does not restrict exec by path; only resolution order
     changes.
+
+    With no ``lead`` (an R worker with no selected environment, which runs
+    the managed R: ``r_kernel.resolve_r_interpreter``) the managed ``bin``
+    leads, so ``Rscript`` from an R cell's subprocess is that same R rather
+    than the host's (R1-LIT-11): selected env, then the managed ``r``, then
+    the host ``PATH``, as the R kernel resolves it.
     """
     r_bin = _managed_r_bin()
     if not r_bin or r_bin == lead:
         return path
+    if lead is None:
+        rest = [part for part in path.split(os.pathsep) if part != r_bin]
+        return os.pathsep.join([r_bin, *rest])
     rest = [part for part in path.split(os.pathsep)[1:] if part != r_bin]
     return os.pathsep.join([lead, r_bin, *rest])
 
@@ -275,8 +284,9 @@ def build_kernel_environment(
 
     When the kernel has such a leading directory, the ``bin`` of the managed
     ``r`` environment follows it, so ``Rscript`` from a Cell's subprocess is
-    the R that R cells run (H-54). An explicit ``source`` (a deterministic
-    caller) and the ``probe`` mode get exactly what they name.
+    the R that R cells run (H-54); an R worker with no selected environment
+    gets that ``bin`` first (R1-LIT-11). An explicit ``source`` (a
+    deterministic caller) and the ``probe`` mode get exactly what they name.
     """
     host_env: Mapping[str, str] = os.environ if source is None else source
     env = _copy_allowed(host_env, _RUNTIME_ALLOWLIST)
@@ -314,7 +324,7 @@ def build_kernel_environment(
             # path carries no credential and helps its pip/CLI subprocesses
             # stay bound to that same environment.
             env["VIRTUAL_ENV"] = str(host_env["VIRTUAL_ENV"])
-    if lead and source is None and mode != "probe":
+    if (lead or mode == "r") and source is None and mode != "probe":
         path = _with_managed_r(path, lead)
     # On WSL the inherited PATH ends in the whole Windows PATH, so `which
     # python`/`which git` inside a Cell can resolve to a Windows .exe reached
