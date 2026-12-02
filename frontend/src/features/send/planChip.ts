@@ -20,6 +20,7 @@ const COPY = {
     draft: "Plan · draft",
     step: "Plan · step {0} of {1}",
     done: "Plan · done ({0}/{1})",
+    ended: "Plan · ended ({0}/{1})",
     stepShort: "{0}/{1}",
     open: "Open the plan",
   },
@@ -27,6 +28,7 @@ const COPY = {
     draft: "计划 · 草稿",
     step: "计划 · 第 {0} 步，共 {1} 步",
     done: "计划 · 已完成（{0}/{1}）",
+    ended: "计划 · 已结束（{0}/{1}）",
     stepShort: "{0}/{1}",
     open: "打开计划",
   },
@@ -71,7 +73,9 @@ export function planChipLabel(
   if (st === "draft") return { long: planChipCopy("draft"), short: planChipCopy("draft") };
   const done = steps.filter((s) => s.status === "completed").length;
   if (st === "completed") {
-    return { long: planChipCopy("done", done, total), short: planChipCopy("stepShort", done, total) };
+    // R1-UIC-11: "done (0/2)" for a run that ended with steps unmarked.
+    const ended = steps.some((s) => !SETTLED.includes(String(s.status || "pending")));
+    return { long: planChipCopy(ended ? "ended" : "done", done, total), short: planChipCopy("stepShort", done, total) };
   }
   const k = currentPlanStep(steps);
   return { long: planChipCopy("step", k, total), short: planChipCopy("stepShort", k, total) };
