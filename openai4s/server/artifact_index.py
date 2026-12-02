@@ -115,6 +115,11 @@ def session_file_rows(
     has) and ``version_number`` (which of them the current version is, 1 for
     the first), so a step that saved one draft can say "draft 2 of 3" or
     "final" by comparing its own version with this row's.
+
+    R1-UIB-11: each row also carries ``version_created_at``, when its current
+    version was saved. The row's ``created_at`` is when the Artifact was first
+    made, so "Newest first" put a file rewritten a minute ago below one
+    created after its first draft.
     """
 
     root: Path | None = None
@@ -153,6 +158,9 @@ def session_file_rows(
             "exists": exists,
             "version_count": len(history) or None,
             "version_number": len(history) - index if index is not None else None,
+            "version_created_at": (
+                _iso(history[index].get("created_at")) if index is not None else None
+            ),
         }
         # H-28: where the content decides the category (an empty file, a PDF
         # figure or document), the row says so; otherwise the name decides.

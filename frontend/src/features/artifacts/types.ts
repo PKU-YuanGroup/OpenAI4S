@@ -30,6 +30,11 @@ export type ArtifactRow = {
   version_count?: number | null;
   version_number?: number | null;
   /**
+   * R1-UIB-11, session listing only: when the current version was saved.
+   * `created_at` is when the file was first made.
+   */
+  version_created_at?: string | null;
+  /**
    * H-28, session listing only: the category the server decided from the
    * content (an empty file is "other", a one-page plot PDF an "image");
    * absent where the name decides.

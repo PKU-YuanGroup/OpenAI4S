@@ -169,6 +169,16 @@ function createdMs(a: ArtifactRow): number {
 }
 
 /**
+ * R1-UIB-11: when the file last changed, for "Newest first" / "Oldest first":
+ * the current version's time from the session listing, else `created_at`
+ * (when the file was first made, all a project-index row says).
+ */
+function changedMs(a: ArtifactRow): number {
+  const value = Date.parse(String(a.version_created_at || ""));
+  return Number.isFinite(value) ? value : createdMs(a);
+}
+
+/**
  * ART-12: starred first, then the chosen order. The list used to fall back to
  * the artifact id -- random hex -- so it was neither by name nor by time.
  */
@@ -185,7 +195,7 @@ export function sortArtifactsForFiles(rows: ArtifactRow[], sort: FilesSort = "ne
       const byName = nameCollator ? nameCollator.compare(a, b) : a < b ? -1 : a > b ? 1 : 0;
       if (byName) return byName;
     } else {
-      const dt = createdMs(y) - createdMs(x);
+      const dt = changedMs(y) - changedMs(x);
       if (dt) return sort === "oldest" ? -dt : dt;
     }
     return String(y.id).localeCompare(String(x.id));
