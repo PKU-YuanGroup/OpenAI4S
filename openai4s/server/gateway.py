@@ -149,6 +149,7 @@ from openai4s.server import (
     repl_receipts,
     retrieval_source,
     sandbox_grants,
+    session_memory,
     session_pin_routes,
     side_question_routes,
     signin_codes,
@@ -2251,6 +2252,9 @@ class SessionState:
         # The saved memories the current system prompt carries (M-81),
         # recorded when it is built; each turn stamps them on its user row.
         self.memories_applied: list[dict] = []
+        # H-44: what the session is about (its first message), which chooses
+        # the saved memories its prompt carries.
+        self.memory_query = ""
         self.cell_index = 0
         self.booted = False
         self.turn_lock = threading.Lock()
@@ -6491,43 +6495,30 @@ class SessionRunner:
         sctx = _maybe_call(getattr(skills, "system_context", ""))
         if sctx:
             ctx += "\n\n" + sctx
-        # long-term memory: inject saved memory blocks when the feature is on
+        # long-term memory (G-125: on by default): when to read and write it
+        # (G-126) and, H-44, the saved memories most related to this session
+        # (`session_memory.build`), within the budgets of `memory_budget`.
         st.memories_applied = []
         try:
-            if memory_prefs.memory_enabled(self.store):  # G-125: on by default
-                # G-126: when to read memory (`memory_search`) and when to
-                # write it (`host.remember`), said whether or not any exist.
-                from openai4s.host.memory import PROMPT_GUIDANCE
-
-                ctx += "\n\n" + PROMPT_GUIDANCE
-                # This session's project plus the global tier it inherits, and
-                # never every project. `or "all"` here meant a session with a
-                # falsy project_id seeded its system prompt with the whole
-                # installation's remembered context; "default" matches what
-                # `resolve_frame_scope` falls back to, so the two agree.
-                mems = self.store.list_memories(project_id=st.project_id or "default")
-                if mems:
-                    # `mems[:50]` bounded the count and nothing else. Fifty
-                    # memories of a pasted protocol is ~600k characters —
-                    # roughly 150k tokens against a 262k window, spent on
-                    # background before the user has said anything, on every
-                    # turn. A count cannot bound this because length is what
-                    # varies.
-                    kept_rows, kept, dropped = memory_budget.select_with_rows(mems)
-                    block = memory_budget.render(kept, dropped)
-                    if block:
-                        ctx += "\n\n" + block
-                    # Which ones, as the prompt was built (M-81): the turn's
-                    # "N memories applied" mark reads this record, not the
-                    # memories as they are by the time someone looks.
-                    st.memories_applied = memory_budget.applied(kept_rows)
-                    # The Context panel reports this. A budget the user cannot
-                    # see is one they discover by noticing the agent has
-                    # forgotten something, which is the worst way to learn it.
-                    if dropped:
-                        st.context_omissions["memory"] = list(dropped)
-                    else:
-                        st.context_omissions.pop("memory", None)
+            section = session_memory.build(
+                self.store,
+                st.project_id,
+                st.memory_query
+                or session_memory.session_query(self.store, st.root_frame_id),
+            )
+            if section.text:
+                ctx += "\n\n" + section.text
+            # Which ones, as the prompt was built (M-81): the turn's
+            # "N memories applied" mark reads this record, not the
+            # memories as they are by the time someone looks.
+            st.memories_applied = list(section.applied)
+            # The Context panel reports this. A budget the user cannot
+            # see is one they discover by noticing the agent has
+            # forgotten something, which is the worst way to learn it.
+            if section.omitted:
+                st.context_omissions["memory"] = list(section.omitted)
+            else:
+                st.context_omissions.pop("memory", None)
         except Exception:  # noqa: BLE001
             pass
         # Specialists the agent can delegate to (host.delegate(request, name=...))
@@ -11706,6 +11697,14 @@ class SessionRunner:
             set_mode = getattr(st.dispatcher, "set_task_mode", None)
             if callable(set_mode):
                 set_mode(st.task_mode if st.task_mode_binding else None)
+            if not st.memory_query:
+                # H-44: the first message a person typed in this session, or
+                # this one when it is the first.
+                st.memory_query = session_memory.session_query(
+                    self.store,
+                    root_frame_id,
+                    plan_mode_request_text(user_text) if st.plan else user_text,
+                )
             self._seed_messages(st)
             self.store.update_frame(root_frame_id, status="processing")
             emit(
@@ -22681,10 +22680,15 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # direction that matters, since it is the surface a user
                     # checks precisely when they suspect something was lost.
                     resolved = store.resolve_memories(pid)
-                    kept, dropped = memory_budget.select(resolved["memories"])
+                    # H-44: as a session with no particular topic carries it:
+                    # each tier's newest, the rest one `memory_search` away.
+                    _rows, kept, budget_drops, rest = memory_budget.choose_for_session(
+                        resolved["memories"]
+                    )
+                    dropped = [*budget_drops, *rest]
                     self._json(
                         {
-                            "context": memory_budget.render(kept, dropped),
+                            "context": memory_budget.render(kept, budget_drops, rest),
                             "included_count": len(kept),
                             "omitted": [
                                 {
