@@ -69,7 +69,8 @@ Bounds, all of them enforced before the call is made:
 * memory on and the person's capture switch on (``memory_prefs``);
 * a message long enough to say anything (``MIN_MESSAGE_CHARS``) and not one
   that only asks (R1-MEM-25: a one-line question, ``only_asks``),
-  or findings from the task (H-49);
+  or findings from the task (H-49) that this session's capture has not read
+  yet (R1-MEM-26);
 * the daily allowance (``memory_prefs.DAILY_CALL_CAP`` calls).
 
 The call is metered like a title call (non-enforcing overhead row on the
@@ -156,6 +157,9 @@ FINDINGS_KEYS = ("limitations", "caveats", "限制", "局限性")
 #: The most of those findings the extractor reads.
 MAX_FINDINGS_CHARS = 1500
 MAX_FINDINGS_LINES = 10
+#: R1-MEM-26: how many sessions' already-read findings lines are kept (in
+#: memory: after a restart a line is read at most once more).
+MAX_SESSIONS_READ = 256
 #: A prose answer's own Limitations section, for a turn with no structured
 #: completion ("## Limitations", "**Caveats:**", "限制与局限：").
 _FINDINGS_HEADING = re.compile(
@@ -719,6 +723,32 @@ class MemoryAutoCapture:
         self._thread_factory = thread_factory
         self._clock = clock
         self._broadcast = broadcast
+        # R1-MEM-26: per session, the findings lines the extractor has read.
+        self._read: dict[str, set[str]] = {}
+        self._read_lock = threading.Lock()
+
+    @staticmethod
+    def _line_key(line: str) -> str:
+        return " ".join(line.split()).casefold()
+
+    def _unread(self, root_frame_id: str, findings: str) -> list[str]:
+        """R1-MEM-26: the lines of ``findings`` not yet read in this session."""
+
+        with self._read_lock:
+            read = set(self._read.get(root_frame_id, ()))
+        return [
+            line
+            for line in findings.splitlines()
+            if line.strip() and self._line_key(line) not in read
+        ]
+
+    def _mark_read(self, root_frame_id: str, lines: list[str]) -> None:
+        with self._read_lock:
+            read = self._read.pop(root_frame_id, set())
+            read.update(self._line_key(line) for line in lines)
+            self._read[root_frame_id] = read  # the most recent session last
+            while len(self._read) > MAX_SESSIONS_READ:
+                self._read.pop(next(iter(self._read)))
 
     def _owner(self, store: Any, root_frame_id: str) -> str | None:
         if not self._team_mode():
@@ -829,6 +859,11 @@ class MemoryAutoCapture:
         if len(source) < MIN_MESSAGE_CHARS or only_asks(user_text):
             source = ""
         findings = str(findings or "").strip()[:MAX_FINDINGS_CHARS]
+        # R1-MEM-26: a line this session's capture already read (a review
+        # follow-up or a plan step repeating the turn's limitations) is not
+        # read again; only what is new to the session is.
+        lines = self._unread(root_frame_id, findings)
+        findings = "\n".join(lines)
         # H-49: what the task found is worth a call even when the person said
         # nothing durable (or nothing at all: a harness-composed turn).
         if not source and not findings:
@@ -848,8 +883,13 @@ class MemoryAutoCapture:
         shown = [row for row in existing if row["status"] not in (DISMISSED, FORGOTTEN)]
         shown = shown[:MAX_EXISTING]
         aliases = {f"m{index}": row for index, row in enumerate(shown, 1)}
+        reply = self._ask(
+            extractor_input(source, shown, findings), llm_cfg, root_frame_id
+        )
+        # Only once read: a call that failed leaves its lines for the next turn.
+        self._mark_read(root_frame_id, lines)
         candidates = parse_candidates(
-            self._ask(extractor_input(source, shown, findings), llm_cfg, root_frame_id),
+            reply,
             # R1-MEM-22: a refused line is counted where the owner sees it.
             lambda reason: memory_prefs.note_refused(
                 store, _today(self._clock), reason, user_id
@@ -1068,6 +1108,7 @@ __all__ = [
     "MAX_ITEMS",
     "MAX_ITEM_CHARS",
     "MAX_LINE_CHARS",
+    "MAX_SESSIONS_READ",
     "MERGE",
     "MIN_MESSAGE_CHARS",
     "SIMILARITY_THRESHOLD",
