@@ -204,6 +204,11 @@ class SessionRecoveryService:
         whose detail names ``reason: daemon_restart``, so retry and a fresh
         restart are offered. A workspace revert is left alone: its own
         barrier setting already reports it as recoverable work.
+
+        R1-RUN-13: an attempt that finished (``active``) published a kernel
+        that went with the old process. It gets ``release: completed``
+        (``reason: daemon_restart``) and reads ``ended``: restore and a
+        fresh restart are offered, and the next Cell starts a fresh kernel.
         """
 
         from openai4s.server.recovery_control import RUNNING_STATES, journal_state
@@ -214,7 +219,15 @@ class SessionRecoveryService:
         settled: list[dict[str, Any]] = []
         for row in latest():
             state = journal_state([row])
-            if state not in RUNNING_STATES or row.get("phase") == "revert_workspace":
+            if row.get("phase") == "revert_workspace":
+                continue
+            if state in RUNNING_STATES:
+                phase, status, settled_as = "restore", "failed", "failed"
+                detail = {"reason": "daemon_restart", "error": RESTART_RECOVERY_ERROR}
+            elif state == "active":
+                phase, status, settled_as = "release", "completed", "ended"
+                detail = {"reason": "daemon_restart"}
+            else:
                 continue
             self.store.append_recovery_event(
                 recovery_id=str(row["recovery_id"]),
@@ -222,9 +235,9 @@ class SessionRecoveryService:
                 branch_id=str(row["branch_id"]),
                 source_generation_id=row.get("source_generation_id"),
                 candidate_generation_id=row.get("candidate_generation_id"),
-                phase="restore",
-                status="failed",
-                detail={"reason": "daemon_restart", "error": RESTART_RECOVERY_ERROR},
+                phase=phase,
+                status=status,
+                detail=detail,
                 created_at=now,
             )
             settled.append(
@@ -233,7 +246,7 @@ class SessionRecoveryService:
                     "root_frame_id": str(row["root_frame_id"]),
                     "branch_id": str(row["branch_id"]),
                     "state": state,
-                    "settled_as": "failed",
+                    "settled_as": settled_as,
                     "reason": "daemon_restart",
                 }
             )
