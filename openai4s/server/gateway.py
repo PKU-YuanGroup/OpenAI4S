@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlpars
 from openai4s import datapro, execution_principal, memory_budget, memory_prefs
 from openai4s.agent.actions import NO_NATIVE_COMPLETION_NUDGE
 from openai4s.agent.engine import AgentEngine
-from openai4s.agent.finalize import with_finalize_response
+from openai4s.agent.finalize import execution_evidence, with_finalize_response
 from openai4s.agent.ledger import (
     RuntimeActionLedger,
     new_turn_id,
@@ -211,6 +211,7 @@ from openai4s.server.completions import (
     completion_message,
     narration_paths,
     response_language,
+    turn_ran_nothing,
     unfinished_turns_since,
     workspace_table_reader,
 )
@@ -2280,6 +2281,8 @@ class SessionState:
         self.task_mode_binding: bool = False
         self.last_model_prose: str = ""
         self.last_engine_completion = None
+        # H-20: the turn's execution ledger (cells, tool calls), set by _loop.
+        self.last_execution_evidence: dict | None = None
         # What the no-progress circuit stopped this turn for, if it did.
         self.last_progress_stop: dict | None = None
         # Set only around one AgentEngine CodeCell dispatch so the compatible
@@ -2799,7 +2802,10 @@ PURE protocol-only submit cell last in that same reply; it is hidden from the \
 Notebook. The submitted output should normally contain `summary`, `findings`, \
 `metrics`, and `limitations` fields so the durable completion view remains useful. \
 A short follow-up or a direct question is the exception: answer it directly in \
-`summary` and leave out every field that would only repeat that answer. Key \
+`summary` and leave out every field that would only repeat that answer. A turn \
+that runs no cell and writes no file (a plan, a formula, an explanation) shows \
+only its reply, or `summary` and `main_table` when the reply has no text: the \
+other fields are kept for the record, not shown. Key \
 `metrics` by short plain-language labels a reader understands, not code identifiers, \
 in the user's language and with units; name several quantities of one item \
 `<item> <quantity>` (`IL6 CI low`) so they share a row. Counts of the work itself \
@@ -11990,6 +11996,7 @@ class SessionRunner:
             try:
                 st.dispatcher.last_output = None
                 st.last_engine_completion = None
+                st.last_execution_evidence = None
                 st.last_progress_stop = None
                 st.active_action_ledger = action_ledger
                 try:
@@ -12279,6 +12286,15 @@ class SessionRunner:
                     ),
                     answered_in_reply=finalized and bool(st.last_model_prose.strip()),
                     read_table=workspace_table_reader(st.workspace),
+                    # H-20: a review follow-up ends with a correction note; a
+                    # turn that ran no cell and wrote no file gets no layout.
+                    review_findings=(
+                        (getattr(st, "review_followup", None) or {}).get("findings")
+                    ),
+                    ran_nothing=turn_ran_nothing(
+                        getattr(st, "last_execution_evidence", None),
+                        produced_artifacts,
+                    ),
                 )
                 if final_text:
                     delivered_at = int(time.time() * 1000)
@@ -13609,6 +13625,7 @@ class SessionRunner:
             events.finish_interrupted()
             raise
         st.last_engine_completion = result.completion
+        st.last_execution_evidence = dict(execution_evidence(state.metadata))
         st.last_model_prose = events.model_prose
         st.last_progress_stop = progress_stop_detail(
             result.progress_reason,

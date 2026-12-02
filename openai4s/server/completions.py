@@ -733,6 +733,8 @@ def completion_message(
     role_marks: Mapping[str, str] | None = None,
     answered_in_reply: bool = False,
     read_table: TableReader | None = None,
+    review_findings: Iterable[Mapping[str, Any]] | None = None,
+    ran_nothing: bool = False,
 ) -> str:
     """Render a submitted result into a durable, human-facing final message.
 
@@ -746,6 +748,11 @@ def completion_message(
 
     ``read_table`` (`workspace_table_reader`) reads the CSV/TSV a
     ``main_table`` names by ``path``; without it only inline rows are shown.
+
+    ``review_findings`` are the findings a review follow-up turn answers
+    (``id``/``title``); such a turn ends with a correction note instead of
+    the layout. ``ran_nothing`` (`turn_ran_nothing`) says the turn executed
+    no cell and wrote no file: only its summary and main table are shown.
     """
     spec = completion if isinstance(completion, dict) else {}
     output = spec.get("output", completion)
@@ -767,6 +774,31 @@ def completion_message(
     )
     if table and _normalized(table) not in previous:
         parts.append(table)
+
+    findings_answered = [f for f in review_findings or () if isinstance(f, Mapping)]
+    if findings_answered or ran_nothing:
+        # H-20: a review follow-up said what changed with a second complete
+        # "findings / metrics / limitations / completed / artifacts" layout,
+        # and a plan or a formula answer -- nothing run, no file -- got a
+        # completion summary appended under it. The former ends with a
+        # correction note; the latter is its own reply, plus summary and
+        # table when the reply had no text of its own.
+        kept = [] if answered_in_reply else parts[: 1 if summary in parts else 0]
+        if findings_answered:
+            lines = _artifact_lines(
+                artifacts,
+                trusted_delivery=trusted_delivery,
+                role_marks=role_marks,
+                zh=zh,
+            )
+            kept.append(_correction_note(output, findings_answered, lines, zh))
+        elif table and table in parts:
+            kept.append(table)
+        if kept:
+            return "\n\n".join(kept)
+        if previous or not require_fallback:
+            return ""
+        return "任务已完成。" if zh else "The task is complete."
 
     # G-104: an answer the model organised itself (paragraphs, headings, a
     # table) is the answer; the structured fields only add what it left out.
@@ -1106,6 +1138,73 @@ def _main_table(value: Any, read_table: TableReader | None, zh: bool) -> str:
         note = f"（完整表格见 {name}。）" if zh else f"(The full table is in {name}.)"
     text = "\n".join(lines)
     return text + ("\n\n" + note if note else "")
+
+
+#: H-20: how a review follow-up reports each finding, by ``review_outcomes``.
+_OUTCOME_LABELS = {
+    "fixed": ("fixed", "已修正"),
+    "not_reproduced": ("did not reproduce", "未能复现"),
+    "unresolved": ("unresolved", "未解决"),
+}
+
+
+def _correction_note(
+    output: Any,
+    findings: list[Mapping[str, Any]],
+    artifact_lines: list[tuple[str, str]],
+    zh: bool,
+) -> str:
+    """H-20: finding -> what was done -> files changed, nothing else."""
+
+    reported: dict[int, Mapping[str, Any]] = {}
+    raw = output.get("review_outcomes") if isinstance(output, Mapping) else None
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, Mapping) and isinstance(item.get("finding"), int):
+            reported.setdefault(item["finding"], item)
+    lines = ["对上一个回答的更正：" if zh else "Corrections to the previous answer:"]
+    for finding in findings:
+        number = finding.get("id")
+        title = " ".join(str(finding.get("title") or "").split())[:200]
+        given = reported.get(number) if isinstance(number, int) else None
+        outcome = str((given or {}).get("outcome") or "").strip().lower()
+        label = _OUTCOME_LABELS.get(outcome)
+        what = (
+            (label[1] if zh else label[0])
+            if label
+            else ("没有报告处理结果" if zh else "no outcome reported")
+        )
+        note = " ".join(str((given or {}).get("note") or "").split())[:500]
+        if zh:
+            head = f"- 发现 {number}" + (f"（{title}）" if title else "")
+            lines.append(f"{head}：{what}" + (f"——{note}" if note else ""))
+        else:
+            head = f"- Finding {number}" + (f" ({title})" if title else "")
+            lines.append(f"{head}: {what}" + (f" — {note}" if note else ""))
+    files = [line for _kind, line in artifact_lines]
+    if files:
+        lines.append("")
+        lines.append("改动的文件：" if zh else "Files changed:")
+        lines.extend(f"- {line}" for line in files)
+    else:
+        lines.append("")
+        lines.append("没有改动文件。" if zh else "No file was changed.")
+    return "\n".join(lines)
+
+
+def turn_ran_nothing(evidence: Any, produced_artifacts: Iterable[Any]) -> bool:
+    """H-20: the turn executed no code cell and wrote no file.
+
+    ``evidence`` is the run's execution ledger
+    (`openai4s.agent.finalize.execution_evidence`); without one nothing is
+    assumed. Native tool calls (a search, a read) are not code.
+    """
+
+    if not isinstance(evidence, Mapping):
+        return False
+    cells = evidence.get("cells")
+    return not (isinstance(cells, int) and cells > 0) and not any(
+        True for _ in produced_artifacts
+    )
 
 
 def workspace_table_reader(workspace: str | Path | None) -> TableReader:
@@ -1845,5 +1944,6 @@ __all__ = [
     "narration_paths",
     "outcome_narration",
     "response_language",
+    "turn_ran_nothing",
     "workspace_table_reader",
 ]
