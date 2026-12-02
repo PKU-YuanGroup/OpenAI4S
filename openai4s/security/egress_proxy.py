@@ -57,6 +57,7 @@ import secrets
 import selectors
 import socket
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -78,6 +79,9 @@ _CONNECT_TIMEOUT_S = 15.0
 _IDLE_TIMEOUT_S = 300.0
 _MAX_CONNECTIONS = 64
 _RELAY_CHUNK = 64 * 1024
+#: H-63: how many Cells' refusals a lease keeps, and distinct refusals per Cell.
+_REFUSAL_CELLS = 8
+_REFUSALS_PER_CELL = 16
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _HOSTNAME_RE = re.compile(rf"^(?=.{{1,253}}$)(?:{_LABEL}\.)*{_LABEL}$")
@@ -226,6 +230,86 @@ _CODE_TEXT = {
     "not_approved": "the request was not approved",
     "ask_busy": "too many requests are waiting for approval",
 }
+
+#: H-63: the reason a refusal gives in a Cell's observation line.
+_NOTE_WHY = {
+    "not_allowlisted": "not on the network allowlist",
+    "port": "only ports 80 and 443 are reachable",
+    "private_address": "a loopback, private, link-local or metadata address",
+    "skill_host_only": "a loaded host-only Skill pauses cell network",
+    "ask_busy": "too many requests were already waiting for approval",
+}
+_NOTE_NOT_APPROVED = {
+    "declined": "the user declined it",
+    "unattended": "not on the allowlist, and no one was attending to approve it",
+    "refused": "the approval policy refused it",
+    "timed_out": "the approval card got no answer in time",
+    "cancelled": "the turn was stopped",
+    "withdrawn": "the request stopped waiting before an answer",
+}
+#: Refusals that ``request_network_access`` could turn into an approval.
+_NOTE_ASKABLE = frozenset(
+    {
+        ("not_allowlisted", ""),
+        ("not_approved", "timed_out"),
+        ("not_approved", "withdrawn"),
+    }
+)
+#: How many hosts the observation line names before "and N more".
+_NOTE_HOSTS = 4
+
+
+def egress_refusal_note(refusals: Iterable[Mapping[str, Any]] | None) -> str:
+    """H-63: one plain observation line for what the proxy refused in a Cell.
+
+    A client library hides the proxy's 403 reason (``requests`` reports a
+    ``ProxyError``), so the model never read which host was refused or why
+    and retried for minutes. ``refusals`` is what the kernel result carries
+    as ``egress_refusals``; empty or absent gives ``""``.
+    """
+
+    items = [dict(item) for item in refusals or () if isinstance(item, Mapping)]
+    total = sum(max(1, int(item.get("count") or 1)) for item in items)
+    if not total:
+        return ""
+    named: list[str] = []
+    askable = declined = False
+    for item in items:
+        host = str(item.get("host") or "")
+        code = str(item.get("code") or "")
+        detail = str(item.get("detail") or "")
+        if not host:
+            continue
+        askable = askable or (code, detail) in _NOTE_ASKABLE
+        declined = declined or (code, detail) == ("not_approved", "declined")
+        why = (
+            _NOTE_NOT_APPROVED.get(detail, "it was not approved")
+            if code == "not_approved"
+            else _NOTE_WHY.get(code) or _CODE_TEXT.get(code, code)
+        )
+        named.append(f"{host} ({why})")
+    hosts = "; ".join(named[:_NOTE_HOSTS])
+    if len(named) > _NOTE_HOSTS:
+        hosts += f"; and {len(named) - _NOTE_HOSTS} more"
+    if askable:
+        advice = (
+            "to reach a host outside the allowlist, call request_network_access "
+            "with the domain and a reason, then retry once the user approves"
+        )
+    else:
+        advice = (
+            "request_network_access asks the user for a host outside the "
+            "allowlist, but it cannot change these refusals"
+        )
+    if declined:
+        advice += "; do not retry a host the user declined"
+    plural = "s" if total != 1 else ""
+    return (
+        f"[Network] The kernel egress proxy refused {total} request{plural} "
+        f"from this cell: {hosts}. Your HTTP client shows this as a proxy error "
+        "(for example ProxyError or 'Tunnel connection failed: 403'); it is "
+        f"policy, not an outage, so do not retry blindly: {advice}."
+    )
 
 
 def normalize_host(raw: str) -> str:
@@ -510,6 +594,11 @@ class ProxyLease:
     port: int
     scope: Callable[[], str | None] | None = None
     _closed: bool = field(default=False, repr=False)
+    #: H-63: this kernel's refused requests, per Cell, until the kernel reads them.
+    _refusals: OrderedDict[str, dict[tuple[str, str, str], int]] = field(
+        default_factory=OrderedDict, repr=False
+    )
+    _refusal_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __repr__(self) -> str:  # never print the token
         return f"ProxyLease(port={self.port}, closed={self._closed})"
@@ -549,6 +638,36 @@ class ProxyLease:
                 return None
             return value if isinstance(value, EgressContext) else None
         return EgressContext(frame_id=self.frame_id())
+
+    def record_refusal(self, cell_id: str | None, decision: Decision) -> None:
+        """H-63: remember a policy refusal against the Cell that made it.
+
+        Only a 403 that names a host counts (an unreachable allowed host is a
+        502, not policy). Bounded: a few Cells, a few distinct refusals each;
+        past that only the count grows.
+        """
+
+        if not cell_id or not decision.host or decision.status != 403:
+            return
+        key = (decision.host, decision.code, decision.detail)
+        with self._refusal_lock:
+            seen = self._refusals.setdefault(cell_id, {})
+            self._refusals.move_to_end(cell_id)
+            while len(self._refusals) > _REFUSAL_CELLS:
+                self._refusals.popitem(last=False)
+            if key not in seen and len(seen) >= _REFUSALS_PER_CELL:
+                key = ("", "more", "")
+            seen[key] = seen.get(key, 0) + 1
+
+    def take_refusals(self, cell_id: str) -> list[dict[str, Any]]:
+        """The refusals recorded for ``cell_id``, consumed once (H-63)."""
+
+        with self._refusal_lock:
+            seen = self._refusals.pop(cell_id, None) or {}
+        return [
+            {"host": host, "code": code, "detail": detail, "count": count}
+            for (host, code, detail), count in seen.items()
+        ]
 
     def close(self) -> None:
         if self._closed:
@@ -848,6 +967,8 @@ class EgressProxy:
                     decision = Decision(False, "connect_failed", decision.host)
             if not decision.allowed:
                 _note(f"deny:{decision.code}", decision.host)
+                # Before the reply, so the Cell that waits on it finds it.
+                lease.record_refusal(context.cell_id if context else None, decision)
                 self._reply(
                     client,
                     decision.status,
@@ -1246,6 +1367,7 @@ def reachable_summary() -> dict[str, Any]:
         "categories": categories,
         "granted": sorted(egress.granted_domains()),
         "ports": sorted(ALLOWED_PORTS),
+        "mode": egress.egress_mode(),
     }
 
 
@@ -1334,6 +1456,7 @@ __all__ = [
     "address_is_public",
     "default_connector",
     "default_resolver",
+    "egress_refusal_note",
     "expected_cell_network",
     "issue_lease",
     "normalize_host",

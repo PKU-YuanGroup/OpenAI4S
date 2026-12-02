@@ -85,12 +85,15 @@ EGRESS_GROUPS: list[dict] = [
         "domains": [
             "pubmed.ncbi.nlm.nih.gov",
             "pmc.ncbi.nlm.nih.gov",  # PubMed Central
+            # PubMed's E-utilities, which science_search and web_fetch_many
+            # call; also under NCBI / NIH, so it stays on with either category.
+            "eutils.ncbi.nlm.nih.gov",
             "crossref.org",  # CrossRef (+ api.crossref.org)
             "openalex.org",  # OpenAlex (+ api.openalex.org)
             "europepmc.org",
             "arxiv.org",  # arXiv (+ export.arxiv.org)
-            "biorxiv.org",  # bioRxiv (+ api.biorxiv.org)
-            "medrxiv.org",
+            "biorxiv.org",  # bioRxiv (+ api., www. -- the JATS full text)
+            "medrxiv.org",  # medRxiv (+ www.)
             "doi.org",  # DOI resolver used by literature-review HEAD probes
             "semanticscholar.org",  # (+ api.semanticscholar.org)
         ],

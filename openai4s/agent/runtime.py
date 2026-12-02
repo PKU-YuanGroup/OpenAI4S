@@ -1740,6 +1740,14 @@ class LocalActionExecutor:
                 self.dispatcher, attempt[2] if attempt is not None else None
             ),
         )
+        from openai4s.security.egress_proxy import egress_refusal_note
+
+        refused = egress_refusal_note(
+            result.get("egress_refusals") if isinstance(result, dict) else None
+        )
+        if refused:
+            # H-63: the cell's HTTP client hid the egress proxy's 403.
+            observation += "\n\n" + refused
         if count_code_blocks(reply.content) > 1 or has_incomplete_code_block(
             reply.content
         ):

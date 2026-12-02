@@ -669,6 +669,12 @@ class Kernel:
                         # change for information the worker does not have to
                         # produce.
                         frame.setdefault("cwd", str(self.cwd))
+                        # H-63: what the egress proxy refused for this Cell,
+                        # host-side like ``cwd``; absent when nothing was.
+                        taker = getattr(self._sandbox, "take_egress_refusals", None)
+                        refusals = taker(cell_id) if callable(taker) else None
+                        if isinstance(refusals, list) and refusals:
+                            frame["egress_refusals"] = refusals
                         return frame
                     if ftype == "host_call":
                         self._service_host_call(frame)

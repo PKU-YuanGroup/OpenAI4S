@@ -471,7 +471,13 @@ page or an approval applies at the next request. Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
 failed tunnel) and body say why and, where asking can help, to call
 `request_network_access`. In `allowlist` mode a host outside the lists is
-refused at once and the proxy never raises an approval card.
+refused at once and the proxy never raises an approval card. A client library
+can still hide that reason (`requests` reports a `ProxyError`), so the proxy
+also records each policy refusal against the Cell running at the time; the
+kernel attaches them to that Cell's result as `egress_refusals`, and the
+model's observation of the Cell ends with one `[Network]` line naming each
+host, why it was refused and whether `request_network_access` can help
+(H-63).
 
 **In `ask` mode a host outside the lists is asked about (H-62).** A request to
 such a host from a running Cell is held while the same domain approval card the

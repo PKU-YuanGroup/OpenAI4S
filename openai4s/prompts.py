@@ -442,14 +442,35 @@ WEB_NETWORK_OPEN = (
     "sandbox; inspect `host.accelerator_status()` before deciding whether local "
     "GPUs are visible):\n"
     "- Networking is AVAILABLE. Prefer REAL data, and do the lookup with the "
-    'VISIBLE web tools so the user sees it happen: `host.web_search("...")` to '
-    "find papers/datasets/ accessions/methods, then `host.web_fetch(url)` to READ "
+    "VISIBLE tools so the user sees it happen: `science_search` first for papers "
+    'and structured databases, `host.web_search("...")` to find datasets/'
+    "accessions/methods and fill gaps, then `host.web_fetch(url)` to READ "
     "a hit or an HTTP/JSON record from NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed. "
     'Use `host.bash("curl -L ...")` ONLY to pull down the actual data files '
     "(`.gz`/`.h5`/archives) — not to read pages (that hides the research as a "
     "shell card). Prefer `host.web_fetch` over raw `requests`/`curl` for any "
     "readable page or API. Only fall back to synthetic/approximate data when a "
     "real fetch genuinely fails or is too large."
+)
+
+#: H-63: what an approval from ``request_network_access`` covers, said the same
+#: way in every network passage. It is one process-wide grant
+#: (``egress.grant_domain``) that the Host tools and the kernel egress proxy
+#: both read, so whether a cell gains anything depends only on whether cells
+#: have the proxy.
+NETWORK_APPROVAL_COVERS = (
+    "An approval from `request_network_access` adds the domain for the Host "
+    "tools and, where cells have the kernel egress proxy, for a cell's HTTP(S) "
+    "through that proxy, until the daemon restarts; it never opens raw "
+    "sockets, other ports or loopback and private addresses."
+)
+
+#: H-63 / H-71: where the network passages send a search, agreeing with
+#: ``LITERATURE_SOURCES_LINE`` (papers from ``science_search`` first).
+_NETWORK_SEARCH_TOOLS = (
+    "`science_search` (`host.science.search(db, query)` in a python cell) first "
+    'for papers and structured databases, `host.web_search("...")` to find '
+    "datasets/accessions/methods and fill gaps"
 )
 
 #: Enforcing sandbox with raw network denied (the default).
@@ -460,15 +481,16 @@ WEB_NETWORK_HOST_ONLY = (
     "`pip install` and `install.packages()` from a cell or `host.bash` fail with a "
     "connection error; that is policy, not an outage, so do not retry them or "
     "look for a proxy. Reach the network only through the Host tools, which the "
-    'user SEES as activity cards: `host.web_search("...")` to find papers/'
-    "datasets/accessions/methods, `host.web_fetch(url)` to READ a hit or an "
+    "user SEES as activity cards: " + _NETWORK_SEARCH_TOOLS + ", "
+    "`host.web_fetch(url)` to READ a hit or an "
     "HTTP/JSON record from NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed, "
-    "`science_search` (`host.science.search(db, query)` in a python cell) for a "
-    "structured database, and `host.web_download(url, path)` to pull down the "
+    "and `host.web_download(url, path)` to pull down the "
     "actual data files (`.gz`/`.h5`/archives). If a Host tool is refused because "
     "the domain is outside the allowed list, call `request_network_access` with "
-    "the domain and a reason so the user can approve it; that widens what the "
-    "Host tools may reach, never a cell's own network. Prefer REAL data; only "
+    "the domain and a reason so the user can approve it. "
+    + NETWORK_APPROVAL_COVERS
+    + " Here cells have no egress proxy, so an approval gives a cell no network "
+    "of its own. Prefer REAL data; only "
     "fall back to synthetic/approximate data when a real fetch genuinely fails "
     "or is too large."
 )
@@ -505,6 +527,20 @@ def web_network_proxy_paragraph(summary: Mapping[str, Any] | None = None) -> str
         reachable += f" and {more} more)" if more > 0 else ")"
     else:
         reachable += " and any domain the user approves"
+    refused = (
+        "the proxy answers HTTP 403, which `requests` reports as a `ProxyError` "
+        "(`Tunnel connection failed: 403 ...`), and a `[Network]` line after "
+        "the cell names the host and why"
+    )
+    if str(summary.get("mode") or "") == "ask":
+        # H-62: in ask mode the proxy holds the request on the approval card.
+        other_hosts = (
+            "A request to any other host waits while the user is asked on an "
+            "approval card (once per host per session) and goes through if they "
+            "approve. Declined, unanswered or with no one attending, " + refused
+        )
+    else:
+        other_hosts = "For any other host " + refused
     return (
         _WEB_ENVIRONMENT_HEADING + "\n"
         "- Network: Cells and `host.bash` run inside the OS kernel sandbox with "
@@ -513,18 +549,18 @@ def web_network_proxy_paragraph(summary: Mapping[str, Any] | None = None) -> str
         "`HTTPS_PROXY` are already set, so `requests`, `urllib`, `Bio.Entrez`, "
         "`pip download`, `curl`, `wget`, `git clone` and R's `download.file()` "
         "work for those hosts as written; do not unset or replace the proxy "
-        f"variables. A cell can reach {reachable}. Any other host answers HTTP "
-        "403 from the proxy (`Tunnel connection failed: 403 ...`): call "
-        "`request_network_access` with the domain and a reason, then retry once "
-        "the user approves; do not retry blindly or look for another route. "
+        f"variables. A cell can reach {reachable}. {other_hosts}: call "
+        "`request_network_access` with the domain and a reason when that line "
+        "says asking can help, then retry once the user approves; do not retry "
+        "blindly or look for another route, and never retry a host the user "
+        "declined. " + NETWORK_APPROVAL_COVERS + " "
         "Other ports, raw sockets and loopback or private addresses stay "
         "blocked, and installing into an existing environment still fails "
         "because it is read-only (use `env_setup`). Still prefer the Host "
         "tools, which the user SEES as activity cards: "
-        '`host.web_search("...")` to find papers/datasets/accessions/methods, '
-        "`host.web_fetch(url)` to READ a page or an HTTP/JSON record, "
-        "`science_search` (`host.science.search(db, query)` in a python cell) "
-        "for a structured database, and `host.web_download(url, path)` for "
+        + _NETWORK_SEARCH_TOOLS
+        + ", `host.web_fetch(url)` to READ a page or an HTTP/JSON record, "
+        "and `host.web_download(url, path)` for "
         "large data files. Prefer REAL data; only fall back to "
         "synthetic/approximate data when a real fetch genuinely fails or is too "
         "large."

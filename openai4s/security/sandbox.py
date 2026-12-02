@@ -1820,6 +1820,17 @@ class KernelSandbox:
         self._interrupt_gap = None
         return reason
 
+    def take_egress_refusals(self, cell_id: str) -> list[dict[str, Any]]:
+        """What the egress proxy refused for ``cell_id``, consumed once (H-63)."""
+
+        taker = getattr(self._egress_lease, "take_refusals", None)
+        if not callable(taker):
+            return []
+        try:
+            return list(taker(cell_id))
+        except Exception:  # noqa: BLE001 - a missing note must not fail a Cell
+            return []
+
     def close(self) -> None:
         if self._closed:
             return

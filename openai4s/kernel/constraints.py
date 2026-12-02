@@ -145,11 +145,16 @@ def kernel_constraints_note(
             "80/443 to allowlisted hosts goes through the kernel's egress proxy "
             "(HTTP_PROXY/HTTPS_PROXY are set, so requests, urllib, pip, curl, "
             "git and R's download.file use it): the categories switched on in "
-            "Settings -> Network and the domains the user approved. Any other "
-            "host gets HTTP 403 from the proxy: call request_network_access "
-            "with the domain and a reason instead of retrying, and do not unset "
-            "the proxy variables or look for another route. The Host tools stay "
-            f"the visible way to read the web: {host_tools}."
+            "Settings -> Network and the domains the user approved. In ask mode "
+            "a request to any other host waits while the user is asked on an "
+            "approval card; refused, unanswered or unattended (and in allowlist "
+            "mode) it gets HTTP 403 from the proxy, which requests shows as a "
+            "ProxyError, and a [Network] line after the cell names the host and "
+            "why: call request_network_access with the domain and a reason "
+            "instead of retrying, and do not unset the proxy variables or look "
+            "for another route. An approval covers the Host tools and a cell's "
+            "HTTP(S) through the proxy until the daemon restarts. The Host tools "
+            f"stay the visible way to read the web: {host_tools}."
         )
     elif sandboxed and not posture["raw_network"]:
         network = (
