@@ -1307,8 +1307,12 @@ class _Host:
         method: str = "GET",
         user_agent: str | None = None,
         offset: int = 0,
+        fields: list[str] | None = None,
     ) -> dict:
         """Fetch a URL and return its content as markdown/text/html/json.
+
+        ``fields`` (H-69) picks values out of a JSON answer by path, e.g.
+        ``["message.items[].DOI"]``; they come back under ``result["fields"]``.
 
         ``method="HEAD"`` asks only whether the resource exists and returns
         ``{"exists": True, ...}`` with no content. ``user_agent`` overrides the
@@ -1337,6 +1341,7 @@ class _Host:
                     "user_agent": user_agent,
                     # Omitted at 0, so a default call's wire spec is unchanged.
                     "offset": offset or None,
+                    "fields": list(fields) if fields else None,
                 }
             ],
         )

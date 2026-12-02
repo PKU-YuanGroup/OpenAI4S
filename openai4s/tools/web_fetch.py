@@ -8,19 +8,38 @@ from typing import Any
 from openai4s.tools.base import Tool
 from openai4s.tools.taxonomy import resource_key
 
+#: H-69: a JSON answer at most this long is shown as it is; a longer one is
+#: shown as its outline unless `fields`, `offset` or a text view was asked for.
+_JSON_OUTLINE_MIN_CHARS = 4000
+
 
 class WebFetchTool(Tool):
     """Normalize fetch arguments and preserve the host soft-fail contract."""
 
     name = "web_fetch"
     host_method = "web_fetch"
-    description = "Fetch a URL and return its content as markdown/text/html/json."
+    description = (
+        "Fetch a URL and return its content as markdown/text/html/json. A JSON "
+        "answer shows its structure and first items; pass `fields` to get values."
+    )
     parameters = {
         "properties": {
             "url": {
                 "type": "string",
                 "minLength": 1,
                 "description": "URL to fetch.",
+            },
+            "fields": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 200},
+                "minItems": 1,
+                "maxItems": 30,
+                "description": (
+                    "For a JSON answer: the field paths to return, e.g. "
+                    '["message.items[].DOI", "message.items[].title"] '
+                    "([] = every item of a list, [0] = one item). Without it "
+                    "a JSON answer shows only its structure and first items."
+                ),
             },
             "format": {
                 "type": "string",
@@ -88,7 +107,12 @@ class WebFetchTool(Tool):
         many, and the ``offset`` that reads on (CLI-3); a Python cell's
         ``host.web_fetch`` can also take the whole content at once.
         """
-        if not isinstance(result, dict) or not isinstance(result.get("content"), str):
+        if not isinstance(result, dict):
+            return None
+        json_view = self._json_view(result)
+        if json_view is not None:
+            return json_view
+        if not isinstance(result.get("content"), str):
             return None
         content_type = str(result.get("content_type") or "").lower()
         if content_type.startswith("application/pdf") or result["content"].startswith(
@@ -167,19 +191,78 @@ class WebFetchTool(Tool):
             body = _render_result_body({**result, "content": content[:keep]})
         return body + note_for(keep)
 
+    def _json_view(self, result: dict) -> str | None:
+        """H-69: the selected fields, or the outline, of a parsed JSON answer.
+
+        Only a result `execute` marked (``fields`` asked for, or ``outline``
+        computed because nothing narrower was asked) is shown this way; any
+        other result keeps the page view above.
+        """
+
+        if "fields" in result:
+            view, label = result["fields"], "fields"
+        elif "outline" in result:
+            view, label = result["outline"], "structure"
+        else:
+            return None
+        import json as _json
+
+        size = result.get("raw_bytes")
+        how = f"{size:,} bytes" if isinstance(size, int) else "JSON"
+        header = f"[JSON {label} of {result.get('url') or 'the response'} ({how})]"
+        if label == "structure":
+            header += (
+                "\nOnly the shape and first items are shown. Call web_fetch "
+                'again with fields=["path.to[].value", ...] for the values you '
+                "need, or format=text to page through the raw body."
+            )
+        text = _json.dumps(view, ensure_ascii=False, indent=1, default=str)
+        budget = self.output_limit - len(f"[Tool: {self.name}]\n") - len(header) - 80
+        if len(text) > budget:
+            text = (
+                text[:budget] + "\n… [cut; ask for fewer or narrower fields, "
+                "e.g. message.items[0].title]"
+            )
+        return header + "\n" + text
+
     def execute(self, runtime: Any, arguments: dict) -> dict:
         from openai4s import egress, webtools
 
+        fmt = arguments.get("format", "markdown")
+        offset = int(arguments.get("offset") or 0)
         try:
-            return runtime.fetch_web(
+            result = runtime.fetch_web(
                 arguments.get("url", ""),
-                fmt=arguments.get("format", "markdown"),
+                fmt=fmt,
                 timeout=float(arguments.get("timeout") or 30),
                 max_chars=int(arguments.get("max_chars") or 20000),
                 method=arguments.get("method") or "GET",
                 user_agent=arguments.get("user_agent") or None,
-                offset=int(arguments.get("offset") or 0),
+                offset=offset,
             )
+            # H-69: a parsed JSON answer is narrowed here, so the model reads
+            # the fields it asked for (or the document's shape) instead of a
+            # 20,000-character window of raw text. Paging (`offset`) and an
+            # explicit text/html view keep the raw body.
+            fields = arguments.get("fields")
+            if isinstance(result, dict) and "json" in result:
+                if fields:
+                    result = {
+                        **result,
+                        "fields": webtools.select_json_fields(
+                            result["json"], [str(path) for path in fields]
+                        ),
+                    }
+                elif (
+                    not offset
+                    and fmt not in ("text", "html")
+                    and int(result.get("total_chars") or 0) > _JSON_OUTLINE_MIN_CHARS
+                ):
+                    result = {
+                        **result,
+                        "outline": webtools.json_outline(result["json"]),
+                    }
+            return result
         except (
             webtools.NetworkDisabled,
             webtools.SSRFBlocked,
