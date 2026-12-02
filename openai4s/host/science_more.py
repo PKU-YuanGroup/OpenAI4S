@@ -47,6 +47,7 @@ from openai4s.host.fulltext import BIORXIV_API, EUROPEPMC_REST
 from openai4s.host.literature import (
     CROSSREF_WORKS,
     normalize_doi,
+    notice_line,
     quote_doi,
     retraction_status,
 )
@@ -284,7 +285,8 @@ def _crossref_record(item: Mapping[str, Any]) -> dict[str, Any] | None:
     return _with_line(
         record,
         [
-            work_type.replace("-", " "),
+            # R1-LIT-12: a notice is not the work it updates; say so first.
+            notice_line({"notice_for": notices}) or work_type.replace("-", " "),
             year,
             journal,
             _et_al(authors),

@@ -95,8 +95,11 @@ class VerifyDoisTool(Tool):
 
         if not isinstance(result, dict) or not isinstance(result.get("results"), list):
             return None
-        from openai4s.host.literature import status_cell
+        from openai4s.host.literature import notice_line, status_cell
 
+        notices = sum(
+            1 for row in result["results"] if isinstance(row, dict) and notice_line(row)
+        )
         unread = sum(
             1
             for row in result["results"]
@@ -113,8 +116,14 @@ class VerifyDoisTool(Tool):
             "expression of concern"
             + (
                 f"; the retraction status of {unread} registered DOI(s) was "
-                "not read (see the column)."
+                "not read (see the column)"
                 if unread
+                else ""
+            )
+            + (
+                f"; {notices} DOI(s) are notices (a retraction, a correction) "
+                "for another work, not the work itself (see the last column)."
+                if notices
                 else "."
             ),
             "",
@@ -136,11 +145,8 @@ class VerifyDoisTool(Tool):
                 how = f"{how}: {row['error']}" if how else str(row["error"])
             elif row.get("note"):
                 how = f"{how}: {row['note']}"
-            if row.get("notice_for"):
-                notice = row["notice_for"][0]
-                how += (
-                    f" (this is a {notice.get('type')} notice for {notice.get('doi')})"
-                )
+            if notice_line(row):
+                how += f" (this is a {notice_line(row)})"
             cells = [
                 str(row.get("doi") or ""),
                 registered,

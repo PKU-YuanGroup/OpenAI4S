@@ -280,7 +280,9 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
     is non-CrossRef or the lookup was unverified. `retraction` names the
     strongest update (retracted / withdrawn / expression_of_concern /
     corrected / none / unknown) and `updates` lists them with dates: the
-    "Retraction / correction" column of a literature table.
+    "Retraction / correction" column of a literature table. A DOI that is
+    itself a notice (e.g. the retraction notice, not the retracted paper) has
+    `notice` (its kind) and `notice_for` ([{type, doi}] it updates).
 
     H-68: this delegates to the built-in `host.verify_dois` (also the native
     `verify_dois` tool), which checks up to twenty DOIs per Crossref request
@@ -310,8 +312,17 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
                     "retraction": status,
                     "updates": row.get("updates") or [],
                 }
-                for key in ("title", "year", "journal", "error"):
-                    if row.get(key) not in (None, ""):
+                # `notice` / `notice_for`: this DOI is itself a retraction or
+                # correction notice FOR another DOI -- cite that work instead.
+                for key in (
+                    "title",
+                    "year",
+                    "journal",
+                    "error",
+                    "notice",
+                    "notice_for",
+                ):
+                    if row.get(key) not in (None, "", []):
                         entry[key] = row[key]
                 out_built[given] = entry
         return out_built

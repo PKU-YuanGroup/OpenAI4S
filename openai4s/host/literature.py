@@ -173,7 +173,31 @@ def _row_from_crossref(doi: str, record: dict) -> dict:
     if notices:
         # This record is itself a notice (a retraction, a correction).
         row["notice_for"] = notices
+        # R1-LIT-12: which notice, by the strongest update it carries.
+        row["notice"] = notice_kind(notices)
     return row
+
+
+def notice_kind(notices: list[dict]) -> str:
+    """The kind of notice a record with these ``update-to`` entries is."""
+
+    def rank(notice: dict) -> int:
+        status = _STATUS_BY_UPDATE.get(str(notice.get("type") or ""), "none")
+        return _STATUS_RANK.index(status)
+
+    strongest = min(notices, key=rank) if notices else {}
+    return str(strongest.get("type") or "update")
+
+
+def notice_line(row: dict) -> str:
+    """``"retraction notice for 10.x/y"`` for a notice row, else ``""``."""
+
+    notices = row.get("notice_for") or []
+    if not notices:
+        return ""
+    kind = str(row.get("notice") or notice_kind(notices)).replace("_", " ")
+    targets = [str(n.get("doi") or "") for n in notices if n.get("doi")]
+    return f"{kind} notice for {', '.join(dict.fromkeys(targets)) or 'another work'}"
 
 
 def _json(fetch: Fetch, url: str, timeout: float) -> tuple[Any, str | None]:
@@ -264,7 +288,8 @@ def _with_card_line(row: dict) -> dict:
     doi = str(row.get("doi") or "")
     registered = row.get("registered")
     if registered is True:
-        bits = ["registered"]
+        # A notice is not the work it updates; the card says so first.
+        bits = ["registered", notice_line(row)]
         bits += [
             str(row[key]) for key in ("year", "journal", "first_author") if row.get(key)
         ]
@@ -405,6 +430,9 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
             for r in results
             if r.get("retraction") in ("expression_of_concern", "corrected")
         ),
+        # Records that are themselves notices (a retraction, a correction)
+        # for another DOI, not the work a reference means (R1-LIT-12).
+        "notices": sum(1 for r in results if r.get("notice_for")),
         "source": "api.crossref.org, then doi.org for DOIs Crossref does not hold",
     }
 
@@ -440,6 +468,8 @@ def status_cell(row: dict) -> str:
 __all__ = [
     "MAX_DOIS",
     "normalize_doi",
+    "notice_kind",
+    "notice_line",
     "quote_doi",
     "resolver_answer",
     "retraction_status",
