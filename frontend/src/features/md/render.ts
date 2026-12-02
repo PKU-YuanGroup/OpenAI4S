@@ -84,7 +84,7 @@ const mdNoteRestore = new RegExp(MDF0 + "(\\d+)" + MDF1, "g");
 /** H-105: a footnote reference, `[^label]`. */
 const FOOTNOTE_REF = /\[\^([^\]\s]+)\]/g;
 
-/** Rendering options. Defaults keep every other markdown surface unchanged. */
+/** Rendering options. Omitted, every surface renders the same way (math included, H-36). */
 export type MdRenderOptions = {
   /**
    * `"none"` is the notebook-only mode (F7): the rendered markdown belongs to a
@@ -97,7 +97,10 @@ export type MdRenderOptions = {
   /**
    * TeX math (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) becomes an inert
    * `.md-math` element holding the escaped source, which `typesetMath`
-   * replaces later. Off by default: only Markdown Artifacts opt in.
+   * replaces later (the page watcher in `math.ts` does it for every surface).
+   * H-36: on by default, so the conversation, its previews and the file
+   * viewer share one configuration; `false` opts out, and the no-resources
+   * mode (`resources: "none"`) keeps it off unless it asks for `true`.
    */
   math?: boolean;
   /**
@@ -110,6 +113,11 @@ export type MdRenderOptions = {
 
 /** What `renderMd` hands its own inline calls: the document's footnotes (H-105). */
 type MdInternalOptions = MdRenderOptions & { footnotes?: FootnoteContext };
+
+/** H-36: whether these options render TeX (see `MdRenderOptions.math`). */
+function mathOn(options: MdRenderOptions): boolean {
+  return options.math ?? options.resources !== "none";
+}
 
 type MdMath = { tex: string; display: boolean };
 
@@ -220,7 +228,7 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
     return MDC0 + (codes.length - 1) + MDC1;
   });
   const maths: MdMath[] = [];
-  if (options.math) t = tokenizeMath(t, maths);
+  if (mathOn(options)) t = tokenizeMath(t, maths);
   const notes: string[] = [];
   const footnotes = (options as MdInternalOptions).footnotes;
   if (footnotes) {
@@ -506,7 +514,7 @@ function renderLines(lines: string[], quoteDepth: number, options: MdRenderOptio
       i++;
       continue;
     }
-    if (options.math) {
+    if (mathOn(options)) {
       const block = mathBlock(lines, i, n);
       if (block) {
         html += mathElement(block.tex, true, true);
@@ -575,7 +583,7 @@ function renderLines(lines: string[], quoteDepth: number, options: MdRenderOptio
       !hrRe.test(lines[i] || "") &&
       !/^(#{1,6}[ \t]|\s*>)/.test(lines[i] || "") &&
       !looksTable(i) &&
-      !(options.math && /^\s*(\$\$|\\\[)/.test(lines[i] || ""))
+      !(mathOn(options) && /^\s*(\$\$|\\\[)/.test(lines[i] || ""))
     ) {
       para.push(lines[i] || "");
       i++;

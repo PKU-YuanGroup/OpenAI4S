@@ -11,6 +11,29 @@
   pointer-events: none;
 }
 
+/* H-36: TeX in every Markdown surface, as the file viewer draws it. The
+   source stays visible (monospace) until KaTeX's lazy chunk replaces it, and
+   when a formula cannot render. */
+.md .md-math:not(.md-math-done) {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.92em;
+  white-space: pre-wrap;
+}
+.md .md-math-block {
+  display: block;
+  margin: 12px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.md .md-math-block.md-math-done {
+  text-align: center;
+}
+.md .katex-display {
+  margin: 0.6em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 /* H-105: footnote references and the notes listed under the document. */
 .md sup.md-fnref {
   font-size: 0.75em;

@@ -9,7 +9,9 @@
  *
  * Importing it also binds the one delegated listener behind every code
  * block's Copy button (`copy.ts`); it needs `document`, not any node in it.
- * Footnote links (H-105, `footnotes.ts`) get the same kind of listener.
+ * Footnote links (H-105, `footnotes.ts`) get the same kind of listener, and
+ * one page watcher (H-36, `math.ts`) typesets the TeX that any surface's
+ * rendered Markdown brings onto the page.
  */
 
 export { esc, escQuote } from "./esc";
@@ -19,6 +21,7 @@ export { bindCodeCopy, copyCodeBlock } from "./copy";
 
 import { bindCodeCopy } from "./copy";
 import { bindFootnoteLinks } from "./footnotes";
+import { watchMath } from "./math";
 import { renderMd } from "./render";
 import "./md.css";
 
@@ -27,4 +30,5 @@ if (hostWindow) hostWindow.renderMd = renderMd;
 if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
   bindCodeCopy(document);
   bindFootnoteLinks(document);
+  if (document.documentElement) watchMath(document.documentElement);
 }
