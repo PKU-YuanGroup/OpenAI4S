@@ -291,6 +291,22 @@ class _Query:
         return self._call("query_schema", [])
 
 
+class _SkillGuidance(dict):
+    """What ``host.load_skill`` returns: the result dict, sliceable as its text.
+
+    R2-10: a model writes ``print(host.load_skill(name)[:3000])`` -- the first
+    3,000 characters of the guidance -- and a plain dict answers that with
+    ``KeyError: slice(None, 3000, None)``. A slice is that slice of
+    ``content``; every key, and everything else a dict does, is unchanged.
+    """
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, slice):
+            content = self.get("content")
+            return (content if isinstance(content, str) else "")[key]
+        return super().__getitem__(key)
+
+
 class _LineageEntry(dict):
     """Return type of host.lineage[vid] — a dict with attribute access."""
 
@@ -1190,8 +1206,10 @@ class _Host:
         content, ...}; a skill with kernel.py helpers also carries `import`,
         the line that imports them -- they are not imported for you -- and
         `helpers`, their signatures. Read `content`, then follow it while
-        doing the analysis."""
-        return self._call("load_skill", [name])
+        doing the analysis. A slice of the result (``loaded[:3000]``) is that
+        slice of `content`."""
+        loaded = self._call("load_skill", [name])
+        return _SkillGuidance(loaded) if isinstance(loaded, dict) else loaded
 
     # --- opencode-parity harness tools -----------------------------------
     # A Code-as-Action cell can call these directly; they mirror opencode's
