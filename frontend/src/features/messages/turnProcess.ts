@@ -33,6 +33,7 @@ import { planPending, planReady, planStatus } from "../../stores/stream";
 import { _messagesFollow } from "../../stores/ui";
 import { paintIcon } from "../icons/paths";
 import { historyT } from "./copy";
+import { isSaid, pairNarration } from "./narration";
 import { groupSummary, regroupTurn, stepKind, type CardStatus } from "./stepGroup";
 
 const HEAD = "turn-process-head";
@@ -133,7 +134,7 @@ function has(node: Element, name: string): boolean {
 }
 
 /** Kinds that say what the turn is doing rather than a step of its work. */
-const UNCOUNTED = new Set(["plan", "review", "question"]);
+const UNCOUNTED = new Set(["plan", "review", "question", "memory"]);
 
 function stepStatus(node: Element): CardStatus {
   if (has(node, "running")) return "running";
@@ -145,7 +146,8 @@ function stepStatus(node: Element): CardStatus {
 /** What one child of a turn is, for the process. */
 export function processItem(node: HTMLElement): ProcessItem {
   if (has(node, "md")) {
-    if (!(node.textContent || "").trim()) return { type: "empty" };
+    // H-31: a narration whose words are on the card after it is empty here.
+    if (isSaid(node) || !(node.textContent || "").trim()) return { type: "empty" };
     return node.dataset && node.dataset.progress === "1" ? { type: "progress" } : { type: "prose" };
   }
   if (has(node, "step-group-head")) return { type: "head" };
@@ -260,11 +262,24 @@ function findableHiding(): boolean {
 
 const listening = new WeakSet<HTMLElement>();
 
+/**
+ * H-31: a match inside a member an adjacent-card group also hides opens that
+ * group too, so the narration now on a grouped card stays findable.
+ */
+function openGroupOf(wrap: HTMLElement, node: HTMLElement): void {
+  if (!has(node, "sg-hidden") || !node.id) return;
+  for (const kid of Array.from(wrap.children) as HTMLElement[]) {
+    if (!has(kid, "step-group-head")) continue;
+    if (!String(kid.getAttribute("aria-controls") || "").split(" ").includes(node.id)) continue;
+    kid.setAttribute("aria-expanded", "true");
+    regroupTurn(wrap);
+    return;
+  }
+}
+
 function hide(node: HTMLElement): void {
   node.classList.add(HIDDEN);
-  // A member an adjacent-card group also hides stays out of reach of find:
-  // opening the process would not show it.
-  if (!findableHiding() || has(node, "sg-hidden")) {
+  if (!findableHiding()) {
     unfind(node);
     return;
   }
@@ -274,7 +289,9 @@ function hide(node: HTMLElement): void {
     listening.add(node);
     node.addEventListener("beforematch", () => {
       const turn = node.parentElement as HTMLElement | null;
-      if (turn) openByReader(turn);
+      if (!turn) return;
+      openGroupOf(turn, node);
+      openByReader(turn);
     });
   }
 }
@@ -342,8 +359,12 @@ export function syncTurnProcess(wrap: HTMLElement | null | undefined): void {
   );
 }
 
-/** A turn changed: its adjacent-card groups (`stepGroup.ts`), then its process. */
+/**
+ * A turn changed: its narrations onto their cards (`narration.ts`, H-31), its
+ * adjacent-card groups (`stepGroup.ts`), then its process.
+ */
 export function refreshTurn(wrap: HTMLElement | null | undefined): void {
+  pairNarration(wrap);
   regroupTurn(wrap);
   syncTurnProcess(wrap);
 }
@@ -369,6 +390,8 @@ export function finishTurnProcess(
   if (typeof end.ms === "number" && Number.isFinite(end.ms) && end.ms >= 0) wrap.dataset.processMs = String(Math.round(end.ms));
   const head = processHead(wrap);
   if (end.live && head && head.dataset.user !== "1" && _messagesFollow.value === false) head.dataset.user = "1";
+  // H-31: the newest step a running turn kept in view folds with its group.
+  regroupTurn(wrap);
   syncTurnProcess(wrap);
 }
 

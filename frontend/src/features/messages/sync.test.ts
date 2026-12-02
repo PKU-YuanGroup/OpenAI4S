@@ -2242,9 +2242,11 @@ describe("a turn's process", () => {
     expect(head?.textContent).toBe("Worked through 4 steps: ran 2 cells, searched once, looked at 1 file · 1 failed");
     // Only the row, the answer and the action row are in view.
     expect(inView(live)).toEqual(["process", "md :: " + ANSWER, "msg-actions"]);
-    // The row controls exactly the eight blocks before the answer.
+    // The row controls exactly the eight blocks before the answer, and the
+    // group row their four narrated cards form (H-31: each sentence is on its
+    // card, so the cards are adjacent).
     const controlled = String(head?.getAttribute("aria-controls")).split(" ");
-    expect(controlled).toHaveLength(8);
+    expect(controlled).toHaveLength(9);
     expect(controlled.every((id) => document.getElementById(id)?.classList.contains("tp-hidden"))).toBe(true);
     // Copy and the rating key still read the whole turn's prose.
     const copied = turnTextKey(live._messageText || "");
@@ -2384,11 +2386,17 @@ describe("a turn's process", () => {
     Object.defineProperty((activeDoc as FakeDoc).body, "onbeforematch", { value: null, configurable: true });
     await paintHistory(storedTurn());
     const hidden = Array.from(turn().querySelectorAll(".tp-hidden")) as unknown as FakeEl[];
-    expect(hidden).toHaveLength(8);
+    // H-31: the eight blocks and the row of the group the narrated cards form.
+    expect(hidden).toHaveLength(9);
     expect(hidden.every((node) => node.getAttribute("hidden") === "until-found")).toBe(true);
-    // Find-in-page matched inside the third block: the process opens.
-    listeners.get(hidden[2] as FakeEl)?.();
+    // Find-in-page matched inside a card its closed group also hides: the
+    // process and that group open (H-31: the narration is on that card now).
+    const grouped = hidden.find((node) => node.classList.contains("sg-hidden")) as FakeEl;
+    expect(grouped).toBeTruthy();
+    listeners.get(grouped)?.();
     expect(processHeadOf(turn())?.getAttribute("aria-expanded")).toBe("true");
+    expect(turn().querySelector(".step-group-head")?.getAttribute("aria-expanded")).toBe("true");
+    expect(grouped.classList.contains("sg-hidden")).toBe(false);
     expect(hidden.every((node) => node.getAttribute("hidden") === null)).toBe(true);
   });
 });

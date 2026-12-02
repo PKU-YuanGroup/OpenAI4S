@@ -600,6 +600,22 @@
   display: none;
 }
 
+/* H-31: a one-line narration shares its card's row (narration.ts): the block
+   is hidden in place and its words are the card's first line, aligned with
+   the title under the card's icon. */
+.msg.assistant > .md.said {
+  display: none;
+}
+
+.activity > .card-said,
+.step > .card-said {
+  padding: 8px 16px 0 44px;
+  color: var(--text-300);
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .step-group-head {
   display: flex;
   align-items: center;
