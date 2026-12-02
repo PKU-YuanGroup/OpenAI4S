@@ -74,6 +74,65 @@ What an API client sees change:
   became of it. A request without the field gets the 1.0.2 response unchanged.
 - The workbench Notebook sends `client_request_id` and no longer supplies an
   `execution_id` of its own.
+- Memory is reviewed before it takes effect. Every memory row carries
+  `status`. What a person or the agent writes is `confirmed`, as before. What
+  automatic capture extracts is `pending`, or `held` for a claim about the
+  person that only one session has made, and is not put in a prompt until
+  someone keeps it; `GET /memory` and `GET /memory/search` list only memories
+  in effect. `GET /memory/pending` lists what awaits a decision.
+  `POST /memory/{id}/confirm` and `POST /memory/{id}/dismiss` decide it, and
+  answer 409 `memory_not_pending` for a row that is not awaiting review.
+  `POST /memory/{id}/restore` puts a forgotten memory back in effect (409
+  `memory_not_forgotten` for any other row), and `POST /memory/{id}/move`
+  files one under another scope or category (400 `memory_no_change` when
+  nothing would change). A session's stream carries a `memory_proposed` event
+  when a turn proposed one.
+- `GET /frames/{fid}/review-settings` and its `PATCH` carry `memory_enabled`
+  (this session's memory switch), `memory_global` (whether memory is on in
+  Settings at all; a `PATCH` cannot change it) and `specialists` (each
+  specialist with whether this session may delegate to it).
+- Each row of `GET /frames` carries `awaiting_answer` and `current_step`: the
+  step a running turn is on as `{kind, title}`, or null while the model is
+  choosing its next action and for a session that is not running.
+  `GET /frames/{fid}/status` carries `awaiting_answer` as well.
+- `GET /attention` lists three more kinds of card in `source_kind`:
+  `question` for a turn waiting on an answer, and `failed` and `finished` for
+  a session whose last turn ended and that the caller has not opened since.
+  Their `action_hint` is `answer` or `open`, and `target.dock` has the new
+  value `conversation` for the last two. `POST /frames/{fid}/seen` records
+  that the caller has the session open, which takes such a card off the list,
+  and answers `{frame_id, seen_at}`.
+- `POST /frames/{fid}/continuation` with `{"message"}` starts a new session
+  in the same project from a summary of this one, with the message as its
+  first turn. It answers 409 `continuation_busy` while the session is already
+  being continued and 502 `continuation_failed`, with no session created,
+  when the summary call fails. The new session has a message row carrying
+  `continuation`, the link back to the session it came from.
+- `GET /frames/{fid}/subagent` answers a sub-agent's own record by its child
+  frame (brief, result, cells, steps, files and token use), and 404
+  `not_a_subagent_frame` for any other frame.
+- A message row carries `background_exec` when it records the end of a job
+  started with `exec_background` (`state` is `completed`, `failed` or
+  `stopped`), and the stream carries `background_exec_finished` for the same
+  record. Other rows do not have the field.
+- Artifact rows say more. `GET /frames/{fid}/artifacts` rows carry `exists`,
+  `version_number` and `version_count`; those rows and the rows of
+  `GET /projects/{pid}/artifact-index` carry `kind` and, for a PDF whose
+  first page was rendered, `page_preview`.
+  `GET /artifacts/versions/{version_id}/page-preview` serves that page as a
+  PNG, and answers 404 `page_preview_unavailable` for a version without one.
+  `GET /artifacts/{id}/word-preview` describes a `.docx` (word count,
+  excerpt, whether it was truncated) and
+  `GET /artifacts/{id}/word-preview/document` serves it as read-only HTML
+  under the inert artifact policy: no script and no requests.
+- Each entry of `GET /frames/{fid}/execution-log` carries `egress_blocked`:
+  how many of the Cell's requests the network policy refused, null for a
+  Cell recorded before the upgrade.
+- `GET /usage` carries `purposes`: the same calls and tokens split by what
+  each model call was for.
+- Each row of `GET /environments/status` carries `environment` and `source`:
+  the environment a new session's kernel runs in, whose packages the row now
+  lists, and where that list was read from.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

@@ -752,6 +752,142 @@ def test_the_next_section_matches_the_migrations_it_describes():
     assert f"遇到 schema {current} 的数据库" in chinese
 
 
+def _frozen_properties(route: str, *path: str) -> dict:
+    """The properties of one object in a route's frozen answer
+    (`docs/response-schemas.json`). A step of ``path`` is a property name, or
+    ``[]`` for an array's items."""
+    import json
+
+    shapes = json.loads(
+        (ROOT / "docs" / "response-schemas.json").read_text(encoding="utf-8")
+    )
+    schema = shapes["routes"][route]["schema"]
+    for step in path:
+        schema = schema["items"] if step == "[]" else schema["properties"][step]
+    return schema["properties"]
+
+
+def test_the_next_section_tells_an_api_client_what_the_code_answers():
+    """The list under "What an API client sees change" is what someone writing
+    a client reads, so each name in it is checked against what answers: a
+    route against the routable contract, a field against the frozen answer of
+    the route it is said to be on, an error code and an event against the
+    module that produces it, and a closed vocabulary against its constant.
+    Renaming any of them fails here until both halves say the new name."""
+    import json
+
+    from openai4s.server import attention, background_record, continuation
+    from openai4s.storage import memories
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+
+    def named(*names: str) -> None:
+        for name in names:
+            for text in (english, chinese):
+                assert f"`{name}`" in text, name
+
+    contract = json.loads(
+        (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
+    )["routes"]
+    for spelled, pattern in {
+        "GET /memory/pending": r"/memory/pending",
+        "POST /memory/{id}/confirm": r"/memory/([^/]+)/confirm",
+        "POST /memory/{id}/dismiss": r"/memory/([^/]+)/dismiss",
+        "POST /memory/{id}/restore": r"/memory/([^/]+)/restore",
+        "POST /memory/{id}/move": r"/memory/([^/]+)/move",
+        "POST /frames/{fid}/seen": r"/frames/([^/]+)/seen",
+        "POST /frames/{fid}/continuation": r"/frames/([^/]+)/continuation",
+        "GET /frames/{fid}/subagent": r"/frames/([^/]+)/subagent",
+        "GET /artifacts/versions/{version_id}/page-preview": (
+            r"/artifacts/versions/([^/]+)/page-preview"
+        ),
+        "GET /artifacts/{id}/word-preview": r"/artifacts/([^/]+)/word-preview",
+        "GET /artifacts/{id}/word-preview/document": (
+            r"/artifacts/([^/]+)/word-preview/document"
+        ),
+    }.items():
+        assert pattern in contract, pattern
+        named(spelled)
+
+    settings = ("memory_enabled", "memory_global", "specialists")
+    for route, path, fields in (
+        ("GET /memory [ok]", ("memories", "[]"), ("status",)),
+        ("GET /memory/search [ok]", ("memories", "[]"), ("status",)),
+        ("GET /frames/([^/]+)/review-settings [ok]", (), settings),
+        ("PATCH /frames/([^/]+)/review-settings [ok]", (), settings),
+        ("GET /frames [ok]", ("frames", "[]"), ("awaiting_answer", "current_step")),
+        ("GET /frames/([^/]+)/status [ok]", (), ("awaiting_answer",)),
+        ("GET /attention [ok]", ("items", "[]"), ("source_kind", "action_hint")),
+        ("POST /frames/([^/]+)/seen [ok]", (), ("frame_id", "seen_at")),
+        (
+            "GET /frames/([^/]+)/artifacts [ok]",
+            ("[]",),
+            ("exists", "version_number", "version_count", "kind", "page_preview"),
+        ),
+        (
+            "GET /projects/([^/]+)/artifact-index [ok]",
+            ("artifacts", "[]"),
+            ("kind", "page_preview"),
+        ),
+        (
+            "GET /frames/([^/]+)/execution-log [ok]",
+            ("entries", "[]"),
+            ("egress_blocked",),
+        ),
+        ("GET /usage [ok]", (), ("purposes",)),
+        (
+            "GET /environments/status [ok]",
+            ("environments", "[]"),
+            ("environment", "source"),
+        ),
+    ):
+        answered = _frozen_properties(route, *path)
+        for field in fields:
+            assert field in answered, (route, field)
+        if route != "POST /frames/([^/]+)/seen [ok]":
+            named(*fields)
+    assert "`{frame_id, seen_at}`" in english and "`{frame_id, seen_at}`" in chinese
+    assert set(
+        _frozen_properties("GET /frames [ok]", "frames", "[]", "current_step")
+    ) == {"kind", "title"}
+    assert "dock" in _frozen_properties("GET /attention [ok]", "items", "[]", "target")
+    named("target.dock", "{kind, title}")
+
+    # The two message-row fields no route test produces a row for: the keys
+    # the messages route spreads into a row.
+    gateway = _string_literals(ROOT / "openai4s" / "server" / "gateway.py")
+    assert continuation.NOTE_KEY == "continuation" and "continuation" in gateway
+    assert "background_exec" in gateway
+    named("continuation", "background_exec")
+
+    server = ROOT / "openai4s" / "server"
+    for code, module in {
+        "memory_not_pending": ROOT / "openai4s" / "storage" / "memories.py",
+        "memory_not_forgotten": ROOT / "openai4s" / "storage" / "memories.py",
+        "memory_no_change": ROOT / "openai4s" / "storage" / "memories.py",
+        "continuation_busy": server / "continuation.py",
+        "continuation_failed": server / "continuation.py",
+        "not_a_subagent_frame": server / "gateway.py",
+        "page_preview_unavailable": server / "gateway.py",
+        "memory_proposed": server / "memory_capture.py",
+        "background_exec_finished": server / "background_record.py",
+    }.items():
+        assert code in _string_literals(module), code
+        named(code)
+
+    assert {"confirmed", "pending", "held"} <= set(memories.MEMORY_STATUSES)
+    named("confirmed", "pending", "held")
+    assert background_record.STATES == ("completed", "failed", "stopped")
+    named(*background_record.STATES)
+    assert {"question", "failed", "finished"} <= attention.SOURCE_KINDS
+    assert attention._HINT["question"] == "answer"
+    assert attention._HINT["failed"] == attention._HINT["finished"] == "open"
+    assert attention._DOCK["failed"] == attention._DOCK["finished"] == "conversation"
+    assert "conversation" in attention.DOCKS
+    named("question", "finished", "answer", "open", "conversation")
+
+
 # -- what each platform can actually download ----------------------------------
 
 WORKFLOWS = ROOT / ".github" / "workflows"

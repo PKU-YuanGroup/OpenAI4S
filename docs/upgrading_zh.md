@@ -37,6 +37,17 @@ API 客户端能看到的变化：
 
 - `POST /frames/{fid}/kernel/execute` 可选接收 `client_request_id`（32 位小写十六进制；不能与 `execution_id` 同时出现，也不能带 `wait:true`）。此时执行 ID 由服务端分配，202 还会带上 `admission_state`、`client_request_id` 和 `branch_id`；`GET /frames/{fid}/kernel/admissions/{client_request_id}` 回答它后来怎样了。不带这个字段的请求得到与 1.0.2 完全相同的响应。
 - 工作台的 Notebook 改为发送 `client_request_id`，不再自己提供 `execution_id`。
+- 记忆要先经人确认才生效。每条记忆都带 `status`。人或 agent 写入的记忆和以前一样是 `confirmed`；自动提取得到的是 `pending`，如果是只有一个会话提出过的、关于用户本人的说法，则是 `held`，在有人保留之前不会放进提示词；`GET /memory` 和 `GET /memory/search` 只列出已生效的记忆。`GET /memory/pending` 列出等待决定的条目。`POST /memory/{id}/confirm` 和 `POST /memory/{id}/dismiss` 做出决定，对不在等待审阅的条目回答 409 `memory_not_pending`。`POST /memory/{id}/restore` 让一条被遗忘的记忆重新生效（其他条目回答 409 `memory_not_forgotten`），`POST /memory/{id}/move` 把一条记忆移到另一个范围或类别下（没有任何变化时回答 400 `memory_no_change`）。某一轮提出了记忆时，会话的事件流里会有一个 `memory_proposed` 事件。
+- `GET /frames/{fid}/review-settings` 及其 `PATCH` 带上 `memory_enabled`（本会话的记忆开关）、`memory_global`（设置里是否整体开启了记忆；`PATCH` 不能改它）和 `specialists`（每个专家，以及本会话能否委派给它）。
+- `GET /frames` 的每一行带上 `awaiting_answer` 和 `current_step`：正在运行的那一轮当前所处的步骤，形如 `{kind, title}`；模型正在选择下一步动作时，以及会话没有在运行时，它是 null。`GET /frames/{fid}/status` 同样带上 `awaiting_answer`。
+- `GET /attention` 的 `source_kind` 多了三种卡片：`question` 表示某一轮在等回答，`failed` 和 `finished` 表示会话的最后一轮已经结束、而调用者此后还没有打开过它。它们的 `action_hint` 是 `answer` 或 `open`，后两种的 `target.dock` 是新值 `conversation`。`POST /frames/{fid}/seen` 记录调用者正打开着这个会话，这样的卡片随之从列表里消失；它回答 `{frame_id, seen_at}`。
+- `POST /frames/{fid}/continuation` 带 `{"message"}`，会在同一个项目里用本会话的摘要开一个新会话，并把这条消息作为它的第一轮。本会话已经在被续接时回答 409 `continuation_busy`；摘要调用失败时回答 502 `continuation_failed`，不会创建会话。新会话里有一行消息带 `continuation`，指回它的来源会话。
+- `GET /frames/{fid}/subagent` 按子帧回答某个子代理自己的记录（任务说明、结果、单元、步骤、文件和 token 用量）；其他帧回答 404 `not_a_subagent_frame`。
+- 记录 `exec_background` 所启动任务结束的那一行消息带 `background_exec`（`state` 为 `completed`、`failed` 或 `stopped`），事件流里也有一个携带同一记录的 `background_exec_finished` 事件。其他消息行没有这个字段。
+- Artifact 行的信息更多了。`GET /frames/{fid}/artifacts` 的行带上 `exists`、`version_number` 和 `version_count`；这些行以及 `GET /projects/{pid}/artifact-index` 的行带上 `kind`，首页已渲染的 PDF 还带 `page_preview`。`GET /artifacts/versions/{version_id}/page-preview` 以 PNG 提供这一页，没有的版本回答 404 `page_preview_unavailable`。`GET /artifacts/{id}/word-preview` 描述一份 `.docx`（字数、摘录、是否被截断），`GET /artifacts/{id}/word-preview/document` 把它作为只读 HTML 提供，采用惰性的 Artifact 策略：不执行脚本，也不发请求。
+- `GET /frames/{fid}/execution-log` 的每个条目带上 `egress_blocked`：该单元有多少请求被网络策略拒绝；升级前记录的单元为 null。
+- `GET /usage` 带上 `purposes`：同一批调用和 token，按每次模型调用的用途拆分。
+- `GET /environments/status` 的每一行带上 `environment` 和 `source`：新会话的内核所运行的环境（该行现在列出的是它的包），以及这份清单是从哪里读到的。
 
 ## 升级到 1.0.2（schema 43 → 45）
 
