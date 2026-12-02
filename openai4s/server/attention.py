@@ -45,7 +45,7 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
 
 SOURCE_KINDS = frozenset(
-    {"running", "queued", "approval", "recovery", "blocked", "compute"}
+    {"running", "queued", "approval", "question", "recovery", "blocked", "compute"}
 )
 SURFACES = frozenset({"session"})
 DOCKS = frozenset({"timeline", "recovery", "security", "compute"})
@@ -61,6 +61,9 @@ _DOCK = {
     "running": "timeline",
     "queued": "timeline",
     "approval": "security",
+    # H-80: the card is in the conversation; this dock opens it there (as for
+    # an approval) rather than the timeline pane.
+    "question": "security",
     "recovery": "recovery",
     "blocked": "recovery",
     "compute": "compute",
@@ -69,6 +72,7 @@ _HINT = {
     "running": "watch",
     "queued": "watch",
     "approval": "approve",
+    "question": "answer",
     "recovery": "restore",
     "blocked": "inspect",
     "compute": "inspect",
@@ -77,6 +81,7 @@ _SEVERITY = {
     "running": "medium",
     "queued": "low",
     "approval": "high",
+    "question": "high",
     "recovery": "high",
     "blocked": "medium",
     "compute": "medium",
@@ -220,6 +225,7 @@ class AttentionService:
         items: list[dict[str, Any]] = []
         items.extend(self._execution_items(frame, snapshot))
         items.extend(self._approval_items(frame))
+        items.extend(self._question_items(frame))
         items.extend(self._recovery_items(frame))
         items.extend(self._compute_items(frame))
         items.extend(self._delegation_items(frame))
@@ -312,6 +318,35 @@ class AttentionService:
                     source_id=frame_id,
                     state="pending",
                     updated_at=_as_ms(frame.get("updated_at")),
+                )
+            )
+        return items
+
+    def _question_items(self, frame: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """H-80: a question the agent is waiting on the user to answer.
+
+        Read from the in-process question broker (what the open card is
+        waiting on); one card per waiting question.
+        """
+        frame_id = str(frame.get("frame_id") or "")
+        try:
+            from openai4s.questions import question_broker
+
+            waiting = question_broker().pending_events(frame_id)
+        except Exception:  # noqa: BLE001 — an unreadable broker is not a card
+            waiting = []
+        items: list[dict[str, Any]] = []
+        for event in waiting:
+            question_id = str(event.get("question_id") or "")
+            if not question_id:
+                continue
+            items.append(
+                self._card(
+                    frame,
+                    source_kind="question",
+                    source_id=question_id,
+                    state="waiting",
+                    updated_at=_as_ms(event.get("created_at")),
                 )
             )
         return items

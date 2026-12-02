@@ -32,7 +32,7 @@ import {
   sessionsLoading,
   sessionsLoadError,
 } from "../../stores/session";
-import { approvalCopy, approvalPendingFor } from "../messages/approval";
+import { approvalCopy, approvalPendingFor, questionPendingFor } from "../messages/approval";
 import { api, apiErrorText } from "./api";
 import { binds } from "./binds";
 import { paintSessionBranches } from "./branches";
@@ -456,12 +456,14 @@ export function sessionRow(f: SessionLike): HTMLElement {
   // A turn blocked on an approval request is not just "running": the server
   // says so for every session, and this tab knows it for the one on screen.
   const awaiting = !!f.awaiting_approval || (!!f.id && approvalPendingFor.value === f.id);
+  // H-80: or on the user's answer to the agent's question.
+  const asking = !awaiting && (!!f.awaiting_answer || (!!f.id && questionPendingFor.value === f.id));
   const d = el(
     "div",
     "session" +
       (f.id === currentId.value ? " active" : "") +
-      (f.running || awaiting ? " running" : "") +
-      (awaiting ? " awaiting" : ""),
+      (f.running || awaiting || asking ? " running" : "") +
+      (awaiting || asking ? " awaiting" : ""),
   );
   if (f.id) d.dataset.frameId = f.id;
   d.appendChild(el("div", "s-dot"));
@@ -469,6 +471,10 @@ export function sessionRow(f: SessionLike): HTMLElement {
   if (awaiting) {
     const b = el("span", "s-badge run approval", approvalCopy("badge"));
     b.title = approvalCopy("badgeTip");
+    d.appendChild(b);
+  } else if (asking) {
+    const b = el("span", "s-badge run approval question", approvalCopy("question.badge"));
+    b.title = approvalCopy("question.badgeTip");
     d.appendChild(b);
   } else if (f.running) {
     const b = el("span", "s-badge run", t("dash.badge.running"));

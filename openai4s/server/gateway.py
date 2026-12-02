@@ -272,12 +272,14 @@ from openai4s.server.pipeline_wrapup import PipelineWrapup
 # itself now lives together in PlanService.
 from openai4s.server.plans import (
     PlanService,
+    enter_plan_turn,
 )
 from openai4s.server.plans import extract_plan_json as _extract_plan_json
 from openai4s.server.plans import normalize_plan as _normalize_plan
 from openai4s.server.plans import (
     plan_draft_instruction,
     plan_draft_supplement,
+    plan_entry_tools,
     plan_mode_request_text,
 )
 from openai4s.server.plans import public_plan as _plan_public
@@ -2733,14 +2735,21 @@ dump; move one meaningful step at a time.
 
 START INSTANTLY. Your FIRST move of a turn is the first concrete action (a search, \
 a fetch, a code cell) — or simply the answer, if the question is conversational. \
-Do NOT open with a plan: no upfront `host.todo_write`, no prose step list, no \
-"here is my plan first". When the user wants to review a plan before execution they \
-switch on Plan mode: that turn has no tools and its message carries explicit \
-plan-mode instructions, which take precedence over this paragraph for that turn. \
+Do NOT open with a plan of your own accord: no upfront `host.todo_write`, no prose \
+step list, no "here is my plan first". When the user wants to review a plan before \
+execution they either switch on Plan mode (that turn has no tools and its message \
+carries explicit plan-mode instructions, which take precedence over this paragraph \
+for that turn) or ask for it in words ("give me the plan first, run it after I \
+confirm", "先给计划，确认后再执行"): then the native `enter_plan_mode` tool, alone, \
+is the only action of your first reply, and you draft the plan as its result says. \
+The user approves, revises or rejects that plan on the plan card, so never write it \
+as an ordinary answer and wait for them to type "go". \
 Otherwise they chose instant execution, so deliver progress from the very first \
 card. Only for a genuinely long campaign (≳4 distinct stages) may you drop a \
 `host.todo_write` progress tracker — AFTER the work is visibly underway — and \
 keep its statuses current as you go.
+
+[[ask-user]]
 
 THE USER'S OWN CODE. When the user gives you a ```python or ```r cell and asks you \
 to run it, your next reply runs exactly that code, unchanged, as its only action — \
@@ -2972,11 +2981,11 @@ _WEB_NETWORKING_SLOT = "[[web-networking]]"
 def _gateway_prompt_extra(posture: Mapping[str, Any] | None = None) -> str:
     """`_GATEWAY_PROMPT_EXTRA` with its networking paragraph filled in (G-79)."""
 
-    from openai4s.prompts import web_networking_paragraph
+    from openai4s.prompts import ASK_USER_WHEN_BLOCKED, web_networking_paragraph
 
     return _GATEWAY_PROMPT_EXTRA.replace(
         _WEB_NETWORKING_SLOT, web_networking_paragraph(posture), 1
-    )
+    ).replace("[[ask-user]]", ASK_USER_WHEN_BLOCKED, 1)
 
 
 _EXPLORE_PROTOCOL = """\
@@ -4579,6 +4588,21 @@ class SessionRunner:
         # sidebars say "waiting for approval" rather than "running". Every
         # request in the tree is the root's (the broker keys them by root).
         approval = kind in ("await_permission", "permission_resolved")
+        # H-80: a question the agent put to the user blocks the turn the same
+        # way, and the sidebars say "waiting for your answer".
+        question = kind in ("question_request", "question_resolved")
+        if question:
+            frame = self.store.get_frame(root_frame_id) or {}
+            notify = getattr(self.hub, "notify_directory", None)
+            if callable(notify):
+                payload = _session_status_event(
+                    root_frame_id, frame.get("project_id"), "question"
+                )
+                payload["awaiting_answer"] = kind == "question_request" or (
+                    self.question_waiting(root_frame_id)
+                )
+                notify(root_frame_id, frame.get("project_id"), payload)
+            return
         if not approval and kind != "frame_update":
             return
         if not approval and event.get("frame_id") not in (None, root_frame_id):
@@ -4594,6 +4618,27 @@ class SessionRunner:
         if approval:
             payload["awaiting_approval"] = self.approval_waiting(root_frame_id)
         notify(root_frame_id, project_id, payload)
+
+    def _plan_approver_reachable(self, root_frame_id: str) -> bool:
+        """H-73: whether a person can approve a plan this turn would draft."""
+        try:
+            from openai4s.permissions import broker
+
+            return bool(
+                broker().human_reachable(store=self.store, frame_id=root_frame_id)
+            )
+        except Exception:  # noqa: BLE001 - unreadable attendance is no one
+            return False
+
+    @staticmethod
+    def question_waiting(root_frame_id: str) -> bool:
+        """H-80: whether this session's turn waits on the user's answer."""
+        try:
+            from openai4s.questions import question_broker
+
+            return bool(question_broker().is_pending(root_frame_id))
+        except Exception:  # noqa: BLE001 - a status read never fails a request
+            return False
 
     @staticmethod
     def approval_waiting(root_frame_id: str) -> bool:
@@ -13536,9 +13581,10 @@ class SessionRunner:
                 tool_catalog = catalog_factory()
         # G-61: a plan turn offers one tool, `ask_user`, so a design choice
         # that decides the conclusion is asked before the plan is drafted.
-        model_tools = tuple(
+        plan_tools = tuple(
             spec for spec in control_tool_specs() if spec.name == "ask_user"
         )
+        model_tools = plan_tools
         if not st.plan:
             model_tools = (
                 (
@@ -13549,6 +13595,8 @@ class SessionRunner:
                 if tool_catalog is not None
                 else with_finalize_response(control_tool_specs())
             )
+            # H-73: a typed "plan first" enters this same plan turn.
+            model_tools = plan_entry_tools(st, model_tools, plan_tools)
 
         def _llm_quota_gate() -> None:
             self.enforce_llm_quota(st.root_frame_id)
@@ -13635,6 +13683,11 @@ class SessionRunner:
                 explore_mode=st.explore,
                 plan_mode=st.plan,
                 finalize_plan=finalize_plan,
+                enter_plan=lambda: enter_plan_turn(
+                    st,
+                    latest_user_text,
+                    lambda: self._plan_approver_reachable(st.root_frame_id),
+                ),
                 cancelled=st.cancel.is_set,
                 tool_catalog=tool_catalog,
                 wrapup_check=wrapup.check,
@@ -19281,6 +19334,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             # the sidebar says so rather than "running".
                             fj["awaiting_approval"] = bool(
                                 fj["running"] and runner.approval_waiting(f["frame_id"])
+                            )
+                            # H-80: and one blocked on a question to the user.
+                            fj["awaiting_answer"] = bool(
+                                fj["running"] and runner.question_waiting(f["frame_id"])
                             )
                             fj["kernel_alive"] = runner.kernel_alive(f["frame_id"])
                             fj["_cursor"] = (

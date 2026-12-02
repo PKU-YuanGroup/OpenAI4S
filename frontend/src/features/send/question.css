@@ -22,6 +22,19 @@
 .q-own:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .q-nav{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .q-nav button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* H-81: the card fits the window. Its height is bounded by the viewport; the
+   question and its options scroll inside .q-body while the head and the
+   Back / Skip / Next row stay in view. An option's details stay folded.
+   340px leaves room for the top bar, the status line under the card and the
+   composer, so the whole card shows in the conversation (560px at 900px). */
+.q-card{max-height:clamp(280px,calc(100vh - 340px),640px)}
+.q-head,.q-nav{flex:none}
+.q-body{display:flex;flex-direction:column;gap:10px;flex:1 1 auto;min-height:0;min-width:0;overflow-y:auto;overscroll-behavior:contain;margin:0 -4px;padding:0 4px 2px}
+.q-meta{display:flex;align-items:baseline;gap:10px}
+.q-more{padding:0;border:0;background:none;color:var(--accent);font:inherit;font-size:12px;cursor:pointer}
+.q-more:hover{text-decoration:underline}
+.q-more:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.q-option-d.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;line-clamp:1;overflow:hidden}
 .q-wrap.settled{padding:6px 2px}
 .q-settled{font-size:12.5px;color:var(--text-300)}
 /* the answered receipt on the question's step card */

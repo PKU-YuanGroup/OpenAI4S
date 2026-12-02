@@ -4210,7 +4210,7 @@ class HostDispatcher:
 
     # --- questions to the user (G-61) ----------------------------
     def _m_ask_user(self, spec: dict) -> Any:
-        from openai4s.host.questions import QuestionService
+        from openai4s.host.questions import QuestionService, mark_frame_waiting
         from openai4s.permissions import broker
 
         return QuestionService(
@@ -4220,6 +4220,8 @@ class HostDispatcher:
             delegated=lambda: self._child_execution_policy is not None,
             # Bound only around a kernel worker's Host call (kernel/manager).
             in_cell=lambda: hasattr(self._bash_generation_local, "generation"),
+            # H-80: the frame says it waits on the user while the card is open.
+            mark_waiting=lambda root, on: mark_frame_waiting(self.store, root, on),
         ).ask(spec)
 
     # --- delegation + steering -----------------------------------

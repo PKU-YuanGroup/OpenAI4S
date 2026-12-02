@@ -749,7 +749,7 @@ function runningNotice(): HTMLElement {
  */
 export function waitingFrameIds(attention: ReadonlySet<string>, running: readonly SessionLike[]): Set<string> {
   const ids = new Set(attention);
-  for (const f of running) if (f.id && f.awaiting_approval) ids.add(f.id);
+  for (const f of running) if (f.id && (f.awaiting_approval || f.awaiting_answer)) ids.add(f.id);
   return ids;
 }
 
@@ -791,7 +791,9 @@ export function renderDashRunning(frames: SessionLike[]): void {
   running.forEach((f) => {
     // Waiting for approval with no "Needs attention" card (that stream reads
     // only the newest sessions): the card says so, as the sidebar row does.
-    const awaiting = !!f.awaiting_approval;
+    const awaiting = !!f.awaiting_approval || !!f.awaiting_answer;
+    // H-80: the words follow what the turn waits on.
+    const waitKey = f.awaiting_approval ? "" : "question.";
     const card = el("div", "run-card");
     const body = el("div", "run-body");
     const runTitle = el("div", "run-title", f.name || f.task_summary || t("session.untitled"));
@@ -807,11 +809,11 @@ export function renderDashRunning(frames: SessionLike[]): void {
     const foot = el("div", "run-foot");
     const badge = el("span", awaiting ? "run-badge approval" : "run-badge");
     badge.appendChild(el("span", "run-dot"));
-    badge.appendChild(el("span", null, awaiting ? approvalCopy("badge") : t("dash.badge.running")));
+    badge.appendChild(el("span", null, awaiting ? approvalCopy(waitKey + "badge") : t("dash.badge.running")));
     foot.appendChild(badge);
     if (!awaiting) foot.appendChild(el("span", "run-when", t("dash.running.activeNow")));
     card.appendChild(foot);
-    card.title = awaiting ? approvalCopy("badgeTip") : t("session.badge.runningTip");
+    card.title = awaiting ? approvalCopy(waitKey + "badgeTip") : t("session.badge.runningTip");
     const open = () => {
       if (f.id) void binds.openConversation(f.id, f.project_id);
     };

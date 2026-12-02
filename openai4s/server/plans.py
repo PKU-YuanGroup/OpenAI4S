@@ -21,6 +21,7 @@ from openai4s.host.progress import SETTLED_STEP_STATUSES
 from openai4s.server import message_origin
 from openai4s.server.completions import response_language
 from openai4s.store import Store
+from openai4s.tools import ToolSpec
 
 EventSink = Callable[[dict[str, Any]], None]
 EmitterFactory = Callable[[str], EventSink]
@@ -48,6 +49,8 @@ PLAN_DRAFT_INSTRUCTIONS = {
         '{"title":"Plan title","rationale":"One-sentence rationale",'
         '"confidence":"high|medium|low","scope_and_risks":"What the plan '
         'covers and does not, and what limits its conclusions",'
+        '"risks":["One risk per item"],"decisions":["One choice the user '
+        'still has to make per item"],'
         '"steps":[{"id":"s1","title":"Step '
         'title","detail":"What this step does","deliverables":'
         '["intermediate-table.csv","figure.png"]}]}\n'
@@ -64,6 +67,7 @@ PLAN_DRAFT_INSTRUCTIONS = {
         "2) 紧接着一个 ```json 代码块，严格使用如下结构：\n"
         '{"title":"计划标题","rationale":"一句话理由","confidence":'
         '"high|medium|low","scope_and_risks":"计划覆盖什么、不覆盖什么，以及限制结论的因素",'
+        '"risks":["每项一条风险"],"decisions":["每项一个仍需用户拍板的取舍"],'
         '"steps":[{"id":"s1","title":"步骤标题","detail":'
         '"这一步做什么","deliverables":["中间结果.csv","图.png"]}]}\n'
         "每个步骤要有唯一 id、清晰标题、简要说明，以及该步预期产出的结果文件名列表；"
@@ -90,7 +94,11 @@ PLAN_DRAFT_SUPPLEMENT = {
         "the conclusion and the request does not settle it, call ask_user "
         "(up to 4 questions, 2-4 options each, at most one recommended) -- it "
         "is the one tool you may call while planning; otherwise draft "
-        "directly and state the choice you made."
+        "directly and state the choice you made. Keep scope_and_risks to "
+        "what the plan covers and does not; list each risk as one item of a "
+        '"risks" array and each choice the user still has to make (before or '
+        'while it runs) as one item of a "decisions" array, one short '
+        "sentence per item."
     ),
     "zh": (
         '另外在 JSON 中加入 "scope_and_risks" 字符串：说明计划覆盖什么、不覆盖什么，'
@@ -100,7 +108,9 @@ PLAN_DRAFT_SUPPLEMENT = {
         "它只标明哪些步骤一起委派，不改变计划的执行方式。"
         "起草之前：如果某个设计选择会改变结论、而请求里没有说定，就调用 ask_user"
         "（最多 4 个问题，每题 2–4 个选项，至多一个推荐项）——这是计划阶段唯一可以"
-        "调用的工具；否则直接起草，并写明你做的选择。"
+        "调用的工具；否则直接起草，并写明你做的选择。scope_and_risks 只写计划覆盖什么、"
+        '不覆盖什么；每条风险作为 "risks" 数组的一项，每个仍需用户拍板的取舍（执行前或执行中）'
+        '作为 "decisions" 数组的一项，每项一句话。'
     ),
 }
 
@@ -164,6 +174,86 @@ def plan_draft_instruction(user_text: str) -> str | None:
     if carries_plan_mode_prompt(user_text):
         return None
     return PLAN_DRAFT_INSTRUCTIONS[response_language(user_text)]
+
+
+#: H-73: the tool a turn calls to become a plan turn. A typed "give me the
+#: plan first, run it after I confirm" never reached the plan card: plan mode
+#: was only the request's `plan` flag, and the model wrote the plan as an
+#: ordinary answer the user had to approve by typing "go".
+ENTER_PLAN_MODE_NAME = "enter_plan_mode"
+
+#: What the call returns ahead of the draft instruction, by language.
+PLAN_ENTRY_NOTE = {
+    "en": (
+        "Plan mode is on for the rest of this turn. Your next reply is the "
+        "plan; it goes to a plan card the user approves, revises or rejects, "
+        "and nothing runs until they approve it."
+    ),
+    "zh": (
+        "本回合余下部分已进入计划模式。你的下一条回复就是计划；它会出现在计划卡上，"
+        "由用户批准、修改或放弃，用户批准之前什么都不会执行。"
+    ),
+}
+
+
+def enter_plan_mode_tool_spec() -> ToolSpec:
+    """The declaration a non-plan Web turn offers beside its tools."""
+    return ToolSpec(
+        name=ENTER_PLAN_MODE_NAME,
+        description=(
+            "Turn this turn into a plan turn. Call it, alone, as the only "
+            "action of your first reply when the user asks to see a plan "
+            "before you execute anything (for example 'give me the plan "
+            "first, run it after I confirm' or '先给计划，确认后再执行'). Its "
+            "result tells you the format to draft the plan in; the user then "
+            "approves, revises or rejects it on the plan card. Do not call "
+            "it for a request that wants the work done now."
+        ),
+        input_schema={"type": "object", "properties": {}},
+    )
+
+
+def plan_entry_result(user_text: str) -> str:
+    """What an accepted `enter_plan_mode` call returns to the model."""
+    instruction = plan_draft_instruction(user_text) or plan_draft_supplement(user_text)
+    return PLAN_ENTRY_NOTE[response_language(user_text)] + "\n\n" + instruction
+
+
+def enter_plan_turn(
+    session: Any, user_text: str, reachable: Callable[[], bool]
+) -> str | None:
+    """Switch a running Web turn into plan mode; the call's result, or None.
+
+    Refused (None) for a turn that is already a plan turn or an explore turn
+    (the user is away by definition), and when nobody can approve a plan
+    right now -- no UI attached, or an Auto Mode run owns the conversation --
+    so an unattended run carries on instead of ending on a draft.
+    """
+    if session.plan or getattr(session, "explore", False):
+        return None
+    if not reachable():
+        return None
+    session.plan = True
+    session.plan_captured = False
+    return plan_entry_result(user_text)
+
+
+def plan_entry_tools(session: Any, tools: Any, plan_tools: tuple) -> Any:
+    """A non-plan turn's tool offer, plus `enter_plan_mode` (H-73).
+
+    Read per model call: once the turn has entered plan mode it offers what
+    a plan turn offers (``plan_tools``), as the Plan-first switch does.
+    """
+    if session.plan or getattr(session, "explore", False):
+        return tools
+
+    def offer(messages: Any) -> tuple:
+        if session.plan:
+            return plan_tools
+        base = tools(messages) if callable(tools) else tools
+        return (*base, enter_plan_mode_tool_spec())
+
+    return offer
 
 
 class MessageRunner(Protocol):
@@ -297,6 +387,9 @@ class PlanService:
             }
             if plan.get("scope_and_risks"):
                 document["scope_and_risks"] = plan["scope_and_risks"]
+            for key in ("risks", "decisions"):
+                if plan.get(key):
+                    document[key] = plan[key]
             document["steps"] = plan["steps"]
             body = json.dumps(
                 document,
@@ -542,6 +635,15 @@ class PlanService:
             steps_text += (
                 f"\n\n范围与风险：{scope}" if zh else f"\n\nScope and risks: {scope}"
             )
+        # H-83: the listed risks and the decisions the plan left to the user.
+        for key, zh_head, en_head in (
+            ("risks", "风险", "Risks"),
+            ("decisions", "需要我决定的事", "Decisions left to me"),
+        ):
+            points = plan_list(plan, key)
+            if points:
+                head = f"{zh_head}：" if zh else f"{en_head}:"
+                steps_text += "\n\n" + head + "\n" + "\n".join(f"- {p}" for p in points)
         if not zh:
             return (
                 f'Plan "{plan.get("title", "")}" is approved; start executing it '
@@ -1204,7 +1306,8 @@ def normalize_plan(
         "risks",
         "feasibility",
     ):
-        if raw.get(key):
+        # H-83: a "risks" list is the risks list below, not the scope text.
+        if raw.get(key) and not (key == "risks" and isinstance(raw[key], list)):
             scope = raw.get(key)
             break
     if isinstance(scope, (list, tuple)):
@@ -1214,7 +1317,19 @@ def normalize_plan(
     elif isinstance(scope, dict):
         scope = "\n".join(f"{k}: {v}" for k, v in scope.items() if v)
     scope_text = str(scope or "").strip()[:SCOPE_LIMIT]
+    # H-83: risks and the choices left to the user, one point per item.
+    lists = {
+        key: plan_points(next((raw.get(k) for k in keys if raw.get(k)), None))
+        for key, keys in (
+            ("risks", ("risks",)),
+            ("decisions", ("decisions", "decisions_needed", "user_decisions")),
+        )
+    }
+    if isinstance(raw.get("risks"), str) and scope_text == raw["risks"].strip():
+        # "risks" was the only scope text and became it; not listed twice.
+        lists["risks"] = []
     return {
+        **lists,
         "title": (
             str(raw.get("title") or "").strip()
             or (task_hint[:80] if task_hint else "")
@@ -1238,10 +1353,51 @@ SCOPE_LIMIT = 4000
 PLAN_META_KEY = "_plan"
 
 
+#: H-83: at most this many risks / decisions, each at most POINT_LIMIT chars.
+POINTS_MAX = 12
+POINT_LIMIT = 400
+_POINT_BULLET_RE = re.compile(r"^\s*(?:[-*•·]|\(?\d{1,2}[.)、]|[①-⑩])\s*")
+
+
+def plan_points(value: Any) -> list[str]:
+    """A list of short points from a list or a bulleted/one-per-line string."""
+    if isinstance(value, str):
+        items: list[Any] = value.splitlines()
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return []
+    points = []
+    for item in items:
+        if isinstance(item, dict):
+            item = item.get("text") or item.get("title") or item.get("risk") or ""
+        text = _POINT_BULLET_RE.sub("", str(item or "")).strip()
+        if text:
+            points.append(text[:POINT_LIMIT])
+    return points[:POINTS_MAX]
+
+
 def plan_meta_status(plan: dict[str, Any]) -> dict[str, Any]:
     """The `step_status` a freshly drafted plan starts with."""
+    meta: dict[str, Any] = {}
     scope = str(plan.get("scope_and_risks") or "").strip()
-    return {PLAN_META_KEY: {"scope_and_risks": scope}} if scope else {}
+    if scope:
+        meta["scope_and_risks"] = scope
+    for key in ("risks", "decisions"):
+        if plan.get(key):
+            meta[key] = list(plan[key])
+    return {PLAN_META_KEY: meta} if meta else {}
+
+
+def plan_list(plan: dict[str, Any] | None, key: str) -> list[str]:
+    """H-83: a stored or normalized plan's ``risks`` / ``decisions`` list."""
+    if not plan:
+        return []
+    direct = plan.get(key)
+    if isinstance(direct, list):
+        return plan_points(direct)
+    meta = (plan.get("step_status") or {}).get(PLAN_META_KEY)
+    return plan_points(meta.get(key)) if isinstance(meta, dict) else []
 
 
 def plan_scope(plan: dict[str, Any] | None) -> str:
@@ -1277,6 +1433,9 @@ def public_plan(plan: dict[str, Any] | None) -> dict[str, Any] | None:
         "confidence": plan.get("confidence"),
         # G-66: what the plan covers and what limits its conclusions.
         "scope_and_risks": plan_scope(plan) or None,
+        # H-83: one point per risk, and the choices left to the user.
+        "risks": plan_list(plan, "risks"),
+        "decisions": plan_list(plan, "decisions"),
         "steps": steps,
         "status": plan.get("status"),
         "artifact_id": plan.get("artifact_id"),

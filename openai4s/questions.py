@@ -26,6 +26,8 @@ from typing import Any, Callable
 #: approval backstop's length: a person who walked away does not strand the
 #: turn.
 DEFAULT_TIMEOUT = 900.0
+#: H-80: how long before the timeout the open card is reminded about, once.
+REMIND_BEFORE = 120.0
 _POLL = 0.5
 
 #: Answer statuses, per question and for the whole call.
@@ -56,12 +58,15 @@ class QuestionBroker:
         emit: Callable[[dict[str, Any]], Any],
         cancel_event: threading.Event | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        remind_before: float = REMIND_BEFORE,
     ) -> tuple[str, list[dict[str, Any]] | None]:
         """Publish ``questions`` and wait; ``(how it ended, answers or None)``.
 
         ``how it ended`` is ``answered``, ``cancelled`` or ``timed_out``. The
         waiting entry is removed on every exit, and a ``question_resolved``
-        event tells every open tab the card is settled.
+        event tells every open tab the card is settled. H-80: once, when
+        ``remind_before`` seconds are left (and the wait is longer than
+        that), a ``question_reminder`` event says the agent will decide soon.
         """
         question_id = "q-" + uuid.uuid4().hex[:12]
         payload = {
@@ -81,12 +86,27 @@ class QuestionBroker:
             except Exception:  # noqa: BLE001 - a reconnect re-reads the payload
                 pass
             deadline = time.monotonic() + max(0.0, float(timeout))
+            remind = float(remind_before) > 0 and float(timeout) > float(remind_before)
             while not waiting.event.wait(_POLL):
                 if cancel_event is not None and cancel_event.is_set():
                     outcome = "cancelled"
                     break
-                if time.monotonic() >= deadline:
+                left = deadline - time.monotonic()
+                if left <= 0:
                     break
+                if remind and left <= float(remind_before):
+                    remind = False
+                    try:
+                        emit(
+                            {
+                                "type": "question_reminder",
+                                "frame_id": root_frame_id,
+                                "question_id": question_id,
+                                "seconds_left": int(left),
+                            }
+                        )
+                    except Exception:  # noqa: BLE001 - a reminder is best effort
+                        pass
             else:
                 outcome = ANSWERED
             if waiting.answers is not None:
@@ -160,6 +180,7 @@ __all__ = [
     "AGENT_DECIDES",
     "ANSWERED",
     "DEFAULT_TIMEOUT",
+    "REMIND_BEFORE",
     "QuestionBroker",
     "question_broker",
 ]
