@@ -45,6 +45,17 @@ describe("a memory row shows its whole wording (R1-UIA-2)", () => {
   });
 });
 
+describe("a Chinese memory label ends with the full-width colon (R1-UIA-6)", () => {
+  // "已记下，待你确认:" -- the label's colon is drawn by CSS and was ASCII in
+  // both languages. The fake DOM draws no pseudo-elements, so this pins the rule.
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "memoryNote.css"), "utf8");
+
+  it("is '：' under <html lang=zh> and ':' otherwise", () => {
+    expect(css).toMatch(/(^|\})\s*\.mem-note-what::after\{content:":"\}/);
+    expect(css).toMatch(/html:lang\(zh\) \.mem-note-what::after\{content:"："\}/);
+  });
+});
+
 describe("a settled row speaks the language it is drawn in (R1-UIA-4)", () => {
   // The page remembers how a row ended so a repaint does not offer Undo again.
   // It remembered the words, not what they meant: undo in English, switch to

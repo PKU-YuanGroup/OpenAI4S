@@ -3,6 +3,8 @@
 .mem-note-row{display:flex;align-items:baseline;gap:6px;min-width:0;flex-wrap:wrap}
 .mem-note-what{flex:none;color:var(--text-300)}
 .mem-note-what::after{content:":"}
+/* R1-UIA-6: Chinese takes the full-width colon (the runtime sets <html lang="zh">). */
+html:lang(zh) .mem-note-what::after{content:"："}
 /* R1-UIA-2: the whole wording, wrapped: a proposal is kept or dismissed as read, and a phone has no tooltip. */
 .mem-note-text{flex:1 1 12em;min-width:0;overflow-wrap:anywhere;color:var(--text-200)}
 /* R1-UIA-2: on a phone the label takes its own line, so the wording and its Keep / Dismiss (or Undo) share the next one; otherwise Dismiss fell under the row alone. */
