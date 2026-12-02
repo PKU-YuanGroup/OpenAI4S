@@ -19,6 +19,7 @@ from typing import Any, Callable, Mapping, MutableMapping, Protocol
 from openai4s.endpoint_identity import normalize_endpoint
 from openai4s.server.review_reader import ReviewReader, review_tool_budget
 from openai4s.server.review_refs import attach_refs
+from openai4s.storage.branch_projection import project_branch_records
 
 #: How long one Reviewer request may wait for the provider, never more than the
 #: session's own limit. It was 45 s while a review was something a person asked
@@ -146,6 +147,50 @@ def _local_workspace(state: Any) -> Path | None:
         if value and Path(value).is_dir():
             return Path(value)
     return None
+
+
+def _turn_cells(
+    store: Any, root_frame_id: str, branch_id: Any, cell_count_before: Any
+) -> tuple[list[dict], Callable[[Mapping[str, Any]], bool]]:
+    """R1-REV-3: the Cells of ``branch_id`` (its inherited prefix included),
+    and which of them ran in this turn.
+
+    ``list_cells(root)`` is every Cell logged under the session: a sibling
+    branch's and the ones a revert abandoned too, which the Reviewer then
+    took for this conversation's earlier turns. The turn's own Cells are
+    still the ones logged after ``cell_count_before`` (a count over every
+    branch), matched by id.
+    """
+
+    everything = list(store.list_cells(root_frame_id))
+    boundary = max(0, min(int(cell_count_before or 0), len(everything)))
+    if not branch_id:
+        return everything, lambda cell: _position(everything, cell) >= boundary
+    try:
+        cells = project_branch_records(
+            store,
+            root_frame_id,
+            str(branch_id),
+            list_local=lambda selected: store.list_cells(
+                root_frame_id, branch_id=selected
+            ),
+            record_position=lambda cell: int(
+                cell.get("state_revision") or cell.get("cell_index") or 0
+            ),
+            cursor_key="cell_cursor",
+        )
+    except Exception:  # noqa: BLE001 - an unreadable history keeps the old view
+        return everything, lambda cell: _position(everything, cell) >= boundary
+    recent = {
+        str(cell.get("producing_cell_id"))
+        for cell in everything[boundary:]
+        if cell.get("producing_cell_id")
+    }
+    return list(cells), lambda cell: str(cell.get("producing_cell_id")) in recent
+
+
+def _position(cells: list[dict], cell: Mapping[str, Any]) -> int:
+    return next((i for i, item in enumerate(cells) if item is cell), len(cells))
 
 
 def _destination(config: Any) -> tuple[str, str]:
@@ -595,14 +640,19 @@ class ReviewService:
             # reviewer blind to the 17 Cells the answer summarized, and it
             # reported their results as having no execution evidence.
             # The packet builder bounds what reaches the model.
-            cells = self.store.list_cells(root_frame_id)
-            boundary = max(0, min(int(cell_count_before or 0), len(cells)))
+            # R1-REV-3: of the branch this turn ran on, not every branch.
+            cells, this_turn = _turn_cells(
+                self.store,
+                root_frame_id,
+                getattr(state, "branch_id", None),
+                cell_count_before,
+            )
             execution = []
-            for position, cell in enumerate(cells):
+            for cell in cells:
                 execution.append(
                     {
                         "cell_index": cell.get("cell_index"),
-                        "turn": "this" if position >= boundary else "earlier",
+                        "turn": "this" if this_turn(cell) else "earlier",
                         # H-8: the measured duration, seconds (None if unknown).
                         "wall_s": cell.get("wall_s"),
                         "source": str(cell.get("code") or ""),
