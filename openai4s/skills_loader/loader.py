@@ -22,6 +22,7 @@ determines whether a skill is writable.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -512,6 +513,21 @@ class Skill:
             f"# '{mod}' isn't a valid identifier; import * won't work"
         )
 
+    def helper_signatures(self) -> list[str]:
+        """The sidecar's public callables as written: ``name(args) -- what it does``.
+
+        R2-4: read from the source and never by importing it (the daemon does
+        not run a Skill's code). A model told only that helpers exist guesses
+        their arguments and return types, one failed Cell at a time.
+        """
+        if not self.has_kernel:
+            return []
+        try:
+            tree = ast.parse((self.root / "kernel.py").read_text("utf-8"))
+        except (OSError, SyntaxError, ValueError):
+            return []  # `sidecar_gate` is what reports a sidecar that is broken
+        return _helper_signatures(tree)
+
     def summary_line(self) -> str:
         return f"- {self.name}: {self.description or '(no description)'}"
 
@@ -561,6 +577,67 @@ class Skill:
                 "loaded": False,
             },
         }
+
+
+#: R2-4: how many helpers one sidecar lists, and how long one line may be.
+_HELPER_LIMIT = 200
+_HELPER_LINE_CHARS = 240
+
+
+def _exported_names(tree: ast.Module) -> set[str] | None:
+    """A literal ``__all__``, which is what ``import *`` binds; else None."""
+
+    exported = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        ):
+            try:
+                exported = {str(item) for item in ast.literal_eval(node.value)}
+            except (ValueError, TypeError, SyntaxError):
+                exported = None
+    return exported
+
+
+def _class_arguments(node: ast.ClassDef) -> str:
+    """What a class is called with: its ``__init__``, else its annotated fields."""
+
+    for item in node.body:
+        if isinstance(item, ast.FunctionDef) and item.name == "__init__":
+            return re.sub(r"^self(?:,\s*)?", "", ast.unparse(item.args))
+    return ", ".join(
+        ast.unparse(item)
+        for item in node.body
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+    )
+
+
+def _helper_signatures(tree: ast.Module) -> list[str]:
+    exported = _exported_names(tree)
+    lines: list[str] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            line = f"{node.name}({ast.unparse(node.args)})"
+            if node.returns is not None:
+                line += f" -> {ast.unparse(node.returns)}"
+        elif isinstance(node, ast.ClassDef):
+            line = f"{node.name}({_class_arguments(node)})"
+        else:
+            continue
+        if node.name.startswith("_"):
+            continue
+        if exported is not None and node.name not in exported:
+            continue
+        summary = (ast.get_docstring(node) or "").strip().split("\n", 1)[0].strip()
+        if summary:
+            line += f" -- {summary}"
+        if len(line) > _HELPER_LINE_CHARS:
+            line = line[: _HELPER_LINE_CHARS - 2].rstrip() + " …"
+        lines.append(line)
+        if len(lines) >= _HELPER_LIMIT:
+            break
+    return lines
 
 
 #: A collection declares itself with this file at its own root.

@@ -175,6 +175,12 @@ class SkillService:
         import_hint = getattr(skill, "import_hint", None)
         if isinstance(import_hint, str) and import_hint:
             payload["import"] = import_hint
+            # R2-4: and how each helper is called, so its arguments and
+            # return type are read rather than guessed a failed Cell at a time.
+            signatures = getattr(skill, "helper_signatures", None)
+            helpers = signatures() if callable(signatures) else []
+            if helpers:
+                payload["helpers"] = helpers
         if network is not None:
             payload["capabilities"] = network.public_dict()
             payload["network_manifest_digest"] = network.digest
