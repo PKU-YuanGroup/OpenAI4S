@@ -494,9 +494,13 @@ standing rules and Guardian review, in the session whose kernel asked
 ([`security/egress_ask.py`](../openai4s/security/egress_ask.py)). The card
 carries the host and fixed text only, never a path, header or body the Cell
 wrote, so a Cell cannot address whoever reviews it. Connections waiting on the
-same host in the same session share one card, and a person's (or the
-Guardian's) answer is remembered for that session until the daemon stops, so a
-later connection needs no second card; a timeout, a stopped turn or an
+same host in the same session share one card. A refusal by a person (or the
+Guardian) is remembered for that session until the daemon stops, so a later
+connection is refused without a second card. An approval is kept as wide as it
+was given (R1-NET-1): "once" covers the Cell that asked, whose other
+connections to that host need no second card, and the next Cell asks again; a
+wider scope is the standing rule in Settings → Permissions, consulted on every
+ask, so removing it takes effect at once. A timeout, a stopped turn or an
 unattended refusal is not remembered, and the answer never widens the
 process-wide allowlist (`request_network_access` still does that, and is
 checked first). An unattended run is refused at once under

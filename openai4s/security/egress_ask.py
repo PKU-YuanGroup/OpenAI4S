@@ -18,9 +18,13 @@ What it keeps true:
   carries the host and fixed text only -- no path, header or body a Cell
   wrote -- so a Cell cannot speak to whoever reviews it.
 * **One card per host per session.** Connections that wait for the same
-  ``(session, host)`` share one request. A person's or the Guardian's answer
-  is remembered for that session until the daemon stops, so a later
-  connection is decided without another card. A timeout, a stopped turn, a
+  ``(session, host)`` share one request. A refusal by a person or the
+  Guardian is remembered for that session until the daemon stops, so a later
+  connection is refused without another card. An approval is kept only as
+  wide as it was given (R1-NET-1): "once" covers the Cell that asked, so its
+  other connections to that host need no second card and the next Cell asks
+  again; a wider scope is the standing rule the broker consults on every ask,
+  so removing the rule in Settings takes effect. A timeout, a stopped turn, a
   withdrawn request or an unattended refusal is not an answer and is not
   remembered. The answer never widens the process-wide allowlist; an approved
   ``request_network_access`` still does that, and is checked first.
@@ -93,6 +97,8 @@ class AskOutcome:
     detail: str
     message: str = ""
     remember: bool = False
+    #: R1-NET-1: remembered for the Cell that asked only (an approval "once").
+    cell_only: bool = False
 
 
 Asker = Callable[..., AskOutcome]
@@ -174,7 +180,11 @@ def classify(gate: dict, store: Any, abandon: threading.Event) -> AskOutcome:
         "guardian_structural",
     }
     if allowed:
-        return AskOutcome(True, "approved", message, remember=answered)
+        # R1-NET-1: "once" is the card's "Only this call. Nothing is saved.",
+        # kept for the asking Cell; a wider scope is a standing rule the broker
+        # reads on every later ask, so the proxy keeps nothing of its own.
+        once = answered and str(row.get("scope") or "once") == "once"
+        return AskOutcome(True, "approved", message, remember=once, cell_only=once)
     if abandon.is_set() and state in {"", "cancelled"}:
         return AskOutcome(False, "withdrawn", message)
     if state == "timed_out":
@@ -229,7 +239,9 @@ class EgressAsks:
         self.poll = float(poll)
         self._lock = threading.Lock()
         self._cards: dict[tuple[str, str], _Card] = {}
-        self._answers: OrderedDict[tuple[str, str], AskOutcome] = OrderedDict()
+        #: ``(session, host)`` for a refusal, ``(session, host, cell)`` for an
+        #: approval given once (R1-NET-1).
+        self._answers: OrderedDict[tuple[str, ...], AskOutcome] = OrderedDict()
         self._held = 0
         self._held_by: dict[str, int] = {}
 
@@ -257,9 +269,13 @@ class EgressAsks:
         key = (root_frame(context.store, context.frame_id), host)
         start = False
         with self._lock:
-            known = self._answers.get(key)
+            slot: tuple[str, ...] = key
+            known = self._answers.get(slot)
+            if known is None and context.cell_id:
+                slot = (*key, str(context.cell_id))
+                known = self._answers.get(slot)
             if known is not None:
-                self._answers.move_to_end(key)
+                self._answers.move_to_end(slot)
                 return AskOutcome(known.allowed, known.detail, known.message)
             if (
                 self._held >= self.max_held
@@ -331,15 +347,24 @@ class EgressAsks:
                 outcome = AskOutcome(False, "refused", "the approval failed closed")
         except Exception:  # noqa: BLE001 - an approval that broke never allows
             outcome = AskOutcome(False, "refused", "the approval failed closed")
-        self._settle(key, card, outcome)
+        remember_as: tuple[str, ...] | None = key if outcome.remember else None
+        if outcome.remember and outcome.cell_only:
+            remember_as = (*key, str(context.cell_id)) if context.cell_id else None
+        self._settle(key, card, outcome, remember_as)
 
-    def _settle(self, key: tuple[str, str], card: _Card, outcome: AskOutcome) -> None:
+    def _settle(
+        self,
+        key: tuple[str, str],
+        card: _Card,
+        outcome: AskOutcome,
+        remember_as: tuple[str, ...] | None = None,
+    ) -> None:
         with self._lock:
             if self._cards.get(key) is card:
                 del self._cards[key]
-            if outcome.remember:
-                self._answers[key] = outcome
-                self._answers.move_to_end(key)
+            if remember_as is not None:
+                self._answers[remember_as] = outcome
+                self._answers.move_to_end(remember_as)
                 while len(self._answers) > _MAX_REMEMBERED:
                     self._answers.popitem(last=False)
         card.outcome = outcome
