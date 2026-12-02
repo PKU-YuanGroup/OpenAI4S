@@ -898,16 +898,23 @@ _BYTE_RANGE = re.compile(r"bytes\s*=\s*(\d{0,19})\s*-\s*(\d{0,19})", re.I | re.A
 _UNSATISFIABLE = (-1, -1)
 
 
-def _byte_range(headers: Any, size: int) -> tuple[int, int] | None:
+def _byte_range(
+    headers: Any, size: int, *, etag: str | None = None
+) -> tuple[int, int] | None:
     """The one byte range a request asks of a ``size``-byte body (R1-ART-12).
 
-    None serves the whole body: no ``Range``, an ``If-Range`` (no validator
-    here can confirm it), several ranges, another unit, a malformed one.
-    ``_UNSATISFIABLE`` is a range wholly past the end.
+    None serves the whole body: no ``Range``, an ``If-Range`` that is not
+    exactly ``etag`` (R1-ART-22: the strong validator of an exact version's
+    verified bytes; a body without one cannot confirm any ``If-Range``),
+    several ranges, another unit, a malformed one. ``_UNSATISFIABLE`` is a
+    range wholly past the end.
     """
 
     header = (headers.get("Range") if headers is not None else None) or ""
-    if not header or headers.get("If-Range"):
+    if not header:
+        return None
+    validator = headers.get("If-Range")
+    if validator and (etag is None or str(validator).strip() != etag):
         return None
     match = _BYTE_RANGE.fullmatch(header.strip())
     if match is None or match.group(1) == match.group(2) == "":
@@ -17973,15 +17980,28 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             size: int,
             body: bytes | None = None,
             source: Any = None,
+            etag: str | None = None,
         ) -> None:
             """Artifact bytes, whole or one ``Range`` of them (R1-ART-12).
 
             ``body`` is held in memory, else ``source`` is a seekable handle
             of ``size`` bytes (closed here). The caller has already run the
             team and byte guards; only the requested window is read.
+            R1-ART-22: ``etag`` is a strong validator of exactly these bytes
+            (an exact version's verified hash); with it a matching
+            ``If-None-Match`` is answered 304 and a matching ``If-Range``
+            keeps its ``Range``.
             """
             extra = {**extra, "Accept-Ranges": "bytes"}
-            window = _byte_range(getattr(self, "headers", None), size)
+            headers = getattr(self, "headers", None)
+            if etag is not None:
+                extra["ETag"] = etag
+                if _if_none_match(headers, etag):
+                    if source is not None:
+                        source.close()
+                    self._send(304, b"", ctype, extra, security)
+                    return
+            window = _byte_range(headers, size, etag=etag)
             if window == _UNSATISFIABLE:
                 if source is not None:
                     source.close()
@@ -18240,6 +18260,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         )
                     }
                     # R1-ART-12: one Range is answered from the verified copy.
+                    # R1-ART-22: its hash, just verified, is a strong ETag.
                     self._send_ranged(
                         ctype,
                         disposition,
@@ -18247,6 +18268,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         size=snapshot.size,
                         body=snapshot.body,
                         source=snapshot.stream,
+                        etag=f'"sha256-{snapshot.sha256}"',
                     )
                 return
             path = store.resolve_artifact_path(decoded_ident)
