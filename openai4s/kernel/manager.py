@@ -1028,12 +1028,27 @@ class Kernel:
         else:
             spec["executionCellId"] = self.UNATTRIBUTED_EXECUTION_CELL
 
+    def _respond(self, frame: dict) -> None:
+        """Send one ``host_response``; a worker that died meanwhile is not an error here.
+
+        The host can spend minutes on a call (a sub-agent, a model call, a
+        wait). A worker killed in that time has closed its end of the pipe, and
+        writing the answer raised ``BrokenPipeError`` out of ``execute``, so the
+        Cell failed as an internal error instead of a kernel death (H-1). The
+        reader's next read sees the end of the stream and raises
+        ``KernelWorkerExited`` with the exit status, as for any other death.
+        """
+        try:
+            self._send(frame)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
     def _service_host_call(self, frame: dict) -> None:
         call_id = frame.get("id")
         method = frame.get("method", "")
         args = frame.get("args", [])
         if self.dispatcher is None:
-            self._send(
+            self._respond(
                 {
                     "type": "host_response",
                     "id": call_id,
@@ -1083,13 +1098,13 @@ class Kernel:
             # soft-fail contract: a single-key {"error": msg} return is a
             # soft failure the worker must raise, not a normal result.
             if isinstance(data, dict) and set(data.keys()) == {"error"}:
-                self._send(
+                self._respond(
                     {"type": "host_response", "id": call_id, "error": data["error"]}
                 )
             else:
-                self._send({"type": "host_response", "id": call_id, "data": data})
+                self._respond({"type": "host_response", "id": call_id, "data": data})
         except Exception as e:  # noqa: BLE001
-            self._send({"type": "host_response", "id": call_id, "error": str(e)})
+            self._respond({"type": "host_response", "id": call_id, "error": str(e)})
 
     def restart(self) -> None:
         """Tear down the worker and spawn a clean one — a brand-new namespace.
