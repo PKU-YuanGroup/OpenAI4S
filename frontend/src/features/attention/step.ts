@@ -12,7 +12,8 @@ import { publicText } from "../scrub/scrub";
 import { attentionT } from "./copy";
 import type { AttentionSourceKind } from "./types";
 
-export type AttentionStep = { tool: string; target: string | null };
+/** R1-UIC-5: `askedByApp` is the daemon's mark on the app's own question. */
+export type AttentionStep = { tool: string; target: string | null; askedByApp?: true };
 
 const TOOL_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/;
 
@@ -23,7 +24,10 @@ export function parseStep(value: unknown): AttentionStep | null {
   const tool = typeof row.tool === "string" ? row.tool.trim() : "";
   if (!TOOL_RE.test(tool)) return null;
   const target = publicText(row.target, 80) || null;
-  return { tool, target };
+  // The board parses a page, then its items again into cards: keep the mark
+  // through the second pass.
+  const app = row.asked_by_app === true || row.askedByApp === true;
+  return app ? { tool, target, askedByApp: true } : { tool, target };
 }
 
 /** The tool as a person would say it; an unknown tool keeps its own name. */

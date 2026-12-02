@@ -224,6 +224,7 @@ export function cardFromItem(
       stepLabel(item.source_kind, item.state, item.step),
       waitedFor(item.updated_at, ctx.now),
     ),
+    ...(item.source_kind === "question" && item.step?.askedByApp ? { askedByApp: true as const } : {}),
     navigation,
   };
 }

@@ -76,6 +76,8 @@ const COPY = {
     review: "Review your answers",
     moreDetails: "Show details",
     lessDetails: "Hide details",
+    appAsks: "OpenAI4S asks",
+    agentNote: "This question comes from the agent; what you type is sent to it.",
   },
   zh: {
     title: "智能体在继续之前有问题想问你",
@@ -101,8 +103,21 @@ const COPY = {
     review: "检查你的回答",
     moreDetails: "显示详情",
     lessDetails: "收起详情",
+    appAsks: "由应用询问",
+    agentNote: "这个问题来自智能体；你在这里输入的内容会发给它。",
   },
 } as const;
+
+/**
+ * R1-UIC-5: a question that asks for an e-mail address or another contact
+ * detail. A model's `ask_user` can copy the app's contact-e-mail card field
+ * for field; only the daemon's `asked_by_app` mark tells them apart.
+ */
+const CONTACT_RE = /e-?mail|邮箱|电子邮件|联系方式|联系电话|电话号码|手机号|contact (?:details?|info|information|address)|phone number/i;
+
+export function asksForContact(q: Question): boolean {
+  return CONTACT_RE.test((q.header || "") + "\n" + q.question);
+}
 
 type CopyKey = keyof (typeof COPY)["en"];
 
@@ -178,14 +193,24 @@ export function draftAnswers(questions: Question[], draft: Draft): Array<{ id: s
 
 type Submit = (answers: ReturnType<typeof draftAnswers>) => Promise<void>;
 
+let noteSeq = 0;
+
 /**
  * The paging form for `questions`. `submit` sends the answers; the card turns
  * into a one-line receipt when it resolves.
  */
-export function questionForm(questions: Question[], submit: Submit, prior: Answer[] = []): HTMLElement {
-  const card = el("div", "q-card");
+export function questionForm(
+  questions: Question[],
+  submit: Submit,
+  prior: Answer[] = [],
+  /** R1-UIC-5: the daemon's `asked_by_app` mark; never read from a question's fields. */
+  opts: { askedByApp?: boolean } = {},
+): HTMLElement {
+  const askedByApp = opts.askedByApp === true;
+  const card = el("div", "q-card" + (askedByApp ? " asked-by-app" : ""));
   card.setAttribute("role", "group");
-  card.setAttribute("aria-label", questionCopy("title"));
+  card.setAttribute("aria-label", questionCopy(askedByApp ? "appAsks" : "title"));
+  const noteId = "q-agent-note-" + ++noteSeq;
   const draft = emptyDraft(questions, prior);
   // A repaint rebuilds the controls; keyboard focus returns to the one used.
   let focusKey = "";
@@ -208,7 +233,10 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
     if (!q) return;
     const pick = draft.picks[q.id]!;
     const head = el("div", "q-head");
-    head.appendChild(el("div", "q-eyebrow", questionCopy("title")));
+    // R1-UIC-5: the app's own question says so; a model's never can.
+    head.appendChild(
+      askedByApp ? el("div", "q-eyebrow q-app", questionCopy("appAsks")) : el("div", "q-eyebrow", questionCopy("title")),
+    );
     const meta = el("div", "q-meta");
     if (questions.length > 1) meta.appendChild(el("div", "q-page", questionCopy("page", draft.page + 1, questions.length)));
     if (q.options.some((o) => o.description || o.pros || o.cons)) {
@@ -286,6 +314,15 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
       if (own.value.trim()) pick.agent = false;
     };
     body.appendChild(own);
+    // R1-UIC-5: what is typed into a model's question goes to the model, so
+    // one asking for an e-mail or a contact detail says so (the answer is
+    // not blocked).
+    if (!askedByApp && asksForContact(q)) {
+      const note = el("div", "q-agent-note", questionCopy("agentNote"));
+      note.setAttribute("id", noteId);
+      own.setAttribute("aria-describedby", noteId);
+      body.appendChild(note);
+    }
     const nav = el("div", "q-nav");
     const disable = (...buttons: HTMLElement[]): void => {
       for (const button of buttons) button.setAttribute("disabled", "true");
@@ -371,13 +408,19 @@ export function renderQuestionRequest(m: Record<string, unknown>): void {
   const wrap = el("div", "q-wrap");
   wrap.dataset.questionId = questionId;
   wrap.appendChild(
-    questionForm(questions, async (answers) => {
-      await api(`/frames/${frameId}/questions/${questionId}`, {
-        method: "POST",
-        body: JSON.stringify({ answers }),
-      });
-      settleQuestion(questionId, "answered");
-    }),
+    questionForm(
+      questions,
+      async (answers) => {
+        await api(`/frames/${frameId}/questions/${questionId}`, {
+          method: "POST",
+          body: JSON.stringify({ answers }),
+        });
+        settleQuestion(questionId, "answered");
+      },
+      [],
+      // R1-UIC-5: the daemon's mark (live and in the reconnect replay).
+      { askedByApp: m.asked_by_app === true },
+    ),
   );
   liveCards.set(questionId, wrap);
   const st = ensure();

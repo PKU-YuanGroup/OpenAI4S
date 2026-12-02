@@ -120,6 +120,18 @@
   color: var(--on-dark, #faf9f5);
 }
 
+/* R1-UIC-5: the app's own question, right after the status word. */
+.attn-card .attn-app {
+  order: -1;
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--on-dark-soft, #a09d96);
+  border-radius: 9px;
+  font-size: 11.5px;
+  color: var(--on-dark, #faf9f5);
+  white-space: nowrap;
+}
+
 .attn-card .attn-kind::before {
   content: "";
   width: 7px;
