@@ -670,17 +670,21 @@ def _bounded_packet(
     # steps, not crowded out by them.
     steps = [s for s in raw_tools if isinstance(s, dict)]
     jobs = [s for s in steps if s.get("kind") == "background_job"][-8:]
+    # R1-REV-18: the unrecorded Host calls, one entry per method (at most 16),
+    # kept beside the steps in the same way.
+    calls = [s for s in steps if s.get("kind") == "host_calls"][-16:]
     # R1-REV-17: which steps, by outcome rather than recency, and the count
     # of the rest.
     shown_steps, left_steps = _kept_steps(
-        [s for s in steps if s.get("kind") != "background_job"], MAX_PACKET_STEPS
+        [s for s in steps if s.get("kind") not in ("background_job", "host_calls")],
+        MAX_PACKET_STEPS,
     )
     try:
         unlisted = max(0, int(evidence.get("tool_steps_not_read") or 0))
     except (TypeError, ValueError):
         unlisted = 0
     left_out = _steps_left_out(left_steps, unlisted)
-    for step in shown_steps + jobs:
+    for step in shown_steps + jobs + calls:
         tool_evidence.append(
             {
                 "kind": clip(step.get("kind"), 80),

@@ -8,6 +8,7 @@ concrete ``MessageJob`` / ``GatewayError`` types.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import stat
 import threading
@@ -358,6 +359,121 @@ def background_job_evidence(
             }
         )
     return entries[-MAX_REVIEW_JOBS:]
+
+
+#: R1-REV-18: Host calls that record no step but that an answer can rest on,
+#: with what each one did. The rest of the unrecorded methods are
+#: introspection (lists, status reads), session or delegation plumbing, or
+#: secret-bearing; none of them is evidence for a claim about the science.
+REVIEW_HOST_CALLS: dict[str, str] = {
+    "memory_search": "recalled from memory",
+    "remember": "saved a memory",
+    "memory_update": "changed a memory",
+    "memory_forget": "deleted a memory",
+    "query": "read the session database",
+    "collect": "collected delegated children's results",
+    "stop_child": "stopped a delegated child",
+    "compute_submit": "submitted a remote compute job",
+    "compute_status": "checked a remote compute job",
+    "compute_result": "fetched a remote compute job's result",
+    "compute_cancel": "cancelled a remote compute job",
+    "compute_ssh": "ran a command on a remote compute host",
+    "compute_scp": "copied files to or from a remote compute host",
+    "llm": "asked a language model from inside a Cell",
+    "judge": "scored with a judge template",
+    "view_image": "looked at an image",
+}
+#: The newest calls of each method shown with their arguments.
+_CALLS_SHOWN = 5
+
+
+def _turn_started_ms(store: Any, root_frame_id: str) -> int | None:
+    """When this turn began: its user message's ``created_at``, or None.
+
+    A message steered into the running turn is a user row too, written
+    mid-turn; it does not start one.
+    """
+    lister = getattr(store, "list_messages", None)
+    if not callable(lister):
+        return None
+    try:
+        messages = lister(root_frame_id, limit=50, newest_first=True)
+    except Exception:  # noqa: BLE001 - missing evidence is not a failed review
+        return None
+    for message in messages:
+        metadata = message.get("metadata")
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except ValueError:
+                metadata = None
+        steered = isinstance(metadata, dict) and metadata.get("steering")
+        if message.get("role") != "user" or steered:
+            continue
+        if message.get("created_at") is not None:
+            return int(message["created_at"])
+    return None
+
+
+def host_call_evidence(
+    store: Any, root_frame_id: str, since_ms: int | None
+) -> list[dict[str, Any]]:
+    """One ``tool_evidence`` entry per kind of unrecorded Host call this turn.
+
+    R1-REV-18: a turn that recalled a memory, ran a remote job or called
+    ``host.llm`` from a Cell left no step for any of it, so a claim resting
+    on that work read to the Reviewer as having no evidence. The Host call
+    audit log has each call: its bounded arguments, whether it succeeded
+    and the shape of its result (never the result itself).
+    """
+    if since_ms is None:
+        return []
+    lister = getattr(store, "list_session_host_calls", None)
+    if not callable(lister):
+        return []
+    try:
+        rows = lister(root_frame_id, limit=2_000)
+    except Exception:  # noqa: BLE001 - missing evidence is not a failed review
+        return []
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        method = str(row.get("method") or "")
+        if method in REVIEW_HOST_CALLS and int(row.get("created_at") or 0) >= since_ms:
+            grouped.setdefault(method, []).append(row)
+    entries: list[dict[str, Any]] = []
+    for method, calls in grouped.items():
+        failed = sum(1 for row in calls if not row.get("ok"))
+        n = len(calls)
+        plural = "call" if n == 1 else "calls"
+        entries.append(
+            {
+                "kind": "host_calls",
+                "title": f"{method}: {n} {plural}",
+                "status": "error" if failed else "done",
+                "summary": (
+                    f"{n} {method} {plural} this turn ({REVIEW_HOST_CALLS[method]}), "
+                    f"{failed} failed; from the Host call audit log, since these "
+                    "calls record no step"
+                ),
+                "input": {"method": method, "calls": n, "failed": failed},
+                "output": {
+                    "note": (
+                        f"the newest {min(n, _CALLS_SHOWN)} of {n}, oldest first; "
+                        "args are the audit log's first 500 characters and result "
+                        "is its shape only"
+                    ),
+                    "calls": [
+                        {
+                            "ok": bool(row.get("ok")),
+                            "args": str(row.get("args_preview") or "")[:300],
+                            "result": row.get("result_preview"),
+                        }
+                        for row in calls[-_CALLS_SHOWN:]
+                    ],
+                },
+            }
+        )
+    return entries
 
 
 def _destination(config: Any) -> tuple[str, str]:
@@ -924,6 +1040,14 @@ class ReviewService:
             tool_evidence.extend(
                 background_job_evidence(
                     self.store, root_frame_id, cells, this_turn, _running_jobs(state)
+                )
+            )
+            # R1-REV-18: the Host calls an answer can rest on that record no step.
+            tool_evidence.extend(
+                host_call_evidence(
+                    self.store,
+                    root_frame_id,
+                    _turn_started_ms(self.store, root_frame_id),
                 )
             )
 
