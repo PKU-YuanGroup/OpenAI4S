@@ -20,7 +20,7 @@ import os
 import pytest
 
 from openai4s.server import gateway as gateway_mod
-from openai4s.server import review_reader
+from openai4s.server import review_reader, reviews
 from tests.test_review import _review_context
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
@@ -104,18 +104,47 @@ def test_a_linked_directory_above_the_artifact_is_not_read(monkeypatch, tmp_path
     )
 
 
-def test_both_readers_use_the_same_rule(tmp_path):
-    workspace = tmp_path / "ws"
-    (workspace / "d").mkdir(parents=True)
-    inside = workspace / "d" / "f.txt"
-    inside.write_text("x", encoding="utf-8")
-    outside = _outside(tmp_path)
-    assert review_reader.leaves_workspace(inside, workspace) is False
-    # A snapshot outside the workspace is daemon storage: not this rule's case.
-    assert review_reader.leaves_workspace(outside / "secret.json", workspace) is False
-    inside.unlink()
-    (workspace / "d").rmdir()
-    os.symlink(outside, workspace / "d")
-    assert review_reader.leaves_workspace(workspace / "d" / "secret.json", workspace)
-    reader = review_reader.ReviewReader(cells=[], workspace=workspace)
-    assert reader._leaves_workspace(workspace / "d" / "secret.json") is True
+@pytest.mark.stubbed_backend
+def test_both_readers_use_the_same_rule(monkeypatch, tmp_path):
+    """Both readers open through `open_for_review` (R1-ART-14, R1-ART-21).
+
+    Each name a reader calls it by is wrapped; the test fails when either
+    reader opens the file some other way.
+    """
+
+    _cfg, hub, runner, store, fid, st = _review_context(tmp_path)
+    data = st.workspace / "data"
+    data.mkdir(parents=True)
+    saved = data / "rows.json"
+    saved.write_text('{"rows": 12}', encoding="utf-8")
+    record = _save_without_snapshot(store, st, saved, "data/rows.json")
+
+    opened: dict[str, list[str]] = {"read_file": [], "excerpt": []}
+    real = review_reader.open_for_review
+
+    def spy(reader: str):
+        def wrapped(recorded, workspace):
+            opened[reader].append(os.path.basename(os.fspath(recorded)))
+            return real(recorded, workspace)
+
+        return wrapped
+
+    monkeypatch.setattr(review_reader, "open_for_review", spy("read_file"))
+    monkeypatch.setattr(reviews, "open_for_review", spy("excerpt"))
+
+    assert _excerpts(monkeypatch, runner, hub, fid, st) == ['{"rows": 12}']
+    reader = review_reader.ReviewReader(
+        cells=[],
+        artifacts=[
+            {
+                "artifact_id": record["artifact_id"],
+                "filename": "data/rows.json",
+                "path": str(saved),
+            }
+        ],
+        workspace=st.workspace,
+    )
+    for args in ({"artifact_id": record["artifact_id"]}, {"path": "data/rows.json"}):
+        assert reader.read_file(args)["text"] == '{"rows": 12}'
+
+    assert opened == {"read_file": ["rows.json", "rows.json"], "excerpt": ["rows.json"]}

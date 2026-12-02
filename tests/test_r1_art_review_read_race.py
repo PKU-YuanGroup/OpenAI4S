@@ -17,10 +17,11 @@ and then opened the same way.
 How the tests force the interleaving: ``os.open`` is wrapped so the swap
 happens inside the call that opens the file, just before the real open
 runs; every check the code made before that call saw an ordinary folder.
-The excerpt test also swaps from inside a wrapped ``leaves_workspace``
-(right after the real check returns), which is the window the old excerpt
-path had, because it opened the file with the built-in ``open`` rather
-than ``os.open``. Each test asserts the swap really happened.
+Each test asserts the swap really happened. (When this was written the
+excerpt test also swapped from inside a wrapped ``leaves_workspace``, the
+window the old excerpt path had; R1-ART-21 removed that predicate, and
+tests/test_r1_rev_excerpt_symlink.py now pins both readers to
+``open_for_review``.)
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from pathlib import Path
 import pytest
 
 from openai4s.server import gateway as gateway_mod
-from openai4s.server import review_reader, reviews
+from openai4s.server import review_reader
 from tests.test_review import _review_context
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
@@ -168,17 +169,6 @@ def test_the_packet_excerpt_reads_the_file_it_opened_when_a_folder_is_swapped(
     fired = _swap_on_open(
         monkeypatch, "result.json", lambda: _swap_folder(workspace, outside)
     )
-    real_check = review_reader.leaves_workspace
-
-    def check_then_swap(recorded, root):
-        answer = real_check(recorded, root)
-        if not fired:
-            fired.append(True)
-            _swap_folder(workspace, outside)
-        return answer
-
-    # The old excerpt path checked here and then opened with the built-in open.
-    monkeypatch.setattr(reviews, "leaves_workspace", check_then_swap, raising=False)
 
     seen: list[dict] = []
 
