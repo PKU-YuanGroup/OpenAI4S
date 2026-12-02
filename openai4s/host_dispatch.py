@@ -1085,6 +1085,10 @@ def _delegate_child_view(result: dict) -> dict:
     written = result.get("files_written")
     if isinstance(written, list) and written:
         view["files_written"] = [str(item)[:200] for item in written[:50]]
+    # R1-RUN-17: the background jobs stopped when the child ended (R1-RUN-9).
+    stopped = result.get("background_stopped")
+    if isinstance(stopped, list) and stopped:
+        view["background_stopped"] = [str(item)[:200] for item in stopped[:50]]
     return view
 
 
