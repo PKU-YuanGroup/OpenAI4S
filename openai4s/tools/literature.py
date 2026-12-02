@@ -58,23 +58,26 @@ class VerifyDoisTool(Tool):
         "registered, its title, "
         "year, journal and type, and whether it was retracted, corrected or "
         "has an expression of concern. When you check a reference someone "
-        "cited, pass it as {doi, title, first_author, year} instead of the bare "
-        "DOI, so a DOI whose record has another title, first author or year is "
-        "reported as MISMATCH."
+        "cited, put it in `references` as {doi, title, first_author, year} "
+        "instead of in `dois`, so a DOI whose record has another title, first "
+        "author or year is reported as MISMATCH. Rows come back in order: "
+        "`dois` first, then `references`."
     )
     parameters = {
         "properties": {
             "dois": {
                 "type": "array",
-                # R1-LIT-17: a DOI string, or a cited reference. The schema
-                # subset has no anyOf, so the item is untyped: the string
-                # limits bind a string, the object rules bind an object, and
-                # `validation_error` refuses any other kind of item.
+                "items": {"type": "string", "minLength": 1, "maxLength": 300},
+                "maxItems": 100,
+                "description": "DOIs, bare or as doi.org links.",
+            },
+            # R1-LIT-22: cited references in their own typed array. R1-LIT-17
+            # put them in `dois` through an untyped item node (DOI or
+            # object), which no provider had been sent before.
+            "references": {
+                "type": "array",
                 "items": {
-                    "description": "A DOI, or a cited reference to compare "
-                    "with the DOI's record.",
-                    "minLength": 1,
-                    "maxLength": 300,
+                    "type": "object",
                     "properties": {
                         "doi": {"type": "string", "minLength": 1, "maxLength": 300},
                         "title": {"type": "string", "maxLength": 1000},
@@ -84,10 +87,9 @@ class VerifyDoisTool(Tool):
                     "required": ["doi"],
                     "additionalProperties": False,
                 },
-                "minItems": 1,
                 "maxItems": 100,
-                "description": "DOIs, bare or as doi.org links, or references "
-                "{doi, title, first_author, year}.",
+                "description": "Cited references to compare with each DOI's "
+                "record: {doi, title, first_author, year}.",
             },
             "timeout": {
                 "type": "number",
@@ -96,7 +98,7 @@ class VerifyDoisTool(Tool):
                 "description": "Seconds per request (default 30).",
             },
         },
-        "required": ["dois"],
+        "required": [],
     }
     needs_network = True
     screen_untrusted_output = True
@@ -118,20 +120,26 @@ class VerifyDoisTool(Tool):
         error = super().validation_error(arguments)
         if error is not None or not isinstance(arguments, dict):
             return error
-        for index, item in enumerate(arguments.get("dois") or []):
-            if not isinstance(item, (str, dict)):
-                return (
-                    f"invalid arguments: $.dois[{index}]: expected a DOI string "
-                    "or a reference object {doi, title, first_author, year}"
-                )
+        count = len(arguments.get("dois") or []) + len(
+            arguments.get("references") or []
+        )
+        if not count:
+            return "invalid arguments: give at least one DOI in `dois` or `references`"
+        if count > 100:
+            return (
+                f"invalid arguments: at most 100 DOIs and references together; "
+                f"got {count}"
+            )
         return None
 
     def execute(self, runtime: Any, arguments: dict) -> dict:
         from openai4s.host.literature import verify_dois
 
         try:
+            # `dois` may also hold reference objects when a Cell calls
+            # `host.verify_dois` (the facade sends one mixed list there).
             return verify_dois(
-                arguments.get("dois") or [],
+                [*(arguments.get("dois") or []), *(arguments.get("references") or [])],
                 fetch=_fixed_host_fetch(runtime),
                 timeout=float(arguments.get("timeout") or 30),
             )

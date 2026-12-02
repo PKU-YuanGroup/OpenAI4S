@@ -250,7 +250,14 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
     if method == "verify_dois":
         raw_dois = a.get("dois")
         dois: list[Any] = raw_dois if isinstance(raw_dois, list) else []
-        return ("search", f"Checking {_plural(len(dois), 'DOI')}", {"dois": dois[:100]})
+        # R1-LIT-22: the native tool's cited references are checked too.
+        raw_refs = a.get("references")
+        refs: list[Any] = raw_refs if isinstance(raw_refs, list) else []
+        recorded: dict[str, Any] = {"dois": dois[:100]}
+        if refs:
+            recorded["references"] = refs[:100]
+        title = f"Checking {_plural(len(dois) + len(refs), 'DOI')}"
+        return ("search", title, recorded)
     if method == "web_fetch_many":
         docs: list[Any] = [
             item
