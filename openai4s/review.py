@@ -44,7 +44,9 @@ The execution record covers the whole session, not only the latest turn. executi
 says how many Cells ran in earlier turns; execution_index lists every Cell once (turn "earlier"
 or "this"); execution holds the full detail of the Cells the answer cites and of the latest ones.
 Work that ran in an earlier turn is evidence too: never report it as missing only because it
-did not run in the latest turn."""
+did not run in the latest turn. A field cut in the middle names the character span left out
+(execution_overview.trimmed): that text exists, it was only not shown, so never report it as
+missing evidence."""
 
 
 class ReviewError(RuntimeError):
@@ -210,7 +212,223 @@ def _first_line(*values: Any) -> str:
     return ""
 
 
-def _bounded_packet(evidence: dict[str, Any]) -> str:
+def _last_line(*values: Any) -> str:
+    for value in values:
+        for line in reversed(str(value or "").splitlines()):
+            if line.strip():
+                return line.strip()
+    return ""
+
+
+#: H-6: what the whole execution record may take of the packet at least, and
+#: the most any one field of one Cell gets when the budget allows.
+EXECUTION_MIN_BUDGET = 24_000
+_DETAIL_FIELD_CAPS = {"source": 4_000, "stdout": 6_000, "stderr": 2_000, "error": 1_500}
+#: Below this much budget a Cell's detail would be too short to check anything.
+_MIN_DETAIL = 600
+_LINE_CAP = 160
+
+
+def _clip_middle(text: str, cap: int) -> tuple[str, list[int] | None]:
+    """Keep the head and the tail; say which character span was left out."""
+
+    if len(text) <= cap:
+        return text, None
+    cap = max(cap, 40)
+    head = (cap * 3) // 5
+    tail = cap - head
+    start, end = head, len(text) - tail
+    marker = f"\n[... chars {start}-{end} of {len(text)} omitted ...]\n"
+    return text[:head] + marker + text[end:], [start, end]
+
+
+def _execution_section(
+    raw_execution: list[dict[str, Any]],
+    cited: set[int],
+    budget: int,
+    *,
+    how_to_read: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """Spend ``budget`` characters on the execution record (H-6).
+
+    Every Cell first gets one index line: index, turn, status, first and last
+    output line. What is left goes to full detail, the Cells the answer cites
+    first, then the latest turn's newest, then earlier turns' newest. Each
+    field keeps its head and tail; what was cut is named with the exact
+    character span and how to read it.
+    """
+
+    def turn_of(cell: dict) -> str:
+        # A caller that does not mark turns hands over only the latest one.
+        return "earlier" if cell.get("turn") == "earlier" else "this"
+
+    def number_of(cell: dict) -> int | None:
+        try:
+            return int(cell.get("cell_index"))
+        except (TypeError, ValueError):
+            return None
+
+    def size(value: Any) -> int:
+        return len(json.dumps(value, ensure_ascii=False, default=str))
+
+    truncated = False
+    total = len(raw_execution)
+    earlier_count = sum(1 for cell in raw_execution if turn_of(cell) == "earlier")
+
+    # 1. The index: one line per Cell, sized to at most half the budget.
+    index_budget = budget // 2
+    bare = [
+        {
+            "cell": cell.get("cell_index"),
+            "turn": turn_of(cell),
+            "status": str(cell.get("status") or "")[:40],
+        }
+        for cell in raw_execution
+    ]
+    # Collapse the oldest earlier-turn Cells nobody cites into ranges only
+    # when even bare lines do not fit; cited and latest-turn Cells stay.
+    collapsed: set[int] = set()
+    bare_size = size(bare)
+    if bare_size > index_budget:
+        per_line = max(1, bare_size // max(1, total))
+        excess_lines = (bare_size - index_budget) // per_line + 1
+        for position, cell in enumerate(raw_execution):
+            if len(collapsed) >= excess_lines:
+                break
+            if turn_of(cell) == "earlier" and number_of(cell) not in cited:
+                collapsed.add(position)
+        truncated = truncated or bool(collapsed)
+    kept = [position for position in range(total) if position not in collapsed]
+    room = index_budget - size([bare[position] for position in kept])
+    line_cap = min(_LINE_CAP, max(0, room // max(1, 2 * len(kept)) - 12))
+    execution_index: list[dict[str, Any]] = []
+    run: list[int] = []
+
+    def flush_run() -> None:
+        if not run:
+            return
+        statuses: dict[str, int] = {}
+        for position in run:
+            key = bare[position]["status"] or "unknown"
+            statuses[key] = statuses.get(key, 0) + 1
+        first = raw_execution[run[0]].get("cell_index")
+        last = raw_execution[run[-1]].get("cell_index")
+        execution_index.append(
+            {
+                "cells": f"{first}-{last}",
+                "count": len(run),
+                "turn": "earlier",
+                "statuses": statuses,
+            }
+        )
+        run.clear()
+
+    for position, cell in enumerate(raw_execution):
+        if position in collapsed:
+            run.append(position)
+            continue
+        flush_run()
+        entry = dict(bare[position])
+        if line_cap >= 12:
+            first = _first_line(
+                cell.get("stdout"), cell.get("error"), cell.get("stderr")
+            )
+            last = _last_line(cell.get("stdout"), cell.get("error"), cell.get("stderr"))
+            if first:
+                entry["first"] = first[:line_cap]
+            if last and last != first:
+                entry["last"] = last[:line_cap]
+            if len(first) > line_cap or len(last) > line_cap:
+                truncated = True
+        execution_index.append(entry)
+    flush_run()
+
+    # 2. Detail, by priority, until the budget is spent.
+    remaining = budget - size(execution_index)
+    order = [p for p in range(total) if number_of(raw_execution[p]) in cited]
+    order += [
+        p
+        for p in range(total - 1, -1, -1)
+        if turn_of(raw_execution[p]) == "this" and p not in order
+    ]
+    order += [p for p in range(total - 1, -1, -1) if p not in order]
+    details: dict[int, dict[str, Any]] = {}
+    trimmed: list[dict[str, Any]] = []
+    for position in order:
+        if remaining < _MIN_DETAIL:
+            break
+        cell = raw_execution[position]
+        texts = {key: str(cell.get(key) or "") for key in _DETAIL_FIELD_CAPS}
+        want = {
+            key: min(len(texts[key]), cap) for key, cap in _DETAIL_FIELD_CAPS.items()
+        }
+        overhead = 320
+        need = sum(want.values()) + overhead
+        if need > remaining:
+            scale = max(0.0, (remaining - overhead) / max(1, sum(want.values())))
+            want = {key: int(value * scale) for key, value in want.items()}
+        item: dict[str, Any] = {
+            "cell_index": cell.get("cell_index"),
+            "turn": turn_of(cell),
+            "cited": number_of(cell) in cited,
+            "status": str(cell.get("status") or "")[:80],
+            "files_written": [
+                str(value)[:160] for value in (cell.get("files_written") or [])[:6]
+            ],
+            "files_read": [
+                str(value)[:160] for value in (cell.get("files_read") or [])[:6]
+            ],
+        }
+        for key in _DETAIL_FIELD_CAPS:
+            shown, omitted = _clip_middle(texts[key], want[key])
+            item[key] = shown
+            if omitted is not None:
+                truncated = True
+                trimmed.append(
+                    {
+                        "cell": cell.get("cell_index"),
+                        "field": key,
+                        "chars": len(texts[key]),
+                        "omitted": omitted,
+                    }
+                )
+        details[position] = item
+        remaining -= size(item)
+    execution = [details[position] for position in sorted(details)]
+    index_only = total - len(execution)
+    if index_only:
+        truncated = True
+    overview: dict[str, Any] = {
+        "cells_total": total,
+        "earlier_turn_cells": earlier_count,
+        "this_turn_cells": total - earlier_count,
+        "cited_cells": sorted(cited),
+        "cells_with_detail": len(execution),
+        "cells_index_only": index_only,
+        "note": (
+            f"{earlier_count} Cells ran in earlier turns of this session and "
+            f"{total - earlier_count} in the latest turn. Every Cell is listed "
+            "once in execution_index (oldest earlier-turn Cells may be grouped "
+            "into ranges); execution holds the detail of the Cells the answer "
+            "cites first, then the newest. A Cell or field shown only in part "
+            "is not missing evidence: " + how_to_read
+        ),
+    }
+    if trimmed:
+        overview["trimmed"] = trimmed[:200]
+    return overview, execution_index, execution, truncated
+
+
+#: Where the reviewer finds what the packet cut, when it has no tool to read it.
+HOW_TO_READ_LOG = (
+    "each trimmed entry names the Cell, the field and the exact character span "
+    "left out; the full text is in this session's execution log."
+)
+
+
+def _bounded_packet(
+    evidence: dict[str, Any], *, how_to_read: str = HOW_TO_READ_LOG
+) -> str:
     """Budget evidence by field while always returning valid JSON.
 
     Artifact metadata is kept ahead of verbose execution logs so a long stdout
@@ -271,87 +489,6 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
     if omitted_artifact_count or len(raw_artifacts) > len(artifacts):
         truncated = True
 
-    raw_execution = [
-        cell for cell in (evidence.get("execution") or []) if isinstance(cell, dict)
-    ]
-
-    def turn_of(cell: dict) -> str:
-        # A caller that does not mark turns hands over only the latest one.
-        return "earlier" if cell.get("turn") == "earlier" else "this"
-
-    def number_of(cell: dict) -> int | None:
-        try:
-            return int(cell.get("cell_index"))
-        except (TypeError, ValueError):
-            return None
-
-    # H-5: the record is not cut at the turn boundary. Every Cell of the
-    # session gets one index line, and the Cells the answer cites get their
-    # content whichever turn they ran in.
-    cited = cited_cell_indexes(_cite_text(evidence), raw_execution)
-    execution_index = [
-        {
-            "cell": cell.get("cell_index"),
-            "turn": turn_of(cell),
-            "status": clip(cell.get("status"), 40),
-            "summary": clip(
-                _first_line(cell.get("stdout"), cell.get("error"), cell.get("stderr")),
-                160,
-            ),
-        }
-        for cell in raw_execution
-    ]
-    earlier_count = sum(1 for cell in raw_execution if turn_of(cell) == "earlier")
-    chosen = [
-        position
-        for position, cell in enumerate(raw_execution)
-        if number_of(cell) in cited
-    ][:16]
-    latest = 0
-    for position in range(len(raw_execution) - 1, -1, -1):
-        if latest >= 8:
-            break
-        if turn_of(raw_execution[position]) != "this":
-            continue
-        latest += 1
-        if position not in chosen:
-            chosen.append(position)
-    execution = []
-    for cell in (raw_execution[position] for position in sorted(chosen)):
-        execution.append(
-            {
-                "cell_index": cell.get("cell_index"),
-                "turn": turn_of(cell),
-                "cited": number_of(cell) in cited,
-                "status": clip(cell.get("status"), 80),
-                "files_written": [
-                    clip(value, 160) for value in (cell.get("files_written") or [])[:6]
-                ],
-                "files_read": [
-                    clip(value, 160) for value in (cell.get("files_read") or [])[:6]
-                ],
-                "source": clip(cell.get("source"), 1_200),
-                "stdout": clip(cell.get("stdout"), 700),
-                "stderr": clip(cell.get("stderr"), 400),
-                "error": clip(cell.get("error"), 400),
-            }
-        )
-    if len(raw_execution) > len(execution):
-        truncated = True
-    execution_overview = {
-        "cells_total": len(raw_execution),
-        "earlier_turn_cells": earlier_count,
-        "this_turn_cells": len(raw_execution) - earlier_count,
-        "cited_cells": sorted(cited),
-        "cells_with_detail": len(execution),
-        "note": (
-            f"{earlier_count} Cells ran in earlier turns of this session and "
-            f"{len(raw_execution) - earlier_count} in the latest turn. Every Cell "
-            "is listed once in execution_index; execution holds the detail of the "
-            "Cells the answer cites and of the latest Cells."
-        ),
-    }
-
     raw_tools = evidence.get("tool_evidence") or []
     tool_evidence = []
     for step in raw_tools[-10:]:
@@ -382,15 +519,33 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
         "changed_artifact_count": reported_artifact_count,
         "omitted_artifact_count": omitted_artifact_count,
         "submitted_output": submitted,
-        "execution_overview": execution_overview,
-        "execution_index": execution_index,
-        "execution": execution,
         "tool_evidence": tool_evidence,
     }
+    limit = 60_000
+
+    # H-5/H-6: the whole session's record, by budget rather than a fixed
+    # last-8 at 700 characters each. Execution gets whatever the rest leaves,
+    # and never less than EXECUTION_MIN_BUDGET (the tiers below then shrink
+    # the rest).
+    raw_execution = [
+        cell for cell in (evidence.get("execution") or []) if isinstance(cell, dict)
+    ]
+    cited = cited_cell_indexes(_cite_text(evidence), raw_execution)
+    others = len(json.dumps(bounded, ensure_ascii=False, default=str))
+    execution_overview, execution_index, execution, cut = _execution_section(
+        raw_execution,
+        cited,
+        max(EXECUTION_MIN_BUDGET, limit - others - 2_000),
+        how_to_read=how_to_read,
+    )
+    truncated = truncated or cut
+    bounded["execution_overview"] = execution_overview
+    bounded["execution_index"] = execution_index
+    bounded["execution"] = execution
+    bounded["tool_evidence"] = bounded.pop("tool_evidence")
     if truncated:
         bounded["host_note"] = "[host truncated the evidence packet]"
     packet = json.dumps(bounded, ensure_ascii=False, default=str)
-    limit = 60_000
 
     def trim_tier(refs: list[tuple[dict, str]]) -> None:
         """Shrink the largest strings in one evidence tier, preserving structure."""
@@ -435,7 +590,7 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
             (bounded, "submitted_output"),
         ]
     )
-    trim_tier([(entry, "summary") for entry in execution_index])
+    trim_tier([(entry, key) for entry in execution_index for key in ("first", "last")])
     trim_tier(
         [
             (item, key)
@@ -461,12 +616,16 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
             "changed_artifact_count": reported_artifact_count,
             "omitted_artifact_count": omitted_artifact_count,
             "submitted_output": "[truncated]",
-            "execution_overview": execution_overview,
+            "execution_overview": {
+                key: value
+                for key, value in execution_overview.items()
+                if key != "trimmed"
+            },
             "execution_index": [
                 {
-                    "cell": entry.get("cell"),
-                    "turn": entry.get("turn"),
-                    "status": entry.get("status"),
+                    key: entry[key]
+                    for key in ("cell", "cells", "count", "turn", "status")
+                    if key in entry
                 }
                 for entry in execution_index[-400:]
             ],

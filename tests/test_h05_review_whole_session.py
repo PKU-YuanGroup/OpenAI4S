@@ -97,7 +97,8 @@ def test_second_turn_review_sees_the_first_turns_cells(monkeypatch, tmp_path):
         "cell": 1,
         "turn": "earlier",
         "status": "ok",
-        "summary": "A1 result = 11",
+        # H-6 replaced the one-line summary with the first (and last) line.
+        "first": "A1 result = 11",
     }
     detail = {cell["cell_index"]: cell for cell in packet["execution"]}
     # The cited earlier-turn Cell carries its content.
