@@ -114,4 +114,25 @@ describe("igv inside the viewer, in either theme (R1-UIB)", () => {
     // The buttons keep to the right when they wrap onto their own row.
     expect(declarations(css, ".igv-navbar-right-container")["margin-left"]).toBe("auto");
   });
+
+  it("wraps the toolbar's left half so the locus box's search button stays inside on a phone (R1-UIB-16)", async () => {
+    const sheets = await openedSheets();
+    const css = (sheets[sheets.length - 1] as FakeSheet).text;
+    // igv's own rules for these, with the same selectors: rows of 32 px and
+    // 22 px that never wrap, a 240 px locus box. Only an equally specific
+    // later rule overrides them.
+    const left = ".igv-navbar .igv-navbar-left-container";
+    const locus = left + " .igv-navbar-genomic-location";
+    const group = locus + " .igv-locus-size-group";
+    for (const row of [left, locus]) {
+      expect(declarations(css, row)).toMatchObject({ "flex-wrap": "wrap", height: "auto", "max-width": "100%" });
+    }
+    expect(declarations(css, group)["max-width"]).toBe("100%");
+    // The locus box shrinks below igv's 240 px rather than run past the edge…
+    expect(declarations(css, group + " .igv-search-container")).toMatchObject({ flex: "0 1 auto", "min-width": "0" });
+    expect(declarations(css, group + " .igv-search-container input.igv-search-input")["min-width"]).toBe("0");
+    // …while the search button and the window size keep their size and line.
+    expect(declarations(css, group + " .igv-search-container .igv-search-icon-container").flex).toBe("none");
+    expect(declarations(css, group + " .igv-windowsize-panel-container")).toMatchObject({ flex: "none", "white-space": "nowrap" });
+  });
 });

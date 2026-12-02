@@ -244,12 +244,31 @@ function igvConfig(plan: GenomeBrowserPlan, text: string, filename: string): Rec
  * (40% of a 1280 px window) a file with more than one sequence, which adds a
  * sequence menu, pushed the zoom buttons past the window's edge, out of
  * reach. The toolbar wraps its buttons onto a second row instead.
+ *
+ * R1-UIB-16: the toolbar's left half (logo, sequence menu, locus box with
+ * its search button, window size) is itself rows igv never wraps; on a
+ * 375 px phone it stayed 404-470 px wide in igv's 346 px box, so the search
+ * button and the window size were cut off at the right edge. That half
+ * wraps too, and the locus box narrows (igv's 240 px stays its widest)
+ * rather than run past the edge. The selectors repeat igv's own, so this
+ * later sheet wins over them.
  */
+const IGV_LEFT = ".igv-navbar .igv-navbar-left-container";
+const IGV_LOCUS = IGV_LEFT + " .igv-navbar-genomic-location";
+const IGV_SIZE_GROUP = IGV_LOCUS + " .igv-locus-size-group";
 export const IGV_SHADOW_CSS =
   ".igv-container{color-scheme:light;color:#141413}" +
   ".igv-ui-alert-dialog-container{position:absolute;top:8px;z-index:2049;box-sizing:border-box;max-width:calc(100% - 16px)}" +
   ".igv-navbar{flex-wrap:wrap;height:auto;min-height:32px}" +
-  ".igv-navbar-right-container{margin-left:auto}";
+  ".igv-navbar-right-container{margin-left:auto}" +
+  IGV_LEFT + "{flex-wrap:wrap;justify-content:flex-start;height:auto;min-width:0;max-width:100%}" +
+  IGV_LOCUS + "{flex-wrap:wrap;height:auto;min-width:0;max-width:100%}" +
+  IGV_LOCUS + " .igv-chromosome-select-widget-container{height:32px}" +
+  IGV_SIZE_GROUP + "{min-width:0;max-width:100%}" +
+  IGV_SIZE_GROUP + " .igv-search-container{flex:0 1 auto;min-width:0}" +
+  IGV_SIZE_GROUP + " .igv-search-container input.igv-search-input{min-width:0}" +
+  IGV_SIZE_GROUP + " .igv-search-container .igv-search-icon-container{flex:none}" +
+  IGV_SIZE_GROUP + " .igv-windowsize-panel-container{flex:none;white-space:nowrap}";
 
 function styleIgv(host: HTMLElement): void {
   const root = host.shadowRoot;
