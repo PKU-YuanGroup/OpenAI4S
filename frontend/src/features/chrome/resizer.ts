@@ -27,12 +27,51 @@ export function restoreColWidths(): void {
   }
   const dw = parseInt(dock, 10);
   if (dw && dw >= 360) {
-    const inner = typeof window !== "undefined" ? window.innerWidth : 1200;
-    document.documentElement.style.setProperty(
-      "--dock-w",
-      Math.min(dw, Math.max(360, inner - 360)) + "px",
-    );
+    // H-94: the width the reader chose, as chosen. The stylesheet fits it to
+    // the window (it never leaves the chat under 440px); cutting it here to
+    // the window at boot kept a narrow first paint's width for good.
+    document.documentElement.style.setProperty("--dock-w", dw + "px");
   }
+}
+
+/**
+ * H-94: an opened file's panel, when the reader has not chosen a width. At
+ * 1440 px the panel could be ~400 px wide: the six provenance tabs did not fit
+ * on one line and the execution log's code wrapped at every line. It is now
+ * 40% of the window, never under the stylesheet's own 680 px (one row of
+ * provenance tabs and a table) and never over 960 px; the stylesheet still
+ * keeps the chat column at least 440 px wide.
+ */
+export const DOCK_ARTIFACT_SHARE = 0.4;
+export const DOCK_ARTIFACT_MIN = 680;
+export const DOCK_ARTIFACT_MAX = 960;
+
+export function artifactDockWidth(viewport: number): number {
+  const share = Math.round((Number(viewport) || 0) * DOCK_ARTIFACT_SHARE);
+  return Math.max(DOCK_ARTIFACT_MIN, Math.min(DOCK_ARTIFACT_MAX, share));
+}
+
+/** The width the reader dragged the panel to, or null when they never did. */
+export function savedDockWidth(): number | null {
+  let raw = "";
+  try {
+    raw = localStorage.getItem("os-dock-w") || "";
+  } catch {
+    return null;
+  }
+  const width = parseInt(raw, 10);
+  return width && width >= 360 ? width : null;
+}
+
+/**
+ * H-94: give the panel room for a file that has just been opened. A width the
+ * reader dragged to is remembered (`os-dock-w`) and always wins.
+ */
+export function fitDockForArtifact(): void {
+  if (typeof document === "undefined" || typeof window === "undefined") return;
+  const style = document.documentElement && document.documentElement.style;
+  if (!style || typeof style.setProperty !== "function" || savedDockWidth() !== null) return;
+  style.setProperty("--dock-w", artifactDockWidth(window.innerWidth) + "px");
 }
 
 /** app.js:13260-13276 */
@@ -46,13 +85,11 @@ export function initColResizers(): void {
     _colClampBound = true;
     window.addEventListener("resize", () => {
       const cs = getComputedStyle(document.documentElement);
-      const dw = parseInt(cs.getPropertyValue("--dock-w"), 10);
-      if (dw) {
-        document.documentElement.style.setProperty(
-          "--dock-w",
-          Math.max(360, Math.min(dw, window.innerWidth - 360)) + "px",
-        );
-      }
+      // H-94: the dock's width is not rewritten here. It was cut to
+      // `innerWidth - 360` and never given back, so one narrow moment (a
+      // window opening small, a phone rotation) left the panel ~400 px wide
+      // on a 1440 px window for the rest of the visit. The stylesheet fits
+      // the chosen width to the window (`clamp` against the chat column).
       const sw = parseInt(cs.getPropertyValue("--side-w"), 10);
       if (sw) {
         document.documentElement.style.setProperty(

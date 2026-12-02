@@ -15,6 +15,7 @@ import {
 } from "./deeplink";
 import { labTabLabel, mountLab } from "../lab";
 import { computeTabLabel, mountCompute } from "../compute";
+import { fitDockForArtifact } from "../chrome/resizer";
 import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, sessionStripFiles, visibleArtifacts } from "./files-index";
 import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
@@ -539,6 +540,8 @@ export function presentViewer(a: ArtifactRow): void {
   rememberViewerVersion(viewerVersionFor(a));
   dockArtifact.value = a;
   provMode.value = false;
+  // H-94: room for the file, unless the reader has dragged the panel to a width.
+  fitDockForArtifact();
   addOpenTab(a);
   setActiveTab(artifactTabKey(a));
 }
