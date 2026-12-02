@@ -6,6 +6,7 @@
  * code blocks use F-08 `mdHighlight` (documented F-08 visible change).
  */
 
+import { copyLookup, type CopyTable } from "../../i18n/copy";
 import { t } from "../../i18n/runtime";
 import { stepEls, stream as liveStream } from "../../stores/stream";
 import { bytes, looksBinary } from "../artifacts/api";
@@ -259,6 +260,32 @@ export function outputBlock(
     box.appendChild(tgl);
   }
   box.appendChild(out);
+}
+
+/** R1-UIA-15: the shell card's own words (feature-local, bilingual). */
+const SHELL_COPY: CopyTable = {
+  en: {
+    "shell.cut": "{0}: showing {1} of {2} characters",
+    "shell.exit": "Exit code {0}",
+  },
+  zh: {
+    "shell.cut": "{0}：共 {2} 个字符，这里显示 {1} 个",
+    "shell.exit": "退出码 {0}",
+  },
+};
+const shellT = copyLookup(SHELL_COPY);
+
+/**
+ * One stream of a shell step: the text to show and how long the stream was.
+ * `host/bash.py` stores `{preview, chars, seen_chars, retained_chars, …}`;
+ * an older record (or a live event) may carry the plain string.
+ */
+function shellStream(value: unknown): { text: string; total: number } {
+  if (typeof value === "string") return { text: value, total: value.length };
+  const stream = rec(value);
+  const text = typeof stream.preview === "string" ? stream.preview : "";
+  const total = Math.max(Number(stream.seen_chars) || 0, Number(stream.chars) || 0, text.length);
+  return { text, total };
 }
 
 /**
@@ -545,8 +572,24 @@ export function stepBody(step: Step): HTMLElement {
     if (inp.command) {
       box.appendChild(codeBlock(String(inp.command), { term: true, lang: "bash", langLabel: "shell" }));
     }
-    const o = (String(out.stdout || "") + (out.stderr ? "\n" + String(out.stderr) : "")).trim();
-    if (o) outputBlock(box, o, { err: !!out.stderr && !out.stdout });
+    // R1-UIA-15: the host stores each stream as `{preview, chars, seen_chars,
+    // …}`; the card read "[object Object]". The previews as text, the host's
+    // one-line note when it sent one, how much was not shown, the exit code.
+    if (typeof out.note === "string" && out.note.trim()) {
+      box.appendChild(el("div", "s-note", publicText(out.note, 600)));
+    }
+    const stdout = shellStream(out.stdout);
+    const stderr = shellStream(out.stderr);
+    const o = (stdout.text + (stderr.text ? "\n" + stderr.text : "")).trim();
+    if (o) outputBlock(box, o, { err: !!stderr.text && !stdout.text });
+    for (const [name, stream] of [["stdout", stdout], ["stderr", stderr]] as const) {
+      if (stream.total > stream.text.length) {
+        box.appendChild(
+          el("div", "s-note", shellT("shell.cut", name, stream.text.length.toLocaleString("en-US"), stream.total.toLocaleString("en-US"))),
+        );
+      }
+    }
+    if (typeof out.exit_code === "number") box.appendChild(el("div", "s-note", shellT("shell.exit", out.exit_code)));
     return box;
   }
   if (k === "edit") {
