@@ -1439,5 +1439,18 @@ def public_plan(plan: dict[str, Any] | None) -> dict[str, Any] | None:
         "decisions": plan_list(plan, "decisions"),
         "steps": steps,
         "status": plan.get("status"),
+        # R1-REV-19: a completed execution turn completes the plan even when
+        # the agent never recorded an outcome for some steps; those stay
+        # `pending`. The plan is not paused for them (nothing says their work
+        # is undone, and Resume would redo it), but it says which they are.
+        "unmarked_steps": (
+            [
+                str(step.get("id") or f"s{index + 1}")
+                for index, step in enumerate(steps)
+                if step["status"] not in SETTLED_STEP_STATUSES
+            ]
+            if plan.get("status") == "completed"
+            else []
+        ),
         "artifact_id": plan.get("artifact_id"),
     }

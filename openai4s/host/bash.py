@@ -540,13 +540,19 @@ class BashAuthorizationService:
                 pass
         sink = self._step_sink()
         if sink is not None and step_id:
+            from openai4s.host.step_evidence import shell_note
+
+            # R1-REV-15: how it ended, why, and what it left, first; redacted
+            # before the tail is taken, so no cut can reopen a secret.
+            stderr = str(spec.get("stderr") or "")
+            tail = redact_shell_text(stderr, limit=len(stderr))[-300:]
             try:
                 sink(
                     {
                         "phase": "end",
                         "step_id": step_id,
                         "status": "done" if ok else "error",
-                        "output": safe,
+                        "output": {"note": shell_note(safe, tail), **safe},
                         "summary": self._summary(safe),
                     }
                 )

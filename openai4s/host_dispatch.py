@@ -1135,11 +1135,34 @@ def _delegate_step_projection(result: Any, ok: bool) -> tuple[dict, str, str]:
         summary = (
             f"{len(result)} children: {breakdown}"[:200] if result else "0 children"
         )
-        return ({"children": children, "raw": _short(safe, 2000)}, summary, worst)
+        # R1-REV-13: which children did not complete, and why, first.
+        from openai4s.host.step_evidence import delegate_note
+
+        note = delegate_note(
+            list(projected),
+            [_delegate_result_status(item) for item in result],
+            [_delegate_result_word(item) for item in result],
+        )
+        return (
+            {
+                **({"note": note} if note else {}),
+                "children": children,
+                "raw": _short(safe, 2000),
+            },
+            summary,
+            worst,
+        )
     if isinstance(result, dict):
+        from openai4s.host.step_evidence import delegate_note
+
         view = _delegate_child_view(safe if isinstance(safe, dict) else result)
         view["raw"] = _short(safe, 2000)
-        return (view, _delegate_result_word(result), _delegate_result_status(result))
+        status = _delegate_result_status(result)
+        word = _delegate_result_word(result)
+        note = delegate_note([safe if isinstance(safe, dict) else {}], [status], [word])
+        if note:
+            view = {"note": note, **view}
+        return (view, word, status)
     return ({"raw": _short(safe, 2000)}, "malformed result", "error")
 
 
@@ -1269,7 +1292,13 @@ def _step_end_view(
         return (
             # R2-6: the note first. A reader of a bounded copy of this (the
             # Reviewer) keeps it; after the rows it was the part cut off.
-            {"note": note, "source": src, "results": items},
+            # R1-REV-10: and whether this was only a page of the hits.
+            {
+                "note": note,
+                "source": src,
+                **({"more_results": True} if r.get("next_cursor") else {}),
+                "results": items,
+            },
             _plural(n, "result") + (f" · {src}" if src else ""),
             parts,
         )
@@ -1283,10 +1312,18 @@ def _step_end_view(
             f"{size:,} bytes",
             [_count_part(size, "byte")],
         )
+    if method in ("web_fetch_many", "science_import_dataset"):
+        # R1-REV-9: neither returns a page; each read "0 chars" here.
+        from openai4s.host import step_evidence
+
+        if method == "web_fetch_many":
+            return step_evidence.fetch_many_view(r)
+        return step_evidence.dataset_import_view(r)
     if kind == "fetch":
         text = r.get("content") or r.get("text") or r.get("markdown") or ""
         return (
-            {"content": text[:8000], "url": r.get("url")},
+            # R1-REV-9: where a cut page was cut, first (R2-6's rule).
+            {"note": r.get("note"), "url": r.get("url"), "content": text[:8000]},
             f"{len(text):,} chars",
             [_count_part(len(text), "char")],
         )
@@ -1312,8 +1349,12 @@ def _step_end_view(
             [_count_part(size, "byte")],
         )
     if kind == "read":
+        from openai4s.host.step_evidence import read_note
+
+        note = read_note(r)  # R1-REV-11: binary, or cut by the size budget
         return (
             {
+                **({"note": note} if note else {}),
                 "path": r.get("path"),
                 "total_lines": r.get("total_lines"),
                 "content": (r.get("content") or "")[:6000],
@@ -1322,10 +1363,13 @@ def _step_end_view(
             _read_summary_parts(r),
         )
     if kind == "files":
+        from openai4s.host.step_evidence import files_note
+
         rows = r.get("matches") or r.get("entries") or []
         n = int(r.get("count") or len(rows))
+        note = files_note(r)  # R1-REV-12: what stopped it, ahead of the rows
         return (
-            {"matches": rows[:200], "count": n},
+            {**({"note": note} if note else {}), "count": n, "matches": rows[:200]},
             _plural(n, "item"),
             [_count_part(n, "item")],
         )

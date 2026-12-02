@@ -268,6 +268,25 @@ class QuestionService:
         }
 
 
+def answers_note(answers: list[dict[str, Any]]) -> str:
+    """R1-REV-14: every answer in one line, for a bounded reader of the card.
+
+    Each stored answer repeats its question (up to 500 characters), so the
+    Reviewer's 1,600-character copy of the output lost the later answers.
+    """
+    said: list[str] = []
+    for answer in answers:
+        label = str(answer.get("id") or "?")
+        if answer.get("decided_by") != "user":
+            said.append(f"{label}: left to the agent")
+            continue
+        choice = str(answer.get("choice") or "")
+        text = str(answer.get("text") or "").strip()[:120]
+        both = f"{choice} ({text})" if choice and text else choice or text
+        said.append(f"{label}: {both}")
+    return "; ".join(said)
+
+
 def question_step_end(result: dict[str, Any]) -> tuple[dict, str, list[dict]]:
     """``(output, summary, summary parts)`` for an ``ask_user`` step card.
 
@@ -276,7 +295,11 @@ def question_step_end(result: dict[str, Any]) -> tuple[dict, str, list[dict]]:
     """
     answers = [dict(answer) for answer in result.get("answers") or []]
     status = str(result.get("status") or AGENT_DECIDES)
-    output: dict[str, Any] = {"status": status, "answers": answers}
+    output: dict[str, Any] = {
+        "note": answers_note(answers),
+        "status": status,
+        "answers": answers,
+    }
     if result.get("reason"):
         output["reason"] = str(result["reason"])
     chosen = sum(1 for answer in answers if answer.get("decided_by") == "user")
@@ -293,6 +316,7 @@ __all__ = [
     "AWAITING_USER_RESPONSE",
     "QuestionService",
     "agent_decides",
+    "answers_note",
     "mark_frame_waiting",
     "question_step_end",
     "settle_after_restart",
