@@ -52,7 +52,12 @@ export function applyCellNote(card: HTMLElement, note: FinishedCellNote): void {
   const words = cellNoteWords(note);
   const head = card.querySelector(".a-head") as HTMLElement | null;
   if (!head || !words) return;
-  let span = head.querySelector(".a-note") as HTMLElement | null;
+  // The H-64 blocked-request note shares the `.a-note` look (`a-note
+  // a-egress`); it is another note, never the one this count goes into.
+  let span =
+    (Array.from(head.querySelectorAll(".a-note")) as HTMLElement[]).find(
+      (node) => !node.classList.contains("a-egress"),
+    ) || null;
   if (!span) {
     span = el("span", "a-note");
     const meta = head.querySelector(".meta");

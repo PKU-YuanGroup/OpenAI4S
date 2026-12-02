@@ -448,7 +448,8 @@
 /* A one-line cell has no line count: nothing before the badge or digest, so
    no leading dot. */
 .activity .a-head .meta:empty + .a-digest::before,
-.activity .a-head .meta:empty + .a-artifacts::before {
+.activity .a-head .meta:empty + .a-artifacts::before,
+.activity .a-head .meta:empty + .a-note::before {
   content: none;
 }
 

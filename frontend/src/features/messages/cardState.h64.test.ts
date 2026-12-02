@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "../../i18n/runtime";
 import { markEgressBlocked, settleLiveCellCard } from "./cardState";
 import { renderStoredCell } from "./cellCard";
+import { applyCellNote } from "./cellNote";
 
 type Fake = {
   className: string;
@@ -164,6 +165,24 @@ describe("H-64 blocked-request note", () => {
     settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "cell-a", status: "ok" });
     expect(first.card.dataset.state).toBe("ok");
     expect(notes(first.head)).toEqual([]);
+  });
+
+  it("keeps the blocked-request note when the cell's stderr count is folded into the card", async () => {
+    await setLang("en");
+    // A refused request usually warns on stderr too (urllib3's retry lines):
+    // the G-57 stderr count and this note are two notes on one head.
+    const all = (head: Fake) => head.children.filter((c) => c.className.includes("a-note")).map((c) => c.textContent);
+    const blockedFirst = card("c1");
+    markEgressBlocked(blockedFirst.card as unknown as HTMLElement, 2);
+    applyCellNote(blockedFirst.card as unknown as HTMLElement, { lines: 3, chars: null, stderr: 4 });
+    expect(all(blockedFirst.head)).toEqual(["4 stderr lines", "2 requests blocked by network policy"]);
+    expect(notes(blockedFirst.head).map((n) => n.textContent)).toEqual(["2 requests blocked by network policy"]);
+    // The other order, and a second note for the same cell repaints its own span.
+    const noteFirst = card("c2");
+    applyCellNote(noteFirst.card as unknown as HTMLElement, { lines: 3, chars: null, stderr: 1 });
+    markEgressBlocked(noteFirst.card as unknown as HTMLElement, 1);
+    applyCellNote(noteFirst.card as unknown as HTMLElement, { lines: 3, chars: null, stderr: 5 });
+    expect(all(noteFirst.head).sort()).toEqual(["1 request blocked by network policy", "5 stderr lines"]);
   });
 
   it("draws the same note on a reopened card from the stored execution-log row", async () => {
