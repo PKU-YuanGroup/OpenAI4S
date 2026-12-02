@@ -105,9 +105,14 @@ MIN_MESSAGE_CHARS = 20
 #: The most of the user's message the extractor reads.
 MAX_SOURCE_CHARS = 2000
 
-#: The most memories one capture saves, and how long each may be.
+#: The most memories one capture saves, and how long each is asked to be.
 MAX_ITEMS = 3
 MAX_ITEM_CHARS = 200
+#: R1-MEM-17: how long a kept line may be. A fact a little over what was asked
+#: for is kept whole: dropped, it was lost without a word (a
+#: ``host.submit_output`` completion is never told the length), and cut, it
+#: could lose the clause that qualifies it. A paragraph is still refused.
+MAX_LINE_CHARS = 300
 
 CAPTURE_MAX_TOKENS = 600
 
@@ -235,7 +240,7 @@ def acceptable(item: Any) -> str | None:
     if not isinstance(item, str):
         return None
     text = " ".join(item.split())
-    if not text or len(text) > MAX_ITEM_CHARS or "\n" in item.strip():
+    if not text or len(text) > MAX_LINE_CHARS or "\n" in item.strip():
         return None
     if "```" in text or _SECRET_WORDS.search(text):
         return None
@@ -901,6 +906,7 @@ __all__ = [
     "MAX_EXISTING",
     "MAX_ITEMS",
     "MAX_ITEM_CHARS",
+    "MAX_LINE_CHARS",
     "MERGE",
     "MIN_MESSAGE_CHARS",
     "SIMILARITY_THRESHOLD",
