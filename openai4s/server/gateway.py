@@ -715,8 +715,9 @@ _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 #: route — inlining it published `/artifacts/([^/]+)(?:/.*)?` as an endpoint.
 _TEAM_SCOPE_FRAME = re.compile(r"/frames/([^/]+)(?:/.*)?")
 _TEAM_SCOPE_ARTIFACT = re.compile(r"/artifacts/([^/]+)(?:/.*)?")
-#: R1-ART-6: version-addressed GETs whose handler runs the byte guard
-#: (`_team_guard_served_artifact`) on the version it serves (G-101, H-90).
+#: R1-ART-6 / R1-NET-2 (two lanes found it; one rule kept): version-addressed
+#: GETs whose handler runs the byte guard (`_team_guard_served_artifact`) on
+#: the version it serves (G-101, H-90).
 _TEAM_SELF_GUARDED_VERSION_GET = re.compile(r"versions/[^/]+/(?:vector|page-preview)")
 #: Same rule, same reason (M2 project participation guard): written inline it
 #: was scanned as a route and published `/projects/([^/]+)(?:/.*)?` as an
@@ -726,9 +727,6 @@ _TEAM_SCOPE_PROJECT = re.compile(r"/projects/([^/]+)(?:/.*)?")
 #: addressed by its own id, so the frame matcher above never saw it and
 #: `GET /shares` listed -- and `DELETE /shares/{id}` revoked -- every user's.
 _TEAM_SCOPE_SHARE = re.compile(r"/shares/([^/]+)")
-#: R1-NET-2: version-addressed byte routes whose handlers resolve the version's
-#: session themselves (not a route, so compiled here for the same reason).
-_VERSION_BYTE_SUBROUTE = re.compile(r"versions/[^/]+/(?:vector|page-preview)")
 
 #: The guest gate's copy of the replay matcher (M2-3/D3). The *route* itself
 #: is dispatched with the inline scannable form in `_api` (which is what the
@@ -16818,9 +16816,6 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             artifact_tail.startswith("versions/")
                             and "/" not in artifact_tail[len("versions/") :]
                         )
-                        # R1-NET-2: a version's vector twin / page preview;
-                        # each handler runs _team_guard_served_artifact.
-                        or bool(_VERSION_BYTE_SUBROUTE.fullmatch(artifact_tail))
                     )
                     if direct_byte_get or (
                         method == "GET"
