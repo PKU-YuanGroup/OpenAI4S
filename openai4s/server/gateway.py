@@ -21912,6 +21912,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 "vector_twin": runner.artifacts.vector_twin_info(
                                     store.version_meta(v["version_id"])
                                 ),
+                                # R1-ART-19: why a figure has no twin, when it
+                                # was too dense for one; omitted otherwise.
+                                **(
+                                    {"vector_twin_omitted": omitted}
+                                    if (
+                                        omitted := runner.artifacts.vector_twin_omitted(
+                                            store.version_meta(v["version_id"])
+                                        )
+                                    )
+                                    else {}
+                                ),
                                 # Where retrieved data came from, allowlisted,
                                 # bounded and redacted. Stored since retrieval
                                 # provenance was added and never sent anywhere,

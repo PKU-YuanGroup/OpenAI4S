@@ -701,10 +701,22 @@ def saved_figure_path(digest: str | None) -> str | None:
 #: H-21: a figure a Cell saves as a raster image also gets a PDF copy, staged
 #: where the after-Cell capture freezes it beside that image's version as its
 #: vector twin (`server/artifacts.py`, `attach_vector_twin`; the same staging
-#: folder, name rule and point limit, pinned equal by a test). Written here,
-#: while the Figure still exists: a Cell usually closes it right after.
+#: folder and name rules, pinned equal by a test). Written here, while the
+#: Figure still exists: a Cell usually closes it right after.
 VECTOR_TWIN_STAGING = (".openai4s", "figure-vectors")
+#: R1-ART-19: what a PDF copy costs is the number of marks it draws one by one
+#: -- a marker on a line, a collection item (scatter point, segment, mesh
+#: cell), a patch -- at about 5-25 us apiece, against about 0.2 us for each
+#: vertex of a plain line (measured with matplotlib 3.11). The copy was made
+#: on every savefig below 200,000 points counted the line way, so a 150,000-
+#: point scatter cost about 0.7 s a save (3.4 s coloured) and a pcolormesh
+#: was not counted at all. Past either limit the figure keeps only its raster
+#: and a note says why (`VECTOR_TWIN_OMITTED_SUFFIX`).
+VECTOR_TWIN_MAX_MARKS = 10_000
 VECTOR_TWIN_MAX_POINTS = 200_000
+#: The note staged in place of the PDF: ``<staged pdf name>`` + this.
+VECTOR_TWIN_OMITTED_SUFFIX = ".omitted.json"
+_NO_MARKER = (None, "None", "none", "", " ")
 _RASTER_FORMATS = frozenset({"png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"})
 #: The savefig options that decide what the image shows, carried to the copy.
 _TWIN_OPTIONS = (
@@ -723,30 +735,72 @@ def vector_twin_staged_name(relative: str) -> str:
     return stem.replace("/", "__") + ".pdf"
 
 
-def figure_points(fig: Any) -> int:
-    """Plotted points: line vertices and collection offsets."""
-    lines = sum(len(line.get_xydata()) for ax in fig.axes for line in ax.get_lines())
-    return lines + sum(
-        len(coll.get_offsets()) for ax in fig.axes for coll in ax.collections
-    )
+def figure_marks(fig: Any) -> tuple[int, int]:
+    """``(marks, line vertices)`` a PDF of ``fig`` would draw.
+
+    Counted from the artists, without rendering. A QuadMesh is counted by its
+    cells: asking it for its paths would build one per cell.
+    """
+    marks = vertices = 0
+    for ax in fig.axes:
+        for line in ax.get_lines():
+            count = len(line.get_xydata())
+            vertices += count
+            if line.get_marker() not in _NO_MARKER:
+                marks += count
+        for coll in ax.collections:
+            coordinates = getattr(coll, "get_coordinates", None)
+            if callable(coordinates):
+                rows, cols = coordinates().shape[:2]
+                marks += max(rows - 1, 0) * max(cols - 1, 0)
+            else:
+                marks += max(len(coll.get_offsets()), len(coll.get_paths()))
+        marks += len(ax.patches)
+    return marks, vertices
+
+
+def vector_twin_omission(fig: Any) -> dict | None:
+    """Why ``fig`` gets no vector copy, or None when it gets one."""
+    marks, vertices = figure_marks(fig)
+    if marks > VECTOR_TWIN_MAX_MARKS:
+        return {"reason": "marks", "count": marks, "limit": VECTOR_TWIN_MAX_MARKS}
+    if vertices > VECTOR_TWIN_MAX_POINTS:
+        return {"reason": "points", "count": vertices, "limit": VECTOR_TWIN_MAX_POINTS}
+    return None
 
 
 def stage_vector_twin(fig: Any, target: Any, options: dict) -> None:
-    """Stage a PDF of ``fig`` for the raster file it was just saved to."""
+    """Stage a PDF of ``fig`` for the raster file it was just saved to.
+
+    A figure past the limits stages a note saying why instead. Whichever of
+    the two a save stages, the other one, left by an earlier save to the same
+    file, no longer describes it and is removed.
+    """
     try:
         relative = os.path.relpath(os.path.abspath(os.fsdecode(os.fspath(target))))
         if relative.startswith("..") or os.path.isabs(relative):
             return
         fmt = str(options.get("format") or os.path.splitext(relative)[1][1:]).lower()
-        if fmt not in _RASTER_FORMATS or figure_points(fig) > VECTOR_TWIN_MAX_POINTS:
+        if fmt not in _RASTER_FORMATS:
             return
         staging = os.path.join(*VECTOR_TWIN_STAGING)
+        staged = os.path.join(staging, vector_twin_staged_name(relative))
+        note = staged + VECTOR_TWIN_OMITTED_SUFFIX
+        omission = vector_twin_omission(fig)
         os.makedirs(staging, exist_ok=True)
+        try:
+            os.unlink(staged if omission is not None else note)
+        except OSError:
+            pass
+        if omission is not None:
+            with _real_open(note, "w", encoding="utf-8") as handle:
+                handle.write(_json.dumps(omission))
+            return
         import inspect
 
         inspect.unwrap(type(fig).savefig)(
             fig,
-            os.path.join(staging, vector_twin_staged_name(relative)),
+            staged,
             format="pdf",
             **{name: options[name] for name in _TWIN_OPTIONS if name in options},
         )

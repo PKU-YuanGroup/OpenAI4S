@@ -122,7 +122,12 @@ def test_a_png_the_cell_saved_and_closed_has_a_pdf_twin(tmp_path):
 
 def test_the_kernel_and_the_server_agree_on_the_staging_rule():
     assert provenance.VECTOR_TWIN_STAGING == VECTOR_TWIN_STAGING
-    assert provenance.VECTOR_TWIN_MAX_POINTS == artifacts_mod._VECTOR_TWIN_MAX_POINTS
+    # R1-ART-19: the density rule lives in the kernel alone (the capture
+    # snippet calls `stage_vector_twin`); the two sides share the note name.
+    assert (
+        provenance.VECTOR_TWIN_OMITTED_SUFFIX
+        == artifacts_mod.VECTOR_TWIN_OMITTED_SUFFIX
+    )
     for name in ("a.png", "figures/panel b.jpg", "auto_figures/Growth.png"):
         assert provenance.vector_twin_staged_name(
             name
