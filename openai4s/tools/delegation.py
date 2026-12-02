@@ -104,6 +104,19 @@ class DelegateTaskTool(Tool):
                     "task_status to at most partial."
                 ),
             },
+            # H-77: the native door to `host.delegate(inputs=[...])`; the
+            # runner hashes, briefs and re-checks them (delegation_inputs.py,
+            # whose INPUT_LIMIT is this maxItems).
+            "inputs": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "maxItems": 20,
+                "description": (
+                    "Working-directory files (a script, data) the child must "
+                    "use unchanged; their sha256 is recorded before it starts "
+                    "and re-checked when it ends."
+                ),
+            },
             "retries": {
                 "type": "integer",
                 "description": (

@@ -1582,6 +1582,15 @@
           "maxLength": 20000,
           "type": "string"
         },
+        "inputs": {
+          "description": "Working-directory files (a script, data) the child must use unchanged; their sha256 is recorded before it starts and re-checked when it ends.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
         "max_steps": {
           "maximum": 1000,
           "minimum": 1,
