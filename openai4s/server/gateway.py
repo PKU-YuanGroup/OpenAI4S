@@ -299,7 +299,7 @@ from openai4s.server.review_followup import followup_enabled as review_followup_
 from openai4s.server.review_followup import followup_text as _followup_text
 from openai4s.server.review_followup import message_label as _followup_label
 from openai4s.server.review_followup import stored_label as _followup_stored
-from openai4s.server.review_policy import turn_did_work
+from openai4s.server.review_policy import person_request, turn_did_work
 from openai4s.server.reviews import ReviewPorts, ReviewService
 from openai4s.server.scientific_review import ScientificReviewService
 from openai4s.server.security_headers import (
@@ -12931,10 +12931,26 @@ class SessionRunner:
                 assistant_text = "\n\n".join(
                     str(blk.get("text") or "") for blk in assistant_visible
                 ).strip()
+                # H-48: the request a person typed, never a harness prompt.
+                review_request = person_request(
+                    user_text,
+                    harness_kind,
+                    (
+                        self.store.list_messages(
+                            root_frame_id,
+                            branch_id=st.branch_id,
+                            before_seq=stored_user_message.get("seq"),
+                            newest_first=True,
+                            limit=400,
+                        )
+                        if harness_kind
+                        else ()
+                    ),
+                )
                 review = self._run_reviewer(
                     st,
                     emit,
-                    user_text=user_text,
+                    user_text=review_request,
                     assistant_text=assistant_text,
                     artifact_versions_before=artifact_versions_before,
                     cell_count_before=cell_count_before,
