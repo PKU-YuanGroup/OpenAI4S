@@ -118,4 +118,35 @@ def read_note(result: Mapping[str, Any]) -> str | None:
     return None
 
 
-__all__ = ["NAMED", "dataset_import_view", "fetch_many_view", "read_note"]
+def files_note(result: Mapping[str, Any]) -> str | None:
+    """R1-REV-12: which bound stopped a ``grep`` / ``glob`` / ``list_dir``.
+
+    The tools return the accounting (``content_search``'s files searched and
+    seen, ``WorkspaceFileService.counters``' total and dropped) precisely so
+    that a partial answer is not read as "not in this tree"; the step kept
+    only the matches and the returned count.
+    """
+    if not result.get("truncated"):
+        return None
+    count = int(result.get("count") or 0)
+    if "files_searched" in result:
+        note = (
+            f"truncated: {count:,} matches from {int(result['files_searched']):,} "
+            f"of {int(result.get('files_seen') or 0):,} files searched"
+        )
+        if result.get("files_truncated"):
+            note += f"; {int(result['files_truncated']):,} files too large to finish"
+    else:
+        note = f"truncated: {count:,} of {int(result.get('total_count') or 0):,} shown"
+    if result.get("scan_truncated"):
+        note += "; the walk itself stopped early, so the total is a floor"
+    return note
+
+
+__all__ = [
+    "NAMED",
+    "dataset_import_view",
+    "fetch_many_view",
+    "files_note",
+    "read_note",
+]

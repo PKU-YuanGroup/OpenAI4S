@@ -1333,10 +1333,13 @@ def _step_end_view(
             _read_summary_parts(r),
         )
     if kind == "files":
+        from openai4s.host.step_evidence import files_note
+
         rows = r.get("matches") or r.get("entries") or []
         n = int(r.get("count") or len(rows))
+        note = files_note(r)  # R1-REV-12: what stopped it, ahead of the rows
         return (
-            {"matches": rows[:200], "count": n},
+            {**({"note": note} if note else {}), "count": n, "matches": rows[:200]},
             _plural(n, "item"),
             [_count_part(n, "item")],
         )

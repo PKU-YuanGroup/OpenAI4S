@@ -392,3 +392,32 @@ def test_read_cut_by_its_size_budget_says_how_much_was_scanned():
     }
     step = _reviewed("read_file", {"path": "data/expression_matrix.tsv"}, result)
     assert not _missing(step, "4000000", "524288000", where=RETURNED)
+
+
+# --- R1-REV-12: files ----------------------------------------------------------
+def test_a_search_in_files_that_stopped_early_says_so():
+    result = {
+        "pattern": "SCN9A",
+        "count": 0,
+        "matches": [],
+        "truncated": True,
+        "files_searched": 5_000,
+        "files_seen": 12_480,
+        "files_dropped": 7_480,
+    }
+    step = _reviewed("grep", {"pattern": "SCN9A"}, result)
+    assert not _missing(step, "0 items", "truncated", "5000", "12480", where=RETURNED)
+
+
+def test_a_capped_file_listing_says_how_many_there_were():
+    matches = [f"raw/run_{i:05d}/sample_{i:05d}_R1_001.fastq.gz" for i in range(1000)]
+    result = {
+        "pattern": "**/*.fastq.gz",
+        "count": 1000,
+        "total_count": 5_234,
+        "dropped": 4_234,
+        "truncated": True,
+        "matches": matches,
+    }
+    step = _reviewed("glob", {"pattern": "**/*.fastq.gz"}, result)
+    assert not _missing(step, "1000", "5234", "truncated", where=RETURNED)
