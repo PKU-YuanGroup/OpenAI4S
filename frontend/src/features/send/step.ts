@@ -383,6 +383,13 @@ export function stepBody(step: Step): HTMLElement {
   // R1-UIC-12: cut short by a restart -- the page's words, never the daemon's.
   const restarted = restartedStep(step);
   if (restarted) {
+    // R1-UIA-14: any other step says what it was doing, then why it stopped.
+    if (restarted === "step") {
+      if (inp.command) {
+        box.appendChild(codeBlock(String(inp.command), { term: true, lang: "bash", langLabel: "shell" }));
+      } else if (inp.query) box.appendChild(el("div", "s-q", "“" + String(inp.query) + "”"));
+      else if (inp.url) box.appendChild(el("div", "s-q", String(inp.url)));
+    }
     box.appendChild(restartedBody(step, restarted));
     return box;
   }
