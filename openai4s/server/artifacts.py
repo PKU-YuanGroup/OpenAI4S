@@ -42,6 +42,7 @@ from openai4s.server.errors import record_diagnostic
 from openai4s.storage.artifacts import (
     LEGACY_PYTHON_KERNEL_MODES,
     ArtifactDeliveryReferenceError,
+    page_preview_path,
 )
 
 _EMBEDDED_IMAGE_TYPES = frozenset(
@@ -2163,12 +2164,80 @@ class ArtifactManager:
     def _vector_twin_target(self, meta: Mapping[str, Any] | None) -> Path | None:
         """The twin path, only when it is a direct child of trusted storage."""
 
-        target = vector_twin_path(meta)
+        return self._trusted_beside(vector_twin_path(meta))
+
+    def _trusted_beside(self, target: Path | None) -> Path | None:
+        """``target`` (a file beside a snapshot), only when it is a direct
+        child of trusted storage."""
+
         if target is None:
             return None
         root = Path(os.path.abspath(self.data_dir / "artifact-versions"))
         target = Path(os.path.abspath(target))
         return target if target.parent == root else None
+
+    def attach_page_preview(
+        self, version_id: str, workspace: Path, relative: str
+    ) -> dict | None:
+        """H-90: freeze the PNG the kernel's savefig hook staged for a PDF
+        figure (`stage_page_preview`) beside the snapshot of ``version_id``;
+        returns ``{"format": "png", "size_bytes"}``. The staged copy is
+        removed whatever happens; a symlink, a non-regular file, an oversized
+        one or bytes that are not a PNG are ignored."""
+
+        staged = Path(
+            workspace, *PAGE_PREVIEW_STAGING, page_preview_staged_name(relative)
+        )
+        try:
+            try:
+                info = os.lstat(staged)
+            except OSError:
+                return None
+            if not stat.S_ISREG(info.st_mode) or not (
+                8 <= info.st_size <= _PAGE_PREVIEW_MAX_BYTES
+            ):
+                return None
+            target = self._trusted_beside(
+                page_preview_path(dict(self.store.version_meta(version_id) or {}))
+            )
+            if target is None:
+                return None
+            if not target.exists():
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                descriptor = os.open(staged, flags)
+                with os.fdopen(descriptor, "rb") as handle:
+                    data = handle.read(_PAGE_PREVIEW_MAX_BYTES + 1)
+                if len(data) > _PAGE_PREVIEW_MAX_BYTES or not data.startswith(
+                    b"\x89PNG\r\n\x1a\n"
+                ):
+                    return None
+                pending = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+                try:
+                    pending.write_bytes(data)
+                    os.replace(pending, target)
+                finally:
+                    pending.unlink(missing_ok=True)
+            return {"format": "png", "size_bytes": target.stat().st_size}
+        except OSError as error:
+            record_diagnostic(error, surface="artifacts:page_preview")
+            return None
+        finally:
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def page_preview_file(self, meta: Mapping[str, Any] | None) -> Path | None:
+        """H-90: the version's page preview as a regular file in trusted storage."""
+
+        target = self._trusted_beside(page_preview_path(dict(meta or {})))
+        if target is None:
+            return None
+        try:
+            info = os.lstat(target)
+        except OSError:
+            return None
+        return target if stat.S_ISREG(info.st_mode) else None
 
     def attach_vector_twin(
         self, version_id: str, workspace: Path, figure: str
@@ -4464,6 +4533,14 @@ class ArtifactManager:
                         )
                         if twin is not None:
                             metadata["vector_twin"] = twin
+                    # H-90: a PDF figure the Cell saved has a first-page PNG
+                    # when its savefig staged one (`stage_page_preview`).
+                    if metadata.get("version_id") and relative.lower().endswith(".pdf"):
+                        preview = self.attach_page_preview(
+                            str(metadata["version_id"]), session.workspace, relative
+                        )
+                        if preview is not None:
+                            metadata["page_preview"] = True
                     artifacts.append(metadata)
                 if relative not in figure_set:
                     files_written.append(relative)
@@ -5070,6 +5147,20 @@ def vector_twin_staged_name(relative: str) -> str:
 
 #: H-21: the extensions of a raster image that can have a vector twin.
 _RASTER_TWIN_SUFFIXES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp")
+
+#: H-90: where the kernel's savefig hook stages a PDF figure's first page as
+#: a PNG (`provenance.stage_page_preview`; same folder and name rule, pinned
+#: equal by a test). Frozen beside the PDF version's snapshot.
+PAGE_PREVIEW_STAGING = (".openai4s", "figure-previews")
+_PAGE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+
+
+def page_preview_staged_name(relative: str) -> str:
+    """The flat name ``relative``'s page preview is staged under. Mirrors the
+    kernel's ``provenance.page_preview_staged_name``."""
+
+    stem = str(PurePosixPath(str(relative).replace("\\", "/")).with_suffix(""))
+    return stem.replace("/", "__") + ".png"
 
 
 def vector_twin_path(meta: Mapping[str, Any] | None) -> Path | None:

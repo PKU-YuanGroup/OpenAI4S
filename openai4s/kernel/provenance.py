@@ -754,6 +754,47 @@ def stage_vector_twin(fig: Any, target: Any, options: dict) -> None:
         pass
 
 
+#: H-90: a figure a Cell saves as a PDF also gets a small PNG of what its page
+#: shows, staged where the after-Cell capture freezes it beside the PDF's
+#: version as the card's thumbnail (`server/artifacts.py`,
+#: `attach_page_preview`; same folder and name rule, pinned equal by a test).
+PAGE_PREVIEW_STAGING = (".openai4s", "figure-previews")
+#: The preview's longest side, in pixels (a card is about 240 px wide).
+PAGE_PREVIEW_EDGE = 480
+
+
+def page_preview_staged_name(relative: str) -> str:
+    """The flat staging name of ``relative``'s page preview."""
+    stem = os.path.splitext(str(relative).replace(os.sep, "/"))[0]
+    return stem.replace("/", "__") + ".png"
+
+
+def stage_page_preview(fig: Any, target: Any, options: dict) -> None:
+    """Stage a small PNG of ``fig`` for the PDF file it was just saved to."""
+    try:
+        relative = os.path.relpath(os.path.abspath(os.fsdecode(os.fspath(target))))
+        if relative.startswith("..") or os.path.isabs(relative):
+            return
+        fmt = str(options.get("format") or os.path.splitext(relative)[1][1:]).lower()
+        if fmt != "pdf":
+            return
+        width, height = fig.get_size_inches()
+        dpi = max(10.0, min(100.0, PAGE_PREVIEW_EDGE / max(width, height, 0.1)))
+        staging = os.path.join(*PAGE_PREVIEW_STAGING)
+        os.makedirs(staging, exist_ok=True)
+        import inspect
+
+        inspect.unwrap(type(fig).savefig)(
+            fig,
+            os.path.join(staging, page_preview_staged_name(relative)),
+            format="png",
+            dpi=dpi,
+            **{name: options[name] for name in _TWIN_OPTIONS if name in options},
+        )
+    except Exception:  # noqa: BLE001 - a missing preview never fails the save
+        pass
+
+
 def _mark_figure_saves(figure: type) -> None:
     """Have each Figure know whether it is on disk as it now looks.
 
@@ -798,6 +839,7 @@ def _mark_figure_saves(figure: type) -> None:
             # the dpi for a moment, which raises the stale callback.
             remember_saved_figure(figure_digest(self), target)
             stage_vector_twin(self, target, kwargs)
+            stage_page_preview(self, target, kwargs)
         try:
             mark(self, to_file or was_saved)
             if to_file:

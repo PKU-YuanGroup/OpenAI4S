@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from openai4s.host.data import kernel_artifact_input_dir
 from openai4s.server.artifacts import VECTOR_TWIN_SUFFIX
+from openai4s.storage.artifacts import PAGE_PREVIEW_SUFFIX
 from openai4s.storage.snapshots import WorkspaceCAS
 from openai4s.tools.dynamic_scopes import DynamicScopeStore
 
@@ -180,17 +181,17 @@ class SessionDeletionService:
                 freed_files += 1
             else:
                 skipped_files += 1
-            # G-101: a figure version's PDF twin lives and dies with its snapshot.
-            twin = (
-                f"{raw_path}{VECTOR_TWIN_SUFFIX}" if isinstance(raw_path, str) else ""
-            )
-            if twin and os.path.lexists(twin):
-                self._unlink_owned_file(
-                    twin,
-                    trusted_roots,
-                    retained_paths=retained_paths,
-                    retained_files=retained_files,
-                )
+            # G-101: a figure version's PDF twin lives and dies with its
+            # snapshot; so does, H-90, a PDF figure's page preview.
+            for suffix in (VECTOR_TWIN_SUFFIX, PAGE_PREVIEW_SUFFIX):
+                twin = f"{raw_path}{suffix}" if isinstance(raw_path, str) else ""
+                if twin and os.path.lexists(twin):
+                    self._unlink_owned_file(
+                        twin,
+                        trusted_roots,
+                        retained_paths=retained_paths,
+                        retained_files=retained_files,
+                    )
 
         freed_workspaces = 0
         for root_frame_id in roots:

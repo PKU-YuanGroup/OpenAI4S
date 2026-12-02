@@ -237,6 +237,29 @@ def file_kind(
     return kind
 
 
+#: H-90: a PDF figure's first page as a small PNG, frozen beside the version's
+#: snapshot (``<snapshot>.preview.png``) by ``server/artifacts.py``.
+PAGE_PREVIEW_SUFFIX = ".preview.png"
+
+
+def page_preview_path(meta: dict | None) -> Path | None:
+    """Where a version's page preview lives: beside its snapshot, or nowhere."""
+
+    snapshot = (meta or {}).get("snapshot_path")
+    return Path(str(snapshot) + PAGE_PREVIEW_SUFFIX) if snapshot else None
+
+
+def has_page_preview(meta: dict | None) -> bool:
+    """Whether a version (or a listing row carrying ``snapshot_path``) has a
+    page preview on disk. The route that serves it checks it again."""
+
+    target = page_preview_path(meta)
+    try:
+        return target is not None and target.is_file()
+    except OSError:
+        return False
+
+
 def row_kind(row: dict) -> str:
     """H-28: the category of one listing row (``browse_artifacts``) as its
     card shows it: by content for a PDF or an empty file, else by name."""

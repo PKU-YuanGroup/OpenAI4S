@@ -90,7 +90,7 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`state.ts`](state.ts) | 车道局部 M-03 signal。不上升进 `stores/`。G-112：`filesView`（网格或列表），浏览器允许时保存在 `localStorage`，每次访问都有保护。 |
 | [`table-preview.ts`](table-preview.ts) | ART-11：浏览器不整份读取的表格——超过 8 MiB 读取预算的 CSV、`.xlsx` 工作簿（工作表标签）或 gzip 文件——经 `GET /artifacts/{id}/preview-table` 读取确切版本的前若干行。用 `renderSheet` 绘制，其提示改为整份文件的规模（“共 900,000 行 × 6 列，仅显示前 100 行（文件 39.0 MB，……）”），保留确切版本下载，并逐一说明拒绝原因（`not_tabular`、`unsupported_format` 等），不提供无意义的重试。每个视图只发一个请求，随视图或更新的工作表请求取消，30 秒期限后结束。另含 gzip 磁贴与 gzip/工作簿判定。文案在它自己的表里。 |
 | [`table-preview.test.ts`](table-preview.test.ts) | 路由路径与响应校验、行记录的键（重复表头、xlsx 行号）、文件规模句（精确、下限、gzip、超出预算）、拒绝文案、切换工作表时较慢的旧响应不会覆盖、500 后重试、期限、随视图取消、默认表格查看器在超预算和二进制字节时的移交，以及不读取任何字节的 gzip 磁贴。 |
-| [`thumbs.ts`](thumbs.ts) | 由按版本、有上限的预览缓存生成磁贴缩略图、`parseMolPoints` / `molSvg`。全局 FIFO 前缀队列（最多 4 个在途、共享 15 秒期限），每个磁贴 DOM 元素登记为缓存键的消费者，`pruneThumbReads()` 只在全部消费者都离开文档时中止并释放图片 blob URL；同一版本缓存未命中时，仍有磁贴在显示则复用那份 blob，全部消费者离开后才释放；被截断的文本/分子磁贴标“部分预览”，被截断的数据磁贴只显示列名、不显示行数。行列数标签按界面语言显示（“241 行 · 11 列”），按非 UTF-8 解码的磁贴会标出编码（UP-4）。图片磁贴按 8 MiB 主预览上限整文件读取（前缀无法解码），绝不把产物 URL 赋给 `img.src`；超过 256 KiB 磁贴预算的位图先缩成 480 px 副本，磁贴只保留该副本。H-92：数据磁贴按回答卡片的推断给每列标类型（`tileColumnTypes`）。H-91：Markdown 磁贴渲染开头几行（`markdownExcerpt`，图片换成替代文字，链接不可点）；HTML 磁贴显示页面标题和可见正文的开头（`htmlSummary`，从源码读取，去掉脚本、样式和 head；页面里的任何东西都不运行、不加载）。 |
+| [`thumbs.ts`](thumbs.ts) | 由按版本、有上限的预览缓存生成磁贴缩略图、`parseMolPoints` / `molSvg`。全局 FIFO 前缀队列（最多 4 个在途、共享 15 秒期限），每个磁贴 DOM 元素登记为缓存键的消费者，`pruneThumbReads()` 只在全部消费者都离开文档时中止并释放图片 blob URL；同一版本缓存未命中时，仍有磁贴在显示则复用那份 blob，全部消费者离开后才释放；被截断的文本/分子磁贴标“部分预览”，被截断的数据磁贴只显示列名、不显示行数。行列数标签按界面语言显示（“241 行 · 11 列”），按非 UTF-8 解码的磁贴会标出编码（UP-4）。图片磁贴按 8 MiB 主预览上限整文件读取（前缀无法解码），绝不把产物 URL 赋给 `img.src`；超过 256 KiB 磁贴预算的位图先缩成 480 px 副本，磁贴只保留该副本。H-92：数据磁贴按回答卡片的推断给每列标类型（`tileColumnTypes`）。H-91：Markdown 磁贴渲染开头几行（`markdownExcerpt`，图片换成替代文字，链接不可点）；HTML 磁贴显示页面标题和可见正文的开头（`htmlSummary`，从源码读取，去掉脚本、样式和 head；页面里的任何东西都不运行、不加载）。H-90：PDF 卡显示第一页：列表标了 `page_preview` 时读该版本的 PNG，否则用同一会话里与它同名的图片（`pdfSiblingImage`，与那张图自己的卡片是同一次读取），再否则显示图标，从不读取 PDF 本身。 |
 | [`tab-order.ts`](tab-order.ts) | G-113：右侧面板的文件标签页可在彼此之间重排——把一个拖到另一个上（拖动数据带专用类型，从桌面拖入的文件不会被当成标签页），或在获得焦点的标签页上按 Ctrl+Shift+← / →；焦点不在文本框时，在整个页面按这组键会移动当前的文件标签页（`bindTabReorderShortcut`，启动时只绑定一次）。固定标签页位置不变。文件标签页可获得焦点，按 Enter 或空格打开，带 `aria-keyshortcuts`，键盘移动后焦点留在原标签页上。 |
 | [`tab-order.css`](tab-order.css) | 拖动中标签页的半透明效果，以及放在前面 / 后面的落点标记；H-95 固定版本标签上的小图标。 |
 | [`tab-order.test.ts`](tab-order.test.ts) | 移动一位（到头为止）、放在前 / 后、快捷键的确切按键、获得焦点时的键盘移动与 Enter、拖放标签页与忽略桌面文件，以及整页快捷键跳过文本框和固定标签页。 |
@@ -99,6 +99,7 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`thumbs.h91.test.ts`](thumbs.h91.test.ts) | H-91：Markdown 卡渲染开头几段（不含图片），HTML 卡显示页面标题和可见正文，绝不显示标记或脚本。 |
 | [`thumbs.h92.test.ts`](thumbs.h92.test.ts) | H-92：表格卡按回答卡片的推断给每列标类型（数值、日期、是/否、文本），前缀只看完整的行，数值列不再显示文本的“T”。 |
 | [`thumbs.test.ts`](thumbs.test.ts) | 每个产物版本只读一次；错误页和失败的读取不缓存；LRU 上限。 |
+| [`thumbs.h90.test.ts`](thumbs.h90.test.ts) | H-90：PDF 卡读取该版本的首页预览，或显示它旁边同名的图片；都没有时保留图标且不读取任何东西；同名图片必须路径完全相同且在同一会话。 |
 | [`types.ts`](types.ts) | Artifact DTO、页大小 50/100、TEXT_EXT / MOL_EXT。 |
 | [`vector-twin.test.ts`](vector-twin.test.ts) | 只有带 PDF 副本的版本才显示 PDF 链接；下载的是该版本自己的副本，文件名取自图的文件名主干。 |
 | [`vector-twin.ts`](vector-twin.ts) | G-101：自动捕获的图的 PDF 矢量副本（版本列表里的 `vector_twin`，由 `/artifacts/versions/{id}/vector` 提供）在版本历史行和查看器标题栏（异步读取、按版本缓存）里显示为“PDF”下载链接（功能内文案）。 |

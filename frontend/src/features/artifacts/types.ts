@@ -35,6 +35,11 @@ export type ArtifactRow = {
    * absent where the name decides.
    */
   kind?: Exclude<FilesKind, ""> | null;
+  /**
+   * H-90, both listings: the PDF's current version has a first-page PNG,
+   * served at `/artifacts/versions/{version_id}/page-preview`.
+   */
+  page_preview?: boolean | null;
   /** H-26, session listing only: an answer cited the file or the user asked for it. */
   cited?: boolean | null;
   /** When true, Viewer/artUrl pin this `version_id` and never fall back to latest. */

@@ -2,9 +2,11 @@ import { delimiterFor, parseDelimited, parseTable, tableShape } from "../csv/csv
 import { columnType, excerpt, tableSummary, type ColumnType } from "../messages/answerFiles";
 import { renderMd } from "../md/render";
 import { historyT } from "../messages/copy";
-import { _thumbCache } from "../../stores/artifacts";
+import { _thumbCache, artifacts as artifactsSignal } from "../../stores/artifacts";
 import { artifactCacheKey, artUrl } from "./cache";
+import { filesIndexItems } from "./state";
 import {
+  API,
   ArtifactReadError,
   artifactMediaType,
   el,
@@ -587,9 +589,9 @@ async function tileImageBlob(full: Blob): Promise<Blob> {
  * the download remains the way to get the bytes. The artifact URL is never
  * assigned to `img.src`, and what a tile keeps is `tileImageBlob`'s copy.
  */
-function fillImageThumb(tile: HTMLElement, a: ArtifactRow): void {
+function fillImageThumb(tile: HTMLElement, a: ArtifactRow, source?: ImageSource): void {
   const cache = _thumbCache.value as Record<string, Promise<unknown>>;
-  const key = `image|${artifactCacheKey(a)}|${a.size_bytes ?? ""}`;
+  const key = source?.key ?? `image|${artifactCacheKey(a)}|${a.size_bytes ?? ""}`;
   const apply = (objectUrl: string) => {
     if (tile.isConnected === false) return;
     tile.innerHTML = "";
@@ -659,7 +661,7 @@ function fillImageThumb(tile: HTMLElement, a: ArtifactRow): void {
           maxBytes: PREVIEW_READ_MAX_BYTES,
         });
       }
-      return readArtifactBytes(artUrl(a), {
+      return readArtifactBytes(source?.url ?? artUrl(a), {
         maxBytes: PREVIEW_READ_MAX_BYTES,
         signal: controller.signal,
       });
@@ -668,7 +670,7 @@ function fillImageThumb(tile: HTMLElement, a: ArtifactRow): void {
       // Still inside the thumb slot, so at most four full images decode at once.
       tileImageBlob(
         new Blob([bytes], {
-          type: artifactMediaType(a.filename, a.content_type, "application/octet-stream"),
+          type: source?.type ?? artifactMediaType(a.filename, a.content_type, "application/octet-stream"),
         }),
       ),
     )
@@ -693,6 +695,55 @@ function fillImageThumb(tile: HTMLElement, a: ArtifactRow): void {
   evictThumbCache(cache);
 }
 
+/** What an image tile reads instead of the row's own bytes (H-90). */
+type ImageSource = { url: string; key: string; type: string };
+
+const PDF_SIBLING_IMAGE = /\.(png|jpe?g|webp|gif|svg)$/i;
+
+/**
+ * H-90: a raster image saved beside a PDF under the same name (`fig.png`
+ * next to `fig.pdf`, in the same session). Its tile is the same read the
+ * image's own card makes, so the PDF card costs no extra request.
+ */
+export function pdfSiblingImage(a: ArtifactRow, rows: readonly (ArtifactRow | null | undefined)[]): ArtifactRow | null {
+  const name = a.filename || "";
+  const stem = name.replace(/\.pdf$/i, "");
+  if (!stem || stem === name) return null;
+  const session = a.root_frame_id || "";
+  for (const row of rows) {
+    const other = row?.filename || "";
+    if (!row || row.id === a.id || (row.root_frame_id || "") !== session) continue;
+    if (PDF_SIBLING_IMAGE.test(other) && other.replace(PDF_SIBLING_IMAGE, "") === stem) return row;
+  }
+  return null;
+}
+
+/**
+ * H-90: a PDF card shows its first page instead of an icon. A figure a Cell
+ * saved as a PDF had a small PNG of it kept at capture (`page_preview`); a PDF
+ * saved beside a same-named image shows that image. Anything else keeps the
+ * icon: the browser cannot draw a PDF page without reading the whole file.
+ */
+function fillPdfThumb(tile: HTMLElement, a: ArtifactRow): boolean {
+  const version = a.version_id || a.latest_version_id;
+  if (a.page_preview && version) {
+    fillImageThumb(tile, a, {
+      url: `${API}/artifacts/versions/${encodeURIComponent(String(version))}/page-preview`,
+      key: `page|${String(version)}`,
+      type: "image/png",
+    });
+    return true;
+  }
+  const listed = [
+    ...((artifactsSignal.value as ArtifactRow[] | null) || []),
+    ...((filesIndexItems.value as ArtifactRow[] | null) || []),
+  ];
+  const sibling = pdfSiblingImage(a, listed);
+  if (!sibling) return false;
+  fillImageThumb(tile, sibling);
+  return true;
+}
+
 /** app.js:8416-8424 */
 export function tileThumb(a: ArtifactRow): HTMLElement {
   const t = el("div", "thumb");
@@ -704,6 +755,8 @@ export function tileThumb(a: ArtifactRow): HTMLElement {
     t.appendChild(compressedTile());
   } else if (ct.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/i.test(nm)) {
     fillImageThumb(t, a);
+  } else if ((/\.pdf$/i.test(nm) || ct === "application/pdf") && fillPdfThumb(t, a)) {
+    // H-90: the PDF's first page (or its same-named image), not an icon.
   } else if (/csv|tsv/.test(ct) || /\.(csv|tsv)$/i.test(nm)) {
     const d = el("div", "data");
     d.appendChild(el("div", "rc", "…"));

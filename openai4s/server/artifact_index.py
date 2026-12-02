@@ -33,7 +33,12 @@ from urllib.parse import unquote
 from openai4s.artifact_paths import artifact_role
 from openai4s.server.artifact_notes import with_descriptions
 from openai4s.server.errors import GatewayError
-from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES, file_kind, row_kind
+from openai4s.storage.artifacts import (
+    ARTIFACT_KIND_NAMES,
+    file_kind,
+    has_page_preview,
+    row_kind,
+)
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
@@ -159,6 +164,9 @@ def session_file_rows(
                 path=head_version.get("snapshot_path") or head_version.get("path"),
                 size_bytes=size if isinstance(size, int) else None,
             )
+            # H-90: the card shows the PDF's first page when one was kept.
+            if name.lower().endswith(".pdf") and has_page_preview(head_version):
+                listed["page_preview"] = True
         if str(row.get("artifact_id") or "") in named:
             listed["cited"] = True
         out.append(listed)
@@ -334,6 +342,9 @@ def browse_index(
         name = str(row.get("filename") or "").lower()
         if row.get("size_bytes") == 0 or name.endswith(".pdf"):
             item["kind"] = row_kind(row)
+        # H-90: the card shows the PDF's first page when one was kept.
+        if name.endswith(".pdf") and has_page_preview(row):
+            item["page_preview"] = True
         listed.append(item)
     return {
         # Dropped after the cursor is cut from the full page, so `has_more`

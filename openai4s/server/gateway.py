@@ -21538,6 +21538,30 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     security=artifact_security_headers(),
                 )
                 return
+            m = re.fullmatch(r"/artifacts/versions/([^/]+)/page-preview", sub)
+            if m and method == "GET":
+                # H-90: a PDF figure version's first page as a small PNG.
+                meta = store.version_meta(unquote(m.group(1)))
+                if not isinstance(meta, dict):
+                    self._json({"error": "artifact not found"}, 404)
+                    return
+                self._team_guard_served_artifact(meta)
+                preview = runner.artifacts.page_preview_file(meta)
+                if preview is None:
+                    self._json(
+                        {
+                            "error": "this version has no page preview",
+                            "code": "page_preview_unavailable",
+                        },
+                        404,
+                    )
+                    return
+                self._serve_file(
+                    preview,
+                    "image/png",
+                    security=artifact_security_headers(),
+                )
+                return
             m = re.fullmatch(r"/artifacts/versions/([^/]+)", sub)
             if m and method == "GET":
                 # A distinct route identity is intentional: trusted completion
