@@ -15,6 +15,8 @@ import os
 import re
 import sqlite3
 import uuid
+import zlib
+from pathlib import Path
 from typing import Any, Callable
 
 # The restore refusal type, imported rather than duplicated: these three
@@ -67,8 +69,21 @@ ARTIFACT_KINDS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
             "tex",
             "ipynb",
             "txt",
+            # H-28: a requested PowerPoint was listed as "other".
+            "pptx",
+            "ppt",
+            "odp",
+            "odt",
+            "rtf",
         ),
-        ("text/markdown", "application/pdf", "text/html", "application/x-ipynb+json"),
+        (
+            "text/markdown",
+            "application/pdf",
+            "text/html",
+            "application/x-ipynb+json",
+            "application/vnd.openxmlformats-officedocument.presentationml",
+            "application/vnd.ms-powerpoint",
+        ),
     ),
     (
         "code",
@@ -126,6 +141,84 @@ ARTIFACT_KINDS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ),
 )
 ARTIFACT_KIND_NAMES = tuple(name for name, _ext, _ct in ARTIFACT_KINDS) + ("other",)
+
+#: H-28: how much of a PDF is read to tell a figure from a document.
+_PDF_SNIFF_BYTES = 4 * 1024 * 1024
+_PDF_PAGE = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
+_PDF_STREAM = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
+_PDF_TEXT = re.compile(rb"\bBT\b.*?(?:Tj|TJ|'|\")", re.DOTALL)
+#: Producers whose one-page PDF is a plot: its text is axis labels.
+_PDF_PLOTTER = re.compile(
+    rb"/(?:Producer|Creator)\s*\((?:[^)]*?)(?:matplotlib|\bR\b|ggplot|cairo|plotly"
+    rb"|kaleido|gnuplot|graphpad|prism|origin)",
+    re.IGNORECASE,
+)
+
+
+def kind_by_name(filename: str | None, content_type: str | None = None) -> str:
+    """The first ``ARTIFACT_KINDS`` category the name or content type matches."""
+
+    name = str(filename or "").lower()
+    ctype = str(content_type or "").lower()
+    for kind, extensions, prefixes in ARTIFACT_KINDS:
+        if any(name.endswith("." + ext) for ext in extensions):
+            return kind
+        if any(ctype.startswith(prefix) for prefix in prefixes):
+            return kind
+    return "other"
+
+
+def pdf_is_figure(path: str | Path) -> bool | None:
+    """H-28: a one-page PDF with no text layer, or one a plotting library
+    wrote, is a figure; anything else is a document. None when the file is
+    not a readable PDF. Standard library only: the page count and whether any
+    content stream (inflated where it is Flate-compressed) shows text."""
+
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(_PDF_SNIFF_BYTES)
+    except OSError:
+        return None
+    if not head.startswith(b"%PDF"):
+        return None
+    if len(_PDF_PAGE.findall(head)) != 1:
+        return False
+    if _PDF_PLOTTER.search(head):
+        return True
+    for match in _PDF_STREAM.finditer(head):
+        raw = match.group(1)
+        for body in (raw, _inflate(raw)):
+            if body and _PDF_TEXT.search(body):
+                return False
+    return True
+
+
+def _inflate(raw: bytes) -> bytes:
+    try:
+        return zlib.decompressobj().decompress(raw, _PDF_SNIFF_BYTES)
+    except zlib.error:
+        return b""
+
+
+def file_kind(
+    filename: str | None,
+    content_type: str | None = None,
+    *,
+    path: str | Path | None = None,
+    size_bytes: int | None = None,
+) -> str:
+    """The human category of one stored file, by content where the name is
+    not enough (H-28): an empty file is ``other`` whatever its extension, and
+    a PDF is an ``image`` or a ``report`` by :func:`pdf_is_figure`."""
+
+    if size_bytes == 0:
+        return "other"
+    kind = kind_by_name(filename, content_type)
+    if path and str(filename or "").lower().endswith(".pdf"):
+        figure = pdf_is_figure(path)
+        if figure is not None:
+            return "image" if figure else "report"
+    return kind
 
 
 def _kind_match_sql(

@@ -68,8 +68,16 @@ const KIND_RULES: ReadonlyArray<
   ["image", ["png", "jpg", "jpeg", "gif", "webp", "svg", "tif", "tiff", "bmp"], ["image/"]],
   [
     "report",
-    ["md", "markdown", "rst", "pdf", "html", "htm", "docx", "doc", "tex", "ipynb", "txt"],
-    ["text/markdown", "application/pdf", "text/html", "application/x-ipynb+json"],
+    // H-28: a requested PowerPoint was listed as "other".
+    ["md", "markdown", "rst", "pdf", "html", "htm", "docx", "doc", "tex", "ipynb", "txt", "pptx", "ppt", "odp", "odt", "rtf"],
+    [
+      "text/markdown",
+      "application/pdf",
+      "text/html",
+      "application/x-ipynb+json",
+      "application/vnd.openxmlformats-officedocument.presentationml",
+      "application/vnd.ms-powerpoint",
+    ],
   ],
   [
     "code",
@@ -87,8 +95,19 @@ const KIND_RULES: ReadonlyArray<
   ],
 ];
 
-/** The human category of one file (ART-12). */
-export function artifactKind(a: Pick<ArtifactRow, "filename" | "content_type">): Exclude<FilesKind, ""> {
+const KIND_NAMES: ReadonlySet<string> = new Set([...KIND_RULES.map(([kind]) => kind), "other"]);
+
+/**
+ * The human category of one file (ART-12). H-28: the session listing's
+ * `kind`, where the server decided it from the content (a one-page plot PDF
+ * is a figure), wins over the name; an empty file is "other" whatever its
+ * extension.
+ */
+export function artifactKind(
+  a: Pick<ArtifactRow, "filename" | "content_type"> & { kind?: unknown; size_bytes?: number | null },
+): Exclude<FilesKind, ""> {
+  if (typeof a.kind === "string" && KIND_NAMES.has(a.kind)) return a.kind as Exclude<FilesKind, "">;
+  if (a.size_bytes === 0) return "other";
   const name = String(a.filename || "").toLowerCase();
   const type = String(a.content_type || "").toLowerCase();
   for (const [kind, extensions, prefixes] of KIND_RULES) {

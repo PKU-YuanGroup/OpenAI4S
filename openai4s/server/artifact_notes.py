@@ -13,7 +13,11 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 from typing import Any, Iterable, Mapping
+
+from openai4s.server.pipeline_wrapup import declared_script
+from openai4s.storage.artifacts import file_kind
 
 KEY_PREFIX = "artifact_note:"
 MAX_DESCRIPTION = 200
@@ -141,14 +145,140 @@ def match_deliverables(
     return matched
 
 
+#: H-28: the settings key that records a file as a deliverable whatever its
+#: name (`Store.artifact_role_marks` reads it).
+ROLE_KEY_PREFIX = "artifact_role:"
+
+#: H-28: words a request uses for a kind of file, and that kind's suffixes.
+_REQUESTED_KINDS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (
+        re.compile(r"power\s*point|\bpptx?\b|\bslides?\b|\bdeck\b|幻灯片|演示文稿"),
+        (".pptx", ".ppt", ".odp", ".key"),
+    ),
+    (re.compile(r"\bnotebooks?\b|\bipynb\b|笔记本"), (".ipynb",)),
+    (
+        re.compile(r"\bscripts?\b|\bsource code\b|脚本|源代码|代码"),
+        (".py", ".r", ".sh", ".bash", ".jl", ".m", ".sql", ".js", ".ts"),
+    ),
+    (re.compile(r"\blogs?\b|日志"), (".log",)),
+)
+#: H-28: a request for every file the run wrote ("list all files").
+_ALL_FILES = re.compile(
+    r"\b(?:all|every)\s+(?:the\s+|of\s+the\s+)?(?:output\s+|generated\s+)?files?\b"
+    r"|全部(?:的)?(?:输出)?文件|所有(?:的)?(?:输出)?文件|每个文件|逐个列出"
+)
+
+
+def _named_in(text: str, name: str) -> bool:
+    """Whether ``text`` names the file: its path or its basename as a word."""
+
+    base = posixpath.basename(name)
+    if len(base) < 3:
+        return False
+    for needle in {name, base}:
+        pattern = r"(?<![\w./-])" + re.escape(needle) + r"(?![\w/-]|\.\w)"
+        if re.search(pattern, text, re.IGNORECASE):
+            return True
+    return False
+
+
+def cited_or_requested(
+    completion: Any,
+    rows: Iterable[dict],
+    *,
+    request_text: str = "",
+    answer_text: str = "",
+    exclude: Iterable[str] = (),
+) -> set[int]:
+    """H-28: indices of the rows the answer cites or the user asked for.
+
+    Cited: a completion ``deliverables`` or ``main_table`` path, or a file
+    the answer text names. Requested: a file the request names, a kind of
+    file it names (a PowerPoint, a notebook, the scripts, the logs), or every
+    file when it asks for all of them. The ``pipeline_script`` keeps its own
+    line (H-22) and is left out, as is any path in ``exclude``.
+    """
+
+    rows = list(rows)
+    spec = completion if isinstance(completion, Mapping) else {}
+    output = spec.get("output", completion)
+    entries = completion_deliverables(completion)
+    table = output.get("main_table") if isinstance(output, Mapping) else None
+    if isinstance(table, Mapping) and str(table.get("path") or "").strip():
+        entries.append({"path": str(table["path"]).strip()})
+    picked = set(match_deliverables(entries, rows))
+    request = str(request_text or "")
+    # The completion's own text (summary, findings) cites files too.
+    answer = (
+        str(answer_text or "")
+        + "\n"
+        + json.dumps(output, ensure_ascii=False, default=str)
+    )
+    everything = bool(_ALL_FILES.search(request.lower()))
+    kinds = tuple(
+        suffix
+        for pattern, suffixes in _REQUESTED_KINDS
+        if pattern.search(request.lower())
+        for suffix in suffixes
+    )
+    script = declared_script(output)
+    skip = {_normal(path) for path in [*exclude, script or ""] if path}
+    skip |= {posixpath.basename(path) for path in skip}
+    for index, row in enumerate(rows):
+        name = _normal(str(row.get("filename") or ""))
+        if not name or name in skip or posixpath.basename(name) in skip:
+            picked.discard(index)
+            continue
+        if (
+            everything
+            or name.lower().endswith(kinds or ("\0",))
+            or _named_in(request, name)
+            or _named_in(answer, name)
+        ):
+            picked.add(index)
+    return picked
+
+
+def mark_deliverables(store: Any, artifact_ids: Iterable[str]) -> None:
+    """Record each artifact as a deliverable whatever its name (H-28)."""
+
+    for artifact_id in artifact_ids:
+        if not artifact_id:
+            continue
+        try:
+            store.set_setting(ROLE_KEY_PREFIX + str(artifact_id), "deliverable")
+        except Exception:  # noqa: BLE001 - the answer still renders
+            pass
+
+
 def annotate_completion_rows(
-    store: Any, completion: Any, rows: Iterable[dict]
+    store: Any,
+    completion: Any,
+    rows: Iterable[dict],
+    *,
+    request_text: str = "",
+    answer_text: str = "",
+    exclude: Iterable[str] = (),
 ) -> list[dict]:
     """Rows for the answer's file list, each with its ``description``. A
     description the completion gives is stored with that row's version;
-    otherwise a stored one is used."""
+    otherwise a stored one is used. H-28: a row the answer cites or the
+    request asks for is recorded as a deliverable (`mark_deliverables`)."""
 
     rows = [dict(row) for row in rows]
+    mark_deliverables(
+        store,
+        (
+            str(rows[index].get("artifact_id") or rows[index].get("id") or "")
+            for index in cited_or_requested(
+                completion,
+                rows,
+                request_text=request_text,
+                answer_text=answer_text,
+                exclude=exclude,
+            )
+        ),
+    )
     matched = match_deliverables(completion_deliverables(completion), rows)
     for index, row in enumerate(rows):
         version_id = row.get("version_id") or row.get("latest_version_id")
@@ -164,16 +294,47 @@ def annotate_completion_rows(
             row["description"] = text
         if "primary" in entry:
             row["primary"] = entry["primary"]
+        kind = content_kind(store, row)
+        if kind:
+            row["kind"] = kind
     return rows
+
+
+def content_kind(store: Any, row: Mapping[str, Any]) -> str | None:
+    """H-28: the row's category where its content decides it (an empty file,
+    a PDF figure or document), else None and the name decides."""
+
+    name = str(row.get("filename") or "")
+    size = row.get("size_bytes")
+    if size != 0 and not name.lower().endswith(".pdf"):
+        return None
+    version_id = row.get("version_id") or row.get("latest_version_id")
+    path = row.get("snapshot_path") or row.get("path")
+    if not path and version_id:
+        try:
+            meta = store.version_meta(str(version_id)) or {}
+        except Exception:  # noqa: BLE001 - the name still decides
+            meta = {}
+        path = meta.get("snapshot_path") or meta.get("path")
+    return file_kind(
+        name,
+        row.get("content_type"),
+        path=path,
+        size_bytes=size if isinstance(size, int) else None,
+    )
 
 
 __all__ = [
     "KEY_PREFIX",
     "MAX_DESCRIPTION",
+    "ROLE_KEY_PREFIX",
     "annotate_completion_rows",
+    "cited_or_requested",
+    "content_kind",
     "clean_description",
     "completion_deliverables",
     "description",
+    "mark_deliverables",
     "match_deliverables",
     "read_note",
     "with_descriptions",

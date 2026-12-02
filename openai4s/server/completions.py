@@ -22,7 +22,7 @@ from openai4s.agent.actions import (
 from openai4s.artifact_paths import artifact_role
 from openai4s.server.pipeline_wrapup import PIPELINE_KEY, declared_script
 from openai4s.server.urls import artifact_version_url, completion_artifact_url
-from openai4s.storage.artifacts import ARTIFACT_KINDS
+from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES, kind_by_name
 
 _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _SUMMARY_KEYS = (
@@ -1689,6 +1689,8 @@ _DELIVERABLE_GROUPS = (
     ("report", "Reports", "报告"),
     ("image", "Figures", "图"),
     ("table", "Tables and data", "表与数据"),
+    # H-28: a script or notebook the answer cites or the user asked for.
+    ("code", "Code", "代码"),
     ("other", "Other", "其他"),
 )
 
@@ -1731,13 +1733,16 @@ def _primary_split(
     return primary, other
 
 
-def _deliverable_group(name: str) -> str:
-    """The Files panel's own category for this filename (``ARTIFACT_KINDS``)."""
-    suffix = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    for kind, extensions, _content_types in ARTIFACT_KINDS:
-        if suffix in extensions:
-            return kind if kind in {"report", "image", "table"} else "other"
-    return "other"
+def _deliverable_group(name: str, kind: Any = None) -> str:
+    """The Files panel's own category for this filename (``ARTIFACT_KINDS``).
+
+    H-28: ``kind`` is the category decided from the file's content
+    (`storage.artifacts.file_kind`: a one-page plot PDF is a figure, an empty
+    file is not a report) and wins over the name.
+    """
+    if kind not in ARTIFACT_KIND_NAMES:
+        kind = kind_by_name(name)
+    return kind if kind in {"report", "image", "table", "code"} else "other"
 
 
 def without_removed_files(
@@ -1888,7 +1893,11 @@ def _artifact_lines(
         if isinstance(note, str) and note.strip() and role != "process":
             # G-105: what the file holds, in the model's own words.
             line += " — " + " ".join(note.split())[:200]
-        kind = role if role == "process" else _deliverable_group(name)
+        kind = (
+            role
+            if role == "process"
+            else _deliverable_group(name, artifact.get("kind"))
+        )
         lines.append((kind, line))
     return lines
 

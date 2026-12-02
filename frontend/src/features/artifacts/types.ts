@@ -29,6 +29,12 @@ export type ArtifactRow = {
    */
   version_count?: number | null;
   version_number?: number | null;
+  /**
+   * H-28, session listing only: the category the server decided from the
+   * content (an empty file is "other", a one-page plot PDF an "image");
+   * absent where the name decides.
+   */
+  kind?: Exclude<FilesKind, ""> | null;
   /** When true, Viewer/artUrl pin this `version_id` and never fall back to latest. */
   _exactVersion?: boolean;
   [key: string]: unknown;

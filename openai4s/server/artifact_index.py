@@ -33,7 +33,7 @@ from urllib.parse import unquote
 from openai4s.artifact_paths import artifact_role
 from openai4s.server.artifact_notes import with_descriptions
 from openai4s.server.errors import GatewayError
-from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES
+from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES, file_kind
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
@@ -134,14 +134,25 @@ def session_file_rows(
                 exists = not live.is_relative_to(root) or live.is_file()
             except OSError:
                 exists = True
-        out.append(
-            {
-                **row,
-                "exists": exists,
-                "version_count": len(history) or None,
-                "version_number": len(history) - index if index is not None else None,
-            }
-        )
+        listed = {
+            **row,
+            "exists": exists,
+            "version_count": len(history) or None,
+            "version_number": len(history) - index if index is not None else None,
+        }
+        # H-28: where the content decides the category (an empty file, a PDF
+        # figure or document), the row says so; otherwise the name decides.
+        name = str(row.get("filename") or "")
+        size = row.get("size_bytes")
+        if size == 0 or name.lower().endswith(".pdf"):
+            head_version = history[index] if index is not None else {}
+            listed["kind"] = file_kind(
+                name,
+                row.get("content_type"),
+                path=head_version.get("snapshot_path") or head_version.get("path"),
+                size_bytes=size if isinstance(size, int) else None,
+            )
+        out.append(listed)
     return [row for row in out if row["exists"]] + [
         row for row in out if not row["exists"]
     ]

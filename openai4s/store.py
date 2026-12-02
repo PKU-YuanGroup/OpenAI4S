@@ -4992,13 +4992,25 @@ class Store:
 
         A plan's JSON is the plan service's own record of the plan, not a
         result: `process` (owner decision 33), known from `plans.artifact_id`
-        rather than guessed from a `plan_*.json` name. Everything else is
-        classified by `artifact_paths.artifact_role` from its filename.
+        rather than guessed from a `plan_*.json` name. H-28: a file an answer
+        cited or the user asked for is a `deliverable` whatever its name
+        (``artifact_role:<artifact_id>`` in settings, written by
+        `artifact_notes.mark_deliverables`); a plan's own mark still wins.
+        Everything else is classified by `artifact_paths.artifact_role` from
+        its filename.
         """
-        return {
-            artifact_id: "process"
-            for artifact_id in self._plans.artifact_ids(artifact_ids)
+        ids = [str(artifact_id) for artifact_id in artifact_ids if artifact_id]
+        prefix = "artifact_role:"
+        stored = self._settings.get_many([prefix + artifact_id for artifact_id in ids])
+        marks = {
+            key[len(prefix) :]: value
+            for key, value in stored.items()
+            if value == "deliverable"
         }
+        marks.update(
+            {artifact_id: "process" for artifact_id in self._plans.artifact_ids(ids)}
+        )
+        return marks
 
     def update_plan(
         self,

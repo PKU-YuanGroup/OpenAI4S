@@ -12405,10 +12405,15 @@ class SessionRunner:
                 )
                 # G-105: each delivered file's one-line description, kept
                 # with its version and shown beside its link.
+                # H-28: a file the answer cites or the user asked for is a
+                # deliverable whatever its name (the pipeline script keeps
+                # its own line).
                 completion_rows = annotate_completion_rows(
                     self.store,
                     st.last_engine_completion or cell_output,
                     completion_rows,
+                    request_text=user_text,
+                    answer_text=prior_text,
                 )
                 final_text = completion_message(
                     st.last_engine_completion or cell_output,
