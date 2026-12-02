@@ -160,6 +160,10 @@ from openai4s.storage.rl import (
     create_rl_snapshot_schema,
 )
 from openai4s.storage.session_imports import SessionImportRepository
+from openai4s.storage.session_seen import (
+    SessionSeenRepository,
+    create_session_seen_schema,
+)
 from openai4s.storage.settings import SettingsRepository
 from openai4s.storage.shares import SharesRepository
 from openai4s.storage.skills import SkillVersionRepository
@@ -823,6 +827,9 @@ QUERY_DENYLIST = frozenset(
         "message_admissions",
         # Manual Notebook Cell submission receipts, for the same reason.
         "repl_admissions",
+        # H-88: when each person last had each session open. In team mode it
+        # names every member and what they looked at; it is UI state, not data.
+        "session_seen_marks",
         # Local dataset verification authority is never agent working data.
         "dataset_verification_receipts",
         "skill_blobs",
@@ -1474,6 +1481,11 @@ class Store:
             self._lock,
             clock_ms=lambda: _now_ms(),
         )
+        self._session_seen = SessionSeenRepository(
+            self._conn,
+            self._lock,
+            clock_ms=lambda: _now_ms(),
+        )
         self._shares = SharesRepository(
             self._conn,
             self._lock,
@@ -1788,6 +1800,7 @@ class Store:
                     45: ("message_admissions", self._apply_message_admissions),
                     46: ("repl_admissions", self._apply_repl_admissions),
                     47: ("memory_review_state", self._apply_memory_review_state),
+                    48: ("session_seen_marks", self._apply_session_seen_marks),
                 },
             )
             if report["migrated"]:
@@ -1857,6 +1870,16 @@ class Store:
         from openai4s.storage.memories import create_memory_review_schema
 
         create_memory_review_schema(conn)
+
+    def _apply_session_seen_marks(self, conn: sqlite3.Connection) -> None:
+        """Version 48: when each person last saw a session, and when it ended.
+
+        H-88/H-89: one new, empty table (`session_seen_marks`) and one
+        nullable column (`frames.ended_at`). Nothing is backfilled: a session
+        whose turn ended before the upgrade has no `ended_at` and never reads
+        as unseen, so the first start does not list every old session.
+        """
+        create_session_seen_schema(conn)
 
     def _apply_execution_log_inlined_script(self, conn: sqlite3.Connection) -> None:
         """Version 44: the script a run-this-file Cell executed, kept with it.
@@ -2833,6 +2856,11 @@ class Store:
     def repl_admissions(self) -> ReplAdmissionRepository:
         """Manual Notebook Cell submission receipts, keyed like messages'."""
         return self._repl_admissions
+
+    @property
+    def session_seen(self) -> SessionSeenRepository:
+        """H-88: per-person seen marks and unseen session endings."""
+        return self._session_seen
 
     @property
     def rl(self) -> RLRepository:

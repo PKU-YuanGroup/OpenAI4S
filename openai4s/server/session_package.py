@@ -2485,6 +2485,9 @@ class SessionPackageService:
                 task_summary=source_summary or "Imported scientific Session",
                 runtime_env=session.get("frame", {}).get("runtime_env"),
                 status="done",
+                # H-89: an import is not a turn that ended here; stamping it
+                # would list every imported session as finished and unread.
+                ended_at=None,
             )
             import_root = self.data_dir / "session-imports" / new_root
             _mkdir_durable(import_root, exist_ok=False)

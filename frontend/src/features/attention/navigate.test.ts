@@ -26,6 +26,8 @@ const KIND_STATE: Record<AttentionSourceKind, string> = {
   recovery: "failed",
   blocked: "view_only",
   compute: "unknown",
+  failed: "failed",
+  finished: "done",
 };
 
 function targetFor(kind: AttentionSourceKind) {
@@ -53,9 +55,10 @@ function item(kind: AttentionSourceKind) {
 }
 
 describe("M-02 target → local navigation closed set", () => {
-  it("accepts only surface=session and the four docks", () => {
+  it("accepts only surface=session and the five docks", () => {
     expect([...SURFACES]).toEqual(["session"]);
-    expect([...DOCKS].sort()).toEqual(["compute", "recovery", "security", "timeline"]);
+    // H-88 adds `conversation` on purpose: an ended session opens itself.
+    expect([...DOCKS].sort()).toEqual(["compute", "conversation", "recovery", "security", "timeline"]);
     expect(isAttentionSurface("session")).toBe(true);
     expect(isAttentionSurface("project")).toBe(false);
     expect(isAttentionDock("files")).toBe(false);
@@ -65,7 +68,7 @@ describe("M-02 target → local navigation closed set", () => {
 
   it("maps each of the six kinds onto its exact closed-set dock", () => {
     const cards = cardsFromItems(SOURCE_KINDS.map(item));
-    expect(cards).toHaveLength(7);
+    expect(cards).toHaveLength(9);
     for (const card of cards) {
       const expected = DOCK_FOR[card.sourceKind];
       expect(card.navigation.dock).toBe(expected);
@@ -141,6 +144,7 @@ describe("M-02 target → local navigation closed set", () => {
     expect(docks.filter((d) => d === "recovery")).toHaveLength(2);
     expect(docks.filter((d) => d === "security")).toHaveLength(2);
     expect(docks.filter((d) => d === "compute")).toHaveLength(1);
+    expect(docks.filter((d) => d === "conversation")).toHaveLength(2);
     expect(docks.every((d) => (DOCKS as readonly string[]).includes(d))).toBe(true);
   });
 });

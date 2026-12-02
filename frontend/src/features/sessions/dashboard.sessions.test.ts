@@ -100,6 +100,7 @@ import { approvalCopy } from "../messages/approval";
 import { beginNavigation } from "./navigation";
 import { dashCopy, displayProjectName } from "./copy";
 import { LANG, setLang } from "../../i18n/runtime";
+import { runCardActivity } from "./run-activity";
 
 /** Every text painted under `node`. */
 function texts(node: FakeEl | null | undefined): string[] {
@@ -497,6 +498,17 @@ describe("the Running list is its own read", () => {
     expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 1));
   });
 
+  it("says under a Running card's title what the session is doing now (H-87)", async () => {
+    running = () =>
+      PAGE([{ ...OLD, current_step: { kind: "step", title: "Searching the web" } }, { ...OLD, id: "f-idle", name: "Idle" }]);
+    await loadDashboard();
+    const lines = byClass(dom["#dash-running"], "run-step").map((n) => n.text);
+    expect([...lines].sort()).toEqual(["Searching the web", runCardActivity({ running: true })].sort());
+    // The fixed "active now" is gone from every card.
+    expect(byClass(dom["#dash-running"], "run-when")).toEqual([]);
+    expect(texts(dom["#dash-running"])).not.toContain(t("dash.running.activeNow"));
+  });
+
   it("says a running session waits for approval when no attention card covers it", async () => {
     // The attention stream reads only the newest sessions; this one is older.
     running = () => PAGE([{ ...OLD, awaiting_approval: true }]);
@@ -732,6 +744,21 @@ describe("the header's waiting count", () => {
     const node = dom["#dash-waiting-count"]!;
     expect(node.textContent).toBe(dashCopy("dash.count.waiting", 2));
     expect(node.classList.contains("hidden")).toBe(false);
+  });
+
+  it("does not count a session whose card only says how its turn ended (H-88)", () => {
+    attentionCards.value = [
+      { frameId: "f-wait", sourceKind: "approval" } as AttentionCardModel,
+      { frameId: "f-failed", sourceKind: "failed" } as AttentionCardModel,
+    ];
+    renderDashRunning([{ id: "f-run", name: "Running fit", running: true }]);
+    expect(dom["#dash-waiting-count"]!.textContent).toBe(dashCopy("dash.count.waiting", 1));
+  });
+
+  it("does not count a finished session not opened yet (H-89)", () => {
+    attentionCards.value = [{ frameId: "f-done", sourceKind: "finished" } as AttentionCardModel];
+    renderDashRunning([{ id: "f-run", name: "Running fit", running: true }]);
+    expect(dom["#dash-waiting-count"]!.classList.contains("hidden")).toBe(true);
   });
 
   it("is hidden when nothing waits", () => {

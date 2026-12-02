@@ -40,6 +40,12 @@ export function stepLabel(kind: AttentionSourceKind, state: string, step: Attent
     const tool = toolLabel(step.tool);
     return step.target ? attentionT("attention.step.withTarget", tool, step.target) : tool;
   }
+  if (kind === "question") {
+    // H-87: what the question is about, when the server could say it safely.
+    return step && step.target
+      ? attentionT("attention.step.questionAbout", step.target)
+      : attentionT("attention.step.question");
+  }
   if (kind === "recovery") {
     return attentionT(state === "partial" ? "attention.step.recoveryPartial" : "attention.step.recoveryFailed");
   }

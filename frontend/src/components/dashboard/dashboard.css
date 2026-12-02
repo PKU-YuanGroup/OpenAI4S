@@ -157,6 +157,18 @@
   white-space: nowrap;
 }
 
+/* H-87: what the session is doing now, under its title. One line; the whole
+   step stays readable on hover. */
+.dash-running .run-card .run-step {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-200);
+  font-size: 13.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .project-folder-actions {
   display: flex;
   flex-wrap: wrap;
