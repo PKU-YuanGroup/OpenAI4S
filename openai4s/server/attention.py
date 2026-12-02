@@ -347,6 +347,7 @@ class AttentionService:
                     source_id=question_id,
                     state="waiting",
                     updated_at=_as_ms(event.get("created_at")),
+                    step=_question_step(event),
                 )
             )
         return items
@@ -634,6 +635,24 @@ def _approval_step(row: Mapping[str, Any]) -> dict[str, Any] | None:
         program = raw.split()[0].rsplit("/", 1)[-1]
         target = program if _PROGRAM_RE.fullmatch(program) else None
     return {"tool": tool, "target": target}
+
+
+def _question_step(event: Mapping[str, Any]) -> dict[str, Any]:
+    """H-87: what a waiting question asks, for the card's "stuck at" line.
+
+    The first question's short header (or, without one, its text), through
+    the same scrub as a title: no URL, path or secret, and one line.
+    """
+    questions = event.get("questions")
+    first = (
+        questions[0]
+        if isinstance(questions, list)
+        and questions
+        and isinstance(questions[0], Mapping)
+        else {}
+    )
+    topic = _safe_text(first.get("header") or first.get("question"), 80)
+    return {"tool": "ask_user", "target": topic}
 
 
 def _title(frame: Mapping[str, Any]) -> str:

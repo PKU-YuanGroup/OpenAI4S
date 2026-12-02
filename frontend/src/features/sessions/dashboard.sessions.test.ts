@@ -100,6 +100,7 @@ import { approvalCopy } from "../messages/approval";
 import { beginNavigation } from "./navigation";
 import { dashCopy, displayProjectName } from "./copy";
 import { LANG, setLang } from "../../i18n/runtime";
+import { runCardActivity } from "./run-activity";
 
 /** Every text painted under `node`. */
 function texts(node: FakeEl | null | undefined): string[] {
@@ -495,6 +496,17 @@ describe("the Running list is its own read", () => {
     expect(runningTitles()).toEqual(["Old long fit"]);
     expect(recentNames()).not.toContain("Waiting fit");
     expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 1));
+  });
+
+  it("says under a Running card's title what the session is doing now (H-87)", async () => {
+    running = () =>
+      PAGE([{ ...OLD, current_step: { kind: "step", title: "Searching the web" } }, { ...OLD, id: "f-idle", name: "Idle" }]);
+    await loadDashboard();
+    const lines = byClass(dom["#dash-running"], "run-step").map((n) => n.text);
+    expect([...lines].sort()).toEqual(["Searching the web", runCardActivity({ running: true })].sort());
+    // The fixed "active now" is gone from every card.
+    expect(byClass(dom["#dash-running"], "run-when")).toEqual([]);
+    expect(texts(dom["#dash-running"])).not.toContain(t("dash.running.activeNow"));
   });
 
   it("says a running session waits for approval when no attention card covers it", async () => {

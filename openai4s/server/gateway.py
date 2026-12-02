@@ -149,6 +149,7 @@ from openai4s.server import (
     repl_receipts,
     retrieval_source,
     sandbox_grants,
+    session_activity,
     session_memory,
     session_pin_routes,
     side_question_routes,
@@ -2070,6 +2071,11 @@ class WSHub:
     def is_running(self, root_frame_id: str) -> bool:
         with self._lock:
             return bool(self._live.get(root_frame_id, {}).get("running"))
+
+    def current_step(self, root_frame_id: str) -> dict | None:
+        """H-87: what this session's live turn is doing now, or None."""
+        with self._lock:
+            return session_activity.current_step(self._live.get(root_frame_id))
 
     def has_subscriber(self, root_frame_id: str) -> bool:
         """True iff a live WS client is currently viewing this conversation — so
@@ -19364,6 +19370,12 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             # H-80: and one blocked on a question to the user.
                             fj["awaiting_answer"] = bool(
                                 fj["running"] and runner.question_waiting(f["frame_id"])
+                            )
+                            # H-87: what the running turn is doing now.
+                            fj["current_step"] = (
+                                session_activity.current_step_for(hub, f["frame_id"])
+                                if fj["running"]
+                                else None
                             )
                             fj["kernel_alive"] = runner.kernel_alive(f["frame_id"])
                             fj["_cursor"] = (

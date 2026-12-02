@@ -157,7 +157,8 @@ export function parseAttentionItem(value: unknown): AttentionItem | null {
     updated_at: asMs(row.updated_at),
     target,
     action_hint: publicText(hintRaw, 40) || HINT_FOR[kind],
-    step: kind === "approval" ? parseStep(row.step) : null,
+    // H-87: a waiting question names what it asks, as an approval names its tool.
+    step: kind === "approval" || kind === "question" ? parseStep(row.step) : null,
   };
 }
 

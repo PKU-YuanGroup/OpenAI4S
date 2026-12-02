@@ -32,6 +32,7 @@ import {
   type SessionLike,
 } from "./paging";
 import { openProject } from "./projects";
+import { runCardActivity } from "./run-activity";
 import { applyDashHero, noteDashSessions, storedHasSessions } from "./hero";
 // The example requests are shared with 示例项目's empty session (ONB-4).
 import { readExampleSeed, requestExampleSeed, type ExampleStatus } from "../messages/example";
@@ -800,6 +801,12 @@ export function renderDashRunning(frames: SessionLike[]): void {
     // G-36: drawn on one line; the full title stays readable on hover.
     runTitle.title = String(f.name || f.task_summary || "");
     body.appendChild(runTitle);
+    // H-87: the second line is what the session is doing now -- its current
+    // step, or what it waits for -- where a fixed "active now" used to be.
+    const doing = runCardActivity(f);
+    const step = el("div", "run-step", doing);
+    step.title = doing;
+    body.appendChild(step);
     const pj = (projects.value as ProjectLike[]).find(
       (p) => (p.project_id || p.id) === f.project_id,
     );
@@ -811,7 +818,6 @@ export function renderDashRunning(frames: SessionLike[]): void {
     badge.appendChild(el("span", "run-dot"));
     badge.appendChild(el("span", null, awaiting ? approvalCopy(waitKey + "badge") : t("dash.badge.running")));
     foot.appendChild(badge);
-    if (!awaiting) foot.appendChild(el("span", "run-when", t("dash.running.activeNow")));
     card.appendChild(foot);
     card.title = awaiting ? approvalCopy(waitKey + "badgeTip") : t("session.badge.runningTip");
     const open = () => {

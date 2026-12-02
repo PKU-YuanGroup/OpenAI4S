@@ -22,4 +22,5 @@ M-02 仪表盘「需要处理」卡片流。数据来自 `GET /api/v1/attention`
 | [`state.ts`](state.ts) | 车道局部 signal。不上升进 `stores/`。 |
 | [`step.ts`](step.ts) | G-34：决策卡片卡在哪一步（`parseStep`、`stepLabel`，来自条目的 `step` 或卡片类型）以及已等多久（`waitedFor`），拼成“卡在：… · 已等 9 分钟”（`stuckLine`）。 |
 | [`step.test.ts`](step.test.ts) | 中英文的卡住说明、没有 step 时的退路、进度卡片不显示、拒绝格式不对的 step、分钟/小时/天的格式。 |
+| [`step.h87.test.ts`](step.h87.test.ts) | H-87：等待回答的问题卡说出它问的是什么（“卡在：等你回答：Reference genome · 已等 3 分钟”），没有主题时也说在等你回答。 |
 | [`types.ts`](types.ts) | B-05 item/target 类型，以及闭集 `SOURCE_KINDS` / `SURFACES` / `DOCKS`。 |

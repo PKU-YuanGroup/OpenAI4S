@@ -88,7 +88,7 @@ export type AttentionItem = {
   updated_at: number;
   target: AttentionTarget;
   action_hint: string;
-  /** G-34: a pending approval's tool and safe target; null otherwise. */
+  /** G-34: a pending approval's tool and safe target; H-87: a question's topic; null otherwise. */
   step: { tool: string; target: string | null } | null;
 };
 

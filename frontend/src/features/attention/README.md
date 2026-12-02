@@ -22,4 +22,5 @@ M-02 Dashboard "needs attention" stream. Cards come from `GET /api/v1/attention`
 | [`state.ts`](state.ts) | Lane-local signals. Not promoted into `stores/`. |
 | [`step.ts`](step.ts) | G-34: what a decision card is stuck on (`parseStep`, `stepLabel` from the item's `step` or its kind) and how long it has waited (`waitedFor`), joined as "Stuck at: … · waiting 9m" (`stuckLine`). |
 | [`step.test.ts`](step.test.ts) | The stuck line in English and Chinese, the fallback without a step, none for progress cards, a malformed step refused, minutes/hours/days. |
+| [`step.h87.test.ts`](step.h87.test.ts) | H-87: a waiting question's card says what it asks ("Stuck at: your answer: Reference genome · waiting 3m"), and still says it waits for an answer without a topic. |
 | [`types.ts`](types.ts) | B-05 item/target types and closed `SOURCE_KINDS` / `SURFACES` / `DOCKS`. |
