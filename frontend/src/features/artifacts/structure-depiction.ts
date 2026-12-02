@@ -20,7 +20,8 @@ import "./structure-depiction.css";
  */
 
 export type StructureInput = { label: string; data: string };
-export type Depict = (data: string) => Promise<Blob>;
+/** One engine's drawing call; `retire` stops that engine for good (R1-UIB-17). */
+export type Depict = ((data: string) => Promise<Blob>) & { retire?: () => void };
 type DepicterLoader = () => Promise<Depict>;
 
 /** Structures drawn per file; the rest stay in the source listing. */
@@ -31,9 +32,11 @@ const DEPICT_MS = 20_000;
 
 type KetcherApi = { generateImage: (data: string, options: { outputFormat: "svg" }) => Promise<Blob> };
 
+class DrawingTimeout extends Error {}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
+    const timer = setTimeout(() => reject(new DrawingTimeout(`${what} timed out`)), ms);
     promise.then(
       (value) => {
         clearTimeout(timer);
@@ -67,7 +70,9 @@ const ketcherLoader: DepicterLoader = () =>
       }
       if (api && typeof api.generateImage === "function") {
         const ketcher = api;
-        resolve((data) => ketcher.generateImage(data, { outputFormat: "svg" }));
+        // Removing the frame ends its page, and with it the worker still
+        // drawing a structure that ran out of time.
+        resolve(Object.assign((data: string) => ketcher.generateImage(data, { outputFormat: "svg" }), { retire: () => frame.remove() }));
         return;
       }
       if (Date.now() - started > ENGINE_START_MS) {
@@ -104,11 +109,27 @@ function loadDepicter(): Promise<Depict> {
   return loading;
 }
 
-function drawOne(depict: Depict, data: string): Promise<Blob> {
-  const run = queue.then(
-    () => withTimeout(depict(data), DEPICT_MS, "drawing"),
-    () => withTimeout(depict(data), DEPICT_MS, "drawing"),
-  );
+/**
+ * R1-UIB-17: Ketcher draws one structure at a time and cannot be told to
+ * stop. A drawing that ran out of time kept its engine busy, so the next
+ * one spent its own 20 s waiting behind it: after three slow structures,
+ * benzene and ethanol were marked "could not be drawn". A drawing that runs
+ * out of time now retires its engine, and the next starts a fresh one.
+ */
+function drawOne(data: string): Promise<Blob> {
+  const step = (): Promise<Blob> => {
+    const engine = loadDepicter();
+    return engine.then((depict) =>
+      withTimeout(depict(data), DEPICT_MS, "drawing").catch((error: unknown) => {
+        if (error instanceof DrawingTimeout && loading === engine) {
+          loading = null;
+          depict.retire?.();
+        }
+        throw error;
+      }),
+    );
+  };
+  const run = queue.then(step, step);
   queue = run.catch(() => undefined);
   return run;
 }
@@ -168,13 +189,13 @@ export function renderStructureDepictions(
   const signal = previewReadSignal(wrap);
   const gone = (): boolean => !wrap.isConnected || !!signal?.aborted;
   loadDepicter()
-    .then(async (depict) => {
+    .then(async () => {
       let drawn = 0;
       for (const item of items) {
         if (gone()) return;
         const figure = el("figure", "structure-depiction");
         try {
-          const blob = await drawOne(depict, item.data);
+          const blob = await drawOne(item.data);
           const bytes = new Uint8Array(await blob.arrayBuffer());
           if (!bytes.length) throw new Error("empty drawing");
           if (gone()) return;
