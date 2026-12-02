@@ -536,8 +536,9 @@ def web_network_proxy_paragraph(summary: Mapping[str, Any] | None = None) -> str
         # H-62: in ask mode the proxy holds the request on the approval card.
         other_hosts = (
             "A request to any other host waits while the user is asked on an "
-            "approval card (once per host per session) and goes through if they "
-            "approve. Declined, unanswered or with no one attending, " + refused
+            "approval card (one card per host at a time; an approval given once "
+            "covers only the cell that asked) and goes through if they approve. "
+            "Declined, unanswered or with no one attending, " + refused
         )
     else:
         other_hosts = "For any other host " + refused

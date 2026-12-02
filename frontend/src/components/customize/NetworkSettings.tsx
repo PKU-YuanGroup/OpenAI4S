@@ -22,7 +22,7 @@ export const netT = copyLookup({
     "egress.desc.off": "关闭：应用联网不受下列分组限制。",
     "egress.desc.ask": "白名单外询问（默认）：域名不在下面已开启的分类里时，先弹出审批卡。",
     "egress.more.ask":
-      "适用于智能体读取网页和下载文件，也适用于单元代码经内核出网代理发出的请求：请求会等你在审批卡上作答，同一会话里一个域名只问一次。无人值守的运行会被拒绝，并写明域名和这项设置。本机地址从不询问。",
+      "适用于智能体读取网页和下载文件，也适用于单元代码经内核出网代理发出的请求：请求会等你在审批卡上作答。对单元代码，“仅此一次”只放行发出请求的那个单元，更宽的范围会保存成规则；拒绝在本会话内一直有效。无人值守的运行会被拒绝，并写明域名和这项设置。本机地址从不询问。",
     "egress.more.allowlist":
       "智能体的网页读取、搜索和下载只能访问下列分类里的域名和你批准过的域名，其他域名直接被拒绝，智能体可以申请放行。新的单元还要求内核沙盒已证明能阻止直接联网。",
     "egress.more.off": "不检查域名。内核里的代码仍由沙盒阻止直接联网，这一页的设置不会放开它。",
@@ -62,7 +62,7 @@ export const netT = copyLookup({
     "egress.desc.ask":
       "Ask outside the lists (default): a host outside the categories switched on below asks you first.",
     "egress.more.ask":
-      "Applies to the agent reading pages and downloading files, and to requests code in cells makes through the kernel's egress proxy: the request waits for your answer on the approval card, asked once per host in a session. An unattended run is refused, naming the host and this setting. Local addresses never ask.",
+      "Applies to the agent reading pages and downloading files, and to requests code in cells makes through the kernel's egress proxy: the request waits for your answer on the approval card. For a cell, \"Once\" lets that cell through and a wider scope saves a rule; a refusal stands for the session. An unattended run is refused, naming the host and this setting. Local addresses never ask.",
     "egress.more.allowlist":
       "The agent's page reads, searches and downloads reach only the domains in the categories below and the ones you approved; any other domain is refused and the agent can ask for it. A new cell also needs a kernel sandbox proven to block direct network.",
     "egress.more.off": "No domain is checked. Code in cells is still kept off the network by the kernel sandbox; nothing here opens it.",
