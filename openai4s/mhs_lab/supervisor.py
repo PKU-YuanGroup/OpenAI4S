@@ -27,7 +27,7 @@ is served on its fake backend.
 
 Any of the OpenMHS market's driver packages (``MHS/drivers/market.json``: 799
 devices, of which 315 are hardware devices on fake backends and 484 are
-simulations) can be added with :func:`add_device`.  213 of the simulations can
+simulations) can be added with :func:`add_device`.  214 of the simulations can
 also run on their real upstream simulator in a container.  A pass on a fake
 backend or on a simulator is not a hardware qualification.  By default an
 added device runs on its fake backend through one of the two agent surfaces.
