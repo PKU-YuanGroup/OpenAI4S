@@ -512,6 +512,8 @@ class ReviewService:
                     {
                         "cell_index": cell.get("cell_index"),
                         "turn": "this" if position >= boundary else "earlier",
+                        # H-8: the measured duration, seconds (None if unknown).
+                        "wall_s": cell.get("wall_s"),
                         "source": str(cell.get("code") or ""),
                         "stdout": str(cell.get("stdout") or ""),
                         "stderr": str(cell.get("stderr") or ""),

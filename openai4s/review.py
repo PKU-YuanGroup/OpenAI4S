@@ -46,7 +46,7 @@ Limit the list to the most important 8 findings.
 
 The execution record covers the whole session, not only the latest turn. execution_overview
 says how many Cells ran in earlier turns; execution_index lists every Cell once (turn "earlier"
-or "this"); execution holds the full detail of the Cells the answer cites and of the latest ones.
+or "this", and wall_s: how many seconds it ran, when measured); execution holds the full detail of the Cells the answer cites and of the latest ones.
 Work that ran in an earlier turn is evidence too: never report it as missing only because it
 did not run in the latest turn. A field cut in the middle names the character span left out
 (execution_overview.trimmed): that text exists, it was only not shown, so never report it as
@@ -275,6 +275,14 @@ def _execution_section(
     def size(value: Any) -> int:
         return len(json.dumps(value, ensure_ascii=False, default=str))
 
+    def timed(entry: dict[str, Any], cell: dict) -> dict[str, Any]:
+        # H-8: how long the Cell ran, in seconds, when it was measured.
+        value = cell.get("wall_s")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if value == value and value >= 0:
+                entry["wall_s"] = round(float(value), 2)
+        return entry
+
     truncated = False
     total = len(raw_execution)
     earlier_count = sum(1 for cell in raw_execution if turn_of(cell) == "earlier")
@@ -282,11 +290,14 @@ def _execution_section(
     # 1. The index: one line per Cell, sized to at most half the budget.
     index_budget = budget // 2
     bare = [
-        {
-            "cell": cell.get("cell_index"),
-            "turn": turn_of(cell),
-            "status": str(cell.get("status") or "")[:40],
-        }
+        timed(
+            {
+                "cell": cell.get("cell_index"),
+                "turn": turn_of(cell),
+                "status": str(cell.get("status") or "")[:40],
+            },
+            cell,
+        )
         for cell in raw_execution
     ]
     # Collapse the oldest earlier-turn Cells nobody cites into ranges only
@@ -383,6 +394,7 @@ def _execution_section(
                 str(value)[:160] for value in (cell.get("files_read") or [])[:6]
             ],
         }
+        timed(item, cell)
         for key in _DETAIL_FIELD_CAPS:
             shown, omitted = _clip_middle(texts[key], want[key])
             item[key] = shown
@@ -628,7 +640,7 @@ def _bounded_packet(
             "execution_index": [
                 {
                     key: entry[key]
-                    for key in ("cell", "cells", "count", "turn", "status")
+                    for key in ("cell", "cells", "count", "turn", "status", "wall_s")
                     if key in entry
                 }
                 for entry in execution_index[-400:]
