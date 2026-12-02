@@ -114,6 +114,36 @@ class CABundleUnreadable(ValueError):
     """A CA bundle variable names something that is not a readable bundle."""
 
 
+def _check_pinned_store(environ: Mapping[str, str]) -> None:
+    """R1-NET-14: refuse, by name, an ``SSL_CERT_FILE`` / ``SSL_CERT_DIR`` that
+    cannot be read.
+
+    OpenSSL reads both itself and skips a location it cannot load without a
+    word, so a typo left the Host with no trust store and every HTTPS request
+    failed with "unable to get local issuer certificate". ``SSL_CERT_DIR`` is
+    a path list, as OpenSSL reads it; every entry must be a readable
+    directory. An empty value names nothing.
+    """
+
+    path = environ.get("SSL_CERT_FILE") or ""
+    if path:
+        try:
+            ssl.create_default_context(cafile=path)
+        except (OSError, ssl.SSLError) as error:
+            raise CABundleUnreadable(
+                f"SSL_CERT_FILE names {path!r}, which could not be read as a CA "
+                f"bundle ({error}). Point it at a PEM bundle or unset it, and "
+                "restart OpenAI4S."
+            ) from error
+    for entry in (environ.get("SSL_CERT_DIR") or "").split(os.pathsep):
+        if entry and not (os.path.isdir(entry) and os.access(entry, os.R_OK | os.X_OK)):
+            raise CABundleUnreadable(
+                f"SSL_CERT_DIR names {entry!r}, which is not a readable "
+                "directory of CA certificates. Point it at one (or a list of "
+                "them) or unset it, and restart OpenAI4S."
+            )
+
+
 def _named_bundle_context(environ: Mapping[str, str]) -> ssl.SSLContext | None:
     """A context trusting exactly the bundle a `BUNDLE_VARIABLES` entry names.
 
@@ -152,6 +182,7 @@ def default_context(
     """
     environ = os.environ if environ is None else environ
     if _trust_store_pinned(environ):
+        _check_pinned_store(environ)
         return ssl.create_default_context()
     named = _named_bundle_context(environ)
     if named is not None:
