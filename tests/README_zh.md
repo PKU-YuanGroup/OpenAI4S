@@ -372,6 +372,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_r1_art_team_version_extras.py`](test_r1_art_team_version_extras.py) | R1-ART-6：团队模式下 `GET /artifacts/versions/{id}/page-preview` 和 `/vector` 对会话所有者和管理员可用（路径守卫不再在它们自己的字节守卫之前就答 404）；其他成员仍得到 404，且与未知版本的 404 完全相同 |
 | [`test_r1_art_pdf_kind_cache.py`](test_r1_art_pdf_kind_cache.py) | R1-ART-7：会话文件列表（`session_file_rows`）按版本 checksum 复用 H-28 的 PDF 图/文档判定，第二次列出时不再读取任何 PDF；分类结果不变 |
 | [`test_r1_art_xlsx_member_count_first.py`](test_r1_art_xlsx_member_count_first.py) | R1-ART-8：`.xlsx` 预览在 `zipfile` 解析前先数中央目录条目（复用 Word 预览的 `central_entries`），目录炸弹以 413 拒绝、跟踪峰值低于 8 MB；成员数恰在上限的工作簿仍可打开 |
+| [`test_r1_art_xlsx_token_bound.py`](test_r1_art_xlsx_token_bound.py) | R1-ART-9：`.xlsx` 解析器在没有打开新元素的情况下最多读入 `MAX_XLSX_TOKEN_BYTES`，48 MB 的属性会让该表停止读取、跟踪峰值低于 24 MB，预览保留其前的行并标为截断；含长单元格的普通表仍读到末尾 |
 | [`test_h89_unread_finished_sessions.py`](test_h89_unread_finished_sessions.py) | H-89：在查看者的已读标记之后跑完的会话是一张 `finished` 卡（状态 `done`、低严重度、`conversation` 停靠位、提示 `open`），直到 `POST /frames/{id}/seen`；它和待决定的卡并列，按 keyset 的最新在前排序；会话包导入写 `done` 但不写 `ended_at`，所以导入的会话不算未读。 |
 | [`test_h29_failed_cell_sentence.py`](test_h29_failed_cell_sentence.py) | H-29：Python 或 R 单元出错后，服务器写的那一行中英文都只说明报错本身，不再许诺“智能体会修正后重试”。 |
 | [`test_g135_turn_soft_budget.py`](test_g135_turn_soft_budget.py) | G-135：一轮中模型调用超过 `OPENAI4S_TURN_SOFT_BUDGET_CALLS`（默认 60）或输入 token 超过 `OPENAI4S_TURN_SOFT_BUDGET_INPUT_TOKENS`（默认 120 万）时，Engine 附上一条提示，请模型核对请求是否已满足、并基于已有证据收尾；到两倍阈值时再提示一次，不会更多，也从不终止这一轮；提示挂在模型下一步读到的观察上，从账本重建的熔断器会计入本轮的调用数和 token，不会重复发送提示。 |

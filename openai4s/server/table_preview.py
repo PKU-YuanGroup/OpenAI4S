@@ -68,6 +68,10 @@ MAX_XLSX_MEMBERS = 10_000
 MAX_XLSX_META_BYTES = 8 << 20
 #: XML one worksheet or shared-string read may inflate.
 MAX_XLSX_PART_BYTES = 512 << 20
+#: XML the parser may take in without opening an element. Expat holds one
+#: markup token (a tag with its attributes, a comment) whole until it ends,
+#: and Excel's longest cell is 32 767 characters (R1-ART-9).
+MAX_XLSX_TOKEN_BYTES = 4 << 20
 MAX_XLSX_STYLES = 65_536
 MAX_SHEETS = 256
 _CHUNK = 1 << 16
@@ -496,6 +500,26 @@ class _Target:
         return None
 
 
+class _Opened:
+    """``target`` as the parser sees it, counting the elements it opens."""
+
+    def __init__(self, target: _Target) -> None:
+        self.count = 0
+        self.doctype = target.doctype
+        self.close = target.close
+        for name in ("end", "data"):
+            if hasattr(target, name):
+                setattr(self, name, getattr(target, name))
+        start = getattr(target, "start", None)
+
+        def opened(tag: str, attrib: dict[str, str]) -> None:
+            self.count += 1
+            if start is not None:
+                start(tag, attrib)
+
+        self.start = opened
+
+
 class _XmlPart:
     """One zip member streamed into a target, bounded and DTD-free."""
 
@@ -511,10 +535,13 @@ class _XmlPart:
             # Excel writes deflate. bzip2/lzma members decompress without an
             # output bound per call, which is exactly what a zip bomb wants.
             raise _unsupported("workbook parts must be stored or deflate-compressed")
-        self._parser = ElementTree.XMLParser(target=target)  # type: ignore[arg-type]
+        self._opened = _Opened(target)
+        self._parser = ElementTree.XMLParser(target=self._opened)  # type: ignore[arg-type]
         self._stream = archive.open(info)
         self._limit = limit
         self._read = 0
+        self._seen = 0
+        self._held = 0
         self._tail = b""
         self._first = True
         self.finished = False
@@ -558,6 +585,16 @@ class _XmlPart:
                 self.exhausted = True
                 return False
             self._parser.feed(chunk)
+            if self._opened.count != self._seen:
+                self._seen = self._opened.count
+                self._held = 0
+            else:
+                # R1-ART-9: no element opened in this chunk, so the parser may
+                # be holding one token; stop as at the byte cap.
+                self._held += len(chunk)
+                if self._held > MAX_XLSX_TOKEN_BYTES:
+                    self.exhausted = True
+                    return False
             if stop():
                 return False
         return True
