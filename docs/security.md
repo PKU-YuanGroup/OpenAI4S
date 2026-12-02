@@ -525,9 +525,9 @@ was given (R1-NET-1): "once" covers the Cell that asked, whose other
 connections to that host need no second card, and the next Cell asks again; a
 wider scope is the standing rule in Settings → Permissions, consulted on every
 ask, so removing it takes effect at once. A timeout or a stopped turn is not
-remembered, and the answer never widens the
-allowlist (an approved `request_network_access` grant for this session, or its
-saved rule, does that, and is checked first). An unattended run is refused at once under
+remembered, and the answer never widens the process-wide allowlist, nor any
+session's grants (an approved `request_network_access` grant for this session,
+or its saved rule, widens that session, and is checked first). An unattended run is refused at once under
 `OPENAI4S_UNATTENDED_APPROVAL` (default `deny`), exactly as for `web_fetch`.
 That refusal is kept for the Cell that asked, as "once" is (R1-NET-6): a
 client that retries is refused from memory, so a Cell leaves one durable
