@@ -715,6 +715,9 @@ _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 #: route — inlining it published `/artifacts/([^/]+)(?:/.*)?` as an endpoint.
 _TEAM_SCOPE_FRAME = re.compile(r"/frames/([^/]+)(?:/.*)?")
 _TEAM_SCOPE_ARTIFACT = re.compile(r"/artifacts/([^/]+)(?:/.*)?")
+#: R1-ART-6: version-addressed GETs whose handler runs the byte guard
+#: (`_team_guard_served_artifact`) on the version it serves (G-101, H-90).
+_TEAM_SELF_GUARDED_VERSION_GET = re.compile(r"versions/[^/]+/(?:vector|page-preview)")
 #: Same rule, same reason (M2 project participation guard): written inline it
 #: was scanned as a route and published `/projects/([^/]+)(?:/.*)?` as an
 #: endpoint. A guard that matches every project path is not an endpoint.
@@ -16793,7 +16796,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             and "/" not in artifact_tail[len("versions/") :]
                         )
                     )
-                    if direct_byte_get:
+                    if direct_byte_get or (
+                        method == "GET"
+                        and _TEAM_SELF_GUARDED_VERSION_GET.fullmatch(artifact_tail)
+                    ):
                         return
                     raise GatewayError(404, "artifact not found")
                 # Resolved through the same helper the byte guard uses,
@@ -21566,8 +21572,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 # G-101: an auto-captured figure version's PDF twin.
                 meta = store.version_meta(unquote(m.group(1)))
                 if not isinstance(meta, dict):
-                    self._json({"error": "artifact not found"}, 404)
-                    return
+                    # The byte guard's own 404: unknown and invisible agree.
+                    raise GatewayError(404, "artifact not found")
                 self._team_guard_served_artifact(meta)
                 twin = runner.artifacts.vector_twin_file(meta)
                 if twin is None:
@@ -21595,8 +21601,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 # H-90: a PDF figure version's first page as a small PNG.
                 meta = store.version_meta(unquote(m.group(1)))
                 if not isinstance(meta, dict):
-                    self._json({"error": "artifact not found"}, 404)
-                    return
+                    # The byte guard's own 404: unknown and invisible agree.
+                    raise GatewayError(404, "artifact not found")
                 self._team_guard_served_artifact(meta)
                 preview = runner.artifacts.page_preview_file(meta)
                 if preview is None:
