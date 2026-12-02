@@ -37,6 +37,11 @@ from openai4s.agent.child_model import (
     CredentialResolver,
     child_llm_config,
 )
+from openai4s.agent.delegation_files import (
+    ChildWriteCollector,
+    ChildWriteRegistry,
+    files_written_field,
+)
 from openai4s.agent.delegation_inputs import (
     InputError,
     check_inputs,
@@ -1010,6 +1015,9 @@ class _DelegationTree:
         # Read at each delegation, so a change applies to the next child.
         self.default_model = default_model
         self.clock = clock
+        # H-76: which child frame wrote each workspace file, for the parent's
+        # Artifact sweep (see `openai4s.agent.delegation_files`).
+        self.written_files = ChildWriteRegistry()
 
     def allocate(
         self, *, parent_child_id: str | None, depth: int, count: int
@@ -1700,6 +1708,14 @@ class DelegationRunner:
                 parent_workspace=self.workspace,
             )
             child_workspace = str(scratch.directory)
+        # H-76: the files this child's own kernel opened for writing.
+        write_collector = (
+            ChildWriteCollector(
+                self._tree.written_files, child_frame_id, child_workspace
+            )
+            if child_frame_id
+            else None
+        )
         try:
             from openai4s.agent.loop import Agent
 
@@ -1727,7 +1743,9 @@ class DelegationRunner:
                 context_policy=_SteeringContextPolicy(child_cfg, child, self._tree),
                 workspace=child_workspace,
                 read_isolation=self.read_isolation,
-                cell_execution_hooks=compose_cell_hooks(recorder, capture_hooks),
+                cell_execution_hooks=compose_cell_hooks(
+                    recorder, write_collector, capture_hooks
+                ),
                 delegated_cell_hooks_factory=self.cell_hooks_factory,
                 env=self.env,
                 # Child kernel lifetimes become durable generation rows under
@@ -1809,6 +1827,7 @@ class DelegationRunner:
                 "artifact_refs": self._publish_scratch(child, scratch, child_frame_id),
                 **self._child_usage(child, child_frame_id),
                 **_input_report(spec, child_workspace, None),
+                **files_written_field(write_collector),
             }
             self._attach_artifact_evidence(failed, child_frame_id)
             child.finish_failed(detail, failed)
@@ -1862,6 +1881,7 @@ class DelegationRunner:
             "attempt_id": child.attempt_id,
             **self._child_usage(child, child_frame_id),
             **_input_report(spec, child_workspace, submitted.get("output")),
+            **files_written_field(write_collector),
         }
         self._attach_artifact_evidence(out, child_frame_id)
         schema = spec.get("output_schema")
@@ -2349,6 +2369,11 @@ class DelegationRunner:
         """Update the shared tree's atomic capture lifetime."""
 
         self._tree.trusted_capture_lease = lease
+
+    def producer_for(self, path: str | os.PathLike[str]) -> str | None:
+        """H-76: the child frame whose kernel wrote ``path``, if unchanged since."""
+
+        return self._tree.written_files.producer_for(path)
 
     def collect(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         """Wait within one call-wide budget, then snapshot every target."""

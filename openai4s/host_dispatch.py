@@ -1055,6 +1055,11 @@ def _delegate_child_view(result: dict) -> dict:
     missing = result.get("missing_artifacts")
     if isinstance(missing, list) and missing:
         view["missing_artifacts"] = [str(item)[:200] for item in missing[:50]]
+    # H-76: the files the child's own kernel wrote; they become its Artifacts
+    # at the parent Cell's capture, after this envelope was built.
+    written = result.get("files_written")
+    if isinstance(written, list) and written:
+        view["files_written"] = [str(item)[:200] for item in written[:50]]
     return view
 
 

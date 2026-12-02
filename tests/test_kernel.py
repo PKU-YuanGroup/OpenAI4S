@@ -914,8 +914,9 @@ def test_response_frame_shape():
     `cwd` is a host-side annotation added by the manager, not a field the
     worker produces: the observation formatter needs a workspace-relative place
     to spill an oversized stdout, and the manager is the only layer that knows
-    where that is. ``files_read`` is worker-observed response metadata; older
-    managers ignore unknown response fields and remain wire-compatible.
+    where that is. ``files_read`` and ``files_written`` (H-76) are
+    worker-observed response metadata; older managers ignore unknown response
+    fields and remain wire-compatible.
     """
     with Kernel(dispatcher=_echo_dispatcher) as k:
         r = k.execute("print('shape')")
@@ -929,6 +930,7 @@ def test_response_frame_shape():
             "trace",
             "guards",
             "files_read",
+            "files_written",
             "usage",
             "cwd",
         }

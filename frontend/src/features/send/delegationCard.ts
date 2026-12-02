@@ -240,9 +240,15 @@ function strings(value: unknown, limit: number, chars: number): string[] {
     .slice(0, limit);
 }
 
-/** The files one child's card lists, each once. */
+/**
+ * The files one child's card lists, each once. H-76: what its own kernel
+ * wrote (`files_written`) counts too; those become its Artifacts only at the
+ * parent Cell's capture, after the child's envelope was built.
+ */
 export function childFiles(child: Rec): string[] {
-  return Array.from(new Set(strings(child.artifacts, 50, 160)));
+  return Array.from(
+    new Set([...strings(child.artifacts, 50, 160), ...strings(child.files_written, 50, 160)]),
+  ).slice(0, 50);
 }
 
 /**

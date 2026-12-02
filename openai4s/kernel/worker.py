@@ -484,6 +484,9 @@ _FILE_READ_STATE: dict[str, object] = {
     "tag": None,
     "paths": [],
     "seen": set(),
+    # H-76: workspace files this Cell opened for writing, by the same proof.
+    "written": [],
+    "written_seen": set(),
 }
 
 
@@ -491,6 +494,18 @@ def _begin_file_read_observation(tag: str) -> None:
     _FILE_READ_STATE["tag"] = tag
     _FILE_READ_STATE["paths"] = []
     _FILE_READ_STATE["seen"] = set()
+    _FILE_READ_STATE["written"] = []
+    _FILE_READ_STATE["written_seen"] = set()
+
+
+def _take_files_written() -> list[str]:
+    """H-76: the Cell's observed write opens; a delegated child's own files."""
+    paths = _FILE_READ_STATE.get("written")
+    _FILE_READ_STATE["written"] = []
+    _FILE_READ_STATE["written_seen"] = set()
+    if type(paths) is not list:
+        return []
+    return [value for value in paths if type(value) is str]
 
 
 def _finish_file_read_observation() -> list[str]:
@@ -1256,6 +1271,7 @@ def _run_cell(
     error_call = None
     interrupted = False
     files_read: list[str] = []
+    files_written: list[str] = []
 
     # isolation guards: snapshot fragile global state before user code.
     guard = None
@@ -1324,6 +1340,7 @@ def _run_cell(
         error_lineno, error_call = _error_lineno(tb, tag)
     finally:
         _in_user_code[0] = False
+        files_written = _take_files_written()
         files_read = _finish_file_read_observation()
         _disarm_sigint()  # outside user code, a signal must not raise here
         sys.stdout, sys.stderr = real_out, real_err
@@ -1366,6 +1383,7 @@ def _run_cell(
         "trace": {"error_lineno": error_lineno, "error_call": error_call},
         "guards": guard_report,
         "files_read": files_read,
+        "files_written": files_written,
         "usage": {
             "wall_s": round(wall, 4),
             "cpu_s": round(cpu, 4),
@@ -1730,8 +1748,11 @@ def _install_file_read_audit_hook() -> None:
 
     CPython's ``open`` audit event fires at the operation, unlike source
     inspection: a dead branch emits nothing.  The event also exposes the mode
-    or OS flags, so write-only opens are excluded.  We additionally require the
-    active Cell's synthetic filename to appear in the caller stack.  That keeps
+    or OS flags, so write-only opens are excluded from reads; every opening
+    for writing is recorded separately as ``files_written`` (H-76: the files a
+    delegated child's own kernel wrote become its Artifacts).  We additionally
+    require the active Cell's synthetic filename to appear in the caller stack.
+    That keeps
     worker housekeeping and a persistent thread left behind by an earlier Cell
     from being attributed to whichever Cell happens to be running now.
 
@@ -1770,6 +1791,7 @@ def _install_file_read_audit_hook() -> None:
         _getframe=sys._getframe,
         _o_accmode=getattr(os, "O_ACCMODE", os.O_WRONLY | os.O_RDWR),
         _o_wronly=os.O_WRONLY,
+        _o_rdonly=os.O_RDONLY,
         _max_files=max_files,
         _max_chars=max_chars,
     ):  # noqa: ANN001 - CPython owns the audit-hook signature
@@ -1792,13 +1814,16 @@ def _install_file_read_audit_hook() -> None:
             if type(mode) is str:
                 # r/rb and every update mode read.  w/a/x without '+' are
                 # write-only and must not become input evidence.
-                if "r" not in mode and "+" not in mode:
-                    return
+                reads = "r" in mode or "+" in mode
+                writes = "w" in mode or "a" in mode or "x" in mode or "+" in mode
             elif type(flags) is int:
-                if (flags & _o_accmode) == _o_wronly:
-                    return
+                access = flags & _o_accmode
+                reads = access != _o_wronly
+                writes = access != _o_rdonly
             else:
-                # An unknown mode is not evidence of a read.
+                # An unknown mode is not evidence of a read or a write.
+                return
+            if not reads and not writes:
                 return
 
             # Require a synchronous call chain rooted in this Cell.  Bound the
@@ -1829,14 +1854,20 @@ def _install_file_read_audit_hook() -> None:
             if not relative or len(relative) > _max_chars:
                 return
 
-            paths = _state.get("paths")
-            seen = _state.get("seen")
-            if type(paths) is not list or type(seen) is not set:
-                return
-            if relative in seen or len(paths) >= _max_files:
-                return
-            seen.add(relative)
-            paths.append(relative)
+            for wanted, list_key, seen_key in (
+                (reads, "paths", "seen"),
+                (writes, "written", "written_seen"),
+            ):
+                if not wanted:
+                    continue
+                paths = _state.get(list_key)
+                seen = _state.get(seen_key)
+                if type(paths) is not list or type(seen) is not set:
+                    continue
+                if relative in seen or len(paths) >= _max_files:
+                    continue
+                seen.add(relative)
+                paths.append(relative)
         except BaseException:  # noqa: BLE001 - observation never blocks an open
             return
 

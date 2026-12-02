@@ -9885,6 +9885,10 @@ class SessionRunner:
             drain_remote_provenance=self._remote_provenance_drain(st),
             artifact_receipts=artifact_receipt_map(artifact_receipts or []),
             cell_failed=cell_failed,
+            # H-76: a file a delegated child's own kernel wrote is its Artifact.
+            producer_for_path=getattr(
+                getattr(st, "delegation_runner", None), "producer_for", None
+            ),
         )
 
     def _invoke_control_with_artifacts(self, st, call, emit, invoke):

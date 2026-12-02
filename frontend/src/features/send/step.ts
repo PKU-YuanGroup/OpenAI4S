@@ -30,6 +30,7 @@ import { appendSemanticSkillSearch } from "../judgment/chips";
 import { sendCopy } from "./copy";
 import { questionStepBody } from "./questionCard";
 import {
+  childFiles,
   childUsagePill,
   delegatedStepCount,
   delegationDetails,
@@ -326,12 +327,14 @@ function delegateResultRow(view: Record<string, unknown>, compact: boolean): HTM
   row.appendChild(head);
   if (view.summary) row.appendChild(el("div", "dlg-summary", publicText(view.summary, 600)));
   if (view.error) row.appendChild(el("div", "dlg-error", publicText(view.error, 400)));
-  if (Array.isArray(view.artifacts) && view.artifacts.length) {
+  // H-76: the files the child's own kernel wrote are its artifacts too.
+  const files = childFiles(view);
+  if (files.length) {
     row.appendChild(
       el(
         "div",
         "dlg-meta",
-        t("step.delegate.artifacts") + ": " + publicList(view.artifacts, 20, 120).join(", "),
+        t("step.delegate.artifacts") + ": " + publicList(files, 20, 120).join(", "),
       ),
     );
   }
