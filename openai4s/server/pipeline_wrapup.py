@@ -19,6 +19,11 @@ Not held to it: explicitly code-shaped turns (``reusable_pipeline`` /
 (it corrects files, it does not start over), a plan turn, a turn that ran no
 analysis cell or produced no deliverable, and a completion that declares the
 task ``partial``/``blocked``/``failed``.
+
+R2-12: where the turn ran a background job, the reminder asks for the whole
+run as a background job too. Told to run the script "from a cell", a model
+that had put a 25-second job in the background reran it in a Cell that
+blocked until it ended, which is what the background job was there to avoid.
 """
 
 from __future__ import annotations
@@ -74,13 +79,27 @@ _NOTE = (
     "script -- `pipeline.py`, or `pipeline.R` for an R analysis -- that "
     "reruns the whole analysis from the input files to the main results, with "
     "its parameters (input paths, thresholds, seeds) as constants at the top. "
-    'Run it once as a whole from a cell (`runpy.run_path("pipeline.py", '
-    'run_name="__main__")`, or `source("pipeline.R")`), check that it '
-    "reproduces the main result, then finish again naming it in "
-    "`pipeline_script`. A Word/PowerPoint/PDF you generated keeps its "
+    "{run} A Word/PowerPoint/PDF you generated keeps its "
     "generator script the same way. If a standalone script cannot be written "
     "here, finish again and say why in `limitations`; this reminder is not "
     "repeated."
+)
+_RUN_IN_A_CELL = (
+    'Run it once as a whole from a cell (`runpy.run_path("pipeline.py", '
+    'run_name="__main__")`, or `source("pipeline.R")`), check that it '
+    "reproduces the main result, then finish again naming it in "
+    "`pipeline_script`."
+)
+#: R2-12: said instead where the turn ran a background job.
+_RUN_IN_THE_BACKGROUND = (
+    "This turn ran a background job, so the script repeats long work: do not "
+    "rerun it in a cell, which blocks until it ends. Run it once as a whole "
+    "as a background job (`exec_background` with `import runpy; "
+    'runpy.run_path("pipeline.py", run_name="__main__")`, then `exec_wait`), '
+    "check that it reproduces the main result, then finish again naming it in "
+    "`pipeline_script`. When a whole rerun would take too long to be worth "
+    "it, write the script, leave `pipeline_script` out and say in "
+    "`limitations` that it was not rerun."
 )
 
 
@@ -222,6 +241,14 @@ def script_ran(cells: Iterable[Mapping[str, Any]], script: str) -> bool:
     return False
 
 
+def _ran_a_background_job(cells: Iterable[Mapping[str, Any]]) -> bool:
+    """A finished ``exec_background`` job is among these records (R2-12)."""
+
+    from openai4s.server.reviews import background_job_of
+
+    return any(background_job_of(cell) is not None for cell in cells)
+
+
 def _output_of(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     """The completion's fields: a submit record's ``output``, or finalize args."""
 
@@ -341,7 +368,8 @@ class PipelineWrapup:
         else:
             return None
         metadata[NUDGED_KEY] = True
-        return _NOTE.format(problem=problem)
+        run = _RUN_IN_THE_BACKGROUND if _ran_a_background_job(cells) else _RUN_IN_A_CELL
+        return _NOTE.format(problem=problem, run=run)
 
 
 def with_wrapup(

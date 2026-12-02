@@ -233,7 +233,11 @@ results, assembled from the cells that worked, with its parameters (input \
 paths, thresholds, seeds) as constants at the top. Write it to the working \
 directory, run it once as a whole (`runpy.run_path("pipeline.py", \
 run_name="__main__")` or `source("pipeline.R")`), check that it reproduces the \
-main result, and name it in the completion's `pipeline_script`. A Word, \
+main result, and name it in the completion's `pipeline_script`. When the work \
+includes a long-running job, write the script first and run IT as the \
+background job (`exec_background` with `import runpy; \
+runpy.run_path("pipeline.py", run_name="__main__")`, then `exec_wait`): long \
+work runs once, and never again in a Cell that blocks until it ends. A Word, \
 PowerPoint or PDF file you generate keeps its generator script the same way. \
 A plan, an explanation or a lookup needs none.
 - The submit call must be the last meaningful statement in its cell. Do not put \
