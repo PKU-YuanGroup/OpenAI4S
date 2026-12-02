@@ -223,6 +223,24 @@ def fetch_publisher_fulltext(doi: str, timeout: float = 30) -> dict:
             "publisher": publisher,
             "reason": "the publisher returned no text",
         }
+    if response.get("truncated"):
+        # The fetch cut the text: say so in the answer and in the text itself,
+        # so a term past the cut is not read as absent from the paper.
+        total = max(int(response.get("total_chars") or 0), len(text))
+        returned = len(text)
+        text += (
+            f"\n\n[Text cut here: {returned:,} of {total:,} characters returned. "
+            "The rest of this document is not in this text, so do not conclude "
+            "that it lacks something.]"
+        )
+        return {
+            "ok": True,
+            "publisher": publisher,
+            "text": text,
+            "truncated": True,
+            "total_chars": total,
+            "returned_chars": returned,
+        }
     return {"ok": True, "publisher": publisher, "text": text}
 
 

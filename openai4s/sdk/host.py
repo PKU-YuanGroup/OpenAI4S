@@ -1440,7 +1440,9 @@ class _Host:
         ``text_level`` (``full_text`` / ``abstract`` / ``none``), ``source``,
         ``title``, ``year``, ``journal``, ``sections``, ``chars``, ``excerpt``,
         ``matches`` for the ``find`` terms (count and short quotes), and with
-        ``summary=False`` the headed plain ``text`` (up to ``max_chars``).
+        ``summary=False`` the headed plain ``text`` (up to ``max_chars``; a
+        cut text has ``truncated``, ``total_chars`` and ``returned_chars`` and
+        ends with a sentence saying so, and ``find`` reads the whole text).
         A DOI with no open-access copy is a row that says what was tried.
         """
         targets = [dois] if isinstance(dois, str) else list(dois)

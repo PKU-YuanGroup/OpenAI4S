@@ -40,7 +40,8 @@ Fetch = Callable[..., Any]
 #: The most DOIs (or URLs) one batch call takes, and the threads it uses.
 MAX_DOCUMENTS = 20
 WORKERS = 4
-#: Per-document text kept for ``find`` and for a non-summary answer.
+#: The most text one row hands back (``summary=False``); ``find`` reads the
+#: whole text (R1-LIT-15).
 MAX_TEXT_CHARS = 400_000
 EXCERPT_CHARS = 300
 SNIPPET_CHARS = 110
@@ -309,20 +310,50 @@ def _document_row(
     return row
 
 
+def cut_sentence(returned: int, total: int, *, find_covers_all: bool = True) -> str:
+    """The sentence a cut text ends with (R1-LIT-15)."""
+
+    scope = (
+        "`find` counts cover the whole text"
+        if find_covers_all
+        else "`find` counts cover only this part"
+    )
+    return (
+        f"\n\n[Text cut here: {returned:,} of {total:,} characters returned. "
+        "The rest of this document is not in this text, so do not conclude "
+        f"that it lacks something; {scope}. Ask again with a larger max_chars "
+        "to read on.]"
+    )
+
+
 def _finish(row: dict, find: list[str], summary: bool, max_chars: int) -> dict:
-    text = str(row.pop("text", "") or "")[:MAX_TEXT_CHARS]
+    # R1-LIT-15: `find` and `chars` see the whole text; only the text handed
+    # back is cut, and a cut is flagged with both lengths and said in the
+    # text itself. `total_chars` already set means the text arrived cut.
+    text = str(row.pop("text", "") or "")
     abstract = str(row.pop("abstract", "") or "")
     row["ok"] = row.get("text_level") in ("full_text", "abstract") or bool(
         row.get("ok")
     )
-    row["chars"] = len(text)
+    arrived_cut = bool(row.get("truncated"))
+    total = max(int(row.get("total_chars") or 0), len(text))
+    row["chars"] = total
+    if arrived_cut:
+        # What `find` and the excerpt saw of a document that came cut.
+        row.update(total_chars=total, read_chars=len(text))
     row["excerpt"] = (abstract or text)[:EXCERPT_CHARS]
     if find:
         row["matches"] = _matches(text, find)
     if not summary:
-        row["text"] = text[:max_chars]
-        if len(text) > max_chars:
+        keep = min(max(0, int(max_chars)), MAX_TEXT_CHARS)
+        returned = text[:keep]
+        if len(returned) < total:
+            row.update(truncated=True, total_chars=total, returned_chars=len(returned))
             row["text_truncated"] = True
+            returned += cut_sentence(
+                len(returned), total, find_covers_all=not arrived_cut
+            )
+        row["text"] = returned
     return row
 
 
@@ -418,12 +449,14 @@ def url_row(
         "content_type": result.get("content_type") or "",
     }
     if result.get("truncated"):
-        row["truncated_at"] = result.get("total_chars")
+        # web_fetch cut the page: `total_chars` is the whole page's length.
+        row.update(truncated=True, total_chars=int(result.get("total_chars") or 0))
     return _finish({**row, "text": text}, find, summary, max_chars)
 
 
 __all__ = [
     "MAX_DOCUMENTS",
+    "cut_sentence",
     "fetch_documents",
     "jats_text",
     "summarize",

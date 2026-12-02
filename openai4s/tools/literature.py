@@ -318,11 +318,13 @@ class WebFetchManyTool(Tool):
 
         rows = [r for r in result["results"] if isinstance(r, dict)]
         terms = [str(t) for t in result.get("find") or []]
+        cut = sum(1 for r in rows if r.get("truncated"))
         lines = [
             f"{len(rows)} documents: {result.get('full_text', 0)} full text, "
             f"{result.get('abstract_only', 0)} abstract only, "
             f"{result.get('pages', 0)} web pages, {result.get('none', 0)} "
-            "with no text.",
+            "with no text"
+            + (f"; {cut} text(s) cut (see the text column)." if cut else "."),
             "",
             "| # | document | text | source | year | journal | title | sections"
             + "".join(f" | {_cell(t, 30)}" for t in terms)
@@ -333,6 +335,18 @@ class WebFetchManyTool(Tool):
             level = str(row.get("text_level") or "none")
             if row.get("chars"):
                 level += f" ({row['chars']:,} chars)"
+            if row.get("truncated"):
+                # R1-LIT-15: where the text this row holds stops, of how much.
+                total = int(row.get("total_chars") or 0)
+                if "returned_chars" in row:
+                    level += (
+                        f"; text cut at {int(row['returned_chars']):,} of "
+                        f"{total:,} chars"
+                    )
+                if "read_chars" in row:
+                    level += (
+                        f"; `find` read {int(row['read_chars']):,} of {total:,} chars"
+                    )
             if row.get("error"):
                 level += f": {row['error']}"
             elif row.get("text_level") != "full_text" and row.get("tried"):
@@ -374,16 +388,17 @@ class WebFetchManyTool(Tool):
                 body = row.get("text")
                 if not isinstance(body, str) or not body:
                     continue
-                cut = body[:share]
+                shown = body[:share]
+                whole = max(int(row.get("total_chars") or 0), len(body))
                 more = (
-                    f"\n… [{len(body) - share:,} more chars; a ```python cell "
-                    "gets every text whole from host.fetch_fulltext(dois, "
-                    "summary=False)]"
+                    f"\n… [shown {share:,} of {whole:,} chars; a ```python cell "
+                    "gets more from host.fetch_fulltext(dois, summary=False, "
+                    "max_chars=...)]"
                     if len(body) > share
                     else ""
                 )
                 parts.append(
-                    f"\n### [{index}] {_cell(row.get('title'), 120)}\n{cut}{more}"
+                    f"\n### [{index}] {_cell(row.get('title'), 120)}\n{shown}{more}"
                 )
             text += "\n" + "".join(parts)
         if len(text) > self.output_limit - 40:
