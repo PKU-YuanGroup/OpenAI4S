@@ -8,6 +8,9 @@ export const computeT = copyLookup({
     "compute.host": "本机：{0} 核 · {1} 内存",
     "compute.disk": "数据目录所在磁盘：剩余 {0}，共 {1}",
     "compute.totals": "{0} 个内核 · {1}",
+    // H-61: English says "1 kernel"; Chinese has one form, kept per key so
+    // the lookup never falls back to the English singular.
+    "compute.totals.one": "{0} 个内核 · {1}",
     "compute.empty": "没有正在运行的内核。会话运行第一个单元时启动内核。",
     "compute.unavailable": "这台机器上读不到进程信息，内存和 CPU 显示为“—”。",
     "compute.loadFailed": "无法读取内核状态：{0}",
@@ -24,6 +27,7 @@ export const computeT = copyLookup({
     "compute.cpuUnknown": "CPU —",
     "compute.idleFor": "空闲 {0}",
     "compute.cells": "{0} 个单元",
+    "compute.cells.one": "{0} 个单元",
     "compute.processes": "{0} 个进程",
     "compute.lastCell": "最近的单元：{0}",
     "compute.lastCellNumbered": "单元 [{0}]",
@@ -57,6 +61,7 @@ export const computeT = copyLookup({
     "compute.host": "This machine: {0} cores · {1} memory",
     "compute.disk": "Data folder's disk: {0} free of {1}",
     "compute.totals": "{0} kernels · {1}",
+    "compute.totals.one": "{0} kernel · {1}",
     "compute.empty": "No kernel is running. A session starts one when it runs its first cell.",
     "compute.unavailable": "Process figures cannot be read on this machine; memory and CPU show “—”.",
     "compute.loadFailed": "Could not read the kernels: {0}",
@@ -73,6 +78,7 @@ export const computeT = copyLookup({
     "compute.cpuUnknown": "CPU —",
     "compute.idleFor": "Idle {0}",
     "compute.cells": "{0} cells",
+    "compute.cells.one": "{0} cell",
     "compute.processes": "{0} processes",
     "compute.lastCell": "Last cell: {0}",
     "compute.lastCellNumbered": "cell [{0}]",
@@ -101,3 +107,11 @@ export const computeT = copyLookup({
     "compute.open": "Open kernel monitor",
   },
 });
+
+/**
+ * H-61: a count with its noun, "1 kernel" / "2 kernels". `key + ".one"` is
+ * the form for exactly one (each language carries it); the count is `{0}`.
+ */
+export function computeCount(key: string, count: number, ...rest: unknown[]): string {
+  return computeT(count === 1 ? key + ".one" : key, count, ...rest);
+}

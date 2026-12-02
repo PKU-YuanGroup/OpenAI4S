@@ -55,6 +55,9 @@ const computeCopy = copyLookup({
       "远程算力、安装依赖包和后台作业由本服务器的管理员管理；这里显示的是本机环境的只读信息。",
     // H-55: the daemon's own Python version moved to Diagnostics.
     "compute.hostDetail": "{0} · {1} CPU · {2} GB 内存 · {3} GB 空闲",
+    // H-61: until the first read answers, not a row of question marks.
+    "compute.reading": "读取中…",
+    "compute.hostUnreadable": "无法读取本机的信息。",
     // SCI-18: the generated copy offered "Modal/SSH remote compute" before any
     // Modal provider existed, and nothing hands back a CPU approximation for
     // GPU work. G-81 adds `byoc:modal`, named under "Other remote compute".
@@ -94,6 +97,9 @@ const computeCopy = copyLookup({
       "Remote compute, package installs and daemon jobs are managed by this server's administrator. This page shows the local environment, read-only.",
     // H-55: the daemon's own Python version moved to Diagnostics.
     "compute.hostDetail": "{0} · {1} CPU · {2} GB RAM · {3} GB free",
+    // H-61: until the first read answers, not a row of question marks.
+    "compute.reading": "Reading…",
+    "compute.hostUnreadable": "Could not read this machine's details.",
     "compute.gpuNone": "None on this machine.",
     "compute.gpuNoneMore":
       "Skills that need an NVIDIA GPU fail here, and the built-in structure prediction and mutation scoring refuse without a remote GPU rather than return an approximation.",
@@ -188,6 +194,23 @@ function jobList(reply: Record<string, unknown>): Record<string, unknown>[] | nu
   return ok ? (list as Record<string, unknown>[]) : null;
 }
 
+/**
+ * H-61: the This machine row. `null` is "not read yet": it said "Python ? ·
+ * · ? CPU · ? GB RAM · ? GB free" until the read answered.
+ */
+export function hostLine(host: Record<string, unknown> | null): string {
+  if (!host) return computeCopy("compute.reading");
+  if (host.unreadable === true) return computeCopy("compute.hostUnreadable");
+  const value = (v: unknown) => (v == null || v === "" ? "—" : String(v));
+  return computeCopy(
+    "compute.hostDetail",
+    value(host.machine),
+    value(host.cpu_count),
+    value(host.ram_gb),
+    value(host.disk_free_gb),
+  );
+}
+
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const clock = (at: number | null) => {
   if (at == null) return "";
@@ -199,8 +222,9 @@ export function ComputeTab() {
   const alive = useAlive();
   const lease = useTimerLease();
   const [err, setErr] = useState<string | null>(null);
-  const [gpu, setGpu] = useState<Record<string, unknown>>({ available: false });
-  const [host, setHost] = useState<Record<string, unknown>>({});
+  // `null` until the first read answers (H-61).
+  const [gpu, setGpu] = useState<Record<string, unknown> | null>(null);
+  const [host, setHost] = useState<Record<string, unknown> | null>(null);
   const [envs, setEnvs] = useState<Record<string, unknown>[]>([]);
   const [remote, setRemote] = useState<Record<string, unknown> | null>(null);
   const [jobs, setJobs] = useState<Record<string, unknown>[]>([]);
@@ -312,7 +336,7 @@ export function ComputeTab() {
         refreshEnvironmentStatus().then(
           (status) => (status as Record<string, unknown> | null) || { environments: [] },
         ),
-        api("/compute/local/hostinfo").catch(() => ({})),
+        api("/compute/local/hostinfo").catch(() => ({ unreadable: true })),
         api(session ? `/frames/${session}/environments` : "/environments").catch(() => null),
       ]);
       if (!current()) return;
@@ -382,16 +406,7 @@ export function ComputeTab() {
           }
         />
       ) : null}
-      <InfoRow
-        name={t("cust.compute.host")}
-        detail={computeCopy(
-          "compute.hostDetail",
-          host.machine || "",
-          host.cpu_count || "?",
-          host.ram_gb || "?",
-          host.disk_free_gb || "?",
-        )}
-      />
+      <InfoRow name={t("cust.compute.host")} detail={hostLine(host)} />
       {/* G-72: the live view of what each kernel uses, in the dock. */}
       <CustRow name={computeT("compute.openName")} desc={computeT("compute.openDesc")}>
         <button
@@ -406,7 +421,9 @@ export function ComputeTab() {
           {computeT("compute.open")}
         </button>
       </CustRow>
-      {gpu.available ? (
+      {!gpu ? (
+        <InfoRow name="GPU" detail={computeCopy("compute.reading")} />
+      ) : gpu.available ? (
         <InfoRow name="GPU" detail={asString(gpu.gpu_name) || t("cust.compute.gpuAvailable")} />
       ) : (
         <CustRow
