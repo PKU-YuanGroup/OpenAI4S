@@ -412,6 +412,24 @@ def local_capability_note(
 # network. The paragraph is now chosen from the same posture the "Kernel
 # environment" note reads (``kernel.constraints.expected_posture``).
 
+# --- asking the user while blocked (H-82) ---------------------------------
+# A turn blocked by a constraint (a library a requested export needs was
+# missing) ended with a prose question, so the session read as finished and
+# the user had to start another message. The web prompt now says when the
+# native `ask_user` card is the move instead.
+ASK_USER_WHEN_BLOCKED = (
+    "BLOCKED WITH SEVERAL WAYS FORWARD. When a constraint blocks the route the "
+    "user asked for -- a library a requested export needs is missing, a host "
+    "or download is blocked, a source is unavailable -- first check what you "
+    "can (the prebuilt environments, another library, another source). If "
+    "several workable routes remain, call the native `ask_user` tool with them "
+    "as options (a short label, one line of pros and cons each, at most one "
+    "marked recommended): the turn pauses on a question card and resumes with "
+    'the answer. Do not end the turn with a prose question such as "should I '
+    'install it?" -- that ends the turn and the session reads as finished. If '
+    "only one route is workable, take it and say so."
+)
+
 _WEB_ENVIRONMENT_HEADING = (
     "Environment (inspect `host.accelerator_status()` before deciding whether "
     "local GPUs are visible):"

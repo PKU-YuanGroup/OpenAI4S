@@ -132,9 +132,12 @@ class AskUserTool(Tool):
         "Ask the user up to 4 questions before acting, each with 2-4 options "
         "(label, optional description, pros, cons; mark at most one "
         "recommended). The user can also answer in their own words or let you "
-        "decide. Use it only when a design choice would change the conclusion "
-        "and the request does not settle it; otherwise decide and say so. In "
-        "plan mode it is the one tool you may call."
+        "decide. Use it when a design choice would change the conclusion "
+        "and the request does not settle it, and when you are blocked by a "
+        "constraint (a missing library for a requested export, a blocked host "
+        "or download) and several workable routes remain: offer the routes as "
+        "options instead of ending your turn with a prose question. Otherwise "
+        "decide and say so. In plan mode it is the one tool you may call."
     )
     parameters = {
         "properties": {

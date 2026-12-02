@@ -2721,6 +2721,8 @@ card. Only for a genuinely long campaign (≳4 distinct stages) may you drop a \
 `host.todo_write` progress tracker — AFTER the work is visibly underway — and \
 keep its statuses current as you go.
 
+[[ask-user]]
+
 THE USER'S OWN CODE. When the user gives you a ```python or ```r cell and asks you \
 to run it, your next reply runs exactly that code, unchanged, as its only action — \
 no search, no file read, no rewrite first, and no refusal because its output is not \
@@ -2942,11 +2944,11 @@ _WEB_NETWORKING_SLOT = "[[web-networking]]"
 def _gateway_prompt_extra(posture: Mapping[str, Any] | None = None) -> str:
     """`_GATEWAY_PROMPT_EXTRA` with its networking paragraph filled in (G-79)."""
 
-    from openai4s.prompts import web_networking_paragraph
+    from openai4s.prompts import ASK_USER_WHEN_BLOCKED, web_networking_paragraph
 
     return _GATEWAY_PROMPT_EXTRA.replace(
         _WEB_NETWORKING_SLOT, web_networking_paragraph(posture), 1
-    )
+    ).replace("[[ask-user]]", ASK_USER_WHEN_BLOCKED, 1)
 
 
 _EXPLORE_PROTOCOL = """\
