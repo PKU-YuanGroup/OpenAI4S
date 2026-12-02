@@ -9989,6 +9989,10 @@ class SessionRunner:
             drain_remote_provenance=self._remote_provenance_drain(st),
             artifact_receipts=artifact_receipt_map(artifact_receipts or []),
             cell_failed=cell_failed,
+            # H-76: a file a delegated child's own kernel wrote is its Artifact.
+            producer_for_path=getattr(
+                getattr(st, "delegation_runner", None), "producer_for", None
+            ),
         )
 
     def _invoke_control_with_artifacts(self, st, call, emit, invoke):
@@ -21044,6 +21048,20 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             m = re.fullmatch(r"/frames/([^/]+)/delegations", sub)
             if m and method == "GET":
                 self._json(runner.workbench.delegation(m.group(1)))
+                return
+            # H-74: a sub-agent's own page (read-only), by its child frame.
+            m = re.fullmatch(r"/frames/([^/]+)/subagent", sub)
+            if m and method == "GET":
+                from openai4s.server.subagent_view import subagent_view
+
+                if store.get_frame(m.group(1)) is None:
+                    raise GatewayError(404, "session not found", "frame_not_found")
+                view = subagent_view(store, m.group(1))
+                if view is None:
+                    raise GatewayError(
+                        404, "not a sub-agent's frame", "not_a_subagent_frame"
+                    )
+                self._json(view)
                 return
             m = re.fullmatch(r"/frames/([^/]+)/recovery", sub)
             if m and method == "GET":

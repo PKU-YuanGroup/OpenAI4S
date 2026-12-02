@@ -34,6 +34,9 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`dom.ts`](dom.ts) | `$` / `el` / `ago` / `navURL` / composer 辅助；`FRAME_ROUTE` / `PROJECT_ROUTE` / `routesToWorkspace` 由 `routeInitialView` 与 Shell 首帧共用。`setTitle` 从静态 `data-i18n-val` 标签手中接管 `#conv-title`，并按 `displayWidth` 设宽度：一个汉字按两个拉丁字符计（VIEW-4）；`clipTitle` 截短浏览器标签页上的会话名。 `ago` 使用共享的、随界面语言变化的相对时间（`chrome/dom.ts`）。 |
 | [`icon.ts`](icon.ts) | 本车道菜单、行和 `[data-icon]` 标记用的 `icon` / `iconEl` / `paintIcons`。图形路径取自共享的 `icons/paths.ts` 表。 |
 | [`imported.ts`](imported.ts) | M-66：当打开的会话是被隔离的导入副本（读 `/kernel` 状态，再跟随 Recovery 动作）时，在对话上方显示“只读副本”横幅，并可打开 Recovery 面板里需确认的「全新重启」；输入框和发送按钮被禁用并说明原因，切到其他会话时恢复；没有消息的副本显示只读说明，而不是「开始新的分析」的示例卡片。由 `boot.ts` 安装。 |
+| [`subagent.ts`](subagent.ts) | H-74：当打开的帧是被委派的子智能体（`GET /frames/{id}/subagent` 返回 200）时，用它自己的只读页面代替空白的“开始新的分析”：横幅写出父会话并带“返回父会话”，下面是任务书、结果、它运行的 Cell、转发给它的步骤和它的文件（点开在查看器里打开）。页面显示期间输入框、发送按钮和标题都不可用，页面标题是子智能体的名字而不是它的角色；其他帧保持原来的视图。由 `boot.ts` 安装；中英文文案在它自己的表里。 |
+| [`subagent.css`](subagent.css) | 子智能体页面的样式；页面显示期间隐藏 `#messages`（空会话视图）。 |
+| [`subagent.test.ts`](subagent.test.ts) | 子帧显示任务书、结果、Cell 和文件，并写出父会话；输入框、发送和标题只读，“返回父会话”打开父会话；普通会话不受影响，从子帧回来后一切恢复；页面有中文文案。 |
 | [`imported.test.ts`](imported.test.ts) | 隔离的副本显示横幅并禁用输入框；普通会话不受影响；切到下一个普通会话时恢复输入框；已不在打开状态的会话的迟到结果被忽略。 |
 | [`index.ts`](index.ts) | 对外 re-export；import 时挂 window 名字。 |
 | [`lane.ts`](lane.ts) | 用 `isReady` 包一层，调用后续车道的 window 名字。 |

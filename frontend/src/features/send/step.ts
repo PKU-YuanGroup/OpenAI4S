@@ -30,10 +30,15 @@ import { appendSemanticSkillSearch } from "../judgment/chips";
 import { sendCopy } from "./copy";
 import { questionStepBody } from "./questionCard";
 import {
+  childFiles,
+  childUsagePill,
   delegatedStepCount,
+  delegationDetails,
   delegationRoster,
   delegationSpecDetails,
   delegationTitle,
+  frameRefLink,
+  inputsVerdict,
   nestInSubagent,
   repaintSubagents,
   roleBadge,
@@ -304,26 +309,27 @@ function delegateResultRow(view: Record<string, unknown>, compact: boolean): HTM
   const label = view.title || (view.name !== view.role ? view.name : "") || view.child_id;
   if (label) head.appendChild(el("span", "dlg-name", publicText(label, 120)));
   if (typeof view.role === "string" && view.role) head.appendChild(roleBadge(view.role));
-  if (view.turns != null && view.max_turns) {
-    head.appendChild(el("span", "dlg-pill", t("step.delegate.turns", view.turns, view.max_turns)));
-  }
+  // H-75: the turn budget is an internal counter, not card text.
+  const usage = childUsagePill(view);
+  if (usage) head.appendChild(usage);
   const environment = rec(view.environment);
   const envName = environment.env_name || environment.python;
   if (envName) head.appendChild(el("span", "dlg-pill", publicText(envName, 80)));
-  if (view.frame_id) {
-    const ref = el("span", "dlg-pill dlg-frame-ref", shortRuntime(view.frame_id));
-    ref.title = publicText(view.frame_id, 96);
-    head.appendChild(ref);
+  // H-74: the frame id opens that sub-agent's own page.
+  if (typeof view.frame_id === "string" && view.frame_id) {
+    head.appendChild(frameRefLink(view.frame_id, shortRuntime(view.frame_id)));
   }
   row.appendChild(head);
   if (view.summary) row.appendChild(el("div", "dlg-summary", publicText(view.summary, 600)));
   if (view.error) row.appendChild(el("div", "dlg-error", publicText(view.error, 400)));
-  if (Array.isArray(view.artifacts) && view.artifacts.length) {
+  // H-76: the files the child's own kernel wrote are its artifacts too.
+  const files = childFiles(view);
+  if (files.length) {
     row.appendChild(
       el(
         "div",
         "dlg-meta",
-        t("step.delegate.artifacts") + ": " + publicList(view.artifacts, 20, 120).join(", "),
+        t("step.delegate.artifacts") + ": " + publicList(files, 20, 120).join(", "),
       ),
     );
   }
@@ -359,23 +365,11 @@ function delegateStepBody(_inp: Record<string, unknown>, out: Record<string, unk
   } else {
     wrap.appendChild(delegateResultRow(out, false));
   }
-  const raw =
-    typeof out.raw === "string" && out.raw ? out.raw : JSON.stringify(out, null, 2);
-  const details = el("div", "s-out");
-  const tgl = el("button", "s-out-tgl", t("step.delegate.showDetails"));
-  const json = el("div", "s-json");
-  json.textContent = raw;
-  json.style.display = "none";
-  tgl.onclick = () => {
-    const show = json.style.display === "none";
-    json.style.display = show ? "block" : "none";
-    tgl.textContent = show
-      ? t("step.delegate.hideDetails")
-      : t("step.delegate.showDetails");
-  };
-  details.appendChild(tgl);
-  details.appendChild(json);
-  wrap.appendChild(details);
+  // H-77: whether every child ran the attached inputs' recorded bytes.
+  const verdict = inputsVerdict(out);
+  if (verdict) wrap.appendChild(verdict);
+  // H-75: a label/value table per child; the raw envelope is "Copy raw data".
+  wrap.appendChild(delegationDetails(out));
   return wrap;
 }
 

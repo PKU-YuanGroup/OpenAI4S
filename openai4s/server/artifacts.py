@@ -4234,7 +4234,15 @@ class ArtifactManager:
         honor_delegated_claims: bool = True,
         artifact_receipts: Mapping[str, Mapping[str, Any]] | None = None,
         cell_failed: bool = False,
+        producer_for_path: Callable[[Path], str | None] | None = None,
     ) -> CaptureResult:
+        """Register the files a Cell changed.
+
+        ``producer_for_path`` (H-76) names, per changed file, a delegated
+        child frame whose own kernel wrote it; that file is registered under
+        the child frame with the child's environment, every other file under
+        ``producer_frame_id`` as before.
+        """
         receipt_map = (
             artifact_receipt_map(artifact_receipts.values())
             if artifact_receipts
@@ -4383,6 +4391,7 @@ class ArtifactManager:
                 if changed
                 else None
             )
+            child_env_snapshots: dict[str, str | None] = {}
             for path in sorted(
                 changed,
                 key=lambda item: (
@@ -4401,13 +4410,31 @@ class ArtifactManager:
                     if relative in frozen_receipts
                     else None
                 )
+                producer = producer_frame_id
+                file_env_snapshot_id = env_snapshot_id
+                child = None
+                if producer_for_path is not None and relative not in receipt_map:
+                    try:
+                        child = producer_for_path(path)
+                    except Exception:  # noqa: BLE001 - attribution is best-effort
+                        child = None
+                if child:
+                    producer = child
+                    if child not in child_env_snapshots:
+                        # The child's own Python kernel wrote it (the write
+                        # audit is Python-only); the parent Cell's remote
+                        # entries are not known to be the child's.
+                        child_env_snapshots[child] = self.capture_environment(
+                            None, root_frame_id=child, language="python"
+                        )
+                    file_env_snapshot_id = child_env_snapshots[child]
                 metadata = self.register_file(
                     session,
                     path,
                     cell_id,
                     emit,
-                    env_snapshot_id=env_snapshot_id,
-                    producer_frame_id=producer_frame_id,
+                    env_snapshot_id=file_env_snapshot_id,
+                    producer_frame_id=producer,
                     source=receipt.get("source"),
                     input_version_ids=receipt_lineage.get(relative),
                     expected_checksum=(

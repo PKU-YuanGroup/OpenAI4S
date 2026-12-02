@@ -483,6 +483,10 @@ class Agent:
     trajectory_recorder: object | None = field(default=None, repr=False)
     trajectory_parent_decision_id: str | None = field(default=None, repr=False)
     rl_context: Mapping[str, Any] | None = field(default=None, repr=False)
+    # H-78: a delegated child meters its own replies onto the frame the
+    # DelegationRunner handed it (tokens only -- its status stays the
+    # runner's). Off for an embedder's frame, which keeps its own meter.
+    meter_frame: bool = field(default=False, repr=False)
     _recorder: object | None = field(default=None, repr=False)
     # persistent R kernel for ```r cells — spawned lazily on first use,
     # retargeted when host.env.use() picks an R-only env, shut down with the run
@@ -1061,7 +1065,7 @@ class Agent:
     def _record_frame_usage(self, usage: Mapping[str, Any]) -> None:
         """Add one reply's usage to the owned frame, as the Web loop does."""
 
-        if not self._owns_frame or not self.frame_id:
+        if not (self._owns_frame or self.meter_frame) or not self.frame_id:
             return
         store = getattr(self.dispatcher, "store", None)
         if store is None:
@@ -1229,7 +1233,7 @@ class Agent:
                         ),
                         capture_wall_time=True,
                     )
-                if self._owns_frame:
+                if self._owns_frame or self.meter_frame:
                     event_sink = _FrameUsageEventSink(
                         event_sink, self._record_frame_usage
                     )
