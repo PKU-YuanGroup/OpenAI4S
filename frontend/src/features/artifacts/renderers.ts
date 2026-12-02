@@ -41,10 +41,13 @@ import {
   type LatexBlock,
   type MolfileModel,
 } from "./catalog";
-import { renderSheet } from "./sheet";
 import { renderTablePreview } from "./table-preview";
 import { renderHtmlPreview } from "./preview";
 import { renderNotebookArtifact } from "./notebook";
+import { renderAudioPreview } from "./audio";
+import { genomeCoordinates } from "./genome-coords";
+import { numberSourceLines } from "./source-lines";
+import { isJsonArtifact, renderJsonTable } from "./json-view";
 import { partialNotice, previewDownload } from "./partial";
 import { readScienceSearchEnvelope, renderScienceResults } from "./science-results";
 import type { ArtifactRow } from "./types";
@@ -214,14 +217,16 @@ export function renderRawSource(container: HTMLElement, a: ArtifactRow, text: st
   const slice = previewSlice(text, SOURCE_PREVIEW_CHARACTERS);
   const lang = codeLanguage(a.filename);
   const pre = el("pre", lang ? "renderer-source renderer-code" : "renderer-source");
+  // H-101: a line-number gutter beside the source and "go to line N".
+  const numberLines = numberSourceLines(container, pre);
   // `mdHighlight` escapes every character it emits (its spans' text is the
   // source byte for byte), so file text reaches the DOM only as text.
   const show = (value: string): void => {
     if (lang) pre.innerHTML = mdHighlight(value, lang);
     else pre.textContent = value;
+    numberLines(value);
   };
   show(slice.shown);
-  container.appendChild(pre);
   if (!slice.truncated) return false;
   partialNotice(container, slice.shown.length);
   // The raw-source preview can prove the already-read bytes are complete, so
@@ -269,7 +274,8 @@ export function renderStructuredText(
     renderRawSource(container, a, text, url);
     return;
   }
-  renderSheet(container, rows);
+  // H-102: the table, plus the whole document in a "Raw JSON" tab.
+  renderJsonTable(container, rows, text);
 }
 
 export function renderTextArtifact(container: HTMLElement, a: ArtifactRow, url: string): void {
@@ -418,11 +424,13 @@ export function renderGenomeTrack(container: HTMLElement, a: ArtifactRow, url: s
       const runtime = scientificRenderers();
       const parsed = runtime && runtime.parseGenome(text, a.filename);
       if (!parsed || !parsed.features.length) return renderTextArtifact(container, a, url);
+      // H-98: every position shown is the file's own (see genome-coords.ts).
+      const coords = genomeCoordinates(parsed.format);
       container.appendChild(
         el(
           "div",
           "bio-summary",
-          `${parsed.format} · ${translate("viewer.genome.features", parsed.features.length.toLocaleString(), parsed.chromosomes.length)}`,
+          `${parsed.format} · ${translate("viewer.genome.features", parsed.features.length.toLocaleString(), parsed.chromosomes.length)} · ${coords.label}`,
         ),
       );
       if (parsed.invalid) {
@@ -450,7 +458,7 @@ export function renderGenomeTrack(container: HTMLElement, a: ArtifactRow, url: s
           el(
             "span",
             null,
-            `${chromosome.start.toLocaleString()}–${chromosome.end.toLocaleString()} · ${chromosome.count}`,
+            `${coords.range(chromosome.start, chromosome.end)} · ${chromosome.count}`,
           ),
         );
         row.appendChild(head);
@@ -475,7 +483,7 @@ export function renderGenomeTrack(container: HTMLElement, a: ArtifactRow, url: s
             class: `genome-feature genome-${String(feature.type || "feature").replace(/[^a-z0-9_-]/gi, "").toLowerCase()}`,
           });
           const title = svgElement("title");
-          title.textContent = `${feature.label} · ${feature.chrom}:${feature.start + 1}-${feature.end} · ${feature.type}`;
+          title.textContent = `${feature.label} · ${feature.chrom}:${coords.interval(feature.start, feature.end)} · ${feature.type}`;
           rect.appendChild(title);
           svg.appendChild(rect);
         });
@@ -485,9 +493,14 @@ export function renderGenomeTrack(container: HTMLElement, a: ArtifactRow, url: s
       container.appendChild(tracks);
       const details = el("details", "genome-descriptors");
       details.appendChild(el("summary", null, translate("viewer.genome.list")));
+      const header = el("div", "genome-descriptor genome-descriptor-head");
+      header.appendChild(el("span", null, filesT("viewer.genome.col.position", coords.label)));
+      header.appendChild(el("span", null, filesT("viewer.genome.col.type")));
+      header.appendChild(el("span", null, filesT("viewer.genome.col.name")));
+      details.appendChild(header);
       parsed.features.slice(0, 300).forEach((feature) => {
         const row = el("div", "genome-descriptor");
-        row.appendChild(el("code", null, `${feature.chrom}:${feature.start + 1}-${feature.end}`));
+        row.appendChild(el("code", null, `${feature.chrom}:${coords.interval(feature.start, feature.end)}`));
         row.appendChild(el("span", "genome-type", feature.type));
         row.appendChild(el("span", "genome-label", feature.label));
         details.appendChild(row);
@@ -854,7 +867,9 @@ export function renderArtifactDescriptor(
   // ART-15: what the viewer is, in the reader's language. The server label
   // ("Binary artifact") and how the renderer was matched ("匹配：content_type")
   // were developer metadata; the match is kept only as a tooltip.
-  const name = el("span", "renderer-name", rendererLabel(rendererId, renderer.label));
+  // H-102: a JSON file in the text viewer is labelled JSON, not Text.
+  const kind = rendererId === "text" && isJsonArtifact(target) ? "json" : rendererId;
+  const name = el("span", "renderer-name", rendererLabel(kind, renderer.label));
   if (descriptor.matched_by && descriptor.matched_by !== "compatibility") {
     name.title = publicText(String(renderer.label || rendererId), 80) + " · " + publicText(String(descriptor.matched_by), 30);
   }
@@ -909,6 +924,7 @@ export function renderArtifactDescriptor(
   const nm = String(target.filename || "").toLowerCase();
   if (rendererId === "image") renderImageGlue(content, target, url);
   else if (rendererId === "pdf") renderPdfGlue(content, target, url);
+  else if (rendererId === "audio") renderAudioPreview(content, target, url);
   else if (rendererId === "html-preview") renderHtmlPreviewGlue(content, target);
   else if (rendererId === "molecule-3d") renderMolecule3dGlue(content, target, url, nm);
   else if (rendererId === "chemistry-2d") renderChemistry2D(content, target, url);

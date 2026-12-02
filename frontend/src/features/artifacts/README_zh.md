@@ -12,6 +12,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`read-budget.test.ts`](read-budget.test.ts) | F1/F2 读取契约：恰好等于上限时严格模式返回完整文件、伪造/超额/缺失 Content-Length、跨 chunk 越限即 cancel reader、HTTP 状态抛 ApiError、超时、外部中止、无 body 回退规则、前缀模式在 UTF-8 边界截断且不产生替换字符。 |
 | [`api.test.ts`](api.test.ts) | `looksBinary`：单行序列仍是文本；base64 块、控制字符与转义转储仍判为二进制；只对前 1 MiB 做一次线性扫描。 |
 | [`artifacts.css`](artifacts.css) | Files 工具条 / 过滤 / Load more / 过期 version 横幅；序列查看器每 60 个残基一行的编号排版（位置列不可选中）；高亮源码文件在页面底色上的词法颜色（亮色与暗色，M-62）。 |
+| [`audio.ts`](audio.ts) | H-100：音频播放器。`.wav`/`.mp3`/`.ogg`/`.flac`/`.m4a` 等产物（服务端 `audio` renderer）用浏览器自带的 `<audio controls preload="metadata">` 打开，源是确切版本的同源字节 URL，工作台 CSP 本来就允许（`media-src` 回落到 `default-src 'self'`；不需要也不新增 `blob:`/`data:` 来源）；浏览器解不了码时只提示一次（`role="alert"`）并保留下载；关闭或替换视图时经该视图的读取信号停止加载。`AUDIO_EXT` 与兼容描述符共用。 |
+| [`audio.css`](audio.css) | 音频播放器布局：整宽的原生控件，下方是下载与“无法播放”提示。 |
+| [`audio.h100.test.ts`](audio.h100.test.ts) | H-100：`audio` 描述符在同源确切版本 URL（从不是 `blob:`）上画出一个原生播放器，带下载、没有“只能下载”卡；类型名已翻译；解码错误只提示一次；关闭视图会清空源；兼容描述符按文件名或 `audio/*` 类型选中播放器；`scientific_renderers.js` 里共用的描述符关口保留 `audio`。 |
 | [`boot.test.ts`](boot.test.ts) | DOM 挂载顺序及初始路由先于深链的回归覆盖。 |
 | [`boot.ts`](boot.ts) | `bootArtifacts` / `installArtifacts`。挂上 `parseTable` 与 `renderSheet`。 |
 | [`cache.test.ts`](cache.test.ts) | 版本缓存、dock 原位 mutate、过期 `loadArtifacts`。 |
@@ -29,7 +32,14 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`files-view.ts`](files-view.ts) | Files 卡片及其排列：`artCard`、`paintCards`（先结果，再按组折叠 ART-4 的过程文件），以及 G-111 的 `paintSessionGroups`——项目范围下按列表顺序每个会话一个可折叠分组，组标题是会话名、文件数和最新文件的时间；读者的折叠选择在重绘后保留。G-112：`artRow` 是列表布局——每个文件一行（类型图标、名称、说明、类型和大小、时间），不读缩略图，保留卡片的 `.art` / `data-artifact-id` / `.a-name` 标识。卡片和行都可获得焦点，按 Enter 或空格打开。 |
 | [`files-view.css`](files-view.css) | 会话分组的标题（展开三角、名称、数量和时间）与组内网格；列表布局的带边框行（手机宽度下隐藏时间列）与网格/列表切换；手机宽度下不横向溢出。 |
 | [`files-view.test.ts`](files-view.test.ts) | 分组顺序与最新时间、每个会话一个默认展开且带名称和数量的分组、卡片不再逐张写“来自某会话”、过程文件按组折叠、折叠选择保留，以及 Files 面板只在项目范围下画分组。列表行（保留标识、不读缩略图、过程文件行折叠、项目范围下分组）、Enter/空格打开，以及存储被阻止时布局选择仍可用。 |
+| [`genome-coords.ts`](genome-coords.ts) | H-98：区间查看器按文件自己的坐标显示。解析器为了绘图统一转成从 0 开始的半开区间；`genomeCoordinates(format)` 把 VCF/GFF/GTF 换回从 1 开始的闭区间（单个位置只显示一个数），BED/bedGraph 保持从 0 开始的半开区间，并用界面语言写出坐标系。轨道标题、特征列表和每个特征的悬停提示都经它显示，列表表头注明坐标系。 |
+| [`genome-coords.css`](genome-coords.css) | 区间列表的表头行（H-98）。 |
+| [`genome-coords.h98.test.ts`](genome-coords.h98.test.ts) | H-98，经真实解析器：VCF 的 POS 12345 和 GFF3 的 1000–9000 在列表、悬停提示和轨道标题里都按文件原样显示（不是 12,344 / 999）；BED 的 999–9000 保持从 0 开始；摘要与列表表头写出坐标系；格式到坐标系的映射。 |
 | [`http-stub.ts`](http-stub.ts) | Vitest 用的 JSON `Response` 替身，带真实 body 流，使有界读取与浏览器一致。 |
+| [`json-view.ts`](json-view.ts) | H-102：JSON 文件里 `rows` / `data` / `candidates` / `items`（或顶层数组）是一张表时，表格视图保留，并多一个“原始 JSON”页签，用可折叠的树显示整个文档。树在页签第一次打开时才构建；每个对象或数组在第一次展开时才构建子节点，每次 200 个，可“显示更多”；键和值只以文本插入。`isJsonArtifact` 与文本查看器判断 JSON 的条件相同，用来把该查看器标成“JSON”而不是“文本”。不是 JSON 文档的文本只显示表格。 |
+| [`json-view.css`](json-view.css) | 表格 / 原始 JSON 页签，以及树的缩进和值的颜色（浅色与深色，H-102）。 |
+| [`json-view.h102.test.ts`](json-view.h102.test.ts) | H-102：`data.json` 里 `experiment` 对象与 5×6 的 `rows` 表并存时，先显示表格，原始 JSON 页签里两个键都在，折叠的对象展开时才构建子节点；`.json` 的头部写 JSON，`.txt` 写文本；450 项的数组每次显示 200 项；键和值不会变成标记；JSON 内容类型下的分隔文本只显示表格。 |
+| [`viewer-dom-stub.ts`](viewer-dom-stub.ts) | 轻量查看器的 Vitest 用的最小 DOM（不用 jsdom）：带 class、属性、文本、事件、`contains` 以及 `.class` / 标签选择器的元素；`stubDocument()` 供 `vi.stubGlobal("document", …)`，`stubRoot()` 返回一个算作挂在页面上的根节点。 |
 | [`index.ts`](index.ts) | 对外 re-export。 |
 | [`links.test.ts`](links.test.ts) | 普通点击会话内的制品链接会打开 Viewer；带修饰键的点击、其他会话的制品、精确版本链接与外部链接仍交给浏览器。 |
 | [`links.ts`](links.ts) | 一个委托点击监听：渲染后的 Markdown（完成摘要的“产物”列表）里的制品链接在应用内 Viewer 打开，而不是跳到原始字节。 |
@@ -56,6 +66,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`renderers.test.ts`](renderers.test.ts) | 文本渲染器：每次渲染只读一次（无下载/文本循环）；序列按源码显示；JSON 只按控制字符判定二进制；body 已被替换时晚到的描述符不再执行渲染胶水。 侧栏与全屏的读取和 Notebook 图片会话彼此独立；关闭后的迟到描述符不能重启读取。FASTA 经真实解析器渲染出记录摘要、每条长度和每 60 个残基一行的编号（SCI-27）。R 脚本高亮后文本逐字节不变，文件里自带的标记会被转义（M-62）。 |
 | [`sheet.test.ts`](sheet.test.ts) | `sheetShape` 键并集；5000×100 上限；ART-3 表头排序（数值序、空值置后、回到文件原序、键盘）、`列名:值` 与任意列筛选及匹配计数、显示全部列开关及其提示。 |
 | [`sheet.ts`](sheet.ts) | `renderSheet` / `sheetShape`（app.js:8771-8802）。ART-3：默认（未开工作台）表格点击表头排序（升序、降序、文件原序），按子串或 `列名:值` 筛选，超过 100 列时可按需显示全部列，绘制行数按同样的 50 万单元格预算截断；全部在前端对已读取的行完成。 |
+| [`source-lines.ts`](source-lines.ts) | H-101：文本与代码查看器的行号和“跳到行”。行号是源码 `<pre>` 旁边一个 `aria-hidden`、不可选中的栏，不在 `<pre>` 里面，所以复制源码只复制文件内容。跳到行只接受 1 到 N，行不存在时会说明，否则标出该行并滚动到它。带行号的源码不自动换行，长行横向滚动。 |
+| [`source-lines.css`](source-lines.css) | 跳到行工具栏、带行号的框、行号栏（`user-select: none`）和行标记（H-101）。 |
+| [`source-lines.h101.test.ts`](source-lines.h101.test.ts) | H-101：600 行的日志和高亮的脚本在单独的行号栏里编号，`<pre>` 文本保持为文件原文；跳到行标出正确的行，对 4 行文本的第 9 行给出提示并拒绝，回车键可用；加载完整文本后重新编号；行数计算；行号栏的 `user-select: none`。 |
 | [`state.ts`](state.ts) | 车道局部 M-03 signal。不上升进 `stores/`。G-112：`filesView`（网格或列表），浏览器允许时保存在 `localStorage`，每次访问都有保护。 |
 | [`table-preview.ts`](table-preview.ts) | ART-11：浏览器不整份读取的表格——超过 8 MiB 读取预算的 CSV、`.xlsx` 工作簿（工作表标签）或 gzip 文件——经 `GET /artifacts/{id}/preview-table` 读取确切版本的前若干行。用 `renderSheet` 绘制，其提示改为整份文件的规模（“共 900,000 行 × 6 列，仅显示前 100 行（文件 39.0 MB，……）”），保留确切版本下载，并逐一说明拒绝原因（`not_tabular`、`unsupported_format` 等），不提供无意义的重试。每个视图只发一个请求，随视图或更新的工作表请求取消，30 秒期限后结束。另含 gzip 磁贴与 gzip/工作簿判定。文案在它自己的表里。 |
 | [`table-preview.test.ts`](table-preview.test.ts) | 路由路径与响应校验、行记录的键（重复表头、xlsx 行号）、文件规模句（精确、下限、gzip、超出预算）、拒绝文案、切换工作表时较慢的旧响应不会覆盖、500 后重试、期限、随视图取消、默认表格查看器在超预算和二进制字节时的移交，以及不读取任何字节的 gzip 磁贴。 |

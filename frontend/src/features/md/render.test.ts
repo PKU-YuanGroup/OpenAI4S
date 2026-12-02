@@ -248,8 +248,9 @@ describe("underscores inside non-ASCII words (ART-8)", () => {
 describe("Markdown Artifact math (ART-2)", () => {
   const on = { math: true };
 
-  it("leaves math as text on every surface that did not opt in", () => {
-    expect(renderMd("$x^2$ and $$y$$")).toBe("<p>$x^2$ and $$y$$</p>");
+  it("leaves math as text on a surface that opts out (H-36 turned it on by default)", () => {
+    expect(renderMd("$x^2$ and $$y$$", { math: false })).toBe("<p>$x^2$ and $$y$$</p>");
+    expect(renderMd("$x^2$ and $$y$$", { resources: "none" })).toBe("<p>$x^2$ and $$y$$</p>");
   });
 
   it("tokenizes inline math before escaping and emphasis touch it", () => {

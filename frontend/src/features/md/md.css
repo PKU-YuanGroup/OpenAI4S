@@ -1,0 +1,65 @@
+/* Markdown pieces drawn the same in the conversation and the file viewer.
+   The base `.md` typography lives in webui/style.css. */
+
+/* H-37: a GFM task item. The read-only box sits where the bullet was. */
+.md li.md-task {
+  list-style: none;
+}
+.md li.md-task > .md-task-box {
+  margin: 0 0.4em 0 -1.35em;
+  vertical-align: -0.1em;
+  pointer-events: none;
+}
+
+/* H-36: TeX in every Markdown surface, as the file viewer draws it. The
+   source stays visible (monospace) until KaTeX's lazy chunk replaces it, and
+   when a formula cannot render. */
+.md .md-math:not(.md-math-done) {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.92em;
+  white-space: pre-wrap;
+}
+.md .md-math-block {
+  display: block;
+  margin: 12px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.md .md-math-block.md-math-done {
+  text-align: center;
+}
+.md .katex-display {
+  margin: 0.6em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* H-105: footnote references and the notes listed under the document. */
+.md sup.md-fnref {
+  font-size: 0.75em;
+  line-height: 0;
+  margin-left: 0.08em;
+}
+.md sup.md-fnref a,
+.md a.md-fn-back {
+  border-bottom: 0;
+  text-decoration: none;
+}
+.md .md-footnotes {
+  margin-top: 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, #e6dfd8);
+  font-size: 0.9em;
+  color: var(--text-300, #55534e);
+}
+.md .md-footnotes ol {
+  margin: 0;
+  padding-left: 1.6em;
+}
+.md .md-footnotes li:focus {
+  outline: 2px solid var(--accent-line, #e3b9a8);
+  outline-offset: 2px;
+}
+.md a.md-fn-back {
+  margin-left: 0.25em;
+}

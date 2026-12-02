@@ -7,6 +7,7 @@ import { api, ApiError } from "./api";
 import { artifactRendererVersion } from "./cache";
 import type { ArtifactRow, RendererCatalogItem, RendererDescriptor } from "./types";
 import { COMPRESSED_EXT, TEXT_EXT, XLSX_EXT } from "./types";
+import { AUDIO_EXT } from "./audio";
 
 /**
  * app.js:8578. Empty-value defense: the UMD script may be absent. Do not
@@ -132,6 +133,7 @@ export function compatibilityRendererDescriptor(a: ArtifactRow): RendererDescrip
   else if (XLSX_EXT.test(nm) || /spreadsheetml\.sheet/.test(ct)) id = "spreadsheet";
   else if (ct.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/i.test(nm)) id = "image";
   else if (ct === "application/pdf" || nm.endsWith(".pdf")) id = "pdf";
+  else if (ct.startsWith("audio/") || AUDIO_EXT.test(nm)) id = "audio";
   else if (ct === "text/html" || /\.html?$/i.test(nm)) id = "html-preview";
   else if (/\.(pdb|cif|mmcif|ent|xyz)$/i.test(nm)) id = "molecule-3d";
   else if (/\.(mol|mol2|sdf|smi|smiles)$/i.test(nm)) id = "chemistry-2d";
