@@ -6,7 +6,8 @@
 * ``PUT /memory/auto`` with ``{"enabled": bool}``: the caller's capture switch
   (a person's own in team mode; the instance's otherwise).
 * ``GET /memory/search?project_id=&q=``: the scope's effective memories that
-  match every word, capped (``storage.memories.MAX_SEARCH_RESULTS``).
+  match any word, best match first (R1-MEM-13: more words, rarer words),
+  capped (``storage.memories.MAX_SEARCH_RESULTS``).
 * ``POST /memory/clear`` with ``{"project_id": scope, "confirm": true}``:
   deletes every memory in the scope (``all`` for every scope) and answers
   ``{"deleted": n}``. Without ``"confirm": true`` it is

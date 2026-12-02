@@ -33,6 +33,7 @@ being discovered by noticing the agent forgot something.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import uuid
 from typing import Any, Callable, Iterable
@@ -42,6 +43,7 @@ from openai4s.memory_budget import (
     MAX_MEMORY_CHARS,
     MAX_STORED_PER_SCOPE,
     RETENTION_MS,
+    search_tokens,
 )
 
 #: The explicit cross-project scope. Spelled out at the call site so that
@@ -213,9 +215,60 @@ def _review_dict(row: Any) -> dict:
 #: The most rows a memory search returns.
 MAX_SEARCH_RESULTS = 20
 
+#: Endings taken off an English word before two words are compared, longest
+#: first, so "corrected" meets "correction" and "figures" meets "figure".
+_SUFFIXES = (
+    "ations",
+    "ation",
+    "ments",
+    "ment",
+    "ings",
+    "ing",
+    "ions",
+    "ion",
+    "ies",
+    "ied",
+    "es",
+    "ed",
+    "s",
+    "e",
+)
 
-def _terms(query: str) -> list[str]:
-    return [term for term in str(query or "").casefold().split() if term]
+
+def _stem(word: str) -> str:
+    if word.endswith("ss"):  # "mass", "class", "process"
+        return word
+    for suffix in _SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            stem = word[: -len(suffix)]
+            # "mapping" -> "map", "planned" -> "plan"; not "calling" or "seeded".
+            if (
+                suffix in ("ings", "ing", "ed")
+                and stem[-1] == stem[-2]
+                and stem[-1] not in "aeioulsz"
+            ):
+                stem = stem[:-1]
+            return stem
+    return word
+
+
+def _same_word(term: str, word: str) -> bool:
+    """``word`` is ``term`` in another form, or one starts the other.
+
+    Only between words of letters: a value ("hg19", "0.05") and a CJK pair
+    match exactly or not at all.
+    """
+
+    if term == word:
+        return True
+    if not (term.isalpha() and word.isalpha()) or not (
+        term.isascii() and word.isascii()
+    ):
+        return False
+    if term + "s" == word or word + "s" == term:  # "id" / "ids"
+        return True
+    short, long = sorted((_stem(term), _stem(word)), key=len)
+    return short == long or (len(short) >= 4 and long.startswith(short))
 
 
 class MemoryRepository:
@@ -942,32 +995,53 @@ class MemoryRepository:
         limit: int = MAX_SEARCH_RESULTS,
         live_only: bool = False,
     ) -> list[dict]:
-        """The effective memories of a scope that match every word of ``query``.
+        """The effective memories of a scope that match ``query``, best first.
 
         G-125 / G-126: the Memory page's search and the agent's
         ``memory_search`` read the same thing -- what a prompt in that scope
-        would carry -- ranked by how often the words occur, capped at
-        ``MAX_SEARCH_RESULTS``. An empty query matches nothing.
+        would carry -- capped at ``MAX_SEARCH_RESULTS``. R1-MEM-13: a memory
+        matching any word of the query is a candidate (requiring every word
+        missed "reference genome build" for want of "build"), ranked by the
+        words it matches, each weighted by how few memories have it. A word
+        matches its other forms ("figures" / "figure", "corrected" /
+        "correction") and a longer word it starts (four letters or more);
+        Chinese is compared by character pairs, having no spaces. An empty
+        query, one of stopwords only, or one no memory matches finds nothing.
         ``live_only`` leaves out what retention withholds from the prompt
         (the agent's search); the Memory page still finds it.
         """
-        terms = _terms(query)
+        terms = sorted(search_tokens(query))
         if not terms:
             return []
         cap = max(1, min(int(limit or MAX_SEARCH_RESULTS), MAX_SEARCH_RESULTS))
         cutoff = self._clock_ms() - RETENTION_MS
-        scored: list[tuple[int, int, dict]] = []
-        for index, row in enumerate(self.resolve(project_id)["memories"]):
+        rows: list[tuple[dict, frozenset[str]]] = []
+        for row in self.resolve(project_id)["memories"]:
             stamp = row.get("updated_at") or row.get("created_at")
             # No usable timestamp is not expired, as in `memory_budget.select`.
             if live_only and stamp and int(stamp) < cutoff:
                 continue
-            text = f"{row.get('content') or ''} {row.get('block') or ''}".casefold()
-            if all(term in text for term in terms):
-                hits = sum(text.count(term) for term in terms)
-                scored.append((-hits, index, row))
+            text = f"{row.get('content') or ''} {row.get('block') or ''}"
+            rows.append((row, search_tokens(text, stored=True)))
+        matched: list[list[str]] = [[] for _row in rows]
+        weight: dict[str, float] = {}
+        for term in terms:
+            having = [
+                index
+                for index, (_row, words) in enumerate(rows)
+                if term in words or any(_same_word(term, word) for word in words)
+            ]
+            if having:
+                weight[term] = math.log(1 + len(rows) / len(having))
+            for index in having:
+                matched[index].append(term)
+        scored = [
+            (-sum(weight[term] for term in found), index, rows[index][0])
+            for index, found in enumerate(matched)
+            if found
+        ]
         scored.sort(key=lambda item: (item[0], item[1]))
-        return [row for _hits, _index, row in scored[:cap]]
+        return [row for _score, _index, row in scored[:cap]]
 
     def clear(self, project_id: str | None) -> int:
         """Delete every memory in a scope; the number deleted.

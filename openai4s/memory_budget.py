@@ -218,6 +218,36 @@ def topic_tokens(text: Any) -> frozenset[str]:
     return frozenset(tokens)
 
 
+#: The letter run and the digit run of a word such as "deseq2" or "hg38".
+_PARTS = re.compile(r"[^\W\d_]+|\d+", re.UNICODE)
+
+
+def search_tokens(text: Any, *, stored: bool = False) -> frozenset[str]:
+    """The words a memory search compares, case folded (R1-MEM-13).
+
+    Like ``topic_tokens``, but a one-letter word counts ("R 4.3", "p-value"):
+    the search matches whole words, so "r" finds the word R and nothing
+    else. For ``stored`` text (a memory, not a query) each CJK character
+    counts by itself too, so a one-character query still finds it, and a
+    word mixing letters and digits also counts as its parts, so "deseq"
+    finds "DESeq2".
+    """
+
+    folded = str(text or "").casefold()
+    tokens: set[str] = set()
+    for run in _CJK.findall(folded):
+        if len(run) == 1 or stored:
+            tokens.update(run)
+        tokens.update(run[index : index + 2] for index in range(len(run) - 1))
+    for word in _WORD.findall(_CJK.sub(" ", folded)):
+        if word in _STOPWORDS:
+            continue
+        tokens.add(word)
+        if stored:
+            tokens.update(p for p in _PARTS.findall(word) if p not in _STOPWORDS)
+    return frozenset(tokens)
+
+
 def relevance(query: Any, text: Any) -> int:
     """How many of the query's topic tokens ``text`` shares; 0 for none."""
 
@@ -433,6 +463,7 @@ __all__ = [
     "rank",
     "relevance",
     "render",
+    "search_tokens",
     "select",
     "select_with_rows",
     "topic_tokens",
