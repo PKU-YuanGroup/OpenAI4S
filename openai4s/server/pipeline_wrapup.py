@@ -23,6 +23,7 @@ task ``partial``/``blocked``/``failed``.
 
 from __future__ import annotations
 
+import ast
 import posixpath
 import re
 from pathlib import Path
@@ -43,6 +44,28 @@ _NOT_DONE = frozenset({"partial", "blocked", "failed"})
 _RUNS = re.compile(
     r"\b(?:run_path|run_module|runpy|exec|execfile|source|sys\.source|system2?"
     r"|subprocess|check_call|check_output|Popen|bash|python3?|Rscript)\b|%run\b"
+)
+#: Python callables that run a file named in their arguments (``runpy``,
+#: ``exec``, ``os``/``subprocess``, the kernel's ``host.bash`` and
+#: ``host.exec_background``).
+_PY_RUNNERS = frozenset(
+    {
+        "run_path",
+        "run_module",
+        "exec",
+        "execfile",
+        "system",
+        "popen",
+        "Popen",
+        "run",
+        "call",
+        "check_call",
+        "check_output",
+        "getoutput",
+        "getstatusoutput",
+        "bash",
+        "exec_background",
+    }
 )
 
 _NOTE = (
@@ -74,13 +97,59 @@ def declared_script(output: Any) -> str | None:
     return None
 
 
+def _names_file(text: str, name: str, pattern: re.Pattern[str]) -> bool:
+    """``text`` is a path to ``name``, or a command line that runs it."""
+
+    if posixpath.basename(text.strip().replace("\\", "/")) == name:
+        return True
+    return any(_RUNS.search(text[: match.start()]) for match in pattern.finditer(text))
+
+
+def _python_ran(code: str, name: str, pattern: re.Pattern[str]) -> bool:
+    """A call in this Python cell that runs ``name``: a runner (``run_path``,
+    ``exec``, ``subprocess.run``, ``host.bash`` …) whose arguments name it.
+
+    Read from the syntax tree, so the file name in a comment, in a
+    ``print``, or in the script's own source text the cell writes out (its
+    docstring's "Usage: python pipeline.py") is not a run (R1-RUN-3).
+    """
+
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return False  # a Python cell that does not parse ran nothing
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        callee = (
+            func.attr
+            if isinstance(func, ast.Attribute)
+            else func.id if isinstance(func, ast.Name) else ""
+        )
+        if callee not in _PY_RUNNERS:
+            continue
+        arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
+        for argument in arguments:
+            for sub in ast.walk(argument):
+                if (
+                    isinstance(sub, ast.Constant)
+                    and isinstance(sub.value, str)
+                    and _names_file(sub.value, name, pattern)
+                ):
+                    return True
+    return False
+
+
 def script_ran(cells: Iterable[Mapping[str, Any]], script: str) -> bool:
     """Whether a cell that did not fail ran ``script`` as a whole.
 
-    The script's file name must appear in a statement that runs a file
-    (``runpy.run_path``, ``exec(open(...))``, ``subprocess``/``host.bash``
-    with ``python``, R's ``source``), on its own line or the line before it
-    for a call split over two lines. Writing the file is not running it.
+    A Python cell must call something that runs a file (``runpy.run_path``,
+    ``exec(open(...))``, ``subprocess``/``host.bash`` with ``python``) with
+    the script among its arguments. An R cell's text must name the script in
+    a statement that runs a file (``source``, ``system``), on its own line or
+    the line before it for a call split over two lines. Writing the file is
+    not running it.
     """
 
     name = posixpath.basename(script.replace("\\", "/"))
@@ -92,6 +161,10 @@ def script_ran(cells: Iterable[Mapping[str, Any]], script: str) -> bool:
         if status in _FAILED or cell.get("error"):
             continue
         code = str(cell.get("code") or "")
+        if str(cell.get("language") or "python") == "python":
+            if _python_ran(code, name, pattern):
+                return True
+            continue
         for match in pattern.finditer(code):
             start = code.rfind("\n", 0, match.start())
             window = code[start + 1 : match.start()]
