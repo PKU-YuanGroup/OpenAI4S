@@ -321,7 +321,8 @@ def search_crossref(
                 service,
                 f"Crossref holds no record of DOI {doi} (HTTP 404). Another "
                 "agency (DataCite, mEDRA) may hold it, or it does not exist: "
-                "verify_dois asks doi.org.",
+                "verify_dois reads its DataCite record (title, creators, "
+                "year) and asks doi.org whether it is registered.",
             )
             return [], "", url
         message = payload.get("message") if isinstance(payload, Mapping) else None
