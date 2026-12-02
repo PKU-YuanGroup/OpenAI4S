@@ -524,6 +524,58 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class ProxyUnsupported(RuntimeError):
+    """The proxy configured for a request is one this client cannot speak."""
+
+
+def _proxy_variable(kind: str, value: str) -> str:
+    """The environment variable that set ``kind``'s proxy (lowercase wins, as
+    in urllib)."""
+    for name in (f"{kind}_proxy", f"{kind.upper()}_PROXY"):
+        if os.environ.get(name) == value:
+            return name
+    return f"{kind.upper()}_PROXY"
+
+
+class _ProxyHandler(urllib.request.ProxyHandler):
+    """urllib's proxy selection, with what it silently got wrong put right.
+
+    R1-NET-10: urllib reads ``HTTP_PROXY`` / ``HTTPS_PROXY`` and ignores
+    ``ALL_PROXY``, so a fetch the user meant to send through a proxy went
+    out directly. ``ALL_PROXY`` now carries a scheme with no proxy of its
+    own, as it does for curl and ``requests``. urllib cannot speak SOCKS: a
+    ``socks5://`` proxy got an HTTP ``CONNECT`` (answered by nothing) or
+    "unknown url type". A request a SOCKS proxy would carry is refused
+    instead, naming the variable. The proxy URL is not repeated: it may
+    hold a password.
+    """
+
+    def __init__(self) -> None:
+        proxies = urllib.request.getproxies()
+        self._sources = {kind: kind for kind in proxies}
+        fallback = proxies.get("all")
+        for scheme in ("http", "https"):
+            if fallback and scheme not in proxies:
+                proxies[scheme] = fallback
+                self._sources[scheme] = "all"
+        super().__init__(proxies)
+
+    def proxy_open(self, req: urllib.request.Request, proxy: str, type: str) -> Any:
+        scheme = proxy.split("://", 1)[0].lower() if "://" in proxy else "http"
+        if scheme not in ("http", "https") and not (
+            req.host and urllib.request.proxy_bypass(req.host)
+        ):
+            kind = self._sources.get(type, type)
+            variable = _proxy_variable(kind, proxy)
+            raise ProxyUnsupported(
+                f"{variable} names a {scheme}:// proxy, which web_fetch, "
+                "web_download and web_search cannot use (they speak HTTP "
+                f"proxies only): set {variable} to an http:// proxy, or add "
+                f"{req.host} to NO_PROXY to reach it directly."
+            )
+        return super().proxy_open(req, proxy, type)
+
+
 #: R1-NET-4: the pin of the guarded request being opened (see `_pinned`).
 _PIN: contextvars.ContextVar[_Pin | None] = contextvars.ContextVar(
     "openai4s_fetch_pin", default=None
@@ -554,9 +606,11 @@ def _no_redirect_opener() -> urllib.request.OpenerDirector:
     """
     pin = _PIN.get()
     if pin is None:
-        return urllib.request.build_opener(_NoRedirect, tls_trust.https_handler())
+        return urllib.request.build_opener(
+            _NoRedirect, _ProxyHandler(), tls_trust.https_handler()
+        )
     return urllib.request.build_opener(
-        _NoRedirect, _PinnedHTTPHandler(pin), _PinnedHTTPSHandler(pin)
+        _NoRedirect, _ProxyHandler(), _PinnedHTTPHandler(pin), _PinnedHTTPSHandler(pin)
     )
 
 
