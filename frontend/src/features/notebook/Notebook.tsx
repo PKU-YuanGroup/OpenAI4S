@@ -80,7 +80,8 @@ import {
   takeJumpToLatest,
 } from "./scroll";
 import { bytes, exactSnapshotGone } from "../artifacts/api";
-import { filesT } from "../artifacts/copy";
+import { countText, filesT } from "../artifacts/copy";
+import { FOLD_FIRST, citedArtifactIds, foldItems } from "../artifacts/fold";
 import { applyArtifactDeepLink } from "../artifacts/ui";
 import { openCustomize } from "../customize";
 import { iconSvg } from "../icons/paths";
@@ -462,21 +463,28 @@ export function cellIoFiles(cell: NotebookCell): { written: string[]; read: stri
 }
 
 export function CellIo({ cell }: { cell: NotebookCell }) {
+  // R1-UIB-13: a Cell that wrote 1000 files listed 1000 chips. The first
+  // FOLD_FIRST show, and every file an answer cited; "+N more" shows the rest.
+  const [unfolded, setUnfolded] = useState(false);
   const { written, read, readAndWritten } = cellIoFiles(cell);
   if (!written.length && !read.length) return null;
+  const cited = citedArtifactIds();
+  const chips = [...written.map((f) => ({ f, w: true })), ...read.map((f) => ({ f, w: false }))];
+  const { shown, hidden } = unfolded
+    ? { shown: chips, hidden: 0 }
+    : foldItems(chips, FOLD_FIRST, (chip) => chip.w && cited.has(notebookArtifactState(cell, chip.f).artifact?.artifact_id || ""));
   return (
     <div class="nbc-io">
-      {written.map((f) => {
+      {shown.map(({ f, w }) => {
+        if (!w) return <span key={"r:" + f} class="io-r">
+          <span>{f}</span>
+        </span>;
         const result = notebookArtifactState(cell, f);
         return <span key={"w:" + f} class="io-w" title={readAndWritten.has(f) ? nbT("nb.io.readAndWritten") : undefined}>
           {result.artifact ? <a href={result.artifact.url} download={f}>{f}</a> : <span>{f + " · " + filesT("nb.artifact." + result.state)}</span>}
         </span>;
       })}
-      {read.map((f) => (
-        <span key={"r:" + f} class="io-r">
-          <span>{f}</span>
-        </span>
-      ))}
+      {hidden ? <button type="button" class="nbc-io-more" onClick={() => setUnfolded(true)}>{t("gen.more", countText(hidden))}</button> : null}
     </div>
   );
 }

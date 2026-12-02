@@ -1,7 +1,7 @@
 import { artifacts as artifactsSignal, artifactsFrameId, artifactsFrameGeneration, filesScope, projectArtifacts } from "../../stores/artifacts";
 import { _openGen, currentId, project } from "../../stores/session";
 import { clampIndexLimit, fetchArtifactIndexPage, isApiStatus } from "./api";
-import { filesT } from "./copy";
+import { countKey, countText, filesT } from "./copy";
 import {
   artifactsReadError,
   filesContentType,
@@ -10,6 +10,7 @@ import {
   filesIndexError,
   filesIndexItems,
   filesIndexLoading,
+  filesIndexTotal,
   filesLoadedLimit,
   filesIndexMode,
   filesIndexReq,
@@ -169,6 +170,16 @@ function createdMs(a: ArtifactRow): number {
 }
 
 /**
+ * R1-UIB-11: when the file last changed, for "Newest first" / "Oldest first":
+ * the current version's time from the session listing, else `created_at`
+ * (when the file was first made, all a project-index row says).
+ */
+function changedMs(a: ArtifactRow): number {
+  const value = Date.parse(String(a.version_created_at || ""));
+  return Number.isFinite(value) ? value : createdMs(a);
+}
+
+/**
  * ART-12: starred first, then the chosen order. The list used to fall back to
  * the artifact id -- random hex -- so it was neither by name nor by time.
  */
@@ -185,7 +196,7 @@ export function sortArtifactsForFiles(rows: ArtifactRow[], sort: FilesSort = "ne
       const byName = nameCollator ? nameCollator.compare(a, b) : a < b ? -1 : a > b ? 1 : 0;
       if (byName) return byName;
     } else {
-      const dt = createdMs(y) - createdMs(x);
+      const dt = changedMs(y) - changedMs(x);
       if (dt) return sort === "oldest" ? -dt : dt;
     }
     return String(y.id).localeCompare(String(x.id));
@@ -312,6 +323,21 @@ export function filesPanelCountRows(): ArtifactRow[] {
   return filterArtifactsClient((artifactsSignal.value as ArtifactRow[]) || [], currentFilesFilter()).filter(shownInFilesGrid);
 }
 
+/**
+ * R1-UIB-12: the Files panel's count and its tooltip. A project listing is
+ * paged by the server, and its count was the cards loaded ("50" beside "Load
+ * more" in a project of 1,036 files); the index now says how many match
+ * (`total`). The tooltip's results / working / inputs parts can only describe
+ * the rows loaded, so until every row is loaded it says how many those are.
+ */
+export function filesPanelCounted(): { total: number; title: string } {
+  const rows = filesPanelCountRows();
+  const counted = filesPanelCount(rows);
+  const total = filesIndexTotal.value;
+  if (filesScope.value !== "project" || total == null || total <= rows.length) return counted;
+  return { total, title: filesT(countKey("files.count.loaded", total), countText(total), countText(rows.length)) };
+}
+
 function fetchArtifactIndex(
   pid: string,
   filter: FilesFilter,
@@ -331,6 +357,7 @@ function fetchArtifactIndex(
 
 function dropFilesCursor(): void {
   filesNextCursor.value = null;
+  filesIndexTotal.value = null;
   filesCursorFilter.value = null;
   filesIndexItems.value = [];
   filesLoadedLimit.value = FILES_PAGE_SIZE;
@@ -367,6 +394,7 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
   if (!same || opts.reset) {
     filesIndexItems.value = [];
     filesNextCursor.value = null;
+    filesIndexTotal.value = null;
     filesHasMore.value = false;
     filesLoadedLimit.value = limit;
     filesCursorFilter.value = null;
@@ -395,6 +423,7 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
     projectArtifacts.value = [];
     filesHasMore.value = false;
     filesNextCursor.value = null;
+    filesIndexTotal.value = null;
     filesCursorFilter.value = fp;
     filesIndexMode.value = "idle";
     filesIndexLoading.value = false;
@@ -424,6 +453,9 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
       if (cursor && seenCursors.has(cursor)) throw new Error(filesT("files.index.unavailable"));
       if (cursor) seenCursors.add(cursor);
     } while (refresh && page.has_more && cursor && rows.length < capacity);
+    // R1-UIB-12: the newest page's count of every matching row, set before
+    // the rows so the repaint they trigger counts with it.
+    filesIndexTotal.value = page.total;
     filesIndexItems.value = rows;
     filesLoadedLimit.value = capacity;
     filesNextCursor.value = cursor;
@@ -441,6 +473,7 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
     }
     filesIndexItems.value = [];
     filesNextCursor.value = null;
+    filesIndexTotal.value = null;
     filesHasMore.value = false;
     filesCursorFilter.value = fp;
     projectArtifacts.value = [];

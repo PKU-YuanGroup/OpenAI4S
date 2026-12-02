@@ -80,7 +80,22 @@ describe("H-91 Markdown and HTML library cards", () => {
   });
 
   it("a Markdown card renders its opening, not '# ' source", async () => {
-    body = "# Results\n\nThe **mean** estimate was 2.4.\n\n![plot](fig.png)\n\n- first\n- second\n";
+    // R1-UIB-10: the pictures are absolute and one is a raw <img> tag. The
+    // relative `![plot](fig.png)` this used to carry never renders as an
+    // <img> in any mode, so "no <img" held with every filter removed.
+    body = [
+      "# Results",
+      "",
+      "The **mean** estimate was 2.4.",
+      "",
+      "![plot](https://example.invalid/fig.png)",
+      "",
+      '<img src="https://example.invalid/raw.png" alt="raw">',
+      "",
+      "- first",
+      "- second",
+      "",
+    ].join("\n");
     const tile = tileThumb({ id: "m", filename: "summary.md", content_type: "text/markdown", version_id: "v1" });
     await settle();
     const box = walk(tile as unknown as Node).find((node) => node.className === "md-thumb");
@@ -88,8 +103,12 @@ describe("H-91 Markdown and HTML library cards", () => {
     expect(box!.html).toContain("<h1");
     expect(box!.html).toContain("<strong>mean</strong>");
     expect(box!.html).not.toContain("# Results");
-    // A picture would be one more read per card: its alt text stands in.
+    // A picture would be one more read per card: its alt text stands in, and
+    // nothing of either picture -- element, escaped tag, or address -- is left.
+    expect(box!.html).toContain("<p>plot</p>");
     expect(box!.html).not.toContain("<img");
+    expect(box!.html).not.toContain("&lt;img");
+    expect(box!.html).not.toContain("example.invalid");
     expect(markdownExcerpt("![a plot](x.png) text")).toBe("a plot text");
   });
 });

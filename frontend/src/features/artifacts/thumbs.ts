@@ -393,7 +393,8 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
         return;
       }
       if (!state.shape) {
-        d.appendChild(dataCol("table", "data"));
+        // R1-UIB-8: in the reader's language ("数据"), not a fixed English word.
+        d.appendChild(dataCol("table", filesT("files.thumb.data")));
         return;
       }
       const { rows, columns: cols } = state.shape;
@@ -404,7 +405,7 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
     .catch((error: unknown) => {
       if (d.isConnected === false) return;
       d.innerHTML = "";
-      d.appendChild(dataCol("table", "data"));
+      d.appendChild(dataCol("table", filesT("files.thumb.data")));
       // A structured tile cannot show a reason inline, but it must not hide
       // why it fell back: keep the classified reason as the tile's tooltip.
       if (!isArtifactReadAborted(error)) d.title = readFailureText(error);
@@ -711,9 +712,13 @@ export function pdfSiblingImage(a: ArtifactRow, rows: readonly (ArtifactRow | nu
   const stem = name.replace(/\.pdf$/i, "");
   if (!stem || stem === name) return null;
   const session = a.root_frame_id || "";
+  // R1-UIB-19: an image the agent deleted (H-23, `exists: false` in the
+  // session listing; the project index does not say) is no picture of the
+  // PDF: the card showed it although the image was gone from the session.
+  const deleted = new Set(rows.filter((row) => row?.exists === false).map((row) => row?.id));
   for (const row of rows) {
     const other = row?.filename || "";
-    if (!row || row.id === a.id || (row.root_frame_id || "") !== session) continue;
+    if (!row || row.id === a.id || (row.root_frame_id || "") !== session || deleted.has(row.id)) continue;
     if (PDF_SIBLING_IMAGE.test(other) && other.replace(PDF_SIBLING_IMAGE, "") === stem) return row;
   }
   return null;

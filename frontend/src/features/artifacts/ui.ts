@@ -6,7 +6,8 @@ import { currentId, projects, sessions } from "../../stores/session";
 import { activeTab, dock, openTabs, provMode } from "../../stores/ui";
 import { api, apiErrorText, callWindow, el, icon, translate } from "./api";
 import { artifactTabKey, newerVersionThan } from "./cache";
-import { filesT } from "./copy";
+import { countText, filesT } from "./copy";
+import { FOLD_FIRST, FOLD_PAGE } from "./fold";
 import {
   parseArtifactDeepLink,
   rememberViewerVersion,
@@ -16,7 +17,7 @@ import {
 import { labTabLabel, mountLab } from "../lab";
 import { computeTabLabel, mountCompute } from "../compute";
 import { fitDockForArtifact } from "../chrome/resizer";
-import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesPanelCount, filesPanelCountRows, filesReadFailed, sessionStripFiles, visibleArtifacts } from "./files-index";
+import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesPanelCounted, filesReadFailed, sessionStripFiles, visibleArtifacts } from "./files-index";
 import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
 import { answerVersionNote, filesIndexError, filesIndexItems, filesView, viewerVersionState } from "./state";
@@ -87,6 +88,36 @@ export function dockTabLabel(a: ArtifactRow): {
 }
 
 /**
+ * R1-UIB-15: what tells apart open tabs whose files share a name. H-95 put
+ * the path in the tooltip only, so `run_a/results.csv` and
+ * `run_b/results.csv` were two tabs reading "results.csv". For each tab
+ * whose file name another open tab also has (at a different path), this is
+ * the shortest end of its folder path no other such tab shares ("run_a",
+ * "x/same"), as editors show it; "" for every other tab, and for a file at
+ * the top, whose name alone then reads as the top one.
+ */
+export function dockTabHints(tabs: readonly ArtifactRow[]): string[] {
+  const parts = tabs.map((a) => String(a.filename || "artifact").split(/[\\/]/).filter(Boolean));
+  const base = (i: number) => (parts[i] as string[])[(parts[i] as string[]).length - 1] || "";
+  const dirs = (i: number) => (parts[i] as string[]).slice(0, -1);
+  return tabs.map((_a, i) => {
+    const mine = dirs(i);
+    const others = new Set<string>();
+    parts.forEach((_p, j) => {
+      const theirs = dirs(j);
+      if (base(j) === base(i) && theirs.join("/") !== mine.join("/")) others.add(theirs.join("/"));
+    });
+    if (!others.size || !mine.length) return "";
+    const theirs = [...others].map((path) => (path ? path.split("/") : []));
+    for (let k = 1; k <= mine.length; k++) {
+      const end = mine.slice(-k).join("/");
+      if (theirs.every((other) => other.slice(-k).join("/") !== end)) return end;
+    }
+    return mine.join("/");
+  });
+}
+
+/**
  * A pane another feature adds to the dock (G-62: the plan's document tab).
  * `tab` builds its tab button, or returns null while there is nothing to
  * show; `render` paints `#dock-<id>` when the tab is selected. Registered
@@ -118,10 +149,17 @@ export function renderDockTabs(): void {
   // file tabs follow them. Every opened file used to be put in front, so two
   // of them pushed Timeline and Files out of view.
   const fileTabs: HTMLElement[] = [];
-  ((openTabs.value as ArtifactRow[]) || []).forEach((a) => {
+  const opened = (openTabs.value as ArtifactRow[]) || [];
+  const hints = dockTabHints(opened);
+  opened.forEach((a, index) => {
     const named = dockTabLabel(a);
     const tab = tabBtn("div", artIcon(a), named.label);
     tab.title = named.title + "\n" + filesT("tab.reorder.hint");
+    // R1-UIB-15: a folder hint after the name, only where two names collide.
+    if (hints[index]) {
+      tab.appendChild(el("span", "t-dir", hints[index]));
+      tab.setAttribute("aria-label", named.label + " — " + hints[index]);
+    }
     if (named.version) {
       // H-95: which version the tab holds is a small icon, worded in the tooltip.
       const mark = el("span", "t-ver t-ver-" + named.version);
@@ -339,8 +377,29 @@ export function renderConversationArtifacts(): void {
     return tile;
   };
   const CAP = 6;
-  // H-26: results are never folded; only `working` (process files) is, behind
-  // its own "Working files · N" tile. H-27: the heading counts both.
+  // H-26: the results come first in their order (starred, cited, figures and
+  // reports); `working` (process files) folds behind its own "Working files
+  // · N" tile. H-27: the heading counts both. R1-UIB-13: past FOLD_FIRST
+  // results (never a starred or cited one) the rest fold behind "+N more",
+  // which adds FOLD_PAGE tiles in place per click.
+  const fold = (tiles: HTMLElement, rows: ArtifactRow[], first: number, slack: number, cls: string, label: (left: number, opened: boolean) => string, title?: string) => {
+    if (!rows.length) return;
+    let next = 0;
+    const more = el("div", cls);
+    if (title) more.title = title;
+    const count = el("div", "tile-more-n");
+    more.appendChild(count);
+    tiles.appendChild(more);
+    const page = (size: number) => {
+      const end = rows.length - next - size <= slack ? rows.length : next + size;
+      rows.slice(next, end).forEach((a) => tiles.insertBefore(mkTile(a), more));
+      next = end;
+      if (next >= rows.length) more.remove();
+      else count.textContent = label(rows.length - next, next > 0);
+    };
+    more.onclick = () => page(FOLD_PAGE);
+    page(first);
+  };
   const section = (cls: string, label: string, list: ArtifactRow[], title?: string, working: ArtifactRow[] = []) => {
     if (!list.length && !working.length) return;
     // ART-9: the strips sat at the end of the conversation as two rows of
@@ -358,29 +417,22 @@ export function renderConversationArtifacts(): void {
     const build = () => {
       if (built) return;
       built = true;
+      const moreText = (left: number) => translate("gen.more", countText(left));
       if (cls === "generated") {
-        list.forEach((a) => tiles.appendChild(mkTile(a)));
-        if (working.length) {
-          const fold = el("div", "tile tile-more tile-working");
-          fold.title = filesT("art.session.working.title");
-          fold.appendChild(el("div", "tile-more-n", filesT("art.session.working", working.length)));
-          fold.onclick = () => {
-            fold.remove();
-            working.forEach((a) => tiles.appendChild(mkTile(a)));
-          };
-          tiles.appendChild(fold);
-        }
-      } else if (list.length <= CAP) {
-        list.forEach((a) => tiles.appendChild(mkTile(a)));
+        // `list` is ordered starred, then cited, first: that prefix is never folded.
+        const pinned = list.filter((a) => (a.priority || 0) > 0 || a.cited === true).length;
+        fold(tiles, list, Math.max(FOLD_FIRST, pinned), 1, "tile tile-more", moreText);
+        fold(
+          tiles,
+          working,
+          0,
+          0,
+          "tile tile-more tile-working",
+          (left, opened) => (opened ? moreText(left) : filesT("art.session.working", countText(left))),
+          filesT("art.session.working.title"),
+        );
       } else {
-        list.slice(0, CAP - 1).forEach((a) => tiles.appendChild(mkTile(a)));
-        const more = el("div", "tile tile-more");
-        more.appendChild(el("div", "tile-more-n", translate("gen.more", list.length - (CAP - 1))));
-        more.onclick = () => {
-          more.remove();
-          list.slice(CAP - 1).forEach((a) => tiles.appendChild(mkTile(a)));
-        };
-        tiles.appendChild(more);
+        fold(tiles, list, CAP - 1, 1, "tile tile-more", moreText);
       }
     };
     g.ontoggle = () => {
@@ -462,7 +514,8 @@ function paintFilesGrid(): void {
   if (count) {
     // H-27: every listed file, working files included; the parts are the tooltip.
     // R1-UIB-5: in a session, every matching file, not only the cards shown so far.
-    const counted = filesPanelCount(filesPanelCountRows());
+    // R1-UIB-12: in a project, every file the index says matches.
+    const counted = filesPanelCounted();
     count.textContent = pending ? "…" : String(counted.total);
     count.title = pending || !arts.length ? "" : counted.title;
   }

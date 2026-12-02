@@ -2127,36 +2127,15 @@ class ArtifactRepository:
         ``filename`` only — never path, checksum, or content type. ``origin`` is
         derived from ``is_user_upload`` (``uploaded`` / ``generated``).
         """
-        clauses: list[str] = ["a.project_id=?"]
-        params: list[Any] = [project_id]
-        if not include_hidden:
-            clauses.append("COALESCE(a.priority,0)>=0")
-        if kind:
-            kind_sql, kind_params = artifact_kind_candidates(kind)
-            clauses.append(kind_sql)
-            params.extend(kind_params)
-        query = (filename_query or "").strip()
-        if query:
-            clauses.append("openai4s_filename_lower(a.filename) LIKE ? ESCAPE '\\'")
-            # An unescaped ``%`` in a filename query would match every filename.
-            params.append(like_contains(query.lower()))
-        if content_type:
-            clauses.append("a.content_type=?")
-            params.append(content_type)
-        if origin == "uploaded":
-            clauses.append("a.is_user_upload=1")
-        elif origin == "generated":
-            clauses.append("a.is_user_upload=0")
-        elif origin:
-            raise ValueError("origin must be uploaded or generated")
-        if visible_to_user_id is not None:
-            clause, clause_params = visible_session_clause(
-                visible_to_user_id,
-                table="a",
-                session_expr="a.root_frame_id",
-            )
-            clauses.append(clause)
-            params.extend(clause_params)
+        clauses, params = self._browse_filters(
+            project_id=project_id,
+            filename_query=filename_query,
+            content_type=content_type,
+            origin=origin,
+            visible_to_user_id=visible_to_user_id,
+            kind=kind,
+            include_hidden=include_hidden,
+        )
         page_size = max(1, int(limit))
 
         def read(cursor: tuple[int, str] | None) -> list[dict]:
@@ -2202,6 +2181,86 @@ class ArtifactRepository:
                 return out
             tail = batch[-1]
             cursor = (int(tail["created_at"] or 0), str(tail["artifact_id"]))
+
+    def browse_artifact_filenames(
+        self,
+        *,
+        project_id: str,
+        filename_query: str | None = None,
+        content_type: str | None = None,
+        origin: str | None = None,
+        visible_to_user_id: str | None = None,
+        kind: str | None = None,
+        include_hidden: bool = False,
+    ) -> list[str | None]:
+        """R1-UIB-12: the filename of every row ``browse_artifacts`` pages
+        through for the same filter, in one unpaged read, so the index can
+        say how many match. ``kind`` is decided per row exactly as there (a
+        PDF's verdict is reused by checksum)."""
+        clauses, params = self._browse_filters(
+            project_id=project_id,
+            filename_query=filename_query,
+            content_type=content_type,
+            origin=origin,
+            visible_to_user_id=visible_to_user_id,
+            kind=kind,
+            include_hidden=include_hidden,
+        )
+        sql = (
+            "SELECT a.filename,a.content_type,v.size_bytes,v.checksum,"
+            "v.snapshot_path AS snapshot_path,v.path AS path "
+            "FROM artifacts a LEFT JOIN artifact_versions v "
+            "ON a.latest_version_id=v.version_id WHERE " + " AND ".join(clauses)
+        )
+        with self._lock:
+            rows = [dict(row) for row in self._connection.execute(sql, tuple(params))]
+        return [
+            row.get("filename") for row in rows if not kind or row_kind(row) == kind
+        ]
+
+    def _browse_filters(
+        self,
+        *,
+        project_id: str,
+        filename_query: str | None,
+        content_type: str | None,
+        origin: str | None,
+        visible_to_user_id: str | None,
+        kind: str | None,
+        include_hidden: bool,
+    ) -> tuple[list[str], list[Any]]:
+        """The WHERE conjuncts of one project listing filter (no cursor)."""
+        clauses: list[str] = ["a.project_id=?"]
+        params: list[Any] = [project_id]
+        if not include_hidden:
+            clauses.append("COALESCE(a.priority,0)>=0")
+        if kind:
+            kind_sql, kind_params = artifact_kind_candidates(kind)
+            clauses.append(kind_sql)
+            params.extend(kind_params)
+        query = (filename_query or "").strip()
+        if query:
+            clauses.append("openai4s_filename_lower(a.filename) LIKE ? ESCAPE '\\'")
+            # An unescaped ``%`` in a filename query would match every filename.
+            params.append(like_contains(query.lower()))
+        if content_type:
+            clauses.append("a.content_type=?")
+            params.append(content_type)
+        if origin == "uploaded":
+            clauses.append("a.is_user_upload=1")
+        elif origin == "generated":
+            clauses.append("a.is_user_upload=0")
+        elif origin:
+            raise ValueError("origin must be uploaded or generated")
+        if visible_to_user_id is not None:
+            clause, clause_params = visible_session_clause(
+                visible_to_user_id,
+                table="a",
+                session_expr="a.root_frame_id",
+            )
+            clauses.append(clause)
+            params.extend(clause_params)
+        return clauses, params
 
     def list_artifact_names(self) -> list[dict]:
         """Store-wide ``(filename, artifact_id, latest_version_id)`` rows.
@@ -2657,11 +2716,13 @@ class ArtifactRepository:
     def list_root_artifact_versions(self, root_frame_id: str) -> dict[str, list[dict]]:
         """Every version of one session's Artifacts in a single read, keyed by
         Artifact and newest first, with the snapshot path ``list_versions``
-        omits and the live ``path`` it was captured from (H-23)."""
+        omits and the live ``path`` it was captured from (H-23), and when it
+        was saved (R1-UIB-11)."""
         with self._lock:
             rows = self._connection.execute(
                 "SELECT v.version_id,v.artifact_id,v.filename,v.checksum,"
-                "v.snapshot_path,v.path FROM artifact_versions v JOIN artifacts a "
+                "v.snapshot_path,v.path,v.created_at "
+                "FROM artifact_versions v JOIN artifacts a "
                 "ON a.artifact_id=v.artifact_id WHERE a.root_frame_id=? "
                 "ORDER BY v.created_at DESC, v.rowid DESC",
                 (root_frame_id,),

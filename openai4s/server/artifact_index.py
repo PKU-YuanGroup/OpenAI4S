@@ -4,7 +4,8 @@ The Files dock needs to search and page hundreds of artifacts without
 loading the whole project array the legacy ``GET /projects/{pid}/artifacts``
 route still returns. This module owns the new page: query parsing, the
 cursor that is invalid the moment the filter set changes, and the
-``{artifacts, next_cursor, has_more}`` envelope.
+``{artifacts, next_cursor, has_more, total}`` envelope (``total``, R1-UIB-12:
+every row the filter matches, across all pages).
 
 The sort key is ``(created_at, artifact_id)`` descending. ``created_at`` is
 a millisecond clock; two captures in the same millisecond are ordinary,
@@ -115,6 +116,11 @@ def session_file_rows(
     has) and ``version_number`` (which of them the current version is, 1 for
     the first), so a step that saved one draft can say "draft 2 of 3" or
     "final" by comparing its own version with this row's.
+
+    R1-UIB-11: each row also carries ``version_created_at``, when its current
+    version was saved. The row's ``created_at`` is when the Artifact was first
+    made, so "Newest first" put a file rewritten a minute ago below one
+    created after its first draft.
     """
 
     root: Path | None = None
@@ -153,6 +159,9 @@ def session_file_rows(
             "exists": exists,
             "version_count": len(history) or None,
             "version_number": len(history) - index if index is not None else None,
+            "version_created_at": (
+                _iso(history[index].get("created_at")) if index is not None else None
+            ),
         }
         # H-28: where the content decides the category (an empty file, a PDF
         # figure or document), the row says so; otherwise the name decides.
@@ -350,6 +359,22 @@ def browse_index(
         if name.endswith(".pdf") and has_page_preview(row):
             item["page_preview"] = True
         listed.append(item)
+    # R1-UIB-12: how many rows match this filter in all, counted as the pages
+    # list them (the platform's own spill files left out), so the Files panel
+    # can say "1,036" while it shows the first 50.
+    total = sum(
+        1
+        for name in store.browse_artifact_filenames(
+            project_id=project_id,
+            filename_query=filename_query or None,
+            content_type=content_type or None,
+            origin=origin or None,
+            visible_to_user_id=visible_to_user_id,
+            kind=kind or None,
+            include_hidden=hidden,
+        )
+        if artifact_role(name) != "internal"
+    )
     return {
         # Dropped after the cursor is cut from the full page, so `has_more`
         # and the next page stay sound; this page is merely shorter.
@@ -357,6 +382,7 @@ def browse_index(
         "artifacts": with_descriptions(store, listed),
         "next_cursor": next_cursor,
         "has_more": has_more,
+        "total": total,
     }
 
 

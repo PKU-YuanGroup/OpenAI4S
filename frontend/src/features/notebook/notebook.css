@@ -231,3 +231,27 @@ button.nb-exec-wrote-file:focus-visible {
 .nb-exec-wrote-sep {
   white-space: pre;
 }
+
+/* R1-UIB-13: "+N more" after the first files of a Cell (execution/wrote.ts
+   and the Notebook's file chips), listing the rest in place. */
+.nb-exec-wrote-more,
+.nbc-io-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nbc-io-more {
+  font-size: 11px;
+}
+
+.nb-exec-wrote-more:focus-visible,
+.nbc-io-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

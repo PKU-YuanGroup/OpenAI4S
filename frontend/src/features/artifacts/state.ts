@@ -25,6 +25,8 @@ export const filesSort = signal<FilesSort>("newest");
 export const filesShowHidden = signal(false);
 export const filesHasMore = signal(false);
 export const filesNextCursor = signal<string | null>(null);
+/** R1-UIB-12: project scope, every file the current filter matches (the index's `total`); null when unknown. */
+export const filesIndexTotal = signal<number | null>(null);
 /**
  * Filter fingerprint the current cursor was issued under.
  * A mismatch (q / content_type / origin / project) drops the cursor
@@ -83,6 +85,7 @@ export function resetFilesIndexState(): void {
   filesShowHidden.value = false;
   filesHasMore.value = false;
   filesNextCursor.value = null;
+  filesIndexTotal.value = null;
   filesCursorFilter.value = null;
   filesIndexItems.value = [];
   filesLoadedLimit.value = FILES_PAGE_SIZE;

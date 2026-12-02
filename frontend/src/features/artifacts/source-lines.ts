@@ -1,5 +1,5 @@
 import { el } from "./api";
-import { filesT } from "./copy";
+import { countKey, countText, filesT } from "./copy";
 import "./source-lines.css";
 
 /**
@@ -78,7 +78,7 @@ export function numberSourceLines(container: HTMLElement, pre: HTMLElement): (te
     const wanted = Number(String(input.value).trim());
     if (!Number.isInteger(wanted) || wanted < 1 || wanted > lines) {
       mark.hidden = true;
-      status.textContent = filesT("viewer.text.lineOutOfRange", String(input.value).trim(), lines.toLocaleString());
+      status.textContent = filesT(countKey("viewer.text.lineOutOfRange", lines), String(input.value).trim(), countText(lines));
       return;
     }
     status.textContent = filesT("viewer.text.lineShown", wanted.toLocaleString());

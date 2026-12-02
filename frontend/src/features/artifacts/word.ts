@@ -1,6 +1,7 @@
 import { applyArtifactIframeSandbox } from "../../islands/frames";
 import { API } from "../../base-path";
 import { api, el, isArtifactReadAborted, previewReadSignal } from "./api";
+import { countKey, countText } from "./copy";
 import { viewerT } from "./viewer-copy";
 import { previewDownload } from "./partial";
 import type { ArtifactRow } from "./types";
@@ -51,7 +52,9 @@ export function renderWordPreview(content: HTMLElement, a: ArtifactRow, url: str
       else content.appendChild(count);
       const notes: string[] = [];
       if (summary.truncated) notes.push(viewerT("viewer.word.truncated"));
-      if (summary.images_omitted) notes.push(viewerT("viewer.word.imagesOmitted", summary.images_omitted));
+      if (summary.images_omitted) {
+        notes.push(viewerT(countKey("viewer.word.imagesOmitted", summary.images_omitted), countText(summary.images_omitted)));
+      }
       for (const text of notes) content.appendChild(el("div", "renderer-note word-note", text));
       const frame = el("iframe", "word-frame") as HTMLIFrameElement;
       applyArtifactIframeSandbox(frame, "html-preview");

@@ -13,7 +13,8 @@ import { isReady } from "../../compat/stub";
 import { t } from "../../i18n/runtime";
 import { artifactMetadataCacheKey, artifactMetadataTarget, artifactMetadataUrl, artifactTabKey } from "../artifacts/cache";
 import { bytes } from "../artifacts/api";
-import { filesT } from "../artifacts/copy";
+import { countText, filesT } from "../artifacts/copy";
+import { foldItems } from "../artifacts/fold";
 import { addOpenTab, setActiveTab } from "../artifacts/ui";
 import { renderReviewTab, reviewTabLabel } from "../artifacts/review-tab";
 import { mountReproduction } from "../artifacts/repro-panel";
@@ -32,6 +33,7 @@ import { api, apiErrorText, ApiError } from "./api";
 import { provenanceT } from "./copy";
 import "./provenance.css";
 import { validateEnvironment, validateLineage } from "./validation";
+import { buildWroteRow } from "./wrote";
 import {
   captureInRootNotebook,
   emptyLineage,
@@ -66,11 +68,27 @@ export async function loadLineage(a: ArtifactRow | null | undefined): Promise<Li
   return validateLineage(await api(artifactMetadataUrl(target, "lineage")), target);
 }
 
+/**
+ * A labelled row of file pills. R1-UIB-13: past FOLD_FIRST files the rest
+ * fold behind "+N more", which lists them in place (a Cell that wrote 1000
+ * files listed 1000 pills under "wrote").
+ */
 function provRow(label: string, files: string[]): HTMLElement {
   const d = el("div", "prov-row");
   d.appendChild(el("span", "prov-lbl", label));
   const box = el("div", "prov-files");
-  (files || []).forEach((f) => box.appendChild(el("span", "prov-pill", f)));
+  const all = files || [];
+  const { shown, hidden } = foldItems(all);
+  shown.forEach((f) => box.appendChild(el("span", "prov-pill", f)));
+  if (hidden) {
+    const more = el("button", "prov-pill prov-pill-more", t("gen.more", countText(hidden))) as HTMLButtonElement;
+    more.type = "button";
+    more.onclick = () => {
+      more.remove();
+      all.slice(shown.length).forEach((f) => box.appendChild(el("span", "prov-pill", f)));
+    };
+    box.appendChild(more);
+  }
   d.appendChild(box);
   return d;
 }
@@ -209,7 +227,7 @@ export function renderProvenanceInto(v: HTMLElement, a: unknown): void {
     body.appendChild(notebookExportLink(art.root_frame_id));
     const list = (cells.value || []) as NotebookCell[];
     if (!list.length) body.appendChild(el("div", "dock-empty", t("prov.exec.noRecords")));
-    list.forEach((e) => body.appendChild(cellNode(e)));
+    list.forEach((e) => body.appendChild(execLogCell(e)));
   } else if (provSub.value === "environment") {
     void renderProvEnvironment(body, art);
   } else if (provSub.value === "messages") {
@@ -447,7 +465,20 @@ async function renderSourceExecLog(body: HTMLElement, art: ArtifactRow): Promise
   body.appendChild(head);
   body.appendChild(notebookExportLink(frameId));
   if (!list.length) body.appendChild(el("div", "dock-empty", t("prov.exec.noRecords")));
-  list.forEach((cell) => body.appendChild(cellNode(cell)));
+  list.forEach((cell) => body.appendChild(execLogCell(cell)));
+}
+
+/**
+ * R1-UIB-14: a cell of the Execution Log tab with the files it wrote. H-39
+ * put the "Wrote" row under each cell of Notebook -> Executed code only, so
+ * this tab showed the same cell without it; the row comes from the same
+ * record (`files_written`, `figures`, `output_artifacts`).
+ */
+function execLogCell(cell: NotebookCell): HTMLElement {
+  const node = cellNode(cell);
+  const wrote = buildWroteRow(cell);
+  if (wrote) node.appendChild(wrote);
+  return node;
 }
 
 async function renderProvMessages(body: HTMLElement, art: ArtifactRow): Promise<void> {

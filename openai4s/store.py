@@ -4682,6 +4682,27 @@ class Store:
             include_hidden=include_hidden,
         )
 
+    def browse_artifact_filenames(
+        self,
+        *,
+        project_id: str,
+        filename_query: str | None = None,
+        content_type: str | None = None,
+        origin: str | None = None,
+        visible_to_user_id: str | None = None,
+        kind: str | None = None,
+        include_hidden: bool = False,
+    ) -> list[str | None]:
+        return self._artifacts.browse_artifact_filenames(
+            project_id=project_id,
+            filename_query=filename_query,
+            content_type=content_type,
+            origin=origin,
+            visible_to_user_id=visible_to_user_id,
+            kind=kind,
+            include_hidden=include_hidden,
+        )
+
     def list_artifact_names(self) -> list[dict]:
         return self._artifacts.list_artifact_names()
 
