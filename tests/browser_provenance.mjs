@@ -235,8 +235,15 @@ export async function provenanceChecks(page, api) {
     assert.equal(await page.locator(".prov-link").count(), 0);
     assert.ok((await page.locator(".prov-body").textContent()).includes(other));
     await page.locator(".prov-subtab").filter({ hasText: /^(?:Execution Log|执行日志)$/ }).click();
-    await waitUntil("other Notebook is not attributed", async () => /belongs to another session|属于其他会话/.test(await page.locator(".prov-body").textContent())).catch(async (error) => { throw new Error(error.message + "; " + JSON.stringify(await page.evaluate(() => ({ body: document.querySelector(".prov-body")?.textContent, sub: window.S.provSub, current: window.S.currentId, artifact: window.S.dockArtifact })))); });
-    await page.evaluate(({ fid, pid }) => window.openConversation(fid, pid), { fid: other, pid });
+    // H-96: the log shown is the producing session's own, read-only -- its one
+    // Cell, said to be that session's -- while A stays current. The way into
+    // that session is the button beside the note.
+    await waitUntil("other Notebook is shown as the producing session's", async () => /Read-only: the cells run in the session that produced this file|只读：生成此文件的会话所运行的单元/.test(await page.locator(".prov-body").textContent())).catch(async (error) => { throw new Error(error.message + "; " + JSON.stringify(await page.evaluate(() => ({ body: document.querySelector(".prov-body")?.textContent, sub: window.S.provSub, current: window.S.currentId, artifact: window.S.dockArtifact })))); });
+    assert.deepEqual(await page.locator(".prov-body .notebook-cell").evaluateAll((cells) => cells.map((cell) => cell.getAttribute("data-producing-cell"))), [producerId]);
+    assert.equal(await page.evaluate(() => window.S.currentId), fid);
+    assert.equal(await page.evaluate(() => (Array.isArray(window.S.cells) ? window.S.cells.length : -1)), 0, "A's own Notebook gains no Cell");
+    await page.locator(".prov-body .prov-source-open").click();
+    await waitUntil("the producing session opened", () => page.evaluate((id) => window.S.currentId === id, other));
     await open(page, generated, "review");
     await page.locator(".prov-link").waitFor();
     await page.locator(".prov-link").click();

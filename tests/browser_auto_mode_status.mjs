@@ -10,9 +10,11 @@
 // tests/test_auto_mode_browser_fixture.py, with a real session export/import
 // for the quarantined case. It sends no Agent message, blocks every browser
 // request outside the daemon origin, and fails if any request the page made
-// while the Auto Mode surface was in use was not a GET. Canonical WebSocket
-// events are injected on the page's real socket (Playwright routeWebSocket)
-// as refresh hints. Stdout carries exactly one record:
+// while the Auto Mode surface was in use was not a GET. One write is not the
+// surface's and is counted apart: the seen mark opening a session leaves
+// (H-88, POST /frames/{id}/seen), that person's read receipt. Canonical
+// WebSocket events are injected on the page's real socket (Playwright
+// routeWebSocket) as refresh hints. Stdout carries exactly one record:
 //   SUMMARY { ... }
 
 import crypto from "node:crypto";
@@ -108,7 +110,7 @@ const summary = {
   name: "auto_mode_status_browser_acceptance",
   phases: [],
   checks: {},
-  requests: { auto_mode_gets: 0, audit_gets: 0, non_get_while_in_use: 0 },
+  requests: { auto_mode_gets: 0, audit_gets: 0, non_get_while_in_use: 0, seen_marks: 0 },
   hints_injected: 0,
   agent_requests_sent: 0,
   live_llm_calls_observed: 0,
@@ -530,9 +532,18 @@ function auditPath(frameId) {
   return matcher(`/api/v1/frames/${frameId}/auto-audits`);
 }
 
-/** Everything the page asked the daemon for since `mark`; only GETs are allowed. */
+/** The read receipt opening a session writes (H-88). Exactly this, nothing near it. */
+const SEEN_MARK = /^\/api\/v1\/frames\/[^/?]+\/seen$/;
+
+/**
+ * Everything the page asked the daemon for since `mark`; only GETs are
+ * allowed. Opening a session also posts its seen mark: that is the session
+ * list's write, not the Auto Mode surface's, so it is counted, not failed.
+ */
 function assertReadOnly(handle, mark, label) {
-  const writes = handle.requests.slice(mark).filter((item) => item.method !== "GET");
+  const nonGet = handle.requests.slice(mark).filter((item) => item.method !== "GET");
+  const writes = nonGet.filter((item) => !(item.method === "POST" && SEEN_MARK.test(item.path)));
+  summary.requests.seen_marks += nonGet.length - writes.length;
   summary.requests.non_get_while_in_use += writes.length;
   check(`${label}: no write`, writes.length === 0, JSON.stringify(writes.slice(0, 3)));
 }
