@@ -425,7 +425,16 @@ class SessionDeletionRepository:
             ):
                 self._delete_counted(deleted_rows, table, root_where, roots)
         if ledger_keys:
-            for table in ("action_groups", "kernel_generations"):
+            # H-57's per-call records go with the agent calls they sit beside:
+            # left behind, the Usage page listed a nameless deleted session
+            # carrying only its side calls. A purpose row is keyed by the
+            # frame that ran the turn; a side call by its resolved root.
+            for table in (
+                "action_groups",
+                "kernel_generations",
+                "llm_usage_calls",
+                "llm_turn_purposes",
+            ):
                 self._delete_counted(
                     deleted_rows,
                     table,
