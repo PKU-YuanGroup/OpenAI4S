@@ -23,8 +23,8 @@ import { childUsagePill, delegationChildren, delegationCopy, roleBadge } from ".
 import { API } from "./api";
 import { binds } from "./binds";
 import { $, el, enableComposer, setTitle } from "./dom";
+import { isChildFrame, knownRoot } from "./frameKind";
 import { iconEl } from "./icon";
-import type { SessionLike } from "./paging";
 import "./subagent.css";
 
 export const subagentT = copyLookup({
@@ -384,26 +384,7 @@ export async function checkSubagentPage(fid: string): Promise<void> {
   renderSubagentPage(fid, page);
 }
 
-/** R1-UIC-6: whether `GET /frames/{id}` (200 for any frame) names a parent. */
-async function hasParent(fid: string): Promise<boolean> {
-  try {
-    const response = await fetch(`${API}/frames/${encodeURIComponent(fid)}`);
-    if (!response.ok) return false;
-    const row = (await response.json()) as { parent_frame_id?: unknown } | null;
-    return !!row && typeof row.parent_frame_id === "string" && row.parent_frame_id !== "";
-  } catch {
-    return false;
-  }
-}
-
-/**
- * R1-UIC-6: the session list names root sessions (no `parent_frame_id`); a
- * child never appears there as one, so such a frame is not asked about.
- */
-export function knownRoot(fid: string, rows: unknown): boolean {
-  if (!Array.isArray(rows)) return false;
-  return (rows as SessionLike[]).some((row) => !!row && row.id === fid && !row.parent_frame_id);
-}
+export { knownRoot };
 
 /** Follow the open frame; keep the child page's title and read-only composer. */
 export function watchSubagentPage(): () => void {
@@ -423,7 +404,8 @@ export function watchSubagentPage(): () => void {
     // A frame the list does not show (a child, a session too new or too old
     // for the list) is read first: only one with a parent has a page.
     void (async () => {
-      if (await hasParent(fid)) await checkSubagentPage(fid);
+      // R1-UIC-13: the same read the workbench waits on (frameKind.ts).
+      if (await isChildFrame(fid)) await checkSubagentPage(fid);
     })();
   };
   const stopOpen = effect(() => {
