@@ -37,7 +37,8 @@ the agent proposed in its completion (H-46) never rewords it. R1-MEM-12: a
 merge into a confirmed row that corrects it (``corrects``: another value, a
 negation added or dropped, a content word swapped) is a proposal to replace
 it -- ``replaces`` on the row, old -> new in ``memory_proposed`` -- and Keep
-takes the old one out of effect.
+takes the old one out of effect. R1-MEM-16: a skip ("an existing memory
+already says it") records this session on that memory as a merge does.
 
 H-42: a profile is corroborated, not inferred once. A probe that only asked
 whether DESeq2, limma and Seurat were installed left "works in
@@ -204,7 +205,8 @@ _SYSTEM = (
     "existing memories are listed (m1, m2, ...), compare each item with them: "
     '"action" is "add" for something new, "merge" with "into" set to that '
     'memory\'s id when the item restates, refines or corrects it, and "skip" '
-    'when an existing memory already says it. "Findings from the task", '
+    'with "into" set to the id of an existing memory that already says it. '
+    '"Findings from the task", '
     "when given, are what this task learned about its environment and data "
     "-- what was missing, blocked or worked; they are not the user's words, "
     'so from them propose only "project" or "fact" items that would save a '
@@ -306,7 +308,8 @@ def parse_candidates(content: str) -> list[dict]:
                 "category": category,
                 "scope": about,
                 "action": action,
-                "into": into if action == MERGE else None,
+                # R1-MEM-16: a skip names the memory that already says it.
+                "into": into if action in (MERGE, SKIP) else None,
             }
         )
         if len(kept) >= MAX_ITEMS:
@@ -700,14 +703,25 @@ class MemoryAutoCapture:
         ]
         saved: list[dict] = []
         for item in items:
-            if item["action"] == SKIP:
-                continue
             # H-41: the extractor's merge first, then the similarity check
             # for what it let through as new.
             target = aliases.get(item["into"] or "")
+            if item["action"] == SKIP:
+                # R1-MEM-16: "an existing memory already says it" is this
+                # session saying it again: evidence for a proposal, and a held
+                # profile claim's second session (H-42). Never a row the item
+                # corrects, never a new row.
+                if target is not None and corrects(
+                    item["text"], str(target.get("content") or "")
+                ):
+                    target = None
+                if target is None:
+                    target = closest(item["text"], existing)
+                if target is None:
+                    continue
             # R1-MEM-12: a merge that corrects a memory in effect is a
             # proposal to replace it; merged, it changed nothing.
-            if (
+            elif (
                 target is not None
                 and target.get("status") == CONFIRMED
                 and corrects(item["text"], str(target.get("content") or ""))
@@ -721,7 +735,7 @@ class MemoryAutoCapture:
                 if row is not None:
                     saved.append(row)
                 continue
-            wording = item["text"] if target is not None else None
+            wording = item["text"] if item["action"] == MERGE and target else None
             if target is None:
                 target = closest(item["text"], existing)
             if target is not None:
