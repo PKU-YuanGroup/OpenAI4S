@@ -156,7 +156,7 @@ inside the sandbox.
 | **`dlopen` audit hook** | `OPENAI4S_SAFETY_AUDIT_HOOK` (on) | `sys.addaudithook` refuses `ctypes.dlopen` of a `.so` from an agent-writable path |
 | **Biosecurity screener** | `OPENAI4S_BIOSECURITY` (on) | trajectory screener (ALLOW / ESCALATE / BLOCK) on biosecurity-relevant content |
 | **Injection detector** | `OPENAI4S_INJECTION_SCAN` (on) | annotates tool-returned content (web / PDF / MCP) so the model treats it as **data, not instructions** |
-| **Egress allowlist** | `OPENAI4S_EGRESS`, else the Settings → Network switch (`egress_mode` setting, read per request; default `ask`) | `ask` (G-87): the agent's `web_fetch` / `web_download` to a host outside the categories switched on in Settings → Network raises the domain approval card, and an unattended run is refused naming the host and the setting; loopback never asks, nothing is hard-blocked for the Host tools, and Cell admission is unchanged. A Cell's own HTTP(S) through the egress proxy is held to the same lists in `ask` and `allowlist`, with a 403 naming `request_network_access` instead of a card (G-76). `allowlist`: application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
+| **Egress allowlist** | `OPENAI4S_EGRESS`, else the Settings → Network switch (`egress_mode` setting, read per request; default `ask`) | `ask` (G-87): the agent's `web_fetch` / `web_download` to a host outside the categories switched on in Settings → Network raises the domain approval card, and an unattended run is refused naming the host and the setting; loopback never asks, nothing is hard-blocked for the Host tools, and Cell admission is unchanged. A Cell's own HTTP(S) through the egress proxy is held to the same lists (G-76): in `ask` a request to another host waits on the same domain card, one per host per session, and an unattended run is refused at once (H-62); in `allowlist` it gets a 403 naming `request_network_access` instead of a card. `allowlist`: application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
 | **Fake-IP DNS bridge** | `OPENAI4S_ALLOW_FAKE_IP_DNS` (`off`) | accepts RFC 2544 `198.18.0.0/15` proxy answers only for a hostname in the built-in/user-approved egress catalog; IP literals and every other private/metadata range remain blocked |
 | **Remote-compute confinement** | `OPENAI4S_COMPUTE_CONFINEMENT` (`auto`) | the provider helper runs inside a real OS boundary — Seatbelt on macOS, bubblewrap on Linux — that puts the user's home out of reach — a `tmpfs` over it on Linux; on macOS a denial of `file-read-data` *and* `file-read-xattr`, since an xattr on macOS routinely holds the file's own bytes and `getxattr` was serving what `open` refused — confines writes to the job's stage directory, and (macOS) denies the keychain services, because the credential is read *by securityd* and no file rule covers that. `available()` proves it by establishing a boundary and probing it from inside, with the interpreter the helper runs under, not by `which`; the helper re-checks from inside before reading a credential and exits 71 without acting if it does not hold. **The network is deliberately not isolated** (`network_isolated: false`) — calling a provider's REST API is the helper's whole job, so outbound egress is a separate capability and is not enabled. `enforce` refuses `byoc:*` ops only where no boundary can be established: no `bwrap`/`sandbox-exec` on `PATH`, a host that fails the self-test (e.g. unprivileged user namespaces disabled, or an interpreter under `$HOME` that cannot start inside the boundary), or a platform with no backend — and it refuses on *every* op, not just submit. `auto` degrades visibly in those same cases; `off` skips the wrapping entirely (see [`docs/compute.md`](compute.md)) |
 | **Secret store** | `OPENAI4S_SECRET_STORE` (`auto`) | credentials behind an opaque reference in the system keychain (after a real round-trip self-test) or the process environment; `auto` **fails closed** when neither is available. Plaintext is reachable only by asking for it by name, and no obfuscated-file fallback exists |
@@ -469,8 +469,39 @@ exact for the managed exact entries); an IP literal passes only an exact grant.
 Mode, categories and grants are read per request, so a switch on the Network
 page or an approval applies at the next request. Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
-failed tunnel) and body say to call `request_network_access`. The proxy never
-raises an approval card and never waits for one. An allowed host is resolved
+failed tunnel) and body say why and, where asking can help, to call
+`request_network_access`. In `allowlist` mode a host outside the lists is
+refused at once and the proxy never raises an approval card.
+
+**In `ask` mode a host outside the lists is asked about (H-62).** A request to
+such a host from a running Cell is held while the same domain approval card the
+Host's `web_fetch` raises is answered: the permission broker's gate with
+`request_network_access` and the host, so the same durable `permission_requests`
+row, the same `await_permission` / `permission_resolved` events, the same
+standing rules and Guardian review, in the session whose kernel asked
+([`security/egress_ask.py`](../openai4s/security/egress_ask.py)). The card
+carries the host and fixed text only, never a path, header or body the Cell
+wrote, so a Cell cannot address whoever reviews it. Connections waiting on the
+same host in the same session share one card, and a person's (or the
+Guardian's) answer is remembered for that session until the daemon stops, so a
+later connection needs no second card; a timeout, a stopped turn or an
+unattended refusal is not remembered, and the answer never widens the
+process-wide allowlist (`request_network_access` still does that, and is
+checked first). An unattended run is refused at once under
+`OPENAI4S_UNATTENDED_APPROVAL` (default `deny`), exactly as for `web_fetch`.
+Nothing is asked about a loopback name, a non-public IP literal, a request made
+while no Cell runs, or while a declared `host_only` Skill is bound: those are
+refused at once. The host is not looked up until it is approved, so a held
+request offers no DNS channel. A held connection is let go, and when it was the
+last one waiting the card withdrawn (`cancelled`), when its client goes away,
+its Cell ends or is interrupted, its kernel restarts or closes, the turn is
+stopped, the proxy stops, or five minutes pass without an answer. At most 16
+connections wait at once (8 per kernel), well below the 64 the proxy serves, so
+a held connection never takes the place another needs; one more is refused at
+once. While a card is open the Cell watchdog's clock is paused, as it is for any
+approval.
+
+An allowed host is resolved
 once; every answer must be globally routable -- loopback, RFC 1918, link-local
 (including 169.254.169.254), CGNAT (100.64/10, another cloud's metadata),
 multicast, reserved and documentation ranges, and IPv4 inside IPv6 (mapped,
@@ -538,8 +569,13 @@ implied:
 - The proxy dials directly. A proxy saved on Settings → Network (for package
   installs) is not chained, so on a network that only allows egress through a
   corporate proxy the kernel proxy's connections fail (`connect_failed`, 502).
-- DNS for an allowed host is resolved by the daemon. Only allowlisted names are
-  ever resolved, so the proxy offers no DNS channel for arbitrary names.
+- DNS for an allowed host is resolved by the daemon. Only allowlisted names, and
+  in `ask` mode names the user approved, are ever resolved, so the proxy offers
+  no DNS channel for arbitrary names.
+- An approval through the proxy's card lasts for the session. It covers that
+  host for every later Cell of the session until the daemon stops, including
+  one the user did not watch being written; only a daemon restart withdraws
+  it. A "deny" given on the card lasts as long.
 - On Linux the unix socket is a shared door. Every single-user sandbox sees
   the host read-only, so every kernel (and every same-UID process) can connect
   to it; what separates one kernel from another, and any of them from an open

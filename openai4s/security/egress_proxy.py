@@ -16,11 +16,15 @@ What it allows, per connection:
   absolute-form ``http://`` request, to port 80 or 443;
 * only a host on the egress allowlist -- the categories switched on in
   Settings -> Network plus the domains approved through
-  ``request_network_access`` -- in ``ask`` and ``allowlist`` modes. Anything
-  else gets a 403 whose reason and body say to call
-  ``request_network_access``. The proxy never raises an approval card and
-  never waits for one. In ``off`` mode it is never handed to a kernel, and a
-  kernel that still holds a token from before the switch is refused;
+  ``request_network_access`` -- in ``ask`` and ``allowlist`` modes. In
+  ``allowlist`` mode anything else gets a 403 whose reason and body say to
+  call ``request_network_access``. In ``ask`` mode (H-62) a request to
+  another host from a running Cell is held while the same domain approval card the
+  Host's ``web_fetch`` raises is answered (:mod:`egress_ask`), and continues
+  or gets a 403 saying why; an unattended run is refused at once. Loopback
+  and private destinations are refused without asking. In ``off`` mode it is
+  never handed to a kernel, and a kernel that still holds a token from
+  before the switch is refused;
 * only a public address: the host is resolved **once**, every answer is
   checked (loopback, private, link-local, metadata, CGNAT, multicast and
   reserved ranges, including IPv4 embedded in IPv6, are refused), and the
@@ -56,6 +60,8 @@ import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from openai4s.security.egress_ask import AskOutcome, EgressAsks, EgressContext
 
 _LOG = logging.getLogger("openai4s.egress_proxy")
 
@@ -112,6 +118,8 @@ class Decision:
     code: str
     host: str
     addresses: tuple[str, ...] = ()
+    #: For ``not_approved``: the :data:`egress_ask.DETAILS` entry saying why.
+    detail: str = ""
 
     def reason_phrase(self) -> str:
         """A one-line reason that survives into the client's error message.
@@ -126,6 +134,13 @@ class Decision:
             return (
                 f"Forbidden: {host} is not on the OpenAI4S egress allowlist; "
                 f"call request_network_access(domain={host})"
+            )
+        if self.code == "not_approved":
+            return _not_approved_phrase(host, self.detail)
+        if self.code == "ask_busy":
+            return (
+                "Forbidden: too many requests are waiting for approval; "
+                f"retry {host} once they are answered"
             )
         label = "Bad Gateway" if self.status == 502 else "Forbidden"
         return f"{label}: {_CODE_TEXT.get(self.code, self.code)}"
@@ -148,10 +163,43 @@ class Decision:
                 f"host.request_network_access(domain={host!r}) in a python "
                 "cell, then retry. Do not look for another route.\n"
             )
+        if self.code == "not_approved":
+            return (
+                "OpenAI4S egress proxy: "
+                + _not_approved_phrase(host, self.detail).removeprefix("Forbidden: ")
+                + ".\n"
+            )
         return (
             f"OpenAI4S egress proxy: request to {host!r} refused: "
             f"{_CODE_TEXT.get(self.code, self.code)}.\n"
         )
+
+
+#: H-62: why a held request was not approved, as the 403 says it.
+_ASK_DETAIL_TEXT = {
+    "refused": "the approval policy refused it",
+    "timed_out": "no answer came in time",
+    "cancelled": "the turn was stopped",
+    "withdrawn": "the request stopped waiting before an answer",
+}
+
+
+def _not_approved_phrase(host: str, detail: str) -> str:
+    if detail == "declined":
+        return (
+            f"Forbidden: the user declined access to {host}; do not retry it "
+            "or look for another route"
+        )
+    if detail == "unattended":
+        return (
+            f"Forbidden: {host} is not on the OpenAI4S egress allowlist and no "
+            "one is attending to approve it"
+        )
+    why = _ASK_DETAIL_TEXT.get(detail, "it was not approved")
+    return (
+        f"Forbidden: access to {host} was not approved ({why}); "
+        f"call request_network_access(domain={host}) to ask for it"
+    )
 
 
 _CODE_TEXT = {
@@ -175,6 +223,8 @@ _CODE_TEXT = {
     ),
     "unresolvable": "the host name did not resolve",
     "connect_failed": "no resolved address accepted the connection",
+    "not_approved": "the request was not approved",
+    "ask_busy": "too many requests are waiting for approval",
 }
 
 
@@ -339,6 +389,19 @@ def _host_on_allowlist(host: str) -> bool:
     return egress.domain_in_allowlist(host)
 
 
+def _never_asked(host: str) -> bool:
+    """A destination no approval may open: loopback names, non-public literals.
+
+    The daemon's own routes (approvals included) live on loopback, so this is
+    also what keeps a Cell from reaching them through an approved card.
+    Decided without any lookup.
+    """
+
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    return _ip_literal(host) is not None and not address_is_public(host)
+
+
 def _host_only_skill(frame_id: str | None) -> str | None:
     """The first declared ``host_only`` Skill bound to ``frame_id``, if any.
 
@@ -471,6 +534,22 @@ class ProxyLease:
             return None
         return str(value) if value else None
 
+    def context(self) -> EgressContext | None:
+        """The session, running Cell, generation and Store, read now (H-62).
+
+        ``None`` when the kernel is gone. A plain-callable scope (tests, an
+        embedder) gives the frame only, which is never enough to ask.
+        """
+
+        reader = getattr(self.scope, "context", None)
+        if callable(reader):
+            try:
+                value = reader()
+            except Exception:  # noqa: BLE001 - an unreadable scope is no scope
+                return None
+            return value if isinstance(value, EgressContext) else None
+        return EgressContext(frame_id=self.frame_id())
+
     def close(self) -> None:
         if self._closed:
             return
@@ -494,10 +573,13 @@ class EgressProxy:
         connector: Connector = default_connector,
         max_connections: int = _MAX_CONNECTIONS,
         idle_timeout: float = _IDLE_TIMEOUT_S,
+        asks: EgressAsks | None = None,
     ) -> None:
         self.resolver = resolver
         self.connector = connector
         self.idle_timeout = float(idle_timeout)
+        #: H-62: the cards held connections wait on under egress mode ``ask``.
+        self.asks = asks if asks is not None else EgressAsks()
         self._leases: dict[str, ProxyLease] = {}
         self._lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(max(1, int(max_connections)))
@@ -607,6 +689,7 @@ class EgressProxy:
 
     def close(self) -> None:
         self._stopping.set()
+        self.asks.close()
         with self._lock:
             listeners, self._listeners = self._listeners, []
             selector, self._selector = self._selector, None
@@ -751,7 +834,13 @@ class EgressProxy:
                 self._reply(client, 400, "Bad Request", "malformed proxy request\n")
                 return
 
-            decision = policy_decision(host, port, frame_id=lease.frame_id())
+            context = lease.context()
+            decision = policy_decision(
+                host, port, frame_id=context.frame_id if context else None
+            )
+            if decision.code == "not_allowlisted":
+                decision = self._ask(client, lease, context, decision, port)
+            approved = decision.code == "approved"
             decision = resolve_decision(decision, port, self.resolver)
             if decision.allowed:
                 upstream = self._dial(decision, port)
@@ -767,7 +856,7 @@ class EgressProxy:
                     marker="denied",
                 )
                 return
-            _note("allow", decision.host)
+            _note("allow:approved" if approved else "allow", decision.host)
             assert upstream is not None
             if method == "CONNECT":
                 client.sendall(
@@ -791,6 +880,80 @@ class EgressProxy:
                     except OSError:
                         pass
             self._slots.release()
+
+    def _ask(
+        self,
+        client: socket.socket,
+        lease: ProxyLease,
+        context: EgressContext | None,
+        decision: Decision,
+        port: int,
+    ) -> Decision:
+        """H-62: under ``ask``, hold a host outside the allowlist for a card.
+
+        Anything that cannot be asked about keeps ``decision`` (the 403
+        naming ``request_network_access``): ``allowlist`` mode, a kernel with
+        no session or Store, and a request made while no Cell runs. A
+        refusal no approval could change is answered before anyone is asked.
+        The host is never looked up here: a lookup of an arbitrary name would
+        itself carry data out, so only an approved host is resolved, after.
+        """
+
+        from openai4s import egress
+
+        host = decision.host
+        if egress.egress_mode() != "ask":
+            return decision
+        if (
+            context is None
+            or not context.frame_id
+            or context.store is None
+            or not context.cell_id
+        ):
+            return decision
+        if _never_asked(host):
+            return Decision(False, "private_address", host)
+        try:
+            if _host_only_skill(context.frame_id):
+                return Decision(False, "skill_host_only", host)
+        except Exception:  # noqa: BLE001 - an unknown requirement is not a pass
+            return Decision(False, "skill_check_unavailable", host)
+        _note("hold", host)
+        try:
+            client.setblocking(False)  # so the wait can see the client leave
+            outcome: AskOutcome = self.asks.hold(
+                host=host,
+                scheme="https" if port == 443 else "http",
+                owner=str(id(lease)),
+                context=context,
+                still_waiting=lambda: self._withdrawn(client, lease, context),
+            )
+        finally:
+            client.settimeout(_HEAD_TIMEOUT_S)
+        if outcome.allowed:
+            return Decision(True, "approved", host)
+        if outcome.detail == "busy":
+            return Decision(False, "ask_busy", host)
+        return Decision(False, "not_approved", host, detail=outcome.detail)
+
+    def _withdrawn(
+        self, client: socket.socket, lease: ProxyLease, asked: EgressContext
+    ) -> str | None:
+        """Why a held connection stopped waiting, or ``None`` while it waits."""
+
+        if self._stopping.is_set():
+            return "the egress proxy stopped"
+        with self._lock:
+            if self._leases.get(lease.token) is not lease:
+                return "the kernel closed"
+        now = lease.context()
+        if now is None or now.cell_id != asked.cell_id:
+            return "the cell ended"
+        if now.generation != asked.generation:
+            return "the kernel restarted"
+        if _client_gone(client):
+            return "the client went away"
+        return None
 
     def _dial(self, decision: Decision, port: int) -> socket.socket | None:
         for address in decision.addresses:
@@ -863,6 +1026,21 @@ def _note(decision: str, host: str = "") -> None:
         log_event("kernel.egress", **fields)
     except Exception:  # noqa: BLE001 - a log line must never fail a request
         pass
+
+
+def _client_gone(client: socket.socket) -> bool:
+    """Whether a non-blocking client has closed (or broken) its connection.
+
+    Peeks, so a byte the client sent early is left for the relay.
+    """
+
+    try:
+        data = client.recv(1, socket.MSG_PEEK)
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError:
+        return True
+    return not data
 
 
 def _read_head(client: socket.socket) -> tuple[bytes | None, bytes]:
@@ -997,25 +1175,46 @@ def issue_lease(*, scope: Callable[[], str | None] | None = None) -> ProxyLease:
     return shared_proxy().issue(scope=scope)
 
 
-def owner_frame_scope(owner: Any) -> Callable[[], str | None]:
-    """The session a kernel serves, read late through its dispatcher.
+class _OwnerScope:
+    """A kernel's session (and, for H-62, its running Cell), read late.
 
     A weak reference, so a lease never keeps its kernel alive. The CLI sets
-    ``dispatcher.frame_id`` after the kernel exists, which is why this is a
-    callable rather than a value.
+    ``dispatcher.frame_id`` after the kernel exists, which is why this is
+    read on every call rather than captured.
     """
 
-    import weakref
+    __slots__ = ("_ref",)
 
-    ref = weakref.ref(owner)
+    def __init__(self, owner: Any) -> None:
+        import weakref
 
-    def scope() -> str | None:
-        kernel = ref()
+        self._ref = weakref.ref(owner)
+
+    def __call__(self) -> str | None:
+        kernel = self._ref()
         dispatcher = getattr(kernel, "dispatcher", None) if kernel is not None else None
         value = getattr(dispatcher, "frame_id", None)
         return str(value) if value else None
 
-    return scope
+    def context(self) -> EgressContext | None:
+        kernel = self._ref()
+        if kernel is None:
+            return None
+        dispatcher = getattr(kernel, "dispatcher", None)
+        frame = getattr(dispatcher, "frame_id", None)
+        cell = getattr(kernel, "executing_cell_id", None)
+        return EgressContext(
+            frame_id=str(frame) if frame else None,
+            cell_id=str(cell) if isinstance(cell, str) and cell else None,
+            generation=getattr(kernel, "generation", None),
+            store=getattr(dispatcher, "store", None),
+        )
+
+
+def owner_frame_scope(owner: Any) -> Callable[[], str | None]:
+    """The session a kernel serves, read late through its dispatcher."""
+
+    return _OwnerScope(owner)
 
 
 def proxy_environment(lease: ProxyLease | None) -> dict[str, str]:

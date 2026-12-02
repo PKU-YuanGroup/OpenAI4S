@@ -812,6 +812,16 @@ class Kernel:
         return self._proc.pid if self._proc is not None else None
 
     @property
+    def executing_cell_id(self) -> str | None:
+        """The Cell this kernel runs right now, or None between Cells.
+
+        Read from another thread by the egress proxy (H-62), which lets a
+        connection waiting for approval go once its Cell has ended.
+        """
+        value = getattr(self, "_inflight_execute_cell_id", None)
+        return value if isinstance(value, str) and value else None
+
+    @property
     def sandbox_status(self) -> dict[str, Any]:
         """Serializable OS-boundary state for status APIs and the UI.
 
