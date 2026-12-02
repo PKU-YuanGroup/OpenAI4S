@@ -580,6 +580,20 @@ SKILL_SUGGESTION_PREFIX = (
     "with `load_skill` only if it fits: "
 )
 
+#: H-71: where candidate papers come from. Thirteen general web searches
+#: turned up blogs and reposts, and the DOIs were then filled in from memory
+#: (one 404, two wrong) while `science_search` (pubmed, openalex) was never
+#: called. The system prompt, the Web workflow's SEARCH step and a
+#: literature Skill's suggestion carry this same line.
+LITERATURE_SOURCES_LINE = (
+    "Papers: find them with `science_search` first (`openalex` for any field, "
+    "`pubmed` for biomedicine; one call returns up to 50 registered records "
+    "with DOIs), then filter; general `web_search` only fills gaps, and a DOI "
+    "comes from a record, never from memory."
+)
+#: Skills whose suggestion carries LITERATURE_SOURCES_LINE.
+_LITERATURE_SKILLS = frozenset({"literature-review"})
+
 
 def _skill_summary(description: str) -> str:
     text = " ".join(str(description or "").split())
@@ -618,6 +632,7 @@ def skill_suggestion_note(source: Any, request: str) -> str:
             return ""
         query = loader_mod._query_tokens(text)
         picked: list[str] = []
+        literature = False
         for row in rows:
             # A member of a bundled collection (hundreds of narrow recipes) is
             # never suggested unasked: on a plate-screen request the line named
@@ -644,6 +659,7 @@ def skill_suggestion_note(source: Any, request: str) -> str:
             if readiness.get("state") == loader_mod.NEEDS_SETUP:
                 continue
             summary_text = _skill_summary(skill.description)
+            literature = literature or skill.name in _LITERATURE_SKILLS
             picked.append(
                 f"{skill.name} ({summary_text})" if summary_text else skill.name
             )
@@ -653,7 +669,8 @@ def skill_suggestion_note(source: Any, request: str) -> str:
         return ""
     if not picked:
         return ""
-    return SKILL_SUGGESTION_PREFIX + "; ".join(picked) + "]"
+    sources = f". {LITERATURE_SOURCES_LINE}" if literature else ""
+    return SKILL_SUGGESTION_PREFIX + "; ".join(picked) + sources + "]"
 
 
 _REGISTRY: dict[str, str] = {
