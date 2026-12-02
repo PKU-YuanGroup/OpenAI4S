@@ -40,3 +40,36 @@ def test_a_worker_killed_during_a_host_call_raises_kernel_worker_exited():
             kernel.execute(_KILL_DURING_HOST_CALL)
         # The exit status the H-4 sentence is built from.
         assert raised.value.exit_code in (-9, 137)
+
+
+@pytest.mark.stubbed_backend
+def test_the_web_turn_goes_on_after_a_death_during_a_host_call(tmp_path, monkeypatch):
+    from tests import test_h01_kernel_death_soft_fail as h01
+
+    slow = h01._StubDispatcher.__call__
+
+    def call(self, method, args):
+        if method == "slow":
+            return _slow_dispatcher(method, args)
+        return slow(self, method, args)
+
+    monkeypatch.setattr(h01._StubDispatcher, "__call__", call)
+    runner, frame_id, seen = h01._runner(
+        tmp_path,
+        monkeypatch,
+        [
+            "```python\n" + _KILL_DURING_HOST_CALL.strip() + "\n```",
+            "```python\nprint('after-death', 'x' in globals())\n```",
+            h01._finalize_reply(),
+        ],
+    )
+    try:
+        result = runner.run_message(frame_id, "default", "run the self-test")
+        cells = h01._agent_cells(runner, frame_id)
+        observations = h01._observations(seen)
+    finally:
+        runner.close()
+
+    assert result["status"] == "completed", result
+    assert any("after-death False" in (cell.get("stdout") or "") for cell in cells)
+    assert "restarted" in observations[0].lower()
