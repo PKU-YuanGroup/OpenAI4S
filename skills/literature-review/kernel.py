@@ -271,13 +271,47 @@ def litrev_head(url: str, timeout: float = 10) -> int | None:
 def verify_dois(dois: list[str]) -> dict[str, dict]:
     """Resolve each DOI against CrossRef, with a doi.org HEAD fallback for
     DataCite/mEDRA/arXiv DOIs. Returns {doi: {ok, title?, year?, journal?,
-    retracted?, registry?, error?}} where:
+    retracted?, retraction?, updates?, registry?, error?}} where:
     ok=True — resolves (CrossRef hit, or doi.org 2xx/3xx);
     ok=False — does NOT resolve (doi.org 404; likely fabricated or typo);
     ok=None — could not be verified (network/transient/5xx); do not flag as
     fabricated.
     `retracted` is True/False only on a CrossRef hit; None when the registry
-    is non-CrossRef or the lookup was unverified."""
+    is non-CrossRef or the lookup was unverified. `retraction` names the
+    strongest update (retracted / withdrawn / expression_of_concern /
+    corrected / none / unknown) and `updates` lists them with dates: the
+    "Retraction / correction" column of a literature table.
+
+    H-68: this delegates to the built-in `host.verify_dois` (also the native
+    `verify_dois` tool), which checks up to twenty DOIs per Crossref request
+    and reads Crossref's `updated-by` retraction records; the per-DOI loop
+    below is kept only for a Host that predates it."""
+    sdk = lr_sdk()
+    if callable(getattr(sdk, "verify_dois", None)):
+        out_built: dict[str, dict] = {}
+        for start in range(0, len(dois), 100):
+            batch = sdk.verify_dois([d.strip() for d in dois[start : start + 100]])
+            for row in batch.get("results") or []:
+                registered = row.get("registered")
+                status = row.get("retraction")
+                entry = {
+                    "ok": registered,
+                    "registry": {"crossref": "crossref", "other": "non-crossref"}.get(
+                        row.get("registry") or ""
+                    ),
+                    "retracted": (
+                        status in ("retracted", "withdrawn")
+                        if row.get("registry") == "crossref"
+                        else None
+                    ),
+                    "retraction": status,
+                    "updates": row.get("updates") or [],
+                }
+                for key in ("title", "year", "journal", "error"):
+                    if row.get(key) not in (None, ""):
+                        entry[key] = row[key]
+                out_built[str(row.get("doi") or "")] = entry
+        return out_built
     out: dict[str, dict] = {}
     for d in dois:
         d = d.strip()

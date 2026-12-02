@@ -18,6 +18,8 @@ type Rule = [RegExp, string];
 const TITLE_ZH: Rule[] = [
   [/^Reviewer$/, "审阅"],
   [/^Searching the web$/, "搜索网页"],
+  [/^Checking (\d+) DOIs$/, "核对 $1 个 DOI"],
+  [/^Reading (\d+) documents$/, "读取 $1 篇文档"],
   [/^Reading project file (.+)$/, "读取项目文件 $1"],
   [/^Reading history for (.+)$/, "读取 $1 的历史"],
   [/^Reading an earlier step's full output$/, "读取先前步骤的完整输出"],
@@ -30,6 +32,7 @@ const TITLE_ZH: Rule[] = [
   [/^Planning$/, "规划"],
   [/^Searching skills$/, "搜索技能"],
   [/^Loading (.+) skill guidance$/, "加载技能 $1 的说明"],
+  [/^Suggested skills: (.+)$/, "建议技能：$1"],
   [/^Listing runtime environments$/, "列出运行环境"],
   [/^Listing scientific databases$/, "列出科学数据库"],
   [/^Listing versions of (.+)$/, "列出 $1 的版本"],
@@ -228,6 +231,11 @@ export function stepSummaryText(summary: string): string {
   if (use) return "建议使用 " + use[1];
   const installed = /^installed (.+)$/.exec(summary);
   if (installed) return "已安装 " + installed[1];
+  // H-67: which suggested skills the turn loaded.
+  const notLoaded = /^not loaded ([^·]+)$/.exec(summary);
+  if (notLoaded) return "未加载 " + notLoaded[1];
+  const loaded = /^loaded ([^·]+)$/.exec(summary);
+  if (loaded) return "已加载 " + loaded[1];
   // "6 results · you.com", "loaded · network limited to 2 domains": each part on its own.
   if (summary.includes(" · ")) {
     const parts = summary.split(" · ");

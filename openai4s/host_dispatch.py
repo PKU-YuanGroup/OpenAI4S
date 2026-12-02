@@ -247,6 +247,18 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
                 "max_bytes": a.get("max_bytes") or DEFAULT_MAX_BYTES,
             },
         )
+    if method == "verify_dois":
+        raw_dois = a.get("dois")
+        dois: list[Any] = raw_dois if isinstance(raw_dois, list) else []
+        return ("search", f"Checking {len(dois)} DOIs", {"dois": dois[:100]})
+    if method == "web_fetch_many":
+        docs: list[Any] = [
+            item
+            for key in ("dois", "urls")
+            if isinstance(a.get(key), list)
+            for item in a[key]
+        ]
+        return ("fetch", f"Reading {len(docs)} documents", {"documents": docs[:40]})
     if method == "science_import_dataset":
         return (
             "fetch",

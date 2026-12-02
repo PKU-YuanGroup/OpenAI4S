@@ -417,10 +417,21 @@
     }
   },
   {
-    "description": "Fetch a URL and return its content as markdown/text/html/json.",
+    "description": "Fetch a URL and return its content as markdown/text/html/json. A JSON answer shows its structure and first items; pass `fields` to get values.",
     "name": "web_fetch",
     "parameters": {
       "properties": {
+        "fields": {
+          "description": "For a JSON answer: the field paths to return, e.g. [\"message.items[].DOI\", \"message.items[].title\"] ([] = every item of a list, [0] = one item). Without it a JSON answer shows only its structure and first items.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "type": "array"
+        },
         "format": {
           "description": "One of markdown|text|html|json (default markdown).",
           "enum": [
@@ -469,6 +480,92 @@
       "required": [
         "url"
       ]
+    }
+  },
+  {
+    "description": "Check up to 100 DOIs in one call against their registration records (Crossref, then doi.org): per DOI whether it is registered, its title, year, journal and type, and whether it was retracted, corrected or has an expression of concern.",
+    "name": "verify_dois",
+    "parameters": {
+      "properties": {
+        "dois": {
+          "description": "DOIs, bare or as doi.org links.",
+          "items": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        },
+        "timeout": {
+          "description": "Seconds per request (default 30).",
+          "maximum": 120,
+          "minimum": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "dois"
+      ]
+    }
+  },
+  {
+    "description": "Read up to 20 papers or pages in one call and get one row per document. `dois`: the open-access full text (Europe PMC, PMC, bioRxiv/medRxiv), else the abstract, with section headings. `urls`: each page through web_fetch. `find`: terms to count and quote in each text, to compare papers (e.g. which methods each used).",
+    "name": "web_fetch_many",
+    "parameters": {
+      "properties": {
+        "dois": {
+          "description": "Papers by DOI; the open-access text is found for you.",
+          "items": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "find": {
+          "description": "Terms to look for in every text: each row gets the count and a few short quotes per term.",
+          "items": {
+            "maxLength": 100,
+            "minLength": 2,
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "max_chars": {
+          "description": "With summary=false, text kept per document.",
+          "maximum": 400000,
+          "minimum": 200,
+          "type": "integer"
+        },
+        "summary": {
+          "description": "true (default): one row per document. false: also the text, up to max_chars each.",
+          "type": "boolean"
+        },
+        "timeout": {
+          "description": "Seconds per request (default 30).",
+          "maximum": 120,
+          "minimum": 1,
+          "type": "number"
+        },
+        "urls": {
+          "description": "Pages or API URLs, each read like web_fetch.",
+          "items": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": []
     }
   },
   {

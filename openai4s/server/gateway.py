@@ -100,7 +100,6 @@ from openai4s.observability import (
     reset_correlation_id,
     set_correlation_id,
 )
-from openai4s.prompts import skill_suggestion_note
 from openai4s.review import review_evidence
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.server import (
@@ -328,6 +327,7 @@ from openai4s.server.session_runtime import SessionRuntime
 from openai4s.server.share_projection import ShareProjectionBuilder
 from openai4s.server.share_router import ShareRouter
 from openai4s.server.share_service import ShareConflict, ShareService
+from openai4s.server.skill_match_step import SkillMatchStep
 from openai4s.server.skill_sidecars import GenerationSidecarRecorder
 from openai4s.server.skill_suggestion import decide as decide_skill_suggestion
 from openai4s.server.skill_suggestion import stored as _skill_suggestion_stored
@@ -2762,7 +2762,10 @@ expects to SEE happen, each as its own card):
 1. SEARCH — MANDATORY whenever the task touches external facts, datasets, accession \
 numbers, sequences, or published methods: call `host.web_search("...")` (and \
 `host.web_fetch(url)` to read a hit) BEFORE you write any analysis code, and cite what \
-you find. Do NOT answer such a task from memory or jump straight to synthetic/approximate \
+you find. Papers: find them with `science_search` first (`openalex` for any field, \
+`pubmed` for biomedicine; one call returns up to 50 registered records with DOIs), \
+then filter; general `web_search` only fills gaps, and a DOI comes from a record, \
+never from memory. Do NOT answer such a task from memory or jump straight to synthetic/approximate \
 data — look it up first; synthetic data is a fallback ONLY after a real fetch has failed. \
 Make queries SMART: short keyword phrases (3–8 terms), never full sentences; put a DOI \
 / arXiv ID / accession directly in the query when you have one (identifier queries are \
@@ -11861,10 +11864,16 @@ class SessionRunner:
                 if manifest:
                     resolved = (resolved + "\n\n" + manifest).strip()
             # G-123: up to three skills that may fit the request, as one line
-            # of model-only context; nothing is loaded.
-            suggestion = skill_suggestion_note(self._skills_for(st), title_text)
-            if suggestion:
-                resolved = (resolved + "\n\n" + suggestion).strip()
+            # of model-only context; nothing is loaded. H-67: the suggestion is
+            # also a step the page shows, closed with what the turn loaded.
+            skill_match = SkillMatchStep.begin(
+                self._skills_for(st),
+                title_text,
+                session_id=root_frame_id,
+                sink=getattr(st.dispatcher, "on_step", None),
+            )
+            if skill_match.note:
+                resolved = (resolved + "\n\n" + skill_match.note).strip()
             # G-75: Notebook cells the user ran in the shared kernel since the
             # previous turn, and the variables they changed.
             kernel_note = user_kernel_note(
@@ -12156,6 +12165,7 @@ class SessionRunner:
                     loop_reason = self._loop(st, turn_emit, assistant_visible)
                 finally:
                     st.active_action_ledger = None
+                    skill_match.finish()
                 action_ledger.append_terminal(
                     loop_reason or "unknown",
                     completion=(

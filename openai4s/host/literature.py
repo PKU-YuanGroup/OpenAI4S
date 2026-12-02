@@ -1,0 +1,385 @@
+"""Literature checks the Host makes itself: DOI verification (H-68, H-70).
+
+A literature task "verified" fourteen DOIs by reading ``api.crossref.org``
+once per DOI through ``web_fetch`` (~20,000 characters of raw JSON each) and
+by following doi.org redirects the egress proxy refuses, and never looked at
+retractions. ``verify_dois`` asks Crossref for up to twenty DOIs per request,
+reads each registered record's title, year, journal, type and its
+retraction / correction updates (``updated-by``, which Crossref fills from
+publishers and the Retraction Watch database), and asks doi.org (one HEAD,
+redirects not followed) only about the DOIs Crossref does not hold. Every DOI
+gets its own row; one that cannot be checked says why and never fails the
+batch.
+
+Requests go out through the Host's guarded fetch (``fetch_web``), so the
+egress allowlist and the SSRF guard apply to every hop. Standard library only.
+"""
+
+from __future__ import annotations
+
+import re
+import urllib.parse
+from typing import Any, Callable
+
+#: The most DOIs one call checks.
+MAX_DOIS = 100
+#: DOIs per Crossref filter request (the filter is OR-ed, one URL).
+CROSSREF_BATCH = 20
+CROSSREF_WORKS = "https://api.crossref.org/works"
+DOI_RESOLVER = "https://doi.org/"
+_SELECT = (
+    "DOI,title,type,issued,published,container-title,update-to,updated-by,"
+    "author,publisher"
+)
+
+_DOI_RE = re.compile(r"10\.\d{4,9}/\S+")
+
+#: Crossref update types, strongest first. A record carrying several reports
+#: the strongest; every update is still listed.
+_STATUS_BY_UPDATE = {
+    "retraction": "retracted",
+    "partial_retraction": "retracted",
+    "removal": "retracted",
+    "withdrawal": "withdrawn",
+    "expression_of_concern": "expression_of_concern",
+    "correction": "corrected",
+    "corrigendum": "corrected",
+    "erratum": "corrected",
+    "addendum": "corrected",
+    "clarification": "corrected",
+}
+_STATUS_RANK = ("retracted", "withdrawn", "expression_of_concern", "corrected", "none")
+
+Fetch = Callable[..., Any]
+
+
+def normalize_doi(text: Any) -> str | None:
+    """The bare DOI in ``text`` (a DOI, ``doi:`` form or doi.org URL), or None.
+
+    Case is kept as given (DOIs are case-insensitive; Crossref answers in
+    lower case). A suffix with an empty, ``.`` or ``..`` segment is refused:
+    no registration agency issues one, and a server that normalizes dot
+    segments could make an invented identifier look registered.
+    """
+
+    value = urllib.parse.unquote(str(text or "").strip())
+    value = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", value, flags=re.I)
+    match = _DOI_RE.match(value)
+    if match is None:
+        return None
+    doi = match.group(0).rstrip(".,;")
+    if any(seg in ("", ".", "..") for seg in doi.split("/")[1:]):
+        return None
+    return doi
+
+
+def quote_doi(doi: str) -> str:
+    """A DOI as a URL path: each segment percent-encoded, slashes kept."""
+
+    return "/".join(urllib.parse.quote(seg, safe="") for seg in doi.split("/"))
+
+
+def _date(value: Any) -> str:
+    parts = (value or {}).get("date-parts") if isinstance(value, dict) else None
+    if not parts or not isinstance(parts[0], list) or not parts[0]:
+        return ""
+    return "-".join(f"{int(p):02d}" if i else str(p) for i, p in enumerate(parts[0]))
+
+
+def _first(values: Any) -> str:
+    if isinstance(values, list) and values:
+        return str(values[0] or "")
+    return str(values or "")
+
+
+def retraction_status(record: dict) -> tuple[str, list[dict]]:
+    """(status, updates) for one Crossref work record.
+
+    ``status`` is ``retracted`` | ``withdrawn`` | ``expression_of_concern`` |
+    ``corrected`` | ``none``. A title Crossref prefixes with "RETRACTED" or
+    "WITHDRAWN" counts even where no update record exists.
+    """
+
+    updates = []
+    found = {"none"}
+    for item in record.get("updated-by") or []:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "").lower()
+        found.add(_STATUS_BY_UPDATE.get(kind, "none"))
+        updates.append(
+            {
+                "type": kind,
+                "doi": str(item.get("DOI") or ""),
+                "date": _date(item.get("updated")),
+                "source": str(item.get("source") or ""),
+            }
+        )
+    title = _first(record.get("title")).lstrip().upper()
+    if title.startswith("RETRACTED"):
+        found.add("retracted")
+    elif title.startswith("WITHDRAWN"):
+        found.add("withdrawn")
+    status = next(s for s in _STATUS_RANK if s in found)
+    return status, updates
+
+
+def _row_from_crossref(doi: str, record: dict) -> dict:
+    status, updates = retraction_status(record)
+    authors = [a for a in record.get("author") or [] if isinstance(a, dict)]
+    first = authors[0] if authors else {}
+    year = _date(record.get("published") or record.get("issued"))[:4]
+    row = {
+        "doi": doi,
+        "registered": True,
+        "registry": "crossref",
+        "verified_by": "crossref",
+        "title": " ".join(_first(record.get("title")).split()),
+        "year": int(year) if year.isdigit() else None,
+        "journal": _first(record.get("container-title")),
+        "type": str(record.get("type") or ""),
+        "publisher": str(record.get("publisher") or ""),
+        "first_author": str(first.get("family") or first.get("name") or ""),
+        "authors": len(authors),
+        "retraction": status,
+        "updates": updates,
+    }
+    notices = [
+        {"type": str(u.get("type") or ""), "doi": str(u.get("DOI") or "")}
+        for u in record.get("update-to") or []
+        if isinstance(u, dict)
+    ]
+    if notices:
+        # This record is itself a notice (a retraction, a correction).
+        row["notice_for"] = notices
+    return row
+
+
+def _json(fetch: Fetch, url: str, timeout: float) -> tuple[Any, str | None]:
+    try:
+        result = fetch(url, fmt="json", timeout=timeout, max_chars=2_000_000)
+    except Exception as error:  # noqa: BLE001 - one request's failure is data
+        return None, f"{type(error).__name__}: {error}"
+    if not isinstance(result, dict):
+        return None, "no answer"
+    if result.get("error"):
+        return None, str(result["error"])
+    if "json" in result:
+        return result["json"], None
+    return None, str(result.get("json_error") or "the answer was not JSON")
+
+
+def _crossref_batch(
+    fetch: Fetch, dois: list[str], timeout: float
+) -> tuple[dict[str, dict], str | None]:
+    """{lower-case DOI: record} for one filter request, and its error."""
+
+    filters = ",".join(f"doi:{urllib.parse.quote(d, safe='/')}" for d in dois)
+    url = f"{CROSSREF_WORKS}?filter={filters}&rows={len(dois)}&select={_SELECT}"
+    document, error = _json(fetch, url, timeout)
+    if error is not None:
+        return {}, error
+    items = (
+        (document or {}).get("message", {}).get("items")
+        if isinstance(document, dict)
+        else None
+    )
+    if not isinstance(items, list):
+        return {}, "Crossref answered without a list of works"
+    return {
+        str(item.get("DOI") or "").lower(): item
+        for item in items
+        if isinstance(item, dict) and item.get("DOI")
+    }, None
+
+
+def _crossref_single(
+    fetch: Fetch, doi: str, timeout: float
+) -> tuple[dict | None, str | None]:
+    """One DOI the filter syntax cannot carry (it holds a comma)."""
+
+    document, error = _json(fetch, f"{CROSSREF_WORKS}/{quote_doi(doi)}", timeout)
+    if error is not None:
+        return None, None if "404" in error else error
+    message = document.get("message") if isinstance(document, dict) else None
+    return (message if isinstance(message, dict) else None), None
+
+
+def resolver_answer(fetch: Fetch, doi: str, timeout: float) -> dict:
+    """doi.org's own answer for one DOI: one HEAD, redirects not followed.
+
+    302 means the DOI is registered (the Location is the publisher's page,
+    which this does not visit); 404 means doi.org has no such DOI.
+    """
+
+    url = DOI_RESOLVER + quote_doi(doi)
+    try:
+        probe = fetch(url, method="HEAD", timeout=timeout)
+    except Exception as error:  # noqa: BLE001 - unreachable is an answer
+        return {
+            "status": 0,
+            "location": "",
+            "error": f"{type(error).__name__}: {error}",
+        }
+    if not isinstance(probe, dict):
+        return {"status": 0, "location": "", "error": "no answer"}
+    if probe.get("error") and not probe.get("status"):
+        return {"status": 0, "location": "", "error": str(probe["error"])}
+    return {
+        "status": int(probe.get("status") or 0),
+        "location": str(probe.get("location") or ""),
+    }
+
+
+def _row_from_resolver(doi: str, answer: dict, crossref_error: str | None) -> dict:
+    status = answer.get("status") or 0
+    row: dict[str, Any] = {"doi": doi, "retraction": "unknown", "updates": []}
+    if 300 <= status < 400 or 200 <= status < 300:
+        row.update(
+            registered=True,
+            registry="other",
+            verified_by="doi.org",
+            target=answer.get("location") or "",
+            note=(
+                "registered (doi.org answers with a redirect) but not with "
+                "Crossref, so no title or retraction record was read here; "
+                "DataCite, mEDRA and others hold such DOIs"
+            ),
+        )
+    elif status == 404:
+        row.update(
+            registered=False,
+            registry=None,
+            verified_by="doi.org",
+            error="doi.org has no such DOI (HTTP 404): a typo or an invented DOI",
+        )
+    else:
+        reason = answer.get("error") or f"doi.org answered HTTP {status}"
+        row.update(
+            registered=None,
+            registry=None,
+            verified_by=None,
+            error=f"could not be checked: {reason}",
+        )
+    if crossref_error:
+        row["crossref_error"] = crossref_error
+    return row
+
+
+def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict:
+    """Check DOIs against their registration records, in input order.
+
+    Each row: ``doi``, ``registered`` (True / False / None = could not be
+    checked), ``verified_by`` (``crossref`` / ``doi.org`` / None), and for a
+    Crossref record ``title``, ``year``, ``journal``, ``type``, ``publisher``,
+    ``first_author``, ``authors``, ``retraction`` and ``updates``. A DOI that
+    is not a DOI, or cannot be checked, has an ``error``.
+    """
+
+    if isinstance(dois, str):
+        dois = [dois]
+    raw = list(dois or [])
+    if not raw:
+        return {"error": "verify_dois needs at least one DOI"}
+    if len(raw) > MAX_DOIS:
+        return {
+            "error": f"verify_dois takes at most {MAX_DOIS} DOIs per call; got "
+            f"{len(raw)}. Call it again for the rest."
+        }
+    rows: list[dict | None] = [None] * len(raw)
+    pending: dict[str, list[int]] = {}
+    for index, item in enumerate(raw):
+        doi = normalize_doi(item)
+        if doi is None:
+            rows[index] = {
+                "doi": str(item),
+                "registered": None,
+                "verified_by": None,
+                "retraction": "unknown",
+                "updates": [],
+                "error": "not a DOI (expected 10.<prefix>/<suffix>)",
+            }
+            continue
+        pending.setdefault(doi, []).append(index)
+
+    records: dict[str, dict] = {}
+    errors: dict[str, str] = {}
+    unique = list(pending)
+    filterable = [d for d in unique if "," not in d]
+    for start in range(0, len(filterable), CROSSREF_BATCH):
+        chunk = filterable[start : start + CROSSREF_BATCH]
+        found, error = _crossref_batch(fetch, chunk, timeout)
+        records.update(found)
+        if error is not None:
+            errors.update({d: f"Crossref: {error}" for d in chunk})
+    for doi in unique:
+        if "," in doi:
+            record, error = _crossref_single(fetch, doi, timeout)
+            if record is not None:
+                records[doi.lower()] = record
+            elif error is not None:
+                errors[doi] = f"Crossref: {error}"
+
+    for doi, indexes in pending.items():
+        record = records.get(doi.lower())
+        if record is not None:
+            row = _row_from_crossref(doi, record)
+        else:
+            row = _row_from_resolver(
+                doi, resolver_answer(fetch, doi, timeout), errors.get(doi)
+            )
+        for index in indexes:
+            rows[index] = dict(row)
+
+    results = [row for row in rows if row is not None]
+    return {
+        "results": results,
+        "count": len(results),
+        "registered": sum(1 for r in results if r.get("registered") is True),
+        "not_registered": sum(1 for r in results if r.get("registered") is False),
+        "unverified": sum(1 for r in results if r.get("registered") is None),
+        "retracted": sum(
+            1 for r in results if r.get("retraction") in ("retracted", "withdrawn")
+        ),
+        "concern_or_corrected": sum(
+            1
+            for r in results
+            if r.get("retraction") in ("expression_of_concern", "corrected")
+        ),
+        "source": "api.crossref.org, then doi.org for DOIs Crossref does not hold",
+    }
+
+
+def status_cell(row: dict) -> str:
+    """The "Retraction / correction" column for one row, as a reader reads it."""
+
+    status = str(row.get("retraction") or "unknown")
+    if status == "unknown":
+        return "not checked (not a Crossref record)" if row.get("registered") else ""
+    if status == "none":
+        return "none"
+    relevant = [
+        u
+        for u in row.get("updates") or []
+        if _STATUS_BY_UPDATE.get(str(u.get("type") or ""))
+    ]
+    relevant.sort(
+        key=lambda u: _STATUS_RANK.index(_STATUS_BY_UPDATE[str(u.get("type"))])
+    )
+    dated = [
+        f"{u.get('type', '').replace('_', ' ')} {u.get('date', '')[:4]}".strip()
+        for u in relevant
+    ]
+    label = status.replace("_", " ")
+    return f"{label} ({'; '.join(dated)})" if dated else label
+
+
+__all__ = [
+    "MAX_DOIS",
+    "normalize_doi",
+    "quote_doi",
+    "resolver_answer",
+    "retraction_status",
+    "status_cell",
+    "verify_dois",
+]
