@@ -259,6 +259,20 @@ _NOTE_ASKABLE = frozenset(
 _NOTE_HOSTS = 4
 
 
+def egress_refusal_count(refusals: Any) -> int:
+    """How many requests ``egress_refusals`` says the proxy refused (H-64)."""
+
+    total = 0
+    for item in refusals if isinstance(refusals, (list, tuple)) else ():
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            total += max(1, int(item.get("count") or 1))
+        except (TypeError, ValueError):
+            total += 1
+    return total
+
+
 def egress_refusal_note(refusals: Iterable[Mapping[str, Any]] | None) -> str:
     """H-63: one plain observation line for what the proxy refused in a Cell.
 
@@ -269,7 +283,7 @@ def egress_refusal_note(refusals: Iterable[Mapping[str, Any]] | None) -> str:
     """
 
     items = [dict(item) for item in refusals or () if isinstance(item, Mapping)]
-    total = sum(max(1, int(item.get("count") or 1)) for item in items)
+    total = egress_refusal_count(items)
     if not total:
         return ""
     named: list[str] = []
@@ -966,7 +980,7 @@ class EgressProxy:
                 if upstream is None:
                     decision = Decision(False, "connect_failed", decision.host)
             if not decision.allowed:
-                _note(f"deny:{decision.code}", decision.host)
+                _note(f"deny:{decision.code}", decision.host, context)
                 # Before the reply, so the Cell that waits on it finds it.
                 lease.record_refusal(context.cell_id if context else None, decision)
                 self._reply(
@@ -977,7 +991,7 @@ class EgressProxy:
                     marker="denied",
                 )
                 return
-            _note("allow:approved" if approved else "allow", decision.host)
+            _note("allow:approved" if approved else "allow", decision.host, context)
             assert upstream is not None
             if method == "CONNECT":
                 client.sendall(
@@ -1039,7 +1053,7 @@ class EgressProxy:
                 return Decision(False, "skill_host_only", host)
         except Exception:  # noqa: BLE001 - an unknown requirement is not a pass
             return Decision(False, "skill_check_unavailable", host)
-        _note("hold", host)
+        _note("hold", host, context)
         try:
             client.setblocking(False)  # so the wait can see the client leave
             outcome: AskOutcome = self.asks.hold(
@@ -1124,14 +1138,17 @@ class EgressProxy:
                 pass
 
 
-def _note(decision: str, host: str = "") -> None:
-    """Record one decision: the host and the verdict, nothing else.
+def _note(decision: str, host: str = "", context: EgressContext | None = None) -> None:
+    """Record one decision: the host, the verdict and who asked, nothing else.
 
     Two sinks. The module logger, for an embedder that configures logging;
     and the daemon's always-on event file as ``kernel.egress`` (G-4's
     ``kernel.`` family), so ``openai4s logs`` and a diagnostics bundle show
-    what a Cell reached and what it was refused. Never a path, query, header,
-    body or token -- neither is ever passed in.
+    what a Cell reached and what it was refused. H-64: when the kernel's
+    session and running Cell are known they are named (``frame_id``,
+    ``cell_id``) -- the proxy runs on its own threads, so the event's
+    ``correlation_id`` cannot say. Never a path, query, header, body or
+    token -- none is ever passed in.
     """
 
     if host:
@@ -1144,6 +1161,10 @@ def _note(decision: str, host: str = "") -> None:
         fields = {"decision": decision}
         if host:
             fields["host"] = host
+        if context is not None and context.frame_id:
+            fields["frame_id"] = context.frame_id
+        if context is not None and context.cell_id:
+            fields["cell_id"] = context.cell_id
         log_event("kernel.egress", **fields)
     except Exception:  # noqa: BLE001 - a log line must never fail a request
         pass
@@ -1456,6 +1477,7 @@ __all__ = [
     "address_is_public",
     "default_connector",
     "default_resolver",
+    "egress_refusal_count",
     "egress_refusal_note",
     "expected_cell_network",
     "issue_lease",

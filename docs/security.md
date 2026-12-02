@@ -521,7 +521,10 @@ headers, with `Connection: close`, so one connection carries exactly one
 decided request; a `Host` header that names a different authority than the URL
 is refused. The log line -- a `kernel.egress` event in the always-on
 `<data_dir>/logs/events.log`, so `openai4s logs` shows it -- is the host and the
-decision, never a path, query, header, body or token. At most 64 connections
+decision, plus the session's `frame_id` and the running Cell's `cell_id` when
+the kernel has them (H-64), never a path, query, header, body or token. A
+Cell whose requests were refused says "N requests blocked by network policy"
+on its chat card while the session is open. At most 64 connections
 are served at once; an idle
 tunnel closes after five minutes.
 

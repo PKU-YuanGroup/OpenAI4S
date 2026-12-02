@@ -26,7 +26,16 @@ import { refreshCardTurn } from "./turnProcess";
 import { noteTurnActivity } from "./turnStatus";
 
 /** Feature-local copy: en.ts / zh.ts are generated extracts. */
-type CardCopyKey = "cardTitle" | "runningTitle" | "stopped" | "failed" | "noR" | "rJsonlite";
+type CardCopyKey =
+  | "cardTitle"
+  | "runningTitle"
+  | "stopped"
+  | "failed"
+  | "noR"
+  | "rJsonlite"
+  | "egressBlocked"
+  | "egressBlockedOne"
+  | "egressBlockedTitle";
 const COPY: Record<"en" | "zh", Record<CardCopyKey, string>> = {
   en: {
     cardTitle: "Analysis · cell {0}",
@@ -37,6 +46,10 @@ const COPY: Record<"en" | "zh", Record<CardCopyKey, string>> = {
       "No R is available to this session. Choose one under {0}, build the prebuilt R environment with `openai4s setup`, or install R so Rscript is on PATH.",
     rJsonlite:
       "This R does not have the jsonlite package the R kernel needs. Choose an R that has it under {0}, or run install.packages(\"jsonlite\") in this R.",
+    egressBlocked: "{0} requests blocked by network policy",
+    egressBlockedOne: "1 request blocked by network policy",
+    egressBlockedTitle:
+      "The kernel's egress proxy refused requests this cell made; the agent was told which hosts and why.",
   },
   zh: {
     cardTitle: "分析 · 单元 {0}",
@@ -45,6 +58,9 @@ const COPY: Record<"en" | "zh", Record<CardCopyKey, string>> = {
     failed: "失败",
     noR: "本会话没有可用的 R。可以在 {0} 里选择一个 R，用 `openai4s setup` 构建预置的 R 环境，或安装 R 并让 Rscript 位于 PATH 上。",
     rJsonlite: "这个 R 缺少 R 内核需要的 jsonlite 包。可以在 {0} 里换一个装有它的 R，或在这个 R 中运行 install.packages(\"jsonlite\")。",
+    egressBlocked: "{0} 个请求被网络策略拦下",
+    egressBlockedOne: "1 个请求被网络策略拦下",
+    egressBlockedTitle: "内核出网代理拒绝了这个单元发出的请求；智能体已被告知是哪些主机以及原因。",
   },
 };
 
@@ -272,6 +288,30 @@ export function settleLiveCellCard(event: WsMessage | null | undefined): void {
     null;
   if (!card) return;
   applyCellOutcome(card, String(event.status || (event.error ? "error" : "ok")), event.error);
+  markEgressBlocked(card, event.egress_blocked);
+}
+
+/**
+ * H-64: the card head says how many of its Cell's requests the network policy
+ * refused (`notebook_cell_finished.egress_blocked`). Live only: the execution
+ * log a reopen reads does not store the count. Idempotent; a later count wins.
+ */
+export function markEgressBlocked(card: HTMLElement, count: unknown): void {
+  const n = Math.floor(Number(count));
+  if (!Number.isFinite(n) || n <= 0 || typeof document === "undefined") return;
+  card.dataset.egressBlocked = String(n);
+  const head = card.querySelector(".a-head") as HTMLElement | null;
+  if (!head) return;
+  let badge = head.querySelector(".a-egress") as HTMLElement | null;
+  if (!badge) {
+    badge = document.createElement("span");
+    badge.className = "a-note a-egress";
+    const meta = head.querySelector(".meta");
+    if (meta && meta.nextSibling) head.insertBefore(badge, meta.nextSibling);
+    else head.appendChild(badge);
+  }
+  badge.textContent = n === 1 ? copy("egressBlockedOne") : copy("egressBlocked").replace("{0}", String(n));
+  badge.title = copy("egressBlockedTitle");
 }
 
 /**

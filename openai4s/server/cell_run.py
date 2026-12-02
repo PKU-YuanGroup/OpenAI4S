@@ -1499,6 +1499,11 @@ class CellExecutionService:
             if result.get("interrupted")
             else ("error" if result.get("error") else "ok")
         )
+        from openai4s.security.egress_proxy import egress_refusal_count
+
+        # H-64: the cell's card says how many requests the network policy
+        # refused; present only when it refused some.
+        blocked = egress_refusal_count(result.get("egress_refusals"))
         emit(
             {
                 "type": "notebook_cell_finished",
@@ -1526,6 +1531,7 @@ class CellExecutionService:
                 "inlined_script": inlined_script,
                 "cpu_seconds": (result.get("usage") or {}).get("cpu_s"),
                 "peak_rss_kb": (result.get("usage") or {}).get("peak_rss_kb"),
+                **({"egress_blocked": blocked} if blocked else {}),
             }
         )
 
