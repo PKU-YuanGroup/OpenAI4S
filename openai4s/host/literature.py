@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 import urllib.parse
 from typing import Any, Callable
 
@@ -251,6 +252,151 @@ def notice_line(row: dict) -> str:
     return f"{kind} notice for {', '.join(dict.fromkeys(targets)) or 'another work'}"
 
 
+# R1-LIT-16: a registered DOI is not yet the work a reference names. A
+# reference's title, first author and year, when the caller gives them, are
+# compared with the record; the rule is deterministic and spelled out below.
+
+#: A title shorter than this matches only whole (or as a main title).
+_MIN_PREFIX_WORDS = 4
+#: Distinct words two titles must share (Dice) to match otherwise.
+_MIN_DICE = 0.8
+_REMOVED_PREFIX = re.compile(
+    r"^\s*(?:retracted|withdrawn)(?:\s+article)?\s*(?:[:.\-–—]\s*|\s+)", re.I
+)
+_SUBTITLE = re.compile(r"\s*(?::|\s[-–—]\s|[–—])\s*")
+_CUT_MARK = re.compile(r"(?:…|\.\.\.)\s*$")
+_NUMERAL = re.compile(r"\d+|[ivx]{1,4}")
+_YEAR = re.compile(r"(?<!\d)(1[5-9]\d\d|20\d\d)(?!\d)")
+
+
+def _words(text: Any) -> list[str]:
+    """Lower-case words of ``text``: HTML, accents and punctuation removed."""
+
+    value = html.unescape(re.sub(r"<[^>]*>", " ", str(text or "")))
+    value = unicodedata.normalize("NFKD", value)
+    value = "".join(c for c in value if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", " ", value.casefold()).split()
+
+
+def _title_words(text: Any) -> list[str]:
+    return _words(_REMOVED_PREFIX.sub("", str(text or ""), count=1))
+
+
+def _main_title(text: Any) -> list[str]:
+    """The words before a subtitle separator (``:``, a spaced dash, a dash)."""
+
+    raw = _REMOVED_PREFIX.sub("", str(text or ""), count=1)
+    return _words(_SUBTITLE.split(raw, maxsplit=1)[0])
+
+
+def title_matches(cited: Any, record: Any) -> bool:
+    """Whether a reference's title names the work a record's title names.
+
+    Both are compared as words: case, accents, punctuation and HTML tags are
+    ignored, and a leading "RETRACTED" / "WITHDRAWN" is dropped. They match
+    when the words are equal; when one is the other's main title (the part
+    before ``:`` or a dash: a dropped or added subtitle); when one is the
+    start of the other and that start has at least four words (a cut title;
+    a cited title that ends in "…" may end in a cut word); or, both having
+    at least four words, when they share at least 80% of their distinct
+    words (Dice) and no number or roman numeral is in one but not the other.
+    """
+
+    a, b = _title_words(cited), _title_words(record)
+    if not a or not b:
+        return False
+    if a == b or a == _main_title(record) or b == _main_title(cited):
+        return True
+    short, long = sorted((a, b), key=len)
+    if len(short) < _MIN_PREFIX_WORDS:
+        return False
+    head = long[: len(short)]
+    if head == short:
+        return True
+    if (
+        short is a
+        and _CUT_MARK.search(str(cited))
+        and head[:-1] == a[:-1]
+        and head[-1].startswith(a[-1])
+    ):
+        return True
+    words_a, words_b = set(a), set(b)
+    if any(_NUMERAL.fullmatch(word) for word in words_a ^ words_b):
+        return False
+    shared = len(words_a & words_b)
+    return 2 * shared / (len(words_a) + len(words_b)) >= _MIN_DICE
+
+
+def author_matches(cited: Any, family: Any) -> bool:
+    """Whether a cited first author is the record's first author.
+
+    The record's family name, with spaces, hyphens, accents and a leading
+    "The" removed, must equal a run of consecutive words of the cited
+    author ("et al." ignored): "Y. Le Cun et al." is LeCun, "Lindqvist" is
+    not Li.
+    """
+
+    target = _words(family)
+    target = target[1:] if target[:1] == ["the"] else target
+    words = _words(re.sub(r"\bet\.?\s*al\b\.?", " ", str(cited or ""), flags=re.I))
+    words = words[1:] if words[:1] == ["the"] else words
+    name = "".join(target)
+    if not name or not words:
+        return False
+    return any(
+        "".join(words[start:end]) == name
+        for start in range(len(words))
+        for end in range(start + 1, len(words) + 1)
+    )
+
+
+def compare_citation(cited: dict, row: dict) -> tuple[str, list[dict]]:
+    """``(matches | mismatch | not compared, the fields that differ)``.
+
+    Only fields both sides have are compared; a year matches within one
+    year (online first and print).
+    """
+
+    differ: list[dict] = []
+    compared = 0
+    title = " ".join(str(cited.get("title") or "").split())
+    if title and row.get("title"):
+        compared += 1
+        if not title_matches(title, row["title"]):
+            differ.append({"field": "title", "cited": title, "record": row["title"]})
+    author = " ".join(str(cited.get("first_author") or "").split())
+    if author and row.get("first_author"):
+        compared += 1
+        if not author_matches(author, row["first_author"]):
+            differ.append(
+                {
+                    "field": "first_author",
+                    "cited": author,
+                    "record": row["first_author"],
+                }
+            )
+    year = _YEAR.search(str(cited.get("year") or ""))
+    if year and row.get("year"):
+        compared += 1
+        if abs(int(year.group(1)) - int(row["year"])) > 1:
+            differ.append(
+                {"field": "year", "cited": int(year.group(1)), "record": row["year"]}
+            )
+    if not compared:
+        return "not compared", []
+    return ("mismatch" if differ else "matches"), differ
+
+
+def citation_line(row: dict) -> str:
+    """What differs between a reference and its DOI's record, or ``""``."""
+
+    return "; ".join(
+        f"{str(m.get('field') or '').replace('_', ' ')} cited \"{m.get('cited')}\", "
+        f"registered \"{m.get('record')}\""
+        for m in row.get("citation_mismatch") or []
+    )
+
+
 def _json(fetch: Fetch, url: str, timeout: float) -> tuple[Any, str | None]:
     try:
         result = fetch(url, fmt="json", timeout=timeout, max_chars=2_000_000)
@@ -349,6 +495,13 @@ def _with_card_line(row: dict) -> dict:
             bits.append(status.replace("_", " "))
         if row.get("published_doi"):
             bits.append(f"preprint, published as {row['published_doi']}")
+        if row.get("citation") == "mismatch":
+            # R1-LIT-16: the DOI exists, but the reference names another work.
+            fields = ", ".join(
+                str(m.get("field") or "").replace("_", " ")
+                for m in row.get("citation_mismatch") or []
+            )
+            bits[0] = f"MISMATCH: this DOI is another work's ({fields} differ)"
     elif registered is False:
         bits = ["not registered", doi]
     else:
@@ -411,9 +564,16 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
     Crossref record ``title``, ``year``, ``journal``, ``type``, ``publisher``,
     ``first_author``, ``authors``, ``retraction`` and ``updates``. A DOI that
     is not a DOI, or cannot be checked, has an ``error``.
+
+    An item may instead be a reference, ``{"doi", "title", "first_author",
+    "year"}`` (any of the last three): its row then also has ``citation``
+    (``matches`` / ``mismatch`` / ``not compared``) and
+    ``citation_mismatch`` ([{field, cited, record}]), compared by
+    :func:`title_matches`, :func:`author_matches` and the year within one;
+    the result counts ``mismatched``. Bare DOIs get neither (R1-LIT-16).
     """
 
-    if isinstance(dois, str):
+    if isinstance(dois, (str, dict)):
         dois = [dois]
     raw = list(dois or [])
     if not raw:
@@ -425,7 +585,17 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
         }
     rows: list[dict | None] = [None] * len(raw)
     pending: dict[str, list[int]] = {}
+    cited: dict[int, dict] = {}
     for index, item in enumerate(raw):
+        if isinstance(item, dict):
+            fields = {
+                key: item[key]
+                for key in ("title", "first_author", "year")
+                if item.get(key) not in (None, "")
+            }
+            if fields:
+                cited[index] = fields
+            item = item.get("doi") or ""
         doi = normalize_doi(item)
         if doi is None:
             rows[index] = {
@@ -467,9 +637,14 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
             )
         for index in indexes:
             rows[index] = dict(row)
+    for index, fields in cited.items():
+        target = rows[index]
+        if target is not None:
+            status, differ = compare_citation(fields, target)
+            target.update(citation=status, citation_mismatch=differ)
 
     results = [_with_card_line(row) for row in rows if row is not None]
-    return {
+    summary = {
         "results": results,
         "count": len(results),
         "registered": sum(1 for r in results if r.get("registered") is True),
@@ -488,6 +663,11 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
         "notices": sum(1 for r in results if r.get("notice_for")),
         "source": "api.crossref.org, then doi.org for DOIs Crossref does not hold",
     }
+    if cited:
+        summary["mismatched"] = sum(
+            1 for r in results if r.get("citation") == "mismatch"
+        )
+    return summary
 
 
 def status_cell(row: dict) -> str:

@@ -286,7 +286,7 @@ def litrev_head(url: str, timeout: float = 10) -> int | None:
     return None
 
 
-def verify_dois(dois: list[str]) -> dict[str, dict]:
+def verify_dois(dois: list[str] | list[dict]) -> dict[str, dict]:
     """Resolve each DOI against CrossRef, with a doi.org HEAD fallback for
     DataCite/mEDRA/arXiv DOIs. Returns {doi: {ok, title?, year?, journal?,
     retracted?, retraction?, updates?, registry?, error?}} where:
@@ -304,6 +304,10 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
     `notice` (its kind) and `notice_for` ([{type, doi}] it updates). A
     preprint Crossref links to its journal version has `published_doi`:
     cite "preprint <doi>, published as <published_doi>", not one silently.
+    A registered DOI may be another paper's: give a reference as
+    {"doi", "title", "first_author", "year"} (any of the last three) and its
+    entry gets `citation` (matches / mismatch / not compared) and
+    `citation_mismatch` ([{field, cited, record}]); it is keyed by its DOI.
 
     H-68: this delegates to the built-in `host.verify_dois` (also the native
     `verify_dois` tool), which checks up to twenty DOIs per Crossref request
@@ -313,11 +317,19 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
     if callable(getattr(sdk, "verify_dois", None)):
         out_built: dict[str, dict] = {}
         for start in range(0, len(dois), 100):
-            asked = [d.strip() for d in dois[start : start + 100]]
+            asked = [
+                d.strip() if isinstance(d, str) else d
+                for d in dois[start : start + 100]
+            ]
             batch = sdk.verify_dois(asked)
             # One row per DOI asked, in order. Keyed by the caller's spelling,
             # as the loop below is: a row's `doi` is the normalized form.
-            for given, row in zip(asked, batch.get("results") or []):
+            for item, row in zip(asked, batch.get("results") or []):
+                given = (
+                    str(item.get("doi") or "").strip()
+                    if isinstance(item, dict)
+                    else item
+                )
                 registered = row.get("registered")
                 status = row.get("retraction")
                 entry = {
@@ -344,6 +356,8 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
                     "notice",
                     "notice_for",
                     "published_doi",
+                    "citation",
+                    "citation_mismatch",
                 ):
                     if row.get(key) not in (None, "", []):
                         entry[key] = row[key]
@@ -351,7 +365,8 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
         return out_built
     out: dict[str, dict] = {}
     for d in dois:
-        d = d.strip()
+        # An older Host compares no reference: only its DOI is checked.
+        d = str(d.get("doi") or "").strip() if isinstance(d, dict) else d.strip()
         # No registration agency uses `.`/`..`/empty path segments in a DOI
         # suffix; reject up-front so a server/CDN that dot-segment-normalizes
         # can't make a fabricated identifier appear to resolve. Decode the WHOLE

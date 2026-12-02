@@ -95,8 +95,14 @@ class VerifyDoisTool(Tool):
 
         if not isinstance(result, dict) or not isinstance(result.get("results"), list):
             return None
-        from openai4s.host.literature import notice_line, published_line, status_cell
+        from openai4s.host.literature import (
+            citation_line,
+            notice_line,
+            published_line,
+            status_cell,
+        )
 
+        mismatched = int(result.get("mismatched") or 0)
         notices = sum(
             1 for row in result["results"] if isinstance(row, dict) and notice_line(row)
         )
@@ -121,6 +127,13 @@ class VerifyDoisTool(Tool):
                 else ""
             )
             + (
+                f"; {mismatched} cited as another work: the DOI is registered "
+                "to a different title, first author or year (MISMATCH; see "
+                "the last column)"
+                if mismatched
+                else ""
+            )
+            + (
                 f"; {notices} DOI(s) are notices (a retraction, a correction) "
                 "for another work, not the work itself (see the last column)."
                 if notices
@@ -137,6 +150,8 @@ class VerifyDoisTool(Tool):
             registered = {True: "yes", False: "NO", None: "?"}.get(
                 row.get("registered"), "?"
             )
+            if row.get("citation") == "mismatch":
+                registered = "MISMATCH"
             title = str(row.get("title") or "")
             if len(title) > 90:
                 title = title[:89] + "…"
@@ -149,6 +164,10 @@ class VerifyDoisTool(Tool):
                 how += f" (this is a {notice_line(row)})"
             if published_line(row):
                 how += f" ({published_line(row)})"
+            if row.get("citation") == "mismatch":
+                how += f" (MISMATCH, another work: {citation_line(row)})"
+            elif row.get("citation"):
+                how += f" (citation {row['citation']})"
             cells = [
                 str(row.get("doi") or ""),
                 registered,
