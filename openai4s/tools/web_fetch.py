@@ -128,6 +128,45 @@ def select_json_fields(value: Any, paths: list[str]) -> dict[str, Any]:
     return selected
 
 
+def redirect_access(result: dict) -> dict[str, str]:
+    """H-65: where a redirect a HEAD did not follow points, and whether it may go.
+
+    ``https://doi.org/<doi>`` answers a registered DOI with a redirect to the
+    publisher. Followed through the egress boundary, that redirect fails when
+    the publisher's host is outside the allowlist, and the failure read as
+    "this DOI does not resolve". Naming the target and this session's access
+    to it keeps the two questions apart.
+    """
+
+    from urllib.parse import urljoin
+
+    from openai4s import egress
+
+    location = urljoin(str(result.get("url") or ""), str(result.get("location")))
+    host = egress.domain_of(location)
+    if not host:
+        return {}
+    if egress.ask_host_for_call("web_fetch", [{"url": location}]):
+        access = "needs approval"
+    elif egress.domain_allowed(location):
+        access = "allowed"
+    else:
+        access = "blocked"
+    out = {"location": location, "location_host": host, "location_access": access}
+    if access != "allowed":
+        why = (
+            "reaching it needs the user's approval"
+            if access == "needs approval"
+            else "it is outside the network allowlist (Settings -> Network)"
+        )
+        out["note"] = (
+            f"The redirect to {host} was not followed, and {why}. That says "
+            "nothing about whether the requested URL is valid: its own answer "
+            f"was HTTP {result.get('status')}."
+        )
+    return out
+
+
 class WebFetchTool(Tool):
     """Normalize fetch arguments and preserve the host soft-fail contract."""
 
@@ -360,6 +399,8 @@ class WebFetchTool(Tool):
             # 20,000-character window of raw text. Paging (`offset`) and an
             # explicit text/html view keep the raw body.
             fields = arguments.get("fields")
+            if isinstance(result, dict) and result.get("location"):
+                result = {**result, **redirect_access(result)}
             if isinstance(result, dict) and "json" in result:
                 if fields:
                     result = {

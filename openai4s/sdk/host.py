@@ -1363,6 +1363,51 @@ class _Host:
         targets = [dois] if isinstance(dois, str) else list(dois)
         return self._call("verify_dois", [{"dois": targets, "timeout": timeout}])
 
+    def resolve_doi(self, doi: str, *, timeout: float = 15) -> dict:
+        """Where one DOI points: one HEAD to doi.org, redirect not followed (H-65).
+
+        Returns ``{"doi", "registered", "status", "target_url", "target_host",
+        "target_access", "note"}``. ``registered`` is True for doi.org's
+        redirect (or 2xx), False for its 404, None when it could not be asked.
+        ``target_access`` (``allowed`` / ``needs approval`` / ``blocked``) is
+        this session's network access to the publisher's host: a blocked
+        publisher is not an invalid DOI. Following the redirect yourself
+        (``requests.head(..., allow_redirects=True)``) fails at the egress
+        boundary for exactly that reason. For many DOIs use ``verify_dois``.
+        """
+        import re
+        import urllib.parse
+
+        text = str(doi or "").strip()
+        text = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", text, flags=re.I)
+        out: dict = {"doi": text, "registered": None, "status": None}
+        if not re.match(r"^10\.\d{4,9}/\S+$", text):
+            out["error"] = f"not a DOI: {doi!r} (a DOI looks like 10.1234/abc)"
+            return out
+        url = "https://doi.org/" + urllib.parse.quote(text, safe="/:;._-()")
+        try:
+            answer = self.web_fetch(url, method="HEAD", timeout=timeout)
+        except RuntimeError as error:
+            if "host channel closed" in str(error):
+                raise
+            out["error"] = f"doi.org could not be asked: {error}"
+            return out
+        status = answer.get("status") if isinstance(answer, dict) else None
+        out["status"] = status
+        if isinstance(status, int):
+            if 200 <= status < 400:
+                out["registered"] = True
+            elif status == 404:
+                out["registered"] = False
+                out["note"] = "doi.org has no such DOI: a typo or an invented DOI."
+        if isinstance(answer, dict) and answer.get("location"):
+            out["target_url"] = answer["location"]
+            out["target_host"] = answer.get("location_host")
+            out["target_access"] = answer.get("location_access")
+            if answer.get("note"):
+                out["note"] = answer["note"]
+        return out
+
     #: The most URLs one ``web_fetch_many`` call takes.
     WEB_FETCH_MANY_MAX = 50
 

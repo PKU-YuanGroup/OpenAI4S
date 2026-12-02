@@ -164,7 +164,8 @@ matched, what did not and why. Do not spend one native call or one cell per item
 `host.verify_dois([...])`): it returns, per DOI, whether it is registered, its \
 title, year and journal, and its retraction / correction status. Never verify a \
 DOI by reading Crossref one `web_fetch` at a time or by following doi.org \
-redirects (a refused publisher redirect says nothing about the DOI). A table of \
+redirects (a refused publisher redirect says nothing about the DOI; \
+`host.resolve_doi(doi)` shows where one DOI points without following it). A table of \
 papers you deliver has a "Retraction / correction" column filled from that result.
 - Treat accelerator discovery, checkpoint acquisition, and model admission as \
 separate states. When a selected operation needs a GPU, call \
