@@ -59,13 +59,15 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | [`progress.ts`](progress.ts) | 决策 30：`resayProgress` 在显示时把服务器自己写的进度语句（`openai4s/server/completions.py`：各种动作语句、停止标记、带缺包提示的失败、拒绝、记账单元的语句、单元运行结束的标题和说明）按界面语言重新说出。整行（或整个实时片段）恰好是某个模板时，不论原文是中文还是英文（包括以前存下的 "a R cell" 和 "Cell" 写法），都用 `PROGRESS_COPY` 重新生成，参数保留（步骤数、R 或 Python、报错文本、总数、文件名或环境名）；单元的输出块原样保留；服务器中文语句里的 "Artifacts" 显示为「产物」（`PROGRESS_SHOWN`，决策 10）；其他内容，尤其是模型自己写的文字，按原样显示。`list.ts`（存储的行、重新打开的轮次）和 `stream.ts`（实时片段）都经由它渲染；存储的文本不变，复制、评分键和轮次结束时的核对仍读原文。服务器模板没有原样出现在此文件中时，`tests/test_progress_copy_parity.py` 会失败。`isProgressLine` 让回合状态行区分进度行与模型自己的文字（CHAT-7）。 `finishedCellNote` 为 `cellNote.ts` 读出单元结束说明（总行数、长输出字符数、stderr 行数）（G-57）。 |
 | [`progress.test.ts`](progress.test.ts) | 每个整行模板中英互换后一致；参数（步骤数、语言、报错文本、缺失的包、拒绝原因）保留；能识别 SCI-35 之前的写法和 "Cell" 写法；实时片段保留前后空白；不指定语言时跟随界面语言；记账语句保留数字、版本号和文件名；单元结束语句的输出块原样保留；模型自己的文字（模板前后另有内容、中英混排）不被改动。 |
 | [`raf.ts`](raf.ts) | 共用 `requestAnimationFrame` / setTimeout 回退。 |
-| [`reviewCard.ts`](reviewCard.ts) | 审阅卡上的发现（`reviewIssuesBody`，由 `send/step.ts` 调用）：每条发现一行，写明严重程度、标题、说明、证据，交回智能体后还写明处理结果（G-103）。H-12：`kind` 为 `unverified` 的发现带「未能核实」标记；只有 `wrong` 的发现才会交回。H-11：没有交回的低级别发现折成一行可展开的「另有 3 条次要建议」。 |
-| [`reviewCard.css`](reviewCard.css) | `reviewCard.ts` 的样式：「未能核实」标记，未核实发现弱化的严重程度，以及折叠起来的次要建议那一行（H-11）。 |
+| [`reviewCard.ts`](reviewCard.ts) | 审阅卡上的发现（`reviewIssuesBody`，由 `send/step.ts` 调用）：每条发现一行，写明严重程度、标题、说明、证据，交回智能体后还写明处理结果（G-103）。H-12：`kind` 为 `unverified` 的发现带「未能核实」标记；只有 `wrong` 的发现才会交回。H-11：没有交回的低级别发现折成一行可展开的「另有 3 条次要建议」。H-17：发现的 `refs` 显示为链接（`reviewRefs.ts`），原始 `evidence` 收在「查看证据」/ "View evidence" 里。 |
+| [`reviewCard.css`](reviewCard.css) | `reviewCard.ts` 的样式：「未能核实」标记，未核实发现弱化的严重程度，折叠起来的次要建议那一行（H-11），以及引用链接和「查看证据」展开项（H-17）。 |
 | [`reviewCard.h11.test.ts`](reviewCard.h11.test.ts) | H-11：没有交回的低级别发现折成一行（「另有 3 条次要建议」/ "3 more minor suggestions"；没有其他发现时为「3 条次要建议」，一条时用单数）；已交回的低级别发现仍单独成行；没有低级别发现就不折叠。 |
 | [`reviewCard.h12.test.ts`](reviewCard.h12.test.ts) | H-12：只有未能核实的发现带「Could not verify」/「未能核实」；没有 `kind` 的旧记录照旧显示。 |
 | [`reviewFollowup.ts`](reviewFollowup.ts) | H-10：审核跟进回合在对话里留下的那一行（`followupView`、`reviewFollowupMarker`，`list.ts` 对带 `review_followup` 标签的存储或实时用户行调用）：一行弱化文字「审核发现 · 待核实 2 条」，展开后列出交回的发现（严重程度、标题、说明）。跟进提示及其中的协议词从不显示；H-10 之前存的行只显示这一行。 |
 | [`reviewFollowup.css`](reviewFollowup.css) | `reviewFollowup.ts` 的样式：弱化的那一行、可展开的发现列表及其严重程度配色。 |
 | [`reviewFollowup.h10.test.ts`](reviewFollowup.h10.test.ts) | H-10：跟进行无论是存储的还是实时的（替换排队预览），都以两种语言显示标签和可展开的发现，没有协议词，也没有气泡；旧行只显示标签；普通用户消息仍是气泡。 |
+| [`reviewRefs.ts`](reviewRefs.ts) | H-17：审阅发现的 `refs`（来自 `server/review_refs.py`）显示为发现下方的链接：「步骤：<卡片上显示的标题>」（优先用屏幕上卡片的标题，否则用服务端给的，生成的标题像结束后的卡片那样显示为「分析 · 单元 N」）和「回答中：“<句子>”」。点击后滚动到那个步骤的卡片，或回答中的那一段、那一项、那个表格单元格，并闪烁标出（文件面板的 `revealInTranscript`，点击时才加载）；不在屏幕上时给出提示。功能内文案。 |
+| [`reviewRefs.h17.test.ts`](reviewRefs.h17.test.ts) | H-17：链接以读者看到的东西命名（屏幕上卡片的标题、翻译后的生成标题、那句话），两种语言都覆盖；原始片段只在「查看证据」里；点击会定位到步骤卡片或回答中的句子（忽略强调符号），不会折叠卡片；目标不在时给出提示；没有 refs 的发现只保留折叠起来的原始证据。 |
 | [`scroll.ts`](scroll.ts) | `down` / `updateJumpPill` 合并进一个 rAF；节流 scroll 监听，由 `bindMessageScroll` 在渲染后绑定。scroll 事件只测量并刷新跳转按钮，只有 `down()` 会滚动。只有读者向上滚动才会停止跟随；`ResizeObserver` 监视转录中的每一行和转录框本身，内容自行变高（图片加载、画廊填充、步骤卡展开）或转录框变矮（输入框变高、面板打开；M-12）时让跟随中的视图保持在底部。有待批准卡片不在视野内时，跳转按钮指向它（「待批准」，其 `data-i18n` 暂存起来，切换语言的重绘不会改回「最新」），点击把卡片带回视野。 |
 | [`skillSuggestion.css`](skillSuggestion.css) | G-107：可复用回答下方的“保存为技能”提示，有可见的键盘焦点。 |
 | [`skillSuggestion.test.ts`](skillSuggestion.test.ts) | 只有服务端给出的建议才显示提示；按钮打开已注册的“保存为技能”流程，自身不保存任何东西；实时情况下提示只加在最新回答下方一次。 |

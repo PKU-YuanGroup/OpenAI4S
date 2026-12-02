@@ -18,6 +18,7 @@ from typing import Any, Callable, Mapping, MutableMapping, Protocol
 
 from openai4s.endpoint_identity import normalize_endpoint
 from openai4s.server.review_reader import ReviewReader, review_tool_budget
+from openai4s.server.review_refs import attach_refs
 
 #: How long one Reviewer request may wait for the provider, never more than the
 #: session's own limit. It was 45 s while a review was something a person asked
@@ -808,6 +809,10 @@ class ReviewService:
                 for artifact in changed
                 if artifact.get("latest_version_id")
             }
+            # H-17: the step and answer sentence each finding names.
+            attach_refs(
+                result.get("issues"), execution, evidence.get("submitted_output")
+            )
             summary = result.get("summary") or "No issues found"
             self.store.update_step(
                 step_id,

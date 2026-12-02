@@ -6,12 +6,15 @@
  * "Could not verify" instead of reading like a mistake in the answer; only a
  * finding that says the answer is wrong is handed back.
  * H-11: low findings that were not handed back fold into one line.
+ * H-17: evidence is links to the step or answer sentence it names
+ * (`reviewRefs.ts`); the raw fragment sits behind "View evidence".
  */
 
 import { copyLookup, type CopyTable } from "../../i18n/copy";
 import { sendCopy } from "../send/copy";
 import { reviewOutcomeText } from "../send/review-copy";
 import { el } from "./dom";
+import { reviewRefLinks } from "./reviewRefs";
 import "./reviewCard.css";
 
 const COPY: CopyTable = {
@@ -22,6 +25,7 @@ const COPY: CopyTable = {
     "reviewCard.minorMore": "{0} more minor suggestions",
     "reviewCard.minor.one": "1 minor suggestion",
     "reviewCard.minorMore.one": "1 more minor suggestion",
+    "reviewCard.viewEvidence": "View evidence",
   },
   zh: {
     "reviewCard.unverified": "未能核实",
@@ -30,6 +34,7 @@ const COPY: CopyTable = {
     "reviewCard.minorMore": "另有 {0} 条次要建议",
     "reviewCard.minor.one": "1 条次要建议",
     "reviewCard.minorMore.one": "另有 1 条次要建议",
+    "reviewCard.viewEvidence": "查看证据",
   },
 };
 
@@ -64,7 +69,16 @@ function issueRow(issue: Rec, settled: Rec | undefined): HTMLElement {
   row.appendChild(head);
   if (settled && settled.note) row.appendChild(el("div", "review-outcome-note", String(settled.note)));
   if (issue.detail) row.appendChild(el("div", "review-detail", String(issue.detail)));
-  if (issue.evidence) row.appendChild(el("div", "review-evidence", String(issue.evidence)));
+  // H-17: what the finding points at, as links; the raw fragment
+  // ("cell 43 stdout: …", "findings[3]: …") one click away.
+  const links = reviewRefLinks(issue.refs);
+  if (links) row.appendChild(links);
+  if (issue.evidence) {
+    const raw = el("details", "review-evidence-raw");
+    raw.appendChild(el("summary", null, reviewCardT("reviewCard.viewEvidence")));
+    raw.appendChild(el("div", "review-evidence", String(issue.evidence)));
+    row.appendChild(raw);
+  }
   return row;
 }
 
