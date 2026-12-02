@@ -155,12 +155,47 @@ def followup_text(meta: Mapping[str, Any]) -> str:
     return "\n\n".join(parts)
 
 
+def _label_items(findings: Any) -> list[dict[str, Any]]:
+    """H-10: what the conversation lists for each handed-back finding.
+
+    Number, severity, title and detail: the words a reader needs, never the
+    follow-up's protocol instructions.
+    """
+
+    items = []
+    for finding in findings if isinstance(findings, list) else []:
+        if not isinstance(finding, Mapping):
+            continue
+        number = finding.get("id")
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+        if not 0 < number < 100:
+            continue
+        severity = str(finding.get("severity") or "").strip().lower()
+        items.append(
+            {
+                "id": number,
+                "severity": severity if severity in SEVERITY_RANK else "medium",
+                "title": _clip(finding.get("title"), 200),
+                "detail": _clip(finding.get("detail"), 1_200),
+            }
+        )
+        if len(items) >= _MAX_FINDINGS:
+            break
+    return items
+
+
 def message_label(meta: Mapping[str, Any]) -> dict[str, Any]:
-    """What the stored user row keeps, so the transcript labels it."""
+    """What the stored user row keeps, so the transcript labels it.
+
+    H-10: the conversation shows this label and its findings in place of the
+    follow-up prompt, whose protocol words are for the agent only.
+    """
 
     return {
         "review_step_id": str(meta.get("review_step_id") or ""),
         "findings": len(meta.get("findings") or []),
+        "items": _label_items(meta.get("findings")),
     }
 
 
@@ -180,6 +215,8 @@ def stored_label(message: Mapping[str, Any]) -> dict[str, Any] | None:
     return {
         "review_step_id": _clip(raw.get("review_step_id"), 64),
         "findings": count if isinstance(count, int) and 0 <= count <= 99 else 0,
+        # Rows stored before H-10 carry no items: the label alone.
+        "items": _label_items(raw.get("items")),
     }
 
 

@@ -39,7 +39,7 @@ import { teamUser } from "../chrome/team-identity";
 import { historyT } from "./copy";
 import { renderSentAttachments } from "./attachments";
 import { renderMemoriesMark } from "./memories";
-import { reviewFollowupLabel } from "../send/review-copy";
+import { followupView, reviewFollowupMarker } from "./reviewFollowup";
 import { skillSuggestionChip } from "./skillSuggestion";
 import { el, messagesHost } from "./dom";
 import { continueMarker, failureMeta, isContinuePrompt } from "./failure";
@@ -469,6 +469,18 @@ export function renderStored(
     (target || messagesHost())?.appendChild(marker);
     return marker;
   }
+  const followup = m.role === "user" ? followupView(m.review_followup) : null;
+  if (followup) {
+    // G-103/H-10: the platform's hand-back of review findings, not the user's
+    // words: the label and its findings, never the prompt. Still a user row,
+    // so the live event finds and adopts it.
+    const marker = el("div", "msg user review-followup");
+    rememberCandidateIdentity(marker, m);
+    marker.appendChild(reviewFollowupMarker(followup));
+    marker.dataset.ts = String(new Date(String(m.created_at || "")).getTime() || 0);
+    (target || messagesHost())?.appendChild(marker);
+    return marker;
+  }
   const w = el("div", "msg " + (m.role === "user" ? "user" : "assistant"));
   rememberCandidateIdentity(w, m);
   (w as HTMLElement & { _messageText?: string })._messageText = text;
@@ -478,14 +490,6 @@ export function renderStored(
     // version (ART-16). Rows stored before SYNC-5 also hide the product's
     // annotation instructions. The stored row is unchanged.
     b.textContent = stripProjectRefSyntax(stripRefVersions(userBubbleText(planModeRequestText(text))));
-    const followup = m.review_followup;
-    if (followup && typeof followup === "object") {
-      // G-103: the platform's hand-back of review findings, not the user's words.
-      w.classList.add("review-followup");
-      w.appendChild(
-        el("div", "review-followup-label", reviewFollowupLabel((followup as { findings?: unknown }).findings)),
-      );
-    }
     w.appendChild(b);
     renderMessageRefChips(w, m.artifact_refs);
     renderProjectRefChips(w, text);

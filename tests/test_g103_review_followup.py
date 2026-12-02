@@ -223,7 +223,12 @@ def test_a_review_with_findings_queues_one_follow_up_that_settles_the_card(
     users = [m for m in store.list_messages(fid) if m.get("role") == "user"]
     assert len(users) == 2
     label = followup_mod.stored_label(users[1])
-    assert label == {"review_step_id": "review-1", "findings": 2}
+    # H-10: the label lists the findings the conversation shows in its place.
+    assert {k: label[k] for k in ("review_step_id", "findings")} == {
+        "review_step_id": "review-1",
+        "findings": 2,
+    }
+    assert [item["id"] for item in label["items"]] == [1, 3]
     assert followup_mod.stored_label(users[0]) is None
     live = [e for e in hub.events if e.get("type") == "user_message"]
     assert live[-1]["review_followup"] == label

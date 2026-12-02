@@ -62,6 +62,9 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | [`reviewCard.ts`](reviewCard.ts) | 审阅卡上的发现（`reviewIssuesBody`，由 `send/step.ts` 调用）：每条发现一行，写明严重程度、标题、说明、证据，交回智能体后还写明处理结果（G-103）。H-12：`kind` 为 `unverified` 的发现带「未能核实」标记；只有 `wrong` 的发现才会交回。 |
 | [`reviewCard.css`](reviewCard.css) | `reviewCard.ts` 的样式：「未能核实」标记，以及未核实发现弱化的严重程度。 |
 | [`reviewCard.h12.test.ts`](reviewCard.h12.test.ts) | H-12：只有未能核实的发现带「Could not verify」/「未能核实」；没有 `kind` 的旧记录照旧显示。 |
+| [`reviewFollowup.ts`](reviewFollowup.ts) | H-10：审核跟进回合在对话里留下的那一行（`followupView`、`reviewFollowupMarker`，`list.ts` 对带 `review_followup` 标签的存储或实时用户行调用）：一行弱化文字「审核发现 · 待核实 2 条」，展开后列出交回的发现（严重程度、标题、说明）。跟进提示及其中的协议词从不显示；H-10 之前存的行只显示这一行。 |
+| [`reviewFollowup.css`](reviewFollowup.css) | `reviewFollowup.ts` 的样式：弱化的那一行、可展开的发现列表及其严重程度配色。 |
+| [`reviewFollowup.h10.test.ts`](reviewFollowup.h10.test.ts) | H-10：跟进行无论是存储的还是实时的（替换排队预览），都以两种语言显示标签和可展开的发现，没有协议词，也没有气泡；旧行只显示标签；普通用户消息仍是气泡。 |
 | [`scroll.ts`](scroll.ts) | `down` / `updateJumpPill` 合并进一个 rAF；节流 scroll 监听，由 `bindMessageScroll` 在渲染后绑定。scroll 事件只测量并刷新跳转按钮，只有 `down()` 会滚动。只有读者向上滚动才会停止跟随；`ResizeObserver` 监视转录中的每一行和转录框本身，内容自行变高（图片加载、画廊填充、步骤卡展开）或转录框变矮（输入框变高、面板打开；M-12）时让跟随中的视图保持在底部。有待批准卡片不在视野内时，跳转按钮指向它（「待批准」，其 `data-i18n` 暂存起来，切换语言的重绘不会改回「最新」），点击把卡片带回视野。 |
 | [`skillSuggestion.css`](skillSuggestion.css) | G-107：可复用回答下方的“保存为技能”提示，有可见的键盘焦点。 |
 | [`skillSuggestion.test.ts`](skillSuggestion.test.ts) | 只有服务端给出的建议才显示提示；按钮打开已注册的“保存为技能”流程，自身不保存任何东西；实时情况下提示只加在最新回答下方一次。 |
