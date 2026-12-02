@@ -74,6 +74,11 @@ MAX_XLSX_PART_BYTES = 512 << 20
 MAX_XLSX_TOKEN_BYTES = 4 << 20
 MAX_XLSX_STYLES = 65_536
 MAX_SHEETS = 256
+#: Cells one worksheet row may hold: Excel's last column is XFD (16,384). A
+#: row with more is cut there and the scan stops, so the preview shows its
+#: first columns instead of parsing the rest of it until the time runs out
+#: with no row to show (R1-ART-20).
+MAX_ROW_CELLS = 16_384
 _CHUNK = 1 << 16
 
 _GZIP_MAGIC = b"\x1f\x8b"
@@ -692,6 +697,9 @@ class _SheetGrid(_Target):
         self.needed_strings: set[int] = set()
         self.styled: set[int] = set()
         self.clipped = False
+        #: A row past `MAX_ROW_CELLS` was cut and the scan must stop.
+        self.overflow = False
+        self._row_cells = 0
         self._chars = 0
         self._row = 0
         self._cells: dict[int, tuple[str, str, int]] | None = None
@@ -711,8 +719,14 @@ class _SheetGrid(_Target):
         return len(self.rows) >= PREVIEW_ROWS
 
     def start(self, tag: str, attrib: dict[str, str]) -> None:
+        if self.overflow:
+            return  # the rest of the chunk the parser was handed
         name = _local(tag)
         if name == "c":
+            self._row_cells += 1
+            if self._row_cells > MAX_ROW_CELLS:
+                self._cut_row()
+                return
             column = _column_index(attrib.get("r"))
             self._column = self._column + 1 if column is None else column
             self._type = attrib.get("t") or "n"
@@ -740,9 +754,23 @@ class _SheetGrid(_Target):
             self._row = number if number > 0 else self._row + 1
             self._cells = None if self.full else {}
             self._row_has_value = False
+            self._row_cells = 0
             self._column = -1
 
+    def _cut_row(self) -> None:
+        """Keep the row so far as a row, and stop the scan."""
+
+        self.overflow = True
+        self.clipped = True
+        if self._row_has_value:
+            self.count += 1
+            if self._cells is not None:
+                self.rows.append((self._row, self._cells))
+        self._cells = None
+
     def data(self, text: str) -> None:
+        if self.overflow:
+            return
         if not self._capture or self._phonetic or self._text is None:
             return
         room = MAX_CELL_CHARS - self._text_len
@@ -754,6 +782,8 @@ class _SheetGrid(_Target):
             self._text_len += len(text)
 
     def end(self, tag: str) -> None:
+        if self.overflow:
+            return
         name = _local(tag)
         if name == "v":
             self._capture = False
@@ -1091,7 +1121,7 @@ def _read_workbook(
     with _XmlPart(
         archive, members[chosen[1]], grid, limit=MAX_XLSX_PART_BYTES
     ) as sheet_part:
-        sheet_part.feed_until(lambda: grid.full or budget.head_over())
+        sheet_part.feed_until(lambda: grid.full or grid.overflow or budget.head_over())
         if grid.needed_strings:
             lookup = _SharedStrings(grid.needed_strings)
             if shared_part in members:
@@ -1105,7 +1135,10 @@ def _read_workbook(
             styles = _Styles()
             _read_small(archive, members[styles_part], styles)
             date_kinds = styles.date_kinds(grid.styled)
-        exact = sheet_part.finished or sheet_part.feed_until(budget.count_over)
+        # A cut row (R1-ART-20) stops the count too: what follows it is unknown.
+        if not grid.overflow and not sheet_part.finished:
+            sheet_part.feed_until(lambda: grid.overflow or budget.count_over())
+        exact = sheet_part.finished and not grid.overflow
 
     width = min(
         MAX_PREVIEW_COLUMNS,

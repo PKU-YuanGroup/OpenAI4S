@@ -37,7 +37,13 @@ from openai4s.artifact_restore import (
     trusted_snapshot_roots,
 )
 from openai4s.execution import CaptureResult
-from openai4s.security.fsprobe import lstat_is_symlink
+from openai4s.security.fsprobe import (
+    lstat_is_symlink,
+    open_file_nofollow,
+    open_folder_nofollow,
+    unlink_file_nofollow,
+    write_file_nofollow,
+)
 from openai4s.server.errors import record_diagnostic
 from openai4s.storage.artifacts import (
     LEGACY_PYTHON_KERNEL_MODES,
@@ -2247,9 +2253,12 @@ class ArtifactManager:
 
         The staged copy is removed whatever happens. A symlink, a non-regular
         file, an oversized one or bytes that are not a PDF are ignored.
+        R1-ART-19: with no PDF staged, the kernel's note saying why (a figure
+        too dense for one) is frozen beside the snapshot instead.
         """
 
         staged = vector_twin_staged_name(figure)
+        note = staged + VECTOR_TWIN_OMITTED_SUFFIX
         folder = _staging_folder(workspace, VECTOR_TWIN_STAGING)
         if folder is None:
             return None
@@ -2257,6 +2266,7 @@ class ArtifactManager:
             try:
                 info = os.stat(staged, dir_fd=folder, follow_symlinks=False)
             except OSError:
+                self._freeze_twin_omission(version_id, folder, note)
                 return None
             if not stat.S_ISREG(info.st_mode) or not (
                 5 <= info.st_size <= _VECTOR_TWIN_MAX_BYTES
@@ -2283,7 +2293,71 @@ class ArtifactManager:
             record_diagnostic(error, surface="artifacts:vector_twin")
             return None
         finally:
+            try:
+                os.unlink(note, dir_fd=folder)
+            except OSError:
+                pass
             _consume_staged(folder, staged)
+
+    def _freeze_twin_omission(self, version_id: str, folder: int, note: str) -> None:
+        """Freeze what a staged note says beside the snapshot of ``version_id``.
+
+        Read without following a link, as a regular file of at most 1 KiB;
+        only the three fields of a well-formed note are kept.
+        """
+
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            flags |= getattr(os, "O_NONBLOCK", 0)
+            descriptor = os.open(note, flags, dir_fd=folder)
+        except OSError:
+            return
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return
+            raw = handle.read(_VECTOR_TWIN_NOTE_MAX_BYTES + 1)
+        if len(raw) > _VECTOR_TWIN_NOTE_MAX_BYTES:
+            return
+        omission = _vector_twin_omission(raw)
+        target = self._vector_twin_omitted_target(self.store.version_meta(version_id))
+        if omission is None or target is None:
+            return
+        pending = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            pending.write_text(json.dumps(omission), encoding="utf-8")
+            os.replace(pending, target)
+        except OSError as error:
+            record_diagnostic(error, surface="artifacts:vector_twin")
+        finally:
+            pending.unlink(missing_ok=True)
+
+    def _vector_twin_omitted_target(
+        self, meta: Mapping[str, Any] | None
+    ) -> Path | None:
+        snapshot = (meta or {}).get("snapshot_path")
+        return self._trusted_beside(
+            Path(str(snapshot) + VECTOR_TWIN_OMITTED_SIDECAR) if snapshot else None
+        )
+
+    def vector_twin_omitted(self, meta: Mapping[str, Any] | None) -> dict | None:
+        """R1-ART-19: why the version has no vector copy, when it was too dense
+        for one: ``{"reason": "marks" | "points", "count", "limit"}``."""
+
+        if self.vector_twin_file(meta) is not None:
+            return None
+        target = self._vector_twin_omitted_target(meta)
+        if target is None:
+            return None
+        try:
+            info = os.lstat(target)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > (
+                _VECTOR_TWIN_NOTE_MAX_BYTES
+            ):
+                return None
+            raw = target.read_bytes()
+        except OSError:
+            return None
+        return _vector_twin_omission(raw)
 
     def vector_twin_file(self, meta: Mapping[str, Any] | None) -> Path | None:
         """The version's vector twin as a regular file in trusted storage."""
@@ -3620,7 +3694,7 @@ class ArtifactManager:
                 if lstat_is_symlink(candidate):
                     continue
                 resolved = candidate.resolve(strict=False)
-                allowed = False
+                allowed: Path | None = None
                 for root in trusted_roots:
                     lexical_root = Path(os.path.abspath(root))
                     resolved_root = root.resolve()
@@ -3629,11 +3703,15 @@ class ArtifactManager:
                     ) and (
                         resolved == resolved_root or resolved_root in resolved.parents
                     ):
-                        allowed = True
+                        allowed = resolved_root
                         break
-                if not allowed:
+                if allowed is None:
                     continue
-                candidate.unlink()
+                # R1-ART-17: removed inside its folder, opened below the
+                # trusted root without following a link and held, so a
+                # folder swapped for a link after the checks above is
+                # refused rather than followed.
+                unlink_file_nofollow(allowed, resolved.relative_to(allowed).parts)
             except OSError:
                 pass
         self._notify(
@@ -5012,8 +5090,10 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
     #
     # G-101: an auto-saved figure is written at 200 dpi, and also as a PDF
     # staged under the workspace's hidden `.openai4s/figure-vectors/`, which
-    # `capture` freezes beside the PNG version's snapshot as its vector twin
-    # (a dense figure, past `_VECTOR_TWIN_MAX_POINTS`, keeps only the PNG).
+    # `capture` freezes beside the PNG version's snapshot as its vector twin.
+    # R1-ART-19: staged by the kernel's own `stage_vector_twin`, so one rule
+    # decides which figures are too dense for one (they keep only the PNG and
+    # a note says why) for a figure the Cell saved and one saved here.
     return (
         "import json as __oj\n"
         "import re as __ore\n"
@@ -5104,14 +5184,8 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         f"      __oos.makedirs({AUTO_FIGURE_DIR!r},exist_ok=True)\n"
         "      with open(__nm,'wb') as __fh: __fh.write(__png)\n"
         "      try:\n"
-        "       __pts=sum(len(__l.get_xydata()) for __a in __f.axes"
-        " for __l in __a.get_lines())+sum(len(__c.get_offsets())"
-        " for __a in __f.axes for __c in __a.collections)\n"
-        f"       if __pts<={_VECTOR_TWIN_MAX_POINTS}:\n"
-        f"        __vd=__oos.path.join(*{VECTOR_TWIN_STAGING!r})\n"
-        "        __oos.makedirs(__vd,exist_ok=True)\n"
-        "        __sv(__f,__oos.path.join(__vd,__nm[:-4].replace('/','__')+'.pdf'),"
-        "format='pdf',bbox_inches='tight')\n"
+        "       if __pv is not None:\n"
+        "        __pv.stage_vector_twin(__f,__nm,{'bbox_inches':'tight'})\n"
         "      except Exception: pass\n"
         "    __plt.close(__n)\n"
         "   except Exception: pass\n"
@@ -5128,9 +5202,32 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
 VECTOR_TWIN_SUFFIX = ".vector.pdf"
 VECTOR_TWIN_STAGING = (".openai4s", "figure-vectors")
 _VECTOR_TWIN_MAX_BYTES = 32 * 1024 * 1024
-#: A figure with more plotted points than this keeps only its PNG: a vector
-#: copy of a dense scatter is slower to write and larger than the raster.
-_VECTOR_TWIN_MAX_POINTS = 200_000
+#: R1-ART-19: a figure too dense for a vector copy (the kernel's
+#: `provenance.vector_twin_omission`) stages a note in place of the PDF,
+#: ``<staged pdf name>`` + this; capture freezes what it says beside the
+#: snapshot (``<snapshot>`` + `VECTOR_TWIN_OMITTED_SIDECAR`), so the version
+#: can say why it has no PDF.
+VECTOR_TWIN_OMITTED_SUFFIX = ".omitted.json"
+VECTOR_TWIN_OMITTED_SIDECAR = ".vector.omitted.json"
+_VECTOR_TWIN_NOTE_MAX_BYTES = 1024
+_VECTOR_TWIN_OMISSION_REASONS = frozenset({"marks", "points"})
+
+
+def _vector_twin_omission(raw: bytes) -> dict | None:
+    """The ``{"reason", "count", "limit"}`` a note says, or None if malformed."""
+
+    try:
+        note = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(note, dict) or note.get("reason") not in (
+        _VECTOR_TWIN_OMISSION_REASONS
+    ):
+        return None
+    numbers = [note.get("count"), note.get("limit")]
+    if not all(type(n) is int and 0 <= n < 2**53 for n in numbers):
+        return None
+    return {"reason": note["reason"], "count": numbers[0], "limit": numbers[1]}
 
 
 def _staging_folder(workspace: Path, parts: tuple[str, ...]) -> int | None:
@@ -5141,25 +5238,10 @@ def _staging_folder(workspace: Path, parts: tuple[str, ...]) -> int | None:
     every step below the workspace is opened without following a link, and
     the staged file is then read and removed relative to that descriptor:
     a link only ever names something inside the folder actually opened.
+    The walk itself is ``fsprobe.open_folder_nofollow`` (R1-ART-16).
     """
 
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    try:
-        descriptor = os.open(workspace, flags)
-    except OSError:
-        return None
-    for part in parts:
-        try:
-            child: int | None = os.open(
-                part, flags | getattr(os, "O_NOFOLLOW", 0), dir_fd=descriptor
-            )
-        except OSError:
-            child = None
-        os.close(descriptor)
-        if child is None:
-            return None
-        descriptor = child
-    return descriptor
+    return open_folder_nofollow(workspace, parts)
 
 
 def write_workspace_file(workspace: Path, relative: str, data: bytes) -> Path:
@@ -5175,40 +5257,7 @@ def write_workspace_file(workspace: Path, relative: str, data: bytes) -> Path:
     parts = PurePosixPath(str(relative).replace("\\", "/")).parts
     if not parts or any(part in ("", ".", "..", "/") for part in parts):
         raise OSError(f"not a workspace file name: {relative!r}")
-    folder = _staging_folder(workspace, tuple(parts[:-1]))
-    if folder is None:
-        raise OSError(f"cannot open the folder of {relative!r} in the workspace")
-    name = parts[-1]
-    temporary = f".{name}.{uuid.uuid4().hex[:12]}.tmp"
-    created = False
-    try:
-        descriptor = os.open(
-            temporary,
-            os.O_WRONLY
-            | os.O_CREAT
-            | os.O_EXCL
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_CLOEXEC", 0),
-            0o666,
-            dir_fd=folder,
-        )
-        created = True
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(descriptor, view) :]
-        finally:
-            os.close(descriptor)
-        os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
-    except BaseException:
-        if created:
-            try:
-                os.unlink(temporary, dir_fd=folder)
-            except OSError:
-                pass
-        raise
-    finally:
-        os.close(folder)
+    write_file_nofollow(workspace, parts, data)
     return Path(workspace, *parts)
 
 
@@ -5223,15 +5272,7 @@ def open_workspace_file(workspace: Path, parts: tuple[str, ...], flags: int) -> 
     is not a folder.
     """
 
-    if not parts or any(part in ("", ".", "..") or "/" in part for part in parts):
-        raise OSError(f"not a workspace file name: {'/'.join(parts)!r}")
-    folder = _staging_folder(workspace, tuple(parts[:-1]))
-    if folder is None:
-        raise OSError(f"cannot open the folder of {parts[-1]!r} without a link")
-    try:
-        return os.open(parts[-1], flags | getattr(os, "O_NOFOLLOW", 0), dir_fd=folder)
-    finally:
-        os.close(folder)
+    return open_file_nofollow(workspace, parts, flags)
 
 
 def _consume_staged(folder: int, name: str) -> None:

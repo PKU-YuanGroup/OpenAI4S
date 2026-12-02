@@ -6,8 +6,9 @@ download ask too. At 2751faf0 `GET /artifacts/versions/{id}` and
 `GET /artifacts/{id}` ignored `Range` and sent the whole file with 200 and no
 `Accept-Ranges`. They now answer one range with 206 and `Content-Range`, an
 unsatisfiable one with 416, and anything else (several ranges, another unit,
-`If-Range`, which no validator here can confirm) with the whole body. The
-team and byte guards still run before a byte is read.
+an `If-Range` no validator here confirms; R1-ART-22 gave the exact read one)
+with the whole body. The team and byte guards still run before a byte is
+read.
 """
 
 from __future__ import annotations

@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import io
 import os
 import re
 import stat
 import tempfile
+import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +51,25 @@ EXACT_READ_STAGING_DIR = "artifact-read-staging"
 #: the system's): a state of the daemon a later read may not meet, not a fact
 #: about the snapshot.
 _DESCRIPTORS_EXHAUSTED = frozenset({errno.EMFILE, errno.ENFILE})
+#: R1-ART-15: how many large verified snapshots one reader remembers.
+_REMEMBERED_MAX = 64
+#: A snapshot is remembered only when its last change (ctime) is at least this
+#: much older than the end of its verification, so any later write gets a
+#: different ctime even where the filesystem clock ticks coarsely.
+_SETTLED_NS = 2_000_000_000
+
+#: (device, inode, size, mtime_ns, ctime_ns) of an open descriptor.
+_Identity = tuple[int, int, int, int, int]
+
+
+def _identity(info: os.stat_result) -> _Identity:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
 
 
 class CompletionDeliveryStore(Protocol):
@@ -114,6 +137,50 @@ class VerifiedSnapshot:
         self.close()
 
 
+class _RememberedSnapshot(io.RawIOBase):
+    """A remembered snapshot's own descriptor, re-checked after every read.
+
+    R1-ART-15: every chunk is handed on only after an ``fstat`` taken after
+    it was read still shows the identity that was verified, so a write to the
+    file after it was opened ends the read instead of being sent.
+    """
+
+    def __init__(
+        self, descriptor: int, identity: _Identity, forget: Callable[[], None]
+    ) -> None:
+        super().__init__()
+        self._descriptor = descriptor
+        self._identity = identity
+        self._forget = forget
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        data = os.read(self._descriptor, len(buffer))
+        if _identity(os.fstat(self._descriptor)) != self._identity:
+            self._forget()
+            raise OSError("completion Artifact snapshot changed after verification")
+        buffer[: len(data)] = data
+        return len(data)
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        return os.lseek(self._descriptor, offset, whence)
+
+    def tell(self) -> int:
+        return os.lseek(self._descriptor, 0, os.SEEK_CUR)
+
+    def close(self) -> None:
+        if not self.closed:
+            try:
+                os.close(self._descriptor)
+            finally:
+                super().close()
+
+
 class CompletionDeliveryService:
     """Build exact-version manifests after verifying persisted snapshot bytes."""
 
@@ -135,6 +202,10 @@ class CompletionDeliveryService:
             raise ValueError("completion delivery needs a trusted snapshot root")
         # Created on the first large read, not here: most daemons never stage.
         self.staging_dir = Path(data_dir).expanduser() / EXACT_READ_STAGING_DIR
+        # R1-ART-15: large snapshots already verified, by the identity of the
+        # descriptor that was hashed; least recently used first.
+        self._remembered: OrderedDict[tuple[str, str, int], _Identity] = OrderedDict()
+        self._remembered_lock = threading.Lock()
 
     def build_manifest(
         self,
@@ -412,7 +483,10 @@ class CompletionDeliveryService:
         A larger one is copied, while it is hashed, into an unnamed temporary
         file under :attr:`staging_dir`, and comes back as that rewound
         ``stream`` -- so a large read never sits in memory, and the bytes sent
-        are the copy that was verified. Every refusal is a
+        are the copy that was verified. R1-ART-15: a large snapshot this
+        reader verified before and finds with the same descriptor identity
+        comes back as its own descriptor instead, re-checked after every read
+        (:class:`_RememberedSnapshot`). Every refusal is a
         :class:`DeliveryValidationError`; the staged copy is released on it.
         A failure on the daemon's side rather than the snapshot's -- staging,
         or no free descriptor -- is the :class:`ExactReadStagingError` one.
@@ -431,6 +505,20 @@ class CompletionDeliveryService:
             if before.st_size != expected_size:
                 raise DeliveryValidationError(
                     "completion Artifact size verification failed"
+                )
+            # R1-ART-15: a large snapshot this reader already verified, opened
+            # again with the very identity it had then, is served from this
+            # descriptor without hashing (and staging) the whole file again.
+            key = (str(path), expected_checksum, expected_size)
+            if expected_size > memory_limit and self._is_remembered(
+                key, _identity(before)
+            ):
+                reader = _RememberedSnapshot(
+                    descriptor, _identity(before), lambda: self._forget(key)
+                )
+                descriptor = None  # the reader owns it now
+                return VerifiedSnapshot(
+                    size=expected_size, sha256=expected_checksum, stream=reader
                 )
             chunks: list[bytes] = []
             if expected_size > memory_limit:
@@ -462,6 +550,7 @@ class CompletionDeliveryService:
                 ) from error
             verified = VerifiedSnapshot(size=size, sha256=checksum, stream=staged)
             staged = None  # the caller owns it now
+            self._remember(key, before)
             return verified
         except DeliveryValidationError:
             raise
@@ -485,6 +574,33 @@ class CompletionDeliveryService:
                     # regardless, and that second report must not replace the
                     # refusal already on its way out.
                     pass
+
+    def _is_remembered(self, key: tuple[str, str, int], identity: _Identity) -> bool:
+        with self._remembered_lock:
+            if self._remembered.get(key) != identity:
+                return False
+            self._remembered.move_to_end(key)
+            return True
+
+    def _remember(self, key: tuple[str, str, int], verified: os.stat_result) -> None:
+        """Remember a snapshot whose whole read just matched its version row.
+
+        ``verified`` is the descriptor's identity, unchanged across that read.
+        A snapshot changed less than ``_SETTLED_NS`` ago is not remembered: on
+        a coarse filesystem clock a write right after the read could share its
+        ctime, and the next read would not see it.
+        """
+        if time.time_ns() - verified.st_ctime_ns < _SETTLED_NS:
+            return
+        with self._remembered_lock:
+            self._remembered[key] = _identity(verified)
+            self._remembered.move_to_end(key)
+            while len(self._remembered) > _REMEMBERED_MAX:
+                self._remembered.popitem(last=False)
+
+    def _forget(self, key: tuple[str, str, int]) -> None:
+        with self._remembered_lock:
+            self._remembered.pop(key, None)
 
     @staticmethod
     def _staging_writer(staged: BinaryIO) -> Callable[[bytes], object]:

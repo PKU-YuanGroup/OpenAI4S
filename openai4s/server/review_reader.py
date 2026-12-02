@@ -370,11 +370,6 @@ class ReviewReader:
             return "hidden files are not readable by the Reviewer"
         return resolved
 
-    def _leaves_workspace(self, recorded: Path) -> bool:
-        if self.workspace is None:
-            return False
-        return leaves_workspace(recorded, self._workspace_given)
-
     def read_file(self, args: Mapping[str, Any]) -> dict[str, Any]:
         artifact_id = str(args.get("artifact_id") or "").strip()
         raw_path = str(args.get("path") or "").strip()
@@ -454,39 +449,16 @@ class ReviewReader:
         }
 
 
-def leaves_workspace(recorded: Path | str | None, workspace: Path | str | None) -> bool:
-    """A recorded Artifact path inside ``workspace`` that now resolves outside it.
-
-    R1-REV-2 / R1-REV-5: a Cell can replace a saved file, or a directory
-    above it, with a symlink; the Reviewer reads in the daemon, outside the
-    kernel sandbox, so it must not follow one out. ``O_NOFOLLOW`` guards only
-    the last component. A path outside the workspace is a version snapshot in
-    daemon storage, which no Cell writes, and is read as before. The one rule
-    both Reviewer readers (``read_file`` and the packet's excerpt) apply.
-    """
-
-    if not recorded or not workspace:
-        return False
-    given = Path(os.path.abspath(workspace))
-    try:
-        root = given.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return False
-    absolute = Path(os.path.abspath(recorded))
-    # A recorded path may use the caller's spelling rather than the resolved one.
-    if not (absolute.is_relative_to(root) or absolute.is_relative_to(given)):
-        return False
-    try:
-        resolved = absolute.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return False  # nothing there to read; the open says so
-    return not resolved.is_relative_to(root)
-
-
 def open_for_review(recorded: Path | str, workspace: Path | str | None) -> int | None:
     """A descriptor for reading ``recorded``; None when it leads out of ``workspace``.
 
-    R1-ART-14: both Reviewer readers checked ``leaves_workspace`` and then
+    R1-REV-2 / R1-REV-5: a Cell can replace a saved file, or a directory
+    above it, with a symlink; the Reviewer reads in the daemon, outside the
+    kernel sandbox, so it must not follow one out. This is the one rule both
+    Reviewer readers (``read_file`` and the packet's excerpt) apply.
+
+    R1-ART-14: both readers first checked whether the path resolved outside
+    the workspace (``leaves_workspace``, removed by R1-ART-21) and then
     opened the path again by name, so a Cell process still running could
     swap a folder above the file for a link in between. Now a path under the
     workspace is opened with every folder below the workspace held and no
@@ -550,7 +522,6 @@ __all__ = [
     "REVIEW_MAX_STEPS_ENV",
     "ReviewReader",
     "TOOL_SPECS",
-    "leaves_workspace",
     "open_for_review",
     "review_tool_budget",
 ]
