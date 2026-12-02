@@ -17,7 +17,7 @@ import sqlite3
 import uuid
 import zlib
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 # The restore refusal type, imported rather than duplicated: these three
 # raises are author-written refusals on the same restore transaction the
@@ -145,12 +145,23 @@ ARTIFACT_KIND_NAMES = tuple(name for name, _ext, _ct in ARTIFACT_KINDS) + ("othe
 #: H-28: how much of a PDF is read to tell a figure from a document.
 _PDF_SNIFF_BYTES = 4 * 1024 * 1024
 _PDF_PAGE = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
-_PDF_STREAM = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
-_PDF_TEXT = re.compile(rb"\bBT\b.*?(?:Tj|TJ|'|\")", re.DOTALL)
+#: R1-ART-2: the work is bounded. No pattern scans "from an opening to
+#: wherever the closing is": with many openings and no closing that rescanned
+#: the rest of the file once per opening (a 4 MB file took hours, holding the
+#: GIL). Streams and text objects are found by one search for the opening and
+#: one for the closing; only the first producer strings are read, each at most
+#: 256 bytes deep; and the stream bodies searched for text (raw and inflated
+#: together) stop at ``_PDF_SCAN_BUDGET`` bytes.
+_PDF_STREAM_OPEN = re.compile(rb"stream\r?\n")
+_PDF_STREAM_CLOSE = re.compile(rb"\r?\nendstream")
+_PDF_TEXT_OPEN = re.compile(rb"\bBT\b")
+_PDF_TEXT_SHOW = re.compile(rb"Tj|TJ|'|\"")
+_PDF_PRODUCER = re.compile(rb"/(?:Producer|Creator)\s*\(([^)]{0,256})")
+_PDF_PRODUCERS_READ = 16
+_PDF_SCAN_BUDGET = 4 * _PDF_SNIFF_BYTES
 #: Producers whose one-page PDF is a plot: its text is axis labels.
 _PDF_PLOTTER = re.compile(
-    rb"/(?:Producer|Creator)\s*\((?:[^)]*?)(?:matplotlib|\bR\b|ggplot|cairo|plotly"
-    rb"|kaleido|gnuplot|graphpad|prism|origin)",
+    rb"matplotlib|\bR\b|ggplot|cairo|plotly|kaleido|gnuplot|graphpad|prism|origin",
     re.IGNORECASE,
 )
 
@@ -183,14 +194,48 @@ def pdf_is_figure(path: str | Path) -> bool | None:
         return None
     if len(_PDF_PAGE.findall(head)) != 1:
         return False
-    if _PDF_PLOTTER.search(head):
-        return True
-    for match in _PDF_STREAM.finditer(head):
-        raw = match.group(1)
+    for count, producer in enumerate(_PDF_PRODUCER.finditer(head)):
+        if count >= _PDF_PRODUCERS_READ:
+            break
+        if _PDF_PLOTTER.search(producer.group(1)):
+            return True
+    budget = _PDF_SCAN_BUDGET
+    for raw in _pdf_streams(head):
         for body in (raw, _inflate(raw)):
-            if body and _PDF_TEXT.search(body):
+            budget -= len(body)
+            if budget < 0:
+                # No text within the budget: what a page with no text is.
+                return True
+            if body and _shows_text(body):
                 return False
     return True
+
+
+def _pdf_streams(head: bytes) -> Iterator[bytes]:
+    """Each ``stream ... endstream`` body, nearest closing first, in one pass."""
+
+    position = 0
+    while True:
+        opening = _PDF_STREAM_OPEN.search(head, position)
+        if opening is None:
+            return
+        closing = _PDF_STREAM_CLOSE.search(head, opening.end())
+        if closing is None:
+            return
+        yield head[opening.end() : closing.start()]
+        position = closing.end()
+
+
+def _shows_text(body: bytes) -> bool:
+    """Whether a text object (``BT``) is followed by a text-showing operator.
+
+    Any operator after a later ``BT`` is also after the first one, so the
+    first ``BT`` alone decides."""
+
+    opening = _PDF_TEXT_OPEN.search(body)
+    return (
+        opening is not None and _PDF_TEXT_SHOW.search(body, opening.end()) is not None
+    )
 
 
 def _inflate(raw: bytes) -> bytes:
