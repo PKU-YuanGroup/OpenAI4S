@@ -990,6 +990,14 @@ class _Host:
         """Non-blocking read of a backgrounded cell's accumulated stdout."""
         return self._call("exec_peek", [exec_id])
 
+    def exec_wait(self, exec_id: str, timeout: float = 600) -> dict:
+        """Block until a backgrounded cell ends or ``timeout`` seconds pass.
+
+        Returns its state and output tail; ``ended_by`` says why the wait
+        ended. Prefer the native ``exec_wait`` tool: this call holds the cell.
+        """
+        return self._call("exec_wait", [{"exec_id": exec_id, "timeout_s": timeout}])
+
     def exec_interrupt(self, exec_id: str) -> dict:
         """Stop a backgrounded cell (one-shot SIGINT; kernel stays alive)."""
         return self._call("exec_interrupt", [exec_id])

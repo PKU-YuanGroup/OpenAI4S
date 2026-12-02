@@ -1678,6 +1678,10 @@ class HostDispatcher:
         self.background_execution_lease: Callable[[], Any] | None = (
             self._artifact_writer_coordinator.background
         )
+        # H-84: the session's reason to end an ``exec_wait`` early ("stopped",
+        # "user_message"), or None. The Web session installs it; a CLI wait
+        # ends on the job, the timeout, or nothing else.
+        self.background_wait_interrupt: Callable[[], str | None] | None = None
         # optional replay recorder: if set, every host_call is taped.
         self.recorder: Any | None = None
         # remote-compute transport, built lazily on first compute_* call.
@@ -4666,6 +4670,50 @@ class HostDispatcher:
             from openai4s.storage.background_execs import project_receipt
 
             return project_receipt(row)
+
+    def _m_exec_wait(self, exec_id: str, timeout: Any = None) -> dict:
+        """H-84: wait for one background job without holding a kernel.
+
+        The wait ends early when the session's ``background_wait_interrupt``
+        hook gives a reason (the Web turn was stopped, or the user sent a
+        message). A job this process no longer holds answers from its receipt
+        at once: there is nothing live to wait on.
+        """
+        import math
+
+        from openai4s.kernel.background import (
+            DEFAULT_WAIT_S,
+            MAX_WAIT_S,
+            wait_report,
+        )
+
+        if timeout is None:
+            timeout = DEFAULT_WAIT_S
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or not 0 <= timeout <= MAX_WAIT_S
+        ):
+            return {
+                "error": (
+                    "exec_wait timeout must be a number of seconds between 0 "
+                    f"and {int(MAX_WAIT_S)}"
+                )
+            }
+        executor = self._bg()
+        try:
+            return executor.wait(
+                exec_id, float(timeout), should_end=self.background_wait_interrupt
+            )
+        except KeyError:
+            receipts = getattr(executor, "receipts", None)
+            row = receipts.get(str(exec_id)) if receipts is not None else None
+            if row is None:
+                raise
+            from openai4s.storage.background_execs import project_receipt
+
+            return wait_report(project_receipt(row), "not_live", 0.0)
 
     def _m_exec_interrupt(self, exec_id: str) -> dict:
         executor = self._bg()

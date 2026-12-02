@@ -30,6 +30,7 @@ from openai4s.tools.background import (
     ListBackgroundExecsTool,
     PeekBackgroundExecTool,
     SubmitBackgroundExecTool,
+    WaitBackgroundExecTool,
 )
 from openai4s.tools.base import Tool
 from openai4s.tools.capabilities import SearchCapabilitiesTool
@@ -191,6 +192,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     SubmitBackgroundExecTool,
     ListBackgroundExecsTool,
     PeekBackgroundExecTool,
+    WaitBackgroundExecTool,
     InterruptBackgroundExecTool,
     ListMCPServersTool,
     ListMCPToolsTool,

@@ -145,7 +145,7 @@ _ALIASES: dict[str, frozenset[str]] = {
         }
     ),
     "background": frozenset(
-        {"exec_background", "exec_list", "exec_peek", "exec_interrupt"}
+        {"exec_background", "exec_list", "exec_peek", "exec_wait", "exec_interrupt"}
     ),
     "mcp": frozenset(
         {

@@ -4192,6 +4192,30 @@ class SessionRunner:
         except Exception:  # noqa: BLE001 — unknown background state is occupied
             return [{"status": "running"}]
 
+    def _background_wait_interrupt(self, st: SessionState) -> str | None:
+        """Why an `exec_wait` in this session's turn should end now (H-84).
+
+        ``"stopped"`` once the turn is cancelled; ``"user_message"`` while a
+        message the user sent waits in this branch's queue (a held queue does
+        not count: nothing runs from it until the user acts). None otherwise.
+        """
+
+        if st.cancel.is_set():
+            return "stopped"
+        try:
+            snapshot = self.executions.snapshot(st.root_frame_id)
+        except Exception:  # noqa: BLE001 - an unreadable queue only waits
+            return None
+        branch_id = str(getattr(st, "branch_id", "") or "")
+        for item in snapshot.get("queue") or ():
+            owner = item.get("owner") or {}
+            if str(owner.get("kind") or "") != "agent" or item.get("held"):
+                continue
+            if item.get("branch_id") and str(item["branch_id"]) != branch_id:
+                continue
+            return "user_message"
+        return None
+
     def _background_active(self, st: SessionState) -> bool:
         return any(
             str(job.get("status") or "").lower() == "running"
@@ -6787,6 +6811,10 @@ class SessionRunner:
             st,
             st.trusted_capture.background(),
             self.hub.emitter(st.root_frame_id),
+        )
+        # H-84: a Stop or a new user message ends an `exec_wait` early.
+        dispatcher.background_wait_interrupt = lambda: self._background_wait_interrupt(
+            st
         )
         self._configure_background_kernel_factory(st, dispatcher)
         # Refresh per-turn model/delegation wiring without replacing the stable

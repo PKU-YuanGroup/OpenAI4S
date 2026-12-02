@@ -1619,6 +1619,27 @@
     }
   },
   {
+    "description": "Wait for one background job to finish instead of polling it with a sleep cell. No kernel is held while waiting. Returns when the job ends, when timeout_s passes (default 600, at most 3600), or early when the user sends a message or stops the turn; ended_by says which. The answer has the status, duration_s and the last lines of output (output_tail); exec_peek returns the full output.",
+    "name": "exec_wait",
+    "parameters": {
+      "properties": {
+        "exec_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "timeout_s": {
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "exec_id"
+      ]
+    }
+  },
+  {
     "description": "Interrupt one running background job by exact execution ID. A receipt with no live process returns interrupt_undelivered and does not claim the stop was delivered.",
     "name": "exec_interrupt",
     "parameters": {
