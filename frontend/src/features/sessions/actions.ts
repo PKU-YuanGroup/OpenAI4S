@@ -40,6 +40,7 @@ import { assignFolder, invalidateFolders, loadSessions, renderSessions } from ".
 import { fetchAllMessages, fetchRecentMessages } from "./messages";
 import { openShareDialog, shareNeedsSetup } from "./share";
 import { isPinned, pinsT, setPinned } from "./pins";
+import { subagentPageShown } from "./subagent";
 import {
   byteSize,
   downloadSessionArtifacts,
@@ -503,6 +504,19 @@ function reviewerModelMenu(anchor: Element, current?: string): void {
 
 export function sessionMenu(anchor: Element, fid: string): void {
   const frame = (sessions.value as SessionLike[]).find((x) => x.id === fid) || {};
+  // R1-UIC-1: a sub-agent's page is read-only (H-74). Every other entry
+  // renames, deletes, reviews, re-homes or re-runs the child it is about.
+  if (subagentPageShown(fid)) {
+    openMenu(anchor, [
+      { label: t("sessionMenu.exportMarkdown"), icon: "download", onClick: () => void exportSession(fid) },
+      {
+        label: t("sessionMenu.downloadArtifacts"),
+        icon: "files",
+        onClick: () => void downloadSessionArtifacts(fid, `${frame.name || frame.task_summary || "session"}-artifacts.zip`),
+      },
+    ]);
+    return;
+  }
   const items: MenuItem[] = [{ label: t("folder.menu.rename"), icon: "pencil", onClick: () => void renameFrame(fid) }];
   // G-37: pinned sessions sit in their own group at the top of the sidebar.
   const pinned = isPinned(fid);

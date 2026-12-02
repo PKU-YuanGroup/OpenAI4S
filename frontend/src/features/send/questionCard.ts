@@ -196,6 +196,10 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
   let showAll = false;
   let body: HTMLElement | null = null;
   let bodyPage = -1;
+  // R1-UIC-4: one send at a time. Skip, or Send on a repainted card, sent a
+  // second answer the daemon refuses (a live question) or that overwrote the
+  // first (Change answers); a failed send gives the buttons back.
+  let sending = false;
   const paint = (): void => {
     const keepScroll = body && bodyPage === draft.page ? body.scrollTop || 0 : 0;
     card.innerHTML = "";
@@ -283,36 +287,46 @@ export function questionForm(questions: Question[], submit: Submit, prior: Answe
     };
     body.appendChild(own);
     const nav = el("div", "q-nav");
+    const disable = (...buttons: HTMLElement[]): void => {
+      for (const button of buttons) button.setAttribute("disabled", "true");
+    };
     if (draft.page > 0) {
       const back = el("button", "outline-btn small", questionCopy("back"));
       back.setAttribute("type", "button");
       back.onclick = () => {
+        if (sending) return;
         draft.page -= 1;
         focusKey = "go";
         paint();
       };
+      if (sending) disable(back);
       nav.appendChild(back);
     }
     const skip = el("button", "outline-btn small", questionCopy("skip"));
     skip.setAttribute("type", "button");
     const last = draft.page === questions.length - 1;
-    const go = el("button", "approve-btn", questionCopy(last ? "send" : "next"));
+    const go = el("button", "approve-btn", questionCopy(sending ? "sending" : last ? "send" : "next"));
     go.setAttribute("type", "button");
+    if (sending) disable(skip, go);
     const advance = (): void => {
+      if (sending) return;
       if (!last) {
         draft.page += 1;
         focusKey = "opt-0";
         paint();
         return;
       }
-      go.setAttribute("disabled", "true");
+      sending = true;
+      disable(skip, go);
       go.textContent = questionCopy("sending");
       void submit(draftAnswers(questions, draft)).catch((error: unknown) => {
+        sending = false;
         hint(questionCopy("failed", apiErrorText(error)), true);
         paint();
       });
     };
     skip.onclick = () => {
+      if (sending) return;
       pick.agent = true;
       pick.choice = null;
       pick.text = "";

@@ -223,6 +223,36 @@ export function buildSubagentPage(page: SubagentPage): HTMLElement {
 
 let composerGuard: MutationObserver | null = null;
 
+/**
+ * R1-UIC-1: the composer row's other controls act on the open frame too --
+ * attach (uploads into it), session options (PATCHes its settings), voice
+ * input, the send menu and the model picker (re-pins its model). None of
+ * them is used on a child's page; nothing else disables them.
+ */
+const FRAME_CONTROLS = ["#attach-btn", "#session-options-btn", "#mic-btn", "#send-menu-btn", "#model-select"];
+
+/** True while `fid`'s read-only sub-agent page is the one shown. */
+export function subagentPageShown(fid: string | null | undefined): boolean {
+  return !!fid && fid === shownFor && fid === currentId.peek();
+}
+
+let dropGuard = false;
+
+/** A file dropped on the composer uploads into the open frame at once: not into a child. */
+function guardDrops(): void {
+  if (dropGuard || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  dropGuard = true;
+  const block = (event: Event): void => {
+    if (!subagentPageShown(shownFor)) return;
+    const target = event.target as Element | null;
+    if (!target || typeof target.closest !== "function" || !target.closest(".composer-wrap")) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  document.addEventListener("dragover", block, true);
+  document.addEventListener("drop", block, true);
+}
+
 function lockComposer(on: boolean): void {
   composerGuard?.disconnect();
   composerGuard = null;
@@ -235,11 +265,18 @@ function lockComposer(on: boolean): void {
   if (send) send.disabled = on;
   const title = $("#conv-title") as HTMLInputElement | null;
   if (title) title.readOnly = on;
+  const controls = FRAME_CONTROLS.map((selector) => $(selector) as HTMLButtonElement | null).filter(
+    (node): node is HTMLButtonElement => !!node,
+  );
+  for (const control of controls) control.disabled = on;
+  if (on) guardDrops();
   // The session open usually finishes after this page is up, and it
   // re-enables the composer (messages/open.ts) without changing `running`.
   // While the page is shown, put the lock back whenever that happens.
   if (!on || typeof MutationObserver === "undefined") return;
-  const targets = [composer, send].filter((node): node is HTMLTextAreaElement | HTMLButtonElement => !!node);
+  const targets = [composer, send, ...controls].filter(
+    (node): node is HTMLTextAreaElement | HTMLButtonElement => !!node,
+  );
   if (!targets.length) return;
   composerGuard = new MutationObserver(() => {
     if (!shownFor || shownFor !== currentId.peek()) return;
@@ -247,6 +284,7 @@ function lockComposer(on: boolean): void {
     if (composer && !composer.disabled) composer.disabled = true;
     if (composer && composer.placeholder !== placeholder) composer.placeholder = placeholder;
     if (send && !send.disabled) send.disabled = true;
+    for (const control of controls) if (!control.disabled) control.disabled = true;
   });
   for (const node of targets) composerGuard.observe(node, { attributes: true, attributeFilter: ["disabled", "placeholder"] });
 }
