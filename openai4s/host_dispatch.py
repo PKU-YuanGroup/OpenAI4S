@@ -1262,7 +1262,13 @@ def _step_end_view(
         return (
             # R2-6: the note first. A reader of a bounded copy of this (the
             # Reviewer) keeps it; after the rows it was the part cut off.
-            {"note": note, "source": src, "results": items},
+            # R1-REV-10: and whether this was only a page of the hits.
+            {
+                "note": note,
+                "source": src,
+                **({"more_results": True} if r.get("next_cursor") else {}),
+                "results": items,
+            },
             _plural(n, "result") + (f" · {src}" if src else ""),
             parts,
         )

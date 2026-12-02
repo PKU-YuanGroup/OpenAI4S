@@ -321,3 +321,44 @@ def test_fetch_an_imported_dataset_names_the_file_its_size_and_the_check():
         where=RETURNED,
     )
     assert "0 chars" not in step["summary"]
+
+
+# --- R1-REV-10: search ---------------------------------------------------------
+def test_science_search_says_how_many_and_that_more_exist():
+    records = [
+        {
+            "id": f"GSE{200000 + i}",
+            "title": LONG_TITLE,
+            "attributes": {"summary": PARAGRAPH * 3, "samples": 48 + i},
+        }
+        for i in range(25)
+    ]
+    result = {
+        "database": "geo",
+        "source": "NCBI GEO",
+        "query": "human cortex single cell",
+        "count": 25,
+        "results": records,
+        "next_cursor": "retstart=25",
+        "request_url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+    }
+    step = _reviewed(
+        "science_search",
+        {"database": "geo", "query": "human cortex single cell", "limit": 25},
+        result,
+    )
+    assert not _missing(step, "geo")
+    assert not _missing(step, "25 results", "more_results", where=RETURNED)
+
+
+def test_a_search_with_no_further_page_does_not_claim_more():
+    result = {
+        "database": "geo",
+        "source": "NCBI GEO",
+        "query": "q",
+        "count": 2,
+        "results": [{"id": "GSE1"}, {"id": "GSE2"}],
+        "next_cursor": None,
+    }
+    step = _reviewed("science_search", {"database": "geo", "query": "q"}, result)
+    assert _missing(step, "more_results") == ["more_results"]
