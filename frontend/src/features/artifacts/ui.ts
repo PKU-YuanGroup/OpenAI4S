@@ -62,14 +62,26 @@ function artIcon(a: ArtifactRow): string {
  * VIEW-3: a pinned tab read "pca.png · v-7331c85411a5". It says which kind of
  * version it shows -- pinned, or an earlier one once the file has moved on --
  * and keeps the id for the tooltip.
+ *
+ * H-95: the title then read "probe_out/… · Pinned version", cut off before
+ * the file's own name. The label is the file name alone; the path, the kind
+ * of version and its id are the tooltip, and `version` says which small icon
+ * marks the tab (a pin, or a clock for an earlier version).
  */
-export function dockTabLabel(a: ArtifactRow): { label: string; title: string } {
-  const name = String(a.filename || "artifact");
-  if (!a._exactVersion) return { label: name, title: name };
-  const kind = filesT(newerVersionThan(a) ? "viewer.tab.older" : "viewer.version.pinned");
+export function dockTabLabel(a: ArtifactRow): {
+  label: string;
+  title: string;
+  version: "pinned" | "older" | null;
+} {
+  const path = String(a.filename || "artifact");
+  const label = path.split(/[\\/]/).filter(Boolean).pop() || path;
+  if (!a._exactVersion) return { label, title: path, version: null };
+  const older = !!newerVersionThan(a);
+  const kind = filesT(older ? "viewer.tab.older" : "viewer.version.pinned");
   return {
-    label: name + " · " + kind,
-    title: filesT("viewer.tab.versionTip", name, String(a.version_id || "")),
+    label,
+    title: filesT("viewer.tab.versionTip", path + " · " + kind, String(a.version_id || "")),
+    version: older ? "older" : "pinned",
   };
 }
 
@@ -109,6 +121,13 @@ export function renderDockTabs(): void {
     const named = dockTabLabel(a);
     const tab = tabBtn("div", artIcon(a), named.label);
     tab.title = named.title + "\n" + filesT("tab.reorder.hint");
+    if (named.version) {
+      // H-95: which version the tab holds is a small icon, worded in the tooltip.
+      const mark = el("span", "t-ver t-ver-" + named.version);
+      mark.innerHTML = icon(named.version === "older" ? "clock" : "pin", 12);
+      mark.title = filesT(named.version === "older" ? "viewer.tab.older" : "viewer.version.pinned");
+      tab.appendChild(mark);
+    }
     if (activeTab.value === artifactTabKey(a)) tab.classList.add("active");
     const close = el("span", "t-close");
     close.innerHTML = icon("x", 14);

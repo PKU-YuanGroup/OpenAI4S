@@ -10,3 +10,11 @@
 .dock-tab.drop-after {
   box-shadow: inset -2px 0 0 var(--accent-fill, #cc785c);
 }
+
+/* H-95: a tab pinned to one version (or holding an earlier one) says so with
+   a small icon after the file name; the words are its tooltip. */
+.dock-tab .t-ver {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-400, #6c6a64);
+}

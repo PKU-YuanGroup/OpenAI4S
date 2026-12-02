@@ -187,9 +187,11 @@ describe("a tab pinned to one version", () => {
     const pinned: ArtifactRow = { id: "a-pca", filename: "pca.png", version_id: "v-7331c85411a5", _exactVersion: true };
     artifactsSignal.value = [{ id: "a-pca", filename: "pca.png", version_id: "v-7331c85411a5" }];
     const named = dockTabLabel(pinned);
-    expect(named.label).toBe("pca.png · " + filesT("viewer.version.pinned"));
+    // H-95: the label is the file name; the kind of version is an icon and the tooltip.
+    expect(named.label).toBe("pca.png");
+    expect(named.version).toBe("pinned");
     expect(named.label).not.toContain("v-7331c85411a5");
-    expect(named.title).toBe(filesT("viewer.tab.versionTip", "pca.png", "v-7331c85411a5"));
+    expect(named.title).toBe(filesT("viewer.tab.versionTip", "pca.png · " + filesT("viewer.version.pinned"), "v-7331c85411a5"));
     expect(named.title).toContain("v-7331c85411a5");
     expect(dockTabLabel({ id: "a-pca", filename: "pca.png", version_id: "v-7331c85411a5" }).label).toBe("pca.png");
   });
@@ -200,7 +202,9 @@ describe("a tab pinned to one version", () => {
     expect(newerVersionThan(pinned)).toBe("");
     syncArtifactVersion({ id: "a-pca", version_id: "v-5" });
     expect(newerVersionThan(pinned)).toBe("v-5");
-    expect(dockTabLabel(pinned).label).toBe("pca.png · " + filesT("viewer.tab.older"));
+    expect(dockTabLabel(pinned).label).toBe("pca.png");
+    expect(dockTabLabel(pinned).version).toBe("older");
+    expect(dockTabLabel(pinned).title).toContain(filesT("viewer.tab.older"));
     expect(newerVersionThan({ id: "a-pca", version_id: "v-5", _exactVersion: true })).toBe("");
     expect(newerVersionThan({ id: "a-pca", version_id: "v-5" })).toBe("");
   });

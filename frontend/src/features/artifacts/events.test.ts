@@ -84,7 +84,10 @@ describe("artifact_created side effects (app.js:5314-5346)", () => {
       const label = bar.children
         .map((tab) => tab.children.find((node) => node.className === "t-name")?.textContent)
         .find((text) => String(text).startsWith("pca.png"));
-      expect(label).toBe("pca.png · " + filesT("viewer.tab.older"));
+      // H-95: the tab names the file; the earlier version is its clock icon.
+      expect(label).toBe("pca.png");
+      const tab = bar.children.find((node) => node.children.some((child) => child.className === "t-name" && child.textContent === "pca.png"));
+      expect(tab?.children.some((child) => child.className === "t-ver t-ver-older")).toBe(true);
       expect(slot.children.map((node) => node.textContent)).toEqual([
         filesT("viewer.version.newer"),
         filesT("viewer.version.openLatest"),
