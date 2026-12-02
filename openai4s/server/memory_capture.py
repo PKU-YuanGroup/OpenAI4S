@@ -33,6 +33,14 @@ existing row, dismissed ones included. A merge into a still-proposed row
 records this session as evidence (and, from the model, the newer wording); a
 merge into a confirmed or dismissed row changes nothing.
 
+H-42: a profile is corroborated, not inferred once. A probe that only asked
+whether DESeq2, limma and Seurat were installed left "works in
+bioinformatics, habitually uses DESeq2, limma, Seurat". A claim about the
+person whose package or tool name the message mentions only in sentences that
+check, test or ask whether something is installed is dropped; and a ``user``
+(profile) claim is ``held`` -- not even proposed -- until a second, different
+session proposes it too, when it becomes ``pending``.
+
 Bounds, all of them enforced before the call is made:
 
 * memory on and the person's capture switch on (``memory_prefs``);
@@ -58,6 +66,7 @@ from openai4s import memory_prefs
 from openai4s.storage.memories import (
     DISMISSED,
     GLOBAL_SCOPE,
+    HELD,
     PENDING,
     REVIEW_STATUSES,
     MemoryLimitError,
@@ -104,6 +113,30 @@ MAX_EXISTING_CHARS = 200
 #: digits, case folded) are one memory, whatever the extractor answered.
 SIMILARITY_THRESHOLD = 0.8
 
+#: H-42: a ``user`` (profile) claim is held until this many different
+#: sessions have proposed it; only then is it put to the person.
+CORROBORATING_SESSIONS = 2
+
+#: H-42: a clause with one of these is a check, not a habit: a name that
+#: appears only in such clauses says nothing about what the person uses. A
+#: bare "install" is not one ("do not install packages" checks nothing).
+_PROBE_CUES = re.compile(
+    r"(?i)(?<![a-z])(check(s|ed|ing)?|test(s|ed|ing)?|verif(y|ies|ied|ying)|"
+    r"whether|installed|available|availability|probe[sd]?)(?![a-z])"
+    r"|是否|有没有|装没装|装了没|装了吗|检查|测试|验证|可用"
+)
+#: Clauses: sentence ends, semicolons and commas -- not the enumeration
+#: comma, so "检查 DESeq2、limma 是否安装" stays one clause.
+_SENTENCES = re.compile(r"[^.!?;,。！？；，\n]+")
+_NAMES = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*")
+#: Words a claim and a message share without naming anything.
+_COMMON = frozenset(
+    "a an and or of in on for to with by at as is are be it its this that "
+    "these those the user users person they them their he she his her i me "
+    "my we our you your use uses using used usually often always prefer "
+    "prefers works work s t d ll re ve m".split()
+)
+
 _SYSTEM = (
     "You maintain a research assistant's long-term memory about its user. "
     "Read the user's message and propose at most three preferences or facts "
@@ -120,7 +153,9 @@ _SYSTEM = (
     'project\'s aims, data, conventions, design decisions) or "fact" '
     "(something learned about this environment or data). And say whom it is "
     'about: "person" only for a statement about the person themselves, '
-    '"project" for everything else. Do NOT propose data values, file contents, '
+    '"project" for everything else. A tool, package or method the message '
+    "only checks, tests or asks whether it is installed is not something the "
+    "person habitually uses. Do NOT propose data values, file contents, "
     "paths, URLs, credentials, keys, passwords, or anyone's contact details. "
     "Write each as one short sentence in the message's language. When "
     "existing memories are listed (m1, m2, ...), compare each item with them: "
@@ -257,6 +292,28 @@ def closest(text: str, rows: list[dict]) -> dict | None:
     return best if score >= SIMILARITY_THRESHOLD else None
 
 
+def probe_only(text: str, source: str) -> bool:
+    """H-42: does ``text`` rest on a name the message only checked for?
+
+    True when one of the claim's Latin-script names (a package, tool or
+    language: ``DESeq2``, ``limma``, ``R``) appears in the message only in
+    clauses that check, test or ask whether something is installed.
+    """
+
+    sentences = [part for part in _SENTENCES.findall(source or "") if part.strip()]
+    for name in set(_NAMES.findall(text or "")):
+        folded = name.casefold()
+        if folded in _COMMON or (len(name) == 1 and not name.isupper()):
+            continue
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", re.IGNORECASE
+        )
+        hits = [part for part in sentences if pattern.search(part)]
+        if hits and all(_PROBE_CUES.search(part) for part in hits):
+            return True
+    return False
+
+
 def _clip(text: str) -> str:
     line = " ".join(str(text or "").split())
     if len(line) <= MAX_EXISTING_CHARS:
@@ -369,6 +426,12 @@ class MemoryAutoCapture:
         )
         # H-40: a one-off constraint of this task is not a standing preference.
         items = [item for item in candidates if item["lifetime"] == DURABLE]
+        # H-42: a package the message only checked for is not a habit.
+        items = [
+            item
+            for item in items
+            if not (item["scope"] == PERSON and probe_only(item["text"], source))
+        ]
         saved: list[dict] = []
         for item in items:
             if item["action"] == SKIP:
@@ -393,8 +456,9 @@ class MemoryAutoCapture:
                     block=item["category"],
                     project_id=scope,
                     source="auto",
-                    # H-40: proposed, not in effect until confirmed.
-                    status=PENDING,
+                    # H-40: proposed, not in effect until confirmed. H-42: a
+                    # profile claim is held until another session says it too.
+                    status=HELD if item["category"] == USER else PENDING,
                     evidence=[root_frame_id],
                 )
             except MemoryLimitError:
@@ -413,6 +477,9 @@ class MemoryAutoCapture:
         and, when the extractor chose the merge, the newer wording. A confirmed
         memory is the person's and a dismissed one was turned down -- neither
         is touched, and nothing new is proposed beside them.
+
+        H-42: a held profile claim that now has ``CORROBORATING_SESSIONS``
+        different sessions behind it moves to ``pending``.
         """
 
         if target.get("status") not in REVIEW_STATUSES:
@@ -421,10 +488,15 @@ class MemoryAutoCapture:
         content = wording if wording and wording != target.get("content") else None
         if root_frame_id in evidence and content is None:
             return None
+        sessions = list(dict.fromkeys([*evidence, root_frame_id]))
+        corroborated = (
+            target.get("status") == HELD and len(sessions) >= CORROBORATING_SESSIONS
+        )
         return store.memories.revise_proposal(
             target["memory_id"],
             content=content,
-            evidence=[*evidence, root_frame_id],
+            evidence=sessions,
+            status=PENDING if corroborated else None,
         )
 
     def _ask(self, source: str, llm_cfg: Any, root_frame_id: str) -> str:
@@ -465,6 +537,7 @@ __all__ = [
     "ACTIONS",
     "ADD",
     "CATEGORIES",
+    "CORROBORATING_SESSIONS",
     "DURABLE",
     "FACT",
     "LIFETIMES",
@@ -487,5 +560,6 @@ __all__ = [
     "closest",
     "extractor_input",
     "parse_candidates",
+    "probe_only",
     "similarity",
 ]

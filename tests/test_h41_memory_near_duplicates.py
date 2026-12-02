@@ -123,7 +123,7 @@ def test_what_the_model_calls_new_is_still_merged_when_it_is_a_near_duplicate(
         lambda content: [
             _item("The user prefers Chinese."),  # no action: an add
             _item("Prefers dark themed figures", action="add"),
-            _item("Works on zebrafish fin regeneration.", category="user"),
+            _item("Wants figure legends below the plot."),
         ]
     )
     service = MemoryAutoCapture(store=lambda: store, chat_call=model)
@@ -132,13 +132,13 @@ def test_what_the_model_calls_new_is_still_merged_when_it_is_a_near_duplicate(
     assert [row["content"] for row in saved] == [
         # The proposal gained a session; its wording stays.
         "User prefers Chinese.",
-        "Works on zebrafish fin regeneration.",
+        "Wants figure legends below the plot.",
     ]
     assert saved[0]["memory_id"] == proposed["memory_id"]
     assert saved[0]["sessions"] == 2
     assert sorted(row["content"] for row in _pending(store)) == [
         "User prefers Chinese.",
-        "Works on zebrafish fin regeneration.",
+        "Wants figure legends below the plot.",
     ]
     # The confirmed memory and the dismissed proposal are untouched.
     everything = {
