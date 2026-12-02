@@ -643,11 +643,19 @@ export function renderProvReview(
       producing_cell_id: producer?.producing_cell_id,
       status: cell.exit_status || cell.status,
     });
+    // R1-UIA-17: R2-8 binds a sub-agent's file to the Cell that delegated it;
+    // "produced by cell 1" read as if that Cell's own code wrote it.
+    const delegated = producer?.frame_kind === "delegate" && !!producer.frame_id;
+    const index = cell.cell_index != null ? cell.cell_index : "?";
     card.appendChild(
       el(
         "div",
         "prov-h",
-        job ? backgroundJobProducedBy(job) : t("prov.review.producedBy", cell.cell_index != null ? cell.cell_index : "?"),
+        job
+          ? backgroundJobProducedBy(job)
+          : delegated
+            ? provenanceT("delegatedBy", index)
+            : t("prov.review.producedBy", index),
       ),
     );
     card.appendChild(
@@ -675,7 +683,16 @@ export function renderProvReview(
     } else if (cellInputs.length) card.appendChild(provRow(provenanceT("inputs"), cellInputs));
     const link = recordedCodeLink(a, producer);
     if (link) card.appendChild(link);
-    if (producer?.frame_id) card.appendChild(el("div", "prov-meta", t("prov.review.producerFrame", producer.frame_kind || "unknown", producer.frame_id)));
+    if (producer?.frame_id)
+      card.appendChild(
+        el(
+          "div",
+          "prov-meta",
+          delegated
+            ? provenanceT("delegateFrame", publicText(producer.frame_id, 96))
+            : t("prov.review.producerFrame", producer.frame_kind || "unknown", producer.frame_id),
+        ),
+      );
 
   } else if (inputs.length) card.appendChild(provRow(provenanceT("inputs"), inputs));
   if (cell || inputs.length) body.appendChild(card);

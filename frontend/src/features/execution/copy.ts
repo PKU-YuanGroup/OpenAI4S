@@ -75,6 +75,9 @@ const COPY = {
     wrote: "Wrote:",
     wroteOpen: "Open {0}",
     wroteNotSaved: "{0} was not saved as an artifact",
+    // R1-UIA-17: a file a sub-agent wrote, bound to the Cell that delegated it (R2-8).
+    delegatedBy: "Written by a sub-agent (cell {0} delegated the work)",
+    delegateFrame: "Sub-agent record: {0}",
   },
   zh: {
     invalid: "响应未包含有效的溯源记录。",
@@ -145,6 +148,8 @@ const COPY = {
     wrote: "写出：",
     wroteOpen: "打开 {0}",
     wroteNotSaved: "{0} 没有保存为产物",
+    delegatedBy: "由子智能体写出（单元 {0} 委派了这项工作）",
+    delegateFrame: "子智能体记录：{0}",
   },
 };
 

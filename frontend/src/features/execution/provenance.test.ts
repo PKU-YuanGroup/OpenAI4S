@@ -423,3 +423,45 @@ describe("a file a background job wrote names the job, not a Cell (R1-UIA-10)", 
     expect(heads({ kernel_id: "python" }, cellProducer)[0]).toBe("produced by cell 2");
   });
 });
+
+// R1-UIA-17: R2-8 binds a sub-agent's file to the Cell that delegated it. The
+// lineage the lane daemon returned for SCN-DELEG's kid_out.csv: the parent's
+// delegating Cell, and a producer in the child frame.
+describe("a file a sub-agent wrote reads as the sub-agent's (R1-UIA-17)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("document", {
+      createElement: () => new Node(), getElementById: () => null, querySelectorAll: () => [],
+      documentElement: { lang: "", setAttribute: () => {} },
+    });
+  });
+  afterEach(async () => { await setLang("en"); });
+  const lineage = (frameKind: string) => ({
+    ...empty,
+    producer: { kind: "cell", frame_id: "f-d0e464639169", frame_kind: frameKind, producing_cell_id: "c-75ddfe73770f", cell_recorded: true },
+    interactions: [{ kind: "cell", cell_index: 1, kernel_id: "python", language: "python", exit_status: "ok", files_written: ["kid_out.csv", "sim.py"] }],
+  });
+  function texts(frameKind: string): { head: string; meta: string[] } {
+    const root = new Node();
+    renderProvReview(root as unknown as HTMLElement, { id: "a-ed7efeea3959", root_frame_id: "f-ee1f38a4ba31" }, lineage(frameKind));
+    const nodes = walk(root);
+    return {
+      head: nodes.find((n) => n.className === "prov-h")!.textContent,
+      meta: nodes.filter((n) => n.className === "prov-meta").map((n) => n.textContent),
+    };
+  }
+  it("says a sub-agent wrote it and names that sub-agent's record, in the UI language", async () => {
+    await setLang("en");
+    let seen = texts("delegate");
+    expect(seen.head).toBe("Written by a sub-agent (cell 1 delegated the work)");
+    expect(seen.meta).toContain("Sub-agent record: f-d0e464639169");
+    expect(seen.meta.join(" ")).not.toContain("delegate frame");
+    await setLang("zh");
+    seen = texts("delegate");
+    expect(seen.head).toBe("由子智能体写出（单元 1 委派了这项工作）");
+    expect(seen.meta).toContain("子智能体记录：f-d0e464639169");
+  });
+  it("a file the session's own Cell wrote still reads as that Cell's", async () => {
+    await setLang("en");
+    expect(texts("turn").head).toBe("produced by cell 1");
+  });
+});
