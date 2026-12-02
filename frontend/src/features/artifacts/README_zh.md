@@ -39,6 +39,8 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`files-view.ts`](files-view.ts) | Files 卡片及其排列：`artCard`、`paintCards`（先结果，再按组折叠 ART-4 的过程文件），以及 G-111 的 `paintSessionGroups`——项目范围下按列表顺序每个会话一个可折叠分组，组标题是会话名、文件数和最新文件的时间；读者的折叠选择在重绘后保留。G-112：`artRow` 是列表布局——每个文件一行（类型图标、名称、说明、类型和大小、时间），不读缩略图，保留卡片的 `.art` / `data-artifact-id` / `.a-name` 标识。卡片和行都可获得焦点，按 Enter 或空格打开。 |
 | [`files-view.css`](files-view.css) | 会话分组的标题（展开三角、名称、数量和时间）与组内网格；列表布局的带边框行（手机宽度下隐藏时间列）与网格/列表切换；手机宽度下不横向溢出。 |
 | [`files-view.test.ts`](files-view.test.ts) | 分组顺序与最新时间、每个会话一个默认展开且带名称和数量的分组、卡片不再逐张写“来自某会话”、过程文件按组折叠、折叠选择保留，以及 Files 面板只在项目范围下画分组。列表行（保留标识、不读缩略图、过程文件行折叠、项目范围下分组）、Enter/空格打开，以及存储被阻止时布局选择仍可用。 |
+| [`fold.ts`](fold.ts) | R1-UIB-13：列表在“+N 更多”之前显示多少个文件（`FOLD_FIRST`，12），以及会话文件区每点一次再加多少张卡片（`FOLD_PAGE`，48）；`foldItems` 按原顺序保留前几个以及每个被回答引用的文件，且不会只折叠一个；`citedArtifactIds` 从会话文件列表读取 H-26 的 `cited`。会话文件区、Notebook 的文件标签、执行日志的“写出”一行和溯源视图都用它。 |
+| [`fold.r1.test.ts`](fold.r1.test.ts) | R1-UIB-13：`foldItems` 表驱动用例；有 1,000 个结果的会话显示 12 个（星标和被引用的旧文件在前）和“+990 更多”，每点一次在它前面加 48 个，过程文件始终在它后面；被引用的结果超过 12 个时全部显示；13 个文件不折叠。 |
 | [`genome-coords.ts`](genome-coords.ts) | H-98：区间查看器按文件自己的坐标显示。解析器为了绘图统一转成从 0 开始的半开区间；`genomeCoordinates(format)` 把 VCF/GFF/GTF 换回从 1 开始的闭区间（单个位置只显示一个数），BED/bedGraph 保持从 0 开始的半开区间，并用界面语言写出坐标系。轨道标题、特征列表和每个特征的悬停提示都经它显示，列表表头注明坐标系。 |
 | [`genome-coords.css`](genome-coords.css) | 区间列表的表头行（H-98）。 |
 | [`genome-coords.h98.test.ts`](genome-coords.h98.test.ts) | H-98，经真实解析器：VCF 的 POS 12345 和 GFF3 的 1000–9000 在列表、悬停提示和轨道标题里都按文件原样显示（不是 12,344 / 999）；BED 的 999–9000 保持从 0 开始；摘要与列表表头写出坐标系；格式到坐标系的映射。基因组浏览器的加载器换成测试自己的（`setIgvLoader`）：立即失败，列表作为回退显示，不请求真实的 igv.js。 |
@@ -108,7 +110,7 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`types.ts`](types.ts) | Artifact DTO、页大小 50/100、TEXT_EXT / MOL_EXT。R1-UIB-11：`version_created_at`（会话列表）。R1-UIB-12：`ArtifactIndexPage.total`。 |
 | [`vector-twin.test.ts`](vector-twin.test.ts) | 只有带 PDF 副本的版本才显示 PDF 链接；下载的是该版本自己的副本，文件名取自图的文件名主干。 |
 | [`vector-twin.ts`](vector-twin.ts) | G-101：自动捕获的图的 PDF 矢量副本（版本列表里的 `vector_twin`，由 `/artifacts/versions/{id}/vector` 提供）在版本历史行和查看器标题栏（异步读取、按版本缓存）里显示为“PDF”下载链接（功能内文案）。 |
-| [`ui.ts`](ui.ts) | Files 网格、dock 标签、`openViewer`、深链；`renderViewer` 交给 islands 的 Viewer。提供 `version_id` 时绝不静默 latest。卡片显示按人能读懂的类型而非 MIME，被隐藏的文件显示「已隐藏」与「在列表中显示」（`unhideArtifact`，ART-12）。Files 标签出现过一次后就保留在标签栏里，打开很多文件时当前标签会滚动到可见处（ART-15）。H-95：文件标签只写文件名，路径和版本类型放在悬浮提示里，固定版本或历史版本用小图标表示（`dockTabLabel`）。R1-UIB-12：文件面板的数字显示 `filesPanelCounted`。 |
+| [`ui.ts`](ui.ts) | Files 网格、dock 标签、`openViewer`、深链；`renderViewer` 交给 islands 的 Viewer。提供 `version_id` 时绝不静默 latest。卡片显示按人能读懂的类型而非 MIME，被隐藏的文件显示「已隐藏」与「在列表中显示」（`unhideArtifact`，ART-12）。Files 标签出现过一次后就保留在标签栏里，打开很多文件时当前标签会滚动到可见处（ART-15）。H-95：文件标签只写文件名，路径和版本类型放在悬浮提示里，固定版本或历史版本用小图标表示（`dockTabLabel`）。R1-UIB-12：文件面板的数字显示 `filesPanelCounted`。R1-UIB-13：会话文件区先显示前 12 个结果（所有星标和被引用的都在内）和“+N 更多”，每点一次就地再加 48 张卡片；过程文件和输入文件同样折叠。 |
 | [`ui.h95.test.ts`](ui.h95.test.ts) | H-95：dock 标签只写文件名，路径放在悬浮提示里，固定版本用小图标表示，不再加“· 固定版本”后缀。 |
 | [`ui.test.ts`](ui.test.ts) | 深链 apply / `openViewer` 精确 pin / stale 不打开 latest。 |
 | [`editor.ts`](editor.ts) | 版本绑定草稿、有界 UTF-8 存储、校验读取与条件保存。UTF-8 BOM 不进入文本框，保存时放回文件最前（ART-13），在开头输入的字符不会跑到 BOM 前面。 |

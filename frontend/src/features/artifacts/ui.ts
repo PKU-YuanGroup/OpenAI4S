@@ -6,7 +6,8 @@ import { currentId, projects, sessions } from "../../stores/session";
 import { activeTab, dock, openTabs, provMode } from "../../stores/ui";
 import { api, apiErrorText, callWindow, el, icon, translate } from "./api";
 import { artifactTabKey, newerVersionThan } from "./cache";
-import { filesT } from "./copy";
+import { countText, filesT } from "./copy";
+import { FOLD_FIRST, FOLD_PAGE } from "./fold";
 import {
   parseArtifactDeepLink,
   rememberViewerVersion,
@@ -339,8 +340,29 @@ export function renderConversationArtifacts(): void {
     return tile;
   };
   const CAP = 6;
-  // H-26: results are never folded; only `working` (process files) is, behind
-  // its own "Working files · N" tile. H-27: the heading counts both.
+  // H-26: the results come first in their order (starred, cited, figures and
+  // reports); `working` (process files) folds behind its own "Working files
+  // · N" tile. H-27: the heading counts both. R1-UIB-13: past FOLD_FIRST
+  // results (never a starred or cited one) the rest fold behind "+N more",
+  // which adds FOLD_PAGE tiles in place per click.
+  const fold = (tiles: HTMLElement, rows: ArtifactRow[], first: number, slack: number, cls: string, label: (left: number, opened: boolean) => string, title?: string) => {
+    if (!rows.length) return;
+    let next = 0;
+    const more = el("div", cls);
+    if (title) more.title = title;
+    const count = el("div", "tile-more-n");
+    more.appendChild(count);
+    tiles.appendChild(more);
+    const page = (size: number) => {
+      const end = rows.length - next - size <= slack ? rows.length : next + size;
+      rows.slice(next, end).forEach((a) => tiles.insertBefore(mkTile(a), more));
+      next = end;
+      if (next >= rows.length) more.remove();
+      else count.textContent = label(rows.length - next, next > 0);
+    };
+    more.onclick = () => page(FOLD_PAGE);
+    page(first);
+  };
   const section = (cls: string, label: string, list: ArtifactRow[], title?: string, working: ArtifactRow[] = []) => {
     if (!list.length && !working.length) return;
     // ART-9: the strips sat at the end of the conversation as two rows of
@@ -358,29 +380,22 @@ export function renderConversationArtifacts(): void {
     const build = () => {
       if (built) return;
       built = true;
+      const moreText = (left: number) => translate("gen.more", countText(left));
       if (cls === "generated") {
-        list.forEach((a) => tiles.appendChild(mkTile(a)));
-        if (working.length) {
-          const fold = el("div", "tile tile-more tile-working");
-          fold.title = filesT("art.session.working.title");
-          fold.appendChild(el("div", "tile-more-n", filesT("art.session.working", working.length)));
-          fold.onclick = () => {
-            fold.remove();
-            working.forEach((a) => tiles.appendChild(mkTile(a)));
-          };
-          tiles.appendChild(fold);
-        }
-      } else if (list.length <= CAP) {
-        list.forEach((a) => tiles.appendChild(mkTile(a)));
+        // `list` is ordered starred, then cited, first: that prefix is never folded.
+        const pinned = list.filter((a) => (a.priority || 0) > 0 || a.cited === true).length;
+        fold(tiles, list, Math.max(FOLD_FIRST, pinned), 1, "tile tile-more", moreText);
+        fold(
+          tiles,
+          working,
+          0,
+          0,
+          "tile tile-more tile-working",
+          (left, opened) => (opened ? moreText(left) : filesT("art.session.working", countText(left))),
+          filesT("art.session.working.title"),
+        );
       } else {
-        list.slice(0, CAP - 1).forEach((a) => tiles.appendChild(mkTile(a)));
-        const more = el("div", "tile tile-more");
-        more.appendChild(el("div", "tile-more-n", translate("gen.more", list.length - (CAP - 1))));
-        more.onclick = () => {
-          more.remove();
-          list.slice(CAP - 1).forEach((a) => tiles.appendChild(mkTile(a)));
-        };
-        tiles.appendChild(more);
+        fold(tiles, list, CAP - 1, 1, "tile tile-more", moreText);
       }
     };
     g.ontoggle = () => {

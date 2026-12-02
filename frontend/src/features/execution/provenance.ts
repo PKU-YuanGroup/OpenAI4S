@@ -13,7 +13,8 @@ import { isReady } from "../../compat/stub";
 import { t } from "../../i18n/runtime";
 import { artifactMetadataCacheKey, artifactMetadataTarget, artifactMetadataUrl, artifactTabKey } from "../artifacts/cache";
 import { bytes } from "../artifacts/api";
-import { filesT } from "../artifacts/copy";
+import { countText, filesT } from "../artifacts/copy";
+import { foldItems } from "../artifacts/fold";
 import { addOpenTab, setActiveTab } from "../artifacts/ui";
 import { renderReviewTab, reviewTabLabel } from "../artifacts/review-tab";
 import { mountReproduction } from "../artifacts/repro-panel";
@@ -65,11 +66,27 @@ export async function loadLineage(a: ArtifactRow | null | undefined): Promise<Li
   return validateLineage(await api(artifactMetadataUrl(target, "lineage")), target);
 }
 
+/**
+ * A labelled row of file pills. R1-UIB-13: past FOLD_FIRST files the rest
+ * fold behind "+N more", which lists them in place (a Cell that wrote 1000
+ * files listed 1000 pills under "wrote").
+ */
 function provRow(label: string, files: string[]): HTMLElement {
   const d = el("div", "prov-row");
   d.appendChild(el("span", "prov-lbl", label));
   const box = el("div", "prov-files");
-  (files || []).forEach((f) => box.appendChild(el("span", "prov-pill", f)));
+  const all = files || [];
+  const { shown, hidden } = foldItems(all);
+  shown.forEach((f) => box.appendChild(el("span", "prov-pill", f)));
+  if (hidden) {
+    const more = el("button", "prov-pill prov-pill-more", t("gen.more", countText(hidden))) as HTMLButtonElement;
+    more.type = "button";
+    more.onclick = () => {
+      more.remove();
+      all.slice(shown.length).forEach((f) => box.appendChild(el("span", "prov-pill", f)));
+    };
+    box.appendChild(more);
+  }
   d.appendChild(box);
   return d;
 }
