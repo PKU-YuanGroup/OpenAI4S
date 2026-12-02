@@ -24,6 +24,8 @@ F-19 Customize 领域逻辑。Tab 状态机、定时器租约（unmount 清掉�
 | [`layout.ts`](layout.ts) | `os-layout` 密度。`setLayout` / `applyLayout`。 |
 | [`memory.ts`](memory.ts) | Memory 作用域 id 与名称。绝不发送字面 `"default"`。 每种类型都有名称和一句用途说明（`memoryBlockLabel`、`memoryBlockHint`）；`memoryAppliedText` 说明新会话会带上几条记忆，省略/继承/被取代的数量只在不为零时才写出（M-81）。 G-125：来源标签（`memorySourceLabel`）、搜索过滤（`filterMemories`）以及页面文案（`memoryPageT`：自动记忆、搜索、全部清空）。 |
 | [`memory-page.test.ts`](memory-page.test.ts) | G-125：每条记忆标出写入者（较早的行不标），搜索保留包含全部关键词（不分大小写）的行，“全部清空”的确认写明删除多少条且无法撤销。 |
+| [`memoryGroups.ts`](memoryGroups.ts) | H-47：记忆页的分组——先是“关于你”（全局层），然后是当前项目，再是其他存有或提出过记忆的项目，各带已保存条数（按搜索结果计）和待确认条数；页面默认打开哪一组；组内按类别排列；“移动”可选的目标与类别，以及 `POST /memory/{id}/move` 请求；逐条按各行自己的范围保留或不保留提议，一条失败不影响其余（H-40）。自带文案表（`memoryGroupsT`）。 |
+| [`memoryGroups.h47.test.ts`](memoryGroups.h47.test.ts) | H-47：分组的顺序、名称和计数（搜索只改计数，不改分组）、页面默认打开的组、按新增菜单顺序排列的类别、移动只发送变化的部分且按该行自己的范围、移动目标（团队成员没有“关于你”）、按各行范围发出的保留/不保留以及失败的报告，中英文都覆盖。 |
 | [`notebook-sync.ts`](notebook-sync.ts) | SYNC-27：守护进程级的 Notebook 手动单元开关。`announceNotebookSwitch` 立刻通知同一浏览器的其他窗口（BroadcastChannel）；`watchNotebookSwitch`（由 `bootCustomize` 启动）在窗口回到前台时重新读取开关，只有与当前 Notebook 显示不一致时才刷新它（`recheckNotebookSwitch`）。Notebook 模块按需加载。 |
 | [`notebook-sync.test.ts`](notebook-sync.test.ts) | 开关与 Notebook 显示不一致时会让它重新读取；一致或读取失败时什么都不变；变更会发给其他窗口。 |
 | [`permissions.ts`](permissions.ts) | 设置 → 权限 的文案（`permT`）：每个工具名一句说明（`toolDescription`），以及 `globalRulesSummary`——从规则本身读出全局规则的实际效果（读取 / 写入 / 联网 / 装包 / 后台命令 / 连接器 / 技能）。`groupRules` / `groupDecision` 把一个作用域的规则归入设置页的类别并说明每类的实际效果（PERM-3）；`installRule` 与服务端「装包每次询问」的判断一致（PERM-1）。 |
