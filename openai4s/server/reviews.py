@@ -17,7 +17,11 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, MutableMapping, Protocol
 
 from openai4s.endpoint_identity import normalize_endpoint
-from openai4s.server.review_reader import ReviewReader, review_tool_budget
+from openai4s.server.review_reader import (
+    ReviewReader,
+    leaves_workspace,
+    review_tool_budget,
+)
 from openai4s.server.review_refs import attach_refs
 from openai4s.storage.branch_projection import project_branch_records
 
@@ -628,7 +632,10 @@ class ReviewService:
                     (self.ports.artifact_excerpt or self.artifact_excerpt)(
                         artifact_with_path
                     )
+                    # R1-REV-5: a version without a snapshot is read at its
+                    # workspace path, where a Cell may have planted a link.
                     if len(changed) < 12
+                    and not leaves_workspace(resolved_path, _local_workspace(state))
                     else None
                 )
                 if excerpt:
