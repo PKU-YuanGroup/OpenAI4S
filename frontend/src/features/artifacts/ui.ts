@@ -16,7 +16,7 @@ import {
 import { labTabLabel, mountLab } from "../lab";
 import { computeTabLabel, mountCompute } from "../compute";
 import { fitDockForArtifact } from "../chrome/resizer";
-import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, sessionStripFiles, visibleArtifacts } from "./files-index";
+import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesPanelCount, filesReadFailed, sessionStripFiles, visibleArtifacts } from "./files-index";
 import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
 import { answerVersionNote, filesIndexError, filesIndexItems, filesView, viewerVersionState } from "./state";
@@ -459,7 +459,12 @@ function paintFilesGrid(): void {
   // The previous grid's cards are detached now: drop the tile reads no other
   // view still shows before painting their replacements.
   pruneThumbReads();
-  if (count) count.textContent = pending ? "…" : String(arts.length);
+  if (count) {
+    // H-27: every listed file, working files included; the parts are the tooltip.
+    const counted = filesPanelCount(arts);
+    count.textContent = pending ? "…" : String(counted.total);
+    count.title = pending || !arts.length ? "" : counted.title;
+  }
   paintVersionBanner(list);
   if (readFailed) paintReadError(list, arts.length > 0);
   const indexErr = filesListingIsCurrent() ? filesIndexError.value : null;
@@ -481,9 +486,8 @@ function paintFilesGrid(): void {
     return;
   }
   // ART-4: scratch scripts and logs are how the results were made. They stay
-  // one click away, folded under the results and out of their count.
-  const working = arts.filter(isProcessFile);
-  if (count && working.length) count.textContent = String(arts.length - working.length);
+  // one click away, folded under the results; H-27: the panel's count includes
+  // them, as the session's file area and the answer's total do.
   // G-111: the project listing is grouped by session.
   if (filesScope.value === "project") paintSessionGroups(list, arts, cardActions, filesView.value);
   else paintCards(list, arts, "frame", cardActions, filesView.value);

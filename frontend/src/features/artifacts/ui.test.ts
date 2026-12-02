@@ -291,7 +291,7 @@ it("a failed session read shows Retry instead of an empty grid (AUDIT A26)", asy
 });
 
 
-it("folds process files under the results and leaves them out of the count (ART-4)", async () => {
+it("folds process files under the results, and counts them as H-27 asks (ART-4)", async () => {
   const { currentId } = await import("../../stores/session");
   const { renderFilesGrid } = await import("./ui");
   const { loadArtifacts } = await import("./load");
@@ -326,7 +326,10 @@ it("folds process files under the results and leaves them out of the count (ART-
     const cards = (node: Node) => node.children.filter((child) => child.className === "art").map((card) => card.dataset.artifactId);
     // A person's own input is a file of theirs, not a process file.
     expect(cards(list).sort()).toEqual(["i", "r"]);
-    expect(count.textContent).toBe("2");
+    // H-27: the count is every listed file, the folded process file included,
+    // so it agrees with "This session's files"; the parts are its tooltip.
+    expect(count.textContent).toBe("3");
+    expect(count.title).toContain(filesT("files.count.working", 1));
     const group = list.children[list.children.length - 1]!;
     expect(group.className).toBe("files-process");
     expect(group.open).toBe(false);
