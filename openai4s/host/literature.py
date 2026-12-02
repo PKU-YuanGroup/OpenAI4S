@@ -231,6 +231,33 @@ def resolver_answer(fetch: Fetch, doi: str, timeout: float) -> dict:
     }
 
 
+def _with_card_line(row: dict) -> dict:
+    """``row`` with what the "Checking N DOIs" step card lists for it (H-68).
+
+    The card is the generic result list: a title, a link and one line. A DOI
+    nobody registered has no title, so it was a blank row -- the one row the
+    check exists to show. Each row now carries its doi.org link and a line
+    saying whether it is registered, so the card names the DOI either way.
+    """
+
+    doi = str(row.get("doi") or "")
+    registered = row.get("registered")
+    if registered is True:
+        bits = ["registered"]
+        bits += [
+            str(row[key]) for key in ("year", "journal", "first_author") if row.get(key)
+        ]
+        status = str(row.get("retraction") or "")
+        if status not in ("", "none", "unknown"):
+            bits.append(status.replace("_", " "))
+    elif registered is False:
+        bits = ["not registered", doi]
+    else:
+        bits = ["could not be checked", doi]
+    link = "https://doi.org/" + doi if normalize_doi(doi) is not None else ""
+    return {**row, "url": link, "snippet": " · ".join(bit for bit in bits if bit)}
+
+
 def _row_from_resolver(doi: str, answer: dict, crossref_error: str | None) -> dict:
     status = answer.get("status") or 0
     row: dict[str, Any] = {"doi": doi, "retraction": "unknown", "updates": []}
@@ -331,7 +358,7 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
         for index in indexes:
             rows[index] = dict(row)
 
-    results = [row for row in rows if row is not None]
+    results = [_with_card_line(row) for row in rows if row is not None]
     return {
         "results": results,
         "count": len(results),
