@@ -327,6 +327,14 @@ def _execution_section(
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             if value == value and value >= 0:
                 entry["wall_s"] = round(float(value), 2)
+        # R1-RUN-5: a background job's record says it is one, wherever the
+        # record is listed: its wall_s is the job's, not a Cell's wait.
+        job = cell.get("background_job")
+        if isinstance(job, dict):
+            entry["background_job"] = {
+                key: str(job.get(key) or "")[:120]
+                for key in ("job_id", "state", "ran_in")
+            }
         return entry
 
     truncated = False
@@ -586,9 +594,11 @@ def _bounded_packet(
 
     raw_tools = evidence.get("tool_evidence") or []
     tool_evidence = []
-    for step in raw_tools[-10:]:
-        if not isinstance(step, dict):
-            continue
+    # R1-RUN-5: the turn's background jobs (at most 8) are kept beside the
+    # last 10 steps, not crowded out by them.
+    steps = [s for s in raw_tools if isinstance(s, dict)]
+    jobs = [s for s in steps if s.get("kind") == "background_job"][-8:]
+    for step in [s for s in steps if s.get("kind") != "background_job"][-10:] + jobs:
         tool_evidence.append(
             {
                 "kind": clip(step.get("kind"), 80),
@@ -723,7 +733,15 @@ def _bounded_packet(
             "execution_index": [
                 {
                     key: entry[key]
-                    for key in ("cell", "cells", "count", "turn", "status", "wall_s")
+                    for key in (
+                        "cell",
+                        "cells",
+                        "count",
+                        "turn",
+                        "status",
+                        "wall_s",
+                        "background_job",
+                    )
                     if key in entry
                 }
                 for entry in execution_index[-400:]

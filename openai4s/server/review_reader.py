@@ -87,7 +87,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "description": (
             "List this session's code Cells, oldest first: index, turn "
             "('earlier' or 'this'), status, duration, first and last output line, "
-            "files written."
+            "files written; a background job's record is marked background_job."
         ),
         "input_schema": {
             "type": "object",
@@ -242,6 +242,9 @@ class ReviewReader:
             }
             if cell.get("wall_s") is not None:
                 entry["wall_s"] = cell.get("wall_s")
+            # R1-RUN-5: a background job's record is not a Cell's.
+            if isinstance(cell.get("background_job"), dict):
+                entry["background_job"] = dict(cell["background_job"])
             page.append(entry)
         end = offset + len(page)
         return {
@@ -278,6 +281,8 @@ class ReviewReader:
             result["note"] = (
                 f"{len(matches)} records share this index; the latest is shown"
             )
+        if isinstance(matches[-1].get("background_job"), dict):
+            result["background_job"] = dict(matches[-1]["background_job"])
         return result
 
     # --- Files -------------------------------------------------------------
