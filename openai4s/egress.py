@@ -85,9 +85,9 @@ EGRESS_GROUPS: list[dict] = [
         "domains": [
             "pubmed.ncbi.nlm.nih.gov",
             "pmc.ncbi.nlm.nih.gov",  # PubMed Central
-            # PubMed's E-utilities, which science_search and web_fetch_many
-            # call; also under NCBI / NIH, so it stays on with either category.
-            "eutils.ncbi.nlm.nih.gov",
+            # Not eutils.ncbi.nlm.nih.gov: E-utilities serves every NCBI
+            # database (ClinVar, Gene, SRA ...), not only PubMed, so it is an
+            # NCBI / NIH host and switching that category off stops it.
             "crossref.org",  # CrossRef (+ api.crossref.org)
             "openalex.org",  # OpenAlex (+ api.openalex.org)
             "europepmc.org",

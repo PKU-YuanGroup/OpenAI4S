@@ -329,11 +329,11 @@ def test_the_kernel_note_agrees(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-#  LIT's request: the literature category carries the hosts it calls
+#  LIT's request: what the literature category alone reaches
 # --------------------------------------------------------------------------- #
 
 
-def test_the_literature_category_alone_reaches_eutils_and_preprint_full_text(
+def test_the_literature_category_alone_reaches_preprint_full_text_not_eutils(
     monkeypatch,
 ):
     monkeypatch.setattr(
@@ -341,9 +341,11 @@ def test_the_literature_category_alone_reaches_eutils_and_preprint_full_text(
         "disabled_categories",
         lambda: frozenset(set(egress.EGRESS_CATEGORY_IDS) - {"literature"}),
     )
-    for host in ("eutils.ncbi.nlm.nih.gov", "www.biorxiv.org", "www.medrxiv.org"):
+    for host in ("pubmed.ncbi.nlm.nih.gov", "www.biorxiv.org", "www.medrxiv.org"):
         assert egress.domain_in_allowlist(host), host
-    for host in ("ftp.ncbi.nlm.nih.gov", "evilbiorxiv.org"):
+    # E-utilities also serves ClinVar, Gene and SRA: with NCBI / NIH switched
+    # off it must stay off, or that switch would not stop those queries.
+    for host in ("eutils.ncbi.nlm.nih.gov", "ftp.ncbi.nlm.nih.gov", "evilbiorxiv.org"):
         assert not egress.domain_in_allowlist(host), host
 
 

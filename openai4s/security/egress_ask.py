@@ -287,7 +287,7 @@ class EgressAsks:
                 try:
                     asker.start()
                 except RuntimeError:
-                    self._finish(
+                    self._settle(
                         key,
                         card,
                         AskOutcome(False, "refused", "the approval could not start"),
@@ -331,9 +331,9 @@ class EgressAsks:
                 outcome = AskOutcome(False, "refused", "the approval failed closed")
         except Exception:  # noqa: BLE001 - an approval that broke never allows
             outcome = AskOutcome(False, "refused", "the approval failed closed")
-        self._finish(key, card, outcome)
+        self._settle(key, card, outcome)
 
-    def _finish(self, key: tuple[str, str], card: _Card, outcome: AskOutcome) -> None:
+    def _settle(self, key: tuple[str, str], card: _Card, outcome: AskOutcome) -> None:
         with self._lock:
             if self._cards.get(key) is card:
                 del self._cards[key]

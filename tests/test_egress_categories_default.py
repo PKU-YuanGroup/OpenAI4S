@@ -138,15 +138,12 @@ def test_only_tools_whose_destination_the_agent_chooses_ask(default_mode):
 
 def test_a_category_switched_off_asks_and_back_on_does_not(default_mode):
     st = default_mode
-    url = "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE1"
+    url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
     egress.set_category_enabled(st, "ncbi", False)
-    assert egress.ask_host(url) == "www.ncbi.nlm.nih.gov"
-    # PubMed and its E-utilities are also literature hosts (H-63), still on.
+    # E-utilities serves every NCBI database, so it goes off with NCBI / NIH.
+    assert egress.ask_host(url) == "eutils.ncbi.nlm.nih.gov"
+    # PubMed is also a literature host, which is still on.
     assert egress.ask_host("https://pubmed.ncbi.nlm.nih.gov/1/") is None
-    assert (
-        egress.ask_host("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi")
-        is None
-    )
     assert {c["id"]: c["enabled"] for c in egress.category_state()}["ncbi"] is False
     egress.set_category_enabled(st, "ncbi", True)
     assert egress.ask_host(url) is None
