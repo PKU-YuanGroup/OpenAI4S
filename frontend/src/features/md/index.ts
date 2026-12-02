@@ -18,6 +18,7 @@ export { bindCodeCopy, copyCodeBlock } from "./copy";
 
 import { bindCodeCopy } from "./copy";
 import { renderMd } from "./render";
+import "./md.css";
 
 const hostWindow = (globalThis as unknown as { window?: Record<string, unknown> }).window;
 if (hostWindow) hostWindow.renderMd = renderMd;

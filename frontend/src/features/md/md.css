@@ -1,0 +1,12 @@
+/* Markdown pieces drawn the same in the conversation and the file viewer.
+   The base `.md` typography lives in webui/style.css. */
+
+/* H-37: a GFM task item. The read-only box sits where the bullet was. */
+.md li.md-task {
+  list-style: none;
+}
+.md li.md-task > .md-task-box {
+  margin: 0 0.4em 0 -1.35em;
+  vertical-align: -0.1em;
+  pointer-events: none;
+}

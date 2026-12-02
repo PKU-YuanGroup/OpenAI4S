@@ -319,6 +319,28 @@ type MdListCursor = { v: number };
  */
 const MAX_NESTING = 32;
 
+/** H-37: a GFM task item, `[ ]` / `[x]` opening the item's text. */
+const TASK_ITEM = /^\[([ xX])\](?:[ \t]+|$)/;
+
+/**
+ * One list item's content. A task item becomes a read-only checkbox before
+ * its text (GFM task lists); the box is `disabled`, so the rendered answer
+ * can never be mistaken for an editable checklist.
+ */
+function mdListItem(text: string, nested: string, options: MdRenderOptions): string {
+  const task = TASK_ITEM.exec(text);
+  if (!task) return "<li>" + mdInline(text, options) + nested + "</li>";
+  const checked = task[1] !== " ";
+  return (
+    '<li class="md-task"><input type="checkbox" class="md-task-box" disabled' +
+    (checked ? " checked" : "") +
+    "> " +
+    mdInline(text.slice(task[0].length), options) +
+    nested +
+    "</li>"
+  );
+}
+
 function mdBuildList(
   items: MdListItem[],
   cur: MdListCursor,
@@ -340,7 +362,7 @@ function mdBuildList(
     let nested = "";
     const next = items[cur.v];
     if (next && next.indent > indent && nests) nested = mdBuildList(items, cur, depth + 1, options);
-    html += "<li>" + mdInline(text, options) + nested + "</li>";
+    html += mdListItem(text, nested, options);
   }
   return html + "</" + (ordered ? "ol" : "ul") + ">";
 }
