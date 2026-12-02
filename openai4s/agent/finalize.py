@@ -238,6 +238,20 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "it here; a generated Word/PowerPoint/PDF names its generator."
             ),
         },
+        "project_facts": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1, "maxLength": 200},
+            "maxItems": 5,
+            "description": (
+                "What a later session in this project should know so it does "
+                "not find it out again, one short sentence each: what the data "
+                "is (files, layout, units), design decisions taken and why, and "
+                "this environment's pitfalls (a missing package, a blocked "
+                "site, the export route that works). Saved as this project's "
+                "memories; the user can undo each. [] when there is nothing "
+                "worth keeping. Never results, data values or credentials."
+            ),
+        },
         "findings": {
             "type": "array",
             "items": _TEXT_ITEM,

@@ -142,6 +142,7 @@ from openai4s.server import (
     onboarding_routes,
     orchestration_routes,
     package_runtime,
+    project_facts,
     project_folder_routes,
     project_history_routes,
     project_listing,
@@ -13007,6 +13008,19 @@ class SessionRunner:
                 self.titles.regenerate_after_turn(
                     root_frame_id, lambda: self._llm_cfg(st)
                 )
+                # H-46: the completion's `project_facts`, kept as the
+                # project's memories (each an undoable `memory` step), before
+                # the capture below compares against what is known.
+                self._best_effort(
+                    "project_facts",
+                    lambda: project_facts.save(
+                        self.store,
+                        root_frame_id,
+                        st.last_engine_completion
+                        or getattr(st.dispatcher, "last_output", None),
+                        on_step=getattr(st.dispatcher, "on_step", None),
+                    ),
+                )
                 # G-125: at most one metered call that keeps durable
                 # preferences from the user's message (background, bounded).
                 # H-48: only what a person typed; never a harness prompt.
@@ -13636,7 +13650,10 @@ class SessionRunner:
                 finalize_plan=finalize_plan,
                 cancelled=st.cancel.is_set,
                 tool_catalog=tool_catalog,
-                wrapup_check=wrapup.check,
+                # H-46: and the project facts worth keeping, asked with it.
+                wrapup_check=project_facts.ProjectFactsWrapup(
+                    store=self.store, pipeline=wrapup
+                ).check,
                 rl_context_sink=lambda state: setattr(
                     st,
                     "active_rl_context",

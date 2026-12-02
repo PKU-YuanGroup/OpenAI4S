@@ -35,7 +35,11 @@ PROMPT_GUIDANCE = (
     "each. When a saved memory proves wrong or out of date (a reviewer or the "
     "user says so, or this task shows it), fix it with the `memory_update` "
     "tool or drop it with `memory_forget`, using the id `memory_search` "
-    "returns; the user sees each change and can undo it. Never store secrets, "
+    "returns; the user sees each change and can undo it. When you finish a "
+    "task, list in the completion's `project_facts` what a later session in "
+    "this project should know (what the data is, design decisions taken, "
+    "this environment's pitfalls); they are saved as this project's "
+    "memories. Never store secrets, "
     "credentials, file contents or data values, and do not save details that "
     "only matter for the current task."
 )
@@ -330,7 +334,9 @@ def remember(
     existing = [
         row
         for row in store.memories.candidates(list(dict.fromkeys([scope, GLOBAL_SCOPE])))
-        if row.get("status") == CONFIRMED
+        # H-46: a fact a completion names is not saved beside anything already
+        # known in any state -- proposed, or turned down -- as capture does.
+        if by == BY_COMPLETION or row.get("status") == CONFIRMED
     ]
     same = closest(text, existing)
     if same is not None:
