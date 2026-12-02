@@ -581,6 +581,9 @@ def test_a_download_streams_through_the_optional_requests_transport(
             return _RequestsResponse()
 
     monkeypatch.setitem(sys.modules, "requests", _Requests())
+    # R1-NET-4: a hop the SSRF guard checked goes through the pinned stdlib
+    # branch; `requests` carries a request only where no guard pin applies.
+    monkeypatch.setattr(webtools, "_guard_url", lambda _url: None)
     monkeypatch.setattr(
         webtools,
         "_read_capped",
@@ -645,6 +648,8 @@ def test_requests_http_error_preserves_the_previous_file(monkeypatch, tmp_path):
             return _ErrorResponse()
 
     monkeypatch.setitem(sys.modules, "requests", _Requests())
+    # R1-NET-4: the requests transport runs only where no guard pin applies.
+    monkeypatch.setattr(webtools, "_guard_url", lambda _url: None)
     destination = tmp_path / "checkpoint.zip"
     destination.write_bytes(b"previous-good-checkpoint")
 

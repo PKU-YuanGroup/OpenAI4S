@@ -62,7 +62,12 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from openai4s.security.egress_ask import AskOutcome, EgressAsks, EgressContext
+from openai4s.security.egress_ask import (
+    AskOutcome,
+    EgressAsks,
+    EgressContext,
+    root_frame,
+)
 
 _LOG = logging.getLogger("openai4s.egress_proxy")
 
@@ -1376,6 +1381,28 @@ def proxy_environment(lease: ProxyLease | None) -> dict[str, str]:
     return egress_proxy_variables(lease.url)
 
 
+def cell_approvals_in_effect() -> list[dict[str, Any]]:
+    """R1-NET-5: approvals given once on a Cell's card that its Cell, still
+    running, can use (``host``, ``root_frame_id``, ``cell_id``)."""
+
+    proxy = _SHARED
+    if proxy is None:
+        return []
+    with proxy._lock:
+        leases = list(proxy._leases.values())
+    running: set[tuple[str, str]] = set()
+    for lease in leases:
+        context = lease.context()
+        if context is None or not context.cell_id:
+            continue
+        running.add((root_frame(context.store, context.frame_id), context.cell_id))
+    return [
+        {"host": host, "root_frame_id": root, "cell_id": cell}
+        for root, host, cell in proxy.asks.cell_approvals()
+        if (root, cell) in running
+    ]
+
+
 def reachable_summary() -> dict[str, Any]:
     """What a Cell may reach through the proxy right now (for the prompt/UI)."""
 
@@ -1487,6 +1514,7 @@ __all__ = [
     "parse_authority",
     "policy_decision",
     "proxy_environment",
+    "cell_approvals_in_effect",
     "reachable_summary",
     "resolve_decision",
     "shared_proxy",

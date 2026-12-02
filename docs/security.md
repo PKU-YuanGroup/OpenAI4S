@@ -156,7 +156,7 @@ inside the sandbox.
 | **`dlopen` audit hook** | `OPENAI4S_SAFETY_AUDIT_HOOK` (on) | `sys.addaudithook` refuses `ctypes.dlopen` of a `.so` from an agent-writable path |
 | **Biosecurity screener** | `OPENAI4S_BIOSECURITY` (on) | trajectory screener (ALLOW / ESCALATE / BLOCK) on biosecurity-relevant content |
 | **Injection detector** | `OPENAI4S_INJECTION_SCAN` (on) | annotates tool-returned content (web / PDF / MCP) so the model treats it as **data, not instructions** |
-| **Egress allowlist** | `OPENAI4S_EGRESS`, else the Settings → Network switch (`egress_mode` setting, read per request; default `ask`) | `ask` (G-87): the agent's `web_fetch` / `web_download` to a host outside the categories switched on in Settings → Network raises the domain approval card, and an unattended run is refused naming the host and the setting; loopback never asks, nothing is hard-blocked for the Host tools, and Cell admission is unchanged. A Cell's own HTTP(S) through the egress proxy is held to the same lists (G-76): in `ask` a request to another host waits on the same domain card, one per host per session, and an unattended run is refused at once (H-62); in `allowlist` it gets a 403 naming `request_network_access` instead of a card. `allowlist`: application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
+| **Egress allowlist** | `OPENAI4S_EGRESS`, else the Settings → Network switch (`egress_mode` setting, read per request; default `ask`) | `ask` (G-87): the agent's `web_fetch` / `web_download` to a host outside the categories switched on in Settings → Network raises the domain approval card, and an unattended run is refused naming the host and the setting; every redirect hop the Host follows is decided the same way, so a listed host's 302 to an unlisted one raises a card naming that host before it is reached, and is not followed unless approved (R1-NET-3; `verify_dois` / `web_fetch_many` by DOI never ask and refuse such a hop); loopback never asks, nothing is hard-blocked for the Host tools, and Cell admission is unchanged. A Cell's own HTTP(S) through the egress proxy is held to the same lists (G-76): in `ask` a request to another host waits on the same domain card, one per host per session, and an unattended run is refused at once (H-62); in `allowlist` it gets a 403 naming `request_network_access` instead of a card. `allowlist`: application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
 | **Fake-IP DNS bridge** | `OPENAI4S_ALLOW_FAKE_IP_DNS` (`off`) | accepts RFC 2544 `198.18.0.0/15` proxy answers only for a hostname in the built-in/user-approved egress catalog; IP literals and every other private/metadata range remain blocked |
 | **Remote-compute confinement** | `OPENAI4S_COMPUTE_CONFINEMENT` (`auto`) | the provider helper runs inside a real OS boundary — Seatbelt on macOS, bubblewrap on Linux — that puts the user's home out of reach — a `tmpfs` over it on Linux; on macOS a denial of `file-read-data` *and* `file-read-xattr`, since an xattr on macOS routinely holds the file's own bytes and `getxattr` was serving what `open` refused — confines writes to the job's stage directory, and (macOS) denies the keychain services, because the credential is read *by securityd* and no file rule covers that. `available()` proves it by establishing a boundary and probing it from inside, with the interpreter the helper runs under, not by `which`; the helper re-checks from inside before reading a credential and exits 71 without acting if it does not hold. **The network is deliberately not isolated** (`network_isolated: false`) — calling a provider's REST API is the helper's whole job, so outbound egress is a separate capability and is not enabled. `enforce` refuses `byoc:*` ops only where no boundary can be established: no `bwrap`/`sandbox-exec` on `PATH`, a host that fails the self-test (e.g. unprivileged user namespaces disabled, or an interpreter under `$HOME` that cannot start inside the boundary), or a platform with no backend — and it refuses on *every* op, not just submit. `auto` degrades visibly in those same cases; `off` skips the wrapping entirely (see [`docs/compute.md`](compute.md)) |
 | **Secret store** | `OPENAI4S_SECRET_STORE` (`auto`) | credentials behind an opaque reference in the system keychain (after a real round-trip self-test) or the process environment; `auto` **fails closed** when neither is available. Plaintext is reachable only by asking for it by name, and no obfuscated-file fallback exists |
@@ -177,7 +177,14 @@ team mode (where only an administrator changes the Network page) skip without
 asking, and the answer never passes through the model.
 
 `web_fetch` rejects loopback and private-network targets by default to reduce
-SSRF risk. `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
+SSRF risk. The check resolves each hop's host once and the request dials the
+addresses it checked (R1-NET-4), so a resolver whose second answer is
+loopback gets no second lookup; HTTPS still verifies the certificate against
+the host name, a name that did not resolve at check time is checked again
+when it is dialled, and through a proxy the proxy resolves the name. A
+guarded hop therefore always takes the standard-library transport, and the
+optional `requests` one only carries a request the guard does not check.
+`OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
 override (useful for testing a service on `127.0.0.1`); it does not weaken the
 kernel OS sandbox or authorize arbitrary worker networking.
 
@@ -473,7 +480,13 @@ percent-escape, `@` or non-ASCII look-alike is refused before matching), and it
 must match the allowlist by the catalog's rule (suffix with the boundary dot,
 exact for the managed exact entries); an IP literal passes only an exact grant.
 Mode, categories and grants are read per request, so a switch on the Network
-page or an approval applies at the next request. Anything refused gets a 403
+page or an approval applies at the next request. Every grant in effect is
+listed by the route the Network page reads (`GET /network/settings`,
+`grants`): process-wide `request_network_access` grants with the session they
+came from, saved allow rules for that tool, and a running Cell's "once"
+approvals, each with its scope. A process-wide grant is revoked with
+`DELETE /network/grants/{host}` (an administrator's in team mode), and the next
+request, from the Host tools or this proxy, asks again (R1-NET-5). Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
 failed tunnel) and body say why and, where asking can help, to call
 `request_network_access`. In `allowlist` mode a host outside the lists is
@@ -500,11 +513,16 @@ connection is refused without a second card. An approval is kept as wide as it
 was given (R1-NET-1): "once" covers the Cell that asked, whose other
 connections to that host need no second card, and the next Cell asks again; a
 wider scope is the standing rule in Settings → Permissions, consulted on every
-ask, so removing it takes effect at once. A timeout, a stopped turn or an
-unattended refusal is not remembered, and the answer never widens the
+ask, so removing it takes effect at once. A timeout or a stopped turn is not
+remembered, and the answer never widens the
 process-wide allowlist (`request_network_access` still does that, and is
 checked first). An unattended run is refused at once under
 `OPENAI4S_UNATTENDED_APPROVAL` (default `deny`), exactly as for `web_fetch`.
+That refusal is kept for the Cell that asked, as "once" is (R1-NET-6): a
+client that retries is refused from memory, so a Cell leaves one durable
+`permission_requests` row per host however many requests it makes, while the
+Cell's `[Network]` line still names the host and counts every refusal; the
+next Cell asks again.
 Nothing is asked about a loopback name, a non-public IP literal, a request made
 while no Cell runs, or while a declared `host_only` Skill is bound: those are
 refused at once. The host is not looked up until it is approved, so a held

@@ -20,8 +20,10 @@ import collections
 import contextlib
 import contextvars
 import errno
+import functools
 import hashlib
 import html as _html
+import http.client
 import ipaddress
 import json
 import os
@@ -108,20 +110,15 @@ def _fake_ip_host_allowed(host: str) -> bool:
     return egress.domain_in_allowlist(host)
 
 
-def _host_is_private(host: str) -> bool:
-    """True if `host` resolves to a loopback / private / link-local (incl. cloud
-    metadata 169.254.169.254) / reserved address — anything an agent-controlled
-    URL should not be able to reach (SSRF guard)."""
-    if not host:
-        return False
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (socket.gaierror, UnicodeError):
-        return False  # let the request itself fail normally
+def _public_addresses(host: str, infos: Sequence[Any]) -> tuple[str, ...] | None:
+    """The addresses in ``infos`` (a ``getaddrinfo`` answer for ``host``), or
+    ``None`` when any of them is one an agent-controlled URL must not reach."""
     fake_ip_host: bool | None = None
+    addresses: list[str] = []
     for info in infos:
+        raw = str(info[4][0])
         try:
-            addr = ipaddress.ip_address(info[4][0])
+            addr = ipaddress.ip_address(raw)
         except ValueError:
             continue
         if (
@@ -136,9 +133,42 @@ def _host_is_private(host: str) -> bool:
                 if fake_ip_host is None:
                     fake_ip_host = _fake_ip_host_allowed(host)
                 if fake_ip_host:
+                    addresses.append(raw)
                     continue
-            return True
-    return False
+            return None
+        addresses.append(raw)
+    return tuple(dict.fromkeys(addresses))
+
+
+def _resolve_checked(host: str) -> tuple[bool, tuple[str, ...]]:
+    """``(private, addresses)`` for one lookup of ``host``.
+
+    ``addresses`` are the answers that were checked (R1-NET-4: the ones a
+    guarded request then dials); empty when the name did not resolve.
+    """
+    if not host:
+        return False, ()
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError):
+        return False, ()  # let the request itself fail normally
+    addresses = _public_addresses(host, infos)
+    return addresses is None, addresses or ()
+
+
+def _host_is_private(host: str) -> bool:
+    """True if `host` resolves to a loopback / private / link-local (incl. cloud
+    metadata 169.254.169.254) / reserved address — anything an agent-controlled
+    URL should not be able to reach (SSRF guard)."""
+    return _resolve_checked(host)[0]
+
+
+def _ssrf_refusal(host: str) -> SSRFBlocked:
+    return SSRFBlocked(
+        f"refusing to fetch a private/loopback/metadata address: {host!r} "
+        "(the Windows launcher auto-detects trusted Fake-IP DNS; set "
+        "OPENAI4S_ALLOW_PRIVATE_FETCH=1 only for a trusted local target)"
+    )
 
 
 def guard_url(url: str) -> None:
@@ -150,23 +180,119 @@ def guard_url(url: str) -> None:
     boundary is what `test_backend_import_contract` refuses, and rightly — a
     guard two subsystems depend on is surface, not an internal.
     """
-    return _guard_url(url)
+    _guard_url(url)
+    return None
 
 
-def _guard_url(url: str) -> None:
+def _guard_url(url: str) -> tuple[str, ...] | None:
+    """Refuse a private target; return the addresses that were checked.
+
+    R1-NET-4: the answer is what a guarded request then dials (`_pin_for`),
+    so a second lookup cannot hand the client a different address. ``None``
+    when the guard is opted out; ``()`` when the name did not resolve, in
+    which case the connection checks it again when it dials.
+    """
     if os.environ.get("OPENAI4S_ALLOW_PRIVATE_FETCH", "") in ("1", "true", "yes"):
-        return  # explicit opt-in (e.g. fetching a local model endpoint)
+        return None  # explicit opt-in (e.g. fetching a local model endpoint)
     # Percent-decoded, because both clients that actually connect decode the
     # authority first: `urllib.request.Request._parse` does `unquote(self.host)`
     # and `requests` normalizes the same way. Guarding the encoded spelling
     # guards a host nobody dials -- `http://169%2e254%2e169%2e254/` yields a
     # `gaierror` here (fail-open) and the metadata address in the client.
     host = urllib.parse.unquote(urllib.parse.urlparse(url).hostname or "")
-    if _host_is_private(host):
-        raise SSRFBlocked(
-            f"refusing to fetch a private/loopback/metadata address: {host!r} "
-            "(the Windows launcher auto-detects trusted Fake-IP DNS; set "
-            "OPENAI4S_ALLOW_PRIVATE_FETCH=1 only for a trusted local target)"
+    private, addresses = _resolve_checked(host)
+    if private:
+        raise _ssrf_refusal(host)
+    return addresses
+
+
+#: R1-NET-4: (host name, checked addresses) for one guarded hop.
+_Pin = tuple[str, tuple[str, ...]]
+
+
+def _pin_for(url: str, checked: tuple[str, ...] | None) -> _Pin | None:
+    """The pin a guarded hop to ``url`` connects with (``None``: no guard ran)."""
+    if checked is None:
+        return None
+    host = urllib.parse.unquote(urllib.parse.urlparse(url).hostname or "")
+    return (host.lower(), tuple(checked))
+
+
+def _dial_pinned(
+    pin: _Pin, tunnel: Any, address: tuple, *args: Any, **kwargs: Any
+) -> socket.socket:
+    """Dial ``address`` at the addresses the guard checked for its host.
+
+    Through a proxy (another host, or a CONNECT tunnel) the proxy resolves
+    the name, so nothing is pinned. A name that did not resolve when it was
+    checked is resolved and checked here, once, and that answer is dialled.
+    """
+    host, port = str(address[0]), address[1]
+    if tunnel or host.lower() != pin[0]:
+        return socket.create_connection(address, *args, **kwargs)
+    addresses = pin[1]
+    if not addresses:
+        found = _public_addresses(
+            host, socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        )
+        if found is None:
+            raise _ssrf_refusal(host)
+        addresses = found
+    error: OSError | None = None
+    for ip in addresses:
+        try:
+            return socket.create_connection((ip, port), *args, **kwargs)
+        except OSError as exc:
+            error = exc
+    raise error or OSError(f"no address to connect to for {host!r}")
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """An HTTP connection that dials the addresses the SSRF guard checked."""
+
+    def __init__(self, *args: Any, pin: _Pin, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._pin = pin
+        self._create_connection = self._dial  # type: ignore[assignment]
+
+    def _dial(self, address: tuple, *args: Any, **kwargs: Any) -> socket.socket:
+        return _dial_pinned(self._pin, self._tunnel_host, address, *args, **kwargs)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """The HTTPS form: the pinned address is dialled, and TLS still gets the
+    original host name for SNI and certificate verification."""
+
+    def __init__(self, *args: Any, pin: _Pin, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._pin = pin
+        self._create_connection = self._dial  # type: ignore[assignment]
+
+    def _dial(self, address: tuple, *args: Any, **kwargs: Any) -> socket.socket:
+        return _dial_pinned(self._pin, self._tunnel_host, address, *args, **kwargs)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, pin: _Pin) -> None:
+        super().__init__()
+        self._pin = pin
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(
+            functools.partial(_PinnedHTTPConnection, pin=self._pin), req
+        )
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pin: _Pin) -> None:
+        super().__init__(context=tls_trust.https_context())
+        self._pin = pin
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(
+            functools.partial(_PinnedHTTPSConnection, pin=self._pin),
+            req,
+            context=self._context,
         )
 
 
@@ -398,6 +524,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+#: R1-NET-4: the pin of the guarded request being opened (see `_pinned`).
+_PIN: contextvars.ContextVar[_Pin | None] = contextvars.ContextVar(
+    "openai4s_fetch_pin", default=None
+)
+
+
+@contextlib.contextmanager
+def _pinned(pin: _Pin | None) -> Iterator[None]:
+    """Open requests in this block at ``pin``'s checked addresses."""
+    token = _PIN.set(pin)
+    try:
+        yield
+    finally:
+        _PIN.reset(token)
+
+
 def _no_redirect_opener() -> urllib.request.OpenerDirector:
     """Build the opener per call rather than once at import.
 
@@ -406,8 +548,16 @@ def _no_redirect_opener() -> urllib.request.OpenerDirector:
     an HTTP request, and an opener created at import time cannot be replaced by
     a test that patches `urllib.request.build_opener` -- which is exactly how
     `web_probe`'s own test drives this code.
+
+    R1-NET-4: inside `_pinned(pin)` (a pin from `_guard_url`) the connection
+    dials the addresses that were checked instead of resolving the name again.
     """
-    return urllib.request.build_opener(_NoRedirect, tls_trust.https_handler())
+    pin = _PIN.get()
+    if pin is None:
+        return urllib.request.build_opener(_NoRedirect, tls_trust.https_handler())
+    return urllib.request.build_opener(
+        _NoRedirect, _PinnedHTTPHandler(pin), _PinnedHTTPSHandler(pin)
+    )
 
 
 def _would_go_out(url: str) -> bool:
@@ -539,14 +689,26 @@ def _open_guarded_response(
     cur = url
     from openai4s import egress
 
+    # R1-NET-3: a redirect hop is decided by the rule the first request was
+    # (under `ask`, the same card); the first host was decided by the caller.
+    decided = {egress.domain_of(url)}
+    redirected = False
     # The one 429 retry is not a redirect and does not spend a hop.
     retried = False
     hops = 0
     while hops <= _max_redirects:
-        egress.check_url(cur)
-        _guard_url(cur)
+        if redirected:
+            # Asked here, after the redirect's own response is closed.
+            egress.check_redirect_hop(cur, decided)
+            redirected = False
+        else:
+            egress.check_url(cur)
+        pin = _pin_for(cur, _guard_url(cur))
         _throttle.wait(cur)
-        if requests is not None:
+        # R1-NET-4: `requests` resolves the name again on its own, so a hop
+        # the guard checked goes through the stdlib branch, which dials the
+        # checked address.
+        if requests is not None and pin is None:
             response = requests.request(
                 method,
                 with_contact(cur, _contact),
@@ -559,6 +721,7 @@ def _open_guarded_response(
                 if response.is_redirect and response.headers.get("Location"):
                     cur = urllib.parse.urljoin(cur, response.headers["Location"])
                     hops += 1
+                    redirected = True
                     continue
                 status_code = int(response.status_code)
                 wait = _retry_after_429(status_code, response.headers, retried)
@@ -583,13 +746,17 @@ def _open_guarded_response(
         try:
             # NOT `urlopen`. The stdlib opener follows redirects internally, so
             # every hop would not pass through the guards above.
-            response = _no_redirect_opener().open(req, timeout=timeout)  # noqa: S310
+            with _pinned(pin):
+                response = _no_redirect_opener().open(
+                    req, timeout=timeout
+                )  # noqa: S310
         except urllib.error.HTTPError as error:
             location = (error.headers or {}).get("Location") if error.headers else None
             if error.code in _REDIRECT_CODES and location:
                 error.close()
                 cur = urllib.parse.urljoin(cur, location)
                 hops += 1
+                redirected = True
                 continue
             wait = _retry_after_429(error.code, error.headers, retried)
             if wait is not None:
@@ -971,15 +1138,15 @@ def web_probe(
     from openai4s import egress
 
     egress.check_url(url)
-    _guard_url(url)
+    pin = _pin_for(url, _guard_url(url))
 
     hdrs = {"User-Agent": user_agent or _UA, "Accept": "*/*"}
 
     request = urllib.request.Request(url, headers=hdrs, method="HEAD")
+    with _pinned(pin):
+        opener = _no_redirect_opener()
     try:
-        with _no_redirect_opener().open(
-            request, timeout=timeout
-        ) as response:  # noqa: S310
+        with opener.open(request, timeout=timeout) as response:  # noqa: S310
             status = int(getattr(response, "status", 0) or 200)
             location = response.headers.get("Location") or ""
     except urllib.error.HTTPError as error:
@@ -1150,14 +1317,16 @@ def _post_json(url: str, body: dict, *, headers: dict, timeout: float) -> bytes:
     from openai4s import egress
 
     egress.check_url(url)
-    _guard_url(url)
+    pin = _pin_for(url, _guard_url(url))
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json", **headers},
     )
-    with _no_redirect_opener().open(req, timeout=timeout) as resp:  # noqa: S310
+    with _pinned(pin):
+        opener = _no_redirect_opener()
+    with opener.open(req, timeout=timeout) as resp:  # noqa: S310
         return _read_capped(resp, MAX_FETCH_BYTES)
 
 

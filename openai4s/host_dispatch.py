@@ -3009,6 +3009,8 @@ class HostDispatcher:
                 }
                 ok = False
                 return result
+            # R1-NET-3: how a redirect hop of this call that would ask is decided.
+            redirect_decider: Callable[[str], None] | None = None
             if requires_approval:
                 # A refusal no approval can change is answered before anyone
                 # is asked. A loaded Skill's network manifest refused the
@@ -3119,6 +3121,25 @@ class HostDispatcher:
                         }
                         ok = False
                         return result
+                if method in _egress.ASK_TOOLS:
+                    # R1-NET-3: a redirect to a host outside the categories
+                    # raises the same card, naming that host, before it is
+                    # reached; refused (unattended included) it is not followed.
+                    def redirect_decider(host: str) -> None:
+                        hop_gate = permission_broker.gate(
+                            **{
+                                **gate_arguments,
+                                "method": "request_network_access",
+                                "target": host,
+                            }
+                        )
+                        if not hop_gate.get("allow", False):
+                            raise _egress.EgressBlocked(
+                                f"Permission denied: the request was redirected "
+                                f"to {host!r}, which was not followed. "
+                                + _egress.ask_refusal(host, hop_gate.get("message"))
+                            )
+
                 gate = permission_broker.gate(**gate_arguments)
                 # Keep an alias approval when the main gate decided by rule.
                 permission_decision_id = (
@@ -3136,7 +3157,12 @@ class HostDispatcher:
             rl_handle = self._rl_call_begin(method, args)
             # H-60: a request in this call that would carry the contact e-mail,
             # with none saved, asks this session's user once (provide / skip).
-            with network_prefs.contact_prompt_bound(self._contact_email_prompt):
+            from openai4s import egress as _hop_egress
+
+            with (
+                network_prefs.contact_prompt_bound(self._contact_email_prompt),
+                _hop_egress.redirect_hops_decided_by(redirect_decider),
+            ):
                 result = handler(*args)
             if method in NATIVE_ARTIFACT_RECEIPT_METHODS:
                 result = self._commit_or_queue_artifact_receipt(result)
@@ -3844,7 +3870,19 @@ class HostDispatcher:
                 "error": "request_network_access: a 'domain' (e.g. "
                 "'example.org') is required"
             }
-        egress.grant_domain(domain)
+        try:
+            root = self.store.resolve_frame_scope(self.frame_id).get("root_frame_id")
+        except Exception:  # noqa: BLE001 - the origin is a label, never a gate
+            root = None
+        # R1-NET-5: where the grant came from, for Settings -> Network.
+        egress.grant_domain(
+            domain,
+            origin={
+                "source": "request_network_access",
+                "frame_id": self.frame_id,
+                "root_frame_id": root or self.frame_id,
+            },
+        )
         return {
             "ok": True,
             "domain": domain,

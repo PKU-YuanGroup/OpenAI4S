@@ -481,6 +481,16 @@ class PermissionRuleRepository:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def rules_for_tool(self, tool: str) -> list[dict]:
+        """Every rule for ``tool`` in any scope (R1-NET-5: network grants)."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM permission_rules WHERE tool=? "
+                "ORDER BY scope, scope_id, updated_at",
+                (tool,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_for_frame(
         self,
         *,

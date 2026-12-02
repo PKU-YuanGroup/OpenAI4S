@@ -4907,6 +4907,9 @@ class Store:
     def get_permission_rules(self, *, scope: str, scope_id: str = "") -> list[dict]:
         return self._permissions.get_rules(scope=scope, scope_id=scope_id)
 
+    def get_permission_rules_for_tool(self, tool: str) -> list[dict]:
+        return self._permissions.rules_for_tool(tool)
+
     def list_permission_rules_for_frame(
         self, *, root_frame_id: str | None = None, project_id: str | None = None
     ) -> dict:
