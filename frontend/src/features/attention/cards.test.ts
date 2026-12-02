@@ -20,6 +20,7 @@ const KIND_STATE: Record<AttentionSourceKind, string> = {
   recovery: "failed",
   blocked: "view_only",
   compute: "unknown",
+  failed: "failed",
 };
 
 const KIND_HINT: Record<AttentionSourceKind, string> = {
@@ -30,6 +31,7 @@ const KIND_HINT: Record<AttentionSourceKind, string> = {
   recovery: "restore",
   blocked: "inspect",
   compute: "inspect",
+  failed: "open",
 };
 
 const KIND_SEVERITY: Record<AttentionSourceKind, string> = {
@@ -40,6 +42,7 @@ const KIND_SEVERITY: Record<AttentionSourceKind, string> = {
   recovery: "high",
   blocked: "medium",
   compute: "high",
+  failed: "high",
 };
 
 function fixture(kind: AttentionSourceKind, extra: Record<string, unknown> = {}) {
@@ -72,8 +75,8 @@ describe("M-02 six-kind state → card mapping", () => {
       projects: [{ project_id: "proj-1", name: "Attention Lab" }],
       now: NOW,
     });
-    expect(cards).toHaveLength(7);
-    expect(new Set(cards.map((c) => c.sourceKind)).size).toBe(7);
+    expect(cards).toHaveLength(8);
+    expect(new Set(cards.map((c) => c.sourceKind)).size).toBe(8);
     expect(cards.map((c) => c.sourceKind).sort()).toEqual([...SOURCE_KINDS].sort());
   });
 
@@ -120,7 +123,7 @@ describe("M-02 six-kind state → card mapping", () => {
       state: "succeeded",
     };
     const cards = cardsFromItems([...SIX, idle, completed], { now: NOW });
-    expect(cards).toHaveLength(7);
+    expect(cards).toHaveLength(8);
     expect(cards.every((c) => (SOURCE_KINDS as readonly string[]).includes(c.sourceKind))).toBe(
       true,
     );
@@ -195,6 +198,8 @@ describe("Needs attention lists decisions only", () => {
       "approval",
       "blocked",
       "compute",
+      // H-88: an ended session not opened since stays on the board.
+      "failed",
       "question",
       "recovery",
     ]);

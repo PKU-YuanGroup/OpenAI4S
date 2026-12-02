@@ -1,6 +1,7 @@
 import { api } from "../sessions/api";
 import { cardsFromItems, needsDecision, parseAttentionPage } from "./parse";
 import { readPollFlags, shouldFetchAttention } from "./poll";
+import { seenSettled } from "./seen";
 import {
   attentionCards,
   attentionError,
@@ -29,6 +30,9 @@ export async function refreshAttention(): Promise<void> {
   attentionReq.value = mine;
   attentionLoading.value = true;
   try {
+    // H-88: a session just opened or left is marked seen before the board
+    // is read, so its ended-session card does not flash back.
+    await seenSettled();
     const page = await fetchAttentionPage();
     if (mine !== attentionReq.value) return;
     if (!shouldFetchAttention(readPollFlags())) return;

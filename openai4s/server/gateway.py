@@ -152,6 +152,7 @@ from openai4s.server import (
     session_activity,
     session_memory,
     session_pin_routes,
+    session_seen_routes,
     side_question_routes,
     signin_codes,
     skill_import_routes,
@@ -18513,6 +18514,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # G-37: the caller's pinned sessions (top of the sidebar).
             if session_pin_routes.handle(self, method, sub, store):
+                return
+            # H-88/H-89: the caller has this session open (the home board's
+            # ended-session cards clear on it). Behind the frame scope guard.
+            if session_seen_routes.handle(self, method, sub, q, runner):
                 return
             # A session's model options and their instance defaults (G-44).
             if model_options_routes.handle(self, method, sub, runner, store):

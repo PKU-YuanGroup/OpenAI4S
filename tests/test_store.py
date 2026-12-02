@@ -88,6 +88,9 @@ def test_frames_row_columns_and_runtime_env_roundtrip(tmp_path):
         "model_profile_revision",
         "created_at",
         "updated_at",
+        # H-88 (migration 51): when the last turn ended; NULL until a
+        # terminal status is written, and never backfilled.
+        "ended_at",
     }
     # a brand-new frame has no pinned runtime env yet
     assert row["runtime_env"] is None

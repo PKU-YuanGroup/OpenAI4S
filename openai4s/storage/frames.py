@@ -21,6 +21,7 @@ from openai4s.execution.dependencies import (
 )
 from openai4s.storage.deletion import SessionDeletionRepository
 from openai4s.storage.like import like_contains
+from openai4s.storage.session_seen import TERMINAL_STATUSES
 
 #: Content search (EXP-2): how many of each table's newest rows one query may
 #: scan, and the snippet it cuts around a match.
@@ -447,6 +448,10 @@ class FrameRepository:
         if not fields:
             return
         fields["updated_at"] = self._clock_ms()
+        if fields.get("status") in TERMINAL_STATUSES and "ended_at" not in fields:
+            # H-88/H-89: when the turn ended, whoever ended it, so "ended and
+            # not looked at since" is a comparison with the person's seen mark.
+            fields["ended_at"] = fields["updated_at"]
         columns = ", ".join(f"{key}=?" for key in fields)
         self._execute(
             f"UPDATE frames SET {columns} WHERE frame_id=?",

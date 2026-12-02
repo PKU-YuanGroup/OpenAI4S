@@ -21,6 +21,7 @@ from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
 from openai4s.server.memory_capture import MemoryAutoCapture
+from openai4s.storage.migrations import SCHEMA_VERSION
 from openai4s.store import get_store
 
 MESSAGE = (
@@ -205,7 +206,7 @@ def test_a_v46_database_keeps_every_memory_in_effect(tmp_path):
 
     upgraded = get_store(db)
     try:
-        assert upgraded.schema_state()["version"] == 47
+        assert upgraded.schema_state()["version"] == SCHEMA_VERSION
         row = upgraded._conn.execute(
             "SELECT status, evidence FROM memories WHERE memory_id=?",
             (kept["memory_id"],),

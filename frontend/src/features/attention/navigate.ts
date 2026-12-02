@@ -106,6 +106,9 @@ export async function applyNavigation(nav: AttentionNavigation): Promise<void> {
   } else {
     await binds.openConversation(nav.frameId, nav.projectId);
   }
+  // H-88: an ended session's card opens the conversation, where the failure
+  // or the stop is, and no pane.
+  if (nav.dock === "conversation") return;
   if (nav.dock === "security") {
     // "Approve" means the approval card, which is in the conversation. The
     // timeline pane it used to open squeezed the chat to a narrow column

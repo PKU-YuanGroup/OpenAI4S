@@ -98,7 +98,13 @@ export function actionLabelFor(hint: string): string {
   return labeled !== key ? labeled : raw;
 }
 
-export function kindLabelFor(kind: AttentionSourceKind): string {
+/** The card's status word. An ended session's says how it ended (H-88). */
+export function kindLabelFor(kind: AttentionSourceKind, state = ""): string {
+  if (kind === "failed") {
+    const key = "attention.kind.failed." + state;
+    const label = attentionT(key);
+    return label !== key ? label : attentionT("attention.kind.failed.failed");
+  }
   return attentionT("attention.kind." + kind);
 }
 
@@ -202,7 +208,7 @@ export function cardFromItem(
     updatedLabel: agoFromMs(item.updated_at, ctx.now),
     actionHint: item.action_hint,
     actionLabel: actionLabelFor(item.action_hint),
-    kindLabel: kindLabelFor(item.source_kind),
+    kindLabel: kindLabelFor(item.source_kind, item.state),
     stuckLabel: stuckLine(
       stepLabel(item.source_kind, item.state, item.step),
       waitedFor(item.updated_at, ctx.now),

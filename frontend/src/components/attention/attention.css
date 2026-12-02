@@ -138,8 +138,14 @@
 }
 
 .attn-card[data-kind="recovery"] .attn-kind::before,
-.attn-card[data-kind="blocked"] .attn-kind::before {
+.attn-card[data-kind="blocked"] .attn-kind::before,
+.attn-card[data-kind="failed"] .attn-kind::before {
   background: var(--danger, #c64545);
+}
+
+/* H-88: a Stop is the person's own act, not a fault. */
+.attn-card[data-kind="failed"][data-state="stopped"] .attn-kind::before {
+  background: var(--amber, #e8a55a);
 }
 
 .attn-card .attn-dot {

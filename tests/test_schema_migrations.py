@@ -189,6 +189,9 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # H-40: memories gain a review status (existing rows confirmed) and
         # the sessions that proposed an automatic capture.
         "memory_review_state",
+        # H-88/H-89: per-person seen marks and the nullable `frames.ended_at`.
+        # Additive; ended_at is not backfilled (old sessions are not unread).
+        "session_seen_marks",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0
@@ -218,12 +221,11 @@ def test_v45_database_gets_repl_admissions_and_keeps_its_rows(tmp_path):
     upgraded = get_store(db)
     try:
         state = upgraded.schema_state()
-        # H-40 added migration 47 on top; 46 still ran first.
-        assert state["version"] == SCHEMA_VERSION == 47
-        assert [row["name"] for row in state["applied"]][-2:] == [
-            "repl_admissions",
-            "memory_review_state",
-        ]
+        # Later migrations (H-40's 47, H-88's 51) run on top; 46 still ran
+        # first.
+        assert state["version"] == SCHEMA_VERSION
+        names = [row["name"] for row in state["applied"]]
+        assert names.index("repl_admissions") < names.index("memory_review_state")
         objects = {
             (row[0], row[1])
             for row in upgraded._conn.execute(

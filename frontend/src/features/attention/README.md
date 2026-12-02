@@ -8,7 +8,7 @@ M-02 Dashboard "needs attention" stream. Cards come from `GET /api/v1/attention`
 
 | File | Responsibility |
 | --- | --- |
-| [`api.ts`](api.ts) | `GET /attention` page fetch; drops late responses when the page is hidden. Keeps only the cards `needsDecision` accepts. |
+| [`api.ts`](api.ts) | `GET /attention` page fetch; drops late responses when the page is hidden. Keeps only the cards `needsDecision` accepts. Waits for seen marks in flight first (H-88). |
 | [`boot.ts`](boot.ts) | Mounts `#dash-attention`; its reads ride the dashboard's 4s poll (`onDashPoll` in `sessions/dashboard.ts`), so they start, stop and pause with it; a language switch reads the page again (card labels are built at read time). |
 | [`boot.test.ts`](boot.test.ts) | A language switch, and only a switch, reads the attention page again; the reads ride the dashboard's poll. |
 | [`cards.test.ts`](cards.test.ts) | Six-kind fixture → one card each; idle/completed → 0; mutation route names. Needs attention keeps decisions only; relative time follows the UI language. |
@@ -19,8 +19,10 @@ M-02 Dashboard "needs attention" stream. Cards come from `GET /api/v1/attention`
 | [`navigate.ts`](navigate.ts) | `navigationFromTarget` / `applyNavigation` / `localSessionPath`. An approval (`security` dock) opens the session on its card in the conversation, not on the timeline pane. |
 | [`parse.ts`](parse.ts) | Closed-set item parse and `cardsFromItems` mapping. `needsDecision`: approvals, recoveries, view-only sessions and remote jobs whose state is unknown; a running or queued session is not a decision. `agoFromMs` is the shared localized relative time. |
 | [`poll.ts`](poll.ts) | `shouldFetchAttention`: read only while the dashboard is on screen and the page is visible. |
+| [`seen.ts`](seen.ts) | H-88: `POST /frames/{id}/seen` for the session opened, the one left and, on page hide, the one open (`bootSeenMarks`, booted by `boot.ts`); best effort, a refused mark keeps the card. `seenSettled` lets the board's read wait for marks in flight. |
 | [`state.ts`](state.ts) | Lane-local signals. Not promoted into `stores/`. |
 | [`step.ts`](step.ts) | G-34: what a decision card is stuck on (`parseStep`, `stepLabel` from the item's `step` or its kind) and how long it has waited (`waitedFor`), joined as "Stuck at: … · waiting 9m" (`stuckLine`). |
 | [`step.test.ts`](step.test.ts) | The stuck line in English and Chinese, the fallback without a step, none for progress cards, a malformed step refused, minutes/hours/days. |
 | [`step.h87.test.ts`](step.h87.test.ts) | H-87: a waiting question's card says what it asks ("Stuck at: your answer: Reference genome · waiting 3m"), and still says it waits for an answer without a topic. |
-| [`types.ts`](types.ts) | B-05 item/target types and closed `SOURCE_KINDS` / `SURFACES` / `DOCKS`. |
+| [`types.ts`](types.ts) | B-05 item/target types and closed `SOURCE_KINDS` / `SURFACES` / `DOCKS`. H-88: the `failed` kind, the `conversation` dock (opens the session, no pane) and `isUnreadEnding` (cards that report how a turn ended, which the header's waiting count leaves out). |
+| [`unread.h88.test.ts`](unread.h88.test.ts) | H-88: an ended session's card says how its turn ended in English and Chinese, offers Open, stays on the board and opens the conversation with no pane; the seen mark is written for the session opened and the one left, lands before the board is read again, and a refused one breaks nothing. |

@@ -13,11 +13,14 @@ export const SOURCE_KINDS = [
   "recovery",
   "blocked",
   "compute",
+  // H-88: a turn that failed, was stopped or was blocked, not opened since.
+  "failed",
 ] as const;
 
 export const SURFACES = ["session"] as const;
 
-export const DOCKS = ["timeline", "recovery", "security", "compute"] as const;
+/** `conversation` (H-88) opens the session itself and no pane. */
+export const DOCKS = ["timeline", "recovery", "security", "compute", "conversation"] as const;
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
 
@@ -37,6 +40,7 @@ export const DOCK_FOR: Record<AttentionSourceKind, AttentionDock> = {
   recovery: "recovery",
   blocked: "recovery",
   compute: "compute",
+  failed: "conversation",
 };
 
 export const HINT_FOR: Record<AttentionSourceKind, string> = {
@@ -47,6 +51,7 @@ export const HINT_FOR: Record<AttentionSourceKind, string> = {
   recovery: "restore",
   blocked: "inspect",
   compute: "inspect",
+  failed: "open",
 };
 
 export const SEVERITY_FOR: Record<AttentionSourceKind, AttentionSeverity> = {
@@ -57,7 +62,21 @@ export const SEVERITY_FOR: Record<AttentionSourceKind, AttentionSeverity> = {
   recovery: "high",
   blocked: "medium",
   compute: "medium",
+  // The server sends `medium` for a Stop (the person's own act).
+  failed: "high",
 };
+
+/**
+ * H-88/H-89: kinds that report how a session's turn ended, not a decision it
+ * waits on. They leave the board when the session is opened and do not count
+ * towards "N waiting on you".
+ */
+export const UNREAD_ENDING_KINDS: readonly AttentionSourceKind[] = ["failed"];
+
+/** H-88/H-89: the card reports an ending to look at, not a decision. */
+export function isUnreadEnding(card: { sourceKind: AttentionSourceKind }): boolean {
+  return UNREAD_ENDING_KINDS.includes(card.sourceKind);
+}
 
 /** Right-dock pane that hosts every attention dock (timeline island). */
 export const ATTENTION_PANE = "timeline";
@@ -68,6 +87,7 @@ export const DOCK_FOCUS: Record<AttentionDock, string> = {
   recovery: "#dock-timeline [data-action-kind='recovery']",
   security: "#dock-timeline .security-panel",
   compute: "#dock-timeline .compute-panel",
+  conversation: "#conv-view",
 };
 
 export type AttentionTarget = {

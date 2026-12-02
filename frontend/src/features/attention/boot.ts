@@ -6,6 +6,7 @@ import { LANG, onLanguageChange } from "../../i18n/runtime";
 import { onDashPoll } from "../sessions/dashboard";
 import { refreshAttention } from "./api";
 import { readPollFlags, shouldFetchAttention } from "./poll";
+import { bootSeenMarks } from "./seen";
 import { attentionCards } from "./state";
 
 let hostEffectBound = false;
@@ -55,6 +56,8 @@ export function bootAttention(): void {
   if (booted || typeof document === "undefined") return;
   booted = true;
   mountStream();
+  // H-88/H-89: an ended session leaves the board once it has been opened.
+  bootSeenMarks();
   onDashPoll(() => {
     void refreshAttention();
   });

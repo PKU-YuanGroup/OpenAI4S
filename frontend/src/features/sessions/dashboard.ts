@@ -5,6 +5,7 @@ import { LANG, t } from "../../i18n";
 import { _openGen, currentId, projects, projectsQuery } from "../../stores/session";
 import { _dashPoll } from "../../stores/ui";
 import { attentionCards } from "../attention/state";
+import { isUnreadEnding } from "../attention/types";
 import { approvalCopy } from "../messages/approval";
 import { unsub } from "../ws/connect";
 import { api, apiErrorText } from "./api";
@@ -622,6 +623,20 @@ function attentionFrameIds(): Set<string> {
   );
 }
 
+/**
+ * H-88/H-89: the sessions whose card waits on a decision. A card that only
+ * reports how a turn ended (failed, stopped, finished) still keeps its session
+ * out of Running and Recent, but is not "waiting on you".
+ */
+function decisionFrameIds(): Set<string> {
+  return new Set(
+    (attentionCards.value || [])
+      .filter((card) => !isUnreadEnding(card))
+      .map((card) => card.frameId)
+      .filter((id): id is string => !!id),
+  );
+}
+
 export function renderDashRecent(frames: SessionLike[]): void {
   const all = recentDashboardSessions(frames);
   const attention = attentionFrameIds();
@@ -779,7 +794,7 @@ export function renderDashRunning(frames: SessionLike[]): void {
       cnt.classList.remove("hidden");
     } else cnt.classList.add("hidden");
   }
-  paintWaitingCount(waitingFrameIds(attention, dashRunningRows(frames)));
+  paintWaitingCount(waitingFrameIds(decisionFrameIds(), dashRunningRows(frames)));
   const sec = $("#dash-running");
   if (!sec) return;
   sec.innerHTML = "";

@@ -746,6 +746,15 @@ describe("the header's waiting count", () => {
     expect(node.classList.contains("hidden")).toBe(false);
   });
 
+  it("does not count a session whose card only says how its turn ended (H-88)", () => {
+    attentionCards.value = [
+      { frameId: "f-wait", sourceKind: "approval" } as AttentionCardModel,
+      { frameId: "f-failed", sourceKind: "failed" } as AttentionCardModel,
+    ];
+    renderDashRunning([{ id: "f-run", name: "Running fit", running: true }]);
+    expect(dom["#dash-waiting-count"]!.textContent).toBe(dashCopy("dash.count.waiting", 1));
+  });
+
   it("is hidden when nothing waits", () => {
     renderDashRunning([{ id: "f-run", name: "Running fit", running: true }]);
     expect(dom["#dash-waiting-count"]!.classList.contains("hidden")).toBe(true);
