@@ -703,18 +703,22 @@ def test_the_102_section_matches_the_migrations_it_describes():
     assert "不支持降级" in chinese
 
 
-# -- upgrading to the release after 1.0.2 (schema 45 → 46) ---------------------
+# -- upgrading to the release after 1.0.2 (schema 45 → 50) ---------------------
 
 #: Written as "the release after 1.0.2" until that release is numbered.
-TO_NEXT_EN = "## Upgrading to the release after 1.0.2 (schema 45 → 46)"
-TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 46）"
+TO_NEXT_EN = "## Upgrading to the release after 1.0.2 (schema 45 → 50)"
+TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 50）"
 
 
-def test_the_46_section_matches_the_migration_it_describes():
-    """Each claim is read from the code that makes it true: the step name in
-    the table is the one the Store registers for 46, the migration still
-    deletes its copy on success, and 1.0.2 refuses the upgraded database with
-    `future_schema`. The receipt route the section names is a declared route."""
+def test_the_next_section_matches_the_migrations_it_describes():
+    """Each claim is read from the code that makes it true: the step names in
+    the table are the ones the Store registers, the migration still deletes
+    its copy on success, and 1.0.2 refuses the upgraded database with
+    `future_schema`. The receipt route the section names is a declared route.
+
+    Until that release is numbered this section owns every migration after
+    45, so the rows run to the newest one the Store registers; freeze the
+    range when the section is renamed for its release."""
     from openai4s.server import kernel_routes
     from openai4s.storage.migrations import FutureSchemaError
 
@@ -731,8 +735,10 @@ def test_the_46_section_matches_the_migration_it_describes():
     deletes = _migration_deletes_its_backup_on_success()
     routes = {spec.pattern for spec in kernel_routes.ROUTES}
     assert r"/frames/([^/]+)/kernel/admissions/([^/]+)" in routes
+    current = max(registered)
     for text in (english, chinese):
-        assert f"| 46 | `{registered[46]}`" in text
+        for number in range(46, current + 1):
+            assert f"| {number} | `{registered[number]}`" in text, number
         assert "`openai4s.db.v45.bak`" in text
         assert f"`{FutureSchemaError.code}`" in text
         assert "cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2" in text
@@ -742,6 +748,8 @@ def test_the_46_section_matches_the_migration_it_describes():
     assert deletes == ("迁移成功后会删除这份副本" in chinese)
     assert "Downgrade is unsupported" in english
     assert "不支持降级" in chinese
+    assert f"refuses a schema {current} database" in english
+    assert f"遇到 schema {current} 的数据库" in chinese
 
 
 # -- what each platform can actually download ----------------------------------
