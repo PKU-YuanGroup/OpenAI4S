@@ -26,8 +26,9 @@ What it keeps true:
   again; a wider scope is the standing rule the broker consults on every ask,
   so removing the rule in Settings takes effect. A timeout, a stopped turn or
   a withdrawn request is not an answer and is not remembered. The answer
-  never widens the process-wide allowlist; an approved
-  ``request_network_access`` still does that, and is checked first.
+  never widens the process-wide allowlist, nor any session's grants; an
+  approved ``request_network_access`` widens its own session (R1-NET-13),
+  and is checked first.
 * **Unattended is refused at once.** With no UI attached the gate answers
   immediately by ``OPENAI4S_UNATTENDED_APPROVAL`` (default ``deny``), exactly
   as it does for the Host's fetch. That refusal is kept for the Cell that

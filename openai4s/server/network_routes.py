@@ -77,27 +77,36 @@ def _visible(store: Any, identity: Any, rule_scope: str, scope_id: str) -> bool:
 def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
     """R1-NET-5: every network grant in effect, its scope and where it came from.
 
-    ``process``: an approved ``request_network_access``, for every session
-    until the daemon stops or it is revoked here. ``session`` / ``saved_rule``:
-    a saved allow rule for ``request_network_access`` (conversation; project
-    or global), removed through ``DELETE /permissions/{rule_id}``. ``once``:
-    an approval given once on a running Cell's egress card, which ends with
-    that Cell. In team mode a member sees the grants of sessions and projects
-    they may read, and a process-wide grant's host without its session.
+    ``session`` with no ``rule_id`` (R1-NET-13): an approved
+    ``request_network_access`` with no rule saved, bound to the session that
+    asked until the daemon stops or it is revoked here. ``process``: a grant
+    made with no session at all (an operator's), for every caller.
+    ``session`` / ``saved_rule`` with a ``rule_id``: a saved allow rule for
+    ``request_network_access`` (conversation; project or global), the whole of
+    what an approval with that scope puts in effect, removed through
+    ``DELETE /permissions/{rule_id}``. ``once``: an approval given once on a
+    running Cell's egress card, which ends with that Cell. In team mode a
+    member sees the grants of sessions and projects they may read, and a
+    process-wide grant's host without its session.
     """
 
     grants: list[dict[str, Any]] = []
     for record in egress.grant_records():
         host = str(record["host"])
+        root = record.get("root_frame_id")
+        visible = bool(root) and _visible(store, identity, "conversation", str(root))
+        # R1-NET-13: an approval with no rule behind it is bound to the session
+        # that asked; only those who may read that session see it.
+        if record.get("scope") == "session" and not visible:
+            continue
         entry: dict[str, Any] = {
             "host": host,
-            "scope": "process",
+            "scope": "session" if record.get("scope") == "session" else "process",
             "source": str(record.get("source") or "request_network_access"),
             "granted_at": record.get("granted_at"),
             "revoke": {"method": "DELETE", "path": _GRANTS_PREFIX + host},
         }
-        root = record.get("root_frame_id")
-        if root and _visible(store, identity, "conversation", str(root)):
+        if visible:
             entry["root_frame_id"] = str(root)
         grants.append(entry)
     try:

@@ -482,11 +482,18 @@ exact for the managed exact entries); an IP literal passes only an exact grant.
 Mode, categories and grants are read per request, so a switch on the Network
 page or an approval applies at the next request. Every grant in effect is
 listed by the route the Network page reads (`GET /network/settings`,
-`grants`): process-wide `request_network_access` grants with the session they
-came from, saved allow rules for that tool, and a running Cell's "once"
-approvals, each with its scope. A process-wide grant is revoked with
-`DELETE /network/grants/{host}` (an administrator's in team mode), and the next
-request, from the Host tools or this proxy, asks again (R1-NET-5). A grant and
+`grants`): `request_network_access` grants with the session they came from,
+saved allow rules for that tool, and a running Cell's "once" approvals, each
+with its scope. A grant is revoked with `DELETE /network/grants/{host}` (an
+administrator's in team mode), and the next request, from the Host tools or
+this proxy, asks again (R1-NET-5). An approval reaches only as far as its card
+said (R1-NET-13): one answered "once" (or allowed with no rule saved) is a grant
+bound to the session that asked, scope `session`, consulted with the asking
+session's id, so another session, another member's, or a caller that names no
+session is asked as before; one answered for the session, the project or
+"always" is its saved rule alone, which the Host tools and this proxy read on
+every request, so it covers what its scope says, survives a restart, and goes
+when the rule is removed. Each approval is one row with one revoke. A grant and
 a saved rule are kept under the host as a client dials it: lower case, without
 a trailing dot or port, and an international name in its ASCII (IDNA) form, so
 `Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one
@@ -518,9 +525,9 @@ was given (R1-NET-1): "once" covers the Cell that asked, whose other
 connections to that host need no second card, and the next Cell asks again; a
 wider scope is the standing rule in Settings → Permissions, consulted on every
 ask, so removing it takes effect at once. A timeout or a stopped turn is not
-remembered, and the answer never widens the
-process-wide allowlist (`request_network_access` still does that, and is
-checked first). An unattended run is refused at once under
+remembered, and the answer never widens the process-wide allowlist, nor any
+session's grants (an approved `request_network_access` grant for this session,
+or its saved rule, widens that session, and is checked first). An unattended run is refused at once under
 `OPENAI4S_UNATTENDED_APPROVAL` (default `deny`), exactly as for `web_fetch`.
 That refusal is kept for the Cell that asked, as "once" is (R1-NET-6): a
 client that retries is refused from memory, so a Cell leaves one durable
@@ -589,11 +596,12 @@ forwarder. `tests/test_g76_egress_bridge.py` carries the bubblewrap case as a
 platform-guarded test, so the Linux CI job exercises it wherever `bwrap` can
 establish a boundary.
 
-**Team mode is not supported, on purpose.** Approved domains
-(`request_network_access` grants) are process-wide, not per member, so one
-member's approval would widen every member's Cells. The proxy is therefore not
-offered to a team kernel; the Host tools, which check per request, remain the
-path.
+**Team mode is not supported, on purpose.** Approved domains used to be
+process-wide, so one member's approval would have widened every member's Cells.
+Since R1-NET-13 a grant is bound to the session that asked and a saved rule
+covers only its own scope, but a project or "always" rule still reaches every
+member of that project or daemon. The proxy is therefore still not offered to
+a team kernel; the Host tools, which check per request, remain the path.
 
 **What it does not protect against.** These are residuals, stated rather than
 implied:

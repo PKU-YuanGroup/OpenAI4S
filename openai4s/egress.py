@@ -240,14 +240,22 @@ class EgressBlocked(RuntimeError):
     recover from by calling ``host.request_network_access``."""
 
 
-# Domains widened at runtime via an approved request_network_access call. Process
-# -scoped (not persisted); the permission broker persists the *approval rule*, so
-# a re-request after a daemon restart re-grants without re-prompting. Guarded by a
-# lock because host.bash / host.web_fetch can run on background cell threads.
+# Domains widened at runtime, not persisted. Guarded by a lock because host.bash
+# / host.web_fetch can run on background cell threads.
+#
+# R1-NET-13: what an approved request_network_access puts in effect follows the
+# card's scope. An approval with a saved allow rule behind it ("this session",
+# project, "always") is that rule, read live by `domain_in_allowlist`, so it
+# goes when the rule goes and survives a restart. One with no rule ("once", an
+# unattended or Guardian allow) is a grant bound to the asking session's root
+# frame (`_SESSION_GRANTS`) that answers only that session. `_RUNTIME_GRANTS`
+# holds the grants made with no session at all: an operator's (or a test's)
+# own `grant_domain` call, never an approval.
 _RUNTIME_GRANTS: set[str] = set()
+_SESSION_GRANTS: dict[str, set[str]] = {}
 #: R1-NET-5: where each runtime grant came from (session, time), for the list
-#: Settings -> Network shows beside the revoke route.
-_GRANT_ORIGINS: dict[str, dict[str, Any]] = {}
+#: Settings -> Network shows beside the revoke route; keyed (root or "", host).
+_GRANT_ORIGINS: dict[tuple[str, str], dict[str, Any]] = {}
 _LOCK = threading.Lock()
 
 
@@ -509,13 +517,107 @@ def exact_builtin_domains() -> frozenset[str]:
     return frozenset(exact)
 
 
-def granted_domains() -> frozenset[str]:
-    """Domains widened at runtime via approved request_network_access calls."""
+def _current_frame() -> str | None:
+    """The frame the Host request being served belongs to (its dispatcher binds it)."""
+
+    try:
+        from openai4s.server.skill_network_admission import _CURRENT_FRAME
+    except Exception:  # noqa: BLE001 - no binding is no session
+        return None
+    return _CURRENT_FRAME.get()
+
+
+def _session_of(frame_id: str | None) -> tuple[str, str | None]:
+    """The root frame and project of the session ``frame_id`` belongs to.
+
+    ``("", None)`` for no frame: a caller that names no session (a title or
+    memory helper, an unattended job) is answered by no session's grant.
+    """
+
+    frame = str(frame_id or "").strip()
+    if not frame:
+        return "", None
+    root, project = frame, None
+    store = settings_store()
+    if store is not None:
+        try:
+            row = store.get_frame(frame)
+            if row:
+                root = str(row.get("root_frame_id") or frame)
+                project = row.get("project_id")
+            if root != frame:
+                top = store.get_frame(root)
+                if top and top.get("project_id"):
+                    project = top.get("project_id")
+        except Exception:  # noqa: BLE001 - the frame itself is the narrower key
+            pass
+    return root, (str(project) if project else None)
+
+
+def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
+    """Whether a saved allow rule for ``request_network_access`` covers ``host``.
+
+    Read the way the card's own gate reads it (any matching deny vetoes), for
+    the host and, like a grant, each parent name below the top label, except
+    an exact built-in entry, which never extends to its children.
+    """
+
+    store = settings_store()
+    if store is None or not root or not host:
+        return False
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(host)
+        candidates = [host]
+    except ValueError:
+        labels = host.split(".")
+        exact = exact_builtin_domains()
+        candidates = [host] + [
+            parent
+            for parent in (".".join(labels[i:]) for i in range(1, len(labels) - 1))
+            if parent not in exact
+        ]
+    for candidate in candidates:
+        try:
+            decision = store.resolve_permission(
+                root_frame_id=root,
+                project_id=project or "default",
+                tool="request_network_access",
+                pattern_input=candidate,
+            )
+        except Exception:  # noqa: BLE001 - an unreadable rule grants nothing
+            return False
+        if decision == "deny":
+            return False
+        if decision == "allow":
+            return True
+    return False
+
+
+def granted_domains(*, frame_id: str | None = None) -> frozenset[str]:
+    """Hosts granted at runtime that answer this session.
+
+    The grants made with no session, plus those bound to the session of
+    ``frame_id`` (default: the Host request being served). A saved rule is
+    not listed here; :func:`domain_in_allowlist` reads it.
+    """
+    root, _project = _session_of(_current_frame() if frame_id is None else frame_id)
     with _LOCK:
-        return frozenset(_RUNTIME_GRANTS)
+        return frozenset(_RUNTIME_GRANTS | _SESSION_GRANTS.get(root, set()))
 
 
-def domain_in_allowlist(host_or_url: str) -> bool:
+def address_granted(host: str, *, frame_id: str | None = None) -> bool:
+    """An IP literal granted exactly, at runtime or by a saved rule, for this session."""
+
+    frame = _current_frame() if frame_id is None else frame_id
+    if host in granted_domains(frame_id=frame):
+        return True
+    root, project = _session_of(frame)
+    return _approved_by_rule(host, root, project)
+
+
+def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> bool:
     """Whether a host is in the built-in or explicitly granted catalog.
 
     Unlike :func:`domain_allowed`, this answer does not depend on whether
@@ -523,6 +625,10 @@ def domain_in_allowlist(host_or_url: str) -> bool:
     WSL Fake-IP DNS compatibility: accepting a synthetic 198.18.0.0/15 answer
     is safe only for a domain the host already knows or the user explicitly
     granted, even when the general egress policy is otherwise ``off``.
+
+    Grants and saved rules answer only the session of ``frame_id`` (default:
+    the Host request being served; the kernel egress proxy passes the frame
+    of the kernel it serves), R1-NET-13.
     """
 
     host = domain_of(host_or_url)
@@ -531,9 +637,13 @@ def domain_in_allowlist(host_or_url: str) -> bool:
     exact = exact_builtin_domains()
     if host in exact:
         return True
-    runtime = granted_domains()
+    frame = _current_frame() if frame_id is None else frame_id
+    runtime = granted_domains(frame_id=frame)
     allowed = (builtin_domains() - exact) | (runtime - exact)
-    return any(_host_matches(host, item) for item in allowed)
+    if any(_host_matches(host, item) for item in allowed):
+        return True
+    root, project = _session_of(frame)
+    return _approved_by_rule(host, root, project)
 
 
 def grant_domain(domain: str, *, origin: Mapping[str, Any] | None = None) -> str:
@@ -541,36 +651,69 @@ def grant_domain(domain: str, *, origin: Mapping[str, Any] | None = None) -> str
     approves a request_network_access). Returns the normalized domain stored.
 
     ``origin`` (R1-NET-5) says where the grant came from (``source``, the
-    session's ``frame_id`` / ``root_frame_id``); the first one is kept."""
+    session's ``frame_id`` / ``root_frame_id``); the first one is kept.
+
+    R1-NET-13: with a session in ``origin`` the grant is bound to it, and an
+    approval a saved allow rule already covers adds nothing (the rule is the
+    grant). Without one it answers every caller, as an operator's grant."""
     d = domain_of(domain) or _norm(domain)
-    if d:
-        with _LOCK:
+    if not d:
+        return d
+    origin = origin or {}
+    root = str(origin.get("root_frame_id") or "").strip()
+    if root:
+        _root, project = _session_of(str(origin.get("frame_id") or root))
+        if _approved_by_rule(d, root, project):
+            return d
+    with _LOCK:
+        if root:
+            _SESSION_GRANTS.setdefault(root, set()).add(d)
+        else:
             _RUNTIME_GRANTS.add(d)
-            if d not in _GRANT_ORIGINS:
-                _GRANT_ORIGINS[d] = {
-                    **{str(k): v for k, v in (origin or {}).items()},
-                    "granted_at": time.time(),
-                }
+        _GRANT_ORIGINS.setdefault(
+            (root, d),
+            {**{str(k): v for k, v in origin.items()}, "granted_at": time.time()},
+        )
     return d
 
 
 def revoke_domain(domain: str) -> bool:
-    """Take a runtime grant back; the next request to it is decided afresh.
+    """Take a runtime grant back, from every session; the next request to it
+    is decided afresh.
 
     Returns whether ``domain`` was granted (R1-NET-5)."""
     d = domain_of(domain) or _norm(domain)
     with _LOCK:
         present = d in _RUNTIME_GRANTS
         _RUNTIME_GRANTS.discard(d)
-        _GRANT_ORIGINS.pop(d, None)
+        for root, hosts in list(_SESSION_GRANTS.items()):
+            if d in hosts:
+                present = True
+                hosts.discard(d)
+                if not hosts:
+                    del _SESSION_GRANTS[root]
+        for key in [key for key in _GRANT_ORIGINS if key[1] == d]:
+            del _GRANT_ORIGINS[key]
     return present
 
 
 def grant_records() -> list[dict[str, Any]]:
-    """Each runtime grant with its origin, sorted by host (R1-NET-5)."""
+    """Each runtime grant with its origin, sorted by host (R1-NET-5).
+
+    ``scope`` is ``process`` for a grant made with no session and ``session``
+    for one bound to the session in its ``root_frame_id`` (R1-NET-13)."""
     with _LOCK:
+        keys = [("", d) for d in _RUNTIME_GRANTS] + [
+            (root, d) for root, hosts in _SESSION_GRANTS.items() for d in hosts
+        ]
         return [
-            {"host": d, **_GRANT_ORIGINS.get(d, {})} for d in sorted(_RUNTIME_GRANTS)
+            {
+                "host": d,
+                **_GRANT_ORIGINS.get((root, d), {}),
+                "scope": "session" if root else "process",
+                **({"root_frame_id": root} if root else {}),
+            }
+            for root, d in sorted(keys, key=lambda key: (key[1], key[0]))
         ]
 
 
@@ -578,6 +721,7 @@ def reset_grants() -> None:
     """Clear all runtime grants (test hook / a full network-lockdown reset)."""
     with _LOCK:
         _RUNTIME_GRANTS.clear()
+        _SESSION_GRANTS.clear()
         _GRANT_ORIGINS.clear()
 
 

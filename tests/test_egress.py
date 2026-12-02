@@ -429,10 +429,17 @@ def test_request_network_access_widens_via_broker(tmp_path, monkeypatch):
         assert {"data.mycorp.io"} <= set(
             out["r"]["granted"]
         )  # membership, not URL substring
-        # the fence is now widened for subsequent tool calls (checked without
-        # touching the network — the allowlist decision is a pure string check)
-        assert egress.domain_allowed("data.mycorp.io")
-        assert egress.scan_command("curl https://data.mycorp.io/x") is None
+        # the fence is now widened for this session's subsequent tool calls
+        # (checked without touching the network — the allowlist decision is a
+        # pure string check), and only for this session (R1-NET-13)
+        from openai4s.server.skill_network_admission import frame_scope
+
+        with frame_scope(frame):
+            assert egress.domain_allowed("data.mycorp.io")
+            assert egress.scan_command("curl https://data.mycorp.io/x") is None
+        with frame_scope("another-session"):
+            assert not egress.domain_allowed("data.mycorp.io")
+        assert not egress.domain_allowed("data.mycorp.io")
     finally:
         broker().unregister_channel(frame)
 
