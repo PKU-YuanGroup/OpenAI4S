@@ -138,6 +138,38 @@ def test_a_creator_name_that_cannot_be_split_is_not_compared():
     assert organisation["first_author"] == "Binder Project Consortium"
 
 
+def _with_titles(titles: list[dict]) -> dict:
+    record = copy.deepcopy(DATACITE_ZENODO)
+    record["data"]["attributes"]["titles"] = titles
+
+    def answer(url: str, **options):
+        if "api.crossref.org" in url:
+            return {"url": url, "json": {"message": {"items": []}}}
+        return {"url": url, "json": copy.deepcopy(record)}
+
+    cited = {"doi": _ZENODO, "title": _TITLE}
+    return verify_dois([cited], fetch=answer)["results"][0]
+
+
+def test_the_main_title_is_the_one_without_a_title_type():
+    """R1-LIT-25: a translated or alternative title listed first is not it."""
+
+    row = _with_titles(
+        [
+            {"title": "Ein einfaches Beispiel", "titleType": "TranslatedTitle"},
+            {"title": "repo2docker example", "titleType": "AlternativeTitle"},
+            {"title": _TITLE},
+            {"title": "a subtitle", "titleType": "Subtitle"},
+        ]
+    )
+    assert row["title"] == _TITLE and row["citation"] == "matches"
+    # Only typed titles: none is the main one, so the title is not compared.
+    only_typed = _with_titles(
+        [{"title": "Ein Beispiel", "titleType": "TranslatedTitle"}]
+    )
+    assert only_typed["title"] == "" and only_typed["citation"] == "not compared"
+
+
 def test_the_datacite_host_is_declared_where_crossref_is():
     assert egress.domain_in_allowlist("api.datacite.org")
     literature = next(g for g in egress.EGRESS_GROUPS if g["id"] == "literature")
