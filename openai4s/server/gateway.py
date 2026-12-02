@@ -20836,11 +20836,15 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 ]
                 offered = artifact_index.offered_artifacts(arts)
                 marks = store.artifact_role_marks(a["artifact_id"] for a in offered)
-                self._json(
-                    with_artifact_descriptions(
-                        store, [_artifact_json(a, marks) for a in offered]
-                    )
+                # H-23: a file the agent deleted is marked and listed last.
+                # The workspace is resolved only for a session with files:
+                # resolving it creates the folder.
+                rows = artifact_index.session_file_rows(
+                    [_artifact_json(a, marks) for a in offered],
+                    store.list_root_artifact_versions(fid) if offered else {},
+                    runner.active_workspace_for(fid) if offered else None,
                 )
+                self._json(with_artifact_descriptions(store, rows))
                 return
             m = re.fullmatch(r"/projects/([^/]+)/artifacts", sub)
             if m and method == "GET":

@@ -28,7 +28,8 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`encoding-note.ts`](encoding-note.ts) | UP-4：查看器里“按 GB18030 编码显示（自动识别，非 UTF-8）”提示，经读取的 `onEncoding` 在视图仍挂载时追加；UTF-8 不提示。 |
 | [`events.ts`](events.ts) | `artifact_created` 余下 32 行（app.js:5314-5346）。 |
 | [`files-index.test.ts`](files-index.test.ts) | cursor 生命周期（filter/project 丢弃）、禁止数组 route 回退、首屏 ≤50。 |
-| [`files-index.ts`](files-index.ts) | 只走 B-06 `GET .../artifact-index`。filter fingerprint 丢弃旧 cursor。ART-12：`artifactKind`（与服务端同一张类别表）、`kind`/`hidden` 过滤，以及 `sortArtifactsForFiles`（星标在前，再按最新/最早/名称；以前是随机 ID 顺序）。 |
+| [`files-index.h23.test.ts`](files-index.h23.test.ts) | H-23：只有 `exists: false` 表示文件已删除；会话文件区不显示它，文件面板只在显示隐藏文件时列出它，且排在最后。 |
+| [`files-index.ts`](files-index.ts) | 只走 B-06 `GET .../artifact-index`。filter fingerprint 丢弃旧 cursor。ART-12：`artifactKind`（与服务端同一张类别表）、`kind`/`hidden` 过滤，以及 `sortArtifactsForFiles`（星标在前，再按最新/最早/名称；以前是随机 ID 顺序）。H-23：`isDeletedFile`（列表的 `exists: false`）；已删除的文件排在最后，不进 `visibleArtifacts`，文件面板只在显示隐藏文件时列出。 |
 | [`files-view.ts`](files-view.ts) | Files 卡片及其排列：`artCard`、`paintCards`（先结果，再按组折叠 ART-4 的过程文件），以及 G-111 的 `paintSessionGroups`——项目范围下按列表顺序每个会话一个可折叠分组，组标题是会话名、文件数和最新文件的时间；读者的折叠选择在重绘后保留。G-112：`artRow` 是列表布局——每个文件一行（类型图标、名称、说明、类型和大小、时间），不读缩略图，保留卡片的 `.art` / `data-artifact-id` / `.a-name` 标识。卡片和行都可获得焦点，按 Enter 或空格打开。 |
 | [`files-view.css`](files-view.css) | 会话分组的标题（展开三角、名称、数量和时间）与组内网格；列表布局的带边框行（手机宽度下隐藏时间列）与网格/列表切换；手机宽度下不横向溢出。 |
 | [`files-view.test.ts`](files-view.test.ts) | 分组顺序与最新时间、每个会话一个默认展开且带名称和数量的分组、卡片不再逐张写“来自某会话”、过程文件按组折叠、折叠选择保留，以及 Files 面板只在项目范围下画分组。列表行（保留标识、不读缩略图、过程文件行折叠、项目范围下分组）、Enter/空格打开，以及存储被阻止时布局选择仍可用。 |

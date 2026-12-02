@@ -155,6 +155,9 @@ function createdMs(a: ArtifactRow): number {
  */
 export function sortArtifactsForFiles(rows: ArtifactRow[], sort: FilesSort = "newest"): ArtifactRow[] {
   return rows.slice().sort((x, y) => {
+    // H-23: a file the agent deleted sinks below every file that exists.
+    const gone = Number(isDeletedFile(x)) - Number(isDeletedFile(y));
+    if (gone) return gone;
     const dp = (y.priority || 0) - (x.priority || 0);
     if (dp) return dp;
     if (sort === "name") {
@@ -179,11 +182,19 @@ export function isProcessFile(a: ArtifactRow): boolean {
   return a.role === "process" && !a.is_user_upload;
 }
 
+/**
+ * H-23: the session listing says `exists: false` for a file the agent
+ * deleted from the working directory. Only an explicit false counts.
+ */
+export function isDeletedFile(a: ArtifactRow): boolean {
+  return a.exists === false;
+}
+
 /** app.js:8492-8495. The conversation's inputs and results: no process files. */
 export function visibleArtifacts(): ArtifactRow[] {
   const src = (artifactsSignal.value as ArtifactRow[]) || [];
   return src
-    .filter((a) => (a.priority || 0) >= 0 && a.role !== "internal" && !isProcessFile(a))
+    .filter((a) => (a.priority || 0) >= 0 && a.role !== "internal" && !isProcessFile(a) && !isDeletedFile(a))
     .slice()
     .sort((x, y) => (y.priority || 0) - (x.priority || 0));
 }
@@ -220,8 +231,9 @@ export function filesGridArtifacts(): ArtifactRow[] {
   if (!filesListingIsCurrent()) return [];
   if (filesScope.value !== "project" && (!currentId.value || artifactsFrameId.value !== currentId.value || artifactsFrameGeneration.value !== _openGen.value)) return [];
   const showHidden = filesShowHidden.value;
+  // H-23: a deleted file is shown, last, only with the hidden ones.
   return filesIndexItems.value.filter(
-    (a) => a.role !== "internal" && (showHidden || (a.priority || 0) >= 0),
+    (a) => a.role !== "internal" && (showHidden || ((a.priority || 0) >= 0 && !isDeletedFile(a))),
   );
 }
 

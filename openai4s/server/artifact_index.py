@@ -26,6 +26,7 @@ import base64
 import hashlib
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import unquote
 
@@ -82,6 +83,53 @@ def offered_artifacts(rows: list[dict]) -> list[dict]:
     """Rows a listing offers: the platform's own spill files are not Artifacts
     to anyone browsing (ART-4). They stay stored and readable by id."""
     return [row for row in rows if artifact_role(row.get("filename")) != "internal"]
+
+
+def session_file_rows(
+    rows: list[dict],
+    versions: Mapping[str, list[Mapping[str, Any]]],
+    workspace: Path | str | None,
+) -> list[dict]:
+    """A session's file list as it is on disk (H-23).
+
+    The agent deleted two intermediate figures and the list still showed
+    them, ahead of the final figure. Each row gains ``exists``: False when the
+    file its current version was captured from lay inside the session's
+    working directory and is gone. Only a local working directory is judged;
+    a file elsewhere (an upload, another machine's path) is never called
+    deleted. Deleted rows keep their order among themselves and move after
+    the rest. ``versions`` is `Store.list_root_artifact_versions`.
+    """
+
+    root: Path | None = None
+    if workspace is not None:
+        try:
+            candidate = Path(workspace).resolve()
+            root = candidate if candidate.is_dir() else None
+        except OSError:
+            root = None
+    out: list[dict] = []
+    for row in rows:
+        exists = True
+        head = str(row.get("version_id") or "")
+        path = next(
+            (
+                v.get("path")
+                for v in versions.get(str(row.get("artifact_id") or ""), ())
+                if str(v.get("version_id") or "") == head
+            ),
+            None,
+        )
+        if root is not None and path:
+            try:
+                live = Path(str(path)).resolve()
+                exists = not live.is_relative_to(root) or live.is_file()
+            except OSError:
+                exists = True
+        out.append({**row, "exists": exists})
+    return [row for row in out if row["exists"]] + [
+        row for row in out if not row["exists"]
+    ]
 
 
 def filter_fingerprint(

@@ -17,6 +17,12 @@ export type ArtifactRow = {
   /** ART-4, decided by the server (`artifact_role`): `process` is how a result was made. */
   role?: "deliverable" | "process" | "internal" | null;
   producing_cell_id?: string | null;
+  /**
+   * H-23, session listing only: false when the agent deleted the file from
+   * the working directory. Such a row is listed last and left out of the
+   * session's file area; absent means unknown (treated as present).
+   */
+  exists?: boolean | null;
   /** When true, Viewer/artUrl pin this `version_id` and never fall back to latest. */
   _exactVersion?: boolean;
   [key: string]: unknown;

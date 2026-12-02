@@ -1008,7 +1008,7 @@ current lineage response and is not a portable observation ledger.
 
 | Method & path | Behavior |
 | --- | --- |
-| `GET /frames/{fid}/artifacts` | **Bare array** of artifact JSON. |
+| `GET /frames/{fid}/artifacts` | **Bare array** of artifact JSON. H-23: each row also carries `exists`, `false` when the file its current version was captured from lay in the session's working directory and is gone (the agent deleted it); a file outside that directory is never judged and reads `true`. Deleted rows are listed after the rest; the version and its snapshot remain readable. A Cell that deleted one of the session's files is followed by a *bare* `artifact_created` (see §3), so the list re-reads. |
 | `GET /projects/{pid}/artifacts` | **Bare array** — every artifact across the project's conversations. |
 | `GET /frames/{fid}/artifacts.zip` | Raw ZIP of the session's current Artifact versions. |
 | `GET /projects/{pid}/artifacts.zip` | Raw ZIP of current Artifact versions across the project. |

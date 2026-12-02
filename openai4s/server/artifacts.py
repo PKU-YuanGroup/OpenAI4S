@@ -4444,9 +4444,37 @@ class ArtifactManager:
             for frozen in frozen_receipts.values():
                 frozen.path.unlink(missing_ok=True)
             raise
+        # H-23: the file list is reconciled with the working directory at the
+        # end of each Cell. A Cell that deleted one of the session's files
+        # sends the bare refresh signal, so the list re-reads which still exist.
+        if self._removed_session_file(session, before, after):
+            emit({"type": "artifact_created", "root_frame_id": session.root_frame_id})
         return CaptureResult(
             figures, files_written, artifacts, figure_checks=figure_checks
         )
+
+    #: How many deleted paths one Cell's reconciliation looks up at most.
+    _REMOVED_LOOKUP_MAX = 64
+
+    def _removed_session_file(
+        self,
+        session: ArtifactSession,
+        before: WorkspaceSnapshot,
+        after: WorkspaceSnapshot,
+    ) -> bool:
+        """Whether a file of this session's Artifacts was deleted in the Cell."""
+
+        removed = [path for path in before if path not in after]
+        for raw in removed[: self._REMOVED_LOOKUP_MAX]:
+            try:
+                relative = str(Path(raw).relative_to(session.workspace))
+                if self.store.artifact_by_filename(
+                    relative, session.root_frame_id, strict=True
+                ):
+                    return True
+            except Exception as error:  # noqa: BLE001 - a refresh is optional
+                record_diagnostic(error, surface="artifacts:capture:removed")
+        return False
 
     def capture_environment(
         self,

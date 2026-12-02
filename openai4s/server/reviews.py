@@ -548,13 +548,24 @@ class ReviewService:
                     "path"
                 ) or self.store.resolve_artifact_path(artifact_id)
                 artifact_with_path = {**artifact, "path": resolved_path}
+                # H-23: whether the file is still in the working directory,
+                # not whether its snapshot is (that outlives a deletion).
+                live_path = (
+                    artifact.get("path")
+                    or (
+                        (self.store.version_meta(str(latest)) or {}).get("path")
+                        if latest
+                        else None
+                    )
+                    or resolved_path
+                )
                 item = {
                     "artifact_id": artifact_id,
                     "filename": artifact.get("filename"),
                     "content_type": artifact.get("content_type"),
                     "size_bytes": artifact.get("size_bytes"),
                     "latest_version_id": latest,
-                    "exists": bool(resolved_path and Path(resolved_path).is_file()),
+                    "exists": bool(live_path and Path(str(live_path)).is_file()),
                 }
                 excerpt = (
                     (self.ports.artifact_excerpt or self.artifact_excerpt)(

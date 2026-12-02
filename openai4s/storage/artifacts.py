@@ -2410,11 +2410,11 @@ class ArtifactRepository:
     def list_root_artifact_versions(self, root_frame_id: str) -> dict[str, list[dict]]:
         """Every version of one session's Artifacts in a single read, keyed by
         Artifact and newest first, with the snapshot path ``list_versions``
-        omits."""
+        omits and the live ``path`` it was captured from (H-23)."""
         with self._lock:
             rows = self._connection.execute(
                 "SELECT v.version_id,v.artifact_id,v.filename,v.checksum,"
-                "v.snapshot_path FROM artifact_versions v JOIN artifacts a "
+                "v.snapshot_path,v.path FROM artifact_versions v JOIN artifacts a "
                 "ON a.artifact_id=v.artifact_id WHERE a.root_frame_id=? "
                 "ORDER BY v.created_at DESC, v.rowid DESC",
                 (root_frame_id,),
