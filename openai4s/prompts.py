@@ -21,6 +21,7 @@ The `render()` helper wraps a micro-call into a chat() invocation.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Mapping
 
 # --- summary fork (context compaction) -----------------------------------
@@ -603,20 +604,53 @@ def _skill_summary(description: str) -> str:
     return first
 
 
-def skill_suggestion_note(source: Any, request: str) -> str:
-    """One context line naming up to three skills for ``request``, or ``""``.
+#: H-66: a strong match is one whose name the request spells out word for
+#: word, with at least this many words ("literature review", "figure style").
+#: The weights alone did not separate them: "literature review" scores 3.95
+#: on the bundled corpus, an incidental protein-structure match 3.29.
+_SKILL_REQUIRED_NAME_WORDS = 2
+
+
+@dataclass(frozen=True)
+class SkillSuggestion:
+    """The skills a request may want: their names, the strong ones, the line."""
+
+    names: tuple[str, ...] = ()
+    #: H-66: strong matches the model must answer (load, or say why not).
+    required: tuple[str, ...] = ()
+    #: The model-only context line, ``""`` when nothing is suggested.
+    note: str = ""
+
+
+def _names_the_skill(name: str, query: set[str]) -> bool:
+    words = [word for word in name.lower().split("-") if word]
+    return len(words) >= _SKILL_REQUIRED_NAME_WORDS and all(
+        word in query for word in words
+    )
+
+
+def skill_suggestion(source: Any, request: str, *, loaded: Any = ()) -> SkillSuggestion:
+    """Up to three skills for ``request`` and the one line that names them.
 
     ``source`` is a ``SkillLoader`` (the Web session's scoped loader) or the
     Host skill service (the CLI's allowlist-aware view, which has ``loader``
     and a ``search(spec)`` that applies the allowlist). A skill whose
     readiness is ``needs_setup`` on this machine (a GPU it does not have, a
-    network posture it cannot get) is left out. Any failure yields ``""``: a
-    suggestion must never cost a turn.
+    network posture it cannot get) is left out, and so is one already in
+    ``loaded`` (loaded earlier in this session). Any failure yields an empty
+    suggestion: a suggestion must never cost a turn.
+
+    H-66: a skill whose hyphenated name the request spells out ("literature
+    review", "figure style") is a strong match. The line then asks the model
+    to load it with ``load_skill`` before anything else, or to say in one
+    sentence why it does not fit, instead of leaving it as an aside the model
+    could skip (a literature task loaded no skill at all).
     """
 
     text = str(request or "").strip()
     if not text or source is None:
-        return ""
+        return SkillSuggestion()
+    done = {str(name).lower() for name in loaded or ()}
     try:
         from openai4s.skills_loader import loader as loader_mod
         from openai4s.skills_loader.capabilities import compose_readiness
@@ -629,9 +663,11 @@ def skill_suggestion_note(source: Any, request: str) -> str:
             rows = source.search(text, limit=_SKILL_SUGGESTION_POOL)
         index = getattr(loader, "_search_index", None)
         if index is None or not rows:
-            return ""
+            return SkillSuggestion()
         query = loader_mod._query_tokens(text)
         picked: list[str] = []
+        names: list[str] = []
+        required: list[str] = []
         literature = False
         for row in rows:
             # A member of a bundled collection (hundreds of narrow recipes) is
@@ -641,7 +677,7 @@ def skill_suggestion_note(source: Any, request: str) -> str:
             if row.get("collection"):
                 continue
             skill = loader.get(str(row.get("name") or ""))
-            if skill is None:
+            if skill is None or skill.name.lower() in done:
                 continue
             summary = loader_mod._summary_tokens(skill.name, skill.description)
             shared = [
@@ -660,17 +696,41 @@ def skill_suggestion_note(source: Any, request: str) -> str:
                 continue
             summary_text = _skill_summary(skill.description)
             literature = literature or skill.name in _LITERATURE_SKILLS
+            names.append(skill.name)
+            if _names_the_skill(skill.name, query):
+                required.append(skill.name)
             picked.append(
                 f"{skill.name} ({summary_text})" if summary_text else skill.name
             )
             if len(picked) == SKILL_SUGGESTION_MAX:
                 break
     except Exception:  # noqa: BLE001 - a suggestion never breaks a turn
-        return ""
+        return SkillSuggestion()
     if not picked:
-        return ""
+        return SkillSuggestion()
+    must = ""
+    if required:
+        quoted = ", ".join(f"`{name}`" for name in required)
+        must = (
+            f". This request names {quoted}: before any other action, load "
+            + ("it" if len(required) == 1 else "each")
+            + " with `load_skill`, or say in one sentence why it does not fit"
+        )
     sources = f". {LITERATURE_SOURCES_LINE}" if literature else ""
-    return SKILL_SUGGESTION_PREFIX + "; ".join(picked) + sources + "]"
+    return SkillSuggestion(
+        names=tuple(names),
+        required=tuple(required),
+        note=SKILL_SUGGESTION_PREFIX + "; ".join(picked) + must + sources + "]",
+    )
+
+
+def skill_suggestion_note(source: Any, request: str) -> str:
+    """One context line naming up to three skills for ``request``, or ``""``.
+
+    The line of :func:`skill_suggestion` (G-123, H-66).
+    """
+
+    return skill_suggestion(source, request).note
 
 
 _REGISTRY: dict[str, str] = {
