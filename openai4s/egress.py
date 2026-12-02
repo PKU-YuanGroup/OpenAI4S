@@ -384,11 +384,23 @@ def egress_mode_state() -> dict[str, Any]:
 
 
 def _norm(host: str) -> str:
-    """Lowercase a bare hostname and strip a trailing dot / :port."""
-    h = (host or "").strip().lower().rstrip(".")
+    """Lowercase a bare hostname and strip a trailing dot / :port.
+
+    R1-NET-12: an international name becomes its ASCII (IDNA) form, the name
+    a client dials and the kernel egress proxy is asked about, so
+    ``bücher.example`` and ``xn--bcher-kva.example`` are one grant. A name
+    the codec cannot encode is kept as written (it cannot be dialled either).
+    """
+    h = (host or "").strip().lower()
     if h.startswith("[") and "]" in h:  # IPv6 literal [::1]:8080
         return h[1 : h.index("]")]
-    return h.split(":", 1)[0]
+    h = h.split(":", 1)[0].rstrip(".")
+    if not h.isascii():
+        try:
+            h = h.encode("idna").decode("ascii")
+        except UnicodeError:
+            pass
+    return h
 
 
 def domain_of(target: str) -> str:

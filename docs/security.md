@@ -486,7 +486,11 @@ listed by the route the Network page reads (`GET /network/settings`,
 came from, saved allow rules for that tool, and a running Cell's "once"
 approvals, each with its scope. A process-wide grant is revoked with
 `DELETE /network/grants/{host}` (an administrator's in team mode), and the next
-request, from the Host tools or this proxy, asks again (R1-NET-5). Anything refused gets a 403
+request, from the Host tools or this proxy, asks again (R1-NET-5). A grant and
+a saved rule are kept under the host as a client dials it: lower case, without
+a trailing dot or port, and an international name in its ASCII (IDNA) form, so
+`Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one
+grant, listed once and revoked by any of those spellings (R1-NET-12). Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
 failed tunnel) and body say why and, where asking can help, to call
 `request_network_access`. In `allowlist` mode a host outside the lists is
