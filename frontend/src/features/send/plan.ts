@@ -67,6 +67,9 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
     "plan.status.unconfirmed": "执行已结束（{0}/{1}），{2} 个步骤开始后未确认完成",
     "plan.step.unconfirmed": "已开始，未确认完成",
     "plan.scope.title": "范围与风险",
+    "plan.scope.only": "范围",
+    "plan.risks.title": "风险",
+    "plan.decisions.title": "需要你决定的事",
     "plan.parallel": "并行运行 · {0} 个智能体",
   },
   en: {
@@ -74,6 +77,9 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
     "plan.status.unconfirmed": "Execution ended ({0}/{1}); {2} started step(s) not confirmed",
     "plan.step.unconfirmed": "Started, not confirmed",
     "plan.scope.title": "Scope and risks",
+    "plan.scope.only": "Scope",
+    "plan.risks.title": "Risks",
+    "plan.decisions.title": "Decisions for you",
     "plan.parallel": "Runs in parallel · {0} agents",
   },
 };
@@ -169,6 +175,10 @@ export type Plan = {
   confidence?: unknown;
   /** G-66: what the plan covers and what limits its conclusions. */
   scope_and_risks?: unknown;
+  /** H-83: one risk per item. */
+  risks?: unknown;
+  /** H-83: one choice left to the user per item. */
+  decisions?: unknown;
   status?: string;
   steps?: PlanStep[];
   [key: string]: unknown;
@@ -383,13 +393,54 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
   down();
 }
 
-/** G-66: the plan's scope and risks, under its steps; null when it has none. */
-export function planScopeSection(plan: { scope_and_risks?: unknown }): HTMLElement | null {
-  const text = typeof plan.scope_and_risks === "string" ? plan.scope_and_risks.trim() : "";
-  if (!text) return null;
+const POINT_BULLET = /^\s*(?:[-*•·]|\(?\d{1,2}[.)、]|[①-⑩])\s*/;
+
+/**
+ * H-83: short points from a list, or from text written one per line -- and
+ * a one-paragraph text cut after each sentence, so five caveats run
+ * together read as five lines.
+ */
+export function planPoints(value: unknown): string[] {
+  let parts: string[] = [];
+  if (Array.isArray(value)) parts = value.map((item) => String(item ?? ""));
+  else if (typeof value === "string" && value.trim()) {
+    const lines = value.split(/\n+/).filter((line) => line.trim());
+    parts = lines.length > 1 ? lines : value.split(/(?<=[。；;])\s*|(?<=\.)\s+(?=[A-Z(]|\d{1,2}[).、]\s)/);
+  }
+  return parts.map((part) => part.replace(POINT_BULLET, "").trim()).filter(Boolean);
+}
+
+/**
+ * G-66: the plan's scope and risks, under its steps; null when it has none.
+ * H-83: one line per point, and the risks apart from the decisions the
+ * plan leaves to the user, each under its own heading.
+ */
+export function planScopeSection(plan: {
+  scope_and_risks?: unknown;
+  risks?: unknown;
+  decisions?: unknown;
+}): HTMLElement | null {
+  const scope = planPoints(plan.scope_and_risks);
+  const risks = planPoints(plan.risks);
+  const decisions = planPoints(plan.decisions);
+  if (!scope.length && !risks.length && !decisions.length) return null;
   const box = el("div", "pc-scope");
-  box.appendChild(el("div", "pc-scope-h", planT("plan.scope.title")));
-  box.appendChild(el("div", "pc-scope-t", text));
+  const group = (title: string, points: string[], kind: string): void => {
+    if (!points.length) return;
+    box.appendChild(el("div", "pc-scope-h", title));
+    if (points.length === 1 && kind === "scope") {
+      box.appendChild(el("div", "pc-scope-t", points[0]!));
+      return;
+    }
+    const list = el("ul", "pc-scope-l " + kind);
+    for (const point of points) list.appendChild(el("li", "pc-scope-i", point));
+    box.appendChild(list);
+  };
+  // With its own lists beside it, the scope text is the scope only.
+  const split = risks.length > 0 || decisions.length > 0;
+  group(planT(split ? "plan.scope.only" : "plan.scope.title"), scope, "scope");
+  group(planT("plan.risks.title"), risks, "risks");
+  group(planT("plan.decisions.title"), decisions, "decisions");
   return box;
 }
 

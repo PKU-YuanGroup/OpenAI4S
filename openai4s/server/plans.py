@@ -48,6 +48,8 @@ PLAN_DRAFT_INSTRUCTIONS = {
         '{"title":"Plan title","rationale":"One-sentence rationale",'
         '"confidence":"high|medium|low","scope_and_risks":"What the plan '
         'covers and does not, and what limits its conclusions",'
+        '"risks":["One risk per item"],"decisions":["One choice the user '
+        'still has to make per item"],'
         '"steps":[{"id":"s1","title":"Step '
         'title","detail":"What this step does","deliverables":'
         '["intermediate-table.csv","figure.png"]}]}\n'
@@ -64,6 +66,7 @@ PLAN_DRAFT_INSTRUCTIONS = {
         "2) 紧接着一个 ```json 代码块，严格使用如下结构：\n"
         '{"title":"计划标题","rationale":"一句话理由","confidence":'
         '"high|medium|low","scope_and_risks":"计划覆盖什么、不覆盖什么，以及限制结论的因素",'
+        '"risks":["每项一条风险"],"decisions":["每项一个仍需用户拍板的取舍"],'
         '"steps":[{"id":"s1","title":"步骤标题","detail":'
         '"这一步做什么","deliverables":["中间结果.csv","图.png"]}]}\n'
         "每个步骤要有唯一 id、清晰标题、简要说明，以及该步预期产出的结果文件名列表；"
@@ -90,7 +93,11 @@ PLAN_DRAFT_SUPPLEMENT = {
         "the conclusion and the request does not settle it, call ask_user "
         "(up to 4 questions, 2-4 options each, at most one recommended) -- it "
         "is the one tool you may call while planning; otherwise draft "
-        "directly and state the choice you made."
+        "directly and state the choice you made. Keep scope_and_risks to "
+        "what the plan covers and does not; list each risk as one item of a "
+        '"risks" array and each choice the user still has to make (before or '
+        'while it runs) as one item of a "decisions" array, one short '
+        "sentence per item."
     ),
     "zh": (
         '另外在 JSON 中加入 "scope_and_risks" 字符串：说明计划覆盖什么、不覆盖什么，'
@@ -100,7 +107,9 @@ PLAN_DRAFT_SUPPLEMENT = {
         "它只标明哪些步骤一起委派，不改变计划的执行方式。"
         "起草之前：如果某个设计选择会改变结论、而请求里没有说定，就调用 ask_user"
         "（最多 4 个问题，每题 2–4 个选项，至多一个推荐项）——这是计划阶段唯一可以"
-        "调用的工具；否则直接起草，并写明你做的选择。"
+        "调用的工具；否则直接起草，并写明你做的选择。scope_and_risks 只写计划覆盖什么、"
+        '不覆盖什么；每条风险作为 "risks" 数组的一项，每个仍需用户拍板的取舍（执行前或执行中）'
+        '作为 "decisions" 数组的一项，每项一句话。'
     ),
 }
 
@@ -376,6 +385,9 @@ class PlanService:
             }
             if plan.get("scope_and_risks"):
                 document["scope_and_risks"] = plan["scope_and_risks"]
+            for key in ("risks", "decisions"):
+                if plan.get(key):
+                    document[key] = plan[key]
             document["steps"] = plan["steps"]
             body = json.dumps(
                 document,
@@ -621,6 +633,15 @@ class PlanService:
             steps_text += (
                 f"\n\n范围与风险：{scope}" if zh else f"\n\nScope and risks: {scope}"
             )
+        # H-83: the listed risks and the decisions the plan left to the user.
+        for key, zh_head, en_head in (
+            ("risks", "风险", "Risks"),
+            ("decisions", "需要我决定的事", "Decisions left to me"),
+        ):
+            points = plan_list(plan, key)
+            if points:
+                head = f"{zh_head}：" if zh else f"{en_head}:"
+                steps_text += "\n\n" + head + "\n" + "\n".join(f"- {p}" for p in points)
         if not zh:
             return (
                 f'Plan "{plan.get("title", "")}" is approved; start executing it '
@@ -1277,7 +1298,8 @@ def normalize_plan(
         "risks",
         "feasibility",
     ):
-        if raw.get(key):
+        # H-83: a "risks" list is the risks list below, not the scope text.
+        if raw.get(key) and not (key == "risks" and isinstance(raw[key], list)):
             scope = raw.get(key)
             break
     if isinstance(scope, (list, tuple)):
@@ -1287,7 +1309,19 @@ def normalize_plan(
     elif isinstance(scope, dict):
         scope = "\n".join(f"{k}: {v}" for k, v in scope.items() if v)
     scope_text = str(scope or "").strip()[:SCOPE_LIMIT]
+    # H-83: risks and the choices left to the user, one point per item.
+    lists = {
+        key: plan_points(next((raw.get(k) for k in keys if raw.get(k)), None))
+        for key, keys in (
+            ("risks", ("risks",)),
+            ("decisions", ("decisions", "decisions_needed", "user_decisions")),
+        )
+    }
+    if isinstance(raw.get("risks"), str) and scope_text == raw["risks"].strip():
+        # "risks" was the only scope text and became it; not listed twice.
+        lists["risks"] = []
     return {
+        **lists,
         "title": (
             str(raw.get("title") or "").strip()
             or (task_hint[:80] if task_hint else "")
@@ -1311,10 +1345,51 @@ SCOPE_LIMIT = 4000
 PLAN_META_KEY = "_plan"
 
 
+#: H-83: at most this many risks / decisions, each at most POINT_LIMIT chars.
+POINTS_MAX = 12
+POINT_LIMIT = 400
+_POINT_BULLET_RE = re.compile(r"^\s*(?:[-*•·]|\(?\d{1,2}[.)、]|[①-⑩])\s*")
+
+
+def plan_points(value: Any) -> list[str]:
+    """A list of short points from a list or a bulleted/one-per-line string."""
+    if isinstance(value, str):
+        items: list[Any] = value.splitlines()
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return []
+    points = []
+    for item in items:
+        if isinstance(item, dict):
+            item = item.get("text") or item.get("title") or item.get("risk") or ""
+        text = _POINT_BULLET_RE.sub("", str(item or "")).strip()
+        if text:
+            points.append(text[:POINT_LIMIT])
+    return points[:POINTS_MAX]
+
+
 def plan_meta_status(plan: dict[str, Any]) -> dict[str, Any]:
     """The `step_status` a freshly drafted plan starts with."""
+    meta: dict[str, Any] = {}
     scope = str(plan.get("scope_and_risks") or "").strip()
-    return {PLAN_META_KEY: {"scope_and_risks": scope}} if scope else {}
+    if scope:
+        meta["scope_and_risks"] = scope
+    for key in ("risks", "decisions"):
+        if plan.get(key):
+            meta[key] = list(plan[key])
+    return {PLAN_META_KEY: meta} if meta else {}
+
+
+def plan_list(plan: dict[str, Any] | None, key: str) -> list[str]:
+    """H-83: a stored or normalized plan's ``risks`` / ``decisions`` list."""
+    if not plan:
+        return []
+    direct = plan.get(key)
+    if isinstance(direct, list):
+        return plan_points(direct)
+    meta = (plan.get("step_status") or {}).get(PLAN_META_KEY)
+    return plan_points(meta.get(key)) if isinstance(meta, dict) else []
 
 
 def plan_scope(plan: dict[str, Any] | None) -> str:
@@ -1350,6 +1425,9 @@ def public_plan(plan: dict[str, Any] | None) -> dict[str, Any] | None:
         "confidence": plan.get("confidence"),
         # G-66: what the plan covers and what limits its conclusions.
         "scope_and_risks": plan_scope(plan) or None,
+        # H-83: one point per risk, and the choices left to the user.
+        "risks": plan_list(plan, "risks"),
+        "decisions": plan_list(plan, "decisions"),
         "steps": steps,
         "status": plan.get("status"),
         "artifact_id": plan.get("artifact_id"),
