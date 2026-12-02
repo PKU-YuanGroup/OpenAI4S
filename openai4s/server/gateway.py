@@ -132,6 +132,7 @@ from openai4s.server import (
     licensing_routes,
     local_auth,
     memory_routes,
+    message_origin,
     mhs_lab_routes,
     model_fallback,
     model_options,
@@ -11549,6 +11550,7 @@ class SessionRunner:
         task_mode: str | None = None,
         mentions: list[dict] | None = None,
         attachments: list[dict] | None = None,
+        origin: str | None = None,
     ) -> dict:
         st = self._state(root_frame_id, project_id)
         if frozen_binding:
@@ -11648,6 +11650,17 @@ class SessionRunner:
             # concise LLM-written summary in the background — off the turn's path.
             frame = self.store.get_frame(root_frame_id) or {}
             title_placeholder = ""
+            # G-103: a turn queued to answer review findings is labelled so.
+            st.review_followup = self.review_followups.take(turn_request_id)
+            # H-48: text the harness composed (a plan's execution prompt, a
+            # review follow-up, the workbench's continue prompts) is marked on
+            # its row; titles and memory capture read only a person's words.
+            harness_kind = (
+                message_origin.known_kind(origin)
+                or (message_origin.REVIEW_FOLLOWUP if st.review_followup else None)
+                or message_origin.composed_kind(user_text)
+            )
+            composed = harness_kind in message_origin.HARNESS_KINDS
             # A plan turn's request can open with the workbench's plan-mode
             # prompt; the title is the task inside it. The summarizer handed the
             # prompt followed it instead of titling, so the 80-character
@@ -11657,7 +11670,7 @@ class SessionRunner:
             # text, and the hash is the version, not the user's words (ART-16).
             # Nor is a `@project:<path>` token: the title is what was asked.
             title_text = artifact_refs.title_text(title_text)
-            if not (frame.get("name") or frame.get("task_summary")):
+            if not (composed or frame.get("name") or frame.get("task_summary")):
                 title_placeholder = re.sub(r"\s+", " ", title_text).strip()[:80]
                 self.store.update_frame(root_frame_id, task_summary=title_placeholder)
             # Written with the row, so neither can outlive it: the files it was
@@ -11668,10 +11681,10 @@ class SessionRunner:
                 user_metadata["attachments"] = attachments
             if st.memories_applied:
                 user_metadata["memories"] = list(st.memories_applied)
-            # G-103: a turn queued to answer review findings is labelled so.
-            st.review_followup = self.review_followups.take(turn_request_id)
             if st.review_followup:
                 user_metadata["review_followup"] = _followup_label(st.review_followup)
+            if harness_kind:
+                user_metadata[message_origin.ORIGIN_KEY] = harness_kind
             stored_user_message = self.store.add_message(
                 root_frame_id=root_frame_id,
                 branch_id=st.branch_id,
@@ -12895,8 +12908,18 @@ class SessionRunner:
                 )
                 # G-125: at most one metered call that keeps durable
                 # preferences from the user's message (background, bounded).
+                # H-48: only what a person typed; never a harness prompt.
                 self.memory_capture.after_turn(
-                    root_frame_id, st.project_id, user_text, lambda: self._llm_cfg(st)
+                    root_frame_id,
+                    st.project_id,
+                    (
+                        ""
+                        if composed
+                        else (
+                            plan_mode_request_text(user_text) if st.plan else user_text
+                        )
+                    ),
+                    lambda: self._llm_cfg(st),
                 )
             if status in {"failed", "blocked_by_guardian"}:
                 # While the lease is still held. A turn that fails inside this
