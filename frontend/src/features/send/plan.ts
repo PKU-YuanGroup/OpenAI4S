@@ -65,6 +65,7 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
   zh: {
     "plan.eyebrow.unconfirmed": "计划已结束，有步骤未确认完成",
     "plan.status.unconfirmed": "执行已结束（{0}/{1}），{2} 个步骤开始后未确认完成",
+    "plan.status.unmarked": "执行已结束（{0}/{1}），{2} 个步骤没有标记为完成",
     "plan.step.unconfirmed": "已开始，未确认完成",
     "plan.scope.title": "范围与风险",
     "plan.scope.only": "范围",
@@ -75,6 +76,7 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
   en: {
     "plan.eyebrow.unconfirmed": "PLAN ENDED — STEPS NOT CONFIRMED",
     "plan.status.unconfirmed": "Execution ended ({0}/{1}); {2} started step(s) not confirmed",
+    "plan.status.unmarked": "Execution ended ({0}/{1}); {2} step(s) not marked done",
     "plan.step.unconfirmed": "Started, not confirmed",
     "plan.scope.title": "Scope and risks",
     "plan.scope.only": "Scope",
@@ -124,6 +126,18 @@ export function planCardLabels(
     return {
       eyebrow: planT("plan.eyebrow.unconfirmed"),
       status: planT("plan.status.unconfirmed", done, total, open),
+      statusCls: "unconfirmed",
+    };
+  }
+  // R1-UIC-11: the server keeps `completed` for an execution turn that ended
+  // normally with steps never marked (`pending`: no `host.plan_update` for
+  // them). That is a run that ended, not a plan carried out: "PLAN COMPLETE"
+  // over "0/2" said both.
+  const unmarked = steps.filter((s) => !planStepSettled(s.status)).length;
+  if (st === "completed" && unmarked > 0) {
+    return {
+      eyebrow: planT("plan.eyebrow.unconfirmed"),
+      status: planT("plan.status.unmarked", done, total, unmarked),
       statusCls: "unconfirmed",
     };
   }

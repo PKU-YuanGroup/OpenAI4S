@@ -22,8 +22,9 @@ M-02 仪表盘「需要处理」卡片流。数据来自 `GET /api/v1/attention`
 | [`poll.ts`](poll.ts) | `shouldFetchAttention`：只在仪表盘可见且页面可见时读取。 |
 | [`seen.ts`](seen.ts) | H-88：为打开的会话、离开的会话，以及页面隐藏时正开着的会话发 `POST /frames/{id}/seen`（`bootSeenMarks`，由 `boot.ts` 启动）；尽力而为，被拒绝的标记只是让卡留着。`seenSettled` 让看板的读取等在途的标记落定。 |
 | [`state.ts`](state.ts) | 车道局部 signal。不上升进 `stores/`。 |
-| [`step.ts`](step.ts) | G-34：决策卡片卡在哪一步（`parseStep`、`stepLabel`，来自条目的 `step` 或卡片类型）以及已等多久（`waitedFor`），拼成“卡在：… · 已等 9 分钟”（`stuckLine`）。 |
+| [`step.ts`](step.ts) | G-34：决策卡片卡在哪一步（`parseStep`、`stepLabel`，来自条目的 `step` 或卡片类型）以及已等多久（`waitedFor`），拼成“卡在：… · 已等 9 分钟”（`stuckLine`）。 R1-UIC-5：`parseStep` 把守护进程的 `asked_by_app` 标记保留为 `askedByApp`（页面解析和卡片解析两次都保留），`cardFromItem` 把它放到问题卡的模型上。 |
 | [`step.test.ts`](step.test.ts) | 中英文的卡住说明、没有 step 时的退路、进度卡片不显示、拒绝格式不对的 step、分钟/小时/天的格式。 |
 | [`step.h87.test.ts`](step.h87.test.ts) | H-87：等待回答的问题卡说出它问的是什么（“卡在：等你回答：Reference genome · 已等 3 分钟”），没有主题时也说在等你回答。 |
+| [`askedByApp.r1.test.ts`](askedByApp.r1.test.ts) | R1-UIC-5：看板上应用自己的问题卡，经过与 `api.ts` 相同的两次解析后带「由应用询问」/「OpenAI4S asks」标记；标题相同的模型问题有同样的「卡在」一行，但没有标记；只有问题上的布尔 `true` 才算标记。 |
 | [`types.ts`](types.ts) | B-05 item/target 类型，以及闭集 `SOURCE_KINDS` / `SURFACES` / `DOCKS`。 H-88/H-89：`failed` 和 `finished` 类型、`conversation` 停靠位（打开会话，不切换面板）和 `isUnreadEnding`（只报告回合怎么结束的卡，页头的等待计数不算它们）。 |
 | [`unread.h88.test.ts`](unread.h88.test.ts) | H-88：已结束会话的卡用中英文说出回合怎么结束的，按钮是「打开」，留在看板上，打开对话且不切换面板；打开的和离开的会话都会写已读标记，标记在看板下一次读取之前落定，被拒绝的标记不影响别的。 |

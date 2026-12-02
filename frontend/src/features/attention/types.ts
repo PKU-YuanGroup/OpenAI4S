@@ -114,7 +114,7 @@ export type AttentionItem = {
   target: AttentionTarget;
   action_hint: string;
   /** G-34: a pending approval's tool and safe target; H-87: a question's topic; null otherwise. */
-  step: { tool: string; target: string | null } | null;
+  step: { tool: string; target: string | null; askedByApp?: true } | null;
 };
 
 export type AttentionPage = {
@@ -149,6 +149,8 @@ export type AttentionCardModel = {
   kindLabel: string;
   /** G-34: "Stuck at: <step> · waiting <for>" for a decision; "" for progress. */
   stuckLabel: string;
+  /** R1-UIC-5: a question the app itself asks (the daemon's mark); absent otherwise. */
+  askedByApp?: true;
   navigation: AttentionNavigation;
 };
 

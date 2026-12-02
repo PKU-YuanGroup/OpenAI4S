@@ -35,10 +35,12 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`dom.ts`](dom.ts) | `$` / `el` / `ago` / `navURL` / composer 辅助；`FRAME_ROUTE` / `PROJECT_ROUTE` / `routesToWorkspace` 由 `routeInitialView` 与 Shell 首帧共用。`setTitle` 从静态 `data-i18n-val` 标签手中接管 `#conv-title`，并按 `displayWidth` 设宽度：一个汉字按两个拉丁字符计（VIEW-4）；`clipTitle` 截短浏览器标签页上的会话名。 `ago` 使用共享的、随界面语言变化的相对时间（`chrome/dom.ts`）。 |
 | [`icon.ts`](icon.ts) | 本车道菜单、行和 `[data-icon]` 标记用的 `icon` / `iconEl` / `paintIcons`。图形路径取自共享的 `icons/paths.ts` 表。 |
 | [`imported.ts`](imported.ts) | M-66：当打开的会话是被隔离的导入副本（读 `/kernel` 状态，再跟随 Recovery 动作）时，在对话上方显示“只读副本”横幅，并可打开 Recovery 面板里需确认的「全新重启」；输入框和发送按钮被禁用并说明原因，切到其他会话时恢复；没有消息的副本显示只读说明，而不是「开始新的分析」的示例卡片。由 `boot.ts` 安装。 |
-| [`subagent.ts`](subagent.ts) | H-74：当打开的帧是被委派的子智能体（`GET /frames/{id}/subagent` 返回 200）时，用它自己的只读页面代替空白的“开始新的分析”：横幅写出父会话并带“返回父会话”，下面是任务书、结果、它运行的 Cell、转发给它的步骤和它的文件（点开在查看器里打开）。页面显示期间输入框、发送按钮和标题都不可用，页面标题是子智能体的名字而不是它的角色；其他帧保持原来的视图。R1-UIC-1：附件、会话选项、语音输入、发送菜单和模型选择也都不可用，拖到输入框上的文件会被拒收，顶栏的会话菜单只提供导出（`subagentPageShown`）。由 `boot.ts` 安装；中英文文案在它自己的表里。 |
+| [`subagent.ts`](subagent.ts) | H-74：当打开的帧是被委派的子智能体（`GET /frames/{id}/subagent` 返回 200）时，用它自己的只读页面代替空白的“开始新的分析”：横幅写出父会话并带“返回父会话”，下面是任务书、结果、它运行的 Cell、转发给它的步骤和它的文件（点开在查看器里打开）。页面显示期间输入框、发送按钮和标题都不可用，页面标题是子智能体的名字而不是它的角色；其他帧保持原来的视图。R1-UIC-1：附件、会话选项、语音输入、发送菜单和模型选择也都不可用，拖到输入框上的文件会被拒收，顶栏的会话菜单只提供导出（`subagentPageShown`）。由 `boot.ts` 安装；中英文文案在它自己的表里。 R1-UIC-6：不再每打开一个会话就请求子智能体页面（根会话回答 404，每次都在控制台记一条错误）：会话列表里显示为根会话的（`knownRoot`，没有 `parent_frame_id`）不再请求；列表读取期间先等待；其他会话先读一次 `GET /frames/{id}`，只有带父会话的才请求页面，每次打开最多一次。 R1-UIC-8：“返回父会话”（`backToParent`）落在启动这个子智能体的委派卡片上（`delegationCardFor`：屏幕上子任务里含这个会话的委派步骤），在父会话自己滚到末尾的那一帧之后，通过 `revealInTranscript` 定位。 |
 | [`subagent.css`](subagent.css) | 子智能体页面的样式；页面显示期间隐藏 `#messages`（空会话视图）。 |
 | [`subagent.test.ts`](subagent.test.ts) | 子帧显示任务书、结果、Cell 和文件，并写出父会话；输入框、发送和标题只读，“返回父会话”打开父会话；普通会话不受影响，从子帧回来后一切恢复；页面有中文文案。 |
 | [`subagent.r1.test.ts`](subagent.r1.test.ts) | R1-UIC-1：在子智能体页面上，附件、会话选项、语音输入、发送菜单和模型选择都不可用（有东西把其中一个重新启用时会再锁上），拖到输入框上的文件被拒收；回到普通会话后全部恢复。 |
+| [`subagent.probe.r1.test.ts`](subagent.probe.r1.test.ts) | R1-UIC-6：列表里显示为根会话的不发请求；子智能体每次打开只请求一次，列表刷新不会再请求；深链接会等列表读完；列表里还没有的新会话只读会话本身，不请求页面。 |
+| [`subagent.back.r1.test.ts`](subagent.back.r1.test.ts) | R1-UIC-8：返回按钮打开父会话并落在启动这个子智能体的卡片上（展开回合过程、卡片居中并闪烁、停止跟随末尾）；能找到并行委派中的这个子智能体，不在屏幕上的卡片不算；打开落到别处或没有父会话时不再做别的。 |
 | [`imported.test.ts`](imported.test.ts) | 隔离的副本显示横幅并禁用输入框；普通会话不受影响；切到下一个普通会话时恢复输入框；已不在打开状态的会话的迟到结果被忽略。 |
 | [`index.ts`](index.ts) | 对外 re-export；import 时挂 window 名字。 |
 | [`lane.ts`](lane.ts) | 用 `isReady` 包一层，调用后续车道的 window 名字。 |
@@ -53,9 +55,10 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`messages.ts`](messages.ts) | `fetchRecentMessages` / `fetchOlderMessages` / `fetchAllMessages` / 更早消息条。 |
 | [`package.ts`](package.ts) | 会话包导入对话框（文件、校验、校验结果、导入，然后打开会话或给出导入器拒绝的原因；TEAM-20），以及会话包 / 产物 zip 的导出：先取回字节，被拒绝时显示原因，完成时说明保存了什么（TEAM-13）。`flash` 是会自动消失的状态行。 |
 | [`package.test.ts`](package.test.ts) | 导入被拒绝时在对话框里显示（而不只写进隐藏的输入框提示），校验失败不会导入，校验通过则打开会话；导出会话包报告大小，409 会被报告而不是被下载。 |
-| [`markdown-export.ts`](markdown-export.ts) | “导出为 Markdown”（TEAM-12）：每个回合一节，按执行顺序附上每个单元的源码和截断后的输出，图片产物以 data URI 内嵌在产生它的单元下，站内链接只保留文字。H-10：审核跟进行（REST 的 `review_followup`）导出为“自动审核”一节，只有标签行和发现，从不导出提示原文。 |
+| [`markdown-export.ts`](markdown-export.ts) | “导出为 Markdown”（TEAM-12）：每个回合一节，按执行顺序附上每个单元的源码和截断后的输出，图片产物以 data URI 内嵌在产生它的单元下，站内链接只保留文字。H-10：审核跟进行（REST 的 `review_followup`）导出为“自动审核”一节，只有标签行和发现，从不导出提示原文。 R1-UIC-7：发现说明的后续各行缩进在它的列表项下，行首的 Markdown 标记（`#`、`-`、`1.`、`---`、代码围栏、`>` 等）被转义，保持为文字（以前一个代码围栏会吞掉导出的剩余部分）；标题合为一行；严重程度用“溯源 → 审核”里的词（高/中/低，英文 High/Medium/Low），不认识的值原样保留。 |
 | [`markdown-export.test.ts`](markdown-export.test.ts) | 每个回合一个标题、代码与输出按顺序且不含完成调用、图片内嵌在其单元下且不留 `/api/` 链接、长输出被截断、只在预算内内嵌图片。 |
 | [`markdown-export.h10.test.ts`](markdown-export.h10.test.ts) | H-10：审核跟进行在两种界面语言下都导出为自动审核一节（标签行，以及带严重程度、标题和说明的发现），没有协议词，也没有用户标题；H-10 之前存的行只显示标签行；看起来相似的用户消息仍是用户自己的。 |
+| [`markdown-export.r1.test.ts`](markdown-export.r1.test.ts) | R1-UIC-7：多行的发现（空行、标题、列表项、有序项、分隔线、代码围栏、引用）留在自己的列表项里，导出只有它自己的标题；两种语言下严重程度都是审核卡片上的词；不认识的严重程度原样保留。 |
 | [`paging.test.ts`](paging.test.ts) | 分页常量、会话排序、走页/去重、仪表盘过滤。 |
 | [`picker.ts`](picker.ts) | G-41：输入框 `#` 选择器的条目：先列本项目的会话（侧栏列表），再列其他项目的会话（一次 `/frames?limit=50` 读取，缓存一分钟；`otherProjectSessions` 最多等 1.5 秒），每条带项目名、最近活动时间和状态（`sessionStateLabel`）。 |
 | [`picker.test.ts`](picker.test.ts) | 按项目分组并带项目、时间和状态；一分钟最多读一次；读取失败或太慢时不列其他项目；分组标题不影响高亮行。 |

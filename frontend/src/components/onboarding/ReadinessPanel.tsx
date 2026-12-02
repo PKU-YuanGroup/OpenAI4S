@@ -156,11 +156,13 @@ export function EnvironmentCard({
         <div class="standard-readiness-gap" data-optional-environment="deep-learning">
           <div class="standard-readiness-label">{ot("onboarding.env.dl.title")}</div>
           <div class="standard-readiness-explicit">{ot("onboarding.env.dl.what")}</div>
+          {/* R1-UIC-9: not `compact` (a second place for a job another panel
+              reports): no other panel reports this one's job, so a failed
+              build shows its failing lines, its log and "Try again" here. */}
           <ProvisionPanel
             environments={[...OPTIONAL_ENVIRONMENTS]}
             label={ot("onboarding.env.dl.add")}
             canBuild={canBuild}
-            compact
           />
         </div>
       ) : null}

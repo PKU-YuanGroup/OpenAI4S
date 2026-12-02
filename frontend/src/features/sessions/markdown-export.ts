@@ -26,6 +26,10 @@ export const markdownT = copyLookup({
     more: "… {0} more characters not shown",
     artifacts: "Artifacts",
     tooLarge: "{0} — not embedded ({1}); it is in the session's artifacts",
+    // R1-UIC-7: the words Provenance → Review's finding cards use.
+    "severity.high": "High",
+    "severity.medium": "Medium",
+    "severity.low": "Low",
   },
   zh: {
     user: "用户",
@@ -40,6 +44,9 @@ export const markdownT = copyLookup({
     more: "…… 另有 {0} 个字符未显示",
     artifacts: "产物",
     tooLarge: "{0} — 未内嵌（{1}），见会话产物",
+    "severity.high": "高",
+    "severity.medium": "中",
+    "severity.low": "低",
   },
 });
 
@@ -113,10 +120,25 @@ function followupSection(view: FollowupView): string {
   let md = `## 🔎 ${markdownT("review")}\n\n`;
   md += (view.findings ? reviewFollowupLabel(view.findings) : markdownT("reviewBare")) + "\n\n";
   for (const item of view.items) {
-    const line = markdownT("finding", item.id, item.severity, item.title);
-    md += `- ${line}${item.detail ? ` — ${item.detail}` : ""}\n`;
+    const severity = SEVERITIES.has(item.severity) ? markdownT(`severity.${item.severity}`) : item.severity;
+    const line = markdownT("finding", item.id, severity, item.title.replace(/\s+/g, " ").trim());
+    const [first = "", ...rest] = item.detail.trim().split(/\r?\n/);
+    md += `- ${line}${first.trim() ? ` — ${first.trim()}` : ""}\n`;
+    for (const more of rest) md += more.trim() ? `  ${literalLine(more.trim())}\n` : "\n";
   }
   return view.items.length ? md + "\n" : md;
+}
+
+const SEVERITIES = new Set(["high", "medium", "low"]);
+
+/**
+ * R1-UIC-7: a further line of a finding's detail (model text), indented under
+ * its list item. A line-start marker that would make it a heading, item, rule,
+ * quote, fence, table or HTML block of the export is escaped to stay text.
+ */
+function literalLine(line: string): string {
+  if (/^\d+[.)]/.test(line)) return line.replace(/^(\d+)/, "$1\\");
+  return /^[#>+*=_|<~`-]/.test(line) ? "\\" + line : line;
 }
 
 export function buildSessionMarkdown(input: {

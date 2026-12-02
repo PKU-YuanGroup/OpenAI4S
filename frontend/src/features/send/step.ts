@@ -30,6 +30,7 @@ import { publicList } from "../timeline/sanitize";
 import { appendSemanticSkillSearch } from "../judgment/chips";
 import { sendCopy } from "./copy";
 import { questionStepBody } from "./questionCard";
+import { restartedBody, restartedMeta, restartedStep } from "./restarted";
 import {
   childFiles,
   childUsagePill,
@@ -379,6 +380,12 @@ export function stepBody(step: Step): HTMLElement {
   const inp = rec(step.input);
   const out = rec(step.output);
   const box = el("div", "s-inner");
+  // R1-UIC-12: cut short by a restart -- the page's words, never the daemon's.
+  const restarted = restartedStep(step);
+  if (restarted) {
+    box.appendChild(restartedBody(step, restarted));
+    return box;
+  }
   // G-61: a question card's answers, collapsed; changeable while the plan is a draft.
   if (k === "question" && Array.isArray(out.answers)) {
     box.appendChild(questionStepBody(step));
@@ -904,7 +911,9 @@ function stepOutcome(step: Step) {
   // Denied by the user, refused by a rule, or cancelled by a Stop while it
   // waited for approval: a refusal, shown neutrally, never as a failure.
   const declined = status === "error" && !blocked ? declinedStep(step.output) : null;
-  return { status, blocked, declined };
+  // R1-UIC-12: neither a pass nor a failed check: amber, with its own words.
+  const restarted = restartedStep(step);
+  return { status, blocked, declined, restarted };
 }
 
 /**
@@ -914,7 +923,7 @@ function stepOutcome(step: Step) {
  */
 function paintStepWords(handle: StepHandle): void {
   const { card, meta, step } = handle;
-  const { status, declined } = stepOutcome(step);
+  const { status, declined, restarted } = stepOutcome(step);
   meta.textContent =
     status === "running"
       ? step.kind === "review"
@@ -922,6 +931,7 @@ function paintStepWords(handle: StepHandle): void {
         : ""
       : stepNetworkMeta(step) ||
         (declined ? declinedMeta(declined) : "") ||
+        (restarted ? restartedMeta(restarted) : "") ||
         stepSummaryWords(step) ||
         (step.output && rec(step.output).error ? t("step.status.failed") : "");
   const label = card.querySelector(".s-lbl") as HTMLElement | null;
@@ -959,14 +969,14 @@ export function relabelStepCards(): void {
 
 export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void {
   const { card, ic, step } = handle;
-  const { status, blocked, declined } = stepOutcome(step);
+  const { status, blocked, declined, restarted } = stepOutcome(step);
   // SCI-22: a sub-agent's own failed attempt (a probe of a path that is not
   // there) is amber, not the red of a failed turn: the sub-agent carried on,
   // and its delegation card says how it ended.
   const childSlip = status === "error" && !blocked && !declined && card.classList.contains("step-child");
   card.classList.toggle("running", status === "running");
-  card.classList.toggle("err", status === "error" && !blocked && !declined && !childSlip);
-  card.classList.toggle("warn", status === "warning" || blocked || childSlip);
+  card.classList.toggle("err", status === "error" && !blocked && !declined && !childSlip && !restarted);
+  card.classList.toggle("warn", status === "warning" || blocked || childSlip || !!restarted);
   card.classList.toggle("declined", !!declined);
   if (status === "running") {
     ic.innerHTML = icon("loader", 14, "spin");
@@ -974,17 +984,19 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
     ic.innerHTML = icon(
       blocked
         ? "lock"
-        : declined
-          ? declined.kind === "stopped"
-            ? "stop"
-            : "lock"
-          : status === "error"
-            ? childSlip
-              ? "alert-triangle"
-              : "x"
-            : status === "warning"
-              ? "alert-triangle"
-              : stepIcon(step.kind),
+        : restarted
+          ? "alert-triangle"
+          : declined
+            ? declined.kind === "stopped"
+              ? "stop"
+              : "lock"
+            : status === "error"
+              ? childSlip
+                ? "alert-triangle"
+                : "x"
+              : status === "warning"
+                ? "alert-triangle"
+                : stepIcon(step.kind),
       14,
     );
   }

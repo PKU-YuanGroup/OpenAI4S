@@ -14,15 +14,17 @@
 import { effect } from "@preact/signals";
 
 import { copyLookup } from "../../i18n/copy";
-import { _titleName, currentId, project } from "../../stores/session";
-import { running } from "../../stores/stream";
+import { _titleName, currentId, project, sessions, sessionsLoading } from "../../stores/session";
+import { running, stepEls } from "../../stores/stream";
+import { revealInTranscript } from "../artifacts/locate";
 import { applyArtifactDeepLink, dockOpen } from "../artifacts/ui";
 import { publicText } from "../scrub/scrub";
-import { childUsagePill, delegationCopy, roleBadge } from "../send/delegationCard";
+import { childUsagePill, delegationChildren, delegationCopy, roleBadge } from "../send/delegationCard";
 import { API } from "./api";
 import { binds } from "./binds";
 import { $, el, enableComposer, setTitle } from "./dom";
 import { iconEl } from "./icon";
+import type { SessionLike } from "./paging";
 import "./subagent.css";
 
 export const subagentT = copyLookup({
@@ -119,12 +121,63 @@ function pre(text: unknown, cls: string): HTMLElement {
   return el("pre", cls, publicText(text, 6000));
 }
 
+/**
+ * R1-UIC-8: the parent's delegation card that started `childFid`, among the
+ * step cards on screen: the delegation step whose children name that frame.
+ */
+export function delegationCardFor(childFid: string): HTMLElement | null {
+  const registry = stepEls.peek() as Record<string, { card?: HTMLElement; step?: Rec } | undefined> | null;
+  const messages = $("#messages");
+  for (const handle of Object.values(registry || {})) {
+    const step = handle?.step;
+    const card = handle?.card;
+    if (!step || !card || step.kind !== "delegate" || !messages || !messages.contains(card)) continue;
+    if (delegationChildren(step).some((child) => child.frame_id === childFid)) return card;
+  }
+  return null;
+}
+
+/** How many frames the parent's transcript is given to paint its cards. */
+const PAINT_FRAMES = 60;
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 16);
+  });
+}
+
+/**
+ * R1-UIC-8: "Back to parent session" landed wherever the parent's open left
+ * the transcript (its end), with the delegation card folded in the finished
+ * turn's process. Once the parent is open, its card for this child is opened,
+ * scrolled to the middle and flashed, as "Show in conversation" does.
+ */
+export async function backToParent(page: SubagentPage): Promise<boolean> {
+  const parent = page.parent?.frame_id;
+  if (!parent) return false;
+  await binds.openConversation(parent, page.project_id || project.value);
+  for (let i = 0; i <= PAINT_FRAMES; i += 1) {
+    if (currentId.peek() !== parent) return false;
+    const card = delegationCardFor(page.frame_id);
+    if (card) {
+      // The open's own scroll to its newest message is a frame away; it
+      // lands first, then this one.
+      await nextFrame();
+      if (currentId.peek() !== parent || delegationCardFor(page.frame_id) !== card) return false;
+      revealInTranscript(card);
+      return true;
+    }
+    await nextFrame();
+  }
+  return false;
+}
+
 function backButton(page: SubagentPage): HTMLElement {
   const back = el("button", "cl-dismiss subagent-back", subagentT("subagentPage.back"));
   back.setAttribute("type", "button");
-  const parent = page.parent?.frame_id;
   back.onclick = () => {
-    if (parent) void binds.openConversation(parent, page.project_id || project.value);
+    void backToParent(page);
   };
   return back;
 }
@@ -331,14 +384,60 @@ export async function checkSubagentPage(fid: string): Promise<void> {
   renderSubagentPage(fid, page);
 }
 
+/** R1-UIC-6: whether `GET /frames/{id}` (200 for any frame) names a parent. */
+async function hasParent(fid: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${API}/frames/${encodeURIComponent(fid)}`);
+    if (!response.ok) return false;
+    const row = (await response.json()) as { parent_frame_id?: unknown } | null;
+    return !!row && typeof row.parent_frame_id === "string" && row.parent_frame_id !== "";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * R1-UIC-6: the session list names root sessions (no `parent_frame_id`); a
+ * child never appears there as one, so such a frame is not asked about.
+ */
+export function knownRoot(fid: string, rows: unknown): boolean {
+  if (!Array.isArray(rows)) return false;
+  return (rows as SessionLike[]).some((row) => !!row && row.id === fid && !row.parent_frame_id);
+}
+
 /** Follow the open frame; keep the child page's title and read-only composer. */
 export function watchSubagentPage(): () => void {
+  // R1-UIC-6: every opened session was asked `GET /frames/{id}/subagent`,
+  // and a root answers 404, logged as a console error on each open. A frame
+  // the session list shows as a root is not asked; while the list is being
+  // read the question waits for it (a deep link); any other frame is read
+  // (`GET /frames/{id}`) and asked only when it has a parent, once per open.
+  // The question is put a microtask later, so a list read started right
+  // after the open is seen first.
+  let watched: string | null = null;
+  let asked = false;
+  const ask = (fid: string): void => {
+    if (fid !== watched || asked || fid === shownFor) return;
+    if (knownRoot(fid, sessions.peek()) || sessionsLoading.peek()) return;
+    asked = true;
+    // A frame the list does not show (a child, a session too new or too old
+    // for the list) is read first: only one with a parent has a page.
+    void (async () => {
+      if (await hasParent(fid)) await checkSubagentPage(fid);
+    })();
+  };
   const stopOpen = effect(() => {
     const fid = currentId.value;
+    void sessions.value;
+    void sessionsLoading.value;
+    if (fid !== watched) {
+      watched = fid;
+      asked = false;
+    }
     if (fid && fid === shownFor) return;
     // Another frame: the child page comes down at once, then the new frame is read.
     if (shownFor !== null) renderSubagentPage("", null);
-    if (fid) void checkSubagentPage(fid);
+    if (fid) queueMicrotask(() => ask(fid));
   });
   // The session open names the frame after its row ("SCIENTIST"); and a turn
   // ending re-enables the composer. Neither applies to a child's page.
