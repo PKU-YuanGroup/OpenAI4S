@@ -27,6 +27,9 @@ describe("step titles and summaries in the UI language (I18N-1)", () => {
     expect(stepSummaryText("Review unavailable")).toBe("审阅未完成");
     expect(stepSummaryText("No issues found")).toBe("未发现问题");
     expect(stepSummaryText("Review cancelled")).toBe("审阅已取消");
+    // H-15: a re-check that found every handed-back finding closed.
+    expect(stepSummaryText("Re-check: 2 findings closed")).toBe("复查：2 条发现已关闭");
+    expect(stepSummaryText("Re-check: 1 finding closed")).toBe("复查：1 条发现已关闭");
   });
 
   it("says which lines a paged read returned, and names a spill file plainly (TURN-3)", async () => {

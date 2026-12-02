@@ -204,6 +204,9 @@ export function stepSummaryText(summary: string): string {
   if (summary === "Review unavailable") return "审阅未完成";
   if (summary === "No issues found") return "未发现问题";
   if (summary === "Review cancelled") return "审阅已取消";
+  // H-15: the light re-check after a review follow-up.
+  const recheck = /^Re-check: ([\d,]+) findings? closed$/.exec(summary);
+  if (recheck) return `复查：${recheck[1]} 条发现已关闭`;
   const failed = /^failed: ([\s\S]+)$/.exec(summary);
   if (failed) return "失败：" + failed[1];
   const exit = /^exit (-?\d+)(?: · ([\d,]+) file changes?)?$/.exec(summary);

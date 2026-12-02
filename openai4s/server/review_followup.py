@@ -9,9 +9,11 @@ reproduce. The agent reports per finding through ``review_outcomes`` in its
 completion (``finalize_response`` or ``host.submit_output``), and the review
 card ends as Fixed, Not reproduced or Unresolved.
 
-Bounded by construction: one follow-up per user turn (a follow-up turn is
-neither reviewed nor followed up again), the follow-up is an ordinary metered
-turn, and it is switchable off per session (``review:followup:<root>``) or for
+Bounded by construction: at most ``MAX_REVIEW_ROUNDS`` review calls per user
+turn. A follow-up turn gets no full review; it gets one light re-check of the
+findings it was given (H-15), and a re-check's findings are handed back only
+while rounds remain (with the default 2, never). The follow-up is an ordinary
+metered turn, and it is switchable off per session (``review:followup:<root>``) or for
 the instance (``review_followup_min_severity`` = ``off``). The Stage 5
 text-only repair switches are separate and unchanged.
 """
@@ -33,6 +35,10 @@ SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3}
 OUTCOMES = ("fixed", "not_reproduced", "unresolved")
 _OFF = frozenset({"0", "false", "no", "off"})
 _MAX_FINDINGS = 12
+#: H-15: review calls one user turn may cause, the full review included. With
+#: 2: the review, one follow-up turn, then one light re-check of the findings
+#: it was given; a re-check's findings are shown, not handed back again.
+MAX_REVIEW_ROUNDS = 2
 
 
 def session_switch_key(root_frame_id: str) -> str:
@@ -221,6 +227,34 @@ def resolution(
     return {"status": status, "items": items, "turn_status": turn_status}
 
 
+def recheck_request(
+    meta: Mapping[str, Any], completion: Any, turn_status: str
+) -> list[dict[str, Any]] | None:
+    """H-15: the findings a follow-up's light re-check is about, or None.
+
+    None when the follow-up did not complete or the user turn's review rounds
+    are spent. Each finding carries the outcome the agent reported for it.
+    """
+
+    review_round = meta.get("round")
+    review_round = review_round if isinstance(review_round, int) else 1
+    if turn_status != "completed" or review_round + 1 > MAX_REVIEW_ROUNDS:
+        return None
+    reported = _outcomes(completion)
+    found = []
+    for finding in meta.get("findings") or []:
+        given = reported.get(int(finding.get("id") or 0)) or {}
+        found.append(
+            {
+                **{k: finding.get(k) for k in ("id", "severity", "title", "detail")},
+                "evidence": finding.get("evidence") or "",
+                "outcome": given.get("outcome") or "unresolved",
+                "note": given.get("note") or "",
+            }
+        )
+    return found or None
+
+
 class ReviewFollowups:
     """Plans, hands over and settles review follow-up turns."""
 
@@ -236,10 +270,17 @@ class ReviewFollowups:
         user_text: str,
         *,
         is_followup_turn: bool,
+        review_round: int = 1,
     ) -> dict[str, Any] | None:
-        """The follow-up a finished review asks for, or None."""
+        """The follow-up a finished review asks for, or None.
+
+        ``review_round`` is which review of the user turn this is (1 for the
+        full review); none is handed back once ``MAX_REVIEW_ROUNDS`` is reached.
+        """
 
         if is_followup_turn or not isinstance(review, Mapping):
+            return None
+        if review_round >= MAX_REVIEW_ROUNDS:
             return None
         step_id = review.get("step_id")
         if not step_id or not followup_enabled(store, root_frame_id):
@@ -254,6 +295,7 @@ class ReviewFollowups:
             "findings": findings,
             "language": response_language(user_text),
             "review_output": output,
+            "round": review_round,
         }
 
     def register(self, request_id: str, meta: dict[str, Any]) -> None:
@@ -327,6 +369,7 @@ class ReviewFollowups:
 
 __all__ = [
     "DEFAULT_MIN_SEVERITY",
+    "MAX_REVIEW_ROUNDS",
     "MIN_SEVERITY_SETTING",
     "OUTCOMES",
     "ReviewFollowups",
@@ -335,6 +378,7 @@ __all__ = [
     "message_label",
     "min_severity",
     "qualifying_findings",
+    "recheck_request",
     "resolution",
     "session_switch_key",
     "stored_label",

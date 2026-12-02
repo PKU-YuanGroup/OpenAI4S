@@ -184,8 +184,11 @@ def test_a_review_with_findings_queues_one_follow_up_that_settles_the_card(
     monkeypatch.setattr(runner, "_loop", loop)
     reviews: list[str] = []
 
+    rechecks: list = []
+
     def reviewer(st, emit, **kwargs):
         reviews.append(kwargs["user_text"])
+        rechecks.append(kwargs.get("recheck"))
         step_id = f"review-{len(reviews)}"
         store.add_step(
             step_id=step_id,
@@ -207,8 +210,13 @@ def test_a_review_with_findings_queues_one_follow_up_that_settles_the_card(
     runner.submit_message(fid, "default", "Fit the IC50 curves")
     assert _wait(lambda: len(turns) == 2 and not runner.is_running(fid)), turns
 
-    # One review, of the user's turn; the follow-up is not reviewed again.
-    assert reviews == ["Fit the IC50 curves"]
+    # The user's turn is reviewed; H-15: the follow-up gets one light re-check
+    # of the two findings it was given (against the person's request, H-48),
+    # and the re-check's findings are not handed back again.
+    assert reviews == ["Fit the IC50 curves", "Fit the IC50 curves"]
+    assert rechecks[0] is None
+    assert [f["id"] for f in rechecks[1]] == [1, 3]
+    assert len(turns) == 2
     assert turns[1].startswith("Review findings on your last answer")
     assert "Finding 2" not in turns[1]
 

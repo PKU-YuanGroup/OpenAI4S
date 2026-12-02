@@ -298,6 +298,7 @@ from openai4s.server.review_followup import (
 from openai4s.server.review_followup import followup_enabled as review_followup_enabled
 from openai4s.server.review_followup import followup_text as _followup_text
 from openai4s.server.review_followup import message_label as _followup_label
+from openai4s.server.review_followup import recheck_request
 from openai4s.server.review_followup import stored_label as _followup_stored
 from openai4s.server.review_policy import person_request, turn_did_work
 from openai4s.server.reviews import ReviewPorts, ReviewService
@@ -10750,6 +10751,7 @@ class SessionRunner:
         cell_count_before: int,
         step_count_before: int = 0,
         mode: str = "auto",
+        recheck: list[dict] | None = None,
     ) -> dict | None:
         return self.reviews.run(
             st,
@@ -10760,6 +10762,7 @@ class SessionRunner:
             cell_count_before=cell_count_before,
             step_count_before=step_count_before,
             mode=mode,
+            recheck=recheck,
         )
 
     def _offer_skill_suggestion(
@@ -10803,7 +10806,12 @@ class SessionRunner:
         )
 
     def _queue_review_followup(
-        self, st: SessionState, emit, review: Any, user_text: str
+        self,
+        st: SessionState,
+        emit,
+        review: Any,
+        user_text: str,
+        review_round: int = 1,
     ) -> None:
         """G-103: hand qualifying review findings back as one follow-up turn.
 
@@ -10818,6 +10826,7 @@ class SessionRunner:
             review,
             user_text,
             is_followup_turn=bool(getattr(st, "review_followup", None)),
+            review_round=review_round,
         )
         if meta is None:
             return
@@ -12913,19 +12922,43 @@ class SessionRunner:
                     }
                 )
             review_followup = getattr(st, "review_followup", None)
+            recheck = None
+            if review_followup:
+                # G-103: the review card this turn answered ends as Fixed,
+                # Not reproduced or Unresolved.
+                st.review_followup = None
+                followup_completion = st.last_engine_completion or getattr(
+                    st.dispatcher, "last_output", None
+                )
+                self._best_effort(
+                    "review_followup",
+                    lambda: self.review_followups.settle(
+                        self.store,
+                        emit,
+                        root_frame_id,
+                        review_followup,
+                        followup_completion,
+                        status,
+                    ),
+                )
+                # H-15: then one light re-check of the findings it was given.
+                recheck = recheck_request(review_followup, followup_completion, status)
             if (
                 auto_review
                 and status == "completed"
                 and loop_reason == "submitted"
                 and not st.plan
                 and not gate_armed
-                # G-103: one follow-up round per user turn; it is not reviewed.
-                and not review_followup
-                # H-14: a turn that ran nothing and changed no file is not.
-                and turn_did_work(
-                    getattr(st, "last_execution_evidence", None),
-                    self.store.cell_count(root_frame_id) - cell_count_before,
-                    bool(produced_artifacts),
+                # G-103/H-15: a follow-up turn gets only its re-check; H-14: a
+                # turn that ran nothing and changed no file is not reviewed.
+                and (
+                    recheck is not None
+                    if review_followup
+                    else turn_did_work(
+                        getattr(st, "last_execution_evidence", None),
+                        self.store.cell_count(root_frame_id) - cell_count_before,
+                        bool(produced_artifacts),
+                    )
                 )
             ):
                 assistant_text = "\n\n".join(
@@ -12955,6 +12988,7 @@ class SessionRunner:
                     artifact_versions_before=artifact_versions_before,
                     cell_count_before=cell_count_before,
                     step_count_before=step_count_before,
+                    recheck=recheck,
                 )
                 if st.guardian_blocked_reason:
                     status = "blocked_by_guardian"
@@ -12965,23 +12999,17 @@ class SessionRunner:
                             st, emit, turn_identity, user_text
                         )
                 else:
-                    self._queue_review_followup(st, emit, review, user_text)
-            if review_followup:
-                # G-103: the review card this turn answered ends as Fixed,
-                # Not reproduced or Unresolved.
-                st.review_followup = None
-                self._best_effort(
-                    "review_followup",
-                    lambda: self.review_followups.settle(
-                        self.store,
+                    self._queue_review_followup(
+                        st,
                         emit,
-                        root_frame_id,
-                        review_followup,
-                        st.last_engine_completion
-                        or getattr(st.dispatcher, "last_output", None),
-                        status,
-                    ),
-                )
+                        review,
+                        user_text,
+                        review_round=(
+                            int(review_followup.get("round") or 1) + 1
+                            if review_followup
+                            else 1
+                        ),
+                    )
             if (
                 (not gated)
                 and self.cfg.roadmap_features.stage3_scientific_review_shadow

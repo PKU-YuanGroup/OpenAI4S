@@ -140,7 +140,7 @@ def finding_kind(value: Any) -> str:
     return "unverified" if _COULD_NOT_VERIFY.search(text) else "wrong"
 
 
-def _clean_issue(value: Any) -> dict[str, str] | None:
+def _clean_issue(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     severity = str(value.get("severity") or "medium").lower().strip()
@@ -156,13 +156,17 @@ def _clean_issue(value: Any) -> dict[str, str] | None:
     artifact_id = str(value.get("artifact_id") or "").strip()[:160]
     if not detail and not evidence:
         return None
-    issue = {
+    issue: dict[str, Any] = {
         "kind": kind,
         "severity": severity,
         "title": title,
         "detail": detail,
         "evidence": evidence,
     }
+    finding = value.get("finding")
+    if isinstance(finding, int) and not isinstance(finding, bool) and 0 < finding < 100:
+        # H-15: a re-check names the handed-back finding it is about.
+        issue["finding"] = finding
     if artifact_id:
         issue["artifact_id"] = artifact_id
     return issue
@@ -484,6 +488,33 @@ HOW_TO_READ_LOG = (
 )
 
 
+def recheck_findings(evidence: dict[str, Any]) -> list[dict[str, Any]]:
+    """H-15: the handed-back findings a re-check is about, bounded."""
+
+    raw = evidence.get("recheck")
+    if not isinstance(raw, list):
+        return []
+    found = []
+    for item in raw[:12]:
+        if not isinstance(item, dict):
+            continue
+        number = item.get("id")
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+        found.append(
+            {
+                "finding": number,
+                "severity": str(item.get("severity") or "")[:12],
+                "title": str(item.get("title") or "")[:200],
+                "detail": str(item.get("detail") or "")[:1_200],
+                "evidence": str(item.get("evidence") or "")[:600],
+                "reported_outcome": str(item.get("outcome") or "unresolved")[:20],
+                "reported_note": str(item.get("note") or "")[:500],
+            }
+        )
+    return found
+
+
 def _bounded_packet(
     evidence: dict[str, Any], *, how_to_read: str = HOW_TO_READ_LOG
 ) -> str:
@@ -579,6 +610,10 @@ def _bounded_packet(
         "submitted_output": submitted,
         "tool_evidence": tool_evidence,
     }
+    recheck = recheck_findings(evidence)
+    if recheck:
+        # H-15: the findings a re-check is about, with the agent's outcome.
+        bounded["recheck_findings"] = recheck
     limit = 60_000
 
     # H-5/H-6: the whole session's record, by budget rather than a fixed
@@ -711,6 +746,37 @@ def _discard_delta(*_args: Any, **_kwargs: Any) -> None:
     """The Reviewer reads the finished answer; it only needs the stream alive."""
 
 
+#: H-15: the light re-review after a follow-up turn. It checks only the
+#: findings that were handed back, against the follow-up's own evidence.
+RECHECK_SYSTEM_PROMPT = """You are the Reviewer re-checking an autonomous scientific research agent's correction.
+An earlier review of this session handed the findings in recheck_findings back to the agent; the
+latest turn is the agent's correction, and each finding carries the outcome the agent reported
+(fixed, not_reproduced or unresolved) with its note. Check ONLY whether each of these findings is
+now closed, using the recorded execution, files and final answer. Do not look for new problems
+and do not redo the research.
+
+Return one JSON object and no prose:
+{
+  "verdict": "pass" | "issues",
+  "summary": "short user-facing summary",
+  "issues": [
+    {
+      "finding": 1,
+      "kind": "wrong" | "unverified",
+      "severity": "high" | "medium" | "low",
+      "title": "the finding's title",
+      "detail": "why it is still open",
+      "evidence": "exact evidence or exact absence"
+    }
+  ]
+}
+
+List only findings that are still open, each with its finding number. A finding the agent showed
+does not reproduce is closed when the evidence supports that. "kind" is "wrong" when the evidence
+shows it is still wrong, "unverified" when you cannot tell; an unverified finding is never high.
+Use verdict=pass when every finding is closed."""
+
+
 #: H-7: what the Reviewer is told when it has read-only tools.
 REVIEWER_TOOLS_PROMPT = """
 
@@ -838,14 +904,20 @@ def review_evidence(
     invoke = chat if chat_call is None else chat_call
     now = clock or time.monotonic
     deadline = now() + float(getattr(reader, "deadline_s", 0) or 0)
-    system = REVIEWER_SYSTEM_PROMPT
+    recheck = recheck_findings(evidence)
+    system = RECHECK_SYSTEM_PROMPT if recheck else REVIEWER_SYSTEM_PROMPT
     if tools:
         system += REVIEWER_TOOLS_PROMPT.format(steps=max_steps)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system},
         {
             "role": "user",
-            "content": "Review this completed research turn:\n" + packet,
+            "content": (
+                "Re-check these findings after the agent's correction:\n"
+                if recheck
+                else "Review this completed research turn:\n"
+            )
+            + packet,
         },
     ]
     usages: list[Any] = []
@@ -957,6 +1029,23 @@ def review_evidence(
         },
     )
     normalized["model"] = cfg.model or None
+    if recheck:
+        # H-15: which handed-back findings this re-check covered.
+        numbers = [item["finding"] for item in recheck]
+        normalized["recheck_of"] = numbers
+        # A number it was not given is dropped; an unnumbered one is kept, so a
+        # finding is never called closed only because the answer left it out.
+        normalized["issues"] = [
+            issue
+            for issue in normalized["issues"]
+            if issue.get("finding") in numbers or "finding" not in issue
+        ]
+        if not normalized["issues"]:
+            normalized["verdict"] = "pass"
+            normalized["summary"] = (
+                f"Re-check: {len(numbers)} finding"
+                f"{'s' if len(numbers) != 1 else ''} closed"
+            )
     if tools:
         # H-7: what the Reviewer read, so the record shows how it checked.
         normalized["tool_steps"] = steps
