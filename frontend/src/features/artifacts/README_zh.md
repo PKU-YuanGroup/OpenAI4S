@@ -40,8 +40,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`genome-coords.ts`](genome-coords.ts) | H-98：区间查看器按文件自己的坐标显示。解析器为了绘图统一转成从 0 开始的半开区间；`genomeCoordinates(format)` 把 VCF/GFF/GTF 换回从 1 开始的闭区间（单个位置只显示一个数），BED/bedGraph 保持从 0 开始的半开区间，并用界面语言写出坐标系。轨道标题、特征列表和每个特征的悬停提示都经它显示，列表表头注明坐标系。 |
 | [`genome-coords.css`](genome-coords.css) | 区间列表的表头行（H-98）。 |
 | [`genome-coords.h98.test.ts`](genome-coords.h98.test.ts) | H-98，经真实解析器：VCF 的 POS 12345 和 GFF3 的 1000–9000 在列表、悬停提示和轨道标题里都按文件原样显示（不是 12,344 / 999）；BED 的 999–9000 保持从 0 开始；摘要与列表表头写出坐标系；格式到坐标系的映射。基因组浏览器的加载器换成测试自己的（`setIgvLoader`）：立即失败，列表作为回退显示，不请求真实的 igv.js。 |
-| [`genome-browser.ts`](genome-browser.ts) | H-97：VCF/BED/GFF/GTF/bedGraph 用 igv.js 打开（按需作为独立分块载入），区间列表作为旁边的页签，igv 载入失败时退回到它。轨道数据就是受限预览读取已经拿到的文本，以 `File` 交给 igv；参考序列是由文件本身构造的染色体长度表（VCF `##contig` / GFF `##sequence-region` 的长度，否则取最远的区间）；关闭了 igv 自带的在线基因组列表和位点检索服务，因此不会发出任何外部请求。igv 会把弹窗和标签当作标记写入：轨道名经过转义，弹窗由 `trackclick` 重建为转义后的文本，序列名里含标记字符的文件只显示列表。关闭视图会移除浏览器。 |
+| [`genome-browser.ts`](genome-browser.ts) | H-97：VCF/BED/GFF/GTF/bedGraph 用 igv.js 打开（按需作为独立分块载入），区间列表作为旁边的页签，igv 载入失败时退回到它。轨道数据就是受限预览读取已经拿到的文本，以 `File` 交给 igv；参考序列是由文件本身构造的染色体长度表（VCF `##contig` / GFF `##sequence-region` 的长度，否则取最远的区间）；关闭了 igv 自带的在线基因组列表和位点检索服务，因此不会发出任何外部请求。igv 会把弹窗和标签当作标记写入：轨道名经过转义，弹窗由 `trackclick` 重建为转义后的文本，序列名里含标记字符的文件只显示列表。关闭视图会移除浏览器。R1-UIB-1：igv 的根元素用 `all: initial` 重置样式，因此在它的 shadow root 里、igv 自己的样式表之后再加一张样式表，让 igv 的文字和输入框保持浅色方案（深色主题下它们原本是白底白字）。 |
 | [`genome-browser.css`](genome-browser.css) | 基因组浏览器 / 区间列表页签、参考说明和 igv 的容器（保持浅色，与 igv 的绘制一致）。 |
+| [`genome-browser.r1.test.ts`](genome-browser.r1.test.ts) | R1-UIB-1：igv 打开后，查看器的样式表排在 igv 自己的样式表之后，让 igv 的根元素保持浅色方案和深色文字。 |
 | [`genome-browser.h97.test.ts`](genome-browser.h97.test.ts) | H-97，经真实解析器：各格式对应的 igv 轨道类型；文件声明的序列长度；由文件构造的参考与初始位点；含标记字符的序列名不会打开 igv；弹窗被转义；查看器交给 igv 的是 `File`（文件文本与长度表），不加载基因组列表、不开检索服务、轨道名转义、挂上弹窗钩子，列表在另一个页签；关闭视图会移除浏览器；载入失败时带说明显示列表。 |
 | [`igv-entry.ts`](igv-entry.ts) | H-97：igv.js 的动态导入入口，把版本、npm integrity 和 MIT 许可文本带进构建产物里的 igv 分块。 |
 | [`http-stub.ts`](http-stub.ts) | Vitest 用的 JSON `Response` 替身，带真实 body 流，使有界读取与浏览器一致。 |

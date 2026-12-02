@@ -227,6 +227,23 @@ function igvConfig(plan: GenomeBrowserPlan, text: string, filename: string): Rec
 }
 
 /**
+ * R1-UIB-1: igv draws inside its own shadow root and resets its root with
+ * `all: initial`, so in the dark theme its text and inputs took the page's
+ * dark-scheme colours (white) on the light canvas the host keeps: the locus
+ * box, track names and popups read white on white. This sheet, added after
+ * igv's own in that shadow root, keeps igv's UI in the light scheme.
+ */
+export const IGV_SHADOW_CSS = ".igv-container{color-scheme:light;color:#141413}";
+
+function styleIgv(host: HTMLElement): void {
+  const root = host.shadowRoot;
+  if (!root || typeof CSSStyleSheet !== "function") return;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(IGV_SHADOW_CSS);
+  root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+}
+
+/**
  * The browser and the interval list as two tabs. `renderIntervals` draws the
  * list (the viewer's table before H-97) into the pane it is given; it is the
  * fallback when the browser cannot open.
@@ -309,6 +326,7 @@ export function renderGenomeBrowser(
           return;
         }
         browser = created;
+        styleIgv(host);
         created.on("trackclick", popupHtml as (...args: unknown[]) => unknown);
         signal?.addEventListener("abort", () => igv.removeBrowser(created), { once: true });
         status.remove();
