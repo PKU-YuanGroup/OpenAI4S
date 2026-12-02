@@ -529,6 +529,78 @@ def recheck_findings(evidence: dict[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
+#: R1-REV-17: how many of a turn's recorded steps the packet shows in full.
+MAX_PACKET_STEPS = 10
+#: A step that ended well (a background job's entry says ``completed``).
+_SETTLED = frozenset({"done", "completed"})
+
+
+def _kept_steps(
+    steps: list[dict[str, Any]], limit: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(shown, left out)``: steps that did not end well first, newest first.
+
+    Then the newest successful ones fill what is left of ``limit``. Both keep
+    the turn's order. A fixed last-N used to drop an early failure in favour
+    of the reads that followed it.
+    """
+    unsettled = [
+        i for i, step in enumerate(steps) if step.get("status") not in _SETTLED
+    ]
+    keep = set(unsettled[-limit:]) if limit > 0 else set()
+    for index in range(len(steps) - 1, -1, -1):
+        if len(keep) >= limit:
+            break
+        keep.add(index)
+    shown = [step for i, step in enumerate(steps) if i in keep]
+    return shown, [step for i, step in enumerate(steps) if i not in keep]
+
+
+def _steps_left_out(
+    left: list[dict[str, Any]], unlisted: int, *, rows: int = 60
+) -> dict[str, Any] | None:
+    """R1-REV-17: what ``tool_evidence`` does not show, counted by kind and status."""
+
+    if not left and unlisted <= 0:
+        return None
+    counts: dict[tuple[str, str], int] = {}
+    for step in left:
+        key = (str(step.get("kind") or "?")[:40], str(step.get("status") or "?")[:20])
+        counts[key] = counts.get(key, 0) + 1
+    ordered = sorted(
+        counts.items(), key=lambda kv: (kv[0][1] in _SETTLED, -kv[1], kv[0])
+    )
+    unsettled = sum(
+        n for (_kind, status), n in counts.items() if status not in _SETTLED
+    )
+    note = (
+        f"{len(left)} more steps of this turn ran and are not shown in "
+        "tool_evidence; by_kind_and_status counts them. Steps that did not end "
+        "done (failed, refused, warning, stopped or still running) are shown "
+        "ahead of successful ones, "
+        + (
+            f"and {unsettled} of them are among those left out, since more did "
+            "not end done than tool_evidence holds."
+            if unsettled
+            else "so every step left out ended done."
+        )
+    )
+    if unlisted > 0:
+        note += (
+            f" A further {unlisted} earlier steps of this turn were not read for "
+            "this review and are not counted by kind."
+        )
+    return {
+        "steps_left_out": len(left) + max(0, unlisted),
+        "not_read": max(0, unlisted),
+        "by_kind_and_status": [
+            {"kind": kind, "status": status, "count": n}
+            for (kind, status), n in ordered[:rows]
+        ],
+        "note": note,
+    }
+
+
 def _bounded_packet(
     evidence: dict[str, Any], *, how_to_read: str = HOW_TO_READ_LOG
 ) -> str:
@@ -595,10 +667,20 @@ def _bounded_packet(
     raw_tools = evidence.get("tool_evidence") or []
     tool_evidence = []
     # R1-RUN-5: the turn's background jobs (at most 8) are kept beside the
-    # last 10 steps, not crowded out by them.
+    # steps, not crowded out by them.
     steps = [s for s in raw_tools if isinstance(s, dict)]
     jobs = [s for s in steps if s.get("kind") == "background_job"][-8:]
-    for step in [s for s in steps if s.get("kind") != "background_job"][-10:] + jobs:
+    # R1-REV-17: which steps, by outcome rather than recency, and the count
+    # of the rest.
+    shown_steps, left_steps = _kept_steps(
+        [s for s in steps if s.get("kind") != "background_job"], MAX_PACKET_STEPS
+    )
+    try:
+        unlisted = max(0, int(evidence.get("tool_steps_not_read") or 0))
+    except (TypeError, ValueError):
+        unlisted = 0
+    left_out = _steps_left_out(left_steps, unlisted)
+    for step in shown_steps + jobs:
         tool_evidence.append(
             {
                 "kind": clip(step.get("kind"), 80),
@@ -609,7 +691,7 @@ def _bounded_packet(
                 "output": compact_json(step.get("output"), 1_600),
             }
         )
-    if len(raw_tools) > len(tool_evidence):
+    if len(raw_tools) > len(tool_evidence) or unlisted:
         truncated = True
 
     submitted = evidence.get("submitted_output")
@@ -652,6 +734,8 @@ def _bounded_packet(
     bounded["execution_index"] = execution_index
     bounded["execution"] = execution
     bounded["tool_evidence"] = bounded.pop("tool_evidence")
+    if left_out is not None:
+        bounded["tool_evidence_omitted"] = left_out
     if truncated:
         bounded["host_note"] = "[host truncated the evidence packet]"
     packet = json.dumps(bounded, ensure_ascii=False, default=str)
@@ -711,6 +795,9 @@ def _bounded_packet(
         # Defensive last resort for adversarial JSON escaping or unusual scalar
         # objects: retain compact artifact + execution metadata, never raw-slice
         # the serialized JSON.
+        # R1-REV-17: four steps, chosen and counted the same way.
+        last_steps, dropped = _kept_steps(tool_evidence, 4)
+        last_left = _steps_left_out(dropped + left_steps, unlisted, rows=20)
         bounded = {
             "user_request": clip(evidence.get("user_request"), 1_000),
             "final_answer": clip(evidence.get("final_answer"), 2_000),
@@ -756,10 +843,12 @@ def _bounded_packet(
                     "title": step.get("title", "")[:120],
                     "status": step.get("status"),
                 }
-                for step in tool_evidence[-4:]
+                for step in last_steps
             ],
             "host_note": "[host truncated the evidence packet]",
         }
+        if last_left is not None:
+            bounded["tool_evidence_omitted"] = last_left
         packet = json.dumps(bounded, ensure_ascii=False, default=str)
     if len(packet) > limit:
         raise ReviewError("review evidence could not be bounded safely")

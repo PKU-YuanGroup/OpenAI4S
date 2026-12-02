@@ -207,6 +207,9 @@ _BACKGROUND_STATES = {"ok": "completed", "error": "failed", "interrupted": "stop
 _BACKGROUND_CALLS = ("exec_wait", "exec_peek", "exec_interrupt")
 #: At most this many background jobs go into ``tool_evidence``, newest kept.
 MAX_REVIEW_JOBS = 8
+#: R1-REV-17: at most this many of the turn's steps are read for a review
+#: (newest); ``review._bounded_packet`` shows ten and counts the rest.
+MAX_REVIEW_STEP_ROWS = 400
 
 
 def background_job_of(cell: Mapping[str, Any]) -> dict[str, str] | None:
@@ -893,15 +896,18 @@ class ReviewService:
                 execution.append(entry)
 
             tool_evidence = []
+            # R1-REV-17: every step of the turn, up to MAX_REVIEW_STEP_ROWS;
+            # the packet chooses which to show by outcome and counts the
+            # rest. A [-32:] cut here dropped an early failure unseen.
             tool_start = max(
                 step_count_before,
-                self.store.step_count(root_frame_id) - 200,
+                self.store.step_count(root_frame_id) - MAX_REVIEW_STEP_ROWS,
             )
             for step in self.store.list_steps(
                 root_frame_id,
                 start=tool_start,
-                limit=200,
-            )[-32:]:
+                limit=MAX_REVIEW_STEP_ROWS,
+            ):
                 if step.get("kind") == "review":
                     continue
                 tool_evidence.append(
@@ -931,6 +937,7 @@ class ReviewService:
                 ),
                 "execution": execution,
                 "tool_evidence": tool_evidence,
+                "tool_steps_not_read": max(0, tool_start - step_count_before),
                 "changed_artifacts": changed,
                 "changed_artifact_count": changed_total,
                 "omitted_artifact_count": max(0, changed_total - len(changed)),
