@@ -11,6 +11,7 @@ import { t } from "../../i18n/runtime";
 import { _openGen } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { autoModeHint } from "../automode/hints";
+import { isMemoryStep, noteLiveMemoryStep } from "../messages/memoryNote";
 import { notePassingHint, syncTurnStatus } from "../messages/turnStatus";
 import { hint } from "../sessions/chrome";
 import { enableComposer } from "../sessions/dom";
@@ -74,14 +75,14 @@ function handleAttachmentProblems(m: WsMessage): void {
 }
 
 function handleStep(m: WsMessage): void {
-  if (!mine(eventFrameId(m))) return;
+  if (!mine(eventFrameId(m)) || isMemoryStep(m)) return; // H-51: drawn by its update
   addLiveStep(rec(m));
   // A tool started: the conversation's status row says so.
   syncTurnStatus();
 }
 
 function handleStepUpdate(m: WsMessage): void {
-  if (!mine(eventFrameId(m))) return;
+  if (!mine(eventFrameId(m)) || noteLiveMemoryStep(rec(m))) return; // H-51: the memory line
   updateLiveStep(rec(m));
   syncTurnStatus();
 }

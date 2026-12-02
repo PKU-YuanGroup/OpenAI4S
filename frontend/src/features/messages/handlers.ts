@@ -11,6 +11,7 @@ import { hasWsHandler, registerWsHandler } from "../ws/registry";
 import type { WsMessage } from "../ws/types";
 import { storedCandidateOwnsChunk } from "./identity";
 import { messagesHost } from "./dom";
+import { noteLiveProposedMemories } from "./memoryNote";
 import { showLiveUserMessage } from "./list";
 import { down } from "./scroll";
 import { showSkillSuggestion } from "./skillSuggestion";
@@ -62,6 +63,11 @@ function handleSkillSuggestion(m: WsMessage): void {
   showSkillSuggestion(m, messagesHost());
 }
 
+/** H-51: the capture after a turn proposed memories; Keep / Dismiss under the answer. */
+function handleMemoryProposed(m: WsMessage): void {
+  if (mine(eventFrameId(m))) noteLiveProposedMemories(m as unknown as Record<string, unknown>);
+}
+
 function registerUnlessPresent(type: string, handler: (m: WsMessage) => void): void {
   if (!hasWsHandler(type)) registerWsHandler(type, handler);
 }
@@ -72,4 +78,5 @@ export function registerMessageHandlers(): void {
   registerUnlessPresent("user_message", handleUserMessage);
   registerUnlessPresent("model_wait", handleModelWait);
   registerUnlessPresent("skill_suggestion", handleSkillSuggestion);
+  registerUnlessPresent("memory_proposed", handleMemoryProposed);
 }

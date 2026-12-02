@@ -39,6 +39,7 @@ import { teamUser } from "../chrome/team-identity";
 import { historyT } from "./copy";
 import { renderSentAttachments } from "./attachments";
 import { renderMemoriesMark } from "./memories";
+import { noteStoredMemoryStep, placeMemoryNoteLast, stepMemoryChange } from "./memoryNote";
 import { followupView, reviewFollowupMarker } from "./reviewFollowup";
 import { skillSuggestionChip } from "./skillSuggestion";
 import { el, messagesHost } from "./dom";
@@ -289,6 +290,8 @@ export function addMsgActions(wrap: HTMLElement, text: string): void {
  */
 export function finishTurnGroup(wrap: HTMLElement, text: string): void {
   dropEmptyProse(wrap);
+  // H-51: the memory line follows the answer, whatever came after it.
+  placeMemoryNoteLast(wrap);
   (wrap as HTMLElement & { _messageText?: string })._messageText = text;
   if (turnTextKey(text)) addMsgActions(wrap, text);
 }
@@ -749,6 +752,11 @@ export function historyTurns(): HistoryTurns {
     if (item.kind === "cell") {
       renderStoredCell(item.v as StoredCell, cardSink(target, item.t));
       latest();
+      return;
+    }
+    // H-51: a memory change is a line under the turn's answer, not a card.
+    if (item.kind === "step" && stepMemoryChange(item.v)) {
+      noteStoredMemoryStep(turn(target, item.t).wrap, item.v);
       return;
     }
     if (item.kind !== "msg") {
