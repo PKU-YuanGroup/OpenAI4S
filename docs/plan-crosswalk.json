@@ -355,7 +355,7 @@
       "tests": "tests/test_plan_resume_claim.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "9f1a4449b5647d98222bda98caad254ecdcb5738b167a2bd0b96791d806af156"
+      "evidence_digest": "1834b7ce0c7d479c0b526296e06f887e2f9110a0c1ce9827ddf5fde320e34f20"
     },
     {
       "source": "R4",

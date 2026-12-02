@@ -125,6 +125,7 @@ WHEEL_REQUIRED: frozenset[str] = frozenset(
         "openai4s_compute_provider/__init__.py",
         "openai4s_worker_runtime/__init__.py",
         "envs/python.yml",
+        "envs/deep-learning.yml",
         "envs/phylo.yml",
         "envs/r.yml",
         "envs/struct.yml",
