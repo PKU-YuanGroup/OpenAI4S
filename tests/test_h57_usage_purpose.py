@@ -246,3 +246,57 @@ def test_the_usage_route_returns_the_purpose_split(tmp_path):
     assert sent["code"] == 200
     assert [row["purpose"] for row in sent["body"]["purposes"]] == ["title"]
     assert sent["body"]["purposes"][0]["fresh_input"] == 12
+
+
+def test_a_review_is_listed_under_the_reviewers_model(monkeypatch, tmp_path):
+    """A review adds several calls into one total, which loses the model each
+    call was stamped with; the Usage page then showed a row with no model
+    name. A real run found it: the purpose table said "review", the model
+    table said ""."""
+    from openai4s import llm
+    from tests.test_review import _review_context
+
+    _cfg, hub, runner, store, fid, st = _review_context(tmp_path)
+    store.set_setting(f"review:model:{fid}", "reviewer-model")
+    store.log_cell(
+        frame_id=fid,
+        root_frame_id=fid,
+        project_id="default",
+        cell_index=1,
+        code="print(2 + 2)",
+        result={"stdout": "4\n", "stderr": "", "error": None},
+    )
+
+    def fake_review_evidence(evidence, cfg):
+        # What the Reviewer returns: counters attested by llm.chat's seam,
+        # summed over its calls, so a plain total with no model stamp.
+        total = llm.normalize_usage(
+            {"prompt_tokens": 17, "completion_tokens": 4}, "chatgpt"
+        )
+        assert not getattr(total, "model", "")
+        return {
+            "verdict": "pass",
+            "summary": "No issues found",
+            "issues": [],
+            "usage": total,
+            "model": cfg.model,
+        }
+
+    monkeypatch.setattr(gateway_mod, "review_evidence", fake_review_evidence)
+    now = int(time.time() * 1000)
+    result = runner._run_reviewer(
+        st,
+        hub.emitter(fid),
+        user_text="Add two and two",
+        assistant_text="2 + 2 = 4.",
+        artifact_versions_before={},
+        cell_count_before=0,
+        mode="auto",
+    )
+    assert result is not None and result["verdict"] == "pass"
+
+    report = _report(store, now)
+    assert [row["purpose"] for row in report["purposes"]] == ["review"]
+    assert {row["model"]: row["fresh_input"] for row in report["models"]} == {
+        "reviewer-model": 17
+    }

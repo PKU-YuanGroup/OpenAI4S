@@ -1290,7 +1290,12 @@ def record_principal_llm_usage(
 
 
 def record_review_llm_usage(
-    store: Any, root_frame_id: str, usage: Any, *, purpose: str = PURPOSE_REVIEW
+    store: Any,
+    root_frame_id: str,
+    usage: Any,
+    *,
+    purpose: str = PURPOSE_REVIEW,
+    model: str | None = None,
 ) -> None:
     """Charge a Reviewer call, without letting an unmeasurable one lock a window.
 
@@ -1315,6 +1320,9 @@ def record_review_llm_usage(
         usage,
         unmeasured_kind="llm_review_unmeasured",
         purpose=purpose,
+        # A review adds up several calls, so its total no longer carries the
+        # model `llm.chat` stamped on each: the caller names the Reviewer's.
+        model=model,
     )
 
 

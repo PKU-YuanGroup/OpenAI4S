@@ -750,6 +750,9 @@ class ReviewService:
                                 purpose=(
                                     "review_recheck" if mode == "recheck" else "review"
                                 ),
+                                # The Usage page's model table names the
+                                # Reviewer's model, not a blank row.
+                                model=str(result.get("model") or "") or None,
                             )
                         except Exception:  # noqa: BLE001 - same contract
                             pass
