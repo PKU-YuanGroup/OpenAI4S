@@ -32,7 +32,8 @@ the extractor the scope's existing memories (``m1`` ... ``mN``) and it answers
 still lets through is caught by a character-similarity check against every
 existing row, dismissed ones included. A merge into a still-proposed row
 records this session as evidence (and, from the model, the newer wording); a
-merge into a confirmed or dismissed row changes nothing.
+merge into a confirmed or dismissed row changes nothing, and one into a fact
+the agent proposed in its completion (H-46) never rewords it.
 
 H-42: a profile is corroborated, not inferred once. A probe that only asked
 whether DESeq2, limma and Seurat were installed left "works in
@@ -88,6 +89,7 @@ from openai4s.storage.memories import (
     PENDING,
     REVIEW_STATUSES,
     MemoryLimitError,
+    source_of,
 )
 
 #: A shorter message says nothing durable; no call is made for it.
@@ -642,10 +644,17 @@ class MemoryAutoCapture:
 
         H-42: a held profile claim that now has ``CORROBORATING_SESSIONS``
         different sessions behind it moves to ``pending``.
+
+        H-46: a fact the agent proposed in its completion keeps the agent's
+        wording. The extractor reads only the message and the limitations --
+        the agent did the task -- and it runs seconds after the fact was put
+        to the person, who must be able to keep what they read.
         """
 
         if target.get("status") not in REVIEW_STATUSES:
             return None
+        if source_of(str(target.get("memory_id") or "")) == "agent":
+            wording = None
         evidence = list(target.get("evidence") or [])
         content = wording if wording and wording != target.get("content") else None
         if root_frame_id in evidence and content is None:

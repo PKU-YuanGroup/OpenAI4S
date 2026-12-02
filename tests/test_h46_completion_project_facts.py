@@ -315,6 +315,70 @@ def test_a_fact_already_known_is_not_proposed(tmp_path):
     ]
 
 
+def test_the_extractor_does_not_reword_a_fact_the_agent_proposed(tmp_path, monkeypatch):
+    from openai4s import memory_prefs
+    from openai4s.server.memory_capture import MemoryAutoCapture
+
+    monkeypatch.delenv(memory_prefs.AUTO_ENV, raising=False)
+    store, alpha = _store(tmp_path)
+    frame = store.new_frame(kind="turn", project_id=alpha, status="ready")
+    fact = "wget to ftp.ncbi.nlm.nih.gov is refused here; the https mirror works"
+    (row,) = project_facts.save(store, frame, {**_DONE, "project_facts": [fact]})
+    # The capture's own proposal, for comparison: that one it may refine.
+    own = store.add_memory(
+        content="Plates are read on the CFX96",
+        block="fact",
+        project_id=alpha,
+        source="auto",
+        status="pending",
+        evidence=["an-earlier-session"],
+    )
+    shown: list[str] = []
+
+    def extractor(messages, llm_cfg, **kwargs):
+        shown.append(messages[1]["content"])
+        alias = {
+            line.split(": ", 1)[1]: line.split(": ", 1)[0]
+            for line in messages[1]["content"].splitlines()
+            if line.startswith("m") and ": " in line
+        }
+        items = [
+            {
+                "text": "The proxy refuses all outbound connections.",
+                "lifetime": "durable",
+                "category": "fact",
+                "scope": "project",
+                "action": "merge",
+                "into": alias[fact],
+            },
+            {
+                "text": "Plates are read on the cold-room CFX96 cycler.",
+                "lifetime": "durable",
+                "category": "fact",
+                "scope": "project",
+                "action": "merge",
+                "into": alias["Plates are read on the CFX96"],
+            },
+        ]
+        return {"content": json.dumps(items), "usage": {}}
+
+    capture = MemoryAutoCapture(store=lambda: store, chat_call=extractor)
+    saved = capture.capture(
+        frame, alpha, "Download the reference and align the plate reads.", object()
+    )
+
+    assert fact in shown[0]  # the extractor did see the agent's proposal
+    by_id = {r["memory_id"]: r for r in store.memories.candidates([alpha])}
+    assert by_id[row["memory_id"]]["content"] == fact
+    assert by_id[row["memory_id"]]["evidence"] == [frame]
+    # Its own proposal took the newer wording and this session as evidence.
+    refined = by_id[own["memory_id"]]
+    assert refined["content"] == "Plates are read on the cold-room CFX96 cycler."
+    assert refined["evidence"] == ["an-earlier-session", frame]
+    # Only what changed is announced again; the agent's row is not.
+    assert [r["memory_id"] for r in saved] == [own["memory_id"]]
+
+
 def test_host_remember_is_still_a_deliberate_write(tmp_path):
     from openai4s.host import memory as memory_service
 
