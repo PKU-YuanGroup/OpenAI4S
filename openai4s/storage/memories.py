@@ -264,16 +264,8 @@ class MemoryRepository:
         cutoff = now - RETENTION_MS
         with self._lock:
             # A dismissed row is kept only for the capture to compare with; it
-            # holds no slot.
-            counts = self._connection.execute(
-                "SELECT COUNT(*) total, "
-                "  SUM(CASE WHEN COALESCE(updated_at, created_at) >= ? "
-                "      THEN 1 ELSE 0 END) live "
-                "FROM memories WHERE project_id=? AND status != ?",
-                (cutoff, scope, DISMISSED),
-            ).fetchone()
-            stored = int(counts["total"] or 0)
-            live = int(counts["live"] or 0)
+            # holds no slot. A proposal holds one only against other proposals.
+            stored, live = self._occupied(scope, status, cutoff)
             # Live rows, not every row. Expiry withholds a memory from injection
             # and deliberately never deletes it, so a scope whose two hundred
             # entries are all older than the retention window occupied its
@@ -322,6 +314,44 @@ class MemoryRepository:
             "status": status,
             "source": source,
         }
+
+    def _occupied(self, scope: str, status: str, cutoff: int) -> tuple[int, int]:
+        """The rows a write of ``status`` competes with: (stored, live).
+
+        A memory in effect competes only with memories in effect. Proposals
+        (``pending`` / ``held``) nobody asked for used to take the same slots,
+        so a run of turns could fill a scope with them and every
+        ``host.remember`` and Memory-page save was then refused. A proposal
+        competes with everything not dismissed, so proposals stay bounded and
+        never take room from what a person or the agent keeps on purpose.
+        Called inside the lock that writes.
+        """
+        wanted = (CONFIRMED,) if status == CONFIRMED else (CONFIRMED, PENDING, HELD)
+        marks = ",".join("?" for _ in wanted)
+        counts = self._connection.execute(
+            "SELECT COUNT(*) total, "
+            "  SUM(CASE WHEN COALESCE(updated_at, created_at) >= ? "
+            "      THEN 1 ELSE 0 END) live "
+            f"FROM memories WHERE project_id=? AND status IN ({marks})",
+            (cutoff, scope, *wanted),
+        ).fetchone()
+        return int(counts["total"] or 0), int(counts["live"] or 0)
+
+    def _refuse_full(self, scope: str, status: str, cutoff: int) -> None:
+        """``add``'s two limits for a row of ``status`` entering ``scope``."""
+        stored, live = self._occupied(scope, status, cutoff)
+        if live >= MAX_MEMORIES_PER_SCOPE:
+            raise MemoryLimitError(
+                f"scope {scope!r} already holds {live} live memories "
+                f"(limit {MAX_MEMORIES_PER_SCOPE}); delete one first",
+                code="memory_scope_full",
+            )
+        if stored >= MAX_STORED_PER_SCOPE:
+            raise MemoryLimitError(
+                f"scope {scope!r} stores {stored} memories (ceiling "
+                f"{MAX_STORED_PER_SCOPE}); delete the expired ones first",
+                code="memory_scope_full_expired",
+            )
 
     def list(
         self,
@@ -600,6 +630,9 @@ class MemoryRepository:
                     f"memory {memory_id!r} is {row['status']}, not awaiting review",
                     code="memory_not_pending",
                 )
+            if status == CONFIRMED:
+                # Kept, it competes with the memories in effect (`_occupied`).
+                self._refuse_full(scope, CONFIRMED, now - RETENTION_MS)
             self._connection.execute(
                 "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
                 (status, now, memory_id),
@@ -676,12 +709,8 @@ class MemoryRepository:
                     f"memory {memory_id!r} is {row['status']}, not forgotten",
                     code="memory_not_forgotten",
                 )
-            live = self._connection.execute(
-                "SELECT COUNT(*) FROM memories WHERE project_id=? AND status != ? "
-                "AND COALESCE(updated_at, created_at) >= ?",
-                (scope, DISMISSED, cutoff),
-            ).fetchone()[0]
-            if int(live or 0) >= MAX_MEMORIES_PER_SCOPE:
+            _stored, live = self._occupied(scope, CONFIRMED, cutoff)
+            if live >= MAX_MEMORIES_PER_SCOPE:
                 raise MemoryLimitError(
                     f"scope {scope!r} already holds {live} live memories "
                     f"(limit {MAX_MEMORIES_PER_SCOPE}); delete one first",
@@ -736,26 +765,7 @@ class MemoryRepository:
                     code="memory_no_change",
                 )
             if target != scope:
-                counts = self._connection.execute(
-                    "SELECT COUNT(*) total, "
-                    "  SUM(CASE WHEN COALESCE(updated_at, created_at) >= ? "
-                    "      THEN 1 ELSE 0 END) live "
-                    "FROM memories WHERE project_id=? AND status != ?",
-                    (cutoff, target, DISMISSED),
-                ).fetchone()
-                if int(counts["live"] or 0) >= MAX_MEMORIES_PER_SCOPE:
-                    raise MemoryLimitError(
-                        f"scope {target!r} already holds {counts['live']} live "
-                        f"memories (limit {MAX_MEMORIES_PER_SCOPE}); delete one first",
-                        code="memory_scope_full",
-                    )
-                if int(counts["total"] or 0) >= MAX_STORED_PER_SCOPE:
-                    raise MemoryLimitError(
-                        f"scope {target!r} stores {counts['total']} memories "
-                        f"(ceiling {MAX_STORED_PER_SCOPE}); delete the expired "
-                        "ones first",
-                        code="memory_scope_full_expired",
-                    )
+                self._refuse_full(target, str(row["status"]), cutoff)
             self._connection.execute(
                 "UPDATE memories SET project_id=?, block=?, updated_at=? "
                 "WHERE memory_id=?",

@@ -27,7 +27,9 @@ H-40: automatic capture proposes; a person decides.
   hidden everywhere and never proposed again; answers ``{"ok", "memory_id",
   "status"}``.
   Both answer ``404 memory_not_found`` outside the scope and
-  ``409 memory_not_pending`` for a row that is not awaiting review.
+  ``409 memory_not_pending`` for a row that is not awaiting review; confirm
+  answers ``400 memory_scope_full`` when the scope already holds its limit of
+  memories in effect (proposals never count against that limit).
 
 H-45: the agent's ``memory_forget`` takes a memory out of effect undoably.
 
