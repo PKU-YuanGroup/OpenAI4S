@@ -3955,6 +3955,11 @@ class Store:
             ended_at=ended_at,
         )
 
+    def live_kernel_generations_elsewhere(self, *, owner_instance_id: str) -> list:
+        return self._kernel_generations.live_elsewhere(
+            owner_instance_id=owner_instance_id
+        )
+
     def get_kernel_generation(self, generation_id: str) -> dict | None:
         return self._kernel_generations.get(generation_id)
 

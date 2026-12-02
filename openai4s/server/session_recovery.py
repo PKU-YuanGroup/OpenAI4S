@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -116,6 +117,8 @@ class SessionRecoveryService:
         self.settled_waits = 0
         # R1-RUN-12: the recovery attempts start-up ended, one entry each.
         self.settled_recoveries: list[dict[str, Any]] = []
+        # R1-RUN-15: old workers whose pid still answered, listed, not stopped.
+        self.leftover_workers: list[dict[str, Any]] = []
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -128,6 +131,14 @@ class SessionRecoveryService:
         """Mark only older-daemon live rows abandoned, never recovered."""
 
         now = self.now_ms()
+        try:
+            left_live = list(
+                self.store.live_kernel_generations_elsewhere(
+                    owner_instance_id=self.owner_instance_id
+                )
+            )
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            left_live = []
         generations = self.store.abandon_live_kernel_generations(
             owner_instance_id=self.owner_instance_id,
             reason="daemon_restart",
@@ -191,7 +202,55 @@ class SessionRecoveryService:
             self.settled_recoveries = self._settle_recovery_journal(now)
         except Exception:  # noqa: BLE001 — boot must not fail on this
             self.settled_recoveries = []
+        try:
+            self.leftover_workers = self._record_leftover_workers(left_live)
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.leftover_workers = []
         return generations
+
+    @staticmethod
+    def _record_leftover_workers(rows: list[Any]) -> list[dict[str, Any]]:
+        """R1-RUN-15: name the old workers that may still run. Stop none.
+
+        A Python worker exits by itself once its manager is gone
+        (kernel/worker.py `_watch_manager`). A single-threaded R worker runs
+        its Cell to the end first, and a Cell may never end. The generation
+        row keeps only a pid and the daemon's own clock, and a pid can be
+        reused, so nothing here proves the process is the old worker:
+        signalling it could stop an unrelated program. A pid that answers is
+        listed here and on stderr (the daemon log the support bundle reads),
+        for the operator to check.
+        """
+
+        if os.name != "posix":  # os.kill(pid, 0) terminates on Windows
+            return []
+        found: list[dict[str, Any]] = []
+        for row in rows:
+            pid = row.get("worker_pid")
+            if type(pid) is not int or pid <= 1:
+                continue
+            try:
+                os.kill(pid, 0)
+            except OSError:  # gone, or another user's: not this daemon's worker
+                continue
+            entry = {
+                "generation_id": row.get("generation_id"),
+                "root_frame_id": row.get("root_frame_id"),
+                "language": row.get("language"),
+                "worker_pid": pid,
+                "stopped": False,
+                "reason": "identity_unproven",
+            }
+            found.append(entry)
+            print(
+                f"[openai4s] a {entry['language']} kernel worker from before the "
+                f"restart may still be running: pid {pid}, session "
+                f"{entry['root_frame_id']}. It was not stopped, because a pid "
+                "alone does not prove it is the same process.",
+                file=sys.stderr,
+                flush=True,
+            )
+        return found
 
     def _settle_recovery_journal(self, now: int) -> list[dict[str, Any]]:
         """R1-RUN-12: end the recovery attempts no process is running any more.
