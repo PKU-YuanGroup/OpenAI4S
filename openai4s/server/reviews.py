@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import stat
 import threading
 import time
 import uuid
@@ -19,7 +20,7 @@ from typing import Any, Callable, Mapping, MutableMapping, Protocol
 from openai4s.endpoint_identity import normalize_endpoint
 from openai4s.server.review_reader import (
     ReviewReader,
-    leaves_workspace,
+    open_for_review,
     review_tool_budget,
 )
 from openai4s.server.review_refs import attach_refs
@@ -255,7 +256,8 @@ class ReviewPorts:
     busy_error: Callable[[int, str], Exception]
     run_reviewer: Callable[..., dict | None] | None = None
     review_config_for: Callable[[ReviewState], Any] | None = None
-    artifact_excerpt: Callable[[dict], str | None] | None = None
+    # Called as ``artifact_excerpt(artifact, workspace=<session workspace>)``.
+    artifact_excerpt: Callable[..., str | None] | None = None
     thread_factory: Callable[..., Any] | None = None
     event_factory: Callable[[], threading.Event] | None = None
     now: Callable[[], float] | None = None
@@ -548,9 +550,11 @@ class ReviewService:
         return str(credential.api_key or "") if credential.usable else ""
 
     @staticmethod
-    def artifact_excerpt(artifact: dict) -> str | None:
+    def artifact_excerpt(
+        artifact: dict, *, workspace: Path | str | None = None
+    ) -> str | None:
         path = artifact.get("path")
-        if not path or not Path(path).is_file():
+        if not path:
             return None
         filename = str(artifact.get("filename") or path).lower()
         content_type = str(artifact.get("content_type") or "").lower()
@@ -567,14 +571,23 @@ class ReviewService:
         if not readable:
             return None
         try:
-            # Read-bounded, for the reason `artifact_refs._read_snapshot` gives:
-            # slicing after `read_bytes()` caps the excerpt, not the allocation.
-            # This is the only other instance of that pattern in `openai4s/`,
-            # and fixing one of two is the defect this ticket already is.
-            with Path(path).open("rb") as handle:
-                data = handle.read(8_000)
+            # R1-ART-14: open first and decide on what was opened (no link out
+            # of ``workspace``, a regular file), then read from that descriptor.
+            descriptor = open_for_review(path, workspace)
         except OSError:
             return None
+        if descriptor is None:
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return None
+            # Read-bounded, for the reason `artifact_refs._read_snapshot` gives:
+            # slicing after `read_bytes()` caps the excerpt, not the allocation.
+            data = os.read(descriptor, 8_000)
+        except OSError:
+            return None
+        finally:
+            os.close(descriptor)
         return data.decode("utf-8", errors="replace")
 
     def run(
@@ -674,13 +687,13 @@ class ReviewService:
                     "exists": bool(live_path and Path(str(live_path)).is_file()),
                 }
                 excerpt = (
-                    (self.ports.artifact_excerpt or self.artifact_excerpt)(
-                        artifact_with_path
-                    )
                     # R1-REV-5: a version without a snapshot is read at its
-                    # workspace path, where a Cell may have planted a link.
+                    # workspace path, where a Cell may have planted a link;
+                    # R1-ART-14: the reader decides on the file it opened.
+                    (self.ports.artifact_excerpt or self.artifact_excerpt)(
+                        artifact_with_path, workspace=_local_workspace(state)
+                    )
                     if len(changed) < 12
-                    and not leaves_workspace(resolved_path, _local_workspace(state))
                     else None
                 )
                 if excerpt:

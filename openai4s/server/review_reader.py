@@ -23,11 +23,14 @@ the Reviewer must answer from what it has (default 180).
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
+
+from openai4s.server.artifacts import open_workspace_file
 
 REVIEW_MAX_STEPS_ENV = "OPENAI4S_REVIEW_MAX_STEPS"
 REVIEW_DEADLINE_ENV = "OPENAI4S_REVIEW_DEADLINE_S"
@@ -42,6 +45,7 @@ DEFAULT_READ = 4_000
 _MAX_LISTED_FILES = 2_000
 _SKIPPED_DIRS = frozenset({"__pycache__", "node_modules"})
 _FIELDS = ("source", "stdout", "stderr", "error")
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
 
 
 def review_tool_budget(
@@ -383,11 +387,6 @@ class ReviewReader:
                 return {"error": "this Artifact's file is not on this machine"}
             target: Path | str = Path(str(path_text))
             label = str(artifact.get("filename") or artifact_id)
-            if self._leaves_workspace(target):
-                return {
-                    "error": f"{label!r} now points outside the session "
-                    "workspace; it is not read"
-                }
         elif raw_path:
             target = self._workspace_path(raw_path)
             if isinstance(target, str):
@@ -415,13 +414,18 @@ class ReviewReader:
             return {"error": "give artifact_id or path"}
         offset = _int_arg(args, "offset", 0, 0, 1 << 40)
         limit = _int_arg(args, "limit", DEFAULT_READ, 1, MAX_READ)
-        flags = (
-            os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-        )
         try:
-            descriptor = os.open(str(target), flags)
+            # R1-ART-14: open first and decide on what was opened.
+            descriptor = open_for_review(
+                target, self._workspace_given if self.workspace is not None else None
+            )
         except OSError as error:
             return {"error": f"cannot open {label!r}: {error.strerror or error}"}
+        if descriptor is None:
+            return {
+                "error": f"{label!r} now points outside the session "
+                "workspace; it is not read"
+            }
         try:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode):
@@ -474,6 +478,59 @@ def leaves_workspace(recorded: Path | str | None, workspace: Path | str | None) 
     return not resolved.is_relative_to(root)
 
 
+def open_for_review(recorded: Path | str, workspace: Path | str | None) -> int | None:
+    """A descriptor for reading ``recorded``; None when it leads out of ``workspace``.
+
+    R1-ART-14: both Reviewer readers checked ``leaves_workspace`` and then
+    opened the path again by name, so a Cell process still running could
+    swap a folder above the file for a link in between. Now a path under the
+    workspace is opened with every folder below the workspace held and no
+    link followed (``open_workspace_file``): the descriptor is of the file
+    that was inside when it was opened. A link inside the workspace is
+    followed by name only to somewhere still inside, and that name is then
+    opened the same way, so a link swapped again in between fails the open.
+    A path outside the workspace is a version snapshot in daemon storage,
+    which no Cell writes, and is opened as before. Raises ``OSError`` when
+    nothing readable is there.
+    """
+
+    absolute = Path(os.path.abspath(recorded))
+    below = _below_workspace(absolute, workspace)
+    if below is None:
+        return os.open(str(absolute), _READ_FLAGS)
+    root, parts = below
+    try:
+        return open_workspace_file(root, parts, _READ_FLAGS)
+    except OSError:
+        pass  # a link below the workspace, or nothing there
+    try:
+        resolved = absolute.resolve(strict=True)
+    except RuntimeError as error:  # a link loop, before Python 3.13
+        raise OSError(errno.ELOOP, str(error)) from error
+    if not resolved.is_relative_to(root):
+        return None
+    return open_workspace_file(root, resolved.relative_to(root).parts, _READ_FLAGS)
+
+
+def _below_workspace(
+    absolute: Path, workspace: Path | str | None
+) -> tuple[Path, tuple[str, ...]] | None:
+    """The resolved workspace and ``absolute``'s parts below it, or None."""
+
+    if not workspace:
+        return None
+    given = Path(os.path.abspath(workspace))
+    try:
+        root = given.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    # A recorded path may use the caller's spelling rather than the resolved one.
+    for base in (root, given):
+        if absolute.is_relative_to(base):
+            return root, absolute.relative_to(base).parts
+    return None
+
+
 def _same_index(cell: Mapping[str, Any], index: int) -> bool:
     try:
         return int(cell.get("cell_index")) == index
@@ -489,5 +546,6 @@ __all__ = [
     "ReviewReader",
     "TOOL_SPECS",
     "leaves_workspace",
+    "open_for_review",
     "review_tool_budget",
 ]

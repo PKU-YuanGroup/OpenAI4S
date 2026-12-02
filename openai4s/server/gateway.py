@@ -3264,8 +3264,8 @@ class SessionRunner:
                     *args, **kwargs
                 ),
                 review_config_for=lambda state: self._review_llm_cfg(state),
-                artifact_excerpt=lambda artifact: self._review_artifact_excerpt(
-                    artifact
+                artifact_excerpt=lambda artifact, **kw: self._review_artifact_excerpt(
+                    artifact, **kw
                 ),
                 profile_credential=lambda profile: self._profile_credential(
                     dict(profile)
@@ -10882,8 +10882,10 @@ class SessionRunner:
             return None
 
     @staticmethod
-    def _review_artifact_excerpt(artifact: dict) -> str | None:
-        return ReviewService.artifact_excerpt(artifact)
+    def _review_artifact_excerpt(
+        artifact: dict, *, workspace: Path | str | None = None
+    ) -> str | None:
+        return ReviewService.artifact_excerpt(artifact, workspace=workspace)
 
     def _run_reviewer(
         self,
