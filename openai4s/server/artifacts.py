@@ -4839,8 +4839,18 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
     #
     # SCI-28: "figure_cell3_1.png" said nothing about the figure, and a
     # report citing it could not be matched to it. The figure's own title
-    # (its suptitle, else its first axes title) is appended to the name; the
-    # "figure_cellN_" prefix stays, because image annotations read N from it.
+    # (its suptitle, else its first axes title) names the file.
+    #
+    # H-16: the name carried the Cell number too, so re-running the same code
+    # in a revision round left a second full set (`figure_cell6_*` and
+    # `figure_cell28_*`). The name is now the title alone, at most 40
+    # characters (`auto_figures/<title>.png`, `_2`, `_3` for a repeat within
+    # one Cell), or for an untitled figure a hash of its PNG
+    # (`auto_figures/figure_<10 hex>.png`). The PNG is rendered into memory
+    # first: bytes equal to the file already at that name are not written
+    # again, so the same figure joins the Artifact it already has without a
+    # new version (after a kernel restart too); a changed figure with the
+    # same title rewrites the file and becomes that Artifact's next version.
     #
     # G-99: before a figure is saved and closed, the figure-style Skill's
     # geometry check runs on it (`capture_check`: overlapping labels, labels
@@ -4890,9 +4900,12 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         " import inspect as __ins\n"
         " __plt=__sys.modules.get('matplotlib.pyplot')\n"
         " __pv=__sys.modules.get('openai4s.kernel.provenance')\n"
+        " import hashlib as __ohl\n"
+        " import io as __oio\n"
+        " __used=set()\n"
         " if __plt is not None:\n"
         "  for __n in list(__plt.get_fignums()):\n"
-        f"   __nm={AUTO_FIGURE_DIR!r}+'/figure_cell{index}_'+str(__n)+'.png'\n"
+        "   __nm=None\n"
         "   __t=''\n"
         "   try:\n"
         "    __f=__plt.figure(__n)\n"
@@ -4901,7 +4914,6 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "     __t=(__st.get_text() if __st is not None else '') or next("
         "(__a.get_title() for __a in __f.axes if __a.get_title()),'')\n"
         "     __t=__ore.sub(r'\\W+','_',str(__t)).strip('_')[:40].strip('_')\n"
-        f"     if __t: __nm={AUTO_FIGURE_DIR!r}+'/figure_cell{index}_'+str(__n)+'_'+__t+'.png'\n"
         "    except Exception: pass\n"
         "    __kept=getattr(__f,'_openai4s_saved',False) is True\n"
         "    __drawn=any(getattr(__f,__a,None) for __a in ('axes','texts',"
@@ -4919,6 +4931,18 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         f"       __auto=__hr.startswith({AUTO_FIGURE_DIR!r}+__oos.sep)\n"
         "       if __auto: __osfigs.append(__hr)\n"
         "     except Exception: pass\n"
+        "    __sv=__ins.unwrap(type(__f).savefig)\n"
+        f"    if {bool(save)} and __drawn and not __kept:\n"
+        "     __buf=__oio.BytesIO()\n"
+        "     __sv(__f,__buf,format='png',dpi=200,bbox_inches='tight')\n"
+        "     __png=__buf.getvalue()\n"
+        "     __base=__t or 'figure_'+__ohl.sha256(__png).hexdigest()[:10]\n"
+        f"     __nm={AUTO_FIGURE_DIR!r}+'/'+__base+'.png'\n"
+        "     __k=2\n"
+        "     while __nm in __used:\n"
+        f"      __nm={AUTO_FIGURE_DIR!r}+'/'+__base+'_'+str(__k)+'.png'\n"
+        "      __k+=1\n"
+        "     __used.add(__nm)\n"
         f"    if {bool(save)} and __drawn:\n"
         "     try:\n"
         "      __chk=__osfigcheck().capture_check(__f,__t or 'figure '+str(__n),"
@@ -4932,21 +4956,26 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "      __oschecks.append(__chk)\n"
         "     except Exception: pass\n"
         f"    if {bool(save)} and __drawn and not __kept:\n"
-        f"     __oos.makedirs({AUTO_FIGURE_DIR!r},exist_ok=True)\n"
-        "     __sv=__ins.unwrap(type(__f).savefig)\n"
-        "     __sv(__f,__nm,dpi=200,bbox_inches='tight')\n"
+        "     __same=False\n"
+        "     if __oos.path.isfile(__nm):\n"
+        "      try:\n"
+        "       with open(__nm,'rb') as __fh: __same=__fh.read()==__png\n"
+        "      except OSError: pass\n"
         "     __osfigs.append(__nm)\n"
         "     if __d: __pv.remember_saved_figure(__d,__nm)\n"
-        "     try:\n"
-        "      __pts=sum(len(__l.get_xydata()) for __a in __f.axes"
+        "     if not __same:\n"
+        f"      __oos.makedirs({AUTO_FIGURE_DIR!r},exist_ok=True)\n"
+        "      with open(__nm,'wb') as __fh: __fh.write(__png)\n"
+        "      try:\n"
+        "       __pts=sum(len(__l.get_xydata()) for __a in __f.axes"
         " for __l in __a.get_lines())+sum(len(__c.get_offsets())"
         " for __a in __f.axes for __c in __a.collections)\n"
-        f"      if __pts<={_VECTOR_TWIN_MAX_POINTS}:\n"
-        f"       __vd=__oos.path.join(*{VECTOR_TWIN_STAGING!r})\n"
-        "       __oos.makedirs(__vd,exist_ok=True)\n"
-        "       __sv(__f,__oos.path.join(__vd,__oos.path.basename(__nm)[:-4]+'.pdf'),"
+        f"       if __pts<={_VECTOR_TWIN_MAX_POINTS}:\n"
+        f"        __vd=__oos.path.join(*{VECTOR_TWIN_STAGING!r})\n"
+        "        __oos.makedirs(__vd,exist_ok=True)\n"
+        "        __sv(__f,__oos.path.join(__vd,__oos.path.basename(__nm)[:-4]+'.pdf'),"
         "format='pdf',bbox_inches='tight')\n"
-        "     except Exception: pass\n"
+        "      except Exception: pass\n"
         "    __plt.close(__n)\n"
         "   except Exception: pass\n"
         "except Exception: pass\n"
