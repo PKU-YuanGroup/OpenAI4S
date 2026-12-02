@@ -212,6 +212,7 @@ from openai4s.server.completions import (
     narration_paths,
     response_language,
     unfinished_turns_since,
+    workspace_table_reader,
 )
 from openai4s.server.delivery import (
     CompletionDeliveryService,
@@ -2799,7 +2800,10 @@ Notebook. The submitted output should normally contain `summary`, `findings`, \
 `metrics`, and `limitations` fields so the durable completion view remains useful. \
 A short follow-up or a direct question is the exception: answer it directly in \
 `summary` and leave out every field that would only repeat that answer. Key \
-`metrics` by short plain-language labels a reader understands, not code identifiers.
+`metrics` by short plain-language labels a reader understands, not code identifiers. \
+When the user asked for a table, put that table in the output's `main_table` \
+(`columns` + `rows`, or the `path` of the CSV you wrote): it is shown in the answer \
+body under the summary, above every other section.
 
 Harness tools (an opencode-parity toolset, callable from any ```python cell as host.*):
 - `host.todo_write([{content,status}]) / host.todo_read()` — OPTIONAL progress \
@@ -12272,6 +12276,7 @@ class SessionRunner:
                         for a in produced_artifacts
                     ),
                     answered_in_reply=finalized and bool(st.last_model_prose.strip()),
+                    read_table=workspace_table_reader(st.workspace),
                 )
                 if final_text:
                     delivered_at = int(time.time() * 1000)

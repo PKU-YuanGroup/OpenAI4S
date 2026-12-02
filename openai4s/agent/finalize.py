@@ -192,6 +192,40 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "recap, restate or describe the reply here."
             ),
         },
+        "main_table": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                "columns": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "minItems": 1,
+                    "maxItems": 12,
+                },
+                "rows": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 500},
+                        "maxItems": 12,
+                    },
+                    "maxItems": 50,
+                },
+                "path": {"type": "string", "minLength": 1, "maxLength": 1_000},
+                "max_rows": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            "additionalProperties": False,
+            "description": (
+                "When the user asked for a table (a literature table, per-gene "
+                "or per-sample results), that table: it is shown in the answer "
+                "body right under the summary, and the other fields only "
+                "supplement it. Give `columns` + `rows` (cells as text, at "
+                "most 50 rows), or `path` of the CSV/TSV this run wrote, whose "
+                "first `max_rows` rows (default 20) are shown with a link to "
+                "the rest. Add a `#` column when the answer refers to rows by "
+                "number."
+            ),
+        },
         "findings": {
             "type": "array",
             "items": _TEXT_ITEM,
@@ -383,7 +417,8 @@ def finalize_response_tool_spec() -> ToolSpec:
             "assistant turn. It does not replace host.submit_output for a "
             "Python scientific cell. Lead with the conclusion in one "
             "sentence; put per-item results in a Markdown table; numeric "
-            "metrics are shown as a table."
+            "metrics are shown as a table. When the user asked for a table, "
+            "give it as `main_table`: it is the body of the answer."
         ),
         input_schema=finalize_response_schema(),
         strict=False,
@@ -424,7 +459,27 @@ def validate_finalize_arguments(arguments: Any) -> str | None:
     # express the cardinality and non-empty strings, while this semantic guard
     # verifies that the bullets describe completed work.
     bullet_error = validate_completion_bullets(arguments["completion_bullets"])
-    return str(bullet_error) if bullet_error is not None else None
+    if bullet_error is not None:
+        return str(bullet_error)
+    return _main_table_error(arguments.get("main_table"))
+
+
+def _main_table_error(table: Any) -> str | None:
+    """H-18: a main table needs rows to show -- inline, or a file's."""
+
+    if table is None:
+        return None
+    rows = table.get("rows")
+    if rows:
+        if not table.get("columns"):
+            return "invalid arguments: $.main_table: `rows` need `columns`"
+        return None
+    if table.get("path"):
+        return None
+    return (
+        "invalid arguments: $.main_table: give `columns` + `rows`, or the "
+        "`path` of the CSV/TSV this run wrote"
+    )
 
 
 def _completion_record(arguments: Mapping[str, Any]) -> CompletionRecord:

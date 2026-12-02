@@ -200,7 +200,9 @@ shown: never recap, restate or describe your reply in it.
 python cell that calls `host.submit_output({...}, ["what you did",...])`. This \
 is the sole completion signal for a scientific cell. The submitted `output` must include a \
 concise, evidence-backed `summary`; when relevant also include `findings`, \
-`metrics`, and `limitations`. `completion_bullets` must contain 1-4 completed \
+`metrics`, and `limitations`. When the user asked for a table, include it as \
+`main_table` (`columns` + `rows`): it is shown in the answer body under the \
+summary. `completion_bullets` must contain 1-4 completed \
 actions. Never fabricate a field just to fill the structure.
 - The submit call must be the last meaningful statement in its cell. Do not put \
 prose after the code fence: the entire model reply is produced before the cell \

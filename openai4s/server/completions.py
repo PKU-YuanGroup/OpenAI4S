@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import ast
+import csv
+import io
 import json
+import os
 import re
+import stat
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -33,8 +37,13 @@ _FINDING_KEYS = ("findings", "key_findings", "发现", "关键发现")
 _METRIC_KEYS = ("metrics", "measurements", "指标", "测量结果")
 _LIMITATION_KEYS = ("limitations", "caveats", "限制", "局限性")
 _ARTIFACT_KEYS = {"artifact", "artifacts", "report_file", "file", "files"}
+#: H-18: the table the user asked for, shown in the answer body.
+_MAIN_TABLE_KEY = "main_table"
+#: Reads a delimited table by workspace path: ``(rows, cut)``, where ``rows``
+#: starts with the header and ``cut`` says the file was longer than was read.
+TableReader = Callable[[str], "tuple[list[list[str]], bool] | None"]
 _STRUCTURED_KEYS = set(
-    (*_SUMMARY_KEYS, *_FINDING_KEYS, *_METRIC_KEYS, *_LIMITATION_KEYS)
+    (*_SUMMARY_KEYS, *_FINDING_KEYS, *_METRIC_KEYS, *_LIMITATION_KEYS, _MAIN_TABLE_KEY)
 )
 _ERROR_SECTION = re.compile(
     r"(?:^|\n)ERROR(?P<annotated> \(cell line \d+\))?:\n"
@@ -723,6 +732,7 @@ def completion_message(
     trusted_delivery: bool = False,
     role_marks: Mapping[str, str] | None = None,
     answered_in_reply: bool = False,
+    read_table: TableReader | None = None,
 ) -> str:
     """Render a submitted result into a durable, human-facing final message.
 
@@ -733,6 +743,9 @@ def completion_message(
     call) already streamed its own user-visible answer. Its summary and bullets
     can then only restate that answer, so nothing is rendered unless the
     completion carries findings, metrics, limitations or artifacts.
+
+    ``read_table`` (`workspace_table_reader`) reads the CSV/TSV a
+    ``main_table`` names by ``path``; without it only inline rows are shown.
     """
     spec = completion if isinstance(completion, dict) else {}
     output = spec.get("output", completion)
@@ -745,11 +758,21 @@ def completion_message(
     if summary and not _summary_already_visible(output, summary, previous):
         parts.append(summary)
 
+    # H-18: the table the user asked for is the body of the answer, right
+    # under its conclusion; the sections below only supplement it.
+    table = _main_table(
+        output.get(_MAIN_TABLE_KEY) if isinstance(output, dict) else None,
+        read_table,
+        zh,
+    )
+    if table and _normalized(table) not in previous:
+        parts.append(table)
+
     # G-104: an answer the model organised itself (paragraphs, headings, a
     # table) is the answer; the structured fields only add what it left out.
-    organised = has_markdown_structure(summary)
+    organised = has_markdown_structure(summary) or bool(table)
     summary_said = _content_tokens(summary) if organised else set()
-    structured = False
+    structured = bool(table)
     for heading_en, heading_zh, keys in (
         ("Key findings:", "关键发现：", _FINDING_KEYS),
         ("Metrics:", "指标：", _METRIC_KEYS),
@@ -984,6 +1007,150 @@ def has_markdown_structure(text: str) -> bool:
 
     value = str(text or "").strip()
     return bool(value) and ("\n\n" in value or bool(_MARKDOWN_BLOCK.search(value)))
+
+
+#: H-18: rows of a main table shown by default, and at most.
+_MAIN_TABLE_ROWS = 20
+_MAIN_TABLE_MAX_ROWS = 50
+_MAIN_TABLE_MAX_COLUMNS = 12
+_MAIN_TABLE_CELL_CHARS = 300
+#: How much of a table file is read to project its first rows.
+_TABLE_READ_BYTES = 1 << 20
+_TABLE_DELIMITERS = {".csv": ",", ".tsv": "\t", ".tab": "\t"}
+
+
+def _table_cell(value: Any) -> str:
+    text = value if isinstance(value, str) else _compact_value(value)
+    text = " ".join(str(text).split()).replace("|", "/")
+    return text[:_MAIN_TABLE_CELL_CHARS] or " "
+
+
+def _main_table(value: Any, read_table: TableReader | None, zh: bool) -> str:
+    """H-18: ``main_table`` as a Markdown table, or "" when there is none.
+
+    Inline ``columns`` + ``rows`` are shown as given (at most 50 rows); a
+    ``path`` alone is read through ``read_table`` and its first ``max_rows``
+    rows (default 20) are shown, with a line saying how many there are and
+    where the rest is.
+    """
+    if not isinstance(value, Mapping):
+        return ""
+    limit = value.get("max_rows")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        limit = _MAIN_TABLE_ROWS
+    limit = min(limit, _MAIN_TABLE_MAX_ROWS)
+    path = value.get("path")
+    path = path.strip() if isinstance(path, str) and path.strip() else ""
+    name = "`" + path.replace("`", "'")[:200] + "`" if path else ""
+    columns = value.get("columns")
+    header = (
+        [_table_cell(item) for item in columns]
+        if isinstance(columns, list) and columns
+        else []
+    )
+    rows = [row for row in value.get("rows") or [] if isinstance(row, list)]
+    total: int | None = None
+    cut = False
+    if rows:
+        limit = _MAIN_TABLE_MAX_ROWS
+        total = len(rows)
+    elif path and read_table is not None:
+        try:
+            read = read_table(path)
+        except Exception:  # noqa: BLE001 - an unreadable file shows its name
+            read = None
+        if read and read[0]:
+            table_rows, cut = read
+            header = header or [_table_cell(item) for item in table_rows[0]]
+            rows = table_rows[1:]
+            total = len(rows)
+    if not header and rows:
+        header, rows = [_table_cell(item) for item in rows[0]], rows[1:]
+        total = len(rows)
+    if not header or not rows:
+        if not path:
+            return ""
+        return f"表格见 {name}。" if zh else f"The table is in {name}."
+    header = header[:_MAIN_TABLE_MAX_COLUMNS]
+    width = len(header)
+    lines: list[str] = []
+    title = value.get("title")
+    if isinstance(title, str) and title.strip():
+        lines.append("**" + " ".join(title.split()).replace("*", "")[:200] + "**\n")
+    lines.append("| " + " | ".join(header) + " |")
+    lines.append("|" + " --- |" * width)
+    shown = rows[:limit]
+    for row in shown:
+        cells = [_table_cell(item) for item in row[:width]]
+        cells += ["—"] * (width - len(cells))
+        lines.append("| " + " | ".join(cells) + " |")
+    note = ""
+    if cut and name:
+        note = (
+            f"（这里显示前 {len(shown)} 行，完整表格见 {name}。）"
+            if zh
+            else f"(The first {len(shown)} rows; the full table is in {name}.)"
+        )
+    elif total is not None and len(shown) < total:
+        where = (
+            (f"，完整表格见 {name}" if zh else f"; the full table is in {name}")
+            if name
+            else ""
+        )
+        note = (
+            f"（共 {total} 行，这里显示前 {len(shown)} 行{where}。）"
+            if zh
+            else f"({total} rows; the first {len(shown)} are shown{where}.)"
+        )
+    elif name and value.get("rows"):
+        note = f"（完整表格见 {name}。）" if zh else f"(The full table is in {name}.)"
+    text = "\n".join(lines)
+    return text + ("\n\n" + note if note else "")
+
+
+def workspace_table_reader(workspace: str | Path | None) -> TableReader:
+    """Read a CSV/TSV inside ``workspace`` for a ``main_table`` (H-18).
+
+    Only a regular file under the workspace, by a ``.csv``/``.tsv``/``.tab``
+    name, and only its first MiB; anything else reads as ``None``.
+    """
+
+    def read(path: str) -> tuple[list[list[str]], bool] | None:
+        if not workspace:
+            return None
+        try:
+            root = Path(workspace).expanduser().resolve()
+            candidate = Path(path).expanduser()
+            target = (
+                candidate if candidate.is_absolute() else root / candidate
+            ).resolve()
+            delimiter = _TABLE_DELIMITERS.get(target.suffix.lower())
+            if delimiter is None or not target.is_relative_to(root):
+                return None
+            # Non-blocking, then fstat: a FIFO named like a table must not hang
+            # the final answer, and only a regular file is read.
+            fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    return None
+                raw = handle.read(_TABLE_READ_BYTES + 1)
+        except (OSError, ValueError):
+            return None
+        cut = len(raw) > _TABLE_READ_BYTES
+        text = raw[:_TABLE_READ_BYTES].decode("utf-8-sig", errors="replace")
+        if cut:
+            text = text[: text.rfind("\n")] if "\n" in text else ""
+        try:
+            rows = [
+                row
+                for row in csv.reader(io.StringIO(text), delimiter=delimiter)
+                if any(cell.strip() for cell in row)
+            ]
+        except csv.Error:
+            return None
+        return (rows, cut) if rows else None
+
+    return read
 
 
 def _metrics_table(value: dict, zh: bool) -> str:
@@ -1486,4 +1653,5 @@ __all__ = [
     "narration_paths",
     "outcome_narration",
     "response_language",
+    "workspace_table_reader",
 ]
