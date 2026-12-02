@@ -816,7 +816,106 @@
         "type": "object"
       }
     },
+    "DELETE /artifacts/([^/]+)/word-preview [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /artifacts/([^/]+)/word-preview/document [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "DELETE /artifacts/versions/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /artifacts/versions/([^/]+)/page-preview [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -3400,6 +3499,39 @@
         "type": "object"
       }
     },
+    "DELETE /frames/([^/]+)/continuation [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "DELETE /frames/([^/]+)/decision [error]": {
       "schema": {
         "properties": {
@@ -4715,6 +4847,39 @@
         "type": "object"
       }
     },
+    "DELETE /frames/([^/]+)/seen [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "DELETE /frames/([^/]+)/session/export [error]": {
       "schema": {
         "properties": {
@@ -4873,6 +5038,39 @@
       }
     },
     "DELETE /frames/([^/]+)/steps [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /frames/([^/]+)/subagent [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -5356,6 +5554,138 @@
         "type": "object"
       }
     },
+    "DELETE /memory/([^/]+)/confirm [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /memory/([^/]+)/dismiss [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /memory/([^/]+)/move [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /memory/([^/]+)/restore [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "DELETE /memory/auto [error]": {
       "schema": {
         "properties": {
@@ -5489,6 +5819,39 @@
       }
     },
     "DELETE /memory/enabled [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /memory/pending [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -10938,7 +11301,139 @@
         "type": "object"
       }
     },
+    "GET /artifacts/([^/]+)/word-preview [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /artifacts/([^/]+)/word-preview [ok]": {
+      "schema": {
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "excerpt": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "images": {
+            "type": "null"
+          },
+          "images_omitted": {
+            "type": "null"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "paragraphs": {
+            "type": "integer"
+          },
+          "tables": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "version_id": {
+            "type": "string"
+          },
+          "word_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "excerpt",
+          "filename",
+          "format",
+          "images",
+          "images_omitted",
+          "kind",
+          "paragraphs",
+          "tables",
+          "truncated",
+          "version_id",
+          "word_count"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /artifacts/([^/]+)/word-preview/document [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "GET /artifacts/versions/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /artifacts/versions/([^/]+)/page-preview [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -13126,6 +13621,9 @@
           "environments": {
             "items": {
               "properties": {
+                "environment": {
+                  "type": "string"
+                },
                 "language": {
                   "type": "string"
                 },
@@ -13210,16 +13708,21 @@
                 "python_version": {
                   "type": "string"
                 },
+                "source": {
+                  "type": "string"
+                },
                 "status": {
                   "type": "string"
                 }
               },
               "required": [
+                "environment",
                 "language",
                 "package_count",
                 "packages",
                 "preinstall",
                 "python_version",
+                "source",
                 "status"
               ],
               "type": "object"
@@ -14059,6 +14562,9 @@
           "frames": {
             "items": {
               "properties": {
+                "awaiting_answer": {
+                  "type": "boolean"
+                },
                 "awaiting_approval": {
                   "type": "boolean"
                 },
@@ -14067,6 +14573,24 @@
                 },
                 "created_at": {
                   "type": "string"
+                },
+                "current_step": {
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "title"
+                  ],
+                  "type": [
+                    "null",
+                    "object"
+                  ]
                 },
                 "folder_id": {
                   "type": [
@@ -14145,9 +14669,11 @@
                 }
               },
               "required": [
+                "awaiting_answer",
                 "awaiting_approval",
                 "conversation_type",
                 "created_at",
+                "current_step",
                 "folder_id",
                 "id",
                 "input_tokens",
@@ -15591,6 +16117,9 @@
             "created_at": {
               "type": "string"
             },
+            "exists": {
+              "type": "boolean"
+            },
             "filename": {
               "type": "string"
             },
@@ -15598,6 +16127,12 @@
               "type": "string"
             },
             "is_user_upload": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "page_preview": {
               "type": "boolean"
             },
             "priority": {
@@ -15615,8 +16150,14 @@
             "size_bytes": {
               "type": "integer"
             },
+            "version_count": {
+              "type": "integer"
+            },
             "version_id": {
               "type": "string"
+            },
+            "version_number": {
+              "type": "integer"
             }
           },
           "required": [
@@ -15624,6 +16165,7 @@
             "checksum",
             "content_type",
             "created_at",
+            "exists",
             "filename",
             "id",
             "is_user_upload",
@@ -15632,7 +16174,9 @@
             "role",
             "root_frame_id",
             "size_bytes",
-            "version_id"
+            "version_count",
+            "version_id",
+            "version_number"
           ],
           "type": "object"
         },
@@ -17666,6 +18210,39 @@
         "type": "object"
       }
     },
+    "GET /frames/([^/]+)/continuation [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "GET /frames/([^/]+)/decision [error]": {
       "schema": {
         "properties": {
@@ -18605,6 +19182,12 @@
                     "number"
                   ]
                 },
+                "egress_blocked": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
                 "error": {
                   "type": "string"
                 },
@@ -18756,6 +19339,7 @@
                 "cell_index",
                 "code_hash",
                 "cpu_seconds",
+                "egress_blocked",
                 "error",
                 "figures",
                 "files_read",
@@ -20890,19 +21474,54 @@
           "inherits_auto_review": {
             "type": "boolean"
           },
+          "memory_enabled": {
+            "type": "boolean"
+          },
+          "memory_global": {
+            "type": "boolean"
+          },
           "review_followup": {
             "type": "boolean"
           },
           "reviewer_model": {
             "type": "string"
+          },
+          "specialists": {
+            "items": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "description",
+                "enabled",
+                "name",
+                "source"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
           "auto_review",
           "delegation_enabled",
           "inherits_auto_review",
+          "memory_enabled",
+          "memory_global",
           "review_followup",
-          "reviewer_model"
+          "reviewer_model",
+          "specialists"
         ],
         "type": "object"
       }
@@ -20978,6 +21597,39 @@
           "permission",
           "root_frame_id",
           "sandbox"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /frames/([^/]+)/seen [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
         ],
         "type": "object"
       }
@@ -21081,6 +21733,9 @@
     "GET /frames/([^/]+)/status [ok]": {
       "schema": {
         "properties": {
+          "awaiting_answer": {
+            "type": "boolean"
+          },
           "awaiting_approval": {
             "type": "boolean"
           },
@@ -21236,6 +21891,7 @@
           }
         },
         "required": [
+          "awaiting_answer",
           "awaiting_approval",
           "frame_id",
           "kernel",
@@ -21348,6 +22004,257 @@
         },
         "required": [
           "steps"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /frames/([^/]+)/subagent [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /frames/([^/]+)/subagent [ok]": {
+      "schema": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "properties": {
+                "artifact_id": {
+                  "type": "string"
+                },
+                "content_type": {
+                  "type": "string"
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "size_bytes": {
+                  "type": "integer"
+                },
+                "version_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "artifact_id",
+                "content_type",
+                "filename",
+                "size_bytes",
+                "version_id"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "brief": {
+            "type": "string"
+          },
+          "cells": {
+            "items": {
+              "properties": {
+                "cell_index": {
+                  "type": "integer"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "null"
+                },
+                "language": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "stdout": {
+                  "type": "string"
+                },
+                "wall_s": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "cell_index",
+                "code",
+                "error",
+                "language",
+                "status",
+                "stdout",
+                "wall_s"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "duration_s": {
+            "type": "number"
+          },
+          "frame_id": {
+            "type": "string"
+          },
+          "parent": {
+            "properties": {
+              "frame_id": {
+                "type": "string"
+              },
+              "is_session": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "frame_id",
+              "is_session",
+              "title"
+            ],
+            "type": "object"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "result": {
+            "properties": {
+              "artifacts": {
+                "type": "array"
+              },
+              "duration_s": {
+                "type": "number"
+              },
+              "files_written": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "limitations": {
+                "type": "array"
+              },
+              "name": {
+                "type": "null"
+              },
+              "role": {
+                "type": "null"
+              },
+              "status": {
+                "type": "null"
+              },
+              "stop_reason": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "task_status": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "usage": {
+                "properties": {
+                  "input_tokens": {
+                    "type": "integer"
+                  },
+                  "output_tokens": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "input_tokens",
+                  "output_tokens"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "artifacts",
+              "duration_s",
+              "files_written",
+              "limitations",
+              "name",
+              "role",
+              "status",
+              "stop_reason",
+              "summary",
+              "task_status",
+              "title",
+              "usage"
+            ],
+            "type": "object"
+          },
+          "role": {
+            "type": "null"
+          },
+          "root_frame_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array"
+          },
+          "task_status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "usage": {
+            "properties": {
+              "input_tokens": {
+                "type": "integer"
+              },
+              "output_tokens": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "input_tokens",
+              "output_tokens"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "artifacts",
+          "brief",
+          "cells",
+          "duration_s",
+          "frame_id",
+          "parent",
+          "project_id",
+          "result",
+          "role",
+          "root_frame_id",
+          "status",
+          "steps",
+          "task_status",
+          "title",
+          "usage"
         ],
         "type": "object"
       }
@@ -22051,6 +22958,9 @@
                 "source": {
                   "type": "string"
                 },
+                "status": {
+                  "type": "string"
+                },
                 "updated_at": {
                   "type": [
                     "integer",
@@ -22065,6 +22975,7 @@
                 "memory_id",
                 "project_id",
                 "source",
+                "status",
                 "updated_at"
               ],
               "type": "object"
@@ -22080,6 +22991,138 @@
       }
     },
     "GET /memory/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /memory/([^/]+)/confirm [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /memory/([^/]+)/dismiss [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /memory/([^/]+)/move [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /memory/([^/]+)/restore [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -22271,6 +23314,95 @@
         "type": "object"
       }
     },
+    "GET /memory/pending [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /memory/pending [ok]": {
+      "schema": {
+        "properties": {
+          "held": {
+            "type": "array"
+          },
+          "pending": {
+            "items": {
+              "properties": {
+                "block": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "integer"
+                },
+                "memory_id": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": "string"
+                },
+                "sessions": {
+                  "type": "integer"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "block",
+                "content",
+                "created_at",
+                "memory_id",
+                "project_id",
+                "sessions",
+                "source",
+                "status",
+                "updated_at"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "project_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "held",
+          "pending",
+          "project_id"
+        ],
+        "type": "object"
+      }
+    },
     "GET /memory/search [error]": {
       "schema": {
         "properties": {
@@ -22320,6 +23452,9 @@
                 "source": {
                   "type": "string"
                 },
+                "status": {
+                  "type": "string"
+                },
                 "updated_at": {
                   "type": "null"
                 }
@@ -22331,6 +23466,7 @@
                 "memory_id",
                 "project_id",
                 "source",
+                "status",
                 "updated_at"
               ],
               "type": "object"
@@ -24832,6 +25968,12 @@
                   "type": "string"
                 },
                 "is_user_upload": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "page_preview": {
                   "type": "boolean"
                 },
                 "priority": {
@@ -28728,6 +29870,50 @@
             },
             "type": "array"
           },
+          "purposes": {
+            "items": {
+              "properties": {
+                "cached_input": {
+                  "type": "integer"
+                },
+                "calls": {
+                  "type": "integer"
+                },
+                "cost": {
+                  "type": "number"
+                },
+                "fresh_input": {
+                  "type": "integer"
+                },
+                "output": {
+                  "type": "integer"
+                },
+                "purpose": {
+                  "type": "string"
+                },
+                "reasoning": {
+                  "type": "integer"
+                },
+                "unknown_calls": {
+                  "type": "integer"
+                },
+                "unpriced_calls": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "cached_input",
+                "calls",
+                "fresh_input",
+                "output",
+                "purpose",
+                "reasoning",
+                "unknown_calls"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "scope": {
             "type": "string"
           },
@@ -28754,6 +29940,37 @@
                 },
                 "models": {
                   "properties": {
+                    "": {
+                      "properties": {
+                        "cached_input": {
+                          "type": "integer"
+                        },
+                        "calls": {
+                          "type": "integer"
+                        },
+                        "fresh_input": {
+                          "type": "integer"
+                        },
+                        "output": {
+                          "type": "integer"
+                        },
+                        "reasoning": {
+                          "type": "integer"
+                        },
+                        "unknown_calls": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "cached_input",
+                        "calls",
+                        "fresh_input",
+                        "output",
+                        "reasoning",
+                        "unknown_calls"
+                      ],
+                      "type": "object"
+                    },
                     "free-model": {
                       "properties": {
                         "cached_input": {
@@ -28983,6 +30200,7 @@
           "days",
           "days_range",
           "models",
+          "purposes",
           "scope",
           "sessions",
           "since_ms",
@@ -30368,7 +31586,106 @@
         "type": "object"
       }
     },
+    "PATCH /artifacts/([^/]+)/word-preview [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /artifacts/([^/]+)/word-preview/document [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PATCH /artifacts/versions/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /artifacts/versions/([^/]+)/page-preview [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -33469,6 +34786,39 @@
         "type": "object"
       }
     },
+    "PATCH /frames/([^/]+)/continuation [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PATCH /frames/([^/]+)/decision [error]": {
       "schema": {
         "properties": {
@@ -34735,19 +36085,54 @@
           "inherits_auto_review": {
             "type": "boolean"
           },
+          "memory_enabled": {
+            "type": "boolean"
+          },
+          "memory_global": {
+            "type": "boolean"
+          },
           "review_followup": {
             "type": "boolean"
           },
           "reviewer_model": {
             "type": "string"
+          },
+          "specialists": {
+            "items": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "description",
+                "enabled",
+                "name",
+                "source"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
           "auto_review",
           "delegation_enabled",
           "inherits_auto_review",
+          "memory_enabled",
+          "memory_global",
           "review_followup",
-          "reviewer_model"
+          "reviewer_model",
+          "specialists"
         ],
         "type": "object"
       }
@@ -34771,6 +36156,39 @@
         "required": [
           "code",
           "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /frames/([^/]+)/seen [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
           "request_id",
           "status"
         ],
@@ -34935,6 +36353,39 @@
       }
     },
     "PATCH /frames/([^/]+)/steps [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /frames/([^/]+)/subagent [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -35426,6 +36877,9 @@
           "source": {
             "type": "string"
           },
+          "status": {
+            "type": "string"
+          },
           "updated_at": {
             "type": "integer"
           }
@@ -35437,7 +36891,140 @@
           "memory_id",
           "project_id",
           "source",
+          "status",
           "updated_at"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /memory/([^/]+)/confirm [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /memory/([^/]+)/dismiss [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /memory/([^/]+)/move [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /memory/([^/]+)/restore [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
         ],
         "type": "object"
       }
@@ -35583,6 +37170,39 @@
         },
         "required": [
           "enabled"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /memory/pending [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
         ],
         "type": "object"
       }
@@ -40482,7 +42102,106 @@
         "type": "object"
       }
     },
+    "POST /artifacts/([^/]+)/word-preview [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /artifacts/([^/]+)/word-preview/document [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "POST /artifacts/versions/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /artifacts/versions/([^/]+)/page-preview [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -46653,6 +48372,31 @@
         "type": "object"
       }
     },
+    "POST /frames/([^/]+)/continuation [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "POST /frames/([^/]+)/decision [error]": {
       "schema": {
         "properties": {
@@ -49347,6 +51091,48 @@
         "type": "object"
       }
     },
+    "POST /frames/([^/]+)/seen [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /frames/([^/]+)/seen [ok]": {
+      "schema": {
+        "properties": {
+          "frame_id": {
+            "type": "string"
+          },
+          "seen_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "frame_id",
+          "seen_at"
+        ],
+        "type": "object"
+      }
+    },
     "POST /frames/([^/]+)/session/export [error]": {
       "schema": {
         "properties": {
@@ -49489,6 +51275,39 @@
       }
     },
     "POST /frames/([^/]+)/steps [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /frames/([^/]+)/subagent [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -50432,6 +52251,9 @@
           "source": {
             "type": "string"
           },
+          "status": {
+            "type": "string"
+          },
           "updated_at": {
             "type": "null"
           }
@@ -50443,6 +52265,7 @@
           "memory_id",
           "project_id",
           "source",
+          "status",
           "updated_at"
         ],
         "type": "object"
@@ -50477,6 +52300,250 @@
           "path",
           "request_id",
           "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /memory/([^/]+)/confirm [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /memory/([^/]+)/confirm [ok]": {
+      "schema": {
+        "properties": {
+          "block": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "memory_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "block",
+          "content",
+          "created_at",
+          "memory_id",
+          "project_id",
+          "source",
+          "status",
+          "updated_at"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /memory/([^/]+)/dismiss [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /memory/([^/]+)/dismiss [ok]": {
+      "schema": {
+        "properties": {
+          "memory_id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "memory_id",
+          "ok",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /memory/([^/]+)/move [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /memory/([^/]+)/move [ok]": {
+      "schema": {
+        "properties": {
+          "block": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "memory_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "block",
+          "content",
+          "created_at",
+          "memory_id",
+          "project_id",
+          "source",
+          "status",
+          "updated_at"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /memory/([^/]+)/restore [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /memory/([^/]+)/restore [ok]": {
+      "schema": {
+        "properties": {
+          "block": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "memory_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "block",
+          "content",
+          "created_at",
+          "memory_id",
+          "project_id",
+          "source",
+          "status",
+          "updated_at"
         ],
         "type": "object"
       }
@@ -50631,6 +52698,39 @@
         },
         "required": [
           "enabled"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /memory/pending [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
         ],
         "type": "object"
       }
@@ -57050,7 +59150,106 @@
         "type": "object"
       }
     },
+    "PUT /artifacts/([^/]+)/word-preview [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PUT /artifacts/([^/]+)/word-preview/document [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PUT /artifacts/versions/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PUT /artifacts/versions/([^/]+)/page-preview [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -60117,6 +62316,39 @@
         "type": "object"
       }
     },
+    "PUT /frames/([^/]+)/continuation [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PUT /frames/([^/]+)/decision [error]": {
       "schema": {
         "properties": {
@@ -61396,6 +63628,39 @@
         "type": "object"
       }
     },
+    "PUT /frames/([^/]+)/seen [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PUT /frames/([^/]+)/session/export [error]": {
       "schema": {
         "properties": {
@@ -61554,6 +63819,39 @@
       }
     },
     "PUT /frames/([^/]+)/steps [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PUT /frames/([^/]+)/subagent [error]": {
       "schema": {
         "properties": {
           "code": {
@@ -62076,6 +64374,138 @@
         "type": "object"
       }
     },
+    "PUT /memory/([^/]+)/confirm [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PUT /memory/([^/]+)/dismiss [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PUT /memory/([^/]+)/move [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PUT /memory/([^/]+)/restore [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PUT /memory/auto [error]": {
       "schema": {
         "properties": {
@@ -62238,6 +64668,39 @@
         },
         "required": [
           "enabled"
+        ],
+        "type": "object"
+      }
+    },
+    "PUT /memory/pending [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
         ],
         "type": "object"
       }

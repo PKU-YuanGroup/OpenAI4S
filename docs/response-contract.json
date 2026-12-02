@@ -322,6 +322,28 @@
         404
       ]
     },
+    "/artifacts/([^/]+)/word-preview": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        404
+      ]
+    },
+    "/artifacts/([^/]+)/word-preview/document": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        404
+      ]
+    },
     "/artifacts/versions/([^/]+)": {
       "content_types": [
         "application/json",
@@ -333,6 +355,17 @@
       ],
       "statuses": [
         200,
+        404
+      ]
+    },
+    "/artifacts/versions/([^/]+)/page-preview": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
         404
       ]
     },
@@ -1329,6 +1362,17 @@
         404
       ]
     },
+    "/frames/([^/]+)/continuation": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        404
+      ]
+    },
     "/frames/([^/]+)/decision": {
       "content_types": [
         "application/json"
@@ -1843,6 +1887,17 @@
         404
       ]
     },
+    "/frames/([^/]+)/seen": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        404
+      ]
+    },
     "/frames/([^/]+)/session/export": {
       "content_types": [
         "application/json",
@@ -1913,6 +1968,17 @@
       ],
       "statuses": [
         200,
+        404
+      ]
+    },
+    "/frames/([^/]+)/subagent": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
         404
       ]
     },
@@ -2085,6 +2151,54 @@
         404
       ]
     },
+    "/memory/([^/]+)/confirm": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        400,
+        404
+      ]
+    },
+    "/memory/([^/]+)/dismiss": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        400,
+        404
+      ]
+    },
+    "/memory/([^/]+)/move": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        400,
+        404
+      ]
+    },
+    "/memory/([^/]+)/restore": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        400,
+        404
+      ]
+    },
     "/memory/auto": {
       "content_types": [
         "application/json"
@@ -2143,6 +2257,18 @@
       ],
       "statuses": [
         200,
+        404
+      ]
+    },
+    "/memory/pending": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        400,
         404
       ]
     },
