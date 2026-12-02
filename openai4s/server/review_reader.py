@@ -175,6 +175,9 @@ class ReviewReader:
         ]
         self._resolve_artifact_path = resolve_artifact_path
         root = Path(workspace) if workspace else None
+        #: The workspace as the caller spelled it (R1-REV-2): a recorded
+        #: path may use this spelling rather than the resolved one.
+        self._workspace_given = Path(os.path.abspath(root)) if root else None
         try:
             self.workspace = root.resolve(strict=True) if root else None
         except OSError:
@@ -358,6 +361,29 @@ class ReviewReader:
             return "hidden files are not readable by the Reviewer"
         return resolved
 
+    def _leaves_workspace(self, recorded: Path) -> bool:
+        """R1-REV-2: a recorded Artifact path inside the workspace that now
+        resolves outside it (a Cell swapped a directory for a symlink).
+
+        ``O_NOFOLLOW`` guards only the last component. A path outside the
+        workspace is a version snapshot in daemon storage, which no Cell
+        writes, and is read as before.
+        """
+
+        if self.workspace is None:
+            return False
+        absolute = Path(os.path.abspath(recorded))
+        roots = [self.workspace]
+        if self._workspace_given is not None:
+            roots.append(self._workspace_given)
+        if not any(absolute.is_relative_to(root) for root in roots):
+            return False
+        try:
+            resolved = absolute.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return False  # nothing there to read; the open below says so
+        return not resolved.is_relative_to(self.workspace)
+
     def read_file(self, args: Mapping[str, Any]) -> dict[str, Any]:
         artifact_id = str(args.get("artifact_id") or "").strip()
         raw_path = str(args.get("path") or "").strip()
@@ -375,6 +401,11 @@ class ReviewReader:
                 return {"error": "this Artifact's file is not on this machine"}
             target: Path | str = Path(str(path_text))
             label = str(artifact.get("filename") or artifact_id)
+            if self._leaves_workspace(target):
+                return {
+                    "error": f"{label!r} now points outside the session "
+                    "workspace; it is not read"
+                }
         elif raw_path:
             target = self._workspace_path(raw_path)
             if isinstance(target, str):
