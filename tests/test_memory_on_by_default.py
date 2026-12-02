@@ -267,6 +267,9 @@ def test_parse_candidates_takes_only_a_json_array_of_labelled_short_lines():
             "lifetime": "durable",
             "category": "fact",
             "scope": "project",
+            # H-41: no action given -> an add (the similarity check still runs).
+            "action": "add",
+            "into": None,
         }
     ]
     assert parse_candidates('{"not": "a list"}') == []

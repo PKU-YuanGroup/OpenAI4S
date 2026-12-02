@@ -24,6 +24,15 @@ Memory page's own blocks) and whom it is about; it is stored in the current
 project unless it is a statement about the person (``user`` or
 ``preference``), which alone goes to the global tier.
 
+H-41: near-duplicates merge. Dedupe was an exact, case-insensitive match, so
+"prefers Chinese" was stored in nine wordings. The same call now also shows
+the extractor the scope's existing memories (``m1`` ... ``mN``) and it answers
+``add``, ``merge`` (``into`` an existing one) or ``skip`` per item; what it
+still lets through is caught by a character-similarity check against every
+existing row, dismissed ones included. A merge into a still-proposed row
+records this session as evidence (and, from the model, the newer wording); a
+merge into a confirmed or dismissed row changes nothing.
+
 Bounds, all of them enforced before the call is made:
 
 * memory on and the person's capture switch on (``memory_prefs``);
@@ -38,6 +47,7 @@ session's project, never the global tier every member inherits.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import threading
@@ -45,7 +55,13 @@ import time
 from typing import Any, Callable
 
 from openai4s import memory_prefs
-from openai4s.storage.memories import GLOBAL_SCOPE, PENDING, MemoryLimitError
+from openai4s.storage.memories import (
+    DISMISSED,
+    GLOBAL_SCOPE,
+    PENDING,
+    REVIEW_STATUSES,
+    MemoryLimitError,
+)
 
 #: A shorter message says nothing durable; no call is made for it.
 MIN_MESSAGE_CHARS = 20
@@ -77,6 +93,17 @@ PERSON_CATEGORIES = (USER, PREFERENCE)
 PERSON, PROJECT_SCOPE = "person", "project"
 ABOUT = (PERSON, PROJECT_SCOPE)
 
+#: H-41: what the extractor does with each item, given the existing memories.
+ADD, MERGE, SKIP = "add", "merge", "skip"
+ACTIONS = (ADD, MERGE, SKIP)
+#: The most existing memories shown to the extractor (newest first), and how
+#: much of each.
+MAX_EXISTING = 40
+MAX_EXISTING_CHARS = 200
+#: Two lines at least this similar (difflib ratio over their letters and
+#: digits, case folded) are one memory, whatever the extractor answered.
+SIMILARITY_THRESHOLD = 0.8
+
 _SYSTEM = (
     "You maintain a research assistant's long-term memory about its user. "
     "Read the user's message and propose at most three preferences or facts "
@@ -95,10 +122,15 @@ _SYSTEM = (
     'about: "person" only for a statement about the person themselves, '
     '"project" for everything else. Do NOT propose data values, file contents, '
     "paths, URLs, credentials, keys, passwords, or anyone's contact details. "
-    "Write each as one short sentence in the message's language. Reply with a "
-    'JSON array only, each element {"text": "...", "lifetime": "durable" or '
-    '"task", "category": "...", "scope": "person" or "project"}, or [] when '
-    "nothing is worth keeping."
+    "Write each as one short sentence in the message's language. When "
+    "existing memories are listed (m1, m2, ...), compare each item with them: "
+    '"action" is "add" for something new, "merge" with "into" set to that '
+    'memory\'s id when the item restates, refines or corrects it, and "skip" '
+    "when an existing memory already says it. Reply with a JSON array only, "
+    'each element {"text": "...", "lifetime": "durable" or "task", '
+    '"category": "...", "scope": "person" or "project", "action": "add", '
+    '"merge" or "skip", "into": "m1" or null}, or [] when nothing is worth '
+    "keeping."
 )
 
 #: Words that mark a line as being about a credential, whatever its shape.
@@ -180,12 +212,69 @@ def parse_candidates(content: str) -> list[dict]:
             # as `preference` it would hide every global preference there
             # (a project's own block overrides the global one).
             category = PROJECT
+        # H-41: what to do with it; an unknown action is an add, which the
+        # similarity check still catches.
+        action = _label(value.get("action"), ACTIONS) or ADD
+        into = str(value.get("into") or "").strip().casefold() or None
         kept.append(
-            {"text": text, "lifetime": lifetime, "category": category, "scope": about}
+            {
+                "text": text,
+                "lifetime": lifetime,
+                "category": category,
+                "scope": about,
+                "action": action,
+                "into": into if action == MERGE else None,
+            }
         )
         if len(kept) >= MAX_ITEMS:
             break
     return kept
+
+
+def _letters(text: str) -> str:
+    return "".join(re.findall(r"\w+", str(text or "").casefold()))
+
+
+def similarity(a: str, b: str) -> float:
+    """How alike two memory lines are, 0..1, ignoring case and punctuation."""
+
+    left, right = _letters(a), _letters(b)
+    if not left or not right:
+        return 0.0
+    if left == right:
+        return 1.0
+    return difflib.SequenceMatcher(None, left, right, autojunk=False).ratio()
+
+
+def closest(text: str, rows: list[dict]) -> dict | None:
+    """The existing row ``text`` repeats (at ``SIMILARITY_THRESHOLD``), if any."""
+
+    best, score = None, 0.0
+    for row in rows:
+        value = similarity(text, str(row.get("content") or ""))
+        if value > score:
+            best, score = row, value
+    return best if score >= SIMILARITY_THRESHOLD else None
+
+
+def _clip(text: str) -> str:
+    line = " ".join(str(text or "").split())
+    if len(line) <= MAX_EXISTING_CHARS:
+        return line
+    return line[: MAX_EXISTING_CHARS - 1] + "…"
+
+
+def extractor_input(source: str, existing: list[dict]) -> str:
+    """The extractor's user message: the person's message, then (H-41) the
+    existing memories it may merge into, as ``m1`` ... ``mN``."""
+
+    if not existing:
+        return source
+    listed = "\n".join(
+        f"m{index}: {_clip(row.get('content') or '')}"
+        for index, row in enumerate(existing, 1)
+    )
+    return f"User's message:\n{source}\n\nExisting memories:\n{listed}"
 
 
 class MemoryAutoCapture:
@@ -262,46 +351,81 @@ class MemoryAutoCapture:
             return []
         if not memory_prefs.take_call(store, _today(self._clock), user_id):
             return []
-        candidates = parse_candidates(self._ask(source, llm_cfg, root_frame_id))
-        # H-40: a one-off constraint of this task is not a standing preference.
-        items = [item for item in candidates if item["lifetime"] == DURABLE]
-        if not items:
-            return []
         # H-43: the project by default; only a statement about the person goes
         # to the global tier -- and never in team mode, where that tier is
         # every member's.
         project_scope = project_id or "default"
         person_scope = project_scope if self._team_mode() else GLOBAL_SCOPE
         # Every state, dismissed included: what a person turned down is not
-        # proposed again.
-        known = {
-            str(row.get("content") or "").casefold()
-            for row in store.memories.candidates(
-                list(dict.fromkeys([project_scope, person_scope]))
-            )
-        }
+        # proposed again. The extractor is shown what is not dismissed.
+        existing = store.memories.candidates(
+            list(dict.fromkeys([project_scope, person_scope]))
+        )
+        shown = [row for row in existing if row["status"] != DISMISSED]
+        shown = shown[:MAX_EXISTING]
+        aliases = {f"m{index}": row for index, row in enumerate(shown, 1)}
+        candidates = parse_candidates(
+            self._ask(extractor_input(source, shown), llm_cfg, root_frame_id)
+        )
+        # H-40: a one-off constraint of this task is not a standing preference.
+        items = [item for item in candidates if item["lifetime"] == DURABLE]
         saved: list[dict] = []
         for item in items:
-            text = item["text"]
-            if text.casefold() in known:
+            if item["action"] == SKIP:
+                continue
+            # H-41: the extractor's merge first, then the similarity check
+            # for what it let through as new.
+            target = aliases.get(item["into"] or "")
+            wording = item["text"] if target is not None else None
+            if target is None:
+                target = closest(item["text"], existing)
+            if target is not None:
+                revised = self._merge(store, target, wording, root_frame_id)
+                if revised is not None:
+                    saved.append(revised)
+                    sessions = [*(target.get("evidence") or []), root_frame_id]
+                    target.update(revised, evidence=list(dict.fromkeys(sessions)))
                 continue
             scope = person_scope if item["scope"] == PERSON else project_scope
             try:
-                saved.append(
-                    store.add_memory(
-                        content=text,
-                        block=item["category"],
-                        project_id=scope,
-                        source="auto",
-                        # H-40: proposed, not in effect until confirmed.
-                        status=PENDING,
-                        evidence=[root_frame_id],
-                    )
+                row = store.add_memory(
+                    content=item["text"],
+                    block=item["category"],
+                    project_id=scope,
+                    source="auto",
+                    # H-40: proposed, not in effect until confirmed.
+                    status=PENDING,
+                    evidence=[root_frame_id],
                 )
             except MemoryLimitError:
                 break
-            known.add(text.casefold())
+            saved.append(row)
+            existing.append({**row, "evidence": [root_frame_id]})
         return saved
+
+    @staticmethod
+    def _merge(
+        store: Any, target: dict, wording: str | None, root_frame_id: str
+    ) -> dict | None:
+        """Fold an item into the row it repeats; the revised row, or None.
+
+        Only a still-proposed row changes: it gains this session as evidence
+        and, when the extractor chose the merge, the newer wording. A confirmed
+        memory is the person's and a dismissed one was turned down -- neither
+        is touched, and nothing new is proposed beside them.
+        """
+
+        if target.get("status") not in REVIEW_STATUSES:
+            return None
+        evidence = list(target.get("evidence") or [])
+        content = wording if wording and wording != target.get("content") else None
+        if root_frame_id in evidence and content is None:
+            return None
+        return store.memories.revise_proposal(
+            target["memory_id"],
+            content=content,
+            evidence=[*evidence, root_frame_id],
+        )
 
     def _ask(self, source: str, llm_cfg: Any, root_frame_id: str) -> str:
         from openai4s.llm.usage import charge_call
@@ -338,13 +462,19 @@ class MemoryAutoCapture:
 
 
 __all__ = [
+    "ACTIONS",
+    "ADD",
     "CATEGORIES",
     "DURABLE",
     "FACT",
     "LIFETIMES",
+    "MAX_EXISTING",
     "MAX_ITEMS",
     "MAX_ITEM_CHARS",
+    "MERGE",
     "MIN_MESSAGE_CHARS",
+    "SIMILARITY_THRESHOLD",
+    "SKIP",
     "MemoryAutoCapture",
     "PERSON",
     "PERSON_CATEGORIES",
@@ -354,5 +484,8 @@ __all__ = [
     "TASK",
     "USER",
     "acceptable",
+    "closest",
+    "extractor_input",
     "parse_candidates",
+    "similarity",
 ]
