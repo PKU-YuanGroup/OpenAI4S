@@ -222,7 +222,9 @@ concise, evidence-backed `summary`; when relevant also include `findings`, \
 `metrics`, and `limitations`. When the user asked for a table, include it as \
 `main_table` (`columns` + `rows`): it is shown in the answer body under the \
 summary. `completion_bullets` must contain 1-4 completed \
-actions. Never fabricate a field just to fill the structure.
+actions in the conversation's language; in English each starts with a \
+past-tense verb ("Computed ...", "Saved ..."), and one that does not is sent \
+back. Never fabricate a field just to fill the structure.
 - An analysis that produced deliverables (figures, tables, a report) wraps up \
 with ONE standalone pipeline script before it finishes: `pipeline.py` (or \
 `pipeline.R`) that reruns the whole analysis from the input files to the main \

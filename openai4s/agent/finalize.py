@@ -328,7 +328,8 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "maxItems": 4,
             "description": (
                 "One to four short phrases naming the work this turn completed, "
-                "kept for the record. Not a recap of the reply."
+                "kept for the record; in English each starts with a past-tense "
+                "verb ('Computed ...', 'Saved ...'). Not a recap of the reply."
             ),
         },
         "source_files": {
