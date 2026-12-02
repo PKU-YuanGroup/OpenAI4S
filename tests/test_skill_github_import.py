@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tarfile
 
 import pytest
@@ -240,7 +241,9 @@ def test_the_real_fetch_goes_through_the_egress_check(tmp_path, monkeypatch):
         with pytest.raises(ImportError_) as caught:
             skill_github_import.scan("lab/skills")
         assert caught.value.code == "fetch_failed"
-        assert "codeload.github.com" in str(caught.value)
+        assert re.search(
+            r"(?<![\w.-])codeload\.github\.com(?![\w-])", str(caught.value)
+        )
     finally:
         egress.attach_settings_store(None)
         egress.reset_grants()

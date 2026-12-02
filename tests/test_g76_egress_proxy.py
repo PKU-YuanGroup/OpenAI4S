@@ -207,8 +207,10 @@ def test_a_bound_host_only_skill_pauses_the_kernels_proxy(monkeypatch):
 
 def test_the_403_says_to_use_request_network_access():
     decision = ep.policy_decision("example.com", 443)
-    assert "request_network_access" in decision.reason_phrase()
-    assert "example.com" in decision.reason_phrase()
+    assert decision.reason_phrase() == (
+        "Forbidden: example.com is not on the OpenAI4S egress allowlist; "
+        "call request_network_access(domain=example.com)"
+    )
     assert "request_network_access" in decision.body()
     assert "\r" not in decision.reason_phrase() and "\n" not in decision.reason_phrase()
 

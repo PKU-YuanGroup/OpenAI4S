@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from openai4s import egress
@@ -74,7 +76,9 @@ def test_they_obey_the_egress_allowlist(monkeypatch, tmp_path):
             None, {"database": "clinvar", "query": "BRCA1", "limit": 1}
         )
         assert "error" in result
-        assert "eutils.ncbi.nlm.nih.gov" in result["error"]
+        assert re.search(
+            r"(?<![\w.-])eutils\.ncbi\.nlm\.nih\.gov(?![\w-])", result["error"]
+        )
     finally:
         egress.attach_settings_store(None)
         egress.reset_grants()

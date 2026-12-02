@@ -299,7 +299,7 @@ def test_the_card_is_the_domain_card_and_a_remembered_answer_stands(
         assert card["tool"] == "request_network_access"
         assert card["target"] == "example.org"
         assert card["scopes"] == ["once", "conversation", "project", "global"]
-        assert "example.org" in card["suggested_patterns"]
+        assert {"example.org"} <= set(card["suggested_patterns"])
         decided = broker().resolve_result(
             card["decision_id"],
             allow=True,
