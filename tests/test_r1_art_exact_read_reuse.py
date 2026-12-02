@@ -29,6 +29,7 @@ from openai4s.server import delivery as delivery_mod
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
 from openai4s.server.delivery import CompletionDeliveryService, DeliveryValidationError
+from tests.test_g101_figure_vector_twin import _Harness
 
 _BODY = bytes(range(256)) * 64  # 16 KiB
 
@@ -177,6 +178,69 @@ def test_a_write_in_place_after_the_open_ends_the_read(tmp_path, monkeypatch):
     # Forgotten: the next read hashes the file again and refuses it.
     with pytest.raises(DeliveryValidationError, match="checksum"):
         _read(service, version)
+    assert len(hashes) == 2
+
+
+def _two_versions(tmp_path: Path):
+    harness = _Harness(tmp_path)
+    live = harness.workspace / "movie.bin"
+    live.write_bytes(_BODY)
+    first = harness.manager.register_file(harness.session, live, "cell-1", _ignore)
+    live.write_bytes(_BODY[::-1])
+    harness.manager.register_file(harness.session, live, "cell-2", _ignore)
+    service = CompletionDeliveryService(store=None, data_dir=harness.cfg.data_dir)
+    return (
+        harness,
+        service,
+        first,
+        dict(harness.store.version_meta(first["version_id"])),
+    )
+
+
+def _ignore(event):
+    return None
+
+
+def test_a_snapshot_back_after_its_artifact_was_deleted_is_hashed_in_full(
+    tmp_path, monkeypatch
+):
+    """R1-ART-26: the table is not told about a delete; the identity tells it."""
+
+    _settled(monkeypatch)
+    hashes = _count_hashes(monkeypatch)
+    harness, service, first, version = _two_versions(tmp_path)
+    assert _read(service, version) == _BODY
+    assert _read(service, version) == _BODY
+    assert len(hashes) == 1
+
+    snapshot = Path(version["snapshot_path"])
+    assert harness.manager.delete(first["artifact_id"]) == {"ok": True}
+    assert not snapshot.exists()
+    # The same bytes back at the same path, read under the same row (as a
+    # data directory restored from a backup would bring them back).
+    snapshot.write_bytes(_BODY)
+    assert _read(service, version) == _BODY
+    assert len(hashes) == 2
+
+
+def test_a_restored_version_is_hashed_in_full(tmp_path, monkeypatch):
+    """R1-ART-26: a restore writes a new snapshot; its first read is hashed."""
+
+    _settled(monkeypatch)
+    hashes = _count_hashes(monkeypatch)
+    harness, service, first, version = _two_versions(tmp_path)
+    assert _read(service, version) == _BODY
+    assert _read(service, version) == _BODY
+    assert len(hashes) == 1
+
+    result = harness.manager.restore(first["artifact_id"], first["version_id"])
+    assert result.get("ok") is True, result
+    restored = dict(harness.store.version_meta(result["version_id"]))
+    assert (restored["checksum"], restored["size_bytes"]) == (
+        version["checksum"],
+        version["size_bytes"],
+    )
+    assert _read(service, restored) == _BODY
     assert len(hashes) == 2
 
 

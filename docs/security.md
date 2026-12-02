@@ -683,6 +683,16 @@ frame-scoped rule when the request's same-origin `Referer` names the report,
 so a figure does not render in one preview mode and 404 in the other.
 All served bytes must pass snapshot checksum verification, and a missing or
 damaged snapshot does not fall back to a mutable workspace file.
+An exact-version read (`/api/v1/artifacts/versions/<version-id>`,
+`/preview/versions/<version-id>`) larger than the in-memory limit is hashed in
+full once; after that the daemon serves the same file without hashing it again
+while its device, inode, size, mtime and ctime stay those it verified (up to 64
+files, each last changed at least two seconds before that check), re-checking
+them after every chunk it sends. Until the daemon restarts, such a file is no
+longer checked for bytes changed on disk with no timestamp moving (a failing
+disk) or for a second write through a shared mapping within one dirty-page
+cycle, which Linux does not stamp. A file put back after its Artifact was
+deleted, and the new snapshot of a restored version, are hashed in full.
 
 The granted response and upgraded iframe use
 `sandbox="allow-scripts allow-same-origin"`. This lets a report execute its

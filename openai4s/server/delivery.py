@@ -486,7 +486,13 @@ class CompletionDeliveryService:
         are the copy that was verified. R1-ART-15: a large snapshot this
         reader verified before and finds with the same descriptor identity
         comes back as its own descriptor instead, re-checked after every read
-        (:class:`_RememberedSnapshot`). Every refusal is a
+        (:class:`_RememberedSnapshot`). What such an entry no longer detects,
+        until the daemon restarts or the entry leaves the table, is what only
+        a full re-hash sees: bytes changed on disk with no timestamp moving (a
+        failing disk), and a second write through a shared mapping inside one
+        dirty-page cycle, which Linux does not stamp. A file put back after a
+        delete, or a restored version's new snapshot, has another identity and
+        is hashed in full. Every refusal is a
         :class:`DeliveryValidationError`; the staged copy is released on it.
         A failure on the daemon's side rather than the snapshot's -- staging,
         or no free descriptor -- is the :class:`ExactReadStagingError` one.
