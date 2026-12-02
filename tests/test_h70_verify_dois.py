@@ -20,7 +20,7 @@ import pytest
 
 from openai4s import egress
 from openai4s.tools.registry import format_tool_result, get_tool
-from tests.literature_recorded import CROSSREF_BATCH, DOI_ORG_HEAD
+from tests.literature_recorded import CROSSREF_BATCH, DOI_ORG_HEAD, not_found
 
 pytestmark = pytest.mark.stubbed_backend
 
@@ -47,6 +47,8 @@ class _Recorded:
             if self.crossref_fails:
                 raise RuntimeError("HTTP Error 503: Service Unavailable")
             return {"url": url, "json": copy.deepcopy(CROSSREF_BATCH)}
+        if url.startswith("https://api.datacite.org/dois/"):
+            raise not_found(url)  # R1-LIT-21: DataCite holds none of these
         raise AssertionError(f"unexpected request {url}")
 
 
@@ -76,6 +78,9 @@ def test_one_crossref_request_checks_the_list_and_reads_retractions():
     heads = [u for u, o in runtime.calls if o.get("method") == "HEAD"]
     assert len(crossref) == 1  # one request for the whole list
     assert heads == ["https://doi.org/10.9999/made.up.doi.12345"]  # only the miss
+    # R1-LIT-21: the miss is asked of DataCite first, which does not hold it.
+    datacite = [u for u, o in runtime.calls if "api.datacite.org" in u]
+    assert datacite == ["https://api.datacite.org/dois/10.9999/made.up.doi.12345"]
 
     rows = result["results"]
     assert [r["doi"] for r in rows] == [
@@ -96,6 +101,7 @@ def test_one_crossref_request_checks_the_list_and_reads_retractions():
     assert nature["retraction"] == "none" and nature["title"] == "Deep learning"
     assert notice["notice_for"][0]["doi"] == "10.1016/s0140-6736(97)11096-0"
     assert made_up["registered"] is False and "404" in made_up["error"]
+    assert "datacite_error" not in made_up
     assert junk["registered"] is None and "not a DOI" in junk["error"]
     assert result["retracted"] == 1 and result["not_registered"] == 1
 
@@ -114,6 +120,7 @@ def test_a_failed_crossref_request_is_a_per_doi_answer_not_a_failed_batch():
     # doi.org still answers: registered, but its record could not be read.
     assert nature["registered"] is True and nature["verified_by"] == "doi.org"
     assert "503" in nature["crossref_error"]
+    assert "datacite_error" not in nature  # DataCite answered: not its DOI
     assert made_up["registered"] is False
 
 

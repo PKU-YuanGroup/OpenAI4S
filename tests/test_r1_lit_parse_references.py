@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from openai4s.host.literature import verify_dois as host_verify_dois
-from tests.literature_recorded import CROSSREF_BATCH, DOI_ORG_HEAD
+from tests.literature_recorded import CROSSREF_BATCH, DOI_ORG_HEAD, not_found
 
 pytestmark = pytest.mark.stubbed_backend
 
@@ -276,6 +276,8 @@ def _host(fetch_calls: list[str]):
             }
         if url.startswith("https://api.crossref.org/works?filter="):
             return {"url": url, "json": copy.deepcopy(CROSSREF_BATCH)}
+        if url.startswith("https://api.datacite.org/dois/"):
+            raise not_found(url)  # DataCite holds none of these DOIs
         raise AssertionError(f"unexpected request {url}")
 
     class _Host:
@@ -305,6 +307,11 @@ def test_a_pasted_list_is_checked_end_to_end_by_the_skill(lr):
 
     assert len(host.asked) == 1  # one built-in call for the list
     assert sum("api.crossref.org" in url for url in calls) == 1
+    # Only the DOI Crossref did not return goes on to DataCite, then doi.org.
+    made_up = "10.9999/made.up.doi.12345"
+    assert [url for url in calls if "api.datacite.org" in url] == [
+        "https://api.datacite.org/dois/" + made_up
+    ]
     # What reaches the Host is the compared keys, not each entry's raw text.
     assert all(
         set(item) <= {"doi", "title", "first_author", "year"} for item in host.asked[0]
@@ -338,3 +345,6 @@ def test_the_host_check_keeps_one_row_per_entry_in_order(lr):
         "not compared",  # no DOI
     ]
     assert result["mismatched"] == 1
+    # The made-up DOI took the real path: DataCite's 404, then doi.org's.
+    made_up = result["results"][3]
+    assert made_up["registered"] is False and "datacite_error" not in made_up

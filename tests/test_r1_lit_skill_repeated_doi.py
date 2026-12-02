@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from openai4s.host.literature import verify_dois as host_verify_dois
-from tests.literature_recorded import CROSSREF_BATCH
+from tests.literature_recorded import CROSSREF_BATCH, not_found
 
 pytestmark = pytest.mark.stubbed_backend
 
@@ -25,15 +25,19 @@ _KERNEL = Path(__file__).resolve().parents[1] / "skills/literature-review/kernel
 _LECUN = "10.1038/nature14539"
 
 
-def _lr():
+def _lr(calls: list[str] | None = None):
     spec = importlib.util.spec_from_file_location("lr_r1_lit_19", _KERNEL)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
     def fetch(url: str, **options):
+        if calls is not None:
+            calls.append(url)
         if url.startswith("https://api.crossref.org/works?filter="):
             return {"url": url, "json": copy.deepcopy(CROSSREF_BATCH)}
+        if url.startswith("https://api.datacite.org/dois/"):
+            raise not_found(url)  # DataCite holds none of the recorded DOIs
         raise AssertionError(f"unexpected request {url}")
 
     class _Host:
@@ -60,7 +64,10 @@ REAL = {
 
 @pytest.mark.parametrize("order", [[BORROWED, REAL], [REAL, BORROWED]])
 def test_a_later_match_does_not_hide_a_mismatch(order):
-    entry = _lr().verify_dois(order)[_LECUN]
+    calls: list[str] = []
+    entry = _lr(calls).verify_dois(order)[_LECUN]
+    # Crossref holds the DOI: one request, nothing for DataCite or doi.org.
+    assert len(calls) == 1 and calls[0].startswith("https://api.crossref.org/")
     assert entry["citation"] == "mismatch"
     assert entry["citation_mismatch"][0]["cited"] == BORROWED["title"]
     assert entry["cited_times"] == 2
