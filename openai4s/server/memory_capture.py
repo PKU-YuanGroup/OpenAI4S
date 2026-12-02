@@ -2,8 +2,9 @@
 
 Memory only ever grew when someone typed into the Memory page or the agent
 called ``host.remember``. After a completed Web turn this makes at most one
-small model call that reads the user's own message -- never the agent's answer,
-never a file, never tool output -- and asks for durable preferences or facts
+small model call that reads the user's own message -- never the agent's answer
+(only its limitations, H-49), never a file, never tool output -- and asks for
+durable preferences or facts
 about the person's work ("plots in English", "works on zebrafish"). What comes
 back is filtered again here: one short line each, nothing credential-shaped,
 nothing already remembered. Each is saved labelled ``auto``.
@@ -41,10 +42,19 @@ check, test or ask whether something is installed is dropped; and a ``user``
 (profile) claim is ``held`` -- not even proposed -- until a second, different
 session proposes it too, when it becomes ``pending``.
 
+H-49: what the task learned. The extractor read only the question, so what a
+task found out -- a package missing, a site blocked, which export route works
+here -- was never kept and the next session hit it again. The turn's
+limitations (the structured completion's ``limitations``, else the
+Limitations section of the answer) now go to the same call as "findings from
+the task", from which only project facts may come; a turn whose message says
+nothing durable, or a harness-composed one, is still asked about them.
+
 Bounds, all of them enforced before the call is made:
 
 * memory on and the person's capture switch on (``memory_prefs``);
-* a message long enough to say anything (``MIN_MESSAGE_CHARS``);
+* a message long enough to say anything (``MIN_MESSAGE_CHARS``), or findings
+  from the task (H-49);
 * the daily allowance (``memory_prefs.DAILY_CALL_CAP`` calls).
 
 The call is metered like a title call (non-enforcing overhead row on the
@@ -117,6 +127,23 @@ SIMILARITY_THRESHOLD = 0.8
 #: sessions have proposed it; only then is it put to the person.
 CORROBORATING_SESSIONS = 2
 
+#: H-49: where a structured completion says what the task could not do or
+#: found about its environment (the keys the completion renderer reads).
+FINDINGS_KEYS = ("limitations", "caveats", "限制", "局限性")
+#: The most of those findings the extractor reads.
+MAX_FINDINGS_CHARS = 1500
+MAX_FINDINGS_LINES = 10
+#: A prose answer's own Limitations section, for a turn with no structured
+#: completion ("## Limitations", "**Caveats:**", "限制与局限：").
+_FINDINGS_HEADING = re.compile(
+    r"(?i)^(?:#{1,6}\s*)?(?:\*\*|__)?\s*(?:limitations?|caveats?|known issues|"
+    r"environment notes?|限制与局限|限制|局限性?|注意事项)[^\n]{0,40}$"
+)
+_ANY_HEADING = re.compile(
+    r"^(?:#{1,6}\s|(?:\*\*|__)[^\n]+(?:\*\*|__)\s*[:：]?\s*$|[^\n]{1,40}[:：]$)"
+)
+_LIST_MARKER = re.compile(r"^(?:[-*+•]\s+|\d+[.)]\s+)")
+
 #: H-42: a clause with one of these is a check, not a habit: a name that
 #: appears only in such clauses says nothing about what the person uses. A
 #: bare "install" is not one ("do not install packages" checks nothing).
@@ -161,7 +188,12 @@ _SYSTEM = (
     "existing memories are listed (m1, m2, ...), compare each item with them: "
     '"action" is "add" for something new, "merge" with "into" set to that '
     'memory\'s id when the item restates, refines or corrects it, and "skip" '
-    "when an existing memory already says it. Reply with a JSON array only, "
+    'when an existing memory already says it. "Findings from the task", '
+    "when given, are what this task learned about its environment and data "
+    "-- what was missing, blocked or worked; they are not the user's words, "
+    'so from them propose only "project" or "fact" items that would save a '
+    "later session in this project from finding it out again, never anything "
+    "about the person. Reply with a JSON array only, "
     'each element {"text": "...", "lifetime": "durable" or "task", '
     '"category": "...", "scope": "person" or "project", "action": "add", '
     '"merge" or "skip", "into": "m1" or null}, or [] when nothing is worth '
@@ -321,17 +353,80 @@ def _clip(text: str) -> str:
     return line[: MAX_EXISTING_CHARS - 1] + "…"
 
 
-def extractor_input(source: str, existing: list[dict]) -> str:
-    """The extractor's user message: the person's message, then (H-41) the
-    existing memories it may merge into, as ``m1`` ... ``mN``."""
+def _list_items(value: Any) -> list[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [" ".join(str(item).split()) for item in value if str(item).strip()]
 
-    if not existing:
+
+def _answer_section(answer: str) -> list[str]:
+    """The lines under a "Limitations" / "限制" heading of a prose answer."""
+
+    lines: list[str] = []
+    inside = False
+    for raw in str(answer or "").splitlines():
+        line = raw.strip()
+        if _FINDINGS_HEADING.match(line):
+            inside = True
+            continue
+        if not inside:
+            continue
+        if _ANY_HEADING.match(line):
+            if lines:
+                break
+            continue
+        text = _LIST_MARKER.sub("", line).strip()
+        if text:
+            lines.append(text)
+        if len(lines) >= MAX_FINDINGS_LINES:
+            break
+    return lines
+
+
+def turn_findings(completion: Any, answer: str = "") -> str:
+    """H-49: what a finished turn reported about its environment, as lines.
+
+    The structured completion's ``limitations`` (or ``caveats`` / ``限制`` /
+    ``局限性``) when it has them, else the lines under a Limitations heading
+    of the answer the person read; at most ``MAX_FINDINGS_CHARS``. Never the
+    findings or metrics: those are data values, which memory does not keep.
+    """
+
+    spec = completion if isinstance(completion, dict) else {}
+    output = spec.get("output", completion)
+    lines: list[str] = []
+    if isinstance(output, dict):
+        for key in FINDINGS_KEYS:
+            lines = _list_items(output.get(key))
+            if lines:
+                break
+    if not lines:
+        lines = _answer_section(answer)
+    text = "\n".join(f"- {line}" for line in lines[:MAX_FINDINGS_LINES])
+    return text[:MAX_FINDINGS_CHARS]
+
+
+def extractor_input(source: str, existing: list[dict], findings: str = "") -> str:
+    """The extractor's user message: the person's message, (H-49) what the
+    task found, then (H-41) the existing memories it may merge into, as
+    ``m1`` ... ``mN``. Just the message when there is nothing else."""
+
+    if not existing and not findings:
         return source
-    listed = "\n".join(
-        f"m{index}: {_clip(row.get('content') or '')}"
-        for index, row in enumerate(existing, 1)
-    )
-    return f"User's message:\n{source}\n\nExisting memories:\n{listed}"
+    parts: list[str] = []
+    if source:
+        parts.append(f"User's message:\n{source}")
+    if findings:
+        parts.append(f"Findings from the task (not the user's words):\n{findings}")
+    if existing:
+        listed = "\n".join(
+            f"m{index}: {_clip(row.get('content') or '')}"
+            for index, row in enumerate(existing, 1)
+        )
+        parts.append(f"Existing memories:\n{listed}")
+    return "\n\n".join(parts)
 
 
 class MemoryAutoCapture:
@@ -371,8 +466,15 @@ class MemoryAutoCapture:
         project_id: str | None,
         user_text: str,
         llm_cfg: Any | Callable[[], Any],
+        *,
+        completion: Any = None,
+        answer: str = "",
     ) -> None:
-        """Start a capture for a completed turn on a background thread."""
+        """Start a capture for a completed turn on a background thread.
+
+        H-49: ``completion`` (the turn's structured completion) and ``answer``
+        (the text the person read) are where its findings come from.
+        """
 
         if not memory_prefs.server_allows_auto():
             return  # no thread at all while the server switch is off
@@ -380,7 +482,10 @@ class MemoryAutoCapture:
         def target() -> None:
             try:
                 cfg = llm_cfg() if callable(llm_cfg) else llm_cfg
-                self.capture(root_frame_id, project_id, user_text, cfg)
+                findings = turn_findings(completion, answer)
+                self.capture(
+                    root_frame_id, project_id, user_text, cfg, findings=findings
+                )
             except Exception:  # noqa: BLE001 - capture must never break a turn
                 return
 
@@ -394,6 +499,8 @@ class MemoryAutoCapture:
         project_id: str | None,
         user_text: str,
         llm_cfg: Any,
+        *,
+        findings: str = "",
     ) -> list[dict]:
         """Run one capture now; the memories it saved."""
 
@@ -405,6 +512,11 @@ class MemoryAutoCapture:
             return []
         source = re.sub(r"\s+", " ", user_text or "").strip()[:MAX_SOURCE_CHARS]
         if len(source) < MIN_MESSAGE_CHARS:
+            source = ""
+        findings = str(findings or "").strip()[:MAX_FINDINGS_CHARS]
+        # H-49: what the task found is worth a call even when the person said
+        # nothing durable (or nothing at all: a harness-composed turn).
+        if not source and not findings:
             return []
         if not memory_prefs.take_call(store, _today(self._clock), user_id):
             return []
@@ -422,8 +534,11 @@ class MemoryAutoCapture:
         shown = shown[:MAX_EXISTING]
         aliases = {f"m{index}": row for index, row in enumerate(shown, 1)}
         candidates = parse_candidates(
-            self._ask(extractor_input(source, shown), llm_cfg, root_frame_id)
+            self._ask(extractor_input(source, shown, findings), llm_cfg, root_frame_id)
         )
+        if not source:
+            # H-49: with no words of the person's, nothing is about the person.
+            candidates = [item for item in candidates if item["scope"] != PERSON]
         # H-40: a one-off constraint of this task is not a standing preference.
         items = [item for item in candidates if item["lifetime"] == DURABLE]
         # H-42: a package the message only checked for is not a habit.
@@ -538,6 +653,8 @@ __all__ = [
     "ADD",
     "CATEGORIES",
     "CORROBORATING_SESSIONS",
+    "FINDINGS_KEYS",
+    "MAX_FINDINGS_CHARS",
     "DURABLE",
     "FACT",
     "LIFETIMES",
@@ -562,4 +679,5 @@ __all__ = [
     "parse_candidates",
     "probe_only",
     "similarity",
+    "turn_findings",
 ]

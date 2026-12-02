@@ -12920,6 +12920,16 @@ class SessionRunner:
                         )
                     ),
                     lambda: self._llm_cfg(st),
+                    # H-49: and what the turn found about its environment.
+                    completion=(
+                        st.last_engine_completion
+                        or getattr(st.dispatcher, "last_output", None)
+                    ),
+                    answer="\n\n".join(
+                        str(block.get("text") or "")
+                        for block in assistant_visible
+                        if isinstance(block, dict)
+                    ),
                 )
             if status in {"failed", "blocked_by_guardian"}:
                 # While the lease is still held. A turn that fails inside this
