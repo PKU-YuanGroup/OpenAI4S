@@ -62,7 +62,7 @@ Agent 用来编排工作、申请权限的那批供应商原生 JSON 工具都�
 | [`search.py`](./search.py) | glob 和内容搜索工具类、实例的兼容 facade。 |
 | [`session.py`](./session.py) | session 状态、创建不可变 checkpoint、从一个精确游标 fork 出只读分支、非修改性的 revert 预览，以及待审批项检查。应用 revert 不在这里暴露。 |
 | [`skills.py`](./skills.py) | 渐进式的 Skill 搜索与加载，外加 status/history，以及需要审批的版本 rollback。`list_skills` 是紧凑的控制面视图：精确总数、精选 Skill 的名字，以及每个内置合集一行 id/数量——合集只有在用 `collection` 显式点名时才展开，并按 `offset`/`next_offset` 分页；完整元数据仍留在 Cell 里的 `host.skills.list()`。输出预算是按内置文档的真实体量定的，不是继承来的：`load_skill` 的上限装得下最大的那份完整 `SKILL.md`；`search_skills` 则是把最长的几份 recipe 截短、各自附一个 `load_skill` 指针，而不是任由通用格式化器从 JSON 尾部把最后几条命中连名字一起删掉。 |
-| [`memory.py`](./memory.py) | G-126：`memory_search(query, limit?)`，只读、无需批准的原生工具：返回本会话（所在项目加上继承的全局层）中包含全部关键词的记忆，最多 10 条。在委派能力里与 `remember` 同属 `memory`。 |
+| [`memory.py`](./memory.py) | G-126：`memory_search(query, limit?)`，只读、无需批准的原生工具：返回本会话（所在项目加上继承的全局层）中包含全部关键词的记忆，最多 10 条。在委派能力里与 `remember` 同属 `memory`。H-45：每条结果带 `memory_id`，供 `memory_update(memory_id, content?, block?, reason?)` 和 `memory_forget(memory_id, reason?)` 使用：两者都是原生、会修改状态（`runtime_mutation`）、无需批准的工具，只能改本会话所在项目或（非团队模式下）全局层里已确认的记忆；每次改动都记审计，并在对话里显示，附带撤销。两者也属于 `memory` 能力。 |
 | [`taxonomy.py`](./taxonomy.py) | 稳定的副作用类别，以及规范化的 resource-key/workspace-target。审计事件记录它们，资源冲突调度也按它们比较。 |
 | [`web.py`](./web.py) | Web 搜索/抓取工具类和实例的兼容 facade。 |
 | [`web_download.py`](./web_download.py) | 把一个 URL 直接下载进会话工作区，用于 `web_fetch` 无法表示成文本的内容。两道闸在这里汇合：URL 这一侧沿用 `web_fetch` 的（必须开启网络、每一跳都过出网允许名单、私有/元数据地址一律拒绝），路径这一侧沿用 `write_file` 的（目标路径先相对工作区解析，越界在**发起请求之前**就被拒——这样被拒的路径不会顺带泄露那个 URL 是否可达）。字节上限在读取过程中生效。响应先落在 daemon 私有的临时目录里，完全在工作区命名空间之外；只有下载完整结束，内容才会被拷进经由固定父目录描述符打开的同目录暂存文件，而且这次拷贝会在发布之前重新核对字节数和 SHA-256。 |

@@ -618,6 +618,105 @@ class MemoryRepository:
             ).fetchone()
         return _row_dict(fresh) if fresh is not None else {}
 
+    def forget(self, memory_id: str, project_id: str | None) -> dict:
+        """H-45: take a confirmed memory out of effect, undoably.
+
+        The agent's ``memory_forget``. The row becomes ``dismissed``: hidden
+        from lists, search and prompts, not proposed again by capture, and
+        brought back by :meth:`restore` (the conversation line's undo). A
+        person's Settings delete stays a real DELETE. Only a ``confirmed``
+        row is forgotten; the prior row is returned for the change record.
+        """
+        scope = self._writable_scope(project_id)
+        now = self._clock_ms()
+        with self._lock:
+            row = self._connection.execute(
+                f"SELECT {_COLUMNS} FROM memories WHERE memory_id=? AND project_id=?",
+                (memory_id, scope),
+            ).fetchone()
+            if row is None:
+                raise MemoryLimitError(
+                    f"no memory {memory_id!r} in scope {scope!r}",
+                    code="memory_not_found",
+                )
+            if row["status"] != CONFIRMED:
+                raise MemoryLimitError(
+                    f"memory {memory_id!r} is {row['status']}, not in effect",
+                    code="memory_not_confirmed",
+                )
+            self._connection.execute(
+                "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
+                (DISMISSED, now, memory_id),
+            )
+            self._prune_dismissed(scope)
+            self._connection.commit()
+        return _row_dict(row)
+
+    def restore(self, memory_id: str, project_id: str | None) -> dict:
+        """H-45: undo :meth:`forget` -- a dismissed row is confirmed again.
+
+        Refused when the row is not dismissed (``memory_not_forgotten``) or
+        the scope already holds its live limit (``memory_scope_full``).
+        """
+        scope = self._writable_scope(project_id)
+        now = self._clock_ms()
+        cutoff = now - RETENTION_MS
+        with self._lock:
+            row = self._connection.execute(
+                f"SELECT {_COLUMNS} FROM memories WHERE memory_id=? AND project_id=?",
+                (memory_id, scope),
+            ).fetchone()
+            if row is None:
+                raise MemoryLimitError(
+                    f"no memory {memory_id!r} in scope {scope!r}",
+                    code="memory_not_found",
+                )
+            if row["status"] != DISMISSED:
+                raise MemoryLimitError(
+                    f"memory {memory_id!r} is {row['status']}, not forgotten",
+                    code="memory_not_forgotten",
+                )
+            live = self._connection.execute(
+                "SELECT COUNT(*) FROM memories WHERE project_id=? AND status != ? "
+                "AND COALESCE(updated_at, created_at) >= ?",
+                (scope, DISMISSED, cutoff),
+            ).fetchone()[0]
+            if int(live or 0) >= MAX_MEMORIES_PER_SCOPE:
+                raise MemoryLimitError(
+                    f"scope {scope!r} already holds {live} live memories "
+                    f"(limit {MAX_MEMORIES_PER_SCOPE}); delete one first",
+                    code="memory_scope_full",
+                )
+            self._connection.execute(
+                "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
+                (CONFIRMED, now, memory_id),
+            )
+            self._connection.commit()
+            fresh = self._connection.execute(
+                f"SELECT {_COLUMNS} FROM memories WHERE memory_id=?", (memory_id,)
+            ).fetchone()
+        return _row_dict(fresh)
+
+    def _writable_scope(self, project_id: str | None) -> str:
+        scope = _scope(project_id)
+        if scope == ALL_PROJECTS:
+            raise MemoryLimitError(
+                f"{ALL_PROJECTS!r} is a read-only view; name the project that "
+                "owns this memory",
+                code="memory_scope_invalid",
+            )
+        return scope
+
+    def _prune_dismissed(self, scope: str) -> None:
+        """Keep the newest ``DISMISSED_KEEP`` dismissed rows of a scope."""
+        self._connection.execute(
+            "DELETE FROM memories WHERE project_id=? AND status=? AND "
+            "memory_id NOT IN (SELECT memory_id FROM memories WHERE "
+            "project_id=? AND status=? ORDER BY "
+            "COALESCE(updated_at, created_at) DESC LIMIT ?)",
+            (scope, DISMISSED, scope, DISMISSED, DISMISSED_KEEP),
+        )
+
     def revise_proposal(
         self,
         memory_id: str,

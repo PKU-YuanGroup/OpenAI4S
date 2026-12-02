@@ -29,6 +29,13 @@ H-40: automatic capture proposes; a person decides.
   Both answer ``404 memory_not_found`` outside the scope and
   ``409 memory_not_pending`` for a row that is not awaiting review.
 
+H-45: the agent's ``memory_forget`` takes a memory out of effect undoably.
+
+* ``POST /memory/{id}/restore?project_id=``: the undo -- a forgotten
+  (``dismissed``) row is ``confirmed`` again; answers the row.
+  ``404 memory_not_found`` outside the scope, ``409 memory_not_forgotten``
+  for a row that is not forgotten, ``400 memory_scope_full`` at the cap.
+
 Scopes go through the same team-mode guard as the other memory routes. The
 gateway calls this module ahead of its ``/memory/{id}`` handlers.
 """
@@ -59,12 +66,20 @@ _DISMISS = contract.RouteSpec(
     "memory.dismiss.post", "POST", r"/memory/([^/]+)/dismiss", mutates=True
 )
 
+_RESTORE = contract.RouteSpec(
+    "memory.restore.post", "POST", r"/memory/([^/]+)/restore", mutates=True
+)
+
 ROUTES = contract.validate_routes(
-    (_AUTO_GET, _AUTO_PUT, _SEARCH, _CLEAR, _PENDING, _CONFIRM, _DISMISS)
+    (_AUTO_GET, _AUTO_PUT, _SEARCH, _CLEAR, _PENDING, _CONFIRM, _DISMISS, _RESTORE)
 )
 
 _DECISIONS = {"confirm": CONFIRMED, "dismiss": DISMISSED}
-_DECISION_STATUS = {"memory_not_found": 404, "memory_not_pending": 409}
+_DECISION_STATUS = {
+    "memory_not_found": 404,
+    "memory_not_pending": 409,
+    "memory_not_forgotten": 409,
+}
 
 
 def _today() -> str:
@@ -86,6 +101,10 @@ def handle(self: Any, method: str, sub: str, q: dict, store: Any) -> bool:
     decision = _CONFIRM.match(method, path) or _DISMISS.match(method, path)
     if decision:
         _decide(self, q, store, decision.group(1), path.rsplit("/", 1)[1])
+        return True
+    restore = _RESTORE.match(method, path)
+    if restore:
+        _restore(self, q, store, restore.group(1))
         return True
     if path not in ("/memory/auto", "/memory/search", "/memory/clear"):
         return False
@@ -159,6 +178,20 @@ def _decide(self: Any, q: dict, store: Any, memory_id: str, verb: str) -> None:
         self._json(row)
     else:
         self._json({"ok": True, "memory_id": memory_id, "status": DISMISSED})
+
+
+def _restore(self: Any, q: dict, store: Any, memory_id: str) -> None:
+    """H-45: undo the agent's ``memory_forget``."""
+
+    scope = _query_scope(q, "to restore a memory")
+    self._team_guard_memory_scope(scope)
+    try:
+        row = store.memories.restore(memory_id, scope)
+    except MemoryLimitError as error:
+        raise GatewayError(
+            _DECISION_STATUS.get(error.code, 400), str(error), error.code
+        ) from error
+    self._json(row)
 
 
 __all__ = ["ROUTES", "handle"]

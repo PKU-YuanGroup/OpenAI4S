@@ -11,7 +11,9 @@ for this session's project (its own plus the inherited global tier), at most
 
 from __future__ import annotations
 
-from typing import Any
+import uuid
+from typing import Any, Callable
+from urllib.parse import quote
 
 from openai4s import memory_prefs
 
@@ -30,8 +32,12 @@ PROMPT_GUIDANCE = (
     "that will matter in later sessions, or asks you to remember something, "
     "save it in a Python cell with `host.remember(content, block=...)` "
     "(block: user, project, preference, fact or general), one short sentence "
-    "each. Never store secrets, credentials, file contents or data values, and "
-    "do not save details that only matter for the current task."
+    "each. When a saved memory proves wrong or out of date (a reviewer or the "
+    "user says so, or this task shows it), fix it with the `memory_update` "
+    "tool or drop it with `memory_forget`, using the id `memory_search` "
+    "returns; the user sees each change and can undo it. Never store secrets, "
+    "credentials, file contents or data values, and do not save details that "
+    "only matter for the current task."
 )
 
 #: A memory longer than this is cut in the result, with a marker.
@@ -74,6 +80,8 @@ def search(store: Any, frame_id: str | None, query: str, limit: Any = None) -> d
             content = content[:MAX_CONTENT_CHARS] + " …[truncated]"
         out.append(
             {
+                # H-45: the id `memory_update` / `memory_forget` take.
+                "memory_id": row.get("memory_id"),
                 "content": content,
                 "block": row.get("block"),
                 "scope": row.get("project_id"),
@@ -83,4 +91,288 @@ def search(store: Any, frame_id: str | None, query: str, limit: Any = None) -> d
     return {"query": text, "count": len(out), "memories": out}
 
 
-__all__ = ["MAX_CONTENT_CHARS", "MAX_RESULTS", "search", "session_scope"]
+# --- H-45: the agent corrects and forgets, audited and undoable ---------------
+
+#: The conversation step a memory change is recorded as (``steps.kind``).
+STEP_KIND = "memory"
+
+#: Who made a change, as the change record says it.
+BY_AGENT = "agent"
+BY_COMPLETION = "completion"
+
+_TITLES = {
+    "remember": "Remembered",
+    "update": "Corrected a memory",
+    "forget": "Forgot a memory",
+}
+
+
+def changeable_scopes(store: Any, frame_id: str | None, *, team_mode: bool) -> list:
+    """The scopes whose memories this session's agent may change.
+
+    Its own project, and the global tier only outside team mode: there that
+    tier is every member's standing context, which capture and the agent
+    never write (``team_policy.may_use_memory_scope``).
+    """
+
+    from openai4s.storage.memories import GLOBAL_SCOPE
+
+    scope = session_scope(store, frame_id)
+    return [scope] if team_mode or scope == GLOBAL_SCOPE else [scope, GLOBAL_SCOPE]
+
+
+def _snapshot(row: dict | None) -> dict | None:
+    if not row:
+        return None
+    return {"content": str(row.get("content") or ""), "block": row.get("block")}
+
+
+def change_record(
+    action: str,
+    *,
+    memory_id: str,
+    project_id: str,
+    before: dict | None,
+    after: dict | None,
+    by: str = BY_AGENT,
+    reason: str | None = None,
+) -> dict:
+    """What one memory change did and the request that undoes it.
+
+    ``undo`` is a request against ``/api/v1`` the conversation line sends as
+    is: delete what was remembered, put back the previous wording, or
+    restore what was forgotten.
+    """
+
+    query = f"?project_id={quote(project_id, safe='')}"
+    path = f"/memory/{quote(memory_id, safe='')}"
+    if action == "remember":
+        undo = {"method": "DELETE", "path": path + query, "body": None}
+    elif action == "update":
+        undo = {"method": "PATCH", "path": path + query, "body": _snapshot(before)}
+    else:
+        undo = {"method": "POST", "path": f"{path}/restore{query}", "body": None}
+    return {
+        "action": action,
+        "memory_id": memory_id,
+        "project_id": project_id,
+        "by": by,
+        "before": _snapshot(before),
+        "after": _snapshot(after),
+        "reason": (str(reason).strip()[:300] or None) if reason else None,
+        "undo": undo,
+    }
+
+
+def announce(on_step: Callable[[dict], None] | None, change: dict) -> None:
+    """Put the change in the conversation as a finished ``memory`` step.
+
+    The step is stored with the session's other steps, so the line and its
+    undo survive a reload. A failure here never undoes the change.
+    """
+
+    if on_step is None:
+        return
+    step_id = "s-" + uuid.uuid4().hex[:12]
+    shown = change.get("after") or change.get("before") or {}
+    preview = " ".join(str(shown.get("content") or "").split())[:120]
+    try:
+        on_step(
+            {
+                "phase": "begin",
+                "step_id": step_id,
+                "kind": STEP_KIND,
+                "title": _TITLES.get(str(change.get("action")), "Memory"),
+                "input": {
+                    "action": change.get("action"),
+                    "memory_id": change.get("memory_id"),
+                },
+            }
+        )
+        on_step(
+            {
+                "phase": "end",
+                "step_id": step_id,
+                "status": "done",
+                "output": {"memory": change},
+                "summary": preview,
+            }
+        )
+    except Exception:  # noqa: BLE001 - the record must never fail the change
+        pass
+
+
+def _find(store: Any, scopes: list, memory_id: str) -> dict | None:
+    wanted = str(memory_id or "").strip()
+    if not wanted:
+        return None
+    for row in store.memories.candidates(scopes):
+        if row.get("memory_id") == wanted:
+            return row
+    return None
+
+
+def _target(store: Any, frame_id: str | None, spec: dict, verb: str, team_mode: bool):
+    """The confirmed row ``spec['memory_id']`` names, or a soft-fail dict."""
+
+    if not memory_prefs.memory_enabled(store):
+        return {"error": f"{verb}: memory is turned off in Settings -> Memory"}
+    memory_id = str(spec.get("memory_id") or "").strip()
+    if not memory_id:
+        return {"error": f"{verb}: memory_id is required (from memory_search)"}
+    row = _find(
+        store, changeable_scopes(store, frame_id, team_mode=team_mode), memory_id
+    )
+    if row is None or row.get("status") != "confirmed":
+        return {
+            "error": f"{verb}: no memory {memory_id!r} this session may change; "
+            "use an id memory_search returned"
+        }
+    return row
+
+
+def update(
+    store: Any,
+    frame_id: str | None,
+    spec: dict,
+    *,
+    team_mode: bool = False,
+    on_step: Callable[[dict], None] | None = None,
+) -> dict:
+    """``memory_update``: correct one memory's wording or block."""
+
+    from openai4s.storage.memories import MemoryLimitError
+
+    spec = spec if isinstance(spec, dict) else {}
+    row = _target(store, frame_id, spec, "memory_update", team_mode)
+    if "error" in row:
+        return row
+    content, block = spec.get("content"), spec.get("block")
+    if content is None and block is None:
+        return {"error": "memory_update: give the corrected content, block, or both"}
+    try:
+        edited = store.update_memory(
+            row["memory_id"], content=content, block=block, project_id=row["project_id"]
+        )
+    except MemoryLimitError as error:
+        return {"error": f"memory_update: {error}"}
+    if edited is None:
+        return {"error": f"memory_update: memory {row['memory_id']!r} is gone"}
+    change = change_record(
+        "update",
+        memory_id=row["memory_id"],
+        project_id=row["project_id"],
+        before=row,
+        after=edited,
+        reason=spec.get("reason"),
+    )
+    announce(on_step, change)
+    return {"ok": True, "memory_id": row["memory_id"], "change": change}
+
+
+def forget(
+    store: Any,
+    frame_id: str | None,
+    spec: dict,
+    *,
+    team_mode: bool = False,
+    on_step: Callable[[dict], None] | None = None,
+) -> dict:
+    """``memory_forget``: take one memory out of effect (undoable)."""
+
+    from openai4s.storage.memories import MemoryLimitError
+
+    spec = spec if isinstance(spec, dict) else {}
+    row = _target(store, frame_id, spec, "memory_forget", team_mode)
+    if "error" in row:
+        return row
+    try:
+        store.memories.forget(row["memory_id"], row["project_id"])
+    except MemoryLimitError as error:
+        return {"error": f"memory_forget: {error}"}
+    change = change_record(
+        "forget",
+        memory_id=row["memory_id"],
+        project_id=row["project_id"],
+        before=row,
+        after=None,
+        reason=spec.get("reason"),
+    )
+    announce(on_step, change)
+    return {"ok": True, "memory_id": row["memory_id"], "change": change}
+
+
+def remember(
+    store: Any,
+    frame_id: str | None,
+    content: Any,
+    block: Any = None,
+    *,
+    by: str = BY_AGENT,
+    root_frame_id: str | None = None,
+    on_step: Callable[[dict], None] | None = None,
+) -> dict:
+    """Save what the agent chose to keep, in the session's project.
+
+    Stored ``confirmed`` with source ``agent`` (a deliberate write, not a
+    proposal). A near-duplicate of a memory already in effect in the
+    project, or of the global tier, is not saved twice: the existing id is
+    returned with ``duplicate: true`` and no change is recorded.
+    """
+
+    from openai4s.server.memory_capture import closest
+    from openai4s.storage.memories import CONFIRMED, GLOBAL_SCOPE, MemoryLimitError
+
+    text = " ".join(str(content or "").split()) if content is not None else ""
+    if not text:
+        return {"error": "remember: empty content"}
+    scope = session_scope(store, frame_id)
+    existing = [
+        row
+        for row in store.memories.candidates(list(dict.fromkeys([scope, GLOBAL_SCOPE])))
+        if row.get("status") == CONFIRMED
+    ]
+    same = closest(text, existing)
+    if same is not None:
+        return {"ok": True, "memory_id": same["memory_id"], "duplicate": True}
+    try:
+        row = store.add_memory(
+            content=str(content).strip(),
+            block=str(block or "general"),
+            project_id=scope,
+            source="agent",  # G-125: labelled as the agent's
+            status=CONFIRMED,
+            evidence=[root_frame_id] if root_frame_id else None,
+        )
+    except MemoryLimitError as error:
+        return {"error": f"remember: {error}"}
+    change = change_record(
+        "remember",
+        memory_id=row["memory_id"],
+        project_id=row["project_id"],
+        before=None,
+        after=row,
+        by=by,
+    )
+    announce(on_step, change)
+    if by != BY_AGENT:
+        return {"ok": True, "memory_id": row["memory_id"], "change": change}
+    # `host.remember`'s answer keeps its shape; the step carries the change.
+    return {"ok": True, "memory_id": row["memory_id"]}
+
+
+__all__ = [
+    "BY_AGENT",
+    "BY_COMPLETION",
+    "MAX_CONTENT_CHARS",
+    "MAX_RESULTS",
+    "STEP_KIND",
+    "announce",
+    "change_record",
+    "changeable_scopes",
+    "forget",
+    "remember",
+    "search",
+    "session_scope",
+    "update",
+]
