@@ -186,7 +186,9 @@ def test_the_next_cell_asks_again_and_an_attended_one_gets_a_card(world):
 
     kernel.executing_cell_id = "cell-2"
     assert _unattended(_connect(lease, ASKED))
-    assert len(_rows(store, "root-next")) == 2
+    # The next Cell asks the broker again, which (R1-NET-9) answers an
+    # unattended session's host from its first refusal: still one row.
+    assert len(_rows(store, "root-next")) == 1
 
     # Someone is back: the next Cell's request raises the card instead of
     # being answered from an unattended refusal.

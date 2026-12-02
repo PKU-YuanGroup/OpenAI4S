@@ -30,6 +30,15 @@ from typing import Any, Callable
 
 from openai4s.storage.permissions import installs_packages
 
+#: The unattended policy's refusal (no UI attached, nothing decides for the user).
+_UNATTENDED_REFUSAL = "approval required but no interactive channel is attached"
+#: R1-NET-9: tools whose unattended refusal is remembered per (session, target):
+#: a network ask names only a host, so a Cell looping over URLs on one host
+#: asked once per call and left one durable row each.
+_COALESCED_UNATTENDED = frozenset({"request_network_access"})
+#: Unattended refusals remembered at once; the oldest is forgotten past this.
+_MAX_UNATTENDED_REFUSALS = 4096
+
 _SCOPES = ("once", "conversation", "project", "global")
 _TRUE = frozenset({"1", "true", "yes", "on"})
 #: H-62: why a request ended when its caller's ``abandon`` event was set.
@@ -599,6 +608,9 @@ class PermissionBroker:
         self._channels: dict[str, dict] = {}  # root_frame_id -> {emit, cancel}
         self._pending: dict[str, _Pending] = {}  # decision_id -> _Pending
         self._by_root: dict[str, set[str]] = {}  # root_frame_id -> {decision_id}
+        #: R1-NET-9: (session, tool, target, reason) -> (decision_id, message)
+        #: of an unattended refusal of a coalesced tool, oldest first.
+        self._unattended_refusals: dict[tuple[str, str, str, str], tuple[str, str]] = {}
 
     # --- UI channel registration (called by the web gateway) --------------
     def register_channel(
@@ -986,6 +998,74 @@ class PermissionBroker:
         }
 
     # --- the gate (called by HostDispatcher, on the turn thread) ----------
+    def _unattended_key(
+        self,
+        root: str | None,
+        method: str,
+        target: str,
+        file_policy_reason: str | None,
+        guardian_requested: bool,
+    ) -> tuple[str, str, str, str] | None:
+        """R1-NET-9: the memory key when this ask would be refused unattended."""
+
+        if method not in _COALESCED_UNATTENDED or not root:
+            return None
+        if file_policy_reason is not None or guardian_requested:
+            return None
+        unattended = os.environ.get("OPENAI4S_UNATTENDED_APPROVAL", "deny")
+        if unattended.strip().lower() == "allow":
+            return None
+        with self._lock:
+            if self._channels.get(root) is not None:
+                return None
+        return (str(root), method, str(target), _UNATTENDED_REFUSAL)
+
+    def _known_unattended_refusal(
+        self,
+        store: Any,
+        root: str | None,
+        method: str,
+        target: str,
+        file_policy_reason: str | None,
+        guardian_requested: bool,
+    ) -> tuple[str, str] | None:
+        key = self._unattended_key(
+            root, method, target, file_policy_reason, guardian_requested
+        )
+        if key is None:
+            return None
+        with self._lock:
+            known = self._unattended_refusals.get(key)
+        if known is None:
+            return None
+        # Only while that refusal is still this Store's record: a deleted
+        # session, or another Store, asks afresh.
+        try:
+            row = store.get_permission_request(known[0]) or {}
+        except Exception:  # noqa: BLE001 - an unreadable record is no answer
+            row = {}
+        if (
+            row.get("state") != "denied"
+            or row.get("resolution_context") != "unattended"
+            or str(row.get("root_frame_id") or "") != key[0]
+        ):
+            with self._lock:
+                self._unattended_refusals.pop(key, None)
+            return None
+        return known
+
+    def _remember_unattended_refusal(
+        self, root: str | None, method: str, target: str, did: str, message: str
+    ) -> None:
+        key = self._unattended_key(root, method, target, None, False)
+        if key is None:
+            return
+        with self._lock:
+            self._unattended_refusals.pop(key, None)
+            self._unattended_refusals[key] = (did, message)
+            while len(self._unattended_refusals) > _MAX_UNATTENDED_REFUSALS:
+                self._unattended_refusals.pop(next(iter(self._unattended_refusals)))
+
     def gate(
         self,
         *,
@@ -1095,6 +1175,19 @@ class PermissionBroker:
             return {
                 "allow": True,
                 "continuation_decision_id": restart_once_grant.get("decision_id"),
+            }
+        # R1-NET-9: no one is attending and nothing decides for the user, so
+        # this ask would be refused by the unattended policy again; a
+        # network ask already refused that way for this session and host
+        # answers with that decision rather than a new durable row per call.
+        known_refusal = self._known_unattended_refusal(
+            store, root, method, target, file_policy_reason, guardian_requested
+        )
+        if known_refusal is not None:
+            return {
+                "allow": False,
+                "decision_id": known_refusal[0],
+                "message": known_refusal[1],
             }
 
         # decision == "ask": allocate the durable identity before deciding how
@@ -1344,7 +1437,7 @@ class PermissionBroker:
                 message = (
                     "allowed by explicit unattended approval policy"
                     if allowed
-                    else "approval required but no interactive channel is attached"
+                    else _UNATTENDED_REFUSAL
                 )
             state = "allowed" if allowed else "denied"
             try:
@@ -1364,6 +1457,8 @@ class PermissionBroker:
             except Exception:  # noqa: BLE001
                 allowed = False
                 message = "approval persistence failed closed"
+            if not allowed and message == _UNATTENDED_REFUSAL:
+                self._remember_unattended_refusal(root, method, target, did, message)
             return {
                 "allow": allowed,
                 "decision_id": did,

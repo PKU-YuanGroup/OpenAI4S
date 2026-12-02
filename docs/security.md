@@ -522,7 +522,12 @@ That refusal is kept for the Cell that asked, as "once" is (R1-NET-6): a
 client that retries is refused from memory, so a Cell leaves one durable
 `permission_requests` row per host however many requests it makes, while the
 Cell's `[Network]` line still names the host and counts every refusal; the
-next Cell asks again.
+next Cell asks again. While no one attends, the permission broker answers a
+later network ask for the same session and host from that first refusal
+(R1-NET-9), for the Host's own `web_fetch` / `web_download` too, so an
+unattended session leaves one row per host rather than one per call; a
+standing rule is still read first, and once someone attends the next ask
+raises the card.
 Nothing is asked about a loopback name, a non-public IP literal, a request made
 while no Cell runs, or while a declared `host_only` Skill is bound: those are
 refused at once. The host is not looked up until it is approved, so a held
