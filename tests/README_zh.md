@@ -31,6 +31,10 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | --- | --- |
 | [`__init__.py`](__init__.py) | 将本仓库的测试辅助模块固定为普通包，避免可选 OpenMHS integration tree 中的另一个 `tests` 包覆盖 `tests._ports` 等导入。 |
 | [`test_ark_run_cell_from_first_call.py`](test_ark_run_cell_from_first_call.py) | G-133：方舟模型从第一次调用起就可以使用 `run_cell`；回复里说要用代码却发了工具时，会得到“已宣布单元”的提示。 |
+| [`test_h52_managed_env_language.py`](test_h52_managed_env_language.py) | H-52：托管环境的语言按名字和随包清单确定，所以同时带 `bin/python` 的托管 `r` 环境是 R 环境、不提供 Python 内核，用户自己的环境仍按二进制判断；“运行时不匹配”是单独的就绪状态，不列任何包，也不给修复命令。 |
+| [`test_h53_deep_learning_env.py`](test_h53_deep_learning_env.py) | H-53：可选的 `deep-learning` 规格带 CPU 版 PyTorch、xgboost、lightgbm、pysam 和 PyMuPDF；不点名就不会构建（不在默认列表、`standard` 和 `full` 里）；`setup --profile deep-learning --dry-run` 和 `--only` 在假 conda 上一步加装；浏览器构建任务点名时构建它，没点名时仍只建 Python 和 R。 |
+| [`test_h54_python_cell_rscript.py`](test_h54_python_cell_rscript.py) | H-54：发现托管 `r` 环境时，Python 内核（托管环境或 base）的 `PATH` 紧跟在内核自己的 `bin` 之后放入它，`Rscript` 解析到托管 R，`python` 仍是内核自己的；没有内核目录、该环境自己的 R worker、或没有托管 R 时，`PATH` 不变。 |
+| [`test_h55_compute_inventory.py`](test_h55_compute_inventory.py) | H-55：`GET /environments/status` 统计新会话内核所在环境的常用包，带环境名和该环境的 Python 版本；非守护进程的环境从元数据读取、不带版本，读不到时标为不可用、不拿守护进程的清单顶替，`base` 仍在进程内读取。 |
 | [`test_project_folders.py`](test_project_folders.py) | 本地项目目录迁移、绑定、安全浏览与有界预览的真实 HTTP 验证；缺失目录、越界、秘密文件、符号链接、硬链接和非本地访问拒绝。 |
 | [`test_project_history.py`](test_project_history.py) | 真实 Store 验证可迁移历史、文件版本、分支投影、安全元数据写入、遗漏清单、完整性校验、历史线性增长、内容未变不写入，以及读取不等待保存。 |
 | [`test_project_history_autosave.py`](test_project_history_autosave.py) | 无浏览器时在持久边界保存（每次执行一次，而非每个代码单元）、重试与失败状态保留、重启补存以及先归档后删除顺序。 |

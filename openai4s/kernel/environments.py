@@ -8,7 +8,8 @@ environment that already has what the task needs — `host.env.use("struct")` �
 instead of installing packages every time.
 
 Discovery is cheap-ish and cached module-wide:
-  - `bin/python` / `bin/Rscript` probe → language + interpreter path;
+  - `bin/python` / `bin/Rscript` probe → language + interpreter path (a
+    product environment's language comes from its shipped manifest instead);
   - `pkgscan.collect_packages` → the env's installed package set (lazy, cached
     per Environment);
   - a curated description derived from a handful of notable packages.
@@ -332,9 +333,44 @@ def _explicit_env_roots() -> set[Path]:
     return roots
 
 
-def _detect_env(env_dir: Path) -> Environment | None:
+#: Language per product environment, read once from its shipped manifest.
+_MANAGED_LANGUAGE: dict[str, str] = {}
+
+
+def managed_language(name: str | None) -> str | None:
+    """The language a product environment was built for, or None for any other.
+
+    Read from the environment's name and its shipped ``envs/<name>.yml``: a
+    manifest whose direct dependencies include ``r-base`` builds an R
+    environment. Probing ``bin/`` cannot tell, because the managed ``r``
+    environment carries a ``bin/python`` too (a dependency of its
+    toolchain); the probe called it Python, and readiness then reported all
+    twelve of its R packages missing from an environment that loads them.
+    An unreadable manifest falls back to the name.
+    """
+    if name not in PRODUCT_ENV_NAMES:
+        return None
+    language = _MANAGED_LANGUAGE.get(name)
+    if language is None:
+        try:
+            from openai4s.kernel.readiness import manifest_direct_dependencies
+
+            direct = manifest_direct_dependencies(name)
+            language = "r" if "r-base" in direct else "python"
+        except Exception:  # noqa: BLE001 - the name still says what it is
+            language = "r" if name == "r" else "python"
+        _MANAGED_LANGUAGE[name] = language
+    return language
+
+
+def _detect_env(env_dir: Path, language: str | None = None) -> Environment | None:
     """Build an Environment for one env directory, or None if it has no usable
-    interpreter."""
+    interpreter.
+
+    ``language`` is the declared language of a product environment
+    (:func:`managed_language`). A declared R environment offers no Python
+    kernel: the ``python`` in its ``bin/`` is not the one sessions run in.
+    Anything else is classified by its binaries."""
     bindir = env_dir / "bin"
     py = bindir / "python"
     if not py.exists():
@@ -344,12 +380,13 @@ def _detect_env(env_dir: Path) -> Environment | None:
     has_r = rscript.exists()
     if not has_py and not has_r:
         return None
-    language = "r" if (has_r and not has_py) else "python"
+    if language is None:
+        language = "r" if (has_r and not has_py) else "python"
     return Environment(
         name=env_dir.name,
         language=language,
         root=env_dir,
-        python=str(py) if has_py else None,
+        python=str(py) if has_py and language != "r" else None,
         rscript=str(rscript) if has_r else None,
         is_conda=True,
         builtin=True,
@@ -422,7 +459,7 @@ def _generation_environments() -> list[Environment]:
         prefix = Path(generation.prefix)
         if not prefix.is_dir():
             continue
-        environment = _detect_env(prefix)
+        environment = _detect_env(prefix, managed_language(name))
         if environment is None:
             continue
         environment.name = name
@@ -525,7 +562,7 @@ def discover_environments(force: bool = False) -> list[Environment]:
                     continue
                 if child.name in found:  # first root wins on name collision
                     continue
-                env = _detect_env(child)
+                env = _detect_env(child, managed_language(child.name))
                 if env is not None:
                     # A conda env found by scanning the user's own conda
                     # installation is theirs (a "local" env), not one OpenAI4S

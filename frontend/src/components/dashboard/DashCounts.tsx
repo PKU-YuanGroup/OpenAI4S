@@ -16,7 +16,14 @@ export function DashComputeCount() {
   const text = dashComputeText(view);
   if (!text || !view) return null;
   return (
-    <span id="dash-compute" class="dash-count compute" title={dashF("dash.count.computeTip", view.totals.kernels)}>
+    <span
+      id="dash-compute"
+      class="dash-count compute"
+      title={dashF(
+        view.totals.kernels === 1 ? "dash.count.computeTip.one" : "dash.count.computeTip",
+        view.totals.kernels,
+      )}
+    >
       {text}
     </span>
   );

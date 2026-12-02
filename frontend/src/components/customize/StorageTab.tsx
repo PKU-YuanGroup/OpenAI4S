@@ -22,10 +22,12 @@ export const storageT = copyLookup({
     "storage.scanning": "正在统计…",
     "storage.truncated": "目录太大，没有在限定时间内统计完；下面的数字偏小。",
     "storage.files": "{0} 个文件",
-    "storage.cat.artifacts": "产物",
-    "storage.cat.artifacts.ds": "保存的产物、上传的文件和导入的会话包。",
+    // H-56: "产物 0 B" sat above the row that held every artifact.
+    "storage.cat.artifacts": "上传与导入",
+    "storage.cat.artifacts.ds":
+      "你上传的文件、导入的会话包，以及 save_artifact 保存的副本。会话产生的产物计在「产物版本」里。",
     "storage.cat.versions": "产物版本",
-    "storage.cat.versions.ds": "产物的不可变历史版本和工作区快照。",
+    "storage.cat.versions.ds": "每个产物的全部版本（最新版本也在内），以及检查点用的工作区快照。",
     "storage.cat.workspaces": "工作区",
     "storage.cat.workspaces.ds": "会话、集群、连接器和后台作业的工作目录。",
     "storage.cat.environments": "运行环境",
@@ -60,10 +62,13 @@ export const storageT = copyLookup({
     "storage.scanning": "Measuring…",
     "storage.truncated": "The folder is too large to measure in the time allowed; the figures below are low.",
     "storage.files": "{0} files",
-    "storage.cat.artifacts": "Artifacts",
-    "storage.cat.artifacts.ds": "Saved artifacts, uploads and imported session packages.",
+    // H-56: "Artifacts 0 B" sat above the row that held every artifact.
+    "storage.cat.artifacts": "Uploads and imports",
+    "storage.cat.artifacts.ds":
+      "Files you uploaded, imported session packages, and the copies save_artifact keeps. The artifacts sessions produce are counted under Artifact versions.",
     "storage.cat.versions": "Artifact versions",
-    "storage.cat.versions.ds": "Earlier, immutable versions of artifacts and workspace snapshots.",
+    "storage.cat.versions.ds":
+      "Every version of each artifact, the latest included, and the workspace snapshots that checkpoints use.",
     "storage.cat.workspaces": "Workspaces",
     "storage.cat.workspaces.ds": "Working folders of sessions, clusters, connectors and background jobs.",
     "storage.cat.environments": "Environments",

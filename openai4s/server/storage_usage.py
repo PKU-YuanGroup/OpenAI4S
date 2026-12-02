@@ -4,8 +4,11 @@ The data directory could only be found and sized from a shell. This scans it
 once per request (cached for a minute) and reports the bytes and files in each
 category:
 
-* ``artifacts``    -- saved Artifacts, uploads and imported session packages;
-* ``versions``     -- immutable Artifact versions and the workspace CAS;
+* ``artifacts``    -- uploads, imported session packages and ``save_artifact``
+  copies (shown as "Uploads and imports": the Artifacts a session produces
+  live in ``versions``);
+* ``versions``     -- every Artifact version, the latest included, and the
+  workspace CAS;
 * ``workspaces``   -- session, cluster, connector and compute working folders;
 * ``environments`` -- managed Python/R generations, micromamba and its tools;
 * ``cache``        -- regenerable caches (the kernel font list);

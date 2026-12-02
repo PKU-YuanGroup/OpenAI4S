@@ -12,6 +12,6 @@
 | [`Summary.tsx`](Summary.tsx) | G-73：侧栏的 `#compute-summary` 一行：「计算」加上运行中的内核数和它们占用的内存（或没有运行中的内核），有内核内存持续增长时显示为琥珀色；点击打开内核监视器。页面可见时每 15 秒重读一次，与面板共用 `kernelMonitor` 信号。 |
 | [`ComputePanel.tsx`](ComputePanel.tsx) | 面板本身：本机概况（核数、内存、数据目录所在磁盘）、合计、项目与会话分组、带趋势线的内核卡片、「内存持续增长」徽标、最近的单元，以及带确认的停止按钮。 |
 | [`monitor.ts`](monitor.ts) | 按缺省处理读取接口返回（`parseMonitor`）、面板据以渲染的 `kernelMonitor` 信号、`groupKernels`、`formatBytes` / `formatIdle` / `sparklinePoints`，以及 `stopSessionKernels`（同一会话同时只发一个请求）。 |
-| [`copy.ts`](copy.ts) | `computeT`：面板的中英文文案。 |
+| [`copy.ts`](copy.ts) | `computeT`：面板的中英文文案。`computeCount`（H-61）在数量为 1 时取 `.one` 文案（英文的单数形式，如 "1 kernel"）。 |
 | [`compute.css`](compute.css) | 基于工作台变量的面板样式；每一行都换行，不撑宽停靠栏。 |
 | [`compute.test.tsx`](compute.test.tsx) | 按缺省处理接口返回并重新计算合计；内核按项目和会话分组；读取失败时保留上一次结果并说明原因；同一会话的停止只发一次并报告拒绝；内核卡片显示内存、CPU、空闲时长、单元数和最近的单元，内存持续增长和运行中有徽标；无权的用户停止按钮禁用；显示本机信息、合计以及没有内核时的提示；通过 `setActiveTab` 打开，停靠标签在显示后加入标签栏并显示自己的面板；侧栏一行显示内核数和内存，有内核持续增长时变色，点击打开监视器。 |

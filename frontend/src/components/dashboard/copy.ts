@@ -12,6 +12,7 @@ const COPY: Record<"zh" | "en", Record<string, string>> = {
     // G-35: the header's kernel memory (the waiting count is sessions/copy.ts).
     "dash.count.compute": "内核内存 {0}",
     "dash.count.computeTip": "运行中的 {0} 个内核占用的内存",
+    "dash.count.computeTip.one": "运行中的 {0} 个内核占用的内存",
   },
   en: {
     "dash.hero.title": "Where to next?",
@@ -19,6 +20,8 @@ const COPY: Record<"zh" | "en", Record<string, string>> = {
       "Return to a running analysis or start a new project. The agent writes and runs Python and R, searches the web, calls skills, and keeps the figures, reports and structure files in the project.",
     "dash.count.compute": "{0} compute",
     "dash.count.computeTip": "Memory held by the {0} running kernels",
+    // H-61: not "the 1 running kernels".
+    "dash.count.computeTip.one": "Memory held by the running kernel",
   },
 };
 

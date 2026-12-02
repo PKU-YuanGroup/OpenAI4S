@@ -12,6 +12,8 @@ vi.mock("./ModelSelect", () => ({ ModelKeyNotice: () => null, ModelSelect: () =>
 
 import { kernelMonitor, type MonitorView } from "../../features/compute/monitor";
 import { waitingFrameIds } from "../../features/sessions/dashboard";
+import { setLang } from "../../i18n/runtime";
+import { dashF } from "./copy";
 import { DashComputeCount, dashComputeText } from "./DashCounts";
 import { Shell } from "./Shell";
 
@@ -80,5 +82,17 @@ describe("the home header's counts", () => {
     const node = DashComputeCount() as unknown as VNode;
     expect(node.props?.id).toBe("dash-compute");
     kernelMonitor.value = null;
+  });
+
+  it("H-61: names one running kernel in the singular", async () => {
+    await setLang("en");
+    kernelMonitor.value = view(1, 1024 * 1024 * 3);
+    const one = String((DashComputeCount() as unknown as VNode).props?.title);
+    kernelMonitor.value = view(2, 1024 * 1024 * 3);
+    const two = String((DashComputeCount() as unknown as VNode).props?.title);
+    kernelMonitor.value = null;
+    expect(one).toBe(dashF("dash.count.computeTip.one", 1));
+    expect(one).not.toContain("1 running kernels");
+    expect(two).toBe(dashF("dash.count.computeTip", 2));
   });
 });

@@ -212,6 +212,42 @@ def _copy_allowed(source: Mapping[str, str], names: frozenset[str]) -> dict[str,
     return env
 
 
+def _managed_r_bin() -> str | None:
+    """The ``bin`` of the environment named ``r``, the R kernel's default.
+
+    The same first choice as ``r_kernel.resolve_r_interpreter`` with no
+    selection, without its probe: the discovered environment literally named
+    ``r`` that carries an ``Rscript``.
+    """
+    try:
+        from openai4s.kernel.environments import discover_environments
+
+        for environment in discover_environments():
+            if environment.name == "r" and environment.rscript:
+                return str(Path(environment.rscript).parent)
+    except Exception:  # noqa: BLE001 - discovery must never break a spawn
+        return None
+    return None
+
+
+def _with_managed_r(path: str, lead: str) -> str:
+    """Put the managed R's ``bin`` right after the kernel's own (H-54).
+
+    Without it ``Rscript`` in a Python cell's subprocess resolved to whatever
+    R was on the host ``PATH`` (Homebrew's, with other packages and another
+    version) while R cells ran the managed one. After ``lead`` so the
+    kernel's own environment still wins for every name, ``python`` included.
+    Nothing new becomes executable: the prefix is already readable by a cell
+    and the sandbox does not restrict exec by path; only resolution order
+    changes.
+    """
+    r_bin = _managed_r_bin()
+    if not r_bin or r_bin == lead:
+        return path
+    rest = [part for part in path.split(os.pathsep)[1:] if part != r_bin]
+    return os.pathsep.join([lead, r_bin, *rest])
+
+
 def build_kernel_environment(
     *,
     source: Mapping[str, str] | None = None,
@@ -236,6 +272,11 @@ def build_kernel_environment(
     starts (``host.bash("python -m pytest -q")``) resolves ``python`` to the
     Cell's own interpreter even when the daemon or CLI was launched by absolute
     path from a venv nobody activated.
+
+    When the kernel has such a leading directory, the ``bin`` of the managed
+    ``r`` environment follows it, so ``Rscript`` from a Cell's subprocess is
+    the R that R cells run (H-54). An explicit ``source`` (a deterministic
+    caller) and the ``probe`` mode get exactly what they name.
     """
     host_env: Mapping[str, str] = os.environ if source is None else source
     env = _copy_allowed(host_env, _RUNTIME_ALLOWLIST)
@@ -252,8 +293,10 @@ def build_kernel_environment(
     # A usable command path is required even under a deliberately sparse host
     # environment.  The selected conda prefix wins for all kernel subprocesses.
     path = env.get("PATH") or os.defpath
+    lead: str | None = None
     if env_root:
         bindir = str(Path(env_root) / ("Scripts" if os.name == "nt" else "bin"))
+        lead = bindir
         path = bindir + os.pathsep + path
         env["CONDA_PREFIX"] = str(env_root)
         env["CONDA_DEFAULT_ENV"] = str(env_name or Path(env_root).name)
@@ -264,12 +307,15 @@ def build_kernel_environment(
             # to a base interpreter whose directory has none of the venv's
             # packages. A bare or relative name is never expanded, which would
             # put the workspace itself on PATH.
-            path = str(Path(interpreter).parent) + os.pathsep + path
+            lead = str(Path(interpreter).parent)
+            path = lead + os.pathsep + path
         if host_env.get("VIRTUAL_ENV") and not _forbidden_name("VIRTUAL_ENV"):
             # The base kernel may be the daemon's uv/venv interpreter.  This
             # path carries no credential and helps its pip/CLI subprocesses
             # stay bound to that same environment.
             env["VIRTUAL_ENV"] = str(host_env["VIRTUAL_ENV"])
+    if lead and source is None and mode != "probe":
+        path = _with_managed_r(path, lead)
     # On WSL the inherited PATH ends in the whole Windows PATH, so `which
     # python`/`which git` inside a Cell can resolve to a Windows .exe reached
     # over the interop bridge the sandbox exists to close. Doing it here rather

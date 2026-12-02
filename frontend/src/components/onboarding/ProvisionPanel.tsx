@@ -45,7 +45,10 @@ export function ProvisionPanel({
   const running = !!(status && status.running);
   const headline = provisionHeadline(status);
   const results = compact ? [] : provisionResultLines(status);
-  const failed = !!status && (status.state === "failed" || status.state === "interrupted");
+  // H-53: a failed job retries from a panel that builds what it built, so
+  // a failed deep-learning add-on never offers to rebuild Python and R.
+  const mine = !!status && status.environments.some((name) => environments.includes(name));
+  const failed = mine && !!status && (status.state === "failed" || status.state === "interrupted");
   const showStart = canBuild && !running && (offerStart || failed);
   const buttonLabel =
     failed && !compact

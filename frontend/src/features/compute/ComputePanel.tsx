@@ -7,7 +7,7 @@
 import { useEffect, useRef } from "preact/hooks";
 import { askConfirm } from "../chrome/dialog";
 import { hint } from "../sessions/chrome";
-import { computeT } from "./copy";
+import { computeCount, computeT } from "./copy";
 import {
   formatBytes,
   formatIdle,
@@ -83,7 +83,7 @@ export function KernelCard({ row }: { row: KernelRow }) {
       </div>
       <div class="cm-facts">
         {row.state === "idle" ? <span>{computeT("compute.idleFor", formatIdle(row.idle_s))}</span> : null}
-        <span>{computeT("compute.cells", row.cells_run)}</span>
+        <span>{computeCount("compute.cells", row.cells_run)}</span>
         {row.process_count > 1 ? <span>{computeT("compute.processes", row.process_count)}</span> : null}
       </div>
       {last ? (
@@ -152,7 +152,9 @@ export function MonitorBody({ view, error }: { view: MonitorView | null; error: 
         {host.disk.total_bytes != null ? (
           <div>{computeT("compute.disk", formatBytes(host.disk.free_bytes), formatBytes(host.disk.total_bytes))}</div>
         ) : null}
-        <div class="cm-totals">{computeT("compute.totals", view.totals.kernels, formatBytes(view.totals.rss_bytes))}</div>
+        <div class="cm-totals">
+          {computeCount("compute.totals", view.totals.kernels, formatBytes(view.totals.rss_bytes))}
+        </div>
       </div>
       {error ? <div class="cm-note err">{computeT("compute.loadFailed", error)}</div> : null}
       {view.sampler === "unavailable" ? <div class="cm-note">{computeT("compute.unavailable")}</div> : null}

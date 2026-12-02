@@ -22872,7 +22872,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
         def _environments_status(self) -> dict:
             from openai4s.kernel import preinstall
 
-            report = preinstall.installed_report()
+            # H-55: the environment a new session's kernel runs in, not the
+            # daemon's own venv (which only `base` sessions share).
+            inventory = preinstall.default_environment_report()
+            report = inventory["packages"]
             ready = sum(1 for r in report if r["installed"])
             pstat = preinstall.status()
             return {
@@ -22884,7 +22887,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             if pstat.get("phase") == "installing"
                             else "ready"
                         ),
-                        "python_version": _host_info().get("python"),
+                        "environment": inventory["environment"],
+                        "source": inventory["source"],
+                        "python_version": inventory["python_version"],
                         "package_count": ready,
                         "packages": report,
                         "preinstall": pstat,
