@@ -20,6 +20,7 @@ import { mountReproduction } from "../artifacts/repro-panel";
 import type { ArtifactRow } from "../artifacts/types";
 import { renderMd } from "../md/render";
 import { resayProgress } from "../messages/progress";
+import { backgroundJob, backgroundJobProducedBy } from "../notebook/backgroundJob";
 import { iconEl, notebookExportLink } from "../notebook/chrome";
 import { cellNode, renderNotebook } from "../notebook/Notebook";
 import type { NotebookCell } from "../notebook/types";
@@ -636,8 +637,18 @@ export function renderProvReview(
   }
   const card = el("div", "prov-card");
   if (cell) {
+    // R1-UIA-10: a background job's Notebook row is that job, not "cell 2".
+    const job = backgroundJob({
+      kernel_id: cell.kernel_id,
+      producing_cell_id: producer?.producing_cell_id,
+      status: cell.exit_status || cell.status,
+    });
     card.appendChild(
-      el("div", "prov-h", t("prov.review.producedBy", cell.cell_index != null ? cell.cell_index : "?")),
+      el(
+        "div",
+        "prov-h",
+        job ? backgroundJobProducedBy(job) : t("prov.review.producedBy", cell.cell_index != null ? cell.cell_index : "?"),
+      ),
     );
     card.appendChild(
       el(
@@ -650,7 +661,8 @@ export function renderProvReview(
       ),
     );
     const wrote = Array.isArray(cell.files_written) ? cell.files_written.map((f) => publicText(f, 160)).filter(Boolean) : [];
-    if (wrote.length) card.appendChild(provRow("wrote", wrote));
+    // R1-UIA-11: the row's label in the UI language (it was the bare word "wrote").
+    if (wrote.length) card.appendChild(provRow(t("prov.review.wrote"), wrote));
     if (model.readVersions || model.unlinkedReads) {
       // P0-3: only versions an edge binds are inputs; the rest were observed.
       const bound = (model.readVersions || []).map(readVersionLabel);

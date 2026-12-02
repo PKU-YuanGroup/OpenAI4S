@@ -12,6 +12,7 @@
 import { copyLookup, type CopyTable } from "../../i18n/copy";
 import { reviewFollowupLabel } from "../send/review-copy";
 import { el } from "./dom";
+import { severityLabel } from "./reviewCard";
 import "./reviewFollowup.css";
 
 const COPY: CopyTable = {
@@ -63,7 +64,7 @@ export function followupView(raw: unknown): FollowupView | null {
 function findingRow(item: FollowupItem): HTMLElement {
   const row = el("li", "review-followup-item " + item.severity);
   const head = el("div", "review-followup-head");
-  head.appendChild(el("span", "review-severity", item.severity));
+  head.appendChild(el("span", "review-severity", severityLabel(item.severity)));
   head.appendChild(el("strong", null, item.title));
   row.appendChild(head);
   if (item.detail) row.appendChild(el("div", "review-followup-detail", item.detail));

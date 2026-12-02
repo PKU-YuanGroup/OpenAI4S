@@ -12,6 +12,8 @@ F-14 Notebook 面板。Cell 合并与 live 协议从 `app.js`（9765-9910）移�
 | --- | --- |
 | [`types.ts`](types.ts) | `NotebookCell` / kernel 状态 / 滚动容器类型。 `NotebookCell.title`：服务器记录的单元标题（G-55）。 |
 | [`labels.ts`](labels.ts) | `kernelLabel` / `kernelIdFromEnv`（app.js:10063-10075）。 |
+| [`backgroundJob.ts`](backgroundJob.ts) | R1-UIA-10：已结束的后台任务在 Notebook 里的那一行（TEAM-11：内核为 "python — background"，单元 id 是任务 id `exec-…`）要两个标记同时满足才算（名为 "background" 的 conda 环境也有这个内核 id，但没有任务 id）；凡是画单元行的地方都显示为该任务：Notebook 与执行日志标签页的代码块标题（`cellHeadLabel`：“Python [2] · 后台任务 exec-… · 已完成”）、来源标题（“由后台任务 exec-… 生成 · 已完成”）；对话里不为它画卡片（`messages/cellCard.ts` 的 `chatCells`）。文案在 `copy.ts`。 |
+| [`backgroundJob.r1.test.ts`](backgroundJob.r1.test.ts) | R1-UIA-10：两个标记缺一不可；结束状态（已完成 / 失败 / 已停止 / 运行中）的中英文；`cellNode` 用任务作为该行的标题；`chatCells` 不收它。 |
 | [`cell-title.test.ts`](cell-title.test.ts) | G-55：单元的代码头部把模型给的描述显示为标题；生成的标题、没有标题、或代码已以该注释开头时不显示。 |
 | [`cells.ts`](cells.ts) | 合并、draft/start/chunk/finished、`_seenChunks`、每 cell 输出 signal、`loadExecutionLog`、`paintStreamedText`（新的 `<pre>` 从零开始）、`notebookViewEntries`（阅读门控下一次渲染可以绘制的列表）。未变化的已完成记录沿用同一个投影对象（执行日志重新加载后也是），memo 的 cell 视图因此可以跳过它们。 实时单元保留 `notebook_cell_start` 给出的标题，与执行日志记录一致（G-55）。 |
 | [`managedR.ts`](managedR.ts) | G-20：托管 `r` 环境自带的 R 包（`envs/r.yml` 里直接列出的 `r-*` 包加上 tidyverse 的成员），按 `pkgscan.normalize_pkg` 的规则归一化，让失败的 R 单元能说明构建这个环境是否有用。`tests/test_managed_r_parity.py` 保证它和服务端的 `managed_r_packages()` 一致。 |
@@ -31,4 +33,4 @@ F-14 Notebook 面板。Cell 合并与 live 协议从 `app.js`（9765-9910）移�
 | [`manual-cells.ts`](manual-cells.ts) | G-74：只读提示直接操作「Notebook 手动单元」开关。每个页面读一次 `GET /notebook/settings`；`can_change` 为真时，提示里的按钮直接开启开关（`PUT`，然后像设置页一样刷新 Notebook 并通知其他窗口）；否则打开 设置 → 通用 并把该开关滚动到可见处（可用时聚焦）。开关本身仍在设置里，默认关闭，团队模式下仅管理员可改。 |
 | [`manual-cells.test.ts`](manual-cells.test.ts) | 开关只读一次；没有该接口的守护进程保留原来的路径；开启后刷新 Notebook 并通知其他窗口；无权更改的用户不会请求守护进程；被拒绝时提示错误且开关保持关闭；「查看设置」打开「通用」并让开关可见。 |
 | [`index.ts`](index.ts) | 对外再导出。 |
-| [`notebook.test.ts`](notebook.test.ts) | 合并、重放去重、invalidate 时机、滚动门控、traceback XSS、被省略后重新出现的流式 `<pre>` 完整重绘、已完成的记录按原文完整显示、阅读时保持已绘制的列表（滚动其他面板不算）、未变化时复用投影与记录对象、kernel 读取按会话隔离并在 invalidate 后重读、Notebook 隐藏时不读取 kernel、REPL 提交与 fork 请求同一时间各只有一个、复制只在确认写入后才报成功。 已构建的导出按钮在切换语言后会重新标注。 |
+| [`notebook.test.ts`](notebook.test.ts) | 合并、重放去重、invalidate 时机、滚动门控、traceback XSS、被省略后重新出现的流式 `<pre>` 完整重绘、已完成的记录按原文完整显示、阅读时保持已绘制的列表（滚动其他面板不算）、未变化时复用投影与记录对象、kernel 读取按会话隔离并在 invalidate 后重读、Notebook 隐藏时不读取 kernel、REPL 提交与 fork 请求同一时间各只有一个、复制只在确认写入后才报成功。 已构建的导出按钮在切换语言后会重新标注。 因没有检查点而被拒绝的分支显示原因，而不是“失败”（R1-UIA-12）。 |

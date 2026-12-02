@@ -30,7 +30,7 @@ import { S } from "../timeline/s";
 import { currentId } from "../../stores/session";
 import { running, stepEls, stream as liveStream } from "../../stores/stream";
 import { onSessionEvent } from "../ws/connect";
-import { approvalPendingFor, questionPendingFor } from "./approval";
+import { approvalPendingFor, pendingApprovalCard, pendingQuestionCard, questionPendingFor } from "./approval";
 import { el, messagesHost } from "./dom";
 import { isProgressLine } from "./progress";
 import { down } from "./scroll";
@@ -107,13 +107,59 @@ type StepHandle = { card?: Node; step?: { status?: unknown; kind?: unknown } };
  * rather than waiting on a tool (G-59), else "tool"; null when none runs.
  */
 function stepRunning(): "tool" | "reviewing" | null {
-  const wrap = (liveStream.value as { wrap?: HTMLElement } | null)?.wrap;
-  if (!wrap) return null;
-  const busy = Object.values((stepEls.value || {}) as Record<string, StepHandle | undefined>).filter(
-    (handle) => !!handle && !!handle.card && handle.step?.status === "running" && wrap.contains(handle.card),
-  );
+  const busy = runningSteps();
   if (!busy.length) return null;
   return busy.some((handle) => handle?.step?.kind === "review") ? "reviewing" : "tool";
+}
+
+function liveWrap(): HTMLElement | null {
+  return (liveStream.value as { wrap?: HTMLElement } | null)?.wrap || null;
+}
+
+/** The steps running inside the live turn. */
+function runningSteps(): StepHandle[] {
+  const wrap = liveWrap();
+  if (!wrap) return [];
+  return Object.values((stepEls.value || {}) as Record<string, StepHandle | undefined>).filter(
+    (handle): handle is StepHandle =>
+      !!handle && !!handle.card && handle.step?.status === "running" && wrap.contains(handle.card),
+  );
+}
+
+/** A positive time (ms) stamped on a card, else 0. */
+function stamped(node: Node | null | undefined, key: "ts" | "startedAt"): number {
+  const value = Number((node as HTMLElement | null | undefined)?.dataset?.[key]);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * R1-UIA-8: when the wait on screen began, by its own record, or 0: the open
+ * question's time (its event's `created_at`), the open approval's (a reopen
+ * draws it from the stored request), the running cell's start, the running
+ * step's (a reopen draws it from the stored step). A reload draws these
+ * again, so the row counts on instead of starting at "1 s".
+ */
+function recordedPhaseStart(phase: TurnPhase): number {
+  if (phase === "approval") return stamped(pendingApprovalCard(), "ts");
+  if (phase === "question") return stamped(pendingQuestionCard(), "ts");
+  let times: number[] = [];
+  if (phase === "tool" || phase === "reviewing") times = runningSteps().map((handle) => stamped(handle.card, "ts"));
+  else if (phase === "running") {
+    const wrap = liveWrap();
+    const cards = wrap && typeof wrap.querySelectorAll === "function" ? Array.from(wrap.querySelectorAll(".activity")) : [];
+    times = (cards as HTMLElement[])
+      .filter((card) => card.dataset && card.dataset.state === "running")
+      .map((card) => stamped(card, "startedAt"));
+  }
+  times = times.filter(Boolean);
+  // The steps: the first still running; the cells: the latest one started.
+  return !times.length ? 0 : phase === "running" ? Math.max(...times) : Math.min(...times);
+}
+
+/** When the phase began: its recorded start, when earlier than when this page first saw it. */
+function phaseSince(phase: TurnPhase, now: number): number {
+  const recorded = recordedPhaseStart(phase);
+  return recorded > 0 && recorded <= now ? Math.min(since, recorded) : since;
 }
 
 /** The phase the screen's own state implies, and the cell lines drafted so far. */
@@ -465,7 +511,7 @@ export function syncTurnStatus(now: number = Date.now()): void {
   }
   if (detail) {
     const lines = state.lines === 1 ? "line" : "lines";
-    const from = model ? modelPhaseSince(now) : since;
+    const from = model ? modelPhaseSince(now) : phaseSince(state.phase, now);
     const parts = [state.lines ? copy(lines, state.lines) : "", elapsedText(now - from)];
     detail.textContent = parts.filter(Boolean).join(" · ");
   }

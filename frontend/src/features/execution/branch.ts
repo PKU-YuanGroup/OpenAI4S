@@ -13,10 +13,11 @@
 import { currentId } from "../../stores/session";
 import { branchState, workbenchErrors } from "../../stores/timeline";
 import { isReady } from "../../compat/stub";
-import { LANG, t } from "../../i18n/runtime";
+import { LANG } from "../../i18n/runtime";
 import { askConfirm } from "../chrome/dialog";
 import { historyT } from "../messages/copy";
 import { publicText } from "../scrub/scrub";
+import { timelineT } from "../timeline/copy";
 import { api, ApiError } from "./api";
 import { branchT } from "./copy";
 import {
@@ -31,14 +32,21 @@ function hint(msg: string, err?: boolean): void {
   if (isReady(fn)) (fn as (m: string, e?: boolean) => void)(msg, err);
 }
 
-/** Write the honest server sentence onto the Timeline branch-error banner. */
+/**
+ * Write the honest server sentence onto the Timeline branch-error banner.
+ * R1-UIA-12: the 409 for a point with no cursor checkpoint is refused by
+ * design; the status line says why in the UI language, not "failed: <the
+ * server's English>". The banner keeps the server's sentence and says the
+ * same (`timeline/island.ts`).
+ */
 export function applyForkPresentation(presentation: ForkPresentation): void {
   // A new object, so a subscriber to workbenchErrors sees the banner change.
   workbenchErrors.value = {
     ...(workbenchErrors.value || {}),
     branchAction: forkErrorDisplay(presentation),
   };
-  hint(t("branch.actionFailed", forkErrorDisplay(presentation)), true);
+  if (presentation.noCheckpoint) hint(branchT("branch.noCheckpoint"), false);
+  else hint(timelineT("branch.actionFailed", forkErrorDisplay(presentation)), true);
 }
 
 export async function forkFromCell(frameId: string, cellId: string): Promise<ForkPresentation | null> {

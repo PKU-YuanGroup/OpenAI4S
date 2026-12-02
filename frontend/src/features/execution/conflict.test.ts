@@ -10,6 +10,7 @@ vi.mock("../chrome/dialog", () => ({
   askText: async () => null,
   showNotice: async () => undefined,
 }));
+import { setLang } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { branchState, workbenchErrors } from "../../stores/timeline";
 import { historyT } from "../messages/copy";
@@ -18,6 +19,7 @@ import {
   applyForkPresentation,
   branchDisplayName,
   checkpointLabel,
+  forkFromCell,
   forkFromMessage,
   kernelGapText,
   kernelOutcome,
@@ -528,5 +530,47 @@ describe("recovery and checkpoint words", () => {
     expect(checkpointLabel({ reason: "cursor_message_before", created_at: at })).toBe(
       branchT("branch.cp.beforeMessage", new Date(at).toLocaleTimeString("en-US", { hour12: false })),
     );
+  });
+});
+
+describe("a fork refused for want of a checkpoint says why (R1-UIA-12)", () => {
+  const hints: Array<[string, unknown]> = [];
+  afterEach(async () => {
+    hints.length = 0;
+    vi.unstubAllGlobals();
+    setExecutionFetch(null);
+    currentId.value = null;
+    workbenchErrors.value = Object.create(null);
+    await setLang("en");
+  });
+  function refuse(status: number, body: Record<string, unknown>): void {
+    vi.stubGlobal("hint", (message: string, error?: boolean) => hints.push([message, error]));
+    vi.stubGlobal("document", { querySelectorAll: () => [], documentElement: { lang: "", setAttribute: () => {} } });
+    setExecutionFetch(async () => new Response(JSON.stringify(body), { status }));
+  }
+
+  it("the 409 explains, in the UI language, with no 'failed'; the stored state keeps the server's sentence", async () => {
+    // The body the daemon answers a fork from a cell with no cursor checkpoint.
+    refuse(409, { error: FORK_NO_CHECKPOINT_MESSAGE, code: "conflict", status: 409, request_id: "r1" });
+    await setLang("zh");
+    currentId.value = "frame-1";
+    await forkFromCell("frame-1", "c-7");
+    expect(hints).toEqual([[branchT("branch.noCheckpoint"), false]]);
+    expect(hints[0]![0]).not.toMatch(/失败|failed|cursor/);
+    expect(workbenchErrors.value.branchAction).toBe(FORK_NO_CHECKPOINT_MESSAGE);
+    hints.length = 0;
+    await setLang("en");
+    await forkFromCell("frame-1", "c-7");
+    expect(hints[0]![0]).toBe(branchT("branch.noCheckpoint"));
+    expect(hints[0]![0]).not.toMatch(/failed|cursor/i);
+  });
+
+  it("any other refusal still says the action failed, in one language", async () => {
+    refuse(404, { error: "checkpoint not found", code: "not_found", status: 404 });
+    await setLang("zh");
+    currentId.value = "frame-1";
+    await forkFromCell("frame-1", "c-7");
+    // It read "Branch 操作失败：…" (the generated dictionary's half-English string).
+    expect(hints).toEqual([["分支操作失败：checkpoint not found", true]]);
   });
 });

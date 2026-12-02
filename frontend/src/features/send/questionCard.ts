@@ -407,6 +407,8 @@ export function renderQuestionRequest(m: Record<string, unknown>): void {
   if (existing && existing.isConnected) return;
   const wrap = el("div", "q-wrap");
   wrap.dataset.questionId = questionId;
+  // R1-UIA-8: when it was asked (a reconnect replays the same event), so the status row counts from then.
+  if (Number(m.created_at) > 0) wrap.dataset.ts = String(Number(m.created_at));
   wrap.appendChild(
     questionForm(
       questions,

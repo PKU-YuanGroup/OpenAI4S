@@ -86,6 +86,7 @@ import { openCustomize } from "../customize";
 import { iconSvg } from "../icons/paths";
 import type { KernelEnvRow, KernelStatus, NotebookCell, NotebookOutputArtifact, ScrollBox } from "./types";
 import { nbLabelT, nbT } from "./copy";
+import { cellHeadLabel } from "./backgroundJob";
 import { ReplHistory, caretOnFirstLine, caretOnLastLine, indent, type EditorState } from "./editor";
 import { envLanguage, envSelectable, envSourceLabel } from "./envmenu";
 import { managedRProvides } from "./managedR";
@@ -607,13 +608,12 @@ function CellShell({
 function CellCode({ cell, live }: { cell: NotebookCell; live: boolean }) {
   const rec = live ? cellOutput(nbCellKey(cell)) : null;
   const k = cell.kernel_id || "python";
-  const idx = cell.cell_index != null ? cell.cell_index : "…";
   return (
     <CodeBlock
       cacheKey={nbCellKey(cell)}
       source={rec ? rec.source.value : cell.source || ""}
       lang={cell.language || k}
-      langLabel={kernelLabel(cell.language || k) + " [" + idx + "]"}
+      langLabel={cellHeadLabel(cell)}
       status={rec ? rec.status.value || "running" : cell.status || "ok"}
       env={cell.environment || cell.env}
     />
@@ -1407,7 +1407,6 @@ export function cellNode(e: NotebookCell): HTMLElement {
   c.setAttribute("data-kernel", k);
   c.setAttribute("data-producing-cell", e.producing_cell_id || "");
   const st = e.status || (e.live ? "running" : "ok");
-  const idx = e.cell_index != null ? e.cell_index : "…";
   const cellState = notebookCellState(e);
   // M-54: a cell whose results hold carries no badge.
   if (cellState.key !== "current") {
@@ -1420,7 +1419,7 @@ export function cellNode(e: NotebookCell): HTMLElement {
   const wrap = el("div", "os-code");
   const head = el("div", "oc-head");
   const lg = el("span", "oc-lang");
-  lg.appendChild(el("span", null, kernelLabel(e.language || k) + " [" + idx + "]"));
+  lg.appendChild(el("span", null, cellHeadLabel(e)));
   head.appendChild(lg);
   // G-55: the Cell's own title (the model's description), unless the code
   // below already opens with it as a comment.

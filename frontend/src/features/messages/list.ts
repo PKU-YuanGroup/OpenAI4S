@@ -26,6 +26,7 @@ import {
   setMessageForkRefresh,
   type ForkResult,
 } from "../execution/branch";
+import { branchT } from "../execution/copy";
 import { scheduleWorkbenchRefresh } from "../notebook/kernel";
 import { paintIcon } from "../icons/paths";
 import { renderMd } from "../md/render";
@@ -374,9 +375,10 @@ function settleForkButton(
   }
   if (busyHintOwner === owner) busyHintOwner = "";
   if (result && result.ok === false && result.presentation.noCheckpoint) {
-    const reason = result.presentation.message || historyT("history.forkMessage.failed");
-    button.textContent = reason;
-    button.title = reason;
+    // R1-UIA-12: said in the UI language; the server's English stays on the
+    // Timeline's stored branch error, not on the button.
+    button.textContent = branchT("branch.noCheckpointShort");
+    button.title = branchT("branch.noCheckpoint");
     button.removeAttribute("aria-busy");
     return;
   }
@@ -795,8 +797,12 @@ export function historyTurns(): HistoryTurns {
     // the turn it lands in, and not part of how long that turn took.
     const ended = m.role !== "user" ? backgroundExecRecord(m.background_exec) : null;
     if (ended) {
-      flush();
-      (group ? group.wrap : target).appendChild(backgroundNoteRow(ended));
+      // R1-UIA-9: with a prose block of its own after it, as live places it,
+      // so the words the model wrote after the job ended read below the note.
+      if (group) {
+        flush();
+        placeCardInTurn(group, backgroundNoteRow(ended));
+      } else target.appendChild(backgroundNoteRow(ended));
       return;
     }
     // H-79: a continued session's link back is a note, not an answer.

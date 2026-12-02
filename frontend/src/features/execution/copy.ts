@@ -180,6 +180,10 @@ const BRANCH: CopyTable = {
     "branch.cp.beforeMessage": "提问前 · {0}",
     "branch.cp.cell": "单元运行后 · {0}",
     "branch.cp.other": "{0} · {1}",
+    // R1-UIA-12: the daemon's 409 for a fork from a point with no cursor checkpoint.
+    "branch.noCheckpoint":
+      "没有创建分支：这一点没有自己的检查点，无法重建会话当时的状态。可以改从行动时间线里的检查点创建分支。",
+    "branch.noCheckpointShort": "这里没有检查点，无法分支",
     "recovery.what.restore": "重启内核，并按检查点重新运行可以安全重放的单元。",
     "recovery.what.retry": "再试一次上次没有完成的恢复。",
     "recovery.what.restart_fresh": "启动一个空的新内核：变量清空，对话、Notebook 和文件保留。",
@@ -213,6 +217,9 @@ const BRANCH: CopyTable = {
     "branch.cp.beforeMessage": "Just before a question · {0}",
     "branch.cp.cell": "After a cell ran · {0}",
     "branch.cp.other": "{0} · {1}",
+    "branch.noCheckpoint":
+      "No branch was made: this point has no checkpoint of its own, so the session's state there cannot be rebuilt. Branch from a checkpoint in the Action Timeline instead.",
+    "branch.noCheckpointShort": "No checkpoint here to branch from",
     "recovery.what.restore": "Restarts the kernel and re-runs the cells the checkpoint marks safe to replay.",
     "recovery.what.retry": "Tries the last unfinished recovery again.",
     "recovery.what.restart_fresh": "Starts an empty kernel: variables are cleared; the conversation, Notebook and files are kept.",
