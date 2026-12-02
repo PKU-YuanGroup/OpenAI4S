@@ -554,16 +554,53 @@ def _session_of(frame_id: str | None) -> tuple[str, str | None]:
     return root, (str(project) if project else None)
 
 
+#: The tool whose saved allow rules are network grants.
+_NETWORK_TOOL = "request_network_access"
+
+
+def _named_by_rule(store: Any, root: str, project: str | None) -> frozenset[str]:
+    """The patterns of this session's allow rules for ``request_network_access``.
+
+    R2-13: only a rule written for this tool with a host as its pattern -- what
+    the approval card saves -- is a grant in itself; `_approved_by_rule` asks
+    whether a host *is* one of these patterns, which a glob never is. A
+    wildcard rule ("every tool", "every network request", ``*.example.org``)
+    answers the *request* without a card, as it always did, and what that
+    request puts in effect is a grant bound to the asking session. Read live,
+    such a rule opened every host it matches to the session's tools and to
+    whatever runs in its kernel, with no request made and nothing recorded.
+    """
+
+    named: set[str] = set()
+    for scope, scope_id in (
+        ("global", ""),
+        ("project", project or "default"),
+        ("conversation", root),
+    ):
+        for rule in store.get_permission_rules(scope=scope, scope_id=scope_id):
+            if rule.get("tool") == _NETWORK_TOOL and rule.get("decision") == "allow":
+                named.add(str(rule.get("pattern") or ""))
+    return frozenset(named)
+
+
 def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
-    """Whether a saved allow rule for ``request_network_access`` covers ``host``.
+    """Whether a saved allow rule for ``request_network_access`` names ``host``.
 
     Read the way the card's own gate reads it (any matching deny vetoes), for
     the host and, like a grant, each parent name below the top label, except
-    an exact built-in entry, which never extends to its children.
+    an exact built-in entry, which never extends to its children. The gate
+    must answer ``allow`` *and* a rule must name the host (R2-13,
+    :func:`_named_by_rule`): a wildcard rule alone opens nothing here.
     """
 
     store = settings_store()
     if store is None or not root or not host:
+        return False
+    try:
+        named = _named_by_rule(store, root, project)
+    except Exception:  # noqa: BLE001 - an unreadable rule grants nothing
+        return False
+    if not named:
         return False
     import ipaddress
 
@@ -590,9 +627,16 @@ def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
             return False
         if decision == "deny":
             return False
-        if decision == "allow":
+        if decision == "allow" and candidate in named:
             return True
     return False
+
+
+def _granted_to(root: str) -> frozenset[str]:
+    """The runtime grants that answer the session rooted at ``root``."""
+
+    with _LOCK:
+        return frozenset(_RUNTIME_GRANTS | _SESSION_GRANTS.get(root, set()))
 
 
 def granted_domains(*, frame_id: str | None = None) -> frozenset[str]:
@@ -603,18 +647,14 @@ def granted_domains(*, frame_id: str | None = None) -> frozenset[str]:
     not listed here; :func:`domain_in_allowlist` reads it.
     """
     root, _project = _session_of(_current_frame() if frame_id is None else frame_id)
-    with _LOCK:
-        return frozenset(_RUNTIME_GRANTS | _SESSION_GRANTS.get(root, set()))
+    return _granted_to(root)
 
 
 def address_granted(host: str, *, frame_id: str | None = None) -> bool:
     """An IP literal granted exactly, at runtime or by a saved rule, for this session."""
 
-    frame = _current_frame() if frame_id is None else frame_id
-    if host in granted_domains(frame_id=frame):
-        return True
-    root, project = _session_of(frame)
-    return _approved_by_rule(host, root, project)
+    root, project = _session_of(_current_frame() if frame_id is None else frame_id)
+    return host in _granted_to(root) or _approved_by_rule(host, root, project)
 
 
 def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> bool:
@@ -637,12 +677,12 @@ def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> boo
     exact = exact_builtin_domains()
     if host in exact:
         return True
-    frame = _current_frame() if frame_id is None else frame_id
-    runtime = granted_domains(frame_id=frame)
-    allowed = (builtin_domains() - exact) | (runtime - exact)
-    if any(_host_matches(host, item) for item in allowed):
+    # The catalog answers first: a built-in host reads no session (R2-13).
+    if any(_host_matches(host, item) for item in builtin_domains() - exact):
         return True
-    root, project = _session_of(frame)
+    root, project = _session_of(_current_frame() if frame_id is None else frame_id)
+    if any(_host_matches(host, item) for item in _granted_to(root) - exact):
+        return True
     return _approved_by_rule(host, root, project)
 
 

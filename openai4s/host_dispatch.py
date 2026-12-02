@@ -3961,11 +3961,17 @@ class HostDispatcher:
                 "root_frame_id": root or self.frame_id,
             },
         )
+        granted = set(egress.granted_domains())
+        if egress.domain_in_allowlist(domain):
+            # R2-13: a saved rule naming the host is the grant itself
+            # (R1-NET-13) and adds no runtime grant; the answer still names
+            # the host, so the model does not read it as refused.
+            granted.add(domain)
         return {
             "ok": True,
             "domain": domain,
             "mode": egress.egress_mode(),
-            "granted": sorted(egress.granted_domains()),
+            "granted": sorted(granted),
         }
 
     def _m_todo_write(self, spec: dict) -> dict:

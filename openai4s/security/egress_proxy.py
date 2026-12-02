@@ -431,7 +431,9 @@ def _embedded_ipv4(
     return addr
 
 
-def address_is_public(address: str, host: str = "") -> bool:
+def address_is_public(
+    address: str, host: str = "", *, frame_id: str | None = None
+) -> bool:
     """Whether a resolved address may be dialled for ``host``.
 
     Refuses everything that is not globally routable: loopback, RFC 1918,
@@ -457,14 +459,14 @@ def address_is_public(address: str, host: str = "") -> bool:
             if (
                 isinstance(candidate, ipaddress.IPv4Address)
                 and candidate in _FAKE_IP_NETWORK
-                and _fake_ip_allowed(host)
+                and _fake_ip_allowed(host, frame_id)
             ):
                 continue
             return False
     return True
 
 
-def _fake_ip_allowed(host: str) -> bool:
+def _fake_ip_allowed(host: str, frame_id: str | None = None) -> bool:
     enabled = os.environ.get("OPENAI4S_ALLOW_FAKE_IP_DNS", "").strip().lower() in {
         "1",
         "true",
@@ -475,7 +477,9 @@ def _fake_ip_allowed(host: str) -> bool:
         return False
     from openai4s import egress
 
-    return egress.domain_in_allowlist(host)
+    # R2-13: the session being served, as `_host_on_allowlist` reads it; a
+    # proxy thread binds no session of its own.
+    return egress.domain_in_allowlist(host, frame_id=frame_id or "")
 
 
 def _network_disabled() -> bool:
@@ -581,7 +585,11 @@ def default_connector(address: tuple[str, int], timeout: float) -> socket.socket
 
 
 def resolve_decision(
-    decision: Decision, port: int, resolver: Resolver = default_resolver
+    decision: Decision,
+    port: int,
+    resolver: Resolver = default_resolver,
+    *,
+    frame_id: str | None = None,
 ) -> Decision:
     """Resolve an allowed host once and vet every answer."""
 
@@ -597,7 +605,9 @@ def resolve_decision(
             return Decision(False, "unresolvable", host)
     if not answers:
         return Decision(False, "unresolvable", host)
-    if not all(address_is_public(address, host) for address in answers):
+    if not all(
+        address_is_public(address, host, frame_id=frame_id) for address in answers
+    ):
         return Decision(False, "private_address", host)
     return Decision(True, "allowed", host, tuple(answers))
 
@@ -982,7 +992,12 @@ class EgressProxy:
             if decision.code == "not_allowlisted":
                 decision = self._ask(client, lease, context, decision, port)
             approved = decision.code == "approved"
-            decision = resolve_decision(decision, port, self.resolver)
+            decision = resolve_decision(
+                decision,
+                port,
+                self.resolver,
+                frame_id=context.frame_id if context else None,
+            )
             if decision.allowed:
                 upstream = self._dial(decision, port)
                 if upstream is None:
