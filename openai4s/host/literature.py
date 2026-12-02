@@ -21,6 +21,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+import urllib.error
 import urllib.parse
 from typing import Any, Callable
 
@@ -400,18 +401,37 @@ def citation_line(row: dict) -> str:
     )
 
 
-def _json(fetch: Fetch, url: str, timeout: float) -> tuple[Any, str | None]:
+def _failed_status(failure: Any) -> int | None:
+    """The HTTP status a failed request reports in its own fields (R1-LIT-23).
+
+    urllib's ``HTTPError.code`` (what the Host fetch raises), ``requests``'
+    ``response.status_code``, or a fetch answer's ``status``. Never read from
+    the message, which may carry a URL (a DOI with "404" in it) or a port.
+    """
+
+    if isinstance(failure, urllib.error.HTTPError):
+        value: Any = failure.code
+    elif isinstance(failure, dict):
+        value = failure.get("status")
+    else:
+        value = getattr(getattr(failure, "response", None), "status_code", None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _json(fetch: Fetch, url: str, timeout: float) -> tuple[Any, str | None, int | None]:
+    """(document, why it could not be read, the HTTP status of that failure)."""
+
     try:
         result = fetch(url, fmt="json", timeout=timeout, max_chars=2_000_000)
     except Exception as error:  # noqa: BLE001 - one request's failure is data
-        return None, f"{type(error).__name__}: {error}"
+        return None, f"{type(error).__name__}: {error}", _failed_status(error)
     if not isinstance(result, dict):
-        return None, "no answer"
+        return None, "no answer", None
     if result.get("error"):
-        return None, str(result["error"])
+        return None, str(result["error"]), _failed_status(result)
     if "json" in result:
-        return result["json"], None
-    return None, str(result.get("json_error") or "the answer was not JSON")
+        return result["json"], None, None
+    return None, str(result.get("json_error") or "the answer was not JSON"), None
 
 
 def _crossref_batch(
@@ -421,7 +441,7 @@ def _crossref_batch(
 
     filters = ",".join(f"doi:{urllib.parse.quote(d, safe='/')}" for d in dois)
     url = f"{CROSSREF_WORKS}?filter={filters}&rows={len(dois)}&select={_SELECT}"
-    document, error = _json(fetch, url, timeout)
+    document, error, _status = _json(fetch, url, timeout)
     if error is not None:
         return {}, error
     items = (
@@ -443,9 +463,10 @@ def _crossref_single(
 ) -> tuple[dict | None, str | None]:
     """One DOI the filter syntax cannot carry (it holds a comma)."""
 
-    document, error = _json(fetch, f"{CROSSREF_WORKS}/{quote_doi(doi)}", timeout)
+    url = f"{CROSSREF_WORKS}/{quote_doi(doi)}"
+    document, error, status = _json(fetch, url, timeout)
     if error is not None:
-        return None, None if "404" in error else error
+        return None, None if status == 404 else error
     message = document.get("message") if isinstance(document, dict) else None
     return (message if isinstance(message, dict) else None), None
 
@@ -458,9 +479,9 @@ def _datacite_record(
     ``(None, None)`` when DataCite does not hold the DOI (HTTP 404).
     """
 
-    document, error = _json(fetch, DATACITE_DOIS + quote_doi(doi), timeout)
+    document, error, status = _json(fetch, DATACITE_DOIS + quote_doi(doi), timeout)
     if error is not None:
-        return None, None if "404" in error else error
+        return None, None if status == 404 else error
     data = document.get("data") if isinstance(document, dict) else None
     record = data.get("attributes") if isinstance(data, dict) else None
     if not isinstance(record, dict) or (

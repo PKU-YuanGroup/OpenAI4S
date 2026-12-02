@@ -20,7 +20,12 @@ from openai4s import egress
 from openai4s.host.literature import verify_dois
 from openai4s.skills_loader.loader import SkillLoader
 from openai4s.tools.literature import VerifyDoisTool
-from tests.literature_recorded import CROSSREF_BATCH, DATACITE_ZENODO, DOI_ORG_HEAD
+from tests.literature_recorded import (
+    CROSSREF_BATCH,
+    DATACITE_ZENODO,
+    DOI_ORG_HEAD,
+    not_found,
+)
 
 pytestmark = pytest.mark.stubbed_backend
 
@@ -48,7 +53,7 @@ class _Recorded:
                 return {"error": "HTTP Error 503: Service Unavailable"}
             if url == "https://api.datacite.org/dois/" + _ZENODO:
                 return {"url": url, "json": copy.deepcopy(DATACITE_ZENODO)}
-            return {"error": "HTTP Error 404: Not Found"}
+            raise not_found(url)  # R1-LIT-23: as the Host fetch raises it
         raise AssertionError(f"unexpected request {url}")
 
 

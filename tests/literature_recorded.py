@@ -5,6 +5,19 @@ metadata only (Crossref metadata is CC0); abstracts are cut to a stub. Tests
 serve these through a fake fetch so they run offline (``stubbed_backend``).
 """
 
+import urllib.error
+
+
+def not_found(url: str) -> urllib.error.HTTPError:
+    """What the Host fetch raises for an HTTP 404 (DataCite, Crossref by DOI).
+
+    Found against a loopback server (R1-LIT-23): urllib's ``HTTPError`` with
+    ``code`` 404, whose text reads "HTTP Error 404: Not Found".
+    """
+
+    return urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+
+
 #: GET https://api.crossref.org/works/10.1016/S0140-6736(97)11096-0
 CROSSREF_WORK = {
     "status": "ok",
