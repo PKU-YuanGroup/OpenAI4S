@@ -221,6 +221,15 @@ def topic_tokens(text: Any) -> frozenset[str]:
 #: The letter run and the digit run of a word such as "deseq2" or "hg38".
 _PARTS = re.compile(r"[^\W\d_]+|\d+", re.UNICODE)
 
+#: R1-MEM-24: Chinese characters that join a sentence without saying what it
+#: is about. A query character or pair made only of these is not a topic
+#: ("的", "这个", "可以"); a pair with one content character still is ("统一",
+#: "内参", "过滤"). Not 地 / 应 / 行, which start 本地, 应用 and 行为.
+_CJK_STOPWORDS = frozenset(
+    "的得了着过是为在于里内中用使以采进做和与及或跟同也都就才把被将让给对向从到"
+    "这那此该本其之个些一共总有所要需会能可吗呢吧啊我你他她它们"
+)
+
 
 def search_tokens(text: Any, *, stored: bool = False) -> frozenset[str]:
     """The words a memory search compares, case folded (R1-MEM-13).
@@ -235,10 +244,15 @@ def search_tokens(text: Any, *, stored: bool = False) -> frozenset[str]:
 
     folded = str(text or "").casefold()
     tokens: set[str] = set()
+    cjk: set[str] = set()
     for run in _CJK.findall(folded):
         if len(run) == 1 or stored:
-            tokens.update(run)
-        tokens.update(run[index : index + 2] for index in range(len(run) - 1))
+            cjk.update(run)
+        cjk.update(run[index : index + 2] for index in range(len(run) - 1))
+    if not stored:
+        # R1-MEM-24: a query of function words alone finds nothing.
+        cjk = {token for token in cjk if not set(token) <= _CJK_STOPWORDS}
+    tokens.update(cjk)
     for word in _WORD.findall(_CJK.sub(" ", folded)):
         if word in _STOPWORDS:
             continue
