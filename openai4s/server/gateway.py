@@ -337,7 +337,7 @@ from openai4s.server.skill_sidecars import GenerationSidecarRecorder
 from openai4s.server.skill_suggestion import decide as decide_skill_suggestion
 from openai4s.server.skill_suggestion import stored as _skill_suggestion_stored
 from openai4s.server.skills import SKILL_FAILURE_STATUS, SkillCustomizationService
-from openai4s.server.titles import SessionTitleService
+from openai4s.server.titles import SessionTitleService, heuristic_title
 from openai4s.server.trusted_capture import (
     TRUSTED_CAPTURE_BUSY,
     TrustedCaptureCoordinator,
@@ -11817,7 +11817,12 @@ class SessionRunner:
             # Nor is a `@project:<path>` token: the title is what was asked.
             title_text = artifact_refs.title_text(title_text)
             if not (composed or frame.get("name") or frame.get("task_summary")):
-                title_placeholder = re.sub(r"\s+", " ", title_text).strip()[:80]
+                # H-34: a rule-made title at once (the first sentence, cut
+                # cleanly); the model title replaces it when it arrives.
+                title_placeholder = (
+                    heuristic_title(title_text)
+                    or re.sub(r"\s+", " ", title_text).strip()[:80]
+                )
                 self.store.update_frame(root_frame_id, task_summary=title_placeholder)
             # Written with the row, so neither can outlive it: the files it was
             # sent with (M-10) and the saved memories this turn's system prompt

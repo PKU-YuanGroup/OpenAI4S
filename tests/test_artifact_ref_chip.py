@@ -468,7 +468,12 @@ def test_a_structured_mention_reaches_the_model_and_stays_out_of_the_words(
     assert user["content"] == typed
     refs = json.loads(user["metadata"] or "{}")["artifact_refs"]
     assert [r["version_id"] for r in refs] == [pinned["version_id"]]
-    assert (store.get_frame(frame_id) or {}).get("task_summary") == typed
+    # H-34: the instant title is the rule-made one, from the words typed.
+    from openai4s.server.titles import heuristic_title
+
+    assert (store.get_frame(frame_id) or {}).get("task_summary") == (
+        heuristic_title(typed)
+    )
     assert titles and "#v-" not in titles[0][1]
 
     seen = _user_turn(prompts)
@@ -493,9 +498,10 @@ def test_a_text_form_message_still_pins_but_its_title_drops_the_hash(
 
     user = [m for m in store.list_messages(frame_id) if m["role"] == "user"][0]
     assert user["content"] == sent
+    # H-34: the instant title is the rule-made one (first sentence, no "?").
     assert (store.get_frame(frame_id) or {}).get(
         "task_summary"
-    ) == "@counts.csv how many rows?"
+    ) == "@counts.csv how many rows"
     assert "#v-" not in titles[0][1]
     assert "A,1" in _user_turn(prompts)
 
