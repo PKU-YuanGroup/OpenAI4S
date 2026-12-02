@@ -14,7 +14,7 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`artifacts.css`](artifacts.css) | Files 工具条 / 过滤 / Load more / 过期 version 横幅；序列查看器每 60 个残基一行的编号排版（位置列不可选中）；高亮源码文件在页面底色上的词法颜色（亮色与暗色，M-62）。 |
 | [`audio.ts`](audio.ts) | H-100：音频播放器。`.wav`/`.mp3`/`.ogg`/`.flac`/`.m4a` 等产物（服务端 `audio` renderer）用浏览器自带的 `<audio controls preload="metadata">` 打开，源是确切版本的同源字节 URL，工作台 CSP 本来就允许（`media-src` 回落到 `default-src 'self'`；不需要也不新增 `blob:`/`data:` 来源）；浏览器解不了码时只提示一次（`role="alert"`）并保留下载；关闭或替换视图时经该视图的读取信号停止加载。`AUDIO_EXT` 与兼容描述符共用。 |
 | [`audio.css`](audio.css) | 音频播放器布局：整宽的原生控件，下方是下载与“无法播放”提示。 |
-| [`audio.h100.test.ts`](audio.h100.test.ts) | H-100：`audio` 描述符在同源确切版本 URL（从不是 `blob:`）上画出一个原生播放器，带下载、没有“只能下载”卡；类型名已翻译；解码错误只提示一次；关闭视图会清空源；兼容描述符按文件名或 `audio/*` 类型选中播放器。 |
+| [`audio.h100.test.ts`](audio.h100.test.ts) | H-100：`audio` 描述符在同源确切版本 URL（从不是 `blob:`）上画出一个原生播放器，带下载、没有“只能下载”卡；类型名已翻译；解码错误只提示一次；关闭视图会清空源；兼容描述符按文件名或 `audio/*` 类型选中播放器；`scientific_renderers.js` 里共用的描述符关口保留 `audio`。 |
 | [`boot.test.ts`](boot.test.ts) | DOM 挂载顺序及初始路由先于深链的回归覆盖。 |
 | [`boot.ts`](boot.ts) | `bootArtifacts` / `installArtifacts`。挂上 `parseTable` 与 `renderSheet`。 |
 | [`cache.test.ts`](cache.test.ts) | 版本缓存、dock 原位 mutate、过期 `loadArtifacts`。 |

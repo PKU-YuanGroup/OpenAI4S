@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetStoreFields } from "../../stores/signal-field";
 import { abortPreviewReads, beginPreviewRead } from "./api";
@@ -73,6 +74,15 @@ describe("audio viewer (H-100)", () => {
     abortPreviewReads(asElement(root));
     expect(player.src).toBe("");
     expect(player.loads).toBe(1);
+  });
+
+  it("keeps the server's audio renderer through the shared descriptor gate", () => {
+    // The live workbench passes every descriptor through this gate; an id it
+    // does not list becomes "download" ("No built-in preview").
+    const runtime = createRequire(import.meta.url)("../../../../openai4s/server/webui/scientific_renderers.js") as {
+      rendererIdFromDescriptor: (d: unknown, catalog: unknown[]) => string;
+    };
+    expect(runtime.rendererIdFromDescriptor(descriptor, [{ renderer_id: "audio" }, { renderer_id: "text" }])).toBe("audio");
   });
 
   it("picks the player when the catalog cannot be read", () => {

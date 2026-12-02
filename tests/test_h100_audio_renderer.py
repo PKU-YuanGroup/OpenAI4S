@@ -9,6 +9,8 @@ claims nothing beyond ``view``.
 from __future__ import annotations
 
 import mimetypes
+import re
+from pathlib import Path
 
 import pytest
 
@@ -48,3 +50,21 @@ def test_the_audio_renderer_claims_only_viewing():
     catalog = {item["renderer_id"]: item for item in RendererRegistry().catalog()}
     assert list(catalog["audio"]["capabilities"]) == ["view"]
     assert catalog["audio"]["sandboxed"] is True
+
+
+def test_the_workbench_accepts_every_renderer_the_server_names():
+    """The client turns any renderer id missing from its own list into
+    ``download``. ``audio`` was missing, so the live workbench showed "No
+    built-in preview" for a WAV the server had matched to the player."""
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "openai4s"
+        / "server"
+        / "webui"
+        / "scientific_renderers.js"
+    ).read_text(encoding="utf-8")
+    listed = re.search(r"LOCAL_RENDERER_IDS = new Set\(\[(.*?)\]\)", source, re.S)
+    assert listed, "LOCAL_RENDERER_IDS not found"
+    client = set(re.findall(r'"([^"]+)"', listed.group(1)))
+    server = {item["renderer_id"] for item in RendererRegistry().catalog()}
+    assert server - client == set()
