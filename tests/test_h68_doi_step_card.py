@@ -29,7 +29,9 @@ def test_every_row_of_the_card_names_its_doi_and_says_what_was_found():
     result, rows, summary = _card(
         [_WAKEFIELD, "10.1038/nature14539", _MADE_UP, "not a doi"]
     )
-    wakefield, nature, made_up, junk = rows
+    # R2-6: the card lists what needs a look first; the result keeps the
+    # order asked.
+    made_up, junk, wakefield, nature = rows
 
     assert nature["title"] == "Deep learning"
     assert nature["url"] == "https://doi.org/10.1038/nature14539"

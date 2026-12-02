@@ -1237,8 +1237,14 @@ def _step_end_view(
     r = result if isinstance(result, dict) else {}
     if kind == "search":
         raw = result if isinstance(result, list) else r.get("results")
+        shown = (raw or [])[:8]
+        if method == "verify_dois" and isinstance(raw, list):
+            # R2-6: the rows that need a look first, not the first eight.
+            from openai4s.host.literature import card_rows
+
+            shown = card_rows(raw)
         items = []
-        for x in (raw or [])[:8]:
+        for x in shown:
             if isinstance(x, dict):
                 items.append(
                     {
@@ -1254,7 +1260,9 @@ def _step_end_view(
         if src:
             parts.append({"key": "text", "text": str(src)})
         return (
-            {"results": items, "note": note, "source": src},
+            # R2-6: the note first. A reader of a bounded copy of this (the
+            # Reviewer) keeps it; after the rows it was the part cut off.
+            {"note": note, "source": src, "results": items},
             _plural(n, "result") + (f" · {src}" if src else ""),
             parts,
         )

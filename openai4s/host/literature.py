@@ -490,18 +490,30 @@ def _with_card_line(row: dict) -> dict:
         bits += [
             str(row[key]) for key in ("year", "journal", "first_author") if row.get(key)
         ]
-        status = str(row.get("retraction") or "")
-        if status not in ("", "none", "unknown"):
+        # R2-6: what was read is said either way. A clean row and one whose
+        # status was never read used to be the same line, and the Reviewer
+        # (which reads this card) could not tell a check from no check.
+        status = str(row.get("retraction") or "unknown")
+        if status == "unknown":
+            bits.append("retraction status not read")
+        elif status == "none":
+            bits.append("no retraction or correction on record")
+        else:
             bits.append(status.replace("_", " "))
         if row.get("published_doi"):
             bits.append(f"preprint, published as {row['published_doi']}")
         if row.get("citation") == "mismatch":
-            # R1-LIT-16: the DOI exists, but the reference names another work.
-            fields = ", ".join(
+            # R1-LIT-16: the DOI exists, but its record is not the reference.
+            # Said as what differs: a variant or translated title differs too.
+            fields = [
                 str(m.get("field") or "").replace("_", " ")
                 for m in row.get("citation_mismatch") or []
+            ]
+            listed = " and ".join(
+                part for part in (", ".join(fields[:-1]), "".join(fields[-1:])) if part
             )
-            bits[0] = f"MISMATCH: this DOI is another work's ({fields} differ)"
+            verb = "differs" if len(fields) == 1 else "differ"
+            bits[0] = f"MISMATCH with the reference ({listed} {verb})"
     elif registered is False:
         bits = ["not registered", doi]
     else:
@@ -667,7 +679,112 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
         summary["mismatched"] = sum(
             1 for r in results if r.get("citation") == "mismatch"
         )
+    summary["note"] = check_note(results)
     return summary
+
+
+def check_note(results: list[dict]) -> str:
+    """What a check covered and found, in a sentence or two (R2-6).
+
+    The step card shows at most ``CARD_ROWS`` rows and the Reviewer a bounded
+    copy of them; this carries the totals for every row: how many are
+    registered, for how many of those the retraction status was read, and
+    what it was. Nothing is said about retractions when none was read.
+    """
+
+    count = len(results)
+    registered = [r for r in results if r.get("registered") is True]
+    missing = sum(1 for r in results if r.get("registered") is False)
+    unverified = count - len(registered) - missing
+    text = (
+        f"{count} DOI{'' if count == 1 else 's'} checked: {len(registered)} "
+        f"registered, {missing} not registered"
+        + (f", {unverified} could not be checked" if unverified else "")
+        + "."
+    )
+    if registered:
+        read = [
+            r for r in registered if str(r.get("retraction") or "unknown") != "unknown"
+        ]
+        unread = "not Crossref records, or Crossref could not be read"
+        if not read:
+            text += (
+                " Retraction and correction status could not be read for any "
+                f"of them ({unread})."
+            )
+        else:
+            found = [
+                f"{n} {label}"
+                for label, statuses in (
+                    ("retracted or withdrawn", ("retracted", "withdrawn")),
+                    ("reinstated after a retraction", ("reinstated",)),
+                    (
+                        "corrected or under an expression of concern",
+                        ("expression_of_concern", "corrected"),
+                    ),
+                )
+                if (n := sum(1 for r in read if r.get("retraction") in statuses))
+            ]
+            text += (
+                f" Retraction and correction status read for {len(read)} of "
+                f"{len(registered)} registered"
+                + ("" if len(read) == len(registered) else f" (the rest are {unread})")
+                + ": "
+                + (
+                    "; ".join(found)
+                    or "none retracted, withdrawn, corrected or under an "
+                    "expression of concern"
+                )
+                + "."
+            )
+    mismatched = sum(1 for r in results if r.get("citation") == "mismatch")
+    if mismatched:
+        text += (
+            f" {mismatched} {'does' if mismatched == 1 else 'do'} not match "
+            "the reference given."
+        )
+    notices = sum(1 for r in results if r.get("notice_for"))
+    if notices:
+        text += (
+            f" {notices} {'is a notice' if notices == 1 else 'are notices'} "
+            "for another work, not the work itself."
+        )
+    return text
+
+
+#: The most rows the "Checking N DOIs" step card lists.
+CARD_ROWS = 20
+
+
+def _attention(row: dict) -> int:
+    """How soon a row belongs on the card: the lower, the sooner."""
+
+    if row.get("registered") is False:
+        return 0
+    if row.get("registered") is not True:
+        return 1
+    if row.get("citation") == "mismatch":
+        return 2
+    status = str(row.get("retraction") or "unknown")
+    if status in ("retracted", "withdrawn"):
+        return 3
+    if row.get("notice_for"):
+        return 4
+    if status == "unknown":
+        return 6
+    return 7 if status == "none" else 5
+
+
+def card_rows(results: list[Any]) -> list[dict]:
+    """The rows the step card lists: what needs a look first (R2-6).
+
+    The card listed the first eight DOIs asked, so in a list of twenty an
+    unregistered or retracted one further down was not on it. Rows keep
+    their order within a kind; at most ``CARD_ROWS``.
+    """
+
+    rows = [row for row in results if isinstance(row, dict)]
+    return sorted(rows, key=_attention)[:CARD_ROWS]
 
 
 def status_cell(row: dict) -> str:
@@ -699,7 +816,10 @@ def status_cell(row: dict) -> str:
 
 
 __all__ = [
+    "CARD_ROWS",
     "MAX_DOIS",
+    "card_rows",
+    "check_note",
     "normalize_doi",
     "notice_kind",
     "notice_line",

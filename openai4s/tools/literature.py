@@ -140,9 +140,9 @@ class VerifyDoisTool(Tool):
                 else ""
             )
             + (
-                f"; {mismatched} cited as another work: the DOI is registered "
-                "to a different title, first author or year (MISMATCH; see "
-                "the last column)"
+                f"; {mismatched} not matching the reference given: the DOI's "
+                "record has a different title, first author or year (MISMATCH; "
+                "see the last column)"
                 if mismatched
                 else ""
             )
@@ -178,7 +178,7 @@ class VerifyDoisTool(Tool):
             if published_line(row):
                 how += f" ({published_line(row)})"
             if row.get("citation") == "mismatch":
-                how += f" (MISMATCH, another work: {citation_line(row)})"
+                how += f" (MISMATCH with the reference: {citation_line(row)})"
             elif row.get("citation"):
                 how += f" (citation {row['citation']})"
             cells = [

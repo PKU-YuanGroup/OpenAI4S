@@ -146,7 +146,7 @@ def test_a_real_doi_on_another_paper_is_a_mismatch_with_the_record_title():
 
     table = VerifyDoisTool().render_observation(result)
     assert "| MISMATCH |" in table
-    assert "1 cited as another work" in table.splitlines()[0]
+    assert "1 not matching the reference given" in table.splitlines()[0]
 
 
 def test_a_matching_reference_and_its_tolerated_year():
@@ -176,7 +176,7 @@ def test_dois_alone_get_exactly_the_result_they_got_before():
     for row in plain["results"]:
         assert not {"citation", "citation_mismatch", "cited"} & set(row)
     table = VerifyDoisTool().render_observation(plain)
-    assert "MISMATCH" not in table and "cited as" not in table
+    assert "MISMATCH" not in table and "not matching the reference" not in table
 
 
 def test_a_cells_reference_reaches_the_host_through_the_dispatcher(

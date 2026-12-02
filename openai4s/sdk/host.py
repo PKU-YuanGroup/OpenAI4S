@@ -1381,7 +1381,9 @@ class _Host:
         to compare it with the record: its row gets ``citation``
         (``matches`` / ``mismatch`` / ``not compared``) and
         ``citation_mismatch`` ([{field, cited, record}], the record's values
-        to correct with); the result counts ``mismatched``.
+        to correct with); the result counts ``mismatched``. Its ``note`` says
+        in a sentence how many are registered, for how many of those the
+        retraction status was read, and what it was.
         """
         targets = [dois] if isinstance(dois, (str, dict)) else list(dois)
         return self._call("verify_dois", [{"dois": targets, "timeout": timeout}])
