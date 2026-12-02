@@ -642,9 +642,10 @@ SKILL_SUGGESTION_PREFIX = (
 #: literature Skill's suggestion carry this same line.
 LITERATURE_SOURCES_LINE = (
     "Papers: find them with `science_search` first (`openalex` for any field, "
-    "`pubmed` for biomedicine; one call returns up to 50 registered records "
-    "with DOIs), then filter; general `web_search` only fills gaps, and a DOI "
-    "comes from a record, never from memory."
+    "`pubmed` or `europepmc` for biomedicine, `biorxiv` / `medrxiv` for "
+    "preprints, `crossref` for a DOI's record; one call returns up to 50 "
+    "registered records with DOIs), then filter; general `web_search` only "
+    "fills gaps, and a DOI comes from a record, never from memory."
 )
 #: Skills whose suggestion carries LITERATURE_SOURCES_LINE.
 _LITERATURE_SKILLS = frozenset({"literature-review"})

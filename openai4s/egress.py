@@ -91,6 +91,10 @@ EGRESS_GROUPS: list[dict] = [
             "crossref.org",  # CrossRef (+ api.crossref.org)
             "openalex.org",  # OpenAlex (+ api.openalex.org)
             "europepmc.org",
+            # Europe PMC's REST API (www.ebi.ac.uk/europepmc/webservices/rest),
+            # which science_search's europepmc / biorxiv / medrxiv sources
+            # call; also under Genomics, so it stays on with either category.
+            "www.ebi.ac.uk",
             "arxiv.org",  # arXiv (+ export.arxiv.org)
             "biorxiv.org",  # bioRxiv (+ api., www. -- the JATS full text)
             "medrxiv.org",  # medRxiv (+ www.)
