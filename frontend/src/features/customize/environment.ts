@@ -5,6 +5,7 @@
 import { publicText } from "../scrub/scrub";
 import { LANG, t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
+import { ot } from "../onboarding/copy";
 
 /**
  * SCI-08: why a Skill cannot run here, and what to do about it. The rows
@@ -149,6 +150,12 @@ export type StandardReadiness = {
   requirements_digest: string;
   missing_environments: string[];
   missing_packages: Record<string, string[]>;
+  /**
+   * H-52: environments found under a standard name without the interpreter
+   * they are for (`issue: "runtime_mismatch"` on their row). Their packages
+   * were never read, so they are not "missing packages".
+   */
+  runtime_mismatch?: string[];
   remediation: {
     requires_explicit_action: boolean;
     commands: Array<{ command: string; label: string }>;
@@ -160,10 +167,23 @@ export function sanitizeStandardProfileReadiness(
 ): StandardReadiness | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
-  const allowed = new Set(["ready", "needs_setup", "needs_repair", "unavailable"]);
+  const allowed = new Set([
+    "ready",
+    "needs_setup",
+    "needs_repair",
+    "runtime_mismatch",
+    "unavailable",
+  ]);
   const state = allowed.has(String(row.state || ""))
     ? String(row.state)
     : "unavailable";
+  const runtimeMismatch = (Array.isArray(row.environments) ? row.environments : [])
+    .filter(
+      (item): item is Record<string, unknown> =>
+        !!item && typeof item === "object" && (item as Record<string, unknown>).issue === "runtime_mismatch",
+    )
+    .map((item) => publicText(item.name, 160))
+    .filter(Boolean);
   const missingEnvironments = (
     Array.isArray(row.missing_environments) ? row.missing_environments : []
   )
@@ -214,6 +234,7 @@ export function sanitizeStandardProfileReadiness(
     requirements_digest: publicText(row.requirements_digest, 96),
     missing_environments: missingEnvironments,
     missing_packages: missingPackages,
+    runtime_mismatch: runtimeMismatch,
     remediation: sourceRemediation
       ? {
           requires_explicit_action: sourceRemediation.requires_explicit_action === true,
@@ -227,5 +248,6 @@ export function standardReadinessStateText(readiness: StandardReadiness): string
   if (readiness.ready) return t("environment.readiness.ready");
   if (readiness.state === "needs_setup") return t("environment.readiness.needsSetup");
   if (readiness.state === "needs_repair") return t("environment.readiness.needsRepair");
+  if (readiness.state === "runtime_mismatch") return ot("onboarding.env.state.runtime_mismatch");
   return t("environment.readiness.unavailable");
 }

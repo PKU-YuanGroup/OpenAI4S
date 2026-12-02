@@ -87,6 +87,12 @@ const COPY: CopyTable = {
     "onboarding.env.state.ready": "已就绪：Python 和 R 科研环境里的常用包都已核对。",
     "onboarding.env.state.needs_setup": "这些可选环境还没有创建。",
     "onboarding.env.state.needs_repair": "环境已创建，但缺少一些软件包。",
+    // H-52: an environment of that name without its interpreter. Its packages
+    // were never read, and a rebuild is not offered for one we may not own.
+    "onboarding.env.state.runtime_mismatch": "找到了同名的环境，但里面没有它应有的解释器。",
+    "onboarding.env.runtimeMismatch": "「{0}」环境里没有 {1} 解释器。",
+    "onboarding.env.runtimeMismatchWhat":
+      "它可能是另一个同名、不是 OpenAI4S 构建的环境，也可能没有建完；它里面的软件包没有读取，所以这里不列缺包。",
     "onboarding.env.state.unavailable": "这台电脑上暂时无法检查这些环境。",
     "onboarding.env.optional":
       "这些是 OpenAI4S 管理的可选环境，装好了固定版本的常用科研包。没有它们时，Python 代码在 OpenAI4S 自己的 Python（内置环境 base）里运行，R 代码用这台电脑上找到的 R。只有管理员要求使用标准环境时，缺少它们才会阻止运行代码（那时工作台顶部会有提示）。",
@@ -225,6 +231,13 @@ const COPY: CopyTable = {
     "onboarding.env.state.ready": "Ready: the common packages in the Python and R science environments were checked.",
     "onboarding.env.state.needs_setup": "These optional environments have not been created yet.",
     "onboarding.env.state.needs_repair": "The environments exist but are missing some packages.",
+    // H-52: an environment of that name without its interpreter. Its packages
+    // were never read, and a rebuild is not offered for one we may not own.
+    "onboarding.env.state.runtime_mismatch":
+      "An environment with the expected name was found, but it does not hold the interpreter it should.",
+    "onboarding.env.runtimeMismatch": "The “{0}” environment has no {1} interpreter.",
+    "onboarding.env.runtimeMismatchWhat":
+      "It may be another environment of the same name that OpenAI4S did not build, or one that was not finished; its packages were not read, so none are listed as missing.",
     "onboarding.env.state.unavailable": "These environments could not be checked on this computer right now.",
     "onboarding.env.optional":
       "These optional environments are managed by OpenAI4S and hold pinned versions of common science packages. Without them, Python code runs in OpenAI4S's own Python (the built-in base environment) and R code uses the R found on this computer. Missing environments block code only when an administrator requires the standard environments (the workbench then shows a notice at the top).",

@@ -43,7 +43,11 @@ const SETUP_COMMAND = "openai4s setup";
 /** The card's one-line state, without "standard profile" or "readiness" jargon. */
 function environmentSummary(readiness: StandardReadiness): string {
   if (readiness.ready) return ot("onboarding.env.state.ready");
-  if (readiness.state === "needs_setup" || readiness.state === "needs_repair") {
+  if (
+    readiness.state === "needs_setup" ||
+    readiness.state === "needs_repair" ||
+    readiness.state === "runtime_mismatch"
+  ) {
     return ot("onboarding.env.state." + readiness.state);
   }
   return ot("onboarding.env.state.unavailable");
@@ -90,6 +94,7 @@ export function EnvironmentCard({
   onBuilt?: () => void;
 }) {
   const absent = readiness.missing_environments;
+  const mismatched = readiness.runtime_mismatch || [];
   const gap = readiness.state === "needs_setup" || readiness.state === "needs_repair";
   return (
     <section class={"standard-readiness-card state-" + readiness.state}>
@@ -108,6 +113,19 @@ export function EnvironmentCard({
               <li key={name}>{environmentLabel(name)}</li>
             ))}
           </ul>
+        </div>
+      ) : null}
+      {/* H-52: its own state and words; never "packages missing", never a rebuild. */}
+      {mismatched.length ? (
+        <div class="standard-readiness-gap" data-runtime-mismatch="">
+          <ul>
+            {mismatched.map((name) => (
+              <li key={name}>
+                {ot("onboarding.env.runtimeMismatch", name, name === "r" ? "R (Rscript)" : "Python")}
+              </li>
+            ))}
+          </ul>
+          <div class="standard-readiness-explicit">{ot("onboarding.env.runtimeMismatchWhat")}</div>
         </div>
       ) : null}
       {Object.entries(readiness.missing_packages).map(([environment, packages]) =>

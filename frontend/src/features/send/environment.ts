@@ -14,6 +14,7 @@ import {
   sanitizeStandardProfileReadiness,
   type StandardReadiness,
 } from "../customize/environment";
+import { ot } from "../onboarding/copy";
 import { api } from "../sessions/api";
 import { hint } from "../sessions/chrome";
 import { callLane } from "./host";
@@ -31,6 +32,8 @@ function environmentReadinessSummary(readiness: StandardReadiness | null): strin
   if (!readiness || readiness.state === "unavailable") {
     return t("environment.readiness.bannerUnavailable");
   }
+  // H-52: "0 environments and 0 packages missing" said nothing true.
+  if (readiness.state === "runtime_mismatch") return ot("onboarding.env.state.runtime_mismatch");
   const packageCount = Object.values(readiness.missing_packages || {}).reduce(
     (count, names) => count + names.length,
     0,
