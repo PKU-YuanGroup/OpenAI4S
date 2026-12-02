@@ -33,7 +33,7 @@ from urllib.parse import unquote
 from openai4s.artifact_paths import artifact_role
 from openai4s.server.artifact_notes import with_descriptions
 from openai4s.server.errors import GatewayError
-from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES, file_kind
+from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES, file_kind, row_kind
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
@@ -326,13 +326,20 @@ def browse_index(
         )
     offered = offered_artifacts(page)
     marks = store.artifact_role_marks(row["artifact_id"] for row in offered)
+    listed = []
+    for row in offered:
+        item = artifact_row_json(row, marks)
+        # H-28: as in the session listing, a PDF or an empty file says the
+        # category its content decided, which is the one `kind=` filters by.
+        name = str(row.get("filename") or "").lower()
+        if row.get("size_bytes") == 0 or name.endswith(".pdf"):
+            item["kind"] = row_kind(row)
+        listed.append(item)
     return {
         # Dropped after the cursor is cut from the full page, so `has_more`
         # and the next page stay sound; this page is merely shorter.
         # G-105: a delivered file's one-line description, when one is kept.
-        "artifacts": with_descriptions(
-            store, [artifact_row_json(row, marks) for row in offered]
-        ),
+        "artifacts": with_descriptions(store, listed),
         "next_cursor": next_cursor,
         "has_more": has_more,
     }

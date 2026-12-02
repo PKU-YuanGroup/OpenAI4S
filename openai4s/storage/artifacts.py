@@ -200,25 +200,55 @@ def _inflate(raw: bytes) -> bytes:
         return b""
 
 
+#: H-28: a PDF's verdict by the checksum of the version it was read from, so a
+#: project listing filtered by kind does not read the same bytes on every page.
+_PDF_FIGURE_BY_CHECKSUM: dict[str, bool] = {}
+_PDF_FIGURE_CACHE_MAX = 4096
+
+
 def file_kind(
     filename: str | None,
     content_type: str | None = None,
     *,
     path: str | Path | None = None,
     size_bytes: int | None = None,
+    checksum: str | None = None,
 ) -> str:
     """The human category of one stored file, by content where the name is
     not enough (H-28): an empty file is ``other`` whatever its extension, and
-    a PDF is an ``image`` or a ``report`` by :func:`pdf_is_figure`."""
+    a PDF is an ``image`` or a ``report`` by :func:`pdf_is_figure`.
+    ``checksum``, when given, is the sha256 of the bytes at ``path``; a
+    verdict already reached for it is reused."""
 
     if size_bytes == 0:
         return "other"
     kind = kind_by_name(filename, content_type)
     if path and str(filename or "").lower().endswith(".pdf"):
-        figure = pdf_is_figure(path)
+        key = str(checksum or "")
+        figure = _PDF_FIGURE_BY_CHECKSUM.get(key) if key else None
+        if figure is None:
+            figure = pdf_is_figure(path)
+            if key and figure is not None:
+                if len(_PDF_FIGURE_BY_CHECKSUM) >= _PDF_FIGURE_CACHE_MAX:
+                    _PDF_FIGURE_BY_CHECKSUM.clear()
+                _PDF_FIGURE_BY_CHECKSUM[key] = figure
         if figure is not None:
             return "image" if figure else "report"
     return kind
+
+
+def row_kind(row: dict) -> str:
+    """H-28: the category of one listing row (``browse_artifacts``) as its
+    card shows it: by content for a PDF or an empty file, else by name."""
+
+    size = row.get("size_bytes")
+    return file_kind(
+        row.get("filename"),
+        row.get("content_type"),
+        path=row.get("snapshot_path") or row.get("path"),
+        size_bytes=size if isinstance(size, int) else None,
+        checksum=row.get("checksum"),
+    )
 
 
 def _kind_match_sql(
@@ -248,6 +278,22 @@ def artifact_kind_clause(kind: str) -> tuple[str, list[Any]]:
     sql = " AND ".join("NOT " + prior_sql for prior_sql, _ in earlier)
     params = [param for _, prior_params in earlier for param in prior_params]
     return "(" + sql + ")", params
+
+
+def artifact_kind_candidates(kind: str) -> tuple[str, list[Any]]:
+    """H-28: SQL (over ``a`` and its latest version ``v``) for the rows that
+    may be of ``kind``. The name decided alone, so an empty ``notes.txt`` was
+    a report and a PDF figure was never an image. Empty files are ``other``;
+    every PDF is a candidate for ``image`` and ``report``, whose content
+    decides between the two; :func:`row_kind` then decides each row."""
+
+    sql, params = artifact_kind_clause(kind)
+    if kind in ("image", "report"):
+        sql = "(" + sql + " OR lower(a.filename) LIKE ?)"
+        params = [*params, "%.pdf"]
+    if kind == "other":
+        return "(" + sql + " OR v.size_bytes=0)", params
+    return "(" + sql + " AND COALESCE(v.size_bytes,-1)<>0)", params
 
 
 Clock = Callable[[], int]
@@ -1982,7 +2028,11 @@ class ArtifactRepository:
 
         ``kind`` is a human category (``ARTIFACT_KINDS``) and
         ``include_hidden`` lists rows hidden from the list (``priority < 0``)
-        too, so a hidden file can be found and shown again (ART-12).
+        too, so a hidden file can be found and shown again (ART-12). H-28:
+        ``kind`` is the category the card shows (:func:`row_kind`): a PDF or
+        an empty file is checked by content after the read, and the read
+        continues until the page is full, so the page is never short of rows
+        a later read would have found.
 
         ``before`` is the ``(created_at, artifact_id)`` of the last row of
         the previous page, not an offset. ``created_at`` is a millisecond
@@ -2004,7 +2054,7 @@ class ArtifactRepository:
         if not include_hidden:
             clauses.append("COALESCE(a.priority,0)>=0")
         if kind:
-            kind_sql, kind_params = artifact_kind_clause(kind)
+            kind_sql, kind_params = artifact_kind_candidates(kind)
             clauses.append(kind_sql)
             params.extend(kind_params)
         query = (filename_query or "").strip()
@@ -2029,25 +2079,51 @@ class ArtifactRepository:
             )
             clauses.append(clause)
             params.extend(clause_params)
-        if before is not None:
-            before_created, before_id = before
-            clauses.append(
-                "(a.created_at < ? OR (a.created_at = ? AND a.artifact_id < ?))"
-            )
-            params.extend([before_created, before_created, before_id])
         page_size = max(1, int(limit))
-        sql = (
-            "SELECT a.artifact_id,a.filename,a.content_type,a.is_user_upload,"
-            "a.priority,a.latest_version_id,a.root_frame_id,a.project_id,"
-            "a.created_at,v.size_bytes,v.checksum "
-            "FROM artifacts a LEFT JOIN artifact_versions v "
-            "ON a.latest_version_id=v.version_id WHERE "
-            + " AND ".join(clauses)
-            + " ORDER BY a.created_at DESC, a.artifact_id DESC LIMIT ?"
-        )
-        with self._lock:
-            rows = self._connection.execute(sql, (*params, page_size)).fetchall()
-        return [dict(row) for row in rows]
+
+        def read(cursor: tuple[int, str] | None) -> list[dict]:
+            where = list(clauses)
+            values = list(params)
+            if cursor is not None:
+                before_created, before_id = cursor
+                where.append(
+                    "(a.created_at < ? OR (a.created_at = ? AND a.artifact_id < ?))"
+                )
+                values.extend([before_created, before_created, before_id])
+            sql = (
+                "SELECT a.artifact_id,a.filename,a.content_type,a.is_user_upload,"
+                "a.priority,a.latest_version_id,a.root_frame_id,a.project_id,"
+                "a.created_at,v.size_bytes,v.checksum,"
+                "v.snapshot_path AS snapshot_path,v.path AS path "
+                "FROM artifacts a LEFT JOIN artifact_versions v "
+                "ON a.latest_version_id=v.version_id WHERE "
+                + " AND ".join(where)
+                + " ORDER BY a.created_at DESC, a.artifact_id DESC LIMIT ?"
+            )
+            with self._lock:
+                rows = self._connection.execute(sql, (*values, page_size)).fetchall()
+            return [dict(row) for row in rows]
+
+        if not kind:
+            return read(before)
+        # H-28: a PDF or an empty file is filed by its content, which SQL
+        # cannot read, so those candidates are checked here. Reads continue
+        # past a rejected candidate until the page is full or the listing
+        # ends, so the caller's row-count `has_more` stays observed.
+        out: list[dict] = []
+        cursor = before
+        while True:
+            batch = read(cursor)
+            for row in batch:
+                if row_kind(row) != kind:
+                    continue
+                out.append(row)
+                if len(out) == page_size:
+                    return out
+            if len(batch) < page_size:
+                return out
+            tail = batch[-1]
+            cursor = (int(tail["created_at"] or 0), str(tail["artifact_id"]))
 
     def list_artifact_names(self) -> list[dict]:
         """Store-wide ``(filename, artifact_id, latest_version_id)`` rows.
