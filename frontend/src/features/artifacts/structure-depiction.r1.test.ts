@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { artifactWorkbench } from "../../stores/notebook";
 import { abortPreviewReads, beginPreviewRead, setArtifactsFetch } from "./api";
 import { renderChemistry2D } from "./renderers";
-import { setStructureDepicter, type Depict } from "./structure-depiction";
+import { setStructureDepicter, structureInputs, type Depict } from "./structure-depiction";
 import { viewerT } from "./viewer-copy";
 import { asElement, stubDocument, stubRoot, type StubNode } from "./viewer-dom-stub";
 
@@ -112,5 +112,37 @@ describe("a drawing that runs out of time (R1-UIB-17)", () => {
     expect(figures(again)).toEqual([["ethanol", "drawn"]]);
     expect(engines).toHaveLength(1);
     expect(engines[0]?.drawn).toEqual(["c1ccccc1", "CCO"]);
+  });
+});
+
+describe("a SMILES longer than the list shows (R1-UIB-18)", () => {
+  // In the browser, chains of 2100 and 2500 carbons were both drawn 69,294 px
+  // wide, the width of 2000: the list cuts a SMILES at 2000 characters and the
+  // drawing was made from the cut text.
+  const chain = (n: number): string => "C".repeat(n);
+
+  it("draws the whole SMILES of each line, under that line's name", () => {
+    const text = ["# a comment", "", `${chain(2100)} chain-2100`, "  c1ccccc1  benzene", `${chain(2500)}\tchain-2500`, chain(2001)].join("\r\n");
+    const { items, total } = structureInputs(text, "chains.smi", runtime.smilesLines);
+    expect(total).toBe(4);
+    expect(items.map((item) => [item.label, item.data.length])).toEqual([
+      ["chain-2100", 2100],
+      ["benzene", 8],
+      ["chain-2500", 2500],
+      ["molecule_4", 2001],
+    ]);
+    // The list itself still shows the cut text.
+    expect(runtime.smilesLines(text)[0]?.smiles).toHaveLength(2000);
+  });
+
+  it("never takes a whole SMILES from another line", () => {
+    // A list that does not line up with the text (here: its lines reversed)
+    // keeps its own cut text rather than borrow a neighbour's.
+    const text = `${chain(2100)} long\nCCO short\n`;
+    const reversed = (source: string): Array<{ smiles: string; name: string }> => runtime.smilesLines(source).reverse();
+    expect(structureInputs(text, "x.smi", reversed).items.map((item) => [item.label, item.data.length])).toEqual([
+      ["short", 3],
+      ["long", 2000],
+    ]);
   });
 });

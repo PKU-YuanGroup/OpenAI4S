@@ -158,9 +158,24 @@ export function structureInputs(
   const name = String(filename || "").toLowerCase();
   let all: StructureInput[] = [];
   if (/\.(smi|smiles)$/.test(name) && smilesLines) {
+    // R1-UIB-18: the list cuts a SMILES at 2000 characters, and a drawing of
+    // the cut text is another molecule under this line's name. Draw the
+    // whole SMILES of the same line (the list's lines are the text's
+    // non-empty, non-comment lines, in order; a line the cut text does not
+    // start is never used).
+    const whole = String(text || "")
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && line[0] !== "#")
+      .map((line) => line.split(/\s+/)[0] || "");
     all = smilesLines(text)
-      .filter((line) => !!line.smiles)
-      .map((line) => ({ label: line.name || line.smiles, data: line.smiles }));
+      .map((line, index) => {
+        const full = whole[index] || "";
+        return { line, smiles: full.length > line.smiles.length && full.startsWith(line.smiles) ? full : line.smiles };
+      })
+      .filter(({ smiles }) => !!smiles)
+      .map(({ line, smiles }) => ({ label: line.name || line.smiles, data: smiles }));
   } else if (/\.sdf$/.test(name)) {
     all = sdfRecords(text).map((record, index) => ({
       label: record.title || viewerT("viewer.structure.record", index + 1),
