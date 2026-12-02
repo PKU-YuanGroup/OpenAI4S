@@ -32,6 +32,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`files-view.ts`](files-view.ts) | Files 卡片及其排列：`artCard`、`paintCards`（先结果，再按组折叠 ART-4 的过程文件），以及 G-111 的 `paintSessionGroups`——项目范围下按列表顺序每个会话一个可折叠分组，组标题是会话名、文件数和最新文件的时间；读者的折叠选择在重绘后保留。G-112：`artRow` 是列表布局——每个文件一行（类型图标、名称、说明、类型和大小、时间），不读缩略图，保留卡片的 `.art` / `data-artifact-id` / `.a-name` 标识。卡片和行都可获得焦点，按 Enter 或空格打开。 |
 | [`files-view.css`](files-view.css) | 会话分组的标题（展开三角、名称、数量和时间）与组内网格；列表布局的带边框行（手机宽度下隐藏时间列）与网格/列表切换；手机宽度下不横向溢出。 |
 | [`files-view.test.ts`](files-view.test.ts) | 分组顺序与最新时间、每个会话一个默认展开且带名称和数量的分组、卡片不再逐张写“来自某会话”、过程文件按组折叠、折叠选择保留，以及 Files 面板只在项目范围下画分组。列表行（保留标识、不读缩略图、过程文件行折叠、项目范围下分组）、Enter/空格打开，以及存储被阻止时布局选择仍可用。 |
+| [`genome-coords.ts`](genome-coords.ts) | H-98：区间查看器按文件自己的坐标显示。解析器为了绘图统一转成从 0 开始的半开区间；`genomeCoordinates(format)` 把 VCF/GFF/GTF 换回从 1 开始的闭区间（单个位置只显示一个数），BED/bedGraph 保持从 0 开始的半开区间，并用界面语言写出坐标系。轨道标题、特征列表和每个特征的悬停提示都经它显示，列表表头注明坐标系。 |
+| [`genome-coords.css`](genome-coords.css) | 区间列表的表头行（H-98）。 |
+| [`genome-coords.h98.test.ts`](genome-coords.h98.test.ts) | H-98，经真实解析器：VCF 的 POS 12345 和 GFF3 的 1000–9000 在列表、悬停提示和轨道标题里都按文件原样显示（不是 12,344 / 999）；BED 的 999–9000 保持从 0 开始；摘要与列表表头写出坐标系；格式到坐标系的映射。 |
 | [`http-stub.ts`](http-stub.ts) | Vitest 用的 JSON `Response` 替身，带真实 body 流，使有界读取与浏览器一致。 |
 | [`viewer-dom-stub.ts`](viewer-dom-stub.ts) | 轻量查看器的 Vitest 用的最小 DOM（不用 jsdom）：带 class、属性、文本、事件、`contains` 以及 `.class` / 标签选择器的元素；`stubDocument()` 供 `vi.stubGlobal("document", …)`，`stubRoot()` 返回一个算作挂在页面上的根节点。 |
 | [`index.ts`](index.ts) | 对外 re-export。 |
