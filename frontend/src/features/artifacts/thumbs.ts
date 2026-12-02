@@ -712,9 +712,13 @@ export function pdfSiblingImage(a: ArtifactRow, rows: readonly (ArtifactRow | nu
   const stem = name.replace(/\.pdf$/i, "");
   if (!stem || stem === name) return null;
   const session = a.root_frame_id || "";
+  // R1-UIB-19: an image the agent deleted (H-23, `exists: false` in the
+  // session listing; the project index does not say) is no picture of the
+  // PDF: the card showed it although the image was gone from the session.
+  const deleted = new Set(rows.filter((row) => row?.exists === false).map((row) => row?.id));
   for (const row of rows) {
     const other = row?.filename || "";
-    if (!row || row.id === a.id || (row.root_frame_id || "") !== session) continue;
+    if (!row || row.id === a.id || (row.root_frame_id || "") !== session || deleted.has(row.id)) continue;
     if (PDF_SIBLING_IMAGE.test(other) && other.replace(PDF_SIBLING_IMAGE, "") === stem) return row;
   }
   return null;

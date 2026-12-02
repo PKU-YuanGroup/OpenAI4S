@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LANG, setLang } from "../../i18n/runtime";
 import { resetStoreFields } from "../../stores/signal-field";
 import { setArtifactsFetch } from "./api";
-import { pruneThumbReads, tileThumb } from "./thumbs";
+import { pdfSiblingImage, pruneThumbReads, tileThumb } from "./thumbs";
+import type { ArtifactRow } from "./types";
 
 /**
  * R1-UIB-3: a Markdown card filtered pictures out of the excerpt with one
@@ -118,5 +119,37 @@ describe("a data card without a shape speaks the page language (R1-UIB-8)", () =
     status = code;
     body = text;
     expect(await label("lies.json", `v-${lang}-${code}`)).toEqual([expected]);
+  });
+});
+
+describe("a PDF card's same-named image (R1-UIB-19)", () => {
+  // In the browser: a Cell saved gone.png and gone.pdf, the next Cell deleted
+  // gone.png; the session's file area left gone.png out, but gone.pdf's card
+  // still showed its (green) picture.
+  const row = (id: string, filename: string, extra: Partial<ArtifactRow> = {}): ArtifactRow => ({
+    id,
+    filename,
+    root_frame_id: "f-1",
+    version_id: "v-" + id,
+    ...extra,
+  });
+  const pdf = row("a-pdf", "gone.pdf", { exists: true });
+
+  it("is not an image the agent deleted, even where another listing does not say so", () => {
+    const deleted = row("a-png", "gone.png", { exists: false });
+    // The session listing marks it; the project index row of the same file has no `exists`.
+    const indexed = row("a-png", "gone.png");
+    expect(pdfSiblingImage(pdf, [deleted])).toBeNull();
+    expect(pdfSiblingImage(pdf, [deleted, indexed])).toBeNull();
+    expect(pdfSiblingImage(pdf, [indexed, deleted])).toBeNull();
+  });
+
+  it("is still an image that is there, or of unknown state", () => {
+    const there = row("a-png", "gone.png", { exists: true });
+    expect(pdfSiblingImage(pdf, [there])).toBe(there);
+    const unknown = row("a-png", "gone.png");
+    expect(pdfSiblingImage(pdf, [unknown])).toBe(unknown);
+    // Another deleted file does not hide this one.
+    expect(pdfSiblingImage(pdf, [row("a-x", "other.png", { exists: false }), there])).toBe(there);
   });
 });
