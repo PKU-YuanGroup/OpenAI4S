@@ -22,7 +22,11 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator, Protocol
 
-from openai4s.artifact_paths import artifact_role, ignored_artifact_path
+from openai4s.artifact_paths import (
+    AUTO_FIGURE_DIR,
+    artifact_role,
+    ignored_artifact_path,
+)
 from openai4s.artifact_restore import (
     ArtifactRestoreDenied,
     ArtifactRestoreRefused,
@@ -4846,6 +4850,19 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
     # it or without matplotlib the check is skipped and nothing else changes.
     # A failed Cell's figures are not checked, as they are not saved.
     #
+    # H-24: "what it shows is not already in a file" is also answered by
+    # content. The kernel remembers the digest of every figure a Cell saved to
+    # a file (`provenance.figure_digest`, its RGBA rendering at a fixed dpi);
+    # an unmarked figure whose digest names a file that still exists is kept,
+    # not saved again -- the same drawing made by re-run code, or marked
+    # changed by a call that changed nothing, was stored as a second file of
+    # identical content. A figure that is saved goes into the top-level
+    # `auto_figures/` folder, which `artifact_role` classes as an intermediate
+    # (process) file: the deliverables are the files the Cell wrote itself.
+    # The capture's own save goes through the unwrapped `savefig` and records
+    # its digest, so the same drawing in a later Cell is not saved again
+    # either; that earlier file is still reported as the Cell's figure.
+    #
     # G-101: an auto-saved figure is written at 200 dpi, and also as a PDF
     # staged under the workspace's hidden `.openai4s/figure-vectors/`, which
     # `capture` freezes beside the PNG version's snapshot as its vector twin
@@ -4870,10 +4887,12 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "try:\n"
         " import sys as __sys\n"
         " import os as __oos\n"
+        " import inspect as __ins\n"
         " __plt=__sys.modules.get('matplotlib.pyplot')\n"
+        " __pv=__sys.modules.get('openai4s.kernel.provenance')\n"
         " if __plt is not None:\n"
         "  for __n in list(__plt.get_fignums()):\n"
-        f"   __nm='figure_cell{index}_'+str(__n)+'.png'\n"
+        f"   __nm={AUTO_FIGURE_DIR!r}+'/figure_cell{index}_'+str(__n)+'.png'\n"
         "   __t=''\n"
         "   try:\n"
         "    __f=__plt.figure(__n)\n"
@@ -4882,15 +4901,28 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "     __t=(__st.get_text() if __st is not None else '') or next("
         "(__a.get_title() for __a in __f.axes if __a.get_title()),'')\n"
         "     __t=__ore.sub(r'\\W+','_',str(__t)).strip('_')[:40].strip('_')\n"
-        f"     if __t: __nm='figure_cell{index}_'+str(__n)+'_'+__t+'.png'\n"
+        f"     if __t: __nm={AUTO_FIGURE_DIR!r}+'/figure_cell{index}_'+str(__n)+'_'+__t+'.png'\n"
         "    except Exception: pass\n"
         "    __kept=getattr(__f,'_openai4s_saved',False) is True\n"
         "    __drawn=any(getattr(__f,__a,None) for __a in ('axes','texts',"
         "'lines','patches','images','legends','artists','subfigs'))\n"
+        "    __d=None\n"
+        "    __auto=False\n"
+        f"    if {bool(save)} and __drawn and not __kept and __pv is not None:\n"
+        "     try:\n"
+        "      __d=__pv.figure_digest(__f)\n"
+        "      __hit=__pv.saved_figure_path(__d)\n"
+        "      if __hit:\n"
+        "       __kept=True\n"
+        "       __f._openai4s_saved_path=__hit\n"
+        "       __hr=__oos.path.relpath(__hit)\n"
+        f"       __auto=__hr.startswith({AUTO_FIGURE_DIR!r}+__oos.sep)\n"
+        "       if __auto: __osfigs.append(__hr)\n"
+        "     except Exception: pass\n"
         f"    if {bool(save)} and __drawn:\n"
         "     try:\n"
         "      __chk=__osfigcheck().capture_check(__f,__t or 'figure '+str(__n),"
-        "bbox_inches=(None if __kept else 'tight'))\n"
+        "bbox_inches=(None if __kept and not __auto else 'tight'))\n"
         "      __src=getattr(__f,'_openai4s_saved_path',None) if __kept else __nm\n"
         "      if __src:\n"
         "       __src=__oos.path.relpath(__oos.path.abspath(__src))\n"
@@ -4900,8 +4932,11 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "      __oschecks.append(__chk)\n"
         "     except Exception: pass\n"
         f"    if {bool(save)} and __drawn and not __kept:\n"
-        "     __f.savefig(__nm,dpi=200,bbox_inches='tight')\n"
+        f"     __oos.makedirs({AUTO_FIGURE_DIR!r},exist_ok=True)\n"
+        "     __sv=__ins.unwrap(type(__f).savefig)\n"
+        "     __sv(__f,__nm,dpi=200,bbox_inches='tight')\n"
         "     __osfigs.append(__nm)\n"
+        "     if __d: __pv.remember_saved_figure(__d,__nm)\n"
         "     try:\n"
         "      __pts=sum(len(__l.get_xydata()) for __a in __f.axes"
         " for __l in __a.get_lines())+sum(len(__c.get_offsets())"
@@ -4909,7 +4944,7 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         f"      if __pts<={_VECTOR_TWIN_MAX_POINTS}:\n"
         f"       __vd=__oos.path.join(*{VECTOR_TWIN_STAGING!r})\n"
         "       __oos.makedirs(__vd,exist_ok=True)\n"
-        "       __f.savefig(__oos.path.join(__vd,__nm[:-4]+'.pdf'),"
+        "       __sv(__f,__oos.path.join(__vd,__oos.path.basename(__nm)[:-4]+'.pdf'),"
         "format='pdf',bbox_inches='tight')\n"
         "     except Exception: pass\n"
         "    __plt.close(__n)\n"

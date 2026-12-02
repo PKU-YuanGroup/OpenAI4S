@@ -1524,9 +1524,11 @@ def test_figure_capture_still_saves_and_closes_a_pyplot_figure(tmp_path):
         )
 
     assert plotted["error"] is None
-    assert captured.figures == ["figure_cell3_1.png"]
-    assert (harness.workspace / "figure_cell3_1.png").is_file()
-    assert [item["filename"] for item in captured.artifacts] == ["figure_cell3_1.png"]
+    assert captured.figures == ["auto_figures/figure_cell3_1.png"]
+    assert (harness.workspace / "auto_figures/figure_cell3_1.png").is_file()
+    assert [item["filename"] for item in captured.artifacts] == [
+        "auto_figures/figure_cell3_1.png"
+    ]
     assert open_figures["stdout"].strip() == "[]"
 
 
@@ -1564,10 +1566,10 @@ def test_an_auto_captured_figure_is_named_after_its_title(tmp_path):
 
     assert plotted["error"] is None
     assert captured.figures == [
-        "figure_cell3_1_Kyte_Doolittle_hydropathy_window_9.png",
-        "figure_cell3_2_OD600_vs_dose_by_strain.png",
-        "figure_cell3_3.png",
-        "figure_cell3_4_生长曲线.png",
+        "auto_figures/figure_cell3_1_Kyte_Doolittle_hydropathy_window_9.png",
+        "auto_figures/figure_cell3_2_OD600_vs_dose_by_strain.png",
+        "auto_figures/figure_cell3_3.png",
+        "auto_figures/figure_cell3_4_生长曲线.png",
     ]
     for name in captured.figures:
         assert (harness.workspace / name).is_file()
@@ -1625,7 +1627,7 @@ def test_figure_capture_skips_saved_figures_and_failed_cells(tmp_path):
             "plt.plot([5, 6])\nplt.savefig('fig3.png')\nplt.title('later')\n",
         )
         # Named after its title (SCI-28).
-        assert changed.figures == ["figure_cell3_1_later.png"]
+        assert changed.figures == ["auto_figures/figure_cell3_1_later.png"]
 
         # Saved only into a buffer (an inline display): still captured.
         _result, buffered = run(
@@ -1633,7 +1635,7 @@ def test_figure_capture_skips_saved_figures_and_failed_cells(tmp_path):
             4,
             "import io\nplt.plot([7, 8])\nplt.savefig(io.BytesIO(), format='png')\n",
         )
-        assert buffered.figures == ["figure_cell4_1.png"]
+        assert buffered.figures == ["auto_figures/figure_cell4_1.png"]
 
         # A failed Cell's half-drawn figure is closed, not delivered.
         failed, broken = run(
@@ -1641,7 +1643,7 @@ def test_figure_capture_skips_saved_figures_and_failed_cells(tmp_path):
         )
         assert failed["error"]
         assert broken.figures == []
-        assert not (harness.workspace / "figure_cell5_1.png").exists()
+        assert not (harness.workspace / "auto_figures/figure_cell5_1.png").exists()
         open_figures = kernel.execute("print(plt.get_fignums())")
     assert open_figures["stdout"].strip() == "[]"
 
@@ -1710,16 +1712,16 @@ def test_a_figure_saved_with_fig_savefig_is_not_captured_again(tmp_path):
             "fig, ax = plt.subplots()\nax.plot([5, 6])\n"
             "fig.savefig('Fig3.png')\nax.set_title('later')\n",
         )
-        assert changed.figures == ["figure_cell3_1_later.png"]
+        assert changed.figures == ["auto_figures/figure_cell3_1_later.png"]
 
         # Never saved to a file: captured.
         unsaved = run(kernel, 4, "fig, ax = plt.subplots()\nax.plot([7, 8])\n")
-        assert unsaved.figures == ["figure_cell4_1.png"]
+        assert unsaved.figures == ["auto_figures/figure_cell4_1.png"]
 
         # `plt.gcf()` with no open figure makes an empty one: nothing to keep.
         blank = run(kernel, 5, "fig = plt.gcf()\nfig.canvas.draw()\n")
         assert blank.figures == []
-        assert not (harness.workspace / "figure_cell5_1.png").exists()
+        assert not (harness.workspace / "auto_figures/figure_cell5_1.png").exists()
         open_figures = kernel.execute("print(plt.get_fignums())")
     assert open_figures["stdout"].strip() == "[]"
 

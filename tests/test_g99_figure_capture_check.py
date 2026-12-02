@@ -104,9 +104,9 @@ def test_an_auto_captured_figure_carries_its_overlap_check(tmp_path):
         still_open = kernel.execute("print(plt.get_fignums())")
 
     assert result["error"] is None
-    assert captured.figures == ["figure_cell3_1_Growth.png"]
+    assert captured.figures == ["auto_figures/figure_cell3_1_Growth.png"]
     [check] = captured.figure_checks
-    assert check["file"] == "figure_cell3_1_Growth.png"
+    assert check["file"] == "auto_figures/figure_cell3_1_Growth.png"
     assert ["label one", "label two"] in check["overlaps"]
     assert check["rerender"] is True and check["clean"] is False
     [artifact] = captured.artifacts

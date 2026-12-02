@@ -642,6 +642,62 @@ def _wrap_matplotlib_figure(module: Any) -> None:
         _mark_figure_saves(figure)
 
 
+#: H-24: what each figure showed when a Cell saved it to a file, by content:
+#: the digest of its RGBA rendering at a fixed resolution -> the saved path.
+#: The after-Cell capture (`server/artifacts.py`, `_capture_snippet`) looks an
+#: unsaved figure's digest up here, so the same drawing made again -- a new
+#: Figure object from re-run code, or one a no-op call marked changed -- is
+#: not stored a second time beside the file the Cell wrote. Kernel lifetime,
+#: oldest entries dropped first.
+FIGURE_DIGEST_DPI = 72
+#: The digest render's longest side, in pixels: a poster-sized figure is
+#: rendered smaller rather than as a huge buffer (the same rule both sides).
+_FIGURE_DIGEST_MAX_PIXELS = 1600
+_SAVED_FIGURE_DIGESTS: dict[str, str] = {}
+_SAVED_FIGURE_DIGESTS_MAX = 256
+
+
+def figure_digest(fig: Any) -> str | None:
+    """sha256 of ``fig`` rendered to raw RGBA, or None when it cannot render.
+
+    The unwrapped ``Figure.savefig`` renders into a buffer, so neither the
+    lineage writer nor the save mark sees it.
+    """
+    try:
+        import hashlib
+        import inspect
+        import io
+
+        width, height = fig.get_size_inches()
+        dpi = min(
+            FIGURE_DIGEST_DPI, _FIGURE_DIGEST_MAX_PIXELS / max(width, height, 1e-6)
+        )
+        buffer = io.BytesIO()
+        inspect.unwrap(type(fig).savefig)(fig, buffer, format="rgba", dpi=dpi)
+        return hashlib.sha256(buffer.getvalue()).hexdigest()
+    except Exception:  # noqa: BLE001 - no digest is "not known to be saved"
+        return None
+
+
+def remember_saved_figure(digest: str | None, target: Any) -> None:
+    if not digest:
+        return
+    try:
+        path = os.path.abspath(os.fsdecode(os.fspath(target)))
+    except (TypeError, ValueError):
+        return
+    _SAVED_FIGURE_DIGESTS.pop(digest, None)
+    _SAVED_FIGURE_DIGESTS[digest] = path
+    while len(_SAVED_FIGURE_DIGESTS) > _SAVED_FIGURE_DIGESTS_MAX:
+        _SAVED_FIGURE_DIGESTS.pop(next(iter(_SAVED_FIGURE_DIGESTS)))
+
+
+def saved_figure_path(digest: str | None) -> str | None:
+    """The file a Cell saved this exact drawing to, while that file exists."""
+    path = _SAVED_FIGURE_DIGESTS.get(digest) if digest else None
+    return path if path and os.path.isfile(path) else None
+
+
 def _mark_figure_saves(figure: type) -> None:
     """Have each Figure know whether it is on disk as it now looks.
 
@@ -681,6 +737,10 @@ def _mark_figure_saves(figure: type) -> None:
         target = args[0] if args else kwargs.get("fname")
         # A buffer (an inline display) is not a file the Cell delivered.
         to_file = isinstance(target, (str, bytes)) or hasattr(target, "__fspath__")
+        if to_file:
+            # H-24: remembered by content. Before `mark`: the render changes
+            # the dpi for a moment, which raises the stale callback.
+            remember_saved_figure(figure_digest(self), target)
         try:
             mark(self, to_file or was_saved)
             if to_file:

@@ -118,12 +118,12 @@ def test_an_auto_captured_figure_is_200_dpi_with_a_pdf_twin(tmp_path):
         )
 
     assert result["error"] is None
-    assert captured.figures == ["figure_cell3_1.png"]
+    assert captured.figures == ["auto_figures/figure_cell3_1.png"]
     # One Artifact, one version: the twin is not a second deliverable.
     [artifact] = captured.artifacts
-    assert artifact["filename"] == "figure_cell3_1.png"
+    assert artifact["filename"] == "auto_figures/figure_cell3_1.png"
     assert artifact["vector_twin"]["format"] == "pdf"
-    png = (harness.workspace / "figure_cell3_1.png").read_bytes()
+    png = (harness.workspace / "auto_figures/figure_cell3_1.png").read_bytes()
     assert round(_png_dpi(png)) == 200
     meta = harness.store.version_meta(artifact["version_id"])
     twin = Path(meta["snapshot_path"] + VECTOR_TWIN_SUFFIX)
@@ -134,7 +134,7 @@ def test_an_auto_captured_figure_is_200_dpi_with_a_pdf_twin(tmp_path):
     staging = harness.workspace.joinpath(*VECTOR_TWIN_STAGING)
     assert list(staging.glob("*")) == []
     assert [a["filename"] for a in harness.store.list_artifacts({})] == [
-        "figure_cell3_1.png"
+        "auto_figures/figure_cell3_1.png"
     ]
 
 
