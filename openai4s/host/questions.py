@@ -106,6 +106,31 @@ def mark_frame_waiting(store: Any, root_frame_id: str, waiting: bool) -> None:
         pass
 
 
+#: R1-REV-6: what a question card says when the daemon died while it waited.
+RESTART_TEXT = {
+    "en": "The app restarted before this question was answered; the turn ended without an answer.",
+    "zh": "应用在这个问题得到回答之前重启了；本轮没有得到回答就结束了。",
+}
+RESTART_SUMMARY = {"en": "Not answered: the app restarted", "zh": "未回答：应用已重启"}
+
+
+def settle_after_restart(store: Any, step: dict[str, Any], language: str) -> bool:
+    """R1-REV-6: close a question card a dead daemon left open; True if it did.
+
+    The broker that held it lived in that process, so no answer can reach it.
+    """
+    if step.get("status") != "running":
+        return False
+    lang = "zh" if language == "zh" else "en"
+    store.update_step(
+        str(step["step_id"]),
+        status="cancelled",
+        output={"error": RESTART_TEXT[lang], "reason": "daemon_restart"},
+        summary=RESTART_SUMMARY[lang],
+    )
+    return True
+
+
 def agent_decides(questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
@@ -233,5 +258,6 @@ __all__ = [
     "agent_decides",
     "mark_frame_waiting",
     "question_step_end",
+    "settle_after_restart",
     "validated_answers",
 ]

@@ -95,6 +95,8 @@ class SessionRecoveryService:
         # process death in that gap has no run for the ledger sweep to find, so
         # the exact message/delivery recovery is projected separately.
         self.reconciled_auto_mode_candidates: list[dict[str, Any]] = []
+        # R1-REV-6: how many review/question cards start-up settled.
+        self.settled_waits = 0
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -159,7 +161,58 @@ class SessionRecoveryService:
                 )
             except Exception:  # noqa: BLE001 — isolate optional boot recovery
                 self.reconciled_auto_mode_candidates = []
+        # R1-REV-6: and the waits a turn left on screen. A review, a question
+        # or findings handed back to a follow-up were held by this process
+        # alone, so nothing would ever settle their cards.
+        try:
+            self.settled_waits = self._settle_interrupted_waits()
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.settled_waits = 0
         return generations
+
+    def _settle_interrupted_waits(self) -> int:
+        """Settle the review and question cards of turns no process runs now.
+
+        Only sessions still marked as working or waiting are read; a session
+        that was waiting on its user is marked ``cancelled``, which is what a
+        graceful stop leaves.
+        """
+
+        from openai4s.host.contact_ask import session_language
+        from openai4s.host.questions import AWAITING_USER_RESPONSE
+        from openai4s.host.questions import settle_after_restart as settle_question
+        from openai4s.server.reviews import settle_after_restart as settle_review
+
+        browse = getattr(self.store, "browse_frames", None)
+        if not callable(browse):
+            return 0
+        settled = 0
+        for status in ("processing", AWAITING_USER_RESPONSE):
+            before = None
+            while True:
+                frames = browse(
+                    project_id="all", status=status, limit=200, before=before
+                )
+                for frame in frames:
+                    frame_id = str(frame["frame_id"])
+                    language = session_language(self.store, frame_id)
+                    start = 0
+                    while True:
+                        steps = self.store.list_steps(frame_id, start=start)
+                        for step in steps:
+                            if step.get("kind") == "review":
+                                settled += settle_review(self.store, step, language)
+                            elif step.get("kind") == "question":
+                                settled += settle_question(self.store, step, language)
+                        if len(steps) < 800:
+                            break
+                        start += len(steps)
+                    if status == AWAITING_USER_RESPONSE:
+                        self.store.update_frame(frame_id, status="cancelled")
+                if len(frames) < 200:
+                    break
+                before = (int(frames[-1]["created_at"] or 0), frames[-1]["frame_id"])
+        return settled
 
     def start(self) -> bool:
         """Start one explicit sweeper thread when TTL release is enabled."""
