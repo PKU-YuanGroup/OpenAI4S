@@ -23,7 +23,7 @@ from openai4s.artifact_paths import artifact_role
 from openai4s.server.pipeline_wrapup import PIPELINE_KEY, declared_script
 from openai4s.server.project_facts import FACTS_KEY
 from openai4s.server.urls import artifact_version_url, completion_artifact_url
-from openai4s.storage.artifacts import ARTIFACT_KINDS
+from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES, kind_by_name
 
 _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _SUMMARY_KEYS = (
@@ -931,6 +931,14 @@ def completion_message(
             else f"Working files (scripts, logs, input copies; {len(process)}):"
         )
         parts.append(heading + " " + ("、" if zh else ", ").join(process))
+    if others or process:
+        # H-27: 33 files were written and no number on the screen was 33.
+        # The rows above add up to this total.
+        parts.append(
+            _files_total(
+                len(deliverables) + len(pipeline_lines), len(others), len(process), zh
+            )
+        )
 
     # CHAT-5: a direct answer -- one paragraph, nothing structured, no files --
     # is not followed by a "Completed work" list that only restates it. The
@@ -1692,8 +1700,37 @@ _DELIVERABLE_GROUPS = (
     ("report", "Reports", "报告"),
     ("image", "Figures", "图"),
     ("table", "Tables and data", "表与数据"),
+    # H-28: a script or notebook the answer cites or the user asked for.
+    ("code", "Code", "代码"),
     ("other", "Other", "其他"),
 )
+
+
+def _files_total(listed: int, other: int, working: int, zh: bool) -> str:
+    """H-27: the answer's file count, split into the rows it shows."""
+
+    total = listed + other + working
+    if zh:
+        pieces = [
+            f"{label} {count} 个"
+            for label, count in (
+                ("结果", listed),
+                ("其他文件", other),
+                ("过程文件", working),
+            )
+            if count
+        ]
+        return f"共 {total} 个文件：" + "、".join(pieces) + "。"
+    pieces = [
+        f"{count} {label}"
+        for label, count in (
+            ("listed above", listed),
+            ("other", other),
+            ("working", working),
+        )
+        if count
+    ]
+    return f"{total} files in all: " + ", ".join(pieces) + "."
 
 
 #: G-106: with at most this many deliverables nothing is folded away.
@@ -1734,13 +1771,16 @@ def _primary_split(
     return primary, other
 
 
-def _deliverable_group(name: str) -> str:
-    """The Files panel's own category for this filename (``ARTIFACT_KINDS``)."""
-    suffix = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    for kind, extensions, _content_types in ARTIFACT_KINDS:
-        if suffix in extensions:
-            return kind if kind in {"report", "image", "table"} else "other"
-    return "other"
+def _deliverable_group(name: str, kind: Any = None) -> str:
+    """The Files panel's own category for this filename (``ARTIFACT_KINDS``).
+
+    H-28: ``kind`` is the category decided from the file's content
+    (`storage.artifacts.file_kind`: a one-page plot PDF is a figure, an empty
+    file is not a report) and wins over the name.
+    """
+    if kind not in ARTIFACT_KIND_NAMES:
+        kind = kind_by_name(name)
+    return kind if kind in {"report", "image", "table", "code"} else "other"
 
 
 def without_removed_files(
@@ -1891,7 +1931,11 @@ def _artifact_lines(
         if isinstance(note, str) and note.strip() and role != "process":
             # G-105: what the file holds, in the model's own words.
             line += " — " + " ".join(note.split())[:200]
-        kind = role if role == "process" else _deliverable_group(name)
+        kind = (
+            role
+            if role == "process"
+            else _deliverable_group(name, artifact.get("kind"))
+        )
         lines.append((kind, line))
     return lines
 

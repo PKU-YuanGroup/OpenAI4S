@@ -118,12 +118,13 @@ def test_an_auto_captured_figure_is_200_dpi_with_a_pdf_twin(tmp_path):
         )
 
     assert result["error"] is None
-    assert captured.figures == ["figure_cell3_1.png"]
+    [name] = captured.figures
+    assert name.startswith("auto_figures/figure_")
     # One Artifact, one version: the twin is not a second deliverable.
     [artifact] = captured.artifacts
-    assert artifact["filename"] == "figure_cell3_1.png"
+    assert artifact["filename"] == name
     assert artifact["vector_twin"]["format"] == "pdf"
-    png = (harness.workspace / "figure_cell3_1.png").read_bytes()
+    png = (harness.workspace / name).read_bytes()
     assert round(_png_dpi(png)) == 200
     meta = harness.store.version_meta(artifact["version_id"])
     twin = Path(meta["snapshot_path"] + VECTOR_TWIN_SUFFIX)
@@ -133,12 +134,13 @@ def test_an_auto_captured_figure_is_200_dpi_with_a_pdf_twin(tmp_path):
     # The staged copy is gone and was never captured.
     staging = harness.workspace.joinpath(*VECTOR_TWIN_STAGING)
     assert list(staging.glob("*")) == []
-    assert [a["filename"] for a in harness.store.list_artifacts({})] == [
-        "figure_cell3_1.png"
-    ]
+    assert [a["filename"] for a in harness.store.list_artifacts({})] == [name]
 
 
-def test_a_figure_the_cell_saved_itself_gets_no_twin(tmp_path):
+def test_a_vector_file_the_cell_saved_itself_gets_no_twin(tmp_path):
+    """A PNG the Cell saves itself has had a twin since H-21
+    (`tests/test_h21_saved_figure_vector_twin.py`); an SVG is already a
+    vector file and gets none."""
     _require_matplotlib()
     harness = _Harness(tmp_path)
     dispatcher = HostDispatcher(cfg=harness.cfg, frame_id=harness.frame_id)
@@ -146,11 +148,11 @@ def test_a_figure_the_cell_saved_itself_gets_no_twin(tmp_path):
         _result, captured = harness.run(
             kernel,
             _PLOT + "fig, ax = plt.subplots()\nax.plot([0, 1])\n"
-            "fig.savefig('mine.png')\n",
+            "fig.savefig('mine.svg')\n",
             4,
         )
     [artifact] = captured.artifacts
-    assert artifact["filename"] == "mine.png"
+    assert artifact["filename"] == "mine.svg"
     assert "vector_twin" not in artifact
 
 

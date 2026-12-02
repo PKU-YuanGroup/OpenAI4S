@@ -26,13 +26,14 @@ import base64
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from pathlib import Path
+from typing import Any, Iterable, Mapping
 from urllib.parse import unquote
 
 from openai4s.artifact_paths import artifact_role
 from openai4s.server.artifact_notes import with_descriptions
 from openai4s.server.errors import GatewayError
-from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES
+from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES, file_kind
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
@@ -82,6 +83,88 @@ def offered_artifacts(rows: list[dict]) -> list[dict]:
     """Rows a listing offers: the platform's own spill files are not Artifacts
     to anyone browsing (ART-4). They stay stored and readable by id."""
     return [row for row in rows if artifact_role(row.get("filename")) != "internal"]
+
+
+def session_file_rows(
+    rows: list[dict],
+    versions: Mapping[str, list[Mapping[str, Any]]],
+    workspace: Path | str | None,
+    *,
+    cited: Iterable[str] = (),
+) -> list[dict]:
+    """A session's file list as it is on disk (H-23).
+
+    H-26: ``cited`` names the Artifacts an answer cited or the user asked for
+    (the ``deliverable`` marks of `Store.artifact_role_marks`); their rows
+    carry ``cited: true`` so the session's file area can put them first.
+
+    The agent deleted two intermediate figures and the list still showed
+    them, ahead of the final figure. Each row gains ``exists``: False when the
+    file its current version was captured from lay inside the session's
+    working directory and is gone. Only a local working directory is judged;
+    a file elsewhere (an upload, another machine's path) is never called
+    deleted. Deleted rows keep their order among themselves and move after
+    the rest. ``versions`` is `Store.list_root_artifact_versions`.
+
+    H-38: each row also carries ``version_count`` (how many drafts the file
+    has) and ``version_number`` (which of them the current version is, 1 for
+    the first), so a step that saved one draft can say "draft 2 of 3" or
+    "final" by comparing its own version with this row's.
+    """
+
+    root: Path | None = None
+    if workspace is not None:
+        try:
+            candidate = Path(workspace).resolve()
+            root = candidate if candidate.is_dir() else None
+        except OSError:
+            root = None
+    named = {str(artifact_id) for artifact_id in cited}
+    out: list[dict] = []
+    for row in rows:
+        exists = True
+        head = str(row.get("version_id") or "")
+        # Newest first, so the first version is the last entry.
+        history = list(versions.get(str(row.get("artifact_id") or ""), ()))
+        index = next(
+            (
+                i
+                for i, v in enumerate(history)
+                if str(v.get("version_id") or "") == head
+            ),
+            None,
+        )
+        path = history[index].get("path") if index is not None else None
+        if root is not None and path:
+            try:
+                live = Path(str(path)).resolve()
+                exists = not live.is_relative_to(root) or live.is_file()
+            except OSError:
+                exists = True
+        listed = {
+            **row,
+            "exists": exists,
+            "version_count": len(history) or None,
+            "version_number": len(history) - index if index is not None else None,
+        }
+        # H-28: where the content decides the category (an empty file, a PDF
+        # figure or document), the row says so; otherwise the name decides.
+        name = str(row.get("filename") or "")
+        size = row.get("size_bytes")
+        if size == 0 or name.lower().endswith(".pdf"):
+            head_version = history[index] if index is not None else {}
+            listed["kind"] = file_kind(
+                name,
+                row.get("content_type"),
+                path=head_version.get("snapshot_path") or head_version.get("path"),
+                size_bytes=size if isinstance(size, int) else None,
+            )
+        if str(row.get("artifact_id") or "") in named:
+            listed["cited"] = True
+        out.append(listed)
+    return [row for row in out if row["exists"]] + [
+        row for row in out if not row["exists"]
+    ]
 
 
 def filter_fingerprint(

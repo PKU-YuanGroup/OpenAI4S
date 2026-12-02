@@ -68,8 +68,16 @@ const KIND_RULES: ReadonlyArray<
   ["image", ["png", "jpg", "jpeg", "gif", "webp", "svg", "tif", "tiff", "bmp"], ["image/"]],
   [
     "report",
-    ["md", "markdown", "rst", "pdf", "html", "htm", "docx", "doc", "tex", "ipynb", "txt"],
-    ["text/markdown", "application/pdf", "text/html", "application/x-ipynb+json"],
+    // H-28: a requested PowerPoint was listed as "other".
+    ["md", "markdown", "rst", "pdf", "html", "htm", "docx", "doc", "tex", "ipynb", "txt", "pptx", "ppt", "odp", "odt", "rtf"],
+    [
+      "text/markdown",
+      "application/pdf",
+      "text/html",
+      "application/x-ipynb+json",
+      "application/vnd.openxmlformats-officedocument.presentationml",
+      "application/vnd.ms-powerpoint",
+    ],
   ],
   [
     "code",
@@ -87,8 +95,19 @@ const KIND_RULES: ReadonlyArray<
   ],
 ];
 
-/** The human category of one file (ART-12). */
-export function artifactKind(a: Pick<ArtifactRow, "filename" | "content_type">): Exclude<FilesKind, ""> {
+const KIND_NAMES: ReadonlySet<string> = new Set([...KIND_RULES.map(([kind]) => kind), "other"]);
+
+/**
+ * The human category of one file (ART-12). H-28: the session listing's
+ * `kind`, where the server decided it from the content (a one-page plot PDF
+ * is a figure), wins over the name; an empty file is "other" whatever its
+ * extension.
+ */
+export function artifactKind(
+  a: Pick<ArtifactRow, "filename" | "content_type"> & { kind?: unknown; size_bytes?: number | null },
+): Exclude<FilesKind, ""> {
+  if (typeof a.kind === "string" && KIND_NAMES.has(a.kind)) return a.kind as Exclude<FilesKind, "">;
+  if (a.size_bytes === 0) return "other";
   const name = String(a.filename || "").toLowerCase();
   const type = String(a.content_type || "").toLowerCase();
   for (const [kind, extensions, prefixes] of KIND_RULES) {
@@ -155,6 +174,9 @@ function createdMs(a: ArtifactRow): number {
  */
 export function sortArtifactsForFiles(rows: ArtifactRow[], sort: FilesSort = "newest"): ArtifactRow[] {
   return rows.slice().sort((x, y) => {
+    // H-23: a file the agent deleted sinks below every file that exists.
+    const gone = Number(isDeletedFile(x)) - Number(isDeletedFile(y));
+    if (gone) return gone;
     const dp = (y.priority || 0) - (x.priority || 0);
     if (dp) return dp;
     if (sort === "name") {
@@ -179,11 +201,41 @@ export function isProcessFile(a: ArtifactRow): boolean {
   return a.role === "process" && !a.is_user_upload;
 }
 
+/**
+ * H-23: the session listing says `exists: false` for a file the agent
+ * deleted from the working directory. Only an explicit false counts.
+ */
+export function isDeletedFile(a: ArtifactRow): boolean {
+  return a.exists === false;
+}
+
+/**
+ * H-26 / H-27: the session's generated files as its file area shows them.
+ * `shown` is every result, none folded: starred first, then the files an
+ * answer cited or the user asked for (`cited`), then figures and reports,
+ * each newest first. `working` is the process files, the only ones folded
+ * (behind "Working files · N"). The heading's count is the sum of the two.
+ */
+export function sessionStripFiles(): { shown: ArtifactRow[]; working: ArtifactRow[] } {
+  const src = ((artifactsSignal.value as ArtifactRow[]) || []).filter(
+    (a) => !!a && (a.priority || 0) >= 0 && a.role !== "internal" && !isDeletedFile(a) && !a.is_user_upload,
+  );
+  const rank = (a: ArtifactRow): number => {
+    const kind = artifactKind(a);
+    return a.cited === true ? 0 : kind === "image" || kind === "report" ? 1 : 2;
+  };
+  const shown = src
+    .filter((a) => !isProcessFile(a))
+    .sort((x, y) => (y.priority || 0) - (x.priority || 0) || rank(x) - rank(y) || createdMs(y) - createdMs(x));
+  const working = src.filter((a) => isProcessFile(a)).sort((x, y) => createdMs(y) - createdMs(x));
+  return { shown, working };
+}
+
 /** app.js:8492-8495. The conversation's inputs and results: no process files. */
 export function visibleArtifacts(): ArtifactRow[] {
   const src = (artifactsSignal.value as ArtifactRow[]) || [];
   return src
-    .filter((a) => (a.priority || 0) >= 0 && a.role !== "internal" && !isProcessFile(a))
+    .filter((a) => (a.priority || 0) >= 0 && a.role !== "internal" && !isProcessFile(a) && !isDeletedFile(a))
     .slice()
     .sort((x, y) => (y.priority || 0) - (x.priority || 0));
 }
@@ -220,8 +272,9 @@ export function filesGridArtifacts(): ArtifactRow[] {
   if (!filesListingIsCurrent()) return [];
   if (filesScope.value !== "project" && (!currentId.value || artifactsFrameId.value !== currentId.value || artifactsFrameGeneration.value !== _openGen.value)) return [];
   const showHidden = filesShowHidden.value;
+  // H-23: a deleted file is shown, last, only with the hidden ones.
   return filesIndexItems.value.filter(
-    (a) => a.role !== "internal" && (showHidden || (a.priority || 0) >= 0),
+    (a) => a.role !== "internal" && (showHidden || ((a.priority || 0) >= 0 && !isDeletedFile(a))),
   );
 }
 

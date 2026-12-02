@@ -12432,10 +12432,15 @@ class SessionRunner:
                 )
                 # G-105: each delivered file's one-line description, kept
                 # with its version and shown beside its link.
+                # H-28: a file the answer cites or the user asked for is a
+                # deliverable whatever its name (the pipeline script keeps
+                # its own line).
                 completion_rows = annotate_completion_rows(
                     self.store,
                     st.last_engine_completion or cell_output,
                     completion_rows,
+                    request_text=user_text,
+                    answer_text=prior_text,
                 )
                 final_text = completion_message(
                     st.last_engine_completion or cell_output,
@@ -20930,11 +20935,16 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 ]
                 offered = artifact_index.offered_artifacts(arts)
                 marks = store.artifact_role_marks(a["artifact_id"] for a in offered)
-                self._json(
-                    with_artifact_descriptions(
-                        store, [_artifact_json(a, marks) for a in offered]
-                    )
+                # H-23: a file the agent deleted is marked and listed last.
+                # The workspace is resolved only for a session with files:
+                # resolving it creates the folder.
+                rows = artifact_index.session_file_rows(
+                    [_artifact_json(a, marks) for a in offered],
+                    store.list_root_artifact_versions(fid) if offered else {},
+                    runner.active_workspace_for(fid) if offered else None,
+                    cited=[aid for aid, role in marks.items() if role == "deliverable"],
                 )
+                self._json(with_artifact_descriptions(store, rows))
                 return
             m = re.fullmatch(r"/projects/([^/]+)/artifacts", sub)
             if m and method == "GET":
@@ -24180,7 +24190,7 @@ def _format_annotations_block(annos: list) -> str:
         "标注若是修改意见，再按下面的步骤改图：",
         "1) 先定位生成下述图像的代码——查看本会话此前的单元与工作区文件；"
         "若不确定，用 host.glob/host.grep 按文件名或绘图关键字（savefig/plt/matplotlib）搜索。"
-        "自动截图名形如 figure_cellN_*.png，其中 N 是生成它的单元序号。",
+        "单元没保存、由系统自动保存的图在 auto_figures/ 下，以图标题命名（旧会话里形如 figure_cellN_*.png，N 是单元序号）。",
         "2) 逐条应用标注意见。以随附图上的红圈为准定位对应的子图/柱子/标签/元素；"
         "文字里的百分比坐标 (x 向右, y 向下) 仅作辅助。",
         "3) 重新运行绘图代码，写回同名图像文件（不要改文件名，旧版本会保留在版本历史里），"
