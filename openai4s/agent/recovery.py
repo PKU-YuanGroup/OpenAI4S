@@ -92,6 +92,18 @@ def recovery_message(
             "loading the next step needs, and do the step that crashed in smaller "
             "pieces. Do not redo finished steps or recreate existing artifacts."
         )
+    elif reason == "cancelled":
+        # H-85: a manual Stop. What finished before it is as real as any
+        # other recorded result; only the Cell or call it cut off is not.
+        detail = (
+            "The previous turn was stopped by the user. Cells and tool calls "
+            "that finished before the stop are recorded in this history and "
+            "their results stand; a cell the stop interrupted did not finish, so "
+            "check what it left before relying on it. If asked to continue, "
+            "build on the recorded results and finish only the remaining work. "
+            "Do not redo finished steps, resubmit jobs, or recreate existing "
+            "artifacts."
+        )
     else:
         return None
     return {"role": "system", "content": "[Stopped turn recovery]\n" + detail}

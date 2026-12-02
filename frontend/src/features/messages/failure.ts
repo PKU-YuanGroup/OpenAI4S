@@ -77,6 +77,15 @@ export function isContinuePrompt(text: unknown): boolean {
   return value !== "" && (value === COPY.en.prompt || value === COPY.zh.prompt);
 }
 
+/**
+ * H-85: the continuation every Continue sends, in the UI language: after a
+ * recoverable failure and after a manual Stop alike. The server's matching
+ * recovery note says recorded results stand and finished steps are not redone.
+ */
+export function continuePrompt(): string {
+  return COPY[LANG].prompt || COPY.en.prompt!;
+}
+
 /** The one muted platform line that stands in for that bubble, live and on reopen. */
 export function continueMarker(): HTMLElement {
   const box = el("div", "msg-plan-seed msg-continue-seed");

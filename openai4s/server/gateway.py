@@ -12030,6 +12030,14 @@ class SessionRunner:
                         or getattr(st.dispatcher, "last_output", None)
                     ),
                 )
+                # H-85: the note a ledger rebuild derives from this terminal.
+                stopped_note = (
+                    recovery_message("cancelled")
+                    if loop_reason == "cancelled"
+                    else None
+                )
+                if stopped_note is not None:
+                    st.messages.append(stopped_note)
                 if loop_reason == "max_turns":
                     status = "failed"
                     # A stable, non-exception code: this failure is a product
