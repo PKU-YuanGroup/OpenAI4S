@@ -698,6 +698,62 @@ def saved_figure_path(digest: str | None) -> str | None:
     return path if path and os.path.isfile(path) else None
 
 
+#: H-21: a figure a Cell saves as a raster image also gets a PDF copy, staged
+#: where the after-Cell capture freezes it beside that image's version as its
+#: vector twin (`server/artifacts.py`, `attach_vector_twin`; the same staging
+#: folder, name rule and point limit, pinned equal by a test). Written here,
+#: while the Figure still exists: a Cell usually closes it right after.
+VECTOR_TWIN_STAGING = (".openai4s", "figure-vectors")
+VECTOR_TWIN_MAX_POINTS = 200_000
+_RASTER_FORMATS = frozenset({"png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"})
+#: The savefig options that decide what the image shows, carried to the copy.
+_TWIN_OPTIONS = (
+    "bbox_inches",
+    "pad_inches",
+    "transparent",
+    "facecolor",
+    "edgecolor",
+    "bbox_extra_artists",
+)
+
+
+def vector_twin_staged_name(relative: str) -> str:
+    """The flat staging name of ``relative``'s vector twin (no sub-folders)."""
+    stem = os.path.splitext(str(relative).replace(os.sep, "/"))[0]
+    return stem.replace("/", "__") + ".pdf"
+
+
+def figure_points(fig: Any) -> int:
+    """Plotted points: line vertices and collection offsets."""
+    lines = sum(len(line.get_xydata()) for ax in fig.axes for line in ax.get_lines())
+    return lines + sum(
+        len(coll.get_offsets()) for ax in fig.axes for coll in ax.collections
+    )
+
+
+def stage_vector_twin(fig: Any, target: Any, options: dict) -> None:
+    """Stage a PDF of ``fig`` for the raster file it was just saved to."""
+    try:
+        relative = os.path.relpath(os.path.abspath(os.fsdecode(os.fspath(target))))
+        if relative.startswith("..") or os.path.isabs(relative):
+            return
+        fmt = str(options.get("format") or os.path.splitext(relative)[1][1:]).lower()
+        if fmt not in _RASTER_FORMATS or figure_points(fig) > VECTOR_TWIN_MAX_POINTS:
+            return
+        staging = os.path.join(*VECTOR_TWIN_STAGING)
+        os.makedirs(staging, exist_ok=True)
+        import inspect
+
+        inspect.unwrap(type(fig).savefig)(
+            fig,
+            os.path.join(staging, vector_twin_staged_name(relative)),
+            format="pdf",
+            **{name: options[name] for name in _TWIN_OPTIONS if name in options},
+        )
+    except Exception:  # noqa: BLE001 - a missing copy never fails the save
+        pass
+
+
 def _mark_figure_saves(figure: type) -> None:
     """Have each Figure know whether it is on disk as it now looks.
 
@@ -741,6 +797,7 @@ def _mark_figure_saves(figure: type) -> None:
             # H-24: remembered by content. Before `mark`: the render changes
             # the dpi for a moment, which raises the stale callback.
             remember_saved_figure(figure_digest(self), target)
+            stage_vector_twin(self, target, kwargs)
         try:
             mark(self, to_file or was_saved)
             if to_file:

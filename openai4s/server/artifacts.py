@@ -2173,14 +2173,16 @@ class ArtifactManager:
     def attach_vector_twin(
         self, version_id: str, workspace: Path, figure: str
     ) -> dict | None:
-        """G-101: freeze the staged PDF of auto-captured ``figure`` beside the
-        snapshot of ``version_id``; returns ``{"format", "size_bytes"}``.
+        """G-101: freeze the staged PDF of ``figure`` beside the snapshot of
+        ``version_id``; returns ``{"format", "size_bytes"}``. The PDF is staged
+        by the capture snippet for an auto-captured figure and, H-21, by the
+        kernel's savefig hook for a raster image a Cell saved itself.
 
         The staged copy is removed whatever happens. A symlink, a non-regular
         file, an oversized one or bytes that are not a PDF are ignored.
         """
 
-        staged = Path(workspace, *VECTOR_TWIN_STAGING, Path(figure).stem + ".pdf")
+        staged = Path(workspace, *VECTOR_TWIN_STAGING, vector_twin_staged_name(figure))
         try:
             try:
                 info = os.lstat(staged)
@@ -4424,7 +4426,12 @@ class ArtifactManager:
                     if check is not None:
                         # G-99: shown on the figure's thumbnail in the card.
                         metadata["figure_check"] = check
-                    if relative in figure_set and metadata.get("version_id"):
+                    # H-21: a raster image the Cell saved itself has a twin
+                    # when its savefig staged one (`stage_vector_twin`).
+                    if metadata.get("version_id") and (
+                        relative in figure_set
+                        or relative.lower().endswith(_RASTER_TWIN_SUFFIXES)
+                    ):
                         twin = self.attach_vector_twin(
                             str(metadata["version_id"]), session.workspace, relative
                         )
@@ -4973,7 +4980,7 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         f"       if __pts<={_VECTOR_TWIN_MAX_POINTS}:\n"
         f"        __vd=__oos.path.join(*{VECTOR_TWIN_STAGING!r})\n"
         "        __oos.makedirs(__vd,exist_ok=True)\n"
-        "        __sv(__f,__oos.path.join(__vd,__oos.path.basename(__nm)[:-4]+'.pdf'),"
+        "        __sv(__f,__oos.path.join(__vd,__nm[:-4].replace('/','__')+'.pdf'),"
         "format='pdf',bbox_inches='tight')\n"
         "      except Exception: pass\n"
         "    __plt.close(__n)\n"
@@ -4994,6 +5001,20 @@ _VECTOR_TWIN_MAX_BYTES = 32 * 1024 * 1024
 #: A figure with more plotted points than this keeps only its PNG: a vector
 #: copy of a dense scatter is slower to write and larger than the raster.
 _VECTOR_TWIN_MAX_POINTS = 200_000
+
+
+def vector_twin_staged_name(relative: str) -> str:
+    """The flat name ``relative``'s twin is staged under (H-21: a Cell's own
+    image can sit in a sub-folder; the staging folder has none, so a link
+    there cannot lead the daemon elsewhere). Mirrors the kernel's
+    ``provenance.vector_twin_staged_name``."""
+
+    stem = str(PurePosixPath(str(relative).replace("\\", "/")).with_suffix(""))
+    return stem.replace("/", "__") + ".pdf"
+
+
+#: H-21: the extensions of a raster image that can have a vector twin.
+_RASTER_TWIN_SUFFIXES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp")
 
 
 def vector_twin_path(meta: Mapping[str, Any] | None) -> Path | None:
