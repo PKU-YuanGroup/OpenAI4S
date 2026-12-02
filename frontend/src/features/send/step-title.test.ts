@@ -29,6 +29,8 @@ describe("step titles and summaries in the UI language (I18N-1)", () => {
     expect(stepSummaryText("Review cancelled")).toBe("审阅已取消");
     // H-68: the built-in DOI check.
     expect(stepTitleText("Checking 14 DOIs")).toBe("核对 14 个 DOI");
+    // H-72: the batch read of papers or pages.
+    expect(stepTitleText("Reading 12 documents")).toBe("读取 12 篇文档");
   });
 
   it("says which lines a paged read returned, and names a spill file plainly (TURN-3)", async () => {

@@ -1408,6 +1408,40 @@ class _Host:
                 out["note"] = answer["note"]
         return out
 
+    def fetch_fulltext(
+        self,
+        dois: list[str],
+        *,
+        find: list[str] | None = None,
+        summary: bool = False,
+        max_chars: int = 200_000,
+        timeout: float = 30,
+    ) -> dict:
+        """The open-access text of up to 20 papers, one row each (H-72).
+
+        The same call as the native ``web_fetch_many`` tool with ``dois``: per
+        DOI the Europe PMC / PMC full text, else the bioRxiv / medRxiv JATS,
+        else the abstract. Each row of ``result["results"]`` has ``doi``,
+        ``text_level`` (``full_text`` / ``abstract`` / ``none``), ``source``,
+        ``title``, ``year``, ``journal``, ``sections``, ``chars``, ``excerpt``,
+        ``matches`` for the ``find`` terms (count and short quotes), and with
+        ``summary=False`` the headed plain ``text`` (up to ``max_chars``).
+        A DOI with no open-access copy is a row that says what was tried.
+        """
+        targets = [dois] if isinstance(dois, str) else list(dois)
+        return self._call(
+            "web_fetch_many",
+            [
+                {
+                    "dois": targets,
+                    "find": list(find) if find else None,
+                    "summary": bool(summary),
+                    "max_chars": max_chars,
+                    "timeout": timeout,
+                }
+            ],
+        )
+
     #: The most URLs one ``web_fetch_many`` call takes.
     WEB_FETCH_MANY_MAX = 50
 

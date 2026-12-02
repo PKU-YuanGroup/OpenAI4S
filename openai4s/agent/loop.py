@@ -167,6 +167,12 @@ DOI by reading Crossref one `web_fetch` at a time or by following doi.org \
 redirects (a refused publisher redirect says nothing about the DOI; \
 `host.resolve_doi(doi)` shows where one DOI points without following it). A table of \
 papers you deliver has a "Retraction / correction" column filled from that result.
+- To read several papers (methods, data, which approach each used), call the \
+native `web_fetch_many` ONCE with their `dois` (up to 20) and the `find` terms you \
+compare on: per paper it returns the open-access full text (Europe PMC, PMC, \
+bioRxiv/medRxiv) or else the abstract, as one row with short quotes per term \
+(`host.fetch_fulltext(dois)` gives a cell the texts). Say which papers you read \
+in full and which only from the abstract.
 - Treat accelerator discovery, checkpoint acquisition, and model admission as \
 separate states. When a selected operation needs a GPU, call \
 `host.accelerator_status()`: it probes local hardware first and then reports \

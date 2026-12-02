@@ -286,6 +286,7 @@ _TOOL_GROUP = {
             "web_search",
             "web_fetch",
             "verify_dois",
+            "web_fetch_many",
         )
     },
     "list_skills": "skills",

@@ -47,7 +47,7 @@ Agent 用来编排工作、申请权限的那批供应商原生 JSON 工具都�
 | [`fs.py`](./fs.py) | 目录列表与文本文件读写工具的兼容 facade。 |
 | [`glob_files.py`](./glob_files.py) | 按 glob 在工作区里找文件，结果中会剔除形似 credential 的路径——文件名与 credential 目录一并剔除。生成器逐条消费，只经由 `BoundedSelection` 保留最小的那一批，于是回答一个「一千条」的问题，不必为一个百万文件的目录留住一百万条路径；遍历本身也受条目数和秒数两个预算约束，而不只是约束留下来的东西。`count` 就是实际返回的数量——它以前是切片**之前**的总数，却印在切片后的列表旁边，而且和同一族里 `content_search` 的 `count` 含义相左；原先那份信息现在由 `total_count`、`dropped` 和 `truncated` 承担。 |
 | [`list_directory.py`](./list_directory.py) | 列出一个工作区目录，且只限于这个目录之内——沿用 `glob_files` 的条目上限和同一套截断计数，于是两个工具在同一处截断、也用同一种方式说明。它原先根本没有上限，还要为每个条目付一次 `stat()` 和一个 dict。 |
-| [`literature.py`](./literature.py) | `verify_dois`（H-68/H-70）：一次核对至多 100 个 DOI，先查 Crossref，再查 doi.org，给出每个 DOI 是否登记、标题、年份、期刊和撤稿 / 更正状态，以一张表呈现。它访问的是固定主机，不弹审批；在出网模式 `ask` 下若用户关掉了对应类别，则直接拒绝，不会去访问。 |
+| [`literature.py`](./literature.py) | `verify_dois`（H-68/H-70）：一次核对至多 100 个 DOI，先查 Crossref，再查 doi.org，给出每个 DOI 是否登记、标题、年份、期刊和撤稿 / 更正状态，以一张表呈现。它访问的是固定主机，不弹审批；在出网模式 `ask` 下若用户关掉了对应类别，则直接拒绝，不会去访问。 `web_fetch_many`（H-68/H-72）：一次调用按 `dois` 读至多 20 篇论文（经 `host/fulltext.py` 取开放获取全文，没有就取摘要），或按 `urls` 读网页（每个网址都是一次普通的 `web_fetch`，逐个经过 Host 信封），每篇一行，并给出 `find` 检索词的次数和引文；`summary=false` 时附上正文。 |
 | [`mcp.py`](./mcp.py) | MCP 的 server/tool/resource/prompt 发现，以及工具调用和 resource/prompt 读取。外部服务器返回的内容不可信，统一在 Host 边界筛查。`mcp_tools` 比这个控制工具出现得更早，所以 `list_mcp_tools` 在 `execute()` 和 `resource_keys()` 里都接受 dispatcher 可能递过来的两种形状：原生的对象参数，以及内核 SDK `host.mcp.tools(server)` 发来的裸位置字符串。 |
 | [`model_assets.py`](./model_assets.py) | 在精确路径审批后，把用户已有的本地 checkpoint 导入受限的会话工作区，流式计算 SHA-256，并明确保持 staged、尚未 admitted；只有真实推理 canary 成功后才能正式使用。 |
 | [`native.py`](./native.py) | 把已声明的工具转成可移植、供应商中立的 `ToolSpec` 元数据，并校验函数名在每一个受支持的供应商上都合法。 |

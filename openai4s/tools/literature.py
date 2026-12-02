@@ -1,7 +1,8 @@
-"""Native literature tools: batch DOI verification with retraction status."""
+"""Native literature tools: batch DOI verification and batch document reads."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from openai4s.tools.base import Tool
@@ -141,4 +142,227 @@ class VerifyDoisTool(Tool):
         return "\n".join(lines)
 
 
-__all__ = ["VerifyDoisTool"]
+def _cell(value: Any, width: int = 80) -> str:
+    text = " ".join(str(value or "").split()).replace("|", "/")
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
+class WebFetchManyTool(Tool):
+    """H-68 / H-72: many documents in one call, one summary row each."""
+
+    name = "web_fetch_many"
+    host_method = "web_fetch_many"
+    description = (
+        "Read up to 20 papers or pages in one call and get one row per "
+        "document. `dois`: the open-access full text (Europe PMC, PMC, "
+        "bioRxiv/medRxiv), else the abstract, with section headings. `urls`: "
+        "each page through web_fetch. `find`: terms to count and quote in "
+        "each text, to compare papers (e.g. which methods each used)."
+    )
+    parameters = {
+        "properties": {
+            "dois": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 300},
+                "minItems": 1,
+                "maxItems": 20,
+                "description": "Papers by DOI; the open-access text is found for you.",
+            },
+            "urls": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 2000},
+                "minItems": 1,
+                "maxItems": 20,
+                "description": "Pages or API URLs, each read like web_fetch.",
+            },
+            "find": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 2, "maxLength": 100},
+                "minItems": 1,
+                "maxItems": 10,
+                "description": (
+                    "Terms to look for in every text: each row gets the count "
+                    "and a few short quotes per term."
+                ),
+            },
+            "summary": {
+                "type": "boolean",
+                "description": (
+                    "true (default): one row per document. false: also the "
+                    "text, up to max_chars each."
+                ),
+            },
+            "max_chars": {
+                "type": "integer",
+                "minimum": 200,
+                "maximum": 400000,
+                "description": "With summary=false, text kept per document.",
+            },
+            "timeout": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 120,
+                "description": "Seconds per request (default 30).",
+            },
+        },
+        "required": [],
+    }
+    needs_network = True
+    screen_untrusted_output = True
+    # The DOI form reads fixed open-access hosts (Europe PMC, NCBI, bioRxiv),
+    # like verify_dois. The URL form calls web_fetch once per URL through the
+    # Host envelope, so each URL gets web_fetch's own permission and egress
+    # decision (and approval card) -- this tool adds no way around them.
+    requires_approval = False
+    output_limit = 30_000
+    permission_target_default = "www.ebi.ac.uk"
+
+    def validation_error(self, arguments: Any) -> str | None:
+        error = super().validation_error(arguments)
+        if error is not None:
+            return error
+        if not isinstance(arguments, dict):
+            return "invalid arguments"
+        if not (arguments.get("dois") or arguments.get("urls")):
+            return "give `dois` or `urls` (or both)"
+        return None
+
+    def resource_keys(self, arguments: Any) -> tuple[str, ...]:
+        keys = [
+            resource_key("network", "www.ebi.ac.uk"),
+            resource_key("network", "eutils.ncbi.nlm.nih.gov"),
+            resource_key("network", "api.biorxiv.org"),
+        ]
+        if isinstance(arguments, dict):
+            for url in arguments.get("urls") or []:
+                host = re.sub(r"^https?://(www\.)?", "", str(url)).split("/")[0]
+                keys.append(resource_key("network", host))
+        return tuple(dict.fromkeys(keys))
+
+    def execute(self, runtime: Any, arguments: dict) -> dict:
+        from openai4s.host import fulltext
+
+        find = [str(t) for t in arguments.get("find") or []]
+        summary = arguments.get("summary") is not False
+        max_chars = int(arguments.get("max_chars") or 20_000)
+        timeout = float(arguments.get("timeout") or 30)
+        try:
+            result: dict[str, Any] = {"results": []}
+            if arguments.get("dois"):
+                result = fulltext.fetch_documents(
+                    arguments["dois"],
+                    fetch=_fixed_host_fetch(runtime),
+                    find=find,
+                    summary=summary,
+                    max_chars=max_chars,
+                    timeout=timeout,
+                )
+                if "error" in result:
+                    return result
+            urls = list(arguments.get("urls") or [])
+            if len(urls) > fulltext.MAX_DOCUMENTS:
+                return {"error": f"at most {fulltext.MAX_DOCUMENTS} URLs per call"}
+            rows = list(result.get("results") or [])
+            # One at a time: each nested web_fetch is its own envelope (and
+            # possibly its own approval card), and the envelope's action
+            # context is per thread.
+            for url in urls:
+                try:
+                    answer = runtime.call_host(
+                        "web_fetch",
+                        {
+                            "url": url,
+                            "format": "markdown",
+                            "max_chars": fulltext.MAX_TEXT_CHARS,
+                            "timeout": timeout,
+                        },
+                    )
+                except Exception as error:  # noqa: BLE001 - one URL's answer
+                    answer = {"error": str(error)}
+                rows.append(
+                    fulltext.url_row(
+                        url, answer, find=find, summary=summary, max_chars=max_chars
+                    )
+                )
+            return fulltext.summarize(rows, find)
+        except Exception as error:  # noqa: BLE001 - the soft-fail contract
+            return {"error": f"web_fetch_many: {error}"}
+
+    def render_observation(self, result: Any) -> str | None:
+        """One row per document; quotes for the `find` terms; texts if asked."""
+
+        if not isinstance(result, dict) or not isinstance(result.get("results"), list):
+            return None
+        rows = [r for r in result["results"] if isinstance(r, dict)]
+        terms = [str(t) for t in result.get("find") or []]
+        lines = [
+            f"{len(rows)} documents: {result.get('full_text', 0)} full text, "
+            f"{result.get('abstract_only', 0)} abstract only, "
+            f"{result.get('pages', 0)} web pages, {result.get('none', 0)} "
+            "with no text.",
+            "",
+            "| # | document | text | source | year | journal | title | sections"
+            + "".join(f" | {_cell(t, 30)}" for t in terms)
+            + " |",
+            "|---" * (8 + len(terms)) + "|",
+        ]
+        for index, row in enumerate(rows, 1):
+            level = str(row.get("text_level") or "none")
+            if row.get("chars"):
+                level += f" ({row['chars']:,} chars)"
+            if row.get("error"):
+                level += f": {row['error']}"
+            elif row.get("text_level") != "full_text" and row.get("tried"):
+                level += "; tried " + "; ".join(row["tried"][:3])
+            cells = [
+                str(index),
+                _cell(row.get("doi") or row.get("url"), 60),
+                _cell(level, 160),
+                _cell(row.get("source")),
+                _cell(row.get("year")),
+                _cell(row.get("journal"), 40),
+                _cell(row.get("title"), 80),
+                _cell("; ".join(row.get("sections") or []), 120),
+            ]
+            for term in terms:
+                hit = (row.get("matches") or {}).get(term) or {}
+                cells.append(str(hit.get("count", "")))
+            lines.append("| " + " | ".join(cells) + " |")
+
+        budget = self.output_limit - 200
+        quotes: list[str] = []
+        for index, row in enumerate(rows, 1):
+            for term in terms:
+                hit = (row.get("matches") or {}).get(term) or {}
+                for snippet in hit.get("snippets") or []:
+                    quotes.append(f"[{index}] {term}: …{_cell(snippet, 260)}…")
+        if quotes:
+            lines += ["", "Quotes (document number, term):"]
+            lines += quotes
+        text = "\n".join(lines)
+        texts = [r for r in rows if isinstance(r.get("text"), str) and r["text"]]
+        if texts and len(text) < budget:
+            share = max(400, (budget - len(text)) // len(texts))
+            parts = []
+            for index, row in enumerate(rows, 1):
+                body = row.get("text")
+                if not isinstance(body, str) or not body:
+                    continue
+                cut = body[:share]
+                more = (
+                    f"\n… [{len(body) - share:,} more chars; a ```python cell "
+                    "gets every text whole from host.fetch_fulltext(dois, "
+                    "summary=False)]"
+                    if len(body) > share
+                    else ""
+                )
+                parts.append(
+                    f"\n### [{index}] {_cell(row.get('title'), 120)}\n{cut}{more}"
+                )
+            text += "\n" + "".join(parts)
+        if len(text) > self.output_limit - 40:
+            text = text[: self.output_limit - 60] + "\n… [cut at the tool limit]"
+        return text
+
+
+__all__ = ["VerifyDoisTool", "WebFetchManyTool"]
