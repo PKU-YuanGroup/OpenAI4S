@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
+import secrets
 from typing import Any
 from urllib.parse import quote
+
+from openai4s.security.fsprobe import open_folder_nofollow
 
 from . import contract, team_policy
 from .file_area import MAX_UPLOAD_BYTES, FileAreaError
@@ -146,9 +148,41 @@ def handle(
             )
             return True
         written = 0
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{target.name}.upload-", dir=str(target.parent)
+        # R1-ART-18: a member's kernel can write under its own personal area,
+        # so a folder above the target could be swapped for a link after the
+        # checks above. The temporary file is created, and renamed over the
+        # name, inside the upload folder opened below its root without
+        # following a link and held -- never by a path a swap could redirect.
+        root = file_area.root_of(target)
+        folder = (
+            open_folder_nofollow(root, target.relative_to(root).parts[:-1])
+            if root is not None and target != root
+            else None
         )
+        if folder is None:
+            self._json(
+                {"error": "upload directory not found", "code": "path_not_found"},
+                404,
+            )
+            return True
+        tmp_name = f".{target.name}.upload-{secrets.token_hex(6)}"
+        try:
+            fd = os.open(
+                tmp_name,
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0),
+                0o600,
+                dir_fd=folder,
+            )
+        except OSError as error:
+            os.close(folder)
+            self._json(
+                {"error": f"upload failed: {error}", "code": "upload_failed"}, 500
+            )
+            return True
         try:
             with os.fdopen(fd, "wb") as sink:
                 remaining = length
@@ -161,22 +195,24 @@ def handle(
                     remaining -= len(chunk)
             if written != length:
                 # A truncated body must not surface as a shorter file.
-                os.unlink(tmp_name)
+                os.unlink(tmp_name, dir_fd=folder)
                 self.close_connection = True
                 self._json(
                     {"error": "incomplete upload", "code": "incomplete_upload"}, 400
                 )
                 return True
-            os.replace(tmp_name, target)
+            os.replace(tmp_name, target.name, src_dir_fd=folder, dst_dir_fd=folder)
         except OSError as error:
             try:
-                os.unlink(tmp_name)
+                os.unlink(tmp_name, dir_fd=folder)
             except OSError:
                 pass
             self._json(
                 {"error": f"upload failed: {error}", "code": "upload_failed"}, 500
             )
             return True
+        finally:
+            os.close(folder)
         self._send(
             201,
             json.dumps(
