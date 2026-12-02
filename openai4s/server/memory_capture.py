@@ -448,6 +448,20 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", _CJK_CHAR.sub(r" \1 ", str(text or "").casefold()))
 
 
+#: R1-MEM-23: Chinese characters one rewording swaps for another without
+#: changing the fact -- particles, copulas, locatives, light verbs, "and"
+#: ("阈值是" / "阈值为", "本项目" / "这个项目", "用 GAPDH" / "是 GAPDH").
+#: Not 或 (or), 可 / 能 / 会 (may), 把 / 被, 从 / 到 / 向 or pronouns: a
+#: swap of those changes what the line says.
+_CJK_FILLERS = frozenset(
+    "的了着过是为在于里内中用使以采进做和与及跟也都就本这个些一共总要需吗呢吧啊"
+)
+
+
+def _fillers(words: list[str]) -> bool:
+    return bool(words) and all(word in _CJK_FILLERS for word in words)
+
+
 def contradicts(a: str, b: str) -> bool:
     """True when two lines say different things however alike they look.
 
@@ -460,9 +474,10 @@ def contradicts(a: str, b: str) -> bool:
     left, right = _words(a), _words(b)
     matcher = difflib.SequenceMatcher(None, left, right, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "replace":
-            return True
         if tag != "equal" and _NEGATIONS & {*left[i1:i2], *right[j1:j2]}:
+            return True
+        # R1-MEM-23: one Chinese filler for another is a rewording.
+        if tag == "replace" and not (_fillers(left[i1:i2]) and _fillers(right[j1:j2])):
             return True
     return False
 
@@ -504,6 +519,8 @@ def corrects(new: str, old: str) -> bool:
         and j2 - j1 == 1
         and left[i1] not in plain
         and right[j1] not in plain
+        # R1-MEM-23: 是 for 为 rewords; 中 for 英 still corrects.
+        and not _fillers([left[i1], right[j1]])
         for tag, i1, i2, j1, j2 in matcher.get_opcodes()
     )
 
