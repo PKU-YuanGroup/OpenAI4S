@@ -68,6 +68,10 @@ const COPY = {
     roleUser: "User",
     roleAssistant: "Assistant",
     roleSystem: "System",
+    // H-39: under each cell of the execution log, the files it wrote.
+    wrote: "Wrote:",
+    wroteOpen: "Open {0}",
+    wroteNotSaved: "{0} was not saved as an artifact",
   },
   zh: {
     invalid: "响应未包含有效的溯源记录。",
@@ -133,6 +137,9 @@ const COPY = {
     roleUser: "用户",
     roleAssistant: "助手",
     roleSystem: "系统",
+    wrote: "写出：",
+    wroteOpen: "打开 {0}",
+    wroteNotSaved: "{0} 没有保存为产物",
   },
 };
 
