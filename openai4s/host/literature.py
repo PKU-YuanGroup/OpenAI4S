@@ -273,6 +273,17 @@ def _row_from_resolver(doi: str, answer: dict, crossref_error: str | None) -> di
                 "DataCite, mEDRA and others hold such DOIs"
             ),
         )
+        if crossref_error:
+            # Crossref was not asked successfully: it may well hold the DOI.
+            row.update(
+                registry=None,
+                note=(
+                    f"registered (doi.org answers with a redirect); its "
+                    f"Crossref record could not be read ({crossref_error}), "
+                    "so its title and retraction status were not checked: "
+                    "check this DOI again"
+                ),
+            )
     elif status == 404:
         row.update(
             registered=False,
@@ -382,7 +393,11 @@ def status_cell(row: dict) -> str:
 
     status = str(row.get("retraction") or "unknown")
     if status == "unknown":
-        return "not checked (not a Crossref record)" if row.get("registered") else ""
+        if not row.get("registered"):
+            return ""
+        if row.get("crossref_error"):
+            return "not checked (Crossref could not be read)"
+        return "not checked (not a Crossref record)"
     if status == "none":
         return "none"
     relevant = [

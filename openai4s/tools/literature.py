@@ -97,13 +97,26 @@ class VerifyDoisTool(Tool):
             return None
         from openai4s.host.literature import status_cell
 
+        unread = sum(
+            1
+            for row in result["results"]
+            if isinstance(row, dict)
+            and row.get("registered") is True
+            and row.get("retraction") == "unknown"
+        )
         lines = [
             f"{result.get('count', 0)} DOIs: {result.get('registered', 0)} "
             f"registered, {result.get('not_registered', 0)} not registered, "
             f"{result.get('unverified', 0)} could not be checked; "
             f"{result.get('retracted', 0)} retracted or withdrawn, "
             f"{result.get('concern_or_corrected', 0)} corrected or under an "
-            "expression of concern.",
+            "expression of concern"
+            + (
+                f"; the retraction status of {unread} registered DOI(s) was "
+                "not read (see the column)."
+                if unread
+                else "."
+            ),
             "",
             "| DOI | registered | year | journal | title | first author | "
             "retraction / correction | verified by |",
