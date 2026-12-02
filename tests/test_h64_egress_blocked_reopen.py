@@ -296,7 +296,7 @@ def _rewind_to_schema_49(db):
         connection.execute("ALTER TABLE _v49_execution_log RENAME TO execution_log")
         for sql in indexes:
             connection.execute(sql)
-        connection.execute("DELETE FROM schema_migrations WHERE version=50")
+        connection.execute("DELETE FROM schema_migrations WHERE version>=50")
         connection.execute("PRAGMA user_version = 49")
 
 
@@ -315,8 +315,8 @@ def test_a_schema_49_database_gains_the_column_and_keeps_its_cells(tmp_path):
 
     upgraded = get_store(db)
     try:
-        assert SCHEMA_VERSION == 50
-        assert upgraded.schema_state()["version"] == 50
+        # Later migrations run too; this one is 50.
+        assert upgraded.schema_state()["version"] == SCHEMA_VERSION >= 50
         (name,) = upgraded._conn.execute(
             "SELECT name FROM schema_migrations WHERE version=50"
         ).fetchone()
@@ -338,11 +338,11 @@ def test_a_schema_49_database_gains_the_column_and_keeps_its_cells(tmp_path):
     # Migration 50 runs again on a database that already has the column (a
     # test that rewinds an older version upgrades through it again).
     with sqlite3.connect(str(db)) as connection:
-        connection.execute("DELETE FROM schema_migrations WHERE version=50")
+        connection.execute("DELETE FROM schema_migrations WHERE version>=50")
         connection.execute("PRAGMA user_version = 49")
     again = get_store(db)
     try:
-        assert again.schema_state()["version"] == 50
+        assert again.schema_state()["version"] == SCHEMA_VERSION
         assert _stored(again, frame) == {"old": None, "new": 3}
     finally:
         again.close()
