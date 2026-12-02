@@ -129,8 +129,10 @@ def save(store: Any, root_frame_id: str, completion: Any) -> list[dict]:
     # H-59: nor while this session's own memory switch is off.
     if not facts or not memory_prefs.memory_enabled(store, root_frame_id):
         return []
+    import time
+
     from openai4s.host.memory import session_scope
-    from openai4s.server.memory_capture import acceptable, closest
+    from openai4s.server.memory_capture import acceptable, closest, refusal
     from openai4s.storage.memories import GLOBAL_SCOPE, PENDING, MemoryLimitError
 
     scope = session_scope(store, root_frame_id)
@@ -139,6 +141,10 @@ def save(store: Any, root_frame_id: str, completion: Any) -> list[dict]:
     for fact in facts[:MAX_FACTS]:
         text = acceptable(fact)
         if text is None:
+            # R1-MEM-22: counted where the owner sees it, not dropped silently.
+            memory_prefs.note_refused(
+                store, time.strftime("%Y-%m-%d"), refusal(fact) or "empty"
+            )
             continue
         repeated = closest(text, known)
         if repeated is not None:

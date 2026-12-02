@@ -239,21 +239,94 @@ def _today(clock: Callable[[], float]) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(clock()))
 
 
+#: R1-MEM-22: endings of data and code files, which a fact names ("the counts
+#: are in counts_matrix_2026_batch3.tsv") and the log redactor reads as a key.
+_FILE_EXTENSIONS = frozenset(
+    "tsv csv txt json yaml yml toml xlsx xls parquet feather arrow h5 h5ad hdf5 "
+    "loom mtx rds rda rdata npz npy pkl zarr fa fasta fna faa fq fastq gz bz2 "
+    "zip tar tgz bam sam cram bai crai vcf bcf bed bedgraph bigwig bw gtf gff "
+    "gff3 mzml mzxml pdb cif sdf mol2 png pdf svg jpg jpeg tif tiff py r ipynb "
+    "rmd qmd md html log sh nf smk".split()
+)
+#: One piece of a file name between separators: a word, a number, or the two
+#: run together once ("batch3", "GRCh38", "L001", "5prime", "2026"). A key
+#: interleaves them ("4f9a8b7c", "wJalrXUtnF") and fails.
+_NAME_PIECE = re.compile(r"\d{0,14}[A-Z]*[a-z]*\d{0,14}[a-z]?")
+#: Where well-known keys start; such a token is never a file name.
+_KEY_PREFIX = re.compile(
+    r"(?i)^(?:[spr]k[-_]|gh[pousr]_|github_pat_|glpat-|xox[abposr]-|akia|asia|"
+    r"aiza|ya29\.|hf_|npm_|pypi-|eyj)"
+)
+
+
+def _file_name(token: str) -> bool:
+    """R1-MEM-22: ``token`` names a data or code file, not a credential.
+
+    It ends in a known file extension or has directories, no part of it
+    starts like a known key, and every piece between ``/ . _ -`` reads as a
+    name -- so a key, a hex or base64 run, stays refused with or without an
+    extension glued on.
+    """
+
+    segments = token.split("/")
+    if any(_KEY_PREFIX.match(segment) for segment in segments):
+        return False
+    parts = segments[-1].split(".")
+    if parts[-1].lower() not in _FILE_EXTENSIONS and len(segments) < 2:
+        return False
+    while len(parts) > 1 and parts[-1].lower() in _FILE_EXTENSIONS:
+        parts.pop()
+    pieces = re.split(r"[/._-]", "/".join([*segments[:-1], ".".join(parts)]))
+    return all(_NAME_PIECE.fullmatch(piece) for piece in pieces if piece)
+
+
+def _credential_shaped(text: str) -> bool:
+    """A token ``redact_text`` would hide, unless it is a file name.
+
+    The decision is the capture's own: ``redact_text`` is shared with the
+    logs and telemetry, where hiding a file name costs nothing.
+    """
+
+    from openai4s.observability import redact_text
+
+    if redact_text(text) == text:
+        return False
+    for word in text.split(" "):
+        if redact_text(word) == word:
+            continue
+        token = word.strip("\"'`,;:()[]{}<>").rstrip(".")
+        if "://" in token or not _file_name(token):
+            return True
+    return False
+
+
+def refusal(item: Any) -> str | None:
+    """Why one extracted line may not be stored, or ``None`` when it may.
+
+    R1-MEM-22: the reason is counted (``memory_prefs.note_refused``), so a
+    refusal is not silence.
+    """
+
+    if not isinstance(item, str) or not " ".join(item.split()):
+        return "empty"
+    text = " ".join(item.split())
+    if "\n" in item.strip():
+        return "multi_line"
+    if len(text) > MAX_LINE_CHARS:
+        return "too_long"
+    if "```" in text:
+        return "code"
+    if _SECRET_WORDS.search(text) or _credential_shaped(text):
+        return "credential"
+    return None
+
+
 def acceptable(item: Any) -> str | None:
     """One extracted line as it may be stored, or ``None``."""
 
-    if not isinstance(item, str):
+    if refusal(item) is not None:
         return None
-    text = " ".join(item.split())
-    if not text or len(text) > MAX_LINE_CHARS or "\n" in item.strip():
-        return None
-    if "```" in text or _SECRET_WORDS.search(text):
-        return None
-    from openai4s.observability import redact_text
-
-    if redact_text(text) != text:  # a credential-shaped token inside it
-        return None
-    return text
+    return " ".join(str(item).split())
 
 
 def _label(value: Any, allowed: tuple[str, ...]) -> str | None:
@@ -261,8 +334,13 @@ def _label(value: Any, allowed: tuple[str, ...]) -> str | None:
     return text if text in allowed else None
 
 
-def parse_candidates(content: str) -> list[dict]:
+def parse_candidates(
+    content: str, on_refused: Callable[[str], None] | None = None
+) -> list[dict]:
     """The extractor's JSON array of labelled items, filtered; [] otherwise.
+
+    R1-MEM-22: ``on_refused`` hears the reason for each line the filter
+    refuses.
 
     Each kept item is ``{"text", "lifetime", "category", "scope"}``. A bare
     string or an item with no recognisable lifetime is not durable by anyone's
@@ -291,7 +369,10 @@ def parse_candidates(content: str) -> list[dict]:
     for value in values:
         if not isinstance(value, dict):
             continue
-        text = acceptable(value.get("text"))
+        reason = refusal(value.get("text"))
+        if reason not in (None, "empty") and on_refused is not None:
+            on_refused(reason)
+        text = " ".join(str(value.get("text")).split()) if reason is None else None
         lifetime = _label(value.get("lifetime"), LIFETIMES)
         if not text or lifetime is None or text.casefold() in seen:
             continue
@@ -698,7 +779,11 @@ class MemoryAutoCapture:
         shown = shown[:MAX_EXISTING]
         aliases = {f"m{index}": row for index, row in enumerate(shown, 1)}
         candidates = parse_candidates(
-            self._ask(extractor_input(source, shown, findings), llm_cfg, root_frame_id)
+            self._ask(extractor_input(source, shown, findings), llm_cfg, root_frame_id),
+            # R1-MEM-22: a refused line is counted where the owner sees it.
+            lambda reason: memory_prefs.note_refused(
+                store, _today(self._clock), reason, user_id
+            ),
         )
         if not source:
             # H-49: with no words of the person's, nothing is about the person.
@@ -931,6 +1016,7 @@ __all__ = [
     "extractor_input",
     "parse_candidates",
     "probe_only",
+    "refusal",
     "similarity",
     "turn_findings",
 ]
