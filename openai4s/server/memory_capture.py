@@ -228,7 +228,10 @@ _SYSTEM = (
 #: pass the filter.
 _SECRET_WORDS = re.compile(
     r"(?i)\b(pass(word|wd|phrase|code)|secret|token|api[\s_-]?key|private[\s_-]?key|"
-    r"credential|ssh[\s_-]?key|密码|密钥|口令|令牌)\b"
+    r"credential|ssh[\s_-]?key)\b"
+    # R1-MEM-19: no \b around a Chinese word -- there is none between two
+    # Chinese characters. Not the genetic code (遗传密码, 密码子) nor 密码学.
+    r"|(?<!遗传)密码(?![子学])|密钥|秘钥|口令|令牌"
 )
 
 
