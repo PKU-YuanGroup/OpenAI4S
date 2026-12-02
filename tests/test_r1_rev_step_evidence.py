@@ -657,3 +657,39 @@ def test_a_clean_shell_command_does_not_claim_a_cut_or_an_error(tmp_path):
     assert step["status"] == "done"
     assert "exit 0" in step["output"]
     assert "cut" not in step["output"] and "stderr ends" not in step["output"]
+
+
+# --- R1-REV-16: mcp ------------------------------------------------------------
+def test_a_connector_call_that_errored_says_so():
+    detail = json.dumps(
+        {"request": {"target": "CHEMBL203", "limit": 1000}, "trace": [PARAGRAPH] * 20}
+    )
+    text = (
+        "ChEMBL API error 429: rate limit exceeded for bioactivity queries; "
+        "retry after 60 s\n" + detail
+    )
+    result = {
+        "is_error": True,
+        "text": text,
+        "raw": {"content": [{"type": "text", "text": text}], "isError": True},
+    }
+    step = _reviewed(
+        "mcp_call",
+        {
+            "server": "chembl",
+            "tool": "get_bioactivity",
+            "args": {"target": "CHEMBL203"},
+        },
+        result,
+    )
+    assert '"is_error": true' in step["output"]
+    assert not _missing(step, "rate limit exceeded", where=RETURNED)
+
+
+def test_a_connector_answer_is_still_its_text():
+    result = {"is_error": False, "text": "1380", "raw": {"isError": False}}
+    step = _reviewed(
+        "mcp_call", {"server": "example", "tool": "calc", "args": {}}, result
+    )
+    assert step["summary"] == "1380"
+    assert '"is_error": false' in step["output"] and "1380" in step["output"]
