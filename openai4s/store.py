@@ -270,7 +270,10 @@ CREATE TABLE IF NOT EXISTS execution_log (
     -- v44: the workspace script a run-this-file Cell executed, as it was when
     -- it ran (JSON: path, content, size_bytes, truncated, sha256), so the
     -- record survives the file being edited or deleted later. NULL otherwise.
-    inlined_script TEXT
+    inlined_script TEXT,
+    -- v50: how many of the Cell's requests the kernel egress proxy refused
+    -- (H-64) so a reopened card says what the live one said. NULL when none
+    egress_blocked INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_exec_frame ON execution_log(frame_id);
 CREATE INDEX IF NOT EXISTS ix_exec_root  ON execution_log(root_frame_id);
@@ -1805,6 +1808,10 @@ class Store:
                     47: ("memory_review_state", self._apply_memory_review_state),
                     48: ("session_seen_marks", self._apply_session_seen_marks),
                     49: ("usage_purpose", self._apply_usage_purpose),
+                    50: (
+                        "execution_log_egress_blocked",
+                        self._apply_execution_log_egress_blocked,
+                    ),
                 },
             )
             if report["migrated"]:
@@ -1894,6 +1901,23 @@ class Store:
         from openai4s.storage.governance import create_usage_purpose_schema
 
         create_usage_purpose_schema(conn)
+
+    def _apply_execution_log_egress_blocked(self, conn: sqlite3.Connection) -> None:
+        """Version 50: how many of a Cell's requests the egress proxy refused.
+
+        H-64: one nullable INTEGER column, so a reopened session's Cell card
+        says "N requests blocked by network policy" as the live card did.
+        Nothing is backfilled: a Cell recorded before the upgrade keeps NULL,
+        since the proxy's per-Cell refusals were never stored. A re-run finds
+        the column already there.
+        """
+        from openai4s.storage.migrations import _is_duplicate_column
+
+        try:
+            conn.execute("ALTER TABLE execution_log ADD COLUMN egress_blocked INTEGER")
+        except sqlite3.OperationalError as error:
+            if not _is_duplicate_column(error):
+                raise
 
     def _apply_execution_log_inlined_script(self, conn: sqlite3.Connection) -> None:
         """Version 44: the script a run-this-file Cell executed, kept with it.
@@ -3575,6 +3599,7 @@ class Store:
         files_written: list | None = None,
         generation_id: str | None = None,
         inlined_script: dict | None = None,
+        egress_blocked: int | None = None,
     ) -> str:
         return self._frames.log_cell(
             frame_id=frame_id,
@@ -3596,6 +3621,7 @@ class Store:
             files_written=files_written,
             generation_id=generation_id,
             inlined_script=inlined_script,
+            egress_blocked=egress_blocked,
         )
 
     def list_cells(

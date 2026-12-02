@@ -251,13 +251,14 @@ def test_a_schema_43_database_gains_the_column_on_upgrade(tmp_path):
                 "AND tbl_name='execution_log' AND sql IS NOT NULL"
             )
         ]
-        columns = ",".join(
-            row[1]
-            for row in connection.execute("PRAGMA table_info(execution_log)")
-            if row[1] != "inlined_script"
-        )
         v43 = ddl[: ddl.index(",\n    -- v44:")] + "\n)"
         connection.execute(v43.replace("execution_log", "_v43_execution_log", 1))
+        # The columns a schema-43 table has: the cut above also drops every
+        # column a later migration added after v44's (v50's egress_blocked).
+        columns = ",".join(
+            row[1]
+            for row in connection.execute("PRAGMA table_info(_v43_execution_log)")
+        )
         connection.execute(
             f"INSERT INTO _v43_execution_log({columns}) "
             f"SELECT {columns} FROM execution_log"

@@ -6250,6 +6250,7 @@ def test_execution_log_route_serializer_contract(tmp_path):
         "inlined_script",
         "cpu_seconds",
         "peak_rss_kb",
+        "egress_blocked",
         "title",
         "started_at",
         "finished_at",
@@ -6260,6 +6261,7 @@ def test_execution_log_route_serializer_contract(tmp_path):
         "attempt_count",
     }
     assert e1["inlined_script"] is None  # NB-1: only a run-this-file Cell has one
+    assert e1["egress_blocked"] is None  # H-64: the proxy refused nothing
     assert e1["producing_cell_id"] == "cell-1"
     assert e1["fork_checkpoint_id"] is None
     assert e1["state_revision"] == 1

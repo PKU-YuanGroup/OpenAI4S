@@ -2,21 +2,27 @@
  * H-64: a Cell whose requests the kernel egress proxy refused says how many on
  * its chat card. `notebook_cell_finished` carries `egress_blocked` (present
  * only when the proxy refused something); the card head gets one note in the
- * UI language.
+ * UI language. A reopened session draws the same note from the Cell's
+ * execution-log entry, which stores the count (null when nothing was refused).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "../../i18n/runtime";
 import { markEgressBlocked, settleLiveCellCard } from "./cardState";
+import { renderStoredCell } from "./cellCard";
 
 type Fake = {
   className: string;
   textContent: string;
   title: string;
   dataset: Record<string, string>;
+  attributes: Record<string, string>;
+  innerHTML: string;
   children: Fake[];
   parentElement: Fake | null;
   classList: { add(name: string): void; remove(name: string): void; contains(name: string): boolean };
   readonly nextSibling: Fake | null;
+  setAttribute(name: string, value: string): void;
+  appendData(text: string): void;
   appendChild(child: Fake): Fake;
   insertBefore(child: Fake, before: Fake | null): Fake;
   querySelector(selector: string): Fake | null;
@@ -29,6 +35,8 @@ function fake(className = ""): Fake {
     textContent: "",
     title: "",
     dataset: {},
+    attributes: {},
+    innerHTML: "",
     children: [],
     parentElement: null,
     classList: {
@@ -49,6 +57,12 @@ function fake(className = ""): Fake {
       const siblings = node.parentElement ? node.parentElement.children : [];
       const at = siblings.indexOf(node);
       return at >= 0 ? siblings[at + 1] || null : null;
+    },
+    setAttribute(name, value) {
+      node.attributes[name] = value;
+    },
+    appendData(text) {
+      node.textContent += text;
     },
     appendChild(child) {
       child.parentElement = node;
@@ -95,6 +109,7 @@ beforeEach(() => {
   host = fake("messages");
   vi.stubGlobal("document", {
     createElement: () => fake(),
+    createTextNode: () => fake("#text"),
     querySelector: (selector: string) => (selector === "#messages" ? host : null),
     querySelectorAll: () => [],
   });
@@ -149,5 +164,45 @@ describe("H-64 blocked-request note", () => {
     settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "cell-a", status: "ok" });
     expect(first.card.dataset.state).toBe("ok");
     expect(notes(first.head)).toEqual([]);
+  });
+
+  it("draws the same note on a reopened card from the stored execution-log row", async () => {
+    await setLang("en");
+    // One entry of GET /frames/{fid}/execution-log, as a reopen paints it.
+    const row = {
+      producing_cell_id: "cell-b",
+      cell_index: 2,
+      origin: "agent",
+      title: "Fetch the table",
+      source: "fetch()",
+      stdout: "",
+      error: "ProxyError: Tunnel connection failed: 403",
+      status: "error",
+      started_at: 1_000,
+      finished_at: 1_500,
+      egress_blocked: 2,
+    };
+    const stored = renderStoredCell(row, host as unknown as ParentNode) as unknown as Fake;
+    const head = stored.querySelector(".a-head") as Fake;
+    expect(notes(head).map((n) => n.textContent)).toEqual(["2 requests blocked by network policy"]);
+    expect(head.children.map((c) => c.className)).toEqual(["ic", "lbl", "meta", "a-note a-egress", "chev-t"]);
+    expect(stored.dataset.state).toBe("failed");
+    // The live card for the same Cell says the same line.
+    const live = card("cell-live");
+    host.appendChild(live.card);
+    settleLiveCellCard({
+      type: "notebook_cell_finished",
+      producing_cell_id: "cell-live",
+      status: "error",
+      egress_blocked: 2,
+    });
+    expect(notes(live.head).map((n) => n.textContent)).toEqual(notes(head).map((n) => n.textContent));
+    // A stored row the proxy refused nothing for has no note.
+    const clean = renderStoredCell(
+      { ...row, producing_cell_id: "cell-c", status: "ok", error: "", egress_blocked: null },
+      host as unknown as ParentNode,
+    ) as unknown as Fake;
+    expect(notes(clean.querySelector(".a-head") as Fake)).toEqual([]);
+    expect(clean.dataset.egressBlocked).toBeUndefined();
   });
 });

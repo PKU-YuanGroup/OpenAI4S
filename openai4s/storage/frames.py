@@ -68,6 +68,24 @@ def _decode_inlined_script(value: Any) -> dict | None:
     return decoded
 
 
+def _egress_blocked(result: Mapping[str, Any], recorded: Any = None) -> int | None:
+    """H-64: how many of a Cell's requests the egress proxy refused, or NULL.
+
+    A Cell's kernel result carries the proxy's ``egress_refusals``; the count
+    is the one ``notebook_cell_finished`` sends, from the same function.
+    ``recorded`` is a count kept elsewhere (a session package carries the
+    count, not the refusals). Zero, absent or malformed stores NULL.
+    """
+
+    if recorded is None:
+        from openai4s.security.egress_proxy import egress_refusal_count
+
+        recorded = egress_refusal_count(result.get("egress_refusals"))
+    if type(recorded) is not int or not 0 < recorded < 2**63:
+        return None
+    return recorded
+
+
 def visible_session_clause(
     user_id: str, *, table: str = "frames", session_expr: str | None = None
 ) -> tuple[str, list]:
@@ -1672,9 +1690,11 @@ class FrameRepository:
         files_written: list | None = None,
         generation_id: str | None = None,
         inlined_script: Mapping[str, Any] | None = None,
+        egress_blocked: int | None = None,
     ) -> str:
         cell_id = result.get("id") or f"c-{uuid.uuid4().hex[:12]}"
         script_json = _inlined_script_json(inlined_script)
+        blocked = _egress_blocked(result, egress_blocked)
         if visibility is None:
             visibility = default_visibility(origin)
         if visibility not in VISIBILITIES:
@@ -1738,8 +1758,9 @@ class FrameRepository:
             "variable_reads,variable_writes,variable_deletes,"
             "mutation_uncertain,stdout,stderr,error,figures,files_read,"
             "files_written,interrupted,wall_s,cpu_s,peak_rss_kb,created_at,"
-            "generation_id,inlined_script) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "generation_id,inlined_script,egress_blocked) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+            "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 cell_id,
                 frame_id,
@@ -1774,6 +1795,7 @@ class FrameRepository:
                 self._clock_ms(),
                 generation_id,
                 script_json,
+                blocked,
             ),
         )
         return cell_id
@@ -1805,7 +1827,7 @@ class FrameRepository:
                 "e.code_hash,e.visibility,e.pin,e.replay_policy,"
                 "e.variable_reads,e.variable_writes,e.variable_deletes,"
                 "e.mutation_uncertain,e.stderr,e.error,e.figures,e.files_read,e.files_written,"
-                "e.interrupted,e.inlined_script,"
+                "e.interrupted,e.inlined_script,e.egress_blocked,"
                 # H-8: how long the Cell ran, so a reviewer can check a timing.
                 "e.wall_s,"
                 "e.cpu_s,e.peak_rss_kb,e.created_at,COALESCE((SELECT a.generation_id "

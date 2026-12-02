@@ -92,6 +92,7 @@ export type StoredCell = {
   status?: unknown;
   started_at?: unknown;
   finished_at?: unknown;
+  egress_blocked?: unknown;
   [key: string]: unknown;
 };
 

@@ -293,8 +293,9 @@ export function settleLiveCellCard(event: WsMessage | null | undefined): void {
 
 /**
  * H-64: the card head says how many of its Cell's requests the network policy
- * refused (`notebook_cell_finished.egress_blocked`). Live only: the execution
- * log a reopen reads does not store the count. Idempotent; a later count wins.
+ * refused: `egress_blocked` on `notebook_cell_finished` live, and on the
+ * Cell's execution-log entry when a session is reopened (`settleStoredCellCard`).
+ * Idempotent; a later count wins.
  */
 export function markEgressBlocked(card: HTMLElement, count: unknown): void {
   const n = Math.floor(Number(count));
@@ -354,7 +355,8 @@ function applyCellOutcome(card: HTMLElement, status: string, error: unknown): vo
 /**
  * A reopened Cell's card (`cellCard.ts`): the identity, outcome and duration
  * its execution-log record names, painted as the live card ended up -- the
- * same glyph, "Failed · N output lines" meta and "Analysis · cell N" title.
+ * same glyph, "Failed · N output lines" meta, "Analysis · cell N" title and
+ * blocked-request note (H-64).
  */
 export function settleStoredCellCard(
   card: HTMLElement,
@@ -365,6 +367,7 @@ export function settleStoredCellCard(
     error?: unknown;
     started_at?: unknown;
     finished_at?: unknown;
+    egress_blocked?: unknown;
   },
 ): void {
   if (typeof cell.producing_cell_id === "string") card.dataset.cellId = cell.producing_cell_id.slice(0, 128);
@@ -381,6 +384,7 @@ export function settleStoredCellCard(
   applyCellOutcome(card, String(cell.status || (cell.error ? "error" : "ok")), cell.error);
   // A record whose outcome none of the above names claims nothing.
   if (!cardSettled(card)) markCardEnded(card);
+  markEgressBlocked(card, cell.egress_blocked);
 }
 
 /** Terminal fallback: no card on screen outlives its turn as "running". */
