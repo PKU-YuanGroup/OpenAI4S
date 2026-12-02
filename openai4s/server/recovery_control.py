@@ -30,6 +30,12 @@ _STATUSES = frozenset(
     {"started", "completed", "skipped", "partial", "failed", "cancelled"}
 )
 
+#: The projection states of an attempt some process is still running; every
+#: recovery action is disabled while the session's newest attempt is in one.
+RUNNING_STATES = frozenset(
+    {"restoring", "bootstrapping", "hydrating", "replaying", "validating"}
+)
+
 
 class RecoveryActionError(RuntimeError):
     """A requested mutation is unavailable under the current durable state."""
@@ -262,13 +268,7 @@ class RecoveryControlService:
             if not tree_exists:
                 restorable = False
                 unavailable = "checkpoint workspace tree is missing or corrupt"
-        busy = status["state"] in {
-            "restoring",
-            "bootstrapping",
-            "hydrating",
-            "replaying",
-            "validating",
-        }
+        busy = status["state"] in RUNNING_STATES
         recoverable_state = status["state"] in {
             "none",
             "ended",
@@ -482,6 +482,11 @@ class RecoveryControlService:
                 for row in rows
             ],
         }
+
+
+def journal_state(rows: list[dict]) -> str:
+    """The projection state of one attempt, read from its ordered events."""
+    return _journal_state(rows)
 
 
 def _journal_state(rows: list[dict]) -> str:

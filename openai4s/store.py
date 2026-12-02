@@ -4351,6 +4351,10 @@ class Store:
             newest=newest,
         )
 
+    def latest_recovery_events(self) -> list[dict]:
+        """The newest journal event of every recovery attempt (R1-RUN-12)."""
+        return self._recovery_journal.latest_per_attempt()
+
     # --- durable sub-agent delegation projection ----------------------
     def restore_delegation_tree(self, **fields: Any) -> dict:
         return self._delegations.restore(**fields)

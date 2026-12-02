@@ -30,6 +30,8 @@ RESTART_STEP_SUMMARY = {
     "en": "Not finished: the app restarted",
     "zh": "未完成：应用已重启",
 }
+#: R1-RUN-12: the error a recovery attempt the daemon died under ends with.
+RESTART_RECOVERY_ERROR = "the app restarted while this recovery was running"
 
 
 def kernel_idle_ttl(
@@ -112,6 +114,8 @@ class SessionRecoveryService:
         self.reconciled_auto_mode_candidates: list[dict[str, Any]] = []
         # R1-REV-6: how many review/question cards start-up settled.
         self.settled_waits = 0
+        # R1-RUN-12: the recovery attempts start-up ended, one entry each.
+        self.settled_recoveries: list[dict[str, Any]] = []
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -183,7 +187,57 @@ class SessionRecoveryService:
             self.settled_waits = self._settle_interrupted_waits()
         except Exception:  # noqa: BLE001 — boot must not fail on this
             self.settled_waits = 0
+        try:
+            self.settled_recoveries = self._settle_recovery_journal(now)
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.settled_recoveries = []
         return generations
+
+    def _settle_recovery_journal(self, now: int) -> list[dict[str, Any]]:
+        """R1-RUN-12: end the recovery attempts no process is running any more.
+
+        The journal is the only record of a recovery, and only the process
+        that ran it appends to it. An attempt whose newest event is a running
+        phase (replaying, validating, ...) was the dead daemon's: left as it
+        is, the card says it is still running and every recovery action stays
+        disabled for good. It ends with a terminal ``restore: failed`` event
+        whose detail names ``reason: daemon_restart``, so retry and a fresh
+        restart are offered. A workspace revert is left alone: its own
+        barrier setting already reports it as recoverable work.
+        """
+
+        from openai4s.server.recovery_control import RUNNING_STATES, journal_state
+
+        latest = getattr(self.store, "latest_recovery_events", None)
+        if not callable(latest):
+            return []
+        settled: list[dict[str, Any]] = []
+        for row in latest():
+            state = journal_state([row])
+            if state not in RUNNING_STATES or row.get("phase") == "revert_workspace":
+                continue
+            self.store.append_recovery_event(
+                recovery_id=str(row["recovery_id"]),
+                root_frame_id=str(row["root_frame_id"]),
+                branch_id=str(row["branch_id"]),
+                source_generation_id=row.get("source_generation_id"),
+                candidate_generation_id=row.get("candidate_generation_id"),
+                phase="restore",
+                status="failed",
+                detail={"reason": "daemon_restart", "error": RESTART_RECOVERY_ERROR},
+                created_at=now,
+            )
+            settled.append(
+                {
+                    "recovery_id": str(row["recovery_id"]),
+                    "root_frame_id": str(row["root_frame_id"]),
+                    "branch_id": str(row["branch_id"]),
+                    "state": state,
+                    "settled_as": "failed",
+                    "reason": "daemon_restart",
+                }
+            )
+        return settled
 
     def _settle_interrupted_waits(self) -> int:
         """Settle the review and question cards of turns no process runs now.

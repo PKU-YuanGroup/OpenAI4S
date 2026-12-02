@@ -150,6 +150,19 @@ class RecoveryJournalRepository:
         decoded = [self._decode(row) for row in rows]
         return list(reversed(decoded)) if newest else decoded
 
+    def latest_per_attempt(self) -> list[dict[str, Any]]:
+        """The newest event of every recovery attempt (R1-RUN-12, start-up)."""
+
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT j.* FROM recovery_journal j JOIN ("
+                "SELECT recovery_id, MAX(sequence) AS last FROM recovery_journal "
+                "GROUP BY recovery_id) m "
+                "ON j.recovery_id=m.recovery_id AND j.sequence=m.last "
+                "ORDER BY j.created_at,j.entry_id"
+            ).fetchall()
+        return [self._decode(row) for row in rows]
+
     @staticmethod
     def _text(name: str, value: str) -> str:
         if not isinstance(value, str) or not value.strip():
