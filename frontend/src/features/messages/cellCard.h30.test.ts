@@ -2,6 +2,9 @@
  * H-30: a cell card's head ends with an output digest -- its last printed line,
  * or its exception when it failed -- not "20 output lines" alone.
  */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleLiveCellCard } from "./cardState";
 import { renderStoredCell } from "./cellCard";
@@ -98,5 +101,35 @@ describe("a cell card's output digest (H-30)", () => {
       messages(),
     );
     expect(digest("c-8")?.textContent).toBe("ZeroDivisionError: division by zero");
+  });
+
+  it("has no leading dot when nothing stands before it on the head", () => {
+    // A one-line cell has no line count: its empty meta is directly before the digest.
+    streamCell("c-9", 9, "Mean", "mean()", "mean ticks 4.0\n");
+    settleLiveCellCard({ type: "notebook_cell_finished", producing_cell_id: "c-9", cell_index: 9, status: "ok", stdout: "mean ticks 4.0\n" });
+    const parts = headParts("c-9");
+    expect(parts.indexOf("a-digest")).toBe(parts.indexOf("meta") + 1);
+    expect(card("c-9").querySelector(".a-head .meta")?.textContent).toBe("");
+    // The separator is CSS (`::before`), so the browser drops it after an
+    // empty meta, for the digest and for the "· 2 artifacts" badge (H-25).
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "messages.css"), "utf8").replace(/\s+/g, " ");
+    for (const badge of ["a-digest", "a-artifacts"]) {
+      const selector = `.activity .a-head .meta:empty + .${badge}::before`;
+      const at = css.indexOf(selector);
+      expect(at, selector).toBeGreaterThan(-1);
+      expect(css.slice(at, css.indexOf("}", at))).toContain("content: none");
+    }
+  });
+
+  it("takes a line of its own under the title on a phone, so the title is not squeezed out", () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "messages.css"), "utf8").replace(/\s+/g, " ");
+    const at = css.lastIndexOf("@media (max-width: 560px) { .activity .a-head:has(> .a-digest)");
+    expect(at).toBeGreaterThan(-1);
+    const phone = css.slice(at, css.indexOf("} }", at) + 3);
+    expect(phone).toContain("flex-wrap: wrap");
+    const digestRule = phone.slice(phone.indexOf(".activity .a-head .a-digest {"));
+    expect(digestRule).toContain("flex-basis: 100%");
+    // After the chevron (`order: 1` in style.css), which stays on the title's line.
+    expect(digestRule).toContain("order: 2");
   });
 });

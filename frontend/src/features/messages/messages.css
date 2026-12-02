@@ -445,9 +445,32 @@
   color: var(--danger);
 }
 
+/* A one-line cell has no line count: nothing before the badge or digest, so
+   no leading dot. */
+.activity .a-head .meta:empty + .a-digest::before,
+.activity .a-head .meta:empty + .a-artifacts::before {
+  content: none;
+}
+
+/* On a phone the head has no room for title, count and digest on one line:
+   the title went first. The digest takes a line of its own under the title. */
 @media (max-width: 560px) {
+  .activity .a-head:has(> .a-digest) {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-bottom: 6px;
+  }
+
+  /* After the chevron (order 1, style.css), which stays on the first line. */
   .activity .a-head .a-digest {
-    max-width: 34%;
+    order: 2;
+    flex-basis: 100%;
+    max-width: none;
+    margin-inline-start: 28px;
+  }
+
+  .activity .a-head .a-digest::before {
+    content: none;
   }
 }
 
