@@ -103,4 +103,15 @@ describe("igv inside the viewer, in either theme (R1-UIB)", () => {
     // Above igv's popups (z-index 2048), which now share its box.
     expect(Number(dialog["z-index"])).toBeGreaterThan(2048);
   });
+
+  it("wraps igv's toolbar so its zoom buttons stay inside the dock (R1-UIB-6)", async () => {
+    const sheets = await openedSheets();
+    const css = (sheets[sheets.length - 1] as FakeSheet).text;
+    // igv's own toolbar: one 32 px row, `flex-wrap: nowrap`.
+    const bar = declarations(css, ".igv-navbar");
+    expect(bar["flex-wrap"]).toBe("wrap");
+    expect(bar.height).toBe("auto");
+    // The buttons keep to the right when they wrap onto their own row.
+    expect(declarations(css, ".igv-navbar-right-container")["margin-left"]).toBe("auto");
+  });
 });

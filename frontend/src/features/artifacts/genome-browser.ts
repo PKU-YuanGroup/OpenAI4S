@@ -239,10 +239,17 @@ function igvConfig(plan: GenomeBrowserPlan, text: string, filename: string): Rec
  * screen. It is placed inside igv's own (positioned) root instead, above
  * igv's popups (same z-index, later in the tree), which could now cover its
  * OK button.
+ *
+ * R1-UIB-6: igv's toolbar is one row that never wraps. In the dock
+ * (40% of a 1280 px window) a file with more than one sequence, which adds a
+ * sequence menu, pushed the zoom buttons past the window's edge, out of
+ * reach. The toolbar wraps its buttons onto a second row instead.
  */
 export const IGV_SHADOW_CSS =
   ".igv-container{color-scheme:light;color:#141413}" +
-  ".igv-ui-alert-dialog-container{position:absolute;top:8px;z-index:2049;box-sizing:border-box;max-width:calc(100% - 16px)}";
+  ".igv-ui-alert-dialog-container{position:absolute;top:8px;z-index:2049;box-sizing:border-box;max-width:calc(100% - 16px)}" +
+  ".igv-navbar{flex-wrap:wrap;height:auto;min-height:32px}" +
+  ".igv-navbar-right-container{margin-left:auto}";
 
 function styleIgv(host: HTMLElement): void {
   const root = host.shadowRoot;
