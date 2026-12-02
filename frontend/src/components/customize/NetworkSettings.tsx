@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
 import { api, apiErrorText } from "../../features/customize/api";
@@ -52,6 +52,21 @@ export const netT = copyLookup({
     "contact.ph": "name@example.org",
     "contact.saved": "联系邮箱已保存",
     "contact.cleared": "联系邮箱已清除",
+    "grants.name": "当前额外放行的域名",
+    "grants.desc": "在上面的设置之外，经审批或已保存的规则放行的域名。",
+    "grants.empty": "除了上面保存的设置，目前没有额外放行任何域名。",
+    "grants.scope.process": "服务器停止前对所有会话放行",
+    "grants.scope.session": "为一个会话保存的规则",
+    "grants.scope.saved_rule": "为项目或所有会话保存的规则",
+    "grants.scope.once": "仅此一次，用于正在运行的单元",
+    "grants.rule.project": "用于一个项目",
+    "grants.rule.global": "用于所有会话",
+    "grants.endsWithCell": "这个单元结束时失效，无需撤销",
+    "grants.revoke": "撤销",
+    "grants.revoking": "正在撤销…",
+    "grants.revoked": "已撤销 {0}",
+    "grants.failed": "没有撤销：{0}",
+    "grants.forbidden": "你没有权限撤销这项放行，请联系管理员。",
   },
   en: {
     "egress.name": "Outbound allowlist",
@@ -95,6 +110,21 @@ export const netT = copyLookup({
     "contact.ph": "name@example.org",
     "contact.saved": "Contact email saved",
     "contact.cleared": "Contact email cleared",
+    "grants.name": "Hosts allowed beyond this setting",
+    "grants.desc": "Hosts let through by an approval or a saved rule, on top of the setting above.",
+    "grants.empty": "Nothing is allowed beyond the saved setting above.",
+    "grants.scope.process": "Allowed for every session until the server stops",
+    "grants.scope.session": "Saved rules for one session",
+    "grants.scope.saved_rule": "Saved rules for a project or every session",
+    "grants.scope.once": "Allowed once, for a running Cell",
+    "grants.rule.project": "For one project",
+    "grants.rule.global": "For every session",
+    "grants.endsWithCell": "Ends when that Cell finishes; nothing to revoke",
+    "grants.revoke": "Revoke",
+    "grants.revoking": "Revoking…",
+    "grants.revoked": "{0} revoked",
+    "grants.failed": "Not revoked: {0}",
+    "grants.forbidden": "You may not revoke this grant. Ask an administrator.",
   },
 });
 
@@ -122,13 +152,46 @@ export type ContactState = { email: string; recipients: string[] };
 /** G-87: one allowlist category and whether it is switched on. */
 export type CategoryState = { id: string; name: string; enabled: boolean; domains: string[] };
 
+/**
+ * R1-UIC-15: one network grant in effect. `revoke` is the row's own route as
+ * the server wrote it; the page never builds one. `null` when it has none.
+ */
+export type GrantRow = {
+  key: string;
+  host: string;
+  scope: string;
+  ruleScope: string;
+  revoke: { method: string; path: string } | null;
+};
+
 /** The whole `GET /network/settings` body, as the page uses it. */
 export type NetworkSettings = {
   egress: EgressState;
   categories: CategoryState[];
   install: InstallState;
   contact: ContactState;
+  /** `null` when the daemon does not list grants (an older one). */
+  grants: GrantRow[] | null;
 };
+
+function readGrants(raw: unknown): GrantRow[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw
+    .map((item) => asRecord(item))
+    .filter((item) => typeof item.host === "string" && item.host)
+    .map((item, index) => {
+      const revoke = asRecord(item.revoke);
+      const method = asString(revoke.method).toUpperCase();
+      const path = asString(revoke.path);
+      return {
+        key: [asString(item.scope), asString(item.rule_id), asString(item.cell_id), String(item.host), index].join("|"),
+        host: String(item.host),
+        scope: asString(item.scope),
+        ruleScope: asString(item.rule_scope),
+        revoke: method && path.startsWith("/") && !path.startsWith("//") ? { method, path } : null,
+      };
+    });
+}
 
 function readCategories(raw: unknown): CategoryState[] {
   return asList(raw)
@@ -173,6 +236,7 @@ export function readNetworkSettings(body: unknown): NetworkSettings | null {
       email: asString(asRecord(asRecord(body).contact).email),
       recipients: asList(asRecord(asRecord(body).contact).recipients).map((host) => String(host)),
     },
+    grants: readGrants(asRecord(body).grants),
   };
 }
 
@@ -501,5 +565,117 @@ export function CategoryToggle({
       title={readOnly ? roleT("role.adminOnly") : undefined}
       onClick={() => void flip()}
     />
+  );
+}
+
+const GRANT_SCOPES = ["process", "session", "saved_rule", "once"];
+
+/** A known scope in plain words; an unknown one under its stored name. */
+function grantScopeLabel(scope: string): string {
+  const key = "grants.scope." + scope;
+  const label = netT(key);
+  return label === key ? scope || "?" : label;
+}
+
+function grantRuleLabel(ruleScope: string): string {
+  const key = "grants.rule." + ruleScope;
+  const label = netT(key);
+  return label === key ? "" : label;
+}
+
+function groupGrants(grants: GrantRow[]): Array<[string, GrantRow[]]> {
+  const groups = new Map<string, GrantRow[]>();
+  for (const scope of GRANT_SCOPES) groups.set(scope, []);
+  for (const row of grants) {
+    const rows = groups.get(row.scope) || [];
+    rows.push(row);
+    groups.set(row.scope, rows);
+  }
+  return [...groups].filter(([, rows]) => rows.length > 0);
+}
+
+function revokeRefusal(error: unknown): string {
+  const status = error && typeof error === "object" ? (error as { status?: unknown }).status : null;
+  return status === 403 ? netT("grants.forbidden") : netT("grants.failed", apiErrorText(error));
+}
+
+/**
+ * R1-UIC-15: the network grants in effect, by scope. Revoke sends the row's
+ * own `revoke` route once (a second press while it runs does nothing), then
+ * reads the settings again. A `once` row has no revoke: it ends with its Cell.
+ */
+export function NetworkGrants({
+  grants,
+  onSaved,
+}: {
+  grants: GrantRow[] | null;
+  onSaved: (next: NetworkSettings) => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<ActionNote>(null);
+  const running = useRef(false);
+  if (!grants) return null;
+  const revoke = async (row: GrantRow): Promise<void> => {
+    if (!row.revoke || running.current) return;
+    running.current = true;
+    setBusy(row.key);
+    setNote(null);
+    try {
+      await api(row.revoke.path, { method: row.revoke.method });
+      setNote({ text: netT("grants.revoked", row.host) });
+    } catch (error) {
+      setNote({ text: revokeRefusal(error), err: true });
+    }
+    try {
+      const next = readNetworkSettings(await api("/network/settings"));
+      if (next) onSaved(next);
+    } catch {
+      /* the list stays as it was read */
+    }
+    running.current = false;
+    setBusy(null);
+  };
+  return (
+    <div class="cust-row net-grants" data-network-grants="">
+      <div class="info">
+        <div class="nm">{netT("grants.name")}</div>
+        <div class="ds">{netT("grants.desc")}</div>
+        {grants.length ? (
+          groupGrants(grants).map(([scope, rows]) => (
+            <div class="net-grant-group" data-grant-scope={scope} key={scope}>
+              <div class="net-grant-scope">{grantScopeLabel(scope)}</div>
+              <ul class="net-grant-list">
+                {rows.map((row) => {
+                  const rule = grantRuleLabel(row.ruleScope);
+                  return (
+                    <li class="net-grant" data-grant-host={row.host} key={row.key}>
+                      <span class="net-grant-host">{row.host}</span>
+                      {rule ? <span class="ds">{rule}</span> : null}
+                      {row.revoke ? (
+                        <button
+                          type="button"
+                          class="outline-btn small"
+                          disabled={busy !== null}
+                          onClick={() => void revoke(row)}
+                        >
+                          {netT(busy === row.key ? "grants.revoking" : "grants.revoke")}
+                        </button>
+                      ) : row.scope === "once" ? (
+                        <span class="ds">{netT("grants.endsWithCell")}</span>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))
+        ) : (
+          <div class="ds" data-network-grants-empty="">
+            {netT("grants.empty")}
+          </div>
+        )}
+        <ActionStatus note={note} />
+      </div>
+    </div>
   );
 }
