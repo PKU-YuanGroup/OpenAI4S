@@ -290,11 +290,26 @@ export function filesGridPending(): boolean {
 export function filesGridArtifacts(): ArtifactRow[] {
   if (!filesListingIsCurrent()) return [];
   if (filesScope.value !== "project" && (!currentId.value || artifactsFrameId.value !== currentId.value || artifactsFrameGeneration.value !== _openGen.value)) return [];
-  const showHidden = filesShowHidden.value;
+  return filesIndexItems.value.filter(shownInFilesGrid);
+}
+
+function shownInFilesGrid(a: ArtifactRow): boolean {
   // H-23: a deleted file is shown, last, only with the hidden ones.
-  return filesIndexItems.value.filter(
-    (a) => a.role !== "internal" && (showHidden || ((a.priority || 0) >= 0 && !isDeletedFile(a))),
-  );
+  return a.role !== "internal" && (filesShowHidden.value || ((a.priority || 0) >= 0 && !isDeletedFile(a)));
+}
+
+/**
+ * R1-UIB-5: what the Files panel's count counts. A session's whole list is
+ * already in the page and the panel only shows it 50 cards at a time, so the
+ * count is every file that matches, not the cards shown so far ("50" beside
+ * "This session's files · 1000"). A project listing is paged by the server,
+ * so there it is the cards loaded.
+ */
+export function filesPanelCountRows(): ArtifactRow[] {
+  const shown = filesGridArtifacts();
+  if (filesScope.value === "project" || !shown.length) return shown;
+  // The same rows the listing pages through (browseFiles, frame scope).
+  return filterArtifactsClient((artifactsSignal.value as ArtifactRow[]) || [], currentFilesFilter()).filter(shownInFilesGrid);
 }
 
 function fetchArtifactIndex(

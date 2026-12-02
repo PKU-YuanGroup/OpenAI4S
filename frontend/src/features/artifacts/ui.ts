@@ -16,7 +16,7 @@ import {
 import { labTabLabel, mountLab } from "../lab";
 import { computeTabLabel, mountCompute } from "../compute";
 import { fitDockForArtifact } from "../chrome/resizer";
-import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesPanelCount, filesReadFailed, sessionStripFiles, visibleArtifacts } from "./files-index";
+import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesPanelCount, filesPanelCountRows, filesReadFailed, sessionStripFiles, visibleArtifacts } from "./files-index";
 import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
 import { answerVersionNote, filesIndexError, filesIndexItems, filesView, viewerVersionState } from "./state";
@@ -461,7 +461,8 @@ function paintFilesGrid(): void {
   pruneThumbReads();
   if (count) {
     // H-27: every listed file, working files included; the parts are the tooltip.
-    const counted = filesPanelCount(arts);
+    // R1-UIB-5: in a session, every matching file, not only the cards shown so far.
+    const counted = filesPanelCount(filesPanelCountRows());
     count.textContent = pending ? "…" : String(counted.total);
     count.title = pending || !arts.length ? "" : counted.title;
   }
