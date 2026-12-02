@@ -27,6 +27,7 @@ const KIND_STATE: Record<AttentionSourceKind, string> = {
   blocked: "view_only",
   compute: "unknown",
   failed: "failed",
+  finished: "done",
 };
 
 function targetFor(kind: AttentionSourceKind) {
@@ -67,7 +68,7 @@ describe("M-02 target → local navigation closed set", () => {
 
   it("maps each of the six kinds onto its exact closed-set dock", () => {
     const cards = cardsFromItems(SOURCE_KINDS.map(item));
-    expect(cards).toHaveLength(8);
+    expect(cards).toHaveLength(9);
     for (const card of cards) {
       const expected = DOCK_FOR[card.sourceKind];
       expect(card.navigation.dock).toBe(expected);
@@ -143,7 +144,7 @@ describe("M-02 target → local navigation closed set", () => {
     expect(docks.filter((d) => d === "recovery")).toHaveLength(2);
     expect(docks.filter((d) => d === "security")).toHaveLength(2);
     expect(docks.filter((d) => d === "compute")).toHaveLength(1);
-    expect(docks.filter((d) => d === "conversation")).toHaveLength(1);
+    expect(docks.filter((d) => d === "conversation")).toHaveLength(2);
     expect(docks.every((d) => (DOCKS as readonly string[]).includes(d))).toBe(true);
   });
 });

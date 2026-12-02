@@ -15,6 +15,8 @@ export const SOURCE_KINDS = [
   "compute",
   // H-88: a turn that failed, was stopped or was blocked, not opened since.
   "failed",
+  // H-89: a turn that finished, not opened since.
+  "finished",
 ] as const;
 
 export const SURFACES = ["session"] as const;
@@ -41,6 +43,7 @@ export const DOCK_FOR: Record<AttentionSourceKind, AttentionDock> = {
   blocked: "recovery",
   compute: "compute",
   failed: "conversation",
+  finished: "conversation",
 };
 
 export const HINT_FOR: Record<AttentionSourceKind, string> = {
@@ -52,6 +55,7 @@ export const HINT_FOR: Record<AttentionSourceKind, string> = {
   blocked: "inspect",
   compute: "inspect",
   failed: "open",
+  finished: "open",
 };
 
 export const SEVERITY_FOR: Record<AttentionSourceKind, AttentionSeverity> = {
@@ -64,6 +68,7 @@ export const SEVERITY_FOR: Record<AttentionSourceKind, AttentionSeverity> = {
   compute: "medium",
   // The server sends `medium` for a Stop (the person's own act).
   failed: "high",
+  finished: "low",
 };
 
 /**
@@ -71,7 +76,7 @@ export const SEVERITY_FOR: Record<AttentionSourceKind, AttentionSeverity> = {
  * waits on. They leave the board when the session is opened and do not count
  * towards "N waiting on you".
  */
-export const UNREAD_ENDING_KINDS: readonly AttentionSourceKind[] = ["failed"];
+export const UNREAD_ENDING_KINDS: readonly AttentionSourceKind[] = ["failed", "finished"];
 
 /** H-88/H-89: the card reports an ending to look at, not a decision. */
 export function isUnreadEnding(card: { sourceKind: AttentionSourceKind }): boolean {

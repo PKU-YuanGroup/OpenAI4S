@@ -755,6 +755,12 @@ describe("the header's waiting count", () => {
     expect(dom["#dash-waiting-count"]!.textContent).toBe(dashCopy("dash.count.waiting", 1));
   });
 
+  it("does not count a finished session not opened yet (H-89)", () => {
+    attentionCards.value = [{ frameId: "f-done", sourceKind: "finished" } as AttentionCardModel];
+    renderDashRunning([{ id: "f-run", name: "Running fit", running: true }]);
+    expect(dom["#dash-waiting-count"]!.classList.contains("hidden")).toBe(true);
+  });
+
   it("is hidden when nothing waits", () => {
     renderDashRunning([{ id: "f-run", name: "Running fit", running: true }]);
     expect(dom["#dash-waiting-count"]!.classList.contains("hidden")).toBe(true);

@@ -1,5 +1,5 @@
 import { api } from "../sessions/api";
-import { cardsFromItems, needsDecision, parseAttentionPage } from "./parse";
+import { cardsFromItems, decisionsFirst, needsDecision, parseAttentionPage } from "./parse";
 import { readPollFlags, shouldFetchAttention } from "./poll";
 import { seenSettled } from "./seen";
 import {
@@ -37,9 +37,12 @@ export async function refreshAttention(): Promise<void> {
     if (mine !== attentionReq.value) return;
     if (!shouldFetchAttention(readPollFlags())) return;
     // Decisions only: a running or queued session has its own Running card.
-    attentionCards.value = cardsFromItems(page.items, {
-      projects: projects.value as ProjectLike[],
-    }).filter(needsDecision);
+    // H-89: decisions above the cards that report how a turn ended.
+    attentionCards.value = decisionsFirst(
+      cardsFromItems(page.items, {
+        projects: projects.value as ProjectLike[],
+      }).filter(needsDecision),
+    );
     attentionHasMore.value = page.has_more;
     attentionNextCursor.value = page.next_cursor;
     attentionError.value = null;

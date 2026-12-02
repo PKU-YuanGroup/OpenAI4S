@@ -56,6 +56,9 @@ SOURCE_KINDS = frozenset(
         # H-88: a turn that failed, was stopped or was blocked, and the
         # session has not been opened since.
         "failed",
+        # H-89: a turn that finished, and the session has not been opened
+        # since.
+        "finished",
     }
 )
 SURFACES = frozenset({"session"})
@@ -80,6 +83,7 @@ _DOCK = {
     "blocked": "recovery",
     "compute": "compute",
     "failed": "conversation",
+    "finished": "conversation",
 }
 _HINT = {
     "running": "watch",
@@ -90,6 +94,7 @@ _HINT = {
     "blocked": "inspect",
     "compute": "inspect",
     "failed": "open",
+    "finished": "open",
 }
 _SEVERITY = {
     "running": "medium",
@@ -100,13 +105,17 @@ _SEVERITY = {
     "blocked": "medium",
     "compute": "medium",
     "failed": "high",
+    "finished": "low",
 }
-#: H-88: how an unseen ended session's turn ended, as its card's kind, `state`
-#: and severity. A Stop is the person's own act; a failure or a block is not.
+#: H-88/H-89: how an unseen ended session's turn ended, as its card's kind,
+#: `state` and severity. A Stop is the person's own act; a failure or a block
+#: is not. A finished turn is news, not a problem: low. (Items stay newest
+#: first for the keyset cursor; the board puts decisions above endings.)
 _ENDED = {
     "failed": ("failed", "failed", "high"),
     "cancelled": ("failed", "stopped", "medium"),
     "blocked_by_guardian": ("failed", "blocked", "high"),
+    "done": ("finished", "done", "low"),
 }
 _SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
 

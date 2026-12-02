@@ -18,6 +18,7 @@ import {
   SEVERITIES,
   SOURCE_KINDS,
   SURFACES,
+  isUnreadEnding,
   type AttentionCardModel,
   type AttentionDock,
   type AttentionItem,
@@ -78,6 +79,16 @@ export function needsDecision(card: AttentionCardModel): boolean {
   if (card.sourceKind === "running" || card.sourceKind === "queued") return false;
   if (card.sourceKind === "compute") return card.severity === "high";
   return true;
+}
+
+/**
+ * H-89: the board's order. Cards that wait on a decision come first and the
+ * ones that only report how a turn ended (failed, stopped, finished) after
+ * them, each group keeping the page's newest-first order, so a night of
+ * finished runs does not push a pending approval down.
+ */
+export function decisionsFirst(cards: readonly AttentionCardModel[]): AttentionCardModel[] {
+  return [...cards.filter((card) => !isUnreadEnding(card)), ...cards.filter(isUnreadEnding)];
 }
 
 export function projectNameFor(

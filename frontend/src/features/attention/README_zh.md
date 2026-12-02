@@ -8,11 +8,12 @@ M-02 仪表盘「需要处理」卡片流。数据来自 `GET /api/v1/attention`
 
 | 文件 | 职责 |
 | --- | --- |
-| [`api.ts`](api.ts) | `GET /attention` 分页拉取；页面不可见时丢弃迟到响应。 只保留 `needsDecision` 接受的卡片。 读取前先等在途的已读标记（H-88）。 |
+| [`api.ts`](api.ts) | `GET /attention` 分页拉取；页面不可见时丢弃迟到响应。 只保留 `needsDecision` 接受的卡片。 读取前先等在途的已读标记（H-88）；待决定的卡排在已结束会话的卡之前（`decisionsFirst`，H-89）。 |
 | [`boot.ts`](boot.ts) | 挂载 `#dash-attention`；读取搭仪表盘的 4 秒轮询（`sessions/dashboard.ts` 的 `onDashPoll`），随它启动、停止和暂停；切换语言会重新读取一页（卡片标签在读取时生成）。 |
 | [`boot.test.ts`](boot.test.ts) | 只有真正切换语言时才会重新读取注意力列表；读取搭仪表盘的轮询。 |
 | [`cards.test.ts`](cards.test.ts) | 六类 fixture 各一张卡；idle/completed 为 0；mutation 路由名。 「需要处理」只保留需要决定的事；相对时间跟随界面语言。 |
 | [`copy.ts`](copy.ts) | M-02 覆盖文案（不改生成的 i18n 字典）。 |
+| [`finished.h89.test.ts`](finished.h89.test.ts) | H-89：`finished` 类型（conversation 停靠位、打开、低严重度）、它的中英文卡片，以及看板的顺序：先是待决定的卡，再是报告回合怎么结束的卡，各组内最新在前。 |
 | [`index.ts`](index.ts) | 对外 re-export。 |
 | [`mutations.ts`](mutations.ts) | 把 approve/restore/retry hint 映射到现有 POST 路由。 |
 | [`navigate.test.ts`](navigate.test.ts) | 闭集 target → 本地 session 路径 + exact dock；忽略 URL 字段；审批打开在卡片上而不是时间线。 |
@@ -24,5 +25,5 @@ M-02 仪表盘「需要处理」卡片流。数据来自 `GET /api/v1/attention`
 | [`step.ts`](step.ts) | G-34：决策卡片卡在哪一步（`parseStep`、`stepLabel`，来自条目的 `step` 或卡片类型）以及已等多久（`waitedFor`），拼成“卡在：… · 已等 9 分钟”（`stuckLine`）。 |
 | [`step.test.ts`](step.test.ts) | 中英文的卡住说明、没有 step 时的退路、进度卡片不显示、拒绝格式不对的 step、分钟/小时/天的格式。 |
 | [`step.h87.test.ts`](step.h87.test.ts) | H-87：等待回答的问题卡说出它问的是什么（“卡在：等你回答：Reference genome · 已等 3 分钟”），没有主题时也说在等你回答。 |
-| [`types.ts`](types.ts) | B-05 item/target 类型，以及闭集 `SOURCE_KINDS` / `SURFACES` / `DOCKS`。 H-88：`failed` 类型、`conversation` 停靠位（打开会话，不切换面板）和 `isUnreadEnding`（只报告回合怎么结束的卡，页头的等待计数不算它们）。 |
+| [`types.ts`](types.ts) | B-05 item/target 类型，以及闭集 `SOURCE_KINDS` / `SURFACES` / `DOCKS`。 H-88/H-89：`failed` 和 `finished` 类型、`conversation` 停靠位（打开会话，不切换面板）和 `isUnreadEnding`（只报告回合怎么结束的卡，页头的等待计数不算它们）。 |
 | [`unread.h88.test.ts`](unread.h88.test.ts) | H-88：已结束会话的卡用中英文说出回合怎么结束的，按钮是「打开」，留在看板上，打开对话且不切换面板；打开的和离开的会话都会写已读标记，标记在看板下一次读取之前落定，被拒绝的标记不影响别的。 |

@@ -20,6 +20,8 @@ const COPY: Record<"zh" | "en", Record<string, string>> = {
     "attention.kind.failed.failed": "失败（未读）",
     "attention.kind.failed.stopped": "已停止（未读）",
     "attention.kind.failed.blocked": "被拦截（未读）",
+    // H-89: a turn that finished while the person was away.
+    "attention.kind.finished": "已完成（未读）",
     "attention.hint.open": "打开",
     "attention.hint.watch": "查看进度",
     "attention.hint.approve": "去批准",
@@ -74,6 +76,7 @@ const COPY: Record<"zh" | "en", Record<string, string>> = {
     "attention.kind.failed.failed": "Failed, not seen yet",
     "attention.kind.failed.stopped": "Stopped, not seen yet",
     "attention.kind.failed.blocked": "Blocked, not seen yet",
+    "attention.kind.finished": "Finished, not opened yet",
     "attention.hint.open": "Open",
     "attention.hint.watch": "Watch",
     "attention.hint.approve": "Approve",
