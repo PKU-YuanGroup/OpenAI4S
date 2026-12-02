@@ -165,6 +165,8 @@ def session_file_rows(
                 row.get("content_type"),
                 path=head_version.get("snapshot_path") or head_version.get("path"),
                 size_bytes=size if isinstance(size, int) else None,
+                # R1-ART-7: reuse the verdict for these bytes, not re-read them.
+                checksum=head_version.get("checksum"),
             )
             # H-90: the card shows the PDF's first page when one was kept.
             if name.lower().endswith(".pdf") and has_page_preview(head_version):
