@@ -237,7 +237,13 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "additionalProperties": {"type": "number"},
             "description": (
                 "Optional finite numeric metrics a reader needs, keyed by short "
-                "plain-language labels rather than code identifiers."
+                "plain-language labels rather than code identifiers, in the "
+                "user's language and with the unit (e.g. 'IL6 fold change', "
+                "'IL6 CI low', 'IL6 CI high', 'IL6 p (adjusted)'): label "
+                "several quantities of one item '<item> <quantity>' and they "
+                "share a row. Only measured or estimated quantities: counts of "
+                "the work itself (papers included, DOIs verified, files "
+                "written) are not metrics; with none, leave this out."
             ),
         },
         "artifacts": {

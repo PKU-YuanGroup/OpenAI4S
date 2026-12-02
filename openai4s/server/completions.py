@@ -785,13 +785,13 @@ def completion_message(
                 for item in value
                 if not _already_said(_compact_value(item), summary_said)
             ]
-        # G-104: metrics are a two-column table (never folded, owner rule).
-        table = keys is _METRIC_KEYS and isinstance(value, dict)
-        body = _metrics_table(value, zh) if table else _structured_body(value)
+        # G-104: metrics are a table (never folded, owner rule).
+        as_table = keys is _METRIC_KEYS and isinstance(value, dict)
+        body = _metrics_table(value, zh) if as_table else _structured_body(value)
         structured = structured or bool(body)
         if body and _normalized(body) not in previous:
             heading = heading_zh if zh else heading_en
-            parts.append(heading + ("\n\n" if table else "\n") + body)
+            parts.append(heading + ("\n\n" if as_table else "\n") + body)
 
     if not parts:
         fallback = _fallback_output_text(output)
@@ -1159,14 +1159,206 @@ def _metrics_table(value: dict, zh: bool) -> str:
     def cell(text: str) -> str:
         return " ".join(str(text).split()).replace("|", "/")
 
-    rows = [
-        f"| {cell(_readable_key(str(key))[:120])} | {cell(_compact_value(item))} |"
-        for key, item in list(value.items())[:20]
-    ]
-    if not rows:
+    # H-19: counts of the work's own bookkeeping ("papers included: 11",
+    # "DOIs verified: 11", "year covered from: 2019") are not metrics; a
+    # table of nothing else is not shown at all.
+    items = [
+        (_readable_key(str(key))[:120], item)
+        for key, item in list(value.items())[:40]
+        if not _bookkeeping_metric(_readable_key(str(key)), item)
+    ][:20]
+    if not items:
         return ""
-    head = "| 指标 | 数值 |" if zh else "| Metric | Value |"
-    return "\n".join([head, "| --- | --- |", *rows])[:4000]
+    # H-19: several quantities of one object (IL6 FC, IL6 CI low, IL6 CI
+    # high, IL6 p) are one row with a column per quantity.
+    pivot, items = _metric_pivot(items)
+    tables: list[str] = []
+    if pivot is not None:
+        columns, rows = pivot
+        first = "对象" if zh else "Item"
+        tables.append(
+            "\n".join(
+                [
+                    "| " + " | ".join(cell(c) for c in (first, *columns)) + " |",
+                    "|" + " --- |" * (len(columns) + 1),
+                    *(
+                        "| " + " | ".join(cell(item) for item in row) + " |"
+                        for row in rows
+                    ),
+                ]
+            )
+        )
+    rows_2 = [
+        f"| {cell(label)} | {cell(_compact_value(item))} |"
+        for label, item in _merged_ranges(items)
+    ]
+    if rows_2:
+        head = "| 指标 | 数值 |" if zh else "| Metric | Value |"
+        tables.append("\n".join([head, "| --- | --- |", *rows_2]))
+    return "\n\n".join(tables)[:4000]
+
+
+#: H-19: what the work itself counted -- papers, DOIs, files, sources, checks.
+_BOOKKEEPING_NOUN = re.compile(
+    r"(?i)\b(?:papers?|articles?|studies|publications?|references?|citations?"
+    r"|dois?|records?|files?|figures?|tables?|sources?|urls?|links?|queries"
+    r"|searches|checks?|verified|unverified|checked)\b"
+    r"|论文|文献|文章|篇|引用|参考|核实|核验|验证通过|文件|条目|检索|来源"
+)
+_YEAR_WORD = re.compile(r"(?i)\byears?\b|年份")
+
+
+def _bookkeeping_metric(label: str, value: Any) -> bool:
+    """A whole-number count of the work's own bookkeeping, or a year bound."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, float) and not value.is_integer():
+        return False
+    if _BOOKKEEPING_NOUN.search(label):
+        return True
+    return bool(_YEAR_WORD.search(label)) and 1800 <= value <= 2200
+
+
+#: The two ends of a range, as a metric label's last word (H-19).
+_RANGE_ENDS = (
+    ("low", "high"),
+    ("lower", "upper"),
+    ("lo", "hi"),
+    ("下限", "上限"),
+)
+
+
+def _range_pairs(labels: Iterable[str]) -> dict[str, tuple[str, str]]:
+    """``{"CI": ("CI low", "CI high")}`` for each label pair that is a range."""
+
+    present = list(dict.fromkeys(labels))
+    pairs: dict[str, tuple[str, str]] = {}
+    for low, high in _RANGE_ENDS:
+        for label in present:
+            words = label.split()
+            if not words or words[-1].casefold() != low:
+                continue
+            stem = " ".join(words[:-1])
+            partner = next(
+                (
+                    other
+                    for other in present
+                    if other.split()
+                    and other.split()[-1].casefold() == high
+                    and " ".join(other.split()[:-1]) == stem
+                ),
+                None,
+            )
+            if partner is not None and stem not in present:
+                pairs[stem or ("区间" if _CJK.search(low) else "range")] = (
+                    label,
+                    partner,
+                )
+    return pairs
+
+
+def _range_text(low: Any, high: Any) -> str:
+    def end(value: Any) -> str:
+        return "—" if value is None else _compact_value(value)
+
+    return f"[{end(low)}, {end(high)}]"
+
+
+def _merged_ranges(items: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
+    """``CI low`` and ``CI high`` as one ``CI`` row reading ``[low, high]``."""
+
+    values = dict(items)
+    pairs = _range_pairs(label for label, _ in items)
+    ends = {label: stem for stem, both in pairs.items() for label in both}
+    merged: list[tuple[str, Any]] = []
+    for label, item in items:
+        stem = ends.get(label)
+        if stem is None:
+            merged.append((label, item))
+        elif label == pairs[stem][0]:
+            low, high = pairs[stem]
+            merged.append((stem, _range_text(values[low], values[high])))
+    return merged
+
+
+def _metric_pivot(
+    items: list[tuple[str, Any]],
+) -> tuple[tuple[list[str], list[list[Any]]] | None, list[tuple[str, Any]]]:
+    """``((columns, rows), rest)`` when objects share quantities, else ``(None, items)``.
+
+    A label's first word is the object, the rest the quantity (``IL6 CI
+    low``). Quantities two or more objects share become columns; an object
+    with two or more of them becomes a row. It takes two such objects, so one
+    object's few metrics stay a two-column table. A value that is itself a
+    mapping (``{"IL6": {"FC": 2.1, "p": 0.003}}``) is a row as it stands.
+    """
+
+    nested = [
+        (label, item)
+        for label, item in items
+        if isinstance(item, Mapping)
+        and item
+        and all(not isinstance(v, (Mapping, list)) for v in item.values())
+    ]
+    by_object: dict[str, dict[str, Any]] = {}
+    origin: dict[str, list[str]] = {}
+    for label, item in nested:
+        by_object[label] = {_readable_key(str(k))[:120]: v for k, v in item.items()}
+        origin[label] = [label]
+    if not nested:
+        candidates: dict[str, dict[str, Any]] = {}
+        sources: dict[str, list[str]] = {}
+        for label, item in items:
+            words = label.split()
+            if len(words) < 2 or isinstance(item, (Mapping, list)):
+                continue
+            candidates.setdefault(words[0], {})[" ".join(words[1:])] = item
+            sources.setdefault(words[0], []).append(label)
+        counts: dict[str, int] = {}
+        for quantities in candidates.values():
+            for quantity in quantities:
+                counts[quantity] = counts.get(quantity, 0) + 1
+        for subject, quantities in candidates.items():
+            shared = {q: v for q, v in quantities.items() if counts[q] >= 2}
+            if len(shared) >= 2:
+                by_object[subject] = shared
+                origin[subject] = [
+                    label
+                    for label in sources[subject]
+                    if " ".join(label.split()[1:]) in shared
+                ]
+        if len(by_object) < 2:
+            return None, items
+    columns = list(
+        dict.fromkeys(q for quantities in by_object.values() for q in quantities)
+    )
+    pairs = _range_pairs(columns)
+    ends = {label: stem for stem, both in pairs.items() for label in both}
+    shown: list[str] = []
+    for column in columns:
+        stem = ends.get(column)
+        if stem is None:
+            shown.append(column)
+        elif column == pairs[stem][0]:
+            shown.append(stem)
+    rows: list[list[Any]] = []
+    for subject, quantities in by_object.items():
+        row: list[Any] = [subject]
+        for column in shown:
+            if column in pairs:
+                low, high = pairs[column]
+                if low in quantities or high in quantities:
+                    row.append(_range_text(quantities.get(low), quantities.get(high)))
+                else:
+                    row.append("—")
+            elif column in quantities:
+                row.append(_compact_value(quantities[column]))
+            else:
+                row.append("—")
+        rows.append(row)
+    used = {label for labels in origin.values() for label in labels}
+    return (shown, rows), [(label, item) for label, item in items if label not in used]
 
 
 def _structured_body(value: Any) -> str:

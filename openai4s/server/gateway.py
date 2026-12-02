@@ -2800,8 +2800,10 @@ Notebook. The submitted output should normally contain `summary`, `findings`, \
 `metrics`, and `limitations` fields so the durable completion view remains useful. \
 A short follow-up or a direct question is the exception: answer it directly in \
 `summary` and leave out every field that would only repeat that answer. Key \
-`metrics` by short plain-language labels a reader understands, not code identifiers. \
-When the user asked for a table, put that table in the output's `main_table` \
+`metrics` by short plain-language labels a reader understands, not code identifiers, \
+in the user's language and with units; name several quantities of one item \
+`<item> <quantity>` (`IL6 CI low`) so they share a row. Counts of the work itself \
+(papers included, DOIs verified) are not metrics. When the user asked for a table, put that table in the output's `main_table` \
 (`columns` + `rows`, or the `path` of the CSV you wrote): it is shown in the answer \
 body under the summary, above every other section.
 
