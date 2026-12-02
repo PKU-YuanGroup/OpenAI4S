@@ -59,8 +59,9 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | [`progress.ts`](progress.ts) | 决策 30：`resayProgress` 在显示时把服务器自己写的进度语句（`openai4s/server/completions.py`：各种动作语句、停止标记、带缺包提示的失败、拒绝、记账单元的语句、单元运行结束的标题和说明）按界面语言重新说出。整行（或整个实时片段）恰好是某个模板时，不论原文是中文还是英文（包括以前存下的 "a R cell" 和 "Cell" 写法），都用 `PROGRESS_COPY` 重新生成，参数保留（步骤数、R 或 Python、报错文本、总数、文件名或环境名）；单元的输出块原样保留；服务器中文语句里的 "Artifacts" 显示为「产物」（`PROGRESS_SHOWN`，决策 10）；其他内容，尤其是模型自己写的文字，按原样显示。`list.ts`（存储的行、重新打开的轮次）和 `stream.ts`（实时片段）都经由它渲染；存储的文本不变，复制、评分键和轮次结束时的核对仍读原文。服务器模板没有原样出现在此文件中时，`tests/test_progress_copy_parity.py` 会失败。`isProgressLine` 让回合状态行区分进度行与模型自己的文字（CHAT-7）。 `finishedCellNote` 为 `cellNote.ts` 读出单元结束说明（总行数、长输出字符数、stderr 行数）（G-57）。 |
 | [`progress.test.ts`](progress.test.ts) | 每个整行模板中英互换后一致；参数（步骤数、语言、报错文本、缺失的包、拒绝原因）保留；能识别 SCI-35 之前的写法和 "Cell" 写法；实时片段保留前后空白；不指定语言时跟随界面语言；记账语句保留数字、版本号和文件名；单元结束语句的输出块原样保留；模型自己的文字（模板前后另有内容、中英混排）不被改动。 |
 | [`raf.ts`](raf.ts) | 共用 `requestAnimationFrame` / setTimeout 回退。 |
-| [`reviewCard.ts`](reviewCard.ts) | 审阅卡上的发现（`reviewIssuesBody`，由 `send/step.ts` 调用）：每条发现一行，写明严重程度、标题、说明、证据，交回智能体后还写明处理结果（G-103）。H-12：`kind` 为 `unverified` 的发现带「未能核实」标记；只有 `wrong` 的发现才会交回。 |
-| [`reviewCard.css`](reviewCard.css) | `reviewCard.ts` 的样式：「未能核实」标记，以及未核实发现弱化的严重程度。 |
+| [`reviewCard.ts`](reviewCard.ts) | 审阅卡上的发现（`reviewIssuesBody`，由 `send/step.ts` 调用）：每条发现一行，写明严重程度、标题、说明、证据，交回智能体后还写明处理结果（G-103）。H-12：`kind` 为 `unverified` 的发现带「未能核实」标记；只有 `wrong` 的发现才会交回。H-11：没有交回的低级别发现折成一行可展开的「另有 3 条次要建议」。 |
+| [`reviewCard.css`](reviewCard.css) | `reviewCard.ts` 的样式：「未能核实」标记，未核实发现弱化的严重程度，以及折叠起来的次要建议那一行（H-11）。 |
+| [`reviewCard.h11.test.ts`](reviewCard.h11.test.ts) | H-11：没有交回的低级别发现折成一行（「另有 3 条次要建议」/ "3 more minor suggestions"；没有其他发现时为「3 条次要建议」，一条时用单数）；已交回的低级别发现仍单独成行；没有低级别发现就不折叠。 |
 | [`reviewCard.h12.test.ts`](reviewCard.h12.test.ts) | H-12：只有未能核实的发现带「Could not verify」/「未能核实」；没有 `kind` 的旧记录照旧显示。 |
 | [`reviewFollowup.ts`](reviewFollowup.ts) | H-10：审核跟进回合在对话里留下的那一行（`followupView`、`reviewFollowupMarker`，`list.ts` 对带 `review_followup` 标签的存储或实时用户行调用）：一行弱化文字「审核发现 · 待核实 2 条」，展开后列出交回的发现（严重程度、标题、说明）。跟进提示及其中的协议词从不显示；H-10 之前存的行只显示这一行。 |
 | [`reviewFollowup.css`](reviewFollowup.css) | `reviewFollowup.ts` 的样式：弱化的那一行、可展开的发现列表及其严重程度配色。 |

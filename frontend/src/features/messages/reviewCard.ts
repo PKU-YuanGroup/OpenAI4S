@@ -5,6 +5,7 @@
  * H-12: a finding the reviewer could not check from the evidence says
  * "Could not verify" instead of reading like a mistake in the answer; only a
  * finding that says the answer is wrong is handed back.
+ * H-11: low findings that were not handed back fold into one line.
  */
 
 import { copyLookup, type CopyTable } from "../../i18n/copy";
@@ -17,10 +18,18 @@ const COPY: CopyTable = {
   en: {
     "reviewCard.unverified": "Could not verify",
     "reviewCard.unverifiedHint": "The reviewer could not check this from the recorded evidence; it is not a confirmed error.",
+    "reviewCard.minor": "{0} minor suggestions",
+    "reviewCard.minorMore": "{0} more minor suggestions",
+    "reviewCard.minor.one": "1 minor suggestion",
+    "reviewCard.minorMore.one": "1 more minor suggestion",
   },
   zh: {
     "reviewCard.unverified": "未能核实",
     "reviewCard.unverifiedHint": "审阅模型无法从已记录的证据核实这一点；这不是已确认的错误。",
+    "reviewCard.minor": "{0} 条次要建议",
+    "reviewCard.minorMore": "另有 {0} 条次要建议",
+    "reviewCard.minor.one": "1 条次要建议",
+    "reviewCard.minorMore.one": "另有 1 条次要建议",
   },
 };
 
@@ -59,15 +68,33 @@ function issueRow(issue: Rec, settled: Rec | undefined): HTMLElement {
   return row;
 }
 
+/**
+ * H-11: the low findings that were not handed back, folded into one line
+ * that expands ("3 more minor suggestions"), so they do not sit open under
+ * the answer as if it still had work to do.
+ */
+function minorFold(rows: HTMLElement[], others: boolean): HTMLElement {
+  const fold = el("details", "review-minor");
+  const key = (others ? "reviewCard.minorMore" : "reviewCard.minor") + (rows.length === 1 ? ".one" : "");
+  fold.appendChild(el("summary", "review-minor-summary", reviewCardT(key, rows.length)));
+  for (const row of rows) fold.appendChild(row);
+  return fold;
+}
+
 /** Append a finished review's findings to its card body. */
 export function reviewIssuesBody(out: Rec, box: HTMLElement): HTMLElement {
   const issues = Array.isArray(out.issues) ? out.issues : [];
   if (out.verdict === "pass") return box;
   const resolution = rec(out.resolution);
   const resolved = (Array.isArray(resolution.items) ? resolution.items : []).map(rec);
+  const minor: HTMLElement[] = [];
   issues.forEach((raw, index) => {
+    const issue = rec(raw);
     const settled = resolved.find((item) => item.finding === index + 1);
-    box.appendChild(issueRow(rec(raw), settled));
+    const row = issueRow(issue, settled);
+    if (!settled && String(issue.severity || "") === "low") minor.push(row);
+    else box.appendChild(row);
   });
+  if (minor.length) box.appendChild(minorFold(minor, minor.length < issues.length));
   return box;
 }
