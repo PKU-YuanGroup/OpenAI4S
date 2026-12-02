@@ -29,8 +29,11 @@ describe("step titles and summaries in the UI language (I18N-1)", () => {
     expect(stepSummaryText("Review cancelled")).toBe("审阅已取消");
     // H-68: the built-in DOI check.
     expect(stepTitleText("Checking 14 DOIs")).toBe("核对 14 个 DOI");
+    // R1-LIT-9: the host words one of each in the singular.
+    expect(stepTitleText("Checking 1 DOI")).toBe("核对 1 个 DOI");
     // H-72: the batch read of papers or pages.
     expect(stepTitleText("Reading 12 documents")).toBe("读取 12 篇文档");
+    expect(stepTitleText("Reading 1 document")).toBe("读取 1 篇文档");
     // H-67: the turn's skill suggestion and what it loaded.
     expect(stepTitleText("Suggested skills: literature-review, figure-style")).toBe(
       "建议技能：literature-review, figure-style",

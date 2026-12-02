@@ -223,6 +223,24 @@ def fetch_publisher_fulltext(doi: str, timeout: float = 30) -> dict:
             "publisher": publisher,
             "reason": "the publisher returned no text",
         }
+    if response.get("truncated"):
+        # The fetch cut the text: say so in the answer and in the text itself,
+        # so a term past the cut is not read as absent from the paper.
+        total = max(int(response.get("total_chars") or 0), len(text))
+        returned = len(text)
+        text += (
+            f"\n\n[Text cut here: {returned:,} of {total:,} characters returned. "
+            "The rest of this document is not in this text, so do not conclude "
+            "that it lacks something.]"
+        )
+        return {
+            "ok": True,
+            "publisher": publisher,
+            "text": text,
+            "truncated": True,
+            "total_chars": total,
+            "returned_chars": returned,
+        }
     return {"ok": True, "publisher": publisher, "text": text}
 
 
@@ -268,7 +286,7 @@ def litrev_head(url: str, timeout: float = 10) -> int | None:
     return None
 
 
-def verify_dois(dois: list[str]) -> dict[str, dict]:
+def verify_dois(dois: list[str] | list[dict]) -> dict[str, dict]:
     """Resolve each DOI against CrossRef, with a doi.org HEAD fallback for
     DataCite/mEDRA/arXiv DOIs. Returns {doi: {ok, title?, year?, journal?,
     retracted?, retraction?, updates?, registry?, error?}} where:
@@ -278,9 +296,18 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
     fabricated.
     `retracted` is True/False only on a CrossRef hit; None when the registry
     is non-CrossRef or the lookup was unverified. `retraction` names the
-    strongest update (retracted / withdrawn / expression_of_concern /
-    corrected / none / unknown) and `updates` lists them with dates: the
-    "Retraction / correction" column of a literature table.
+    strongest update (retracted / withdrawn / reinstated, i.e. retracted then
+    reinstated / expression_of_concern / corrected / none / unknown) and
+    `updates` lists them with dates: the
+    "Retraction / correction" column of a literature table. A DOI that is
+    itself a notice (e.g. the retraction notice, not the retracted paper) has
+    `notice` (its kind) and `notice_for` ([{type, doi}] it updates). A
+    preprint Crossref links to its journal version has `published_doi`:
+    cite "preprint <doi>, published as <published_doi>", not one silently.
+    A registered DOI may be another paper's: give a reference as
+    {"doi", "title", "first_author", "year"} (any of the last three) and its
+    entry gets `citation` (matches / mismatch / not compared) and
+    `citation_mismatch` ([{field, cited, record}]); it is keyed by its DOI.
 
     H-68: this delegates to the built-in `host.verify_dois` (also the native
     `verify_dois` tool), which checks up to twenty DOIs per Crossref request
@@ -290,11 +317,19 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
     if callable(getattr(sdk, "verify_dois", None)):
         out_built: dict[str, dict] = {}
         for start in range(0, len(dois), 100):
-            asked = [d.strip() for d in dois[start : start + 100]]
+            asked = [
+                d.strip() if isinstance(d, str) else d
+                for d in dois[start : start + 100]
+            ]
             batch = sdk.verify_dois(asked)
             # One row per DOI asked, in order. Keyed by the caller's spelling,
             # as the loop below is: a row's `doi` is the normalized form.
-            for given, row in zip(asked, batch.get("results") or []):
+            for item, row in zip(asked, batch.get("results") or []):
+                given = (
+                    str(item.get("doi") or "").strip()
+                    if isinstance(item, dict)
+                    else item
+                )
                 registered = row.get("registered")
                 status = row.get("retraction")
                 entry = {
@@ -310,14 +345,28 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
                     "retraction": status,
                     "updates": row.get("updates") or [],
                 }
-                for key in ("title", "year", "journal", "error"):
-                    if row.get(key) not in (None, ""):
+                # `notice` / `notice_for`: this DOI is itself a retraction or
+                # correction notice FOR another DOI -- cite that work instead.
+                # `published_doi`: this preprint's journal version.
+                for key in (
+                    "title",
+                    "year",
+                    "journal",
+                    "error",
+                    "notice",
+                    "notice_for",
+                    "published_doi",
+                    "citation",
+                    "citation_mismatch",
+                ):
+                    if row.get(key) not in (None, "", []):
                         entry[key] = row[key]
                 out_built[given] = entry
         return out_built
     out: dict[str, dict] = {}
     for d in dois:
-        d = d.strip()
+        # An older Host compares no reference: only its DOI is checked.
+        d = str(d.get("doi") or "").strip() if isinstance(d, dict) else d.strip()
         # No registration agency uses `.`/`..`/empty path segments in a DOI
         # suffix; reject up-front so a server/CDN that dot-segment-normalizes
         # can't make a fabricated identifier appear to resolve. Decode the WHOLE

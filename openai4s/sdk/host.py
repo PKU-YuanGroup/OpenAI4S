@@ -1361,7 +1361,7 @@ class _Host:
             ],
         )
 
-    def verify_dois(self, dois: list[str], *, timeout: float = 30) -> dict:
+    def verify_dois(self, dois: list[str | dict], *, timeout: float = 30) -> dict:
         """Check many DOIs in one call against their registration records.
 
         Crossref first (up to twenty DOIs per request), doi.org (one HEAD,
@@ -1371,11 +1371,19 @@ class _Host:
         ``registered`` (True / False / None = could not be checked),
         ``title``, ``year``, ``journal``, ``type``, ``first_author``,
         ``retraction`` (``none`` / ``retracted`` / ``withdrawn`` /
-        ``expression_of_concern`` / ``corrected`` / ``unknown``), the dated
+        ``reinstated`` / ``expression_of_concern`` / ``corrected`` /
+        ``unknown``), the dated
         ``updates`` behind it, and ``verified_by``. A DOI that cannot be
         checked has an ``error``; it never fails the batch. At most 100.
+
+        A registered DOI may still be another paper's. Pass a reference as
+        ``{"doi", "title", "first_author", "year"}`` (any of the last three)
+        to compare it with the record: its row gets ``citation``
+        (``matches`` / ``mismatch`` / ``not compared``) and
+        ``citation_mismatch`` ([{field, cited, record}], the record's values
+        to correct with); the result counts ``mismatched``.
         """
-        targets = [dois] if isinstance(dois, str) else list(dois)
+        targets = [dois] if isinstance(dois, (str, dict)) else list(dois)
         return self._call("verify_dois", [{"dois": targets, "timeout": timeout}])
 
     def resolve_doi(self, doi: str, *, timeout: float = 15) -> dict:
@@ -1440,7 +1448,9 @@ class _Host:
         ``text_level`` (``full_text`` / ``abstract`` / ``none``), ``source``,
         ``title``, ``year``, ``journal``, ``sections``, ``chars``, ``excerpt``,
         ``matches`` for the ``find`` terms (count and short quotes), and with
-        ``summary=False`` the headed plain ``text`` (up to ``max_chars``).
+        ``summary=False`` the headed plain ``text`` (up to ``max_chars``; a
+        cut text has ``truncated``, ``total_chars`` and ``returned_chars`` and
+        ends with a sentence saying so, and ``find`` reads the whole text).
         A DOI with no open-access copy is a row that says what was tried.
         """
         targets = [dois] if isinstance(dois, str) else list(dois)

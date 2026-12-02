@@ -250,7 +250,7 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
     if method == "verify_dois":
         raw_dois = a.get("dois")
         dois: list[Any] = raw_dois if isinstance(raw_dois, list) else []
-        return ("search", f"Checking {len(dois)} DOIs", {"dois": dois[:100]})
+        return ("search", f"Checking {_plural(len(dois), 'DOI')}", {"dois": dois[:100]})
     if method == "web_fetch_many":
         docs: list[Any] = [
             item
@@ -258,7 +258,11 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
             if isinstance(a.get(key), list)
             for item in a[key]
         ]
-        return ("fetch", f"Reading {len(docs)} documents", {"documents": docs[:40]})
+        return (
+            "fetch",
+            f"Reading {_plural(len(docs), 'document')}",
+            {"documents": docs[:40]},
+        )
     if method == "science_import_dataset":
         return (
             "fetch",

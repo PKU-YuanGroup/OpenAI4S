@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 import urllib.parse
 from typing import Any, Callable
 
@@ -30,7 +31,7 @@ CROSSREF_WORKS = "https://api.crossref.org/works"
 DOI_RESOLVER = "https://doi.org/"
 _SELECT = (
     "DOI,title,type,issued,published,container-title,update-to,updated-by,"
-    "author,publisher"
+    "author,publisher,relation"
 )
 
 _DOI_RE = re.compile(r"10\.\d{4,9}/\S+")
@@ -48,8 +49,17 @@ _STATUS_BY_UPDATE = {
     "erratum": "corrected",
     "addendum": "corrected",
     "clarification": "corrected",
+    # Retraction Watch's record of a reversed retraction (R1-LIT-13).
+    "reinstatement": "reinstated",
 }
-_STATUS_RANK = ("retracted", "withdrawn", "expression_of_concern", "corrected", "none")
+_STATUS_RANK = (
+    "retracted",
+    "withdrawn",
+    "reinstated",
+    "expression_of_concern",
+    "corrected",
+    "none",
+)
 
 Fetch = Callable[..., Any]
 
@@ -89,10 +99,22 @@ def quote_doi(doi: str) -> str:
 
 
 def _date(value: Any) -> str:
+    """``YYYY[-MM[-DD]]`` from Crossref ``date-parts``, as far as it is known.
+
+    Crossref leaves an unknown part null (``[[2021, null]]``); the date stops
+    there (R1-LIT-8) instead of failing the whole batch.
+    """
+
     parts = (value or {}).get("date-parts") if isinstance(value, dict) else None
     if not parts or not isinstance(parts[0], list) or not parts[0]:
         return ""
-    return "-".join(f"{int(p):02d}" if i else str(p) for i, p in enumerate(parts[0]))
+    known: list[str] = []
+    for index, part in enumerate(parts[0][:3]):
+        text = str(part).strip() if isinstance(part, (int, str)) else ""
+        if isinstance(part, bool) or not text.isdigit():
+            break
+        known.append(f"{int(text):02d}" if index else str(int(text)))
+    return "-".join(known)
 
 
 def _first(values: Any) -> str:
@@ -104,9 +126,11 @@ def _first(values: Any) -> str:
 def retraction_status(record: dict) -> tuple[str, list[dict]]:
     """(status, updates) for one Crossref work record.
 
-    ``status`` is ``retracted`` | ``withdrawn`` | ``expression_of_concern`` |
-    ``corrected`` | ``none``. A title Crossref prefixes with "RETRACTED" or
-    "WITHDRAWN" counts even where no update record exists.
+    ``status`` is ``retracted`` | ``withdrawn`` | ``reinstated`` |
+    ``expression_of_concern`` | ``corrected`` | ``none``. A title Crossref
+    prefixes with "RETRACTED" or "WITHDRAWN" counts even where no update
+    record exists. A reinstatement dated on or after the last retraction or
+    withdrawal reverses it: the status is then ``reinstated``.
     """
 
     updates = []
@@ -124,6 +148,15 @@ def retraction_status(record: dict) -> tuple[str, list[dict]]:
                 "source": str(item.get("source") or ""),
             }
         )
+    reinstated = [u["date"] for u in updates if u["type"] == "reinstatement"]
+    removed = [
+        u["date"]
+        for u in updates
+        if _STATUS_BY_UPDATE.get(u["type"]) in ("retracted", "withdrawn")
+    ]
+    if reinstated and max(reinstated) >= max(removed, default=""):
+        found -= {"retracted", "withdrawn"}
+        return next(s for s in _STATUS_RANK if s in found), updates
     title = _first(record.get("title")).lstrip().upper()
     if title.startswith("RETRACTED"):
         found.add("retracted")
@@ -161,7 +194,207 @@ def _row_from_crossref(doi: str, record: dict) -> dict:
     if notices:
         # This record is itself a notice (a retraction, a correction).
         row["notice_for"] = notices
+        # R1-LIT-12: which notice, by the strongest update it carries.
+        row["notice"] = notice_kind(notices)
+    published = published_version(record)
+    if published:
+        # R1-LIT-14: a preprint's journal version, beside its own DOI.
+        row["published_doi"] = published
     return row
+
+
+def published_version(record: dict) -> str:
+    """The DOI a Crossref preprint record says it was published as, or ``""``."""
+
+    relation = record.get("relation")
+    links = relation.get("is-preprint-of") if isinstance(relation, dict) else None
+    for link in links if isinstance(links, list) else []:
+        if isinstance(link, dict) and str(link.get("id-type") or "") == "doi":
+            doi = normalize_doi(link.get("id"))
+            if doi:
+                return doi
+    return ""
+
+
+def published_line(row: dict) -> str:
+    """``"preprint 10.1101/x, published as 10.1038/y"``, or ``""``.
+
+    Both DOIs: the row is about the preprint the caller named, and the
+    journal version is what a reference list usually wants.
+    """
+
+    published = str(row.get("published_doi") or "")
+    if not published:
+        return ""
+    own = str(row.get("doi") or "")
+    return f"preprint {own}, published as {published}" if own else ""
+
+
+def notice_kind(notices: list[dict]) -> str:
+    """The kind of notice a record with these ``update-to`` entries is."""
+
+    def rank(notice: dict) -> int:
+        status = _STATUS_BY_UPDATE.get(str(notice.get("type") or ""), "none")
+        return _STATUS_RANK.index(status)
+
+    strongest = min(notices, key=rank) if notices else {}
+    return str(strongest.get("type") or "update")
+
+
+def notice_line(row: dict) -> str:
+    """``"retraction notice for 10.x/y"`` for a notice row, else ``""``."""
+
+    notices = row.get("notice_for") or []
+    if not notices:
+        return ""
+    kind = str(row.get("notice") or notice_kind(notices)).replace("_", " ")
+    targets = [str(n.get("doi") or "") for n in notices if n.get("doi")]
+    return f"{kind} notice for {', '.join(dict.fromkeys(targets)) or 'another work'}"
+
+
+# R1-LIT-16: a registered DOI is not yet the work a reference names. A
+# reference's title, first author and year, when the caller gives them, are
+# compared with the record; the rule is deterministic and spelled out below.
+
+#: A title shorter than this matches only whole (or as a main title).
+_MIN_PREFIX_WORDS = 4
+#: Distinct words two titles must share (Dice) to match otherwise.
+_MIN_DICE = 0.8
+_REMOVED_PREFIX = re.compile(
+    r"^\s*(?:retracted|withdrawn)(?:\s+article)?\s*(?:[:.\-–—]\s*|\s+)", re.I
+)
+_SUBTITLE = re.compile(r"\s*(?::|\s[-–—]\s|[–—])\s*")
+_CUT_MARK = re.compile(r"(?:…|\.\.\.)\s*$")
+_NUMERAL = re.compile(r"\d+|[ivx]{1,4}")
+_YEAR = re.compile(r"(?<!\d)(1[5-9]\d\d|20\d\d)(?!\d)")
+
+
+def _words(text: Any) -> list[str]:
+    """Lower-case words of ``text``: HTML, accents and punctuation removed."""
+
+    value = html.unescape(re.sub(r"<[^>]*>", " ", str(text or "")))
+    value = unicodedata.normalize("NFKD", value)
+    value = "".join(c for c in value if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", " ", value.casefold()).split()
+
+
+def _title_words(text: Any) -> list[str]:
+    return _words(_REMOVED_PREFIX.sub("", str(text or ""), count=1))
+
+
+def _main_title(text: Any) -> list[str]:
+    """The words before a subtitle separator (``:``, a spaced dash, a dash)."""
+
+    raw = _REMOVED_PREFIX.sub("", str(text or ""), count=1)
+    return _words(_SUBTITLE.split(raw, maxsplit=1)[0])
+
+
+def title_matches(cited: Any, record: Any) -> bool:
+    """Whether a reference's title names the work a record's title names.
+
+    Both are compared as words: case, accents, punctuation and HTML tags are
+    ignored, and a leading "RETRACTED" / "WITHDRAWN" is dropped. They match
+    when the words are equal; when one is the other's main title (the part
+    before ``:`` or a dash: a dropped or added subtitle); when one is the
+    start of the other and that start has at least four words (a cut title;
+    a cited title that ends in "…" may end in a cut word); or, both having
+    at least four words, when they share at least 80% of their distinct
+    words (Dice) and no number or roman numeral is in one but not the other.
+    """
+
+    a, b = _title_words(cited), _title_words(record)
+    if not a or not b:
+        return False
+    if a == b or a == _main_title(record) or b == _main_title(cited):
+        return True
+    short, long = sorted((a, b), key=len)
+    if len(short) < _MIN_PREFIX_WORDS:
+        return False
+    head = long[: len(short)]
+    if head == short:
+        return True
+    if (
+        short is a
+        and _CUT_MARK.search(str(cited))
+        and head[:-1] == a[:-1]
+        and head[-1].startswith(a[-1])
+    ):
+        return True
+    words_a, words_b = set(a), set(b)
+    if any(_NUMERAL.fullmatch(word) for word in words_a ^ words_b):
+        return False
+    shared = len(words_a & words_b)
+    return 2 * shared / (len(words_a) + len(words_b)) >= _MIN_DICE
+
+
+def author_matches(cited: Any, family: Any) -> bool:
+    """Whether a cited first author is the record's first author.
+
+    The record's family name, with spaces, hyphens, accents and a leading
+    "The" removed, must equal a run of consecutive words of the cited
+    author ("et al." ignored): "Y. Le Cun et al." is LeCun, "Lindqvist" is
+    not Li.
+    """
+
+    target = _words(family)
+    target = target[1:] if target[:1] == ["the"] else target
+    words = _words(re.sub(r"\bet\.?\s*al\b\.?", " ", str(cited or ""), flags=re.I))
+    words = words[1:] if words[:1] == ["the"] else words
+    name = "".join(target)
+    if not name or not words:
+        return False
+    return any(
+        "".join(words[start:end]) == name
+        for start in range(len(words))
+        for end in range(start + 1, len(words) + 1)
+    )
+
+
+def compare_citation(cited: dict, row: dict) -> tuple[str, list[dict]]:
+    """``(matches | mismatch | not compared, the fields that differ)``.
+
+    Only fields both sides have are compared; a year matches within one
+    year (online first and print).
+    """
+
+    differ: list[dict] = []
+    compared = 0
+    title = " ".join(str(cited.get("title") or "").split())
+    if title and row.get("title"):
+        compared += 1
+        if not title_matches(title, row["title"]):
+            differ.append({"field": "title", "cited": title, "record": row["title"]})
+    author = " ".join(str(cited.get("first_author") or "").split())
+    if author and row.get("first_author"):
+        compared += 1
+        if not author_matches(author, row["first_author"]):
+            differ.append(
+                {
+                    "field": "first_author",
+                    "cited": author,
+                    "record": row["first_author"],
+                }
+            )
+    year = _YEAR.search(str(cited.get("year") or ""))
+    if year and row.get("year"):
+        compared += 1
+        if abs(int(year.group(1)) - int(row["year"])) > 1:
+            differ.append(
+                {"field": "year", "cited": int(year.group(1)), "record": row["year"]}
+            )
+    if not compared:
+        return "not compared", []
+    return ("mismatch" if differ else "matches"), differ
+
+
+def citation_line(row: dict) -> str:
+    """What differs between a reference and its DOI's record, or ``""``."""
+
+    return "; ".join(
+        f"{str(m.get('field') or '').replace('_', ' ')} cited \"{m.get('cited')}\", "
+        f"registered \"{m.get('record')}\""
+        for m in row.get("citation_mismatch") or []
+    )
 
 
 def _json(fetch: Fetch, url: str, timeout: float) -> tuple[Any, str | None]:
@@ -252,13 +485,23 @@ def _with_card_line(row: dict) -> dict:
     doi = str(row.get("doi") or "")
     registered = row.get("registered")
     if registered is True:
-        bits = ["registered"]
+        # A notice is not the work it updates; the card says so first.
+        bits = ["registered", notice_line(row)]
         bits += [
             str(row[key]) for key in ("year", "journal", "first_author") if row.get(key)
         ]
         status = str(row.get("retraction") or "")
         if status not in ("", "none", "unknown"):
             bits.append(status.replace("_", " "))
+        if row.get("published_doi"):
+            bits.append(f"preprint, published as {row['published_doi']}")
+        if row.get("citation") == "mismatch":
+            # R1-LIT-16: the DOI exists, but the reference names another work.
+            fields = ", ".join(
+                str(m.get("field") or "").replace("_", " ")
+                for m in row.get("citation_mismatch") or []
+            )
+            bits[0] = f"MISMATCH: this DOI is another work's ({fields} differ)"
     elif registered is False:
         bits = ["not registered", doi]
     else:
@@ -321,9 +564,16 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
     Crossref record ``title``, ``year``, ``journal``, ``type``, ``publisher``,
     ``first_author``, ``authors``, ``retraction`` and ``updates``. A DOI that
     is not a DOI, or cannot be checked, has an ``error``.
+
+    An item may instead be a reference, ``{"doi", "title", "first_author",
+    "year"}`` (any of the last three): its row then also has ``citation``
+    (``matches`` / ``mismatch`` / ``not compared``) and
+    ``citation_mismatch`` ([{field, cited, record}]), compared by
+    :func:`title_matches`, :func:`author_matches` and the year within one;
+    the result counts ``mismatched``. Bare DOIs get neither (R1-LIT-16).
     """
 
-    if isinstance(dois, str):
+    if isinstance(dois, (str, dict)):
         dois = [dois]
     raw = list(dois or [])
     if not raw:
@@ -335,7 +585,17 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
         }
     rows: list[dict | None] = [None] * len(raw)
     pending: dict[str, list[int]] = {}
+    cited: dict[int, dict] = {}
     for index, item in enumerate(raw):
+        if isinstance(item, dict):
+            fields = {
+                key: item[key]
+                for key in ("title", "first_author", "year")
+                if item.get(key) not in (None, "")
+            }
+            if fields:
+                cited[index] = fields
+            item = item.get("doi") or ""
         doi = normalize_doi(item)
         if doi is None:
             rows[index] = {
@@ -377,9 +637,14 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
             )
         for index in indexes:
             rows[index] = dict(row)
+    for index, fields in cited.items():
+        target = rows[index]
+        if target is not None:
+            status, differ = compare_citation(fields, target)
+            target.update(citation=status, citation_mismatch=differ)
 
     results = [_with_card_line(row) for row in rows if row is not None]
-    return {
+    summary = {
         "results": results,
         "count": len(results),
         "registered": sum(1 for r in results if r.get("registered") is True),
@@ -393,8 +658,16 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
             for r in results
             if r.get("retraction") in ("expression_of_concern", "corrected")
         ),
+        # Records that are themselves notices (a retraction, a correction)
+        # for another DOI, not the work a reference means (R1-LIT-12).
+        "notices": sum(1 for r in results if r.get("notice_for")),
         "source": "api.crossref.org, then doi.org for DOIs Crossref does not hold",
     }
+    if cited:
+        summary["mismatched"] = sum(
+            1 for r in results if r.get("citation") == "mismatch"
+        )
+    return summary
 
 
 def status_cell(row: dict) -> str:
@@ -428,6 +701,10 @@ def status_cell(row: dict) -> str:
 __all__ = [
     "MAX_DOIS",
     "normalize_doi",
+    "notice_kind",
+    "notice_line",
+    "published_line",
+    "published_version",
     "quote_doi",
     "resolver_answer",
     "retraction_status",

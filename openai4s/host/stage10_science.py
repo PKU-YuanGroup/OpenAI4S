@@ -250,11 +250,17 @@ def search_clinvar(
     if not isinstance(result, dict) or not isinstance(raw_ids, list):
         raise ScienceConnectorError("ClinVar returned an unexpected search schema")
     ids = [str(item) for item in raw_ids[:limit] if item]
+    from openai4s.host.science_more import ncbi_term_notes
+
+    # R1-LIT-10: PubMed's rule (R1-LIT-5) -- name the terms NCBI searched
+    # without, and do not cache a noted answer.
+    cacheable = not ncbi_term_notes(service, result, bool(ids), "ClinVar")
     if not ids:
         normalized = ([], "", search_url)
-        _store_cached_search(
-            cache_key, normalized, _cache_observations(service, before)
-        )
+        if cacheable:
+            _store_cached_search(
+                cache_key, normalized, _cache_observations(service, before)
+            )
         return normalized
     summary_url = _ncbi({"op": "esummary.fcgi", "db": "clinvar", "id": ",".join(ids)})
     summary = _json(service, summary_url, timeout)
@@ -289,7 +295,10 @@ def search_clinvar(
             )
         )
     normalized = (records[:limit], "", search_url)
-    _store_cached_search(cache_key, normalized, _cache_observations(service, before))
+    if cacheable:
+        _store_cached_search(
+            cache_key, normalized, _cache_observations(service, before)
+        )
     return normalized
 
 

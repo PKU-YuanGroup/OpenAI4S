@@ -108,8 +108,17 @@ class VerifyDoisTool(Tool):
 
         if not isinstance(result, dict) or not isinstance(result.get("results"), list):
             return None
-        from openai4s.host.literature import status_cell
+        from openai4s.host.literature import (
+            citation_line,
+            notice_line,
+            published_line,
+            status_cell,
+        )
 
+        mismatched = int(result.get("mismatched") or 0)
+        notices = sum(
+            1 for row in result["results"] if isinstance(row, dict) and notice_line(row)
+        )
         unread = sum(
             1
             for row in result["results"]
@@ -126,8 +135,21 @@ class VerifyDoisTool(Tool):
             "expression of concern"
             + (
                 f"; the retraction status of {unread} registered DOI(s) was "
-                "not read (see the column)."
+                "not read (see the column)"
                 if unread
+                else ""
+            )
+            + (
+                f"; {mismatched} cited as another work: the DOI is registered "
+                "to a different title, first author or year (MISMATCH; see "
+                "the last column)"
+                if mismatched
+                else ""
+            )
+            + (
+                f"; {notices} DOI(s) are notices (a retraction, a correction) "
+                "for another work, not the work itself (see the last column)."
+                if notices
                 else "."
             ),
             "",
@@ -141,6 +163,8 @@ class VerifyDoisTool(Tool):
             registered = {True: "yes", False: "NO", None: "?"}.get(
                 row.get("registered"), "?"
             )
+            if row.get("citation") == "mismatch":
+                registered = "MISMATCH"
             title = str(row.get("title") or "")
             if len(title) > 90:
                 title = title[:89] + "…"
@@ -149,11 +173,14 @@ class VerifyDoisTool(Tool):
                 how = f"{how}: {row['error']}" if how else str(row["error"])
             elif row.get("note"):
                 how = f"{how}: {row['note']}"
-            if row.get("notice_for"):
-                notice = row["notice_for"][0]
-                how += (
-                    f" (this is a {notice.get('type')} notice for {notice.get('doi')})"
-                )
+            if notice_line(row):
+                how += f" (this is a {notice_line(row)})"
+            if published_line(row):
+                how += f" ({published_line(row)})"
+            if row.get("citation") == "mismatch":
+                how += f" (MISMATCH, another work: {citation_line(row)})"
+            elif row.get("citation"):
+                how += f" (citation {row['citation']})"
             cells = [
                 str(row.get("doi") or ""),
                 registered,
@@ -319,13 +346,17 @@ class WebFetchManyTool(Tool):
 
         if not isinstance(result, dict) or not isinstance(result.get("results"), list):
             return None
+        from openai4s.host.literature import published_line
+
         rows = [r for r in result["results"] if isinstance(r, dict)]
         terms = [str(t) for t in result.get("find") or []]
+        cut = sum(1 for r in rows if r.get("truncated"))
         lines = [
             f"{len(rows)} documents: {result.get('full_text', 0)} full text, "
             f"{result.get('abstract_only', 0)} abstract only, "
             f"{result.get('pages', 0)} web pages, {result.get('none', 0)} "
-            "with no text.",
+            "with no text"
+            + (f"; {cut} text(s) cut (see the text column)." if cut else "."),
             "",
             "| # | document | text | source | year | journal | title | sections"
             + "".join(f" | {_cell(t, 30)}" for t in terms)
@@ -336,10 +367,25 @@ class WebFetchManyTool(Tool):
             level = str(row.get("text_level") or "none")
             if row.get("chars"):
                 level += f" ({row['chars']:,} chars)"
+            if row.get("truncated"):
+                # R1-LIT-15: where the text this row holds stops, of how much.
+                total = int(row.get("total_chars") or 0)
+                if "returned_chars" in row:
+                    level += (
+                        f"; text cut at {int(row['returned_chars']):,} of "
+                        f"{total:,} chars"
+                    )
+                if "read_chars" in row:
+                    level += (
+                        f"; `find` read {int(row['read_chars']):,} of {total:,} chars"
+                    )
             if row.get("error"):
                 level += f": {row['error']}"
             elif row.get("text_level") != "full_text" and row.get("tried"):
                 level += "; tried " + "; ".join(row["tried"][:3])
+            if published_line(row):
+                # R1-LIT-14: the journal version, without replacing the row.
+                level = f"{published_line(row)}; {level}"
             cells = [
                 str(index),
                 _cell(row.get("doi") or row.get("url"), 60),
@@ -374,16 +420,17 @@ class WebFetchManyTool(Tool):
                 body = row.get("text")
                 if not isinstance(body, str) or not body:
                     continue
-                cut = body[:share]
+                shown = body[:share]
+                whole = max(int(row.get("total_chars") or 0), len(body))
                 more = (
-                    f"\n… [{len(body) - share:,} more chars; a ```python cell "
-                    "gets every text whole from host.fetch_fulltext(dois, "
-                    "summary=False)]"
+                    f"\n… [shown {share:,} of {whole:,} chars; a ```python cell "
+                    "gets more from host.fetch_fulltext(dois, summary=False, "
+                    "max_chars=...)]"
                     if len(body) > share
                     else ""
                 )
                 parts.append(
-                    f"\n### [{index}] {_cell(row.get('title'), 120)}\n{cut}{more}"
+                    f"\n### [{index}] {_cell(row.get('title'), 120)}\n{shown}{more}"
                 )
             text += "\n" + "".join(parts)
         if len(text) > self.output_limit - 40:
