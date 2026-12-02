@@ -661,7 +661,8 @@ export function renderProvReview(
       ),
     );
     const wrote = Array.isArray(cell.files_written) ? cell.files_written.map((f) => publicText(f, 160)).filter(Boolean) : [];
-    if (wrote.length) card.appendChild(provRow("wrote", wrote));
+    // R1-UIA-11: the row's label in the UI language (it was the bare word "wrote").
+    if (wrote.length) card.appendChild(provRow(t("prov.review.wrote"), wrote));
     if (model.readVersions || model.unlinkedReads) {
       // P0-3: only versions an edge binds are inputs; the rest were observed.
       const bound = (model.readVersions || []).map(readVersionLabel);

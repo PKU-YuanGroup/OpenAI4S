@@ -404,6 +404,18 @@ describe("a file a background job wrote names the job, not a Cell (R1-UIA-10)", 
     await setLang("zh");
     expect(heads({ kernel_id: "python — background", exit_status: "ok" })[0]).toBe("由后台任务 exec-58de10b3906b 生成 · 已完成");
   });
+  it("labels the files the producer wrote in the UI language (R1-UIA-11)", async () => {
+    const label = () => {
+      const root = new Node();
+      renderProvReview(root as unknown as HTMLElement, { id: "a", root_frame_id: "f" }, { ...empty, producer, interactions: [{ kind: "cell", cell_index: 2, files_written: ["bg_out.csv"] }] });
+      const row = walk(root).find((n) => n.className === "prov-row");
+      return row?.children.find((n) => n.className === "prov-lbl")?.textContent;
+    };
+    await setLang("zh");
+    expect(label()).toBe("写入");
+    await setLang("en");
+    expect(label()).toBe("wrote");
+  });
   it("an ordinary Cell, even in an env named background, still reads as its Cell", async () => {
     await setLang("en");
     const cellProducer = { ...producer, producing_cell_id: "c-1" };
