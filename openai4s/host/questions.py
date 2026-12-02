@@ -195,6 +195,8 @@ class QuestionService:
                 emit=emit,
                 cancel_event=cancel_event,
                 timeout=self._timeout,
+                # R1-REV-8: the model asked this; no argument of its call says otherwise.
+                asked_by_app=False,
             )
         finally:
             if self._mark_waiting is not None:

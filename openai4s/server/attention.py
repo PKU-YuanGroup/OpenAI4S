@@ -735,6 +735,7 @@ def _question_step(event: Mapping[str, Any]) -> dict[str, Any]:
 
     The first question's short header (or, without one, its text), through
     the same scrub as a title: no URL, path or secret, and one line.
+    R1-REV-8: ``asked_by_app`` when the app asked it (the broker's mark).
     """
     questions = event.get("questions")
     first = (
@@ -745,7 +746,10 @@ def _question_step(event: Mapping[str, Any]) -> dict[str, Any]:
         else {}
     )
     topic = _safe_text(first.get("header") or first.get("question"), 80)
-    return {"tool": "ask_user", "target": topic}
+    step: dict[str, Any] = {"tool": "ask_user", "target": topic}
+    if event.get("asked_by_app") is True:
+        step["asked_by_app"] = True
+    return step
 
 
 def _title(frame: Mapping[str, Any]) -> str:
