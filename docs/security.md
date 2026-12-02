@@ -177,7 +177,14 @@ team mode (where only an administrator changes the Network page) skip without
 asking, and the answer never passes through the model.
 
 `web_fetch` rejects loopback and private-network targets by default to reduce
-SSRF risk. `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
+SSRF risk. The check resolves each hop's host once and the request dials the
+addresses it checked (R1-NET-4), so a resolver whose second answer is
+loopback gets no second lookup; HTTPS still verifies the certificate against
+the host name, a name that did not resolve at check time is checked again
+when it is dialled, and through a proxy the proxy resolves the name. A
+guarded hop therefore always takes the standard-library transport, and the
+optional `requests` one only carries a request the guard does not check.
+`OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
 override (useful for testing a service on `127.0.0.1`); it does not weaken the
 kernel OS sandbox or authorize arbitrary worker networking.
 
