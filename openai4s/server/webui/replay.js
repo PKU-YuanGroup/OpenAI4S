@@ -36,6 +36,9 @@
       pick: "Choose a session…",
       user: "User",
       assistant: "Assistant",
+      review: "Automatic review",
+      followupLabel: "Review findings · {0} to check",
+      followupBare: "Review findings",
       cell: "Cell {0} · {1}",
       background: " · background task",
       artifacts: "Artifacts",
@@ -60,6 +63,9 @@
       pick: "选择一个会话…",
       user: "用户",
       assistant: "助手",
+      review: "自动审核",
+      followupLabel: "审核发现 · 待核实 {0} 条",
+      followupBare: "审核发现",
       cell: "单元 {0} · {1}",
       background: " · 后台任务",
       artifacts: "产物",
@@ -190,6 +196,27 @@
   }
   var IMAGE = { "image/png": 1, "image/jpeg": 1, "image/gif": 1, "image/webp": 1 };
 
+  /* H-10: the automatic review handing findings back to the agent: its label
+   * and findings, never the follow-up prompt; the speaker is the review. */
+  function followup(label) {
+    var items = Array.isArray(label.items) ? label.items : [];
+    var count = typeof label.findings === "number" && label.findings > 0 ? label.findings : items.length;
+    var box = node("div", "msg review-followup");
+    box.appendChild(node("div", "who", t("review")));
+    box.appendChild(node("div", "meta", count ? t("followupLabel", count) : t("followupBare")));
+    var list = node("ul");
+    items.forEach(function (item) {
+      if (!item || typeof item.id !== "number") return;
+      var li = node("li");
+      li.appendChild(node("strong", null, String(item.severity || "medium")));
+      li.appendChild(document.createTextNode(" " + String(item.title || "")));
+      if (item.detail) li.appendChild(node("div", "meta", String(item.detail)));
+      list.appendChild(li);
+    });
+    if (list.childNodes.length) box.appendChild(list);
+    return box;
+  }
+
   function when(value) {
     if (typeof value === "number") return value;
     var parsed = Date.parse(String(value || ""));
@@ -221,6 +248,10 @@
       var box;
       if (item.message) {
         var m = item.message;
+        if (m.role === "user" && m.review_followup && typeof m.review_followup === "object") {
+          out.appendChild(followup(m.review_followup));
+          return;
+        }
         box = node("div", "msg " + (m.role === "user" ? "user" : "assistant"));
         box.appendChild(node("div", "who", m.role === "user" ? t("user") : t("assistant")));
         var body = node("div");

@@ -26,10 +26,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from openai4s.agent.ledger import branch_action_groups
+from openai4s.server import message_origin
 from openai4s.server.auto_mode_portability import (
     AutoModePortabilityError,
     portable_auto_mode_projection,
 )
+from openai4s.server.review_followup import reader_label, reader_text
 
 # Reuse the on-disk package format primitives so a share bundle is byte-for-byte
 # compatible with the existing untrusted importer.  These are intentionally the
@@ -375,13 +377,24 @@ class ShareProjectionBuilder:
                     truth = raw_meta.get("user_truth")
                     if isinstance(truth, str) and truth:
                         review_status["user_truth"] = truth[:240]
+            # H-10: a review follow-up keeps its label (and the harness
+            # marker) so an import shows the label, not the prompt. Its
+            # content stays the prompt: it is what the model was sent.
+            followup = reader_label(item) if role == "user" else None
             row = {
                 "message_id": item.get("message_id"),
                 "branch_id": root_frame_id,
                 "seq": seq,
                 "role": role,
                 "content": _safe_text(item.get("content") or ""),
-                "metadata": None,
+                "metadata": (
+                    {
+                        message_origin.ORIGIN_KEY: message_origin.REVIEW_FOLLOWUP,
+                        message_origin.REVIEW_FOLLOWUP: _sanitize(followup),
+                    }
+                    if followup
+                    else None
+                ),
                 "created_at": item.get("created_at"),
             }
             if review_status is not None:
@@ -927,12 +940,7 @@ class ShareProjectionBuilder:
                 "updated_at": projection.frame_meta.get("updated_at"),
             },
             "messages": [
-                {
-                    "seq": m.get("seq"),
-                    "role": m.get("role"),
-                    "content": m.get("content"),
-                    "created_at": m.get("created_at"),
-                }
+                self._view_message(m)
                 for m in projection.messages
                 if m.get("role") in {"user", "assistant"}
             ],
@@ -977,6 +985,31 @@ class ShareProjectionBuilder:
         return document if isinstance(document, dict) else {}
 
     # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _view_message(message: Mapping[str, Any]) -> dict[str, Any]:
+        """One conversation row as the read-only view shows it.
+
+        H-10: a review follow-up is the platform handing findings back to the
+        agent; its prompt is for the agent only. The view shows the label and
+        the findings (``review_followup``: count and items, which the share,
+        replay and exported pages render as the automatic review's line) and
+        a ``content`` that says the same, for a reader that ignores the key.
+        """
+
+        row = {
+            "seq": message.get("seq"),
+            "role": message.get("role"),
+            "content": message.get("content"),
+            "created_at": message.get("created_at"),
+        }
+        label = reader_label(message)
+        if label:
+            row["content"] = _safe_text(reader_text(message))
+            row["review_followup"] = _sanitize(
+                {"findings": label["findings"], "items": label["items"]}
+            )
+        return row
+
     @staticmethod
     def _package_cell(cell: Mapping[str, Any]) -> dict[str, Any]:
         out = {key: value for key, value in cell.items() if key != "figure_refs"}

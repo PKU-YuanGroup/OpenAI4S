@@ -28,6 +28,8 @@ import html
 import re
 from typing import Any, Iterable, Mapping
 
+from openai4s.server.review_followup import label_text
+
 #: What the page may load: nothing but the images inlined in it.
 CONTENT_SECURITY_POLICY = (
     "default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
@@ -59,6 +61,7 @@ _COPY: dict[str, dict[str, str]] = {
         "example_project": "Example project",
         "user": "You",
         "assistant": "Assistant",
+        "review": "Automatic review",
         "cell": "Cell {0}",
         "failed": "failed",
         "output": "Output",
@@ -88,6 +91,7 @@ _COPY: dict[str, dict[str, str]] = {
         "example_project": "示例项目",
         "user": "你",
         "assistant": "助手",
+        "review": "自动审核",
         "cell": "单元 {0}",
         "failed": "失败",
         "output": "输出",
@@ -117,6 +121,7 @@ _STYLE = (
     ".note{background:#f1ecdf;border-radius:8px;padding:8px 14px;margin:16px 0;"
     "font-size:13px}.msg{margin:16px 0;padding:10px 14px;border-radius:10px}"
     ".user{background:#efe9de}.assistant{background:#fff;border:1px solid #e8e0d2}"
+    ".review{border:1px dashed #d8d0c0;color:#3d3c38;font-size:14px}"
     ".who{font-size:12px;color:#6c6a64;margin-bottom:2px}"
     "details{margin:12px 0;border:1px solid #e8e0d2;border-radius:10px;background:#fff}"
     "summary{cursor:pointer;padding:8px 14px;font-size:13px;color:#3d3c38}"
@@ -331,7 +336,14 @@ def render_page(
 
     def message(row: Mapping[str, Any]) -> str:
         role = "user" if row.get("role") == "user" else "assistant"
-        text, cut = budget.take(row.get("content"))
+        content = row.get("content")
+        followup = row.get("review_followup") if role == "user" else None
+        if isinstance(followup, Mapping):
+            # H-10: the automatic review handing findings back, in the page's
+            # language; never the follow-up prompt.
+            role = "review"
+            content = label_text(followup, "zh" if language == "zh" else "en")
+        text, cut = budget.take(content)
         note = f'<div class="label">{_esc(words["cut"])}</div>' if cut else ""
         return (
             f'<div class="msg {role}"><div class="who">{_esc(words[role])}</div>'

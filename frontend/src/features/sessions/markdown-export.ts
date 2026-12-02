@@ -9,11 +9,16 @@
  */
 
 import { copyLookup } from "../../i18n/copy";
+import { followupView, type FollowupView } from "../messages/reviewFollowup";
+import { reviewFollowupLabel } from "../send/review-copy";
 
 export const markdownT = copyLookup({
   en: {
     user: "User",
     assistant: "Assistant",
+    review: "Automatic review",
+    reviewBare: "Review findings",
+    finding: "Finding {0} ({1}): {2}",
     cell: "Code · cell {0}",
     background: " (background task)",
     output: "Output",
@@ -25,6 +30,9 @@ export const markdownT = copyLookup({
   zh: {
     user: "用户",
     assistant: "助手",
+    review: "自动审核",
+    reviewBare: "审核发现",
+    finding: "发现 {0}（{1}）：{2}",
     cell: "代码 · 单元 {0}",
     background: "（后台任务）",
     output: "输出",
@@ -35,7 +43,13 @@ export const markdownT = copyLookup({
   },
 });
 
-export type MarkdownMessage = { role?: string; content?: unknown; created_at?: unknown };
+export type MarkdownMessage = {
+  role?: string;
+  content?: unknown;
+  created_at?: unknown;
+  /** H-10: the label a review follow-up row carries (REST `review_followup`). */
+  review_followup?: unknown;
+};
 export type MarkdownCell = {
   producing_cell_id?: string;
   cell_index?: number | null;
@@ -90,6 +104,21 @@ function names(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
+/**
+ * H-10: a review follow-up row is the automatic review handing findings back
+ * to the agent. Its label line and findings, never the prompt it was sent
+ * with (which carries instructions meant for the agent only).
+ */
+function followupSection(view: FollowupView): string {
+  let md = `## 🔎 ${markdownT("review")}\n\n`;
+  md += (view.findings ? reviewFollowupLabel(view.findings) : markdownT("reviewBare")) + "\n\n";
+  for (const item of view.items) {
+    const line = markdownT("finding", item.id, item.severity, item.title);
+    md += `- ${line}${item.detail ? ` — ${item.detail}` : ""}\n`;
+  }
+  return view.items.length ? md + "\n" : md;
+}
+
 export function buildSessionMarkdown(input: {
   title: string;
   truncatedNote?: string | null;
@@ -116,6 +145,12 @@ export function buildSessionMarkdown(input: {
   for (const item of items) {
     if (item.kind === "message") {
       const message = item.value as MarkdownMessage;
+      const followup = message.role === "user" ? followupView(message.review_followup) : null;
+      if (followup) {
+        md += followupSection(followup);
+        lastRole = "review";
+        continue;
+      }
       const body = portableLinks(text(message.content)).trim();
       if (!body) continue;
       const role = message.role === "user" ? "user" : "assistant";
