@@ -75,7 +75,7 @@ describe("H-27 the Files panel count agrees with the session strip", () => {
     );
     const withInput = filesPanelCount([...rows, row(200, { is_user_upload: true })]);
     expect(withInput.total).toBe(34);
-    expect(withInput.title).toContain(filesT("files.count.inputs", 1));
+    expect(withInput.title).toContain(filesT("files.count.input", 1));
   });
 
   it("the panel shows the same number as 'This session's files'", async () => {

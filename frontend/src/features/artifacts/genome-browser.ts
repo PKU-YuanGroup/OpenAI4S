@@ -227,6 +227,39 @@ function igvConfig(plan: GenomeBrowserPlan, text: string, filename: string): Rec
 }
 
 /**
+ * R1-UIB-1: igv draws inside its own shadow root and resets its root with
+ * `all: initial`, so in the dark theme its text and inputs took the page's
+ * dark-scheme colours (white) on the light canvas the host keeps: the locus
+ * box, track names and popups read white on white. This sheet, added after
+ * igv's own in that shadow root, keeps igv's UI in the light scheme.
+ *
+ * R1-UIB-2: igv's error dialog ("Unrecognized locus", a failed track) is
+ * fixed to the window, 400 px wide and centred on it, so beside the
+ * conversation it covered the chat and on a phone it was wider than the
+ * screen. It is placed inside igv's own (positioned) root instead, above
+ * igv's popups (same z-index, later in the tree), which could now cover its
+ * OK button.
+ *
+ * R1-UIB-6: igv's toolbar is one row that never wraps. In the dock
+ * (40% of a 1280 px window) a file with more than one sequence, which adds a
+ * sequence menu, pushed the zoom buttons past the window's edge, out of
+ * reach. The toolbar wraps its buttons onto a second row instead.
+ */
+export const IGV_SHADOW_CSS =
+  ".igv-container{color-scheme:light;color:#141413}" +
+  ".igv-ui-alert-dialog-container{position:absolute;top:8px;z-index:2049;box-sizing:border-box;max-width:calc(100% - 16px)}" +
+  ".igv-navbar{flex-wrap:wrap;height:auto;min-height:32px}" +
+  ".igv-navbar-right-container{margin-left:auto}";
+
+function styleIgv(host: HTMLElement): void {
+  const root = host.shadowRoot;
+  if (!root || typeof CSSStyleSheet !== "function") return;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(IGV_SHADOW_CSS);
+  root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+}
+
+/**
  * The browser and the interval list as two tabs. `renderIntervals` draws the
  * list (the viewer's table before H-97) into the pane it is given; it is the
  * fallback when the browser cannot open.
@@ -309,6 +342,7 @@ export function renderGenomeBrowser(
           return;
         }
         browser = created;
+        styleIgv(host);
         created.on("trackclick", popupHtml as (...args: unknown[]) => unknown);
         signal?.addEventListener("abort", () => igv.removeBrowser(created), { once: true });
         status.remove();

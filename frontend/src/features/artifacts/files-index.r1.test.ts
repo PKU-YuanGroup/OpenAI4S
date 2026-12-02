@@ -1,0 +1,129 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The cards' thumbnails are not under test; a real one reads after the stubbed
+// document is gone.
+vi.mock("./thumbs", () => ({
+  tileThumbBig: () => new Node(),
+  pruneThumbReads: () => undefined,
+  tileThumb: () => new Node(),
+}));
+
+import { artifacts as artifactsSignal, artifactsFrameGeneration, artifactsFrameId, filesScope } from "../../stores/artifacts";
+import { _openGen, currentId } from "../../stores/session";
+import { resetStoreFields } from "../../stores/signal-field";
+import { browseFiles, filesGridArtifacts, filesPanelCount, sessionStripFiles } from "./files-index";
+import { filesKind } from "./state";
+import { renderFilesGrid } from "./ui";
+import type { ArtifactRow } from "./types";
+
+class Node {
+  children: Node[] = [];
+  className = "";
+  textContent = "";
+  title = "";
+  dataset: Record<string, string> = {};
+  open = false;
+  ontoggle: unknown = null;
+  onclick: unknown = null;
+  onkeydown: unknown = null;
+  set innerHTML(_value: string) {
+    this.children = [];
+  }
+  appendChild(child: Node): Node {
+    this.children.push(child);
+    return child;
+  }
+  setAttribute(): void {}
+}
+
+function row(i: number, extra: Partial<ArtifactRow> = {}): ArtifactRow {
+  return {
+    id: "a" + i,
+    filename: "out/file_" + i + ".csv",
+    content_type: "text/csv",
+    version_id: "v" + i,
+    size_bytes: 10,
+    root_frame_id: "f1",
+    created_at: new Date(Date.UTC(2026, 10, 1, 0, 0, i)).toISOString(),
+    ...extra,
+  };
+}
+
+/**
+ * R1-UIB-4: the Files panel's count tooltip (H-27) said "1 files: 1 results"
+ * and "1 files: 0 results, 1 working" whenever a kind filter left one file.
+ */
+describe("the Files panel count reads as English for one file (R1-UIB-4)", () => {
+  it("uses the singular for one file, one result and one input", () => {
+    expect(filesPanelCount([row(0)]).title).toBe("1 file: 1 result");
+    expect(filesPanelCount([row(0, { filename: "scripts/step.py", role: "process" })]).title).toBe(
+      "1 file: 0 results, 1 working",
+    );
+    expect(filesPanelCount([row(0), row(1), row(2, { is_user_upload: true })]).title).toBe(
+      "3 files: 2 results, 1 input",
+    );
+    expect(filesPanelCount([row(0), row(1, { is_user_upload: true }), row(2, { is_user_upload: true })]).title).toBe(
+      "3 files: 1 result, 2 inputs",
+    );
+  });
+});
+
+/**
+ * R1-UIB-5: the panel shows a session's files 50 cards at a time, and its
+ * count was the cards shown: "50" beside "This session's files · 1000".
+ */
+describe("the Files panel counts a session's files, not the cards shown so far (R1-UIB-5)", () => {
+  let list: Node;
+  let count: Node;
+
+  beforeEach(() => {
+    resetStoreFields();
+    list = new Node();
+    count = new Node();
+    vi.stubGlobal("document", {
+      createElement: () => new Node(),
+      getElementById: (id: string) => (id === "results-list" ? list : id === "results-count" ? count : null),
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetStoreFields();
+  });
+
+  function openSession(rows: ArtifactRow[]): void {
+    currentId.value = "f1";
+    artifactsFrameId.value = "f1";
+    artifactsFrameGeneration.value = _openGen.value;
+    artifactsSignal.value = rows;
+    filesScope.value = "frame";
+  }
+
+  it("agrees with the session's file area past the first page", async () => {
+    openSession([
+      ...Array.from({ length: 117 }, (_v, i) => row(i)),
+      ...Array.from({ length: 3 }, (_v, i) => row(500 + i, { filename: "scripts/s" + i + ".py", role: "process" })),
+      // Hidden and deleted files are left out of both, as before.
+      row(900, { priority: -1 }),
+      row(901, { exists: false }),
+    ]);
+    await browseFiles({ reset: true });
+    renderFilesGrid();
+    expect(filesGridArtifacts()).toHaveLength(50);
+    const strip = sessionStripFiles();
+    expect(strip.shown.length + strip.working.length).toBe(120);
+    expect(count.textContent).toBe("120");
+    expect(count.title).toBe("120 files: 117 results, 3 working");
+  });
+
+  it("counts what a filter matches, every page of it", async () => {
+    openSession([
+      ...Array.from({ length: 70 }, (_v, i) => row(i)),
+      ...Array.from({ length: 5 }, (_v, i) => row(300 + i, { filename: "notes/n" + i + ".md", content_type: "text/markdown" })),
+    ]);
+    filesKind.value = "table";
+    await browseFiles({ reset: true });
+    renderFilesGrid();
+    expect(filesGridArtifacts()).toHaveLength(50);
+    expect(count.textContent).toBe("70");
+  });
+});

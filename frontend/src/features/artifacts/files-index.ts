@@ -242,10 +242,12 @@ export function filesPanelCount(rows: readonly ArtifactRow[]): { total: number; 
   const working = rows.filter(isProcessFile).length;
   const inputs = rows.filter((a) => !!a.is_user_upload).length;
   const results = rows.length - working - inputs;
-  const parts = [filesT("files.count.results", results)];
+  // R1-UIB-4: one of a kind reads "1 file: 1 result", not "1 files: 1 results".
+  const parts = [filesT(results === 1 ? "files.count.result" : "files.count.results", results)];
   if (working) parts.push(filesT("files.count.working", working));
-  if (inputs) parts.push(filesT("files.count.inputs", inputs));
-  return { total: rows.length, title: filesT("files.count.total", rows.length, parts.join(filesT("files.count.join"))) };
+  if (inputs) parts.push(filesT(inputs === 1 ? "files.count.input" : "files.count.inputs", inputs));
+  const total = rows.length === 1 ? "files.count.totalOne" : "files.count.total";
+  return { total: rows.length, title: filesT(total, rows.length, parts.join(filesT("files.count.join"))) };
 }
 
 /** app.js:8492-8495. The conversation's inputs and results: no process files. */
@@ -288,11 +290,26 @@ export function filesGridPending(): boolean {
 export function filesGridArtifacts(): ArtifactRow[] {
   if (!filesListingIsCurrent()) return [];
   if (filesScope.value !== "project" && (!currentId.value || artifactsFrameId.value !== currentId.value || artifactsFrameGeneration.value !== _openGen.value)) return [];
-  const showHidden = filesShowHidden.value;
+  return filesIndexItems.value.filter(shownInFilesGrid);
+}
+
+function shownInFilesGrid(a: ArtifactRow): boolean {
   // H-23: a deleted file is shown, last, only with the hidden ones.
-  return filesIndexItems.value.filter(
-    (a) => a.role !== "internal" && (showHidden || ((a.priority || 0) >= 0 && !isDeletedFile(a))),
-  );
+  return a.role !== "internal" && (filesShowHidden.value || ((a.priority || 0) >= 0 && !isDeletedFile(a)));
+}
+
+/**
+ * R1-UIB-5: what the Files panel's count counts. A session's whole list is
+ * already in the page and the panel only shows it 50 cards at a time, so the
+ * count is every file that matches, not the cards shown so far ("50" beside
+ * "This session's files · 1000"). A project listing is paged by the server,
+ * so there it is the cards loaded.
+ */
+export function filesPanelCountRows(): ArtifactRow[] {
+  const shown = filesGridArtifacts();
+  if (filesScope.value === "project" || !shown.length) return shown;
+  // The same rows the listing pages through (browseFiles, frame scope).
+  return filterArtifactsClient((artifactsSignal.value as ArtifactRow[]) || [], currentFilesFilter()).filter(shownInFilesGrid);
 }
 
 function fetchArtifactIndex(

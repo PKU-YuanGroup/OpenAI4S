@@ -435,7 +435,7 @@ function fillTextPreview(d: HTMLElement, a: ArtifactRow): void {
     });
 }
 
-/** H-91: what a Markdown card renders: its opening lines, links and pictures left out. */
+/** H-91: what a Markdown card renders: its opening lines, pictures left out. */
 export function markdownExcerpt(text: string): string {
   return excerpt(text, 24, 1200)
     // A picture would be a read per card (and its link points at the file's
@@ -497,11 +497,12 @@ function fillMarkdownPreview(d: HTMLElement, a: ArtifactRow): void {
       if (d.isConnected === false) return;
       if (source === null || !source.trim()) return thumbFallback(d, "file-text");
       d.className = "md-thumb";
-      d.innerHTML = renderMd(source);
-      // A picture of the report: nothing in it takes a click or focus.
-      if (typeof d.querySelectorAll === "function") {
-        for (const link of Array.from(d.querySelectorAll("a"))) link.removeAttribute("href");
-      }
+      // A picture of the report: nothing in it loads, takes a click or focus.
+      // R1-UIB-3: the renderer's no-resources mode (the Notebook's, F7), not
+      // only the excerpt's picture filter: removing one picture's source could
+      // join the text around it into another (`!![](z)[p](https://…)`), which
+      // the default mode rendered as a remote <img> on every repaint.
+      d.innerHTML = renderMd(source, { resources: "none", math: true });
     })
     .catch((error: unknown) => {
       if (d.isConnected === false || isArtifactReadAborted(error)) return;
