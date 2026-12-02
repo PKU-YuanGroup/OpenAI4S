@@ -92,4 +92,15 @@ describe("igv inside the viewer, in either theme (R1-UIB)", () => {
     expect(root["color-scheme"]).toBe("light");
     expect(root.color).toBe("#141413");
   });
+
+  it("keeps igv's error dialog inside the viewer rather than over the conversation (R1-UIB-2)", async () => {
+    const sheets = await openedSheets();
+    const dialog = declarations((sheets[sheets.length - 1] as FakeSheet).text, ".igv-ui-alert-dialog-container");
+    // igv fixes it to the window (`position: fixed`, 400 px, centred on the page).
+    expect(dialog.position).toBe("absolute");
+    expect(dialog["max-width"]).toBe("calc(100% - 16px)");
+    expect(dialog["box-sizing"]).toBe("border-box");
+    // Above igv's popups (z-index 2048), which now share its box.
+    expect(Number(dialog["z-index"])).toBeGreaterThan(2048);
+  });
 });
