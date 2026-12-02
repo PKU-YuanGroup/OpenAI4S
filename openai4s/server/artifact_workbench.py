@@ -1080,6 +1080,28 @@ class ArtifactWorkbenchService:
         result.update(artifact_id=artifact_id, version_id=resolved, filename=name)
         return result
 
+    def word_preview(
+        self,
+        artifact_id: str,
+        *,
+        version_id: str | None = None,
+        include_html: bool = False,
+    ) -> dict[str, Any]:
+        """H-104: a read-only ``.docx`` preview, resolved like ``preview_table``.
+
+        Not gated by the Stage 9 flag. Without ``include_html`` only the word
+        count, the counts and the excerpt are computed (no picture is read).
+        """
+
+        from openai4s.server.docx_preview import convert_docx
+
+        artifact = self._artifact(artifact_id)
+        resolved, snapshot = self._version_snapshot(artifact, version_id or None)
+        name = str(artifact.get("filename") or "")
+        result = convert_docx(snapshot, filename=name, include_html=include_html)
+        result.update(artifact_id=artifact_id, version_id=resolved, filename=name)
+        return result
+
     def table_profile(
         self,
         artifact_id: str,

@@ -1,0 +1,14 @@
+/* H-104: the Word preview frame fills the viewer like the HTML preview does. */
+.renderer-content > iframe.word-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 520px;
+  border: 0;
+  background: #fff;
+}
+
+.word-status,
+.word-note {
+  margin: 10px 14px 0;
+}

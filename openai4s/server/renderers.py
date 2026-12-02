@@ -157,6 +157,20 @@ DEFAULT_RENDERERS: tuple[Renderer, ...] = (
         interactive=True,
         capabilities=("view",),
     ),
+    # H-104: a read-only preview the server converts with the standard library
+    # (``docx_preview``) into inert HTML. ``view`` only: nothing is editable.
+    # Legacy binary ``.doc`` has no parser and stays on the download renderer.
+    Renderer(
+        "word",
+        "Word document",
+        kinds=("word", "docx"),
+        content_types=(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        extensions=(".docx",),
+        interactive=False,
+        capabilities=("view",),
+    ),
     Renderer(
         "compressed",
         "Compressed file (gzip)",
@@ -431,8 +445,10 @@ class RendererRegistry:
         # narrow pre-pass cannot capture a non-notebook artifact. A `.gz` or
         # `.xlsx` is a container in the same sense (ART-11): an upload
         # registered before gzip typing stored `x.csv.gz` as ``text/csv``,
-        # which sent gzip bytes to the table renderer.
-        for container_id in ("notebook", "compressed", "spreadsheet"):
+        # which sent gzip bytes to the table renderer. A `.docx` is a zip too
+        # (H-104): a tool that stamped kind ``report`` on it would otherwise
+        # hand its bytes to the Markdown viewer.
+        for container_id in ("notebook", "compressed", "spreadsheet", "word"):
             container = next(
                 (item for item in self._renderers if item.renderer_id == container_id),
                 None,

@@ -127,6 +127,8 @@ const COPY: CopyTable = {
     // H-100: the audio player.
     "viewer.kind.audio": "音频",
     "viewer.audio.unplayable": "浏览器无法播放这个音频文件（格式不受支持或读取失败）。可以下载后用其他软件打开。",
+    // H-104: the Word preview (its other strings are in viewer-copy.ts).
+    "viewer.kind.word": "Word 文档",
     // H-98: interval coordinates as the file writes them.
     "viewer.genome.coords.oneBased": "坐标从 1 开始、闭区间（与文件一致）",
     "viewer.genome.coords.zeroBased": "坐标从 0 开始、半开区间（与文件一致）",
@@ -419,6 +421,7 @@ const COPY: CopyTable = {
     "viewer.kind.compressed": "Compressed file (gzip)",
     "viewer.kind.audio": "Audio",
     "viewer.audio.unplayable": "The browser cannot play this audio file (unsupported format or a failed read). Download it to open it elsewhere.",
+    "viewer.kind.word": "Word document",
     "viewer.genome.coords.oneBased": "1-based, closed coordinates (as in the file)",
     "viewer.genome.coords.zeroBased": "0-based, half-open coordinates (as in the file)",
     "viewer.genome.col.position": "Position ({0})",

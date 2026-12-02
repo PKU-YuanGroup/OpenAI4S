@@ -23,6 +23,7 @@
 
 import "./answerFiles.css";
 import { readArtifactPrefix, THUMB_READ_MAX_BYTES } from "../artifacts/api";
+import { readWordExcerpt, WORD_EXT } from "../artifacts/word-summary";
 import { delimiterFor, parseDelimited } from "../csv/csv";
 import { paintIcon } from "../icons/paths";
 import { mdHighlight } from "../md/highlight";
@@ -37,7 +38,7 @@ export function isArtifactsHeading(text: string | null | undefined): boolean {
   return HEADING.test(String(text || "").trim());
 }
 
-export type FileKind = "image" | "markdown" | "code" | "table" | "file";
+export type FileKind = "image" | "markdown" | "code" | "table" | "word" | "file";
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i;
 const MARKDOWN = /\.(md|markdown)$/i;
@@ -83,6 +84,8 @@ export function fileKind(name: string): FileKind {
   if (IMAGE.test(n)) return "image";
   if (MARKDOWN.test(n)) return "markdown";
   if (TABLE.test(n)) return "table";
+  // H-104: a Word file's card shows the text the server's converter read.
+  if (WORD_EXT.test(n)) return "word";
   if (CODE[extension(n)]) return "code";
   return "file";
 }
@@ -309,6 +312,7 @@ const KIND_ICON: Record<FileKind, string> = {
   markdown: "file-text",
   code: "terminal",
   table: "grid",
+  word: "file-text",
   file: "file",
 };
 
@@ -410,6 +414,10 @@ function fillThumb(thumb: HTMLElement, kind: FileKind, href: string, name: strin
     return;
   }
   thumb.classList.add("af-loading");
+  if (kind === "word") {
+    whenSeen(thumb, () => fillWordThumb(thumb, href, name));
+    return;
+  }
   whenSeen(thumb, () => {
     const budget = kind === "table" ? THUMB_READ_MAX_BYTES : EXCERPT_BYTES;
     // A card repainted or gone meanwhile is not drawn into.
@@ -427,6 +435,53 @@ function fillThumb(thumb: HTMLElement, kind: FileKind, href: string, name: strin
         plainThumb(thumb, kind, name);
       });
   });
+}
+
+/** One summary read per link, in the same three slots; a failure is forgotten. */
+const wordReads = new Map<string, Promise<string | null>>();
+
+/**
+ * H-104: a `.docx` is a zip, so its bytes say nothing; the card asks the
+ * server's converter for the document's opening text instead, and sets it as
+ * text, one paragraph per line.
+ */
+function fillWordThumb(thumb: HTMLElement, href: string, name: string): void {
+  const gone = (): boolean => thumb.isConnected === false || typeof document === "undefined";
+  const key = name + "|" + href;
+  let read = wordReads.get(key);
+  if (!read) {
+    const promise = slot()
+      .then(() => readWordExcerpt(href, name))
+      .finally(release);
+    wordReads.set(key, promise);
+    promise.catch(() => {
+      if (wordReads.get(key) === promise) wordReads.delete(key);
+    });
+    read = promise;
+  }
+  read
+    .then((text) => {
+      if (gone()) return;
+      thumb.classList.remove("af-loading");
+      if (!text) {
+        plainThumb(thumb, "word", name);
+        return;
+      }
+      const box = document.createElement("div");
+      box.className = "af-md af-word";
+      for (const line of excerpt(text, 12, 600).split("\n")) {
+        const para = document.createElement("p");
+        para.textContent = line;
+        box.appendChild(para);
+      }
+      thumb.textContent = "";
+      thumb.appendChild(box);
+    })
+    .catch(() => {
+      if (gone()) return;
+      thumb.classList.remove("af-loading");
+      plainThumb(thumb, "word", name);
+    });
 }
 
 function paintExcerpt(thumb: HTMLElement, kind: FileKind, text: string, name: string): void {
@@ -492,6 +547,7 @@ function paintTable(thumb: HTMLElement, summary: TableSummary | null, name: stri
 /** Test seam: forget reads and queued slots. */
 export function resetAnswerFileReads(): void {
   reads.clear();
+  wordReads.clear();
   waiting.length = 0;
   active = 0;
 }

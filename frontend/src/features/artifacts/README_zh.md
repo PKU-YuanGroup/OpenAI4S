@@ -40,6 +40,11 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`json-view.css`](json-view.css) | 表格 / 原始 JSON 页签，以及树的缩进和值的颜色（浅色与深色，H-102）。 |
 | [`json-view.h102.test.ts`](json-view.h102.test.ts) | H-102：`data.json` 里 `experiment` 对象与 5×6 的 `rows` 表并存时，先显示表格，原始 JSON 页签里两个键都在，折叠的对象展开时才构建子节点；`.json` 的头部写 JSON，`.txt` 写文本；450 项的数组每次显示 200 项；键和值不会变成标记；JSON 内容类型下的分隔文本只显示表格。 |
 | [`viewer-dom-stub.ts`](viewer-dom-stub.ts) | 轻量查看器的 Vitest 用的最小 DOM（不用 jsdom）：带 class、属性、文本、事件、`contains` 以及 `.class` / 标签选择器的元素；`stubDocument()` 供 `vi.stubGlobal("document", …)`，`stubRoot()` 返回一个算作挂在页面上的根节点。 |
+| [`viewer-copy.ts`](viewer-copy.ts) | H-9x 这一轮新增查看器（Word 预览，H-104）的双语文案，与共用的 Files 文案表分开。 |
+| [`word.ts`](word.ts) | H-104：Word 查看器。`.docx`（服务端 `word` renderer）先读取小摘要，把字数放进头部，再用空 sandbox（无脚本、无同源）的 iframe 显示服务端转换好的 HTML，读取的是冻结的版本；文档被截断或有图片未显示时会说明并保留下载；被拒绝时（旧版 `.doc`、损坏、过大）说明原因。 |
+| [`word.css`](word.css) | Word 预览框（像 HTML 预览一样占满查看器）及其提示。 |
+| [`word-summary.ts`](word-summary.ts) | H-104：Word 文件的判断、摘要路由及其结构，以及回答卡片的摘录读取：回答里的版本链接按 `links.ts` 的规则（头版本，否则同名的唯一一行）找到所属产物，并请求那个确切版本。与 `word.ts` 分开，消息列表不会加载查看器。 |
+| [`word.h104.test.ts`](word.h104.test.ts) | H-104：`word` 描述符在冻结版本上用 `sandbox=""` 显示转换后的文档，并把字数放进头部；固定版本的页签请求该版本；截断和未显示的图片会说明；被拒绝时保留下载；类型名已翻译；共用的描述符关口保留 `word`；兼容描述符按文件名或类型选中它，`.doc` 不受影响；回答里的版本链接解析到正确的产物和版本。 |
 | [`index.ts`](index.ts) | 对外 re-export。 |
 | [`links.test.ts`](links.test.ts) | 普通点击会话内的制品链接会打开 Viewer；带修饰键的点击、其他会话的制品、精确版本链接与外部链接仍交给浏览器。 |
 | [`links.ts`](links.ts) | 一个委托点击监听：渲染后的 Markdown（完成摘要的“产物”列表）里的制品链接在应用内 Viewer 打开，而不是跳到原始字节。 |

@@ -8,6 +8,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "../../i18n/runtime";
+import { artifacts } from "../../stores/artifacts";
 import {
   cardAnswerFiles,
   codeLanguage,
@@ -488,5 +489,43 @@ describe("a finished answer's files (G-114)", () => {
     expect(cardAnswerFiles(live as unknown as ParentNode)).toBe(0);
     embedArtifactFigures(live);
     expect(cards(live)).toHaveLength(4);
+  });
+});
+
+describe("a delivered Word file's card (H-104)", () => {
+  const SUMMARY_URL = "/api/v1/artifacts/a-doc/word-preview?version_id=v-doc";
+
+  afterEach(() => {
+    artifacts.value = [];
+    delete BYTES[SUMMARY_URL];
+  });
+
+  it("shows the text the server read from the document, set as text", async () => {
+    expect(fileKind("brief.docx")).toBe("word");
+    artifacts.value = [{ id: "a-doc", filename: "brief.docx", version_id: "v-doc" }];
+    BYTES[SUMMARY_URL] = JSON.stringify({
+      word_count: 6,
+      excerpt: "Quarterly brief\n<b>Results</b> improved.",
+      truncated: false,
+    });
+    const md = renderAnswer(["Artifacts:", `- [brief.docx](${V("v-doc")}) — The brief`].join("\n"));
+    const card = cards(md)[0] as FakeEl;
+    expect(card.className).toBe("af-card af-word");
+    await settle();
+    const box = card.querySelector(".af-word") as FakeEl;
+    expect(box.querySelectorAll("p").map((p) => p.textContent)).toEqual(["Quarterly brief", "<b>Results</b> improved."]);
+    expect(box.querySelectorAll("b")).toHaveLength(0);
+    // The zip's own bytes are never read for a picture.
+    expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0])).toEqual([SUMMARY_URL]);
+  });
+
+  it("falls back to the file's kind and extension when there is no excerpt", async () => {
+    const md = renderAnswer(["Artifacts:", `- [brief.docx](${V("v-doc")})`].join("\n"));
+    await settle();
+    const card = cards(md)[0] as FakeEl;
+    expect(card.querySelector(".af-thumb")?.classList.contains("af-plain")).toBe(true);
+    expect(card.querySelector(".af-ext")?.textContent).toBe("DOCX");
+    // The session knows no such file: nothing is asked for.
+    expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
   });
 });

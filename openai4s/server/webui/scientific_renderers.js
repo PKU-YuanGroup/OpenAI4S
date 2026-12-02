@@ -17,7 +17,7 @@
   const LOCAL_RENDERER_IDS = new Set([
     "molecule-3d", "chemistry-2d", "genome-track", "sequence", "msa",
     "table", "image", "pdf", "html-preview", "latex", "markdown", "notebook",
-    "text", "download", "spreadsheet", "compressed", "audio",
+    "text", "download", "spreadsheet", "compressed", "audio", "word",
   ]);
 
   function normalizeLines(text) {

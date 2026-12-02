@@ -45,6 +45,7 @@ import { renderTablePreview } from "./table-preview";
 import { renderHtmlPreview } from "./preview";
 import { renderNotebookArtifact } from "./notebook";
 import { renderAudioPreview } from "./audio";
+import { renderWordPreview } from "./word";
 import { genomeCoordinates } from "./genome-coords";
 import { numberSourceLines } from "./source-lines";
 import { isJsonArtifact, renderJsonTable } from "./json-view";
@@ -925,6 +926,8 @@ export function renderArtifactDescriptor(
   if (rendererId === "image") renderImageGlue(content, target, url);
   else if (rendererId === "pdf") renderPdfGlue(content, target, url);
   else if (rendererId === "audio") renderAudioPreview(content, target, url);
+  // H-104: the server converts a `.docx`; the frame shows its inert HTML.
+  else if (rendererId === "word") renderWordPreview(content, target, url);
   else if (rendererId === "html-preview") renderHtmlPreviewGlue(content, target);
   else if (rendererId === "molecule-3d") renderMolecule3dGlue(content, target, url, nm);
   else if (rendererId === "chemistry-2d") renderChemistry2D(content, target, url);
