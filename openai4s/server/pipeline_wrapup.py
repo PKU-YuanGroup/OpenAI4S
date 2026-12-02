@@ -1,0 +1,240 @@
+"""H-22: an analysis that delivered files ends with one pipeline script that ran.
+
+Three analysis tasks delivered figures, tables and reports but no script that
+reruns them; a Word/PowerPoint export left no generator. Reproducing the work
+meant reading the Notebook, or asking Provenance to generate a script on
+demand (another model call, `artifact_reproduction.py`). The other harness
+writes the whole pipeline to one file, runs it, and delivers the file.
+
+This is the wrap-up step the turn is held to, once. When a Web analysis turn
+completes -- through ``finalize_response`` or ``host.submit_output`` -- after
+it ran analysis cells and produced deliverables, the completion must name a
+``pipeline_script`` that is in the working directory and that a cell of this
+turn ran as a whole. If not, the completion is refused one time with a note
+saying what to do; the next completion is accepted whatever it says, so this
+can never become a loop.
+
+Not held to it: explicitly code-shaped turns (``reusable_pipeline`` /
+``codebase_change`` have their own source/test contract), a review follow-up
+(it corrects files, it does not start over), a plan turn, a turn that ran no
+analysis cell or produced no deliverable, and a completion that declares the
+task ``partial``/``blocked``/``failed``.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import re
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, MutableMapping
+
+from openai4s.agent.actions import CodeCell, is_completion_only_cell
+from openai4s.artifact_paths import artifact_role
+
+#: The completion field (``finalize_response`` argument, ``output`` key).
+PIPELINE_KEY = "pipeline_script"
+#: ``RunState.metadata`` flag: the one reminder of this run was given.
+NUDGED_KEY = "pipeline_wrapup_nudged"
+
+_FAILED = frozenset({"error", "failed", "interrupted", "cancelled"})
+_NOT_DONE = frozenset({"partial", "blocked", "failed"})
+#: What runs a script file: Python's runpy/exec/subprocess, a shell command,
+#: R's source/system.
+_RUNS = re.compile(
+    r"\b(?:run_path|run_module|runpy|exec|execfile|source|sys\.source|system2?"
+    r"|subprocess|check_call|check_output|Popen|bash|python3?|Rscript)\b|%run\b"
+)
+
+_NOTE = (
+    "[Completion not accepted yet: wrap-up step, asked once] This analysis "
+    "produced deliverables, but {problem}. Write ONE standalone pipeline "
+    "script -- `pipeline.py`, or `pipeline.R` for an R analysis -- that "
+    "reruns the whole analysis from the input files to the main results, with "
+    "its parameters (input paths, thresholds, seeds) as constants at the top. "
+    'Run it once as a whole from a cell (`runpy.run_path("pipeline.py", '
+    'run_name="__main__")`, or `source("pipeline.R")`), check that it '
+    "reproduces the main result, then finish again naming it in "
+    "`pipeline_script`. A Word/PowerPoint/PDF you generated keeps its "
+    "generator script the same way. If a standalone script cannot be written "
+    "here, finish again and say why in `limitations`; this reminder is not "
+    "repeated."
+)
+
+
+def declared_script(output: Any) -> str | None:
+    """The ``pipeline_script`` a completion names: a path, or ``{"path": …}``."""
+
+    if not isinstance(output, Mapping):
+        return None
+    value = output.get(PIPELINE_KEY)
+    if isinstance(value, Mapping):
+        value = value.get("path")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def script_ran(cells: Iterable[Mapping[str, Any]], script: str) -> bool:
+    """Whether a cell that did not fail ran ``script`` as a whole.
+
+    The script's file name must appear in a statement that runs a file
+    (``runpy.run_path``, ``exec(open(...))``, ``subprocess``/``host.bash``
+    with ``python``, R's ``source``), on its own line or the line before it
+    for a call split over two lines. Writing the file is not running it.
+    """
+
+    name = posixpath.basename(script.replace("\\", "/"))
+    if not name:
+        return False
+    pattern = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])")
+    for cell in cells:
+        status = str(cell.get("status") or "").lower()
+        if status in _FAILED or cell.get("error"):
+            continue
+        code = str(cell.get("code") or "")
+        for match in pattern.finditer(code):
+            start = code.rfind("\n", 0, match.start())
+            window = code[start + 1 : match.start()]
+            if start > 0:
+                previous = code[code.rfind("\n", 0, start) + 1 : start]
+                # A call split over two lines: the line before is left open.
+                if previous.rstrip().endswith(("(", "[", "{", ",", "\\")):
+                    window = previous + "\n" + window
+            if _RUNS.search(window):
+                return True
+    return False
+
+
+def _output_of(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The completion's fields: a submit record's ``output``, or finalize args."""
+
+    inner = payload.get("output")
+    if isinstance(inner, Mapping) and "completion_bullets" in payload:
+        return inner
+    return payload
+
+
+class PipelineWrapup:
+    """One turn's wrap-up check, with the turn's baseline taken at its start."""
+
+    def __init__(
+        self,
+        *,
+        store: Any,
+        root_frame_id: str,
+        workspace: str | Path | None,
+        applies: bool,
+    ) -> None:
+        self.store = store
+        self.root_frame_id = root_frame_id
+        self.workspace = workspace
+        self.applies = applies
+        self.cells_before = 0
+        self.versions_before: dict[str, Any] = {}
+        if not applies:
+            return
+        self.cells_before = int(store.cell_count(root_frame_id) or 0)
+        self.versions_before = {
+            str(row.get("artifact_id") or row.get("id")): row.get("latest_version_id")
+            for row in store.list_artifacts({"root_frame_id": root_frame_id})
+            if row.get("artifact_id") or row.get("id")
+        }
+
+    def _delivered(self) -> bool:
+        rows = [
+            row
+            for row in self.store.list_artifacts({"root_frame_id": self.root_frame_id})
+            if (row.get("artifact_id") or row.get("id"))
+            and self.versions_before.get(str(row.get("artifact_id") or row.get("id")))
+            != row.get("latest_version_id")
+            and not row.get("is_user_upload")
+            and int(row.get("priority") or 0) >= 0
+        ]
+        if not rows:
+            return False
+        marks = self.store.artifact_role_marks(
+            str(row.get("artifact_id") or row.get("id")) for row in rows
+        )
+        return any(
+            artifact_role(
+                str(row.get("filename") or ""),
+                marks.get(str(row.get("artifact_id") or row.get("id"))),
+            )
+            == "deliverable"
+            for row in rows
+        )
+
+    def _present(self, script: str) -> bool:
+        if not self.workspace:
+            return False
+        try:
+            root = Path(self.workspace).resolve()
+            target = (root / script).resolve()
+            return target.is_relative_to(root) and target.is_file()
+        except (OSError, ValueError):
+            return False
+
+    def check(
+        self, payload: Mapping[str, Any], metadata: MutableMapping[str, Any]
+    ) -> str | None:
+        """The one reminder for this run, or ``None`` to accept the completion."""
+
+        if not self.applies or metadata.get(NUDGED_KEY):
+            return None
+        if not isinstance(payload, Mapping):
+            return None
+        status = payload.get("task_status")
+        output = _output_of(payload)
+        if status in _NOT_DONE or output.get("task_status") in _NOT_DONE:
+            return None
+        cells = list(self.store.list_cells(self.root_frame_id))[self.cells_before :]
+        analysed = any(
+            str(cell.get("language") or "python") in {"python", "r"}
+            and str(cell.get("status") or "").lower() not in _FAILED
+            and not is_completion_only_cell(
+                CodeCell(
+                    str(cell.get("language") or "python"), str(cell.get("code") or "")
+                )
+            )
+            for cell in cells
+        )
+        if not analysed or not self._delivered():
+            return None
+        script = declared_script(output)
+        if script is None:
+            problem = "the completion names no `pipeline_script`"
+        elif not self._present(script):
+            problem = f"`{script}` is not in the working directory"
+        elif not script_ran(cells, script):
+            problem = f"no cell of this turn ran `{script}` as a whole"
+        else:
+            return None
+        metadata[NUDGED_KEY] = True
+        return _NOTE.format(problem=problem)
+
+
+def with_wrapup(
+    first: Callable[[Mapping[str, Any]], str | None] | None,
+    wrapup: Callable[[Mapping[str, Any], MutableMapping[str, Any]], str | None] | None,
+    metadata: MutableMapping[str, Any],
+) -> Callable[[Mapping[str, Any]], str | None] | None:
+    """``first`` (the code-mode evidence check), then the wrap-up check."""
+
+    if wrapup is None:
+        return first
+
+    def check(arguments: Mapping[str, Any]) -> str | None:
+        error = first(arguments) if first is not None else None
+        return error if error is not None else wrapup(arguments, metadata)
+
+    return check
+
+
+__all__ = [
+    "NUDGED_KEY",
+    "PIPELINE_KEY",
+    "PipelineWrapup",
+    "declared_script",
+    "script_ran",
+    "with_wrapup",
+]

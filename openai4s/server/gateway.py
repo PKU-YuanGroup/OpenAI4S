@@ -49,7 +49,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlpars
 from openai4s import datapro, execution_principal, memory_budget, memory_prefs
 from openai4s.agent.actions import NO_NATIVE_COMPLETION_NUDGE
 from openai4s.agent.engine import AgentEngine
-from openai4s.agent.finalize import with_finalize_response
+from openai4s.agent.finalize import execution_evidence, with_finalize_response
 from openai4s.agent.ledger import (
     RuntimeActionLedger,
     new_turn_id,
@@ -211,7 +211,9 @@ from openai4s.server.completions import (
     completion_message,
     narration_paths,
     response_language,
+    turn_ran_nothing,
     unfinished_turns_since,
+    workspace_table_reader,
 )
 from openai4s.server.delivery import (
     CompletionDeliveryService,
@@ -252,6 +254,7 @@ from openai4s.server.notebook_lineage import (
     bind_cell_lineage,
     official_notebook_enabled,
 )
+from openai4s.server.pipeline_wrapup import PipelineWrapup
 
 # Keep the former gateway helper names as compatibility aliases; plan behavior
 # itself now lives together in PlanService.
@@ -2279,6 +2282,8 @@ class SessionState:
         self.task_mode_binding: bool = False
         self.last_model_prose: str = ""
         self.last_engine_completion = None
+        # H-20: the turn's execution ledger (cells, tool calls), set by _loop.
+        self.last_execution_evidence: dict | None = None
         # What the no-progress circuit stopped this turn for, if it did.
         self.last_progress_stop: dict | None = None
         # Set only around one AgentEngine CodeCell dispatch so the compatible
@@ -2798,8 +2803,16 @@ PURE protocol-only submit cell last in that same reply; it is hidden from the \
 Notebook. The submitted output should normally contain `summary`, `findings`, \
 `metrics`, and `limitations` fields so the durable completion view remains useful. \
 A short follow-up or a direct question is the exception: answer it directly in \
-`summary` and leave out every field that would only repeat that answer. Key \
-`metrics` by short plain-language labels a reader understands, not code identifiers.
+`summary` and leave out every field that would only repeat that answer. A turn \
+that runs no cell and writes no file (a plan, a formula, an explanation) shows \
+only its reply, or `summary` and `main_table` when the reply has no text: the \
+other fields are kept for the record, not shown. Key \
+`metrics` by short plain-language labels a reader understands, not code identifiers, \
+in the user's language and with units; name several quantities of one item \
+`<item> <quantity>` (`IL6 CI low`) so they share a row. Counts of the work itself \
+(papers included, DOIs verified) are not metrics. When the user asked for a table, put that table in the output's `main_table` \
+(`columns` + `rows`, or the `path` of the CSV you wrote): it is shown in the answer \
+body under the summary, above every other section.
 
 Harness tools (an opencode-parity toolset, callable from any ```python cell as host.*):
 - `host.todo_write([{content,status}]) / host.todo_read()` — OPTIONAL progress \
@@ -2829,7 +2842,8 @@ cells do.
 - `host.read_file / host.write_file / host.edit_file / host.glob / host.grep / \
 host.list_dir` — file tools scoped to your working directory (edit_file does an exact \
 string replace; grep/glob search your files). write_file is for deliverables and \
-configuration, not for staging a script to run: analysis code runs as a cell.
+configuration, including the one standalone pipeline script an analysis ends with; \
+the analysis steps themselves run as cells.
 - `host.view_image(path, crop=None)` — show a saved image to the user as a card. When \
 this session's model accepts images, it is also attached to the cell's result so you \
 see it when the cell finishes; `crop=[x0, y0, x1, y1]` (fractions of the width and \
@@ -11984,6 +11998,7 @@ class SessionRunner:
             try:
                 st.dispatcher.last_output = None
                 st.last_engine_completion = None
+                st.last_execution_evidence = None
                 st.last_progress_stop = None
                 st.active_action_ledger = action_ledger
                 try:
@@ -12272,6 +12287,16 @@ class SessionRunner:
                         for a in produced_artifacts
                     ),
                     answered_in_reply=finalized and bool(st.last_model_prose.strip()),
+                    read_table=workspace_table_reader(st.workspace),
+                    # H-20: a review follow-up ends with a correction note; a
+                    # turn that ran no cell and wrote no file gets no layout.
+                    review_findings=(
+                        (getattr(st, "review_followup", None) or {}).get("findings")
+                    ),
+                    ran_nothing=turn_ran_nothing(
+                        getattr(st, "last_execution_evidence", None),
+                        produced_artifacts,
+                    ),
                 )
                 if final_text:
                     delivered_at = int(time.time() * 1000)
@@ -13453,6 +13478,17 @@ class SessionRunner:
             meter_discarded=account_abandoned_reply,
             language=events.language,
         )
+        # H-22: the analysis wrap-up step, held once, from this turn's baseline.
+        wrapup = PipelineWrapup(
+            store=self.store,
+            root_frame_id=rid,
+            workspace=st.workspace,
+            applies=(
+                not st.plan
+                and st.task_mode == TaskMode.ANALYSIS_RUN.value
+                and not getattr(st, "review_followup", None)
+            ),
+        )
         engine = AgentEngine(
             ChatModel(
                 llm_cfg,
@@ -13491,6 +13527,7 @@ class SessionRunner:
                 finalize_plan=finalize_plan,
                 cancelled=st.cancel.is_set,
                 tool_catalog=tool_catalog,
+                wrapup_check=wrapup.check,
                 rl_context_sink=lambda state: setattr(
                     st,
                     "active_rl_context",
@@ -13602,6 +13639,7 @@ class SessionRunner:
             events.finish_interrupted()
             raise
         st.last_engine_completion = result.completion
+        st.last_execution_evidence = dict(execution_evidence(state.metadata))
         st.last_model_prose = events.model_prose
         st.last_progress_stop = progress_stop_detail(
             result.progress_reason,

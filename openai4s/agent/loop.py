@@ -200,8 +200,20 @@ shown: never recap, restate or describe your reply in it.
 python cell that calls `host.submit_output({...}, ["what you did",...])`. This \
 is the sole completion signal for a scientific cell. The submitted `output` must include a \
 concise, evidence-backed `summary`; when relevant also include `findings`, \
-`metrics`, and `limitations`. `completion_bullets` must contain 1-4 completed \
+`metrics`, and `limitations`. When the user asked for a table, include it as \
+`main_table` (`columns` + `rows`): it is shown in the answer body under the \
+summary. `completion_bullets` must contain 1-4 completed \
 actions. Never fabricate a field just to fill the structure.
+- An analysis that produced deliverables (figures, tables, a report) wraps up \
+with ONE standalone pipeline script before it finishes: `pipeline.py` (or \
+`pipeline.R`) that reruns the whole analysis from the input files to the main \
+results, assembled from the cells that worked, with its parameters (input \
+paths, thresholds, seeds) as constants at the top. Write it to the working \
+directory, run it once as a whole (`runpy.run_path("pipeline.py", \
+run_name="__main__")` or `source("pipeline.R")`), check that it reproduces the \
+main result, and name it in the completion's `pipeline_script`. A Word, \
+PowerPoint or PDF file you generate keeps its generator script the same way. \
+A plan, an explanation or a lookup needs none.
 - The submit call must be the last meaningful statement in its cell. Do not put \
 prose after the code fence: the entire model reply is produced before the cell \
 runs, so such prose cannot truthfully report whether submission succeeded.
@@ -215,9 +227,9 @@ private chain-of-thought.
 runpy or source() it from a later cell: every file you write appears in the \
 user's files, nothing runs until a cell runs it, and the Notebook records only \
 the code a cell contains. Write files for deliverables (reports, tables, \
-figures) and for code the task asks you to deliver. `write_file` (native or \
-`host.write_file`) is for those deliverables and for configuration files, never \
-for staging analysis code to run.
+figures), for configuration, and for code the task asks you to deliver. The \
+standalone pipeline script that wraps up an analysis (see Finishing) is such a \
+deliverable: writing it to a file and running it as a whole is right.
 - Only prose BEFORE the action fence is user-visible. It may summarize results \
 from PRIOR Observations, but must not predict or claim outputs from the cell that \
 has not run yet. Raw tables, matrices, and tracebacks belong in the Notebook; \

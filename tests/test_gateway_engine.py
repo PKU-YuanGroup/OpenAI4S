@@ -2960,6 +2960,10 @@ def test_native_finalize_after_streamed_prose_starts_a_new_paragraph(
         return reply
 
     monkeypatch.setattr(gateway_mod, "chat", fake_chat)
+    # H-20: a turn that ran no cell and wrote no file now appends nothing to
+    # its reply. This test is about how an appended completion is streamed,
+    # so it stands in for a turn that did run something.
+    monkeypatch.setattr(gateway_mod, "turn_ran_nothing", lambda *_a: False)
 
     result = runner.run_message(frame_id, "default", "answer in one sentence")
 

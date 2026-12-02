@@ -145,6 +145,7 @@ gateway.py
 | [`notebook_lineage.py`](notebook_lineage.py) | Stage 8 正式 live Notebook 开关，以及 host 侧 Python/R 读取血缘：只有能证明读取的字节属于某个版本（Cell 期间文件未变，且有界摘要与本会话该路径 Artifact 的某个版本一致）时，才连到本 Cell 自己的输出；其余读取保留为已观察、未关联。它不改内核。 |
 | [`stage12_ga.py`](stage12_ga.py) | Stage 12 GA 总开关声明。它不会打开更早的 Stage。 |
 | [`plans.py`](plans.py) | 管理结构化计划的生命周期。planner 的回复先被解析、规范化，草稿和它的 JSON Artifact 落库，公开的审阅形态由此暴露，通过审阅的计划再被带到执行。`plan_mode_request_text` 从计划模式提示中取出用户自己的话，只用于会话标题和 Timeline 标题；模型输入和存储的消息行保留完整提示。实时的 `host.plan_update` 变更仍留在 `HostDispatcher`。 |
+| [`pipeline_wrapup.py`](pipeline_wrapup.py) | H-22：Web 分析轮次的收尾检查。轮次运行了分析单元并产出了交付文件时，完成信号（`finalize_response` 或 `host.submit_output`）必须给出 `pipeline_script`，该脚本要在工作目录里，且本轮有单元整体运行过它；否则退回一次并附上说明，下一次完成无论内容如何都接受。计划轮次、复核后续轮次以及 `partial`/`blocked`/`failed` 轮次不受此约束。 |
 | [`recovery_control.py`](recovery_control.py) | 投影恢复 journal 与 generation 状态，并组合出当前可行的、经校验和脱敏的恢复 Action 计划。只有在工作区目录树和完整的 bootstrap 清单都在的前提下，它才会说某个 checkpoint 可恢复。 |
 | [`recovery_execution.py`](recovery_execution.py) | 在精确的执行所有权下执行一次恢复 mutation。所有语言候选内核跑在同一个 recovery id 下，遇到第一个未完成的候选就停，最后落一条持久的会话终止事件。 |
 | [`recovery_recipe.py`](recovery_recipe.py) | 把不可变的 Cell 事实、依赖闭包、环境需求、sidecar 和确定性检查编译成一份恢复 recipe。保守是有意为之：影响状态却过不了这些检查的 Cell 会以 `never` 重放步骤的形式留在 recipe 里，于是校验会报 Partial，而不是默默宣称旧命名空间还在。 |

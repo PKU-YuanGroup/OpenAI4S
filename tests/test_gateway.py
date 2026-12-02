@@ -2251,9 +2251,10 @@ def test_gateway_plain_answer_is_nudged_to_structured_finalize_without_kernel(
     assert "do NOT start a Python/R kernel merely to finish" in nudge
     assert runner._state(fid, "default").kernel is None
     messages = store.list_messages(fid)
-    assert [m["role"] for m in messages] == ["user", "assistant", "assistant"]
-    assert messages[-2]["content"] == "Short answer."
-    assert "Answered the question" in messages[-1]["content"]
+    # H-20: the turn ran no cell and wrote no file, so its reply is the whole
+    # answer -- no "Completed work" summary is appended under it.
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[-1]["content"] == "Short answer."
     assert hub.events[-1]["type"] == "frame_update"
     assert hub.events[-1]["status"] == "completed"
 
