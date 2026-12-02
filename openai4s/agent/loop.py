@@ -544,6 +544,14 @@ class Agent:
         # fresh dispatcher is wired — an embedder's own sink is preserved.
         if self.dispatcher.on_env_switch is None:
             self.dispatcher.on_env_switch = self._queue_env_switch
+        # An `exec_wait` ends when this Agent is cancelled (a delegated child
+        # whose parent was stopped), as the Web session's hook ends a turn's.
+        # Only a dispatcher without a hook is wired; an embedder's is kept.
+        if (
+            self.cancellation is not None
+            and getattr(self.dispatcher, "background_wait_interrupt", None) is None
+        ):
+            self.dispatcher.background_wait_interrupt = self._background_wait_stop
         if self.env is not None:
             # Seed the R channel pin so the child's ```r cells respawn against
             # the parent session's R selection (existing retarget mechanism).
@@ -1746,6 +1754,10 @@ class Agent:
             return bool(self.cancellation.cancelled())
         except Exception:  # noqa: BLE001 - cancellation probe is best effort
             return False
+
+    def _background_wait_stop(self) -> str | None:
+        """The dispatcher's reason to end an ``exec_wait`` early, or None."""
+        return "stopped" if self._cancelled() else None
 
     def _finish(
         self,
