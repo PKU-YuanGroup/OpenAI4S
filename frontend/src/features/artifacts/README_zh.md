@@ -39,7 +39,7 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`files-view.test.ts`](files-view.test.ts) | 分组顺序与最新时间、每个会话一个默认展开且带名称和数量的分组、卡片不再逐张写“来自某会话”、过程文件按组折叠、折叠选择保留，以及 Files 面板只在项目范围下画分组。列表行（保留标识、不读缩略图、过程文件行折叠、项目范围下分组）、Enter/空格打开，以及存储被阻止时布局选择仍可用。 |
 | [`genome-coords.ts`](genome-coords.ts) | H-98：区间查看器按文件自己的坐标显示。解析器为了绘图统一转成从 0 开始的半开区间；`genomeCoordinates(format)` 把 VCF/GFF/GTF 换回从 1 开始的闭区间（单个位置只显示一个数），BED/bedGraph 保持从 0 开始的半开区间，并用界面语言写出坐标系。轨道标题、特征列表和每个特征的悬停提示都经它显示，列表表头注明坐标系。 |
 | [`genome-coords.css`](genome-coords.css) | 区间列表的表头行（H-98）。 |
-| [`genome-coords.h98.test.ts`](genome-coords.h98.test.ts) | H-98，经真实解析器：VCF 的 POS 12345 和 GFF3 的 1000–9000 在列表、悬停提示和轨道标题里都按文件原样显示（不是 12,344 / 999）；BED 的 999–9000 保持从 0 开始；摘要与列表表头写出坐标系；格式到坐标系的映射。 |
+| [`genome-coords.h98.test.ts`](genome-coords.h98.test.ts) | H-98，经真实解析器：VCF 的 POS 12345 和 GFF3 的 1000–9000 在列表、悬停提示和轨道标题里都按文件原样显示（不是 12,344 / 999）；BED 的 999–9000 保持从 0 开始；摘要与列表表头写出坐标系；格式到坐标系的映射。基因组浏览器的加载器换成测试自己的（`setIgvLoader`）：立即失败，列表作为回退显示，不请求真实的 igv.js。 |
 | [`genome-browser.ts`](genome-browser.ts) | H-97：VCF/BED/GFF/GTF/bedGraph 用 igv.js 打开（按需作为独立分块载入），区间列表作为旁边的页签，igv 载入失败时退回到它。轨道数据就是受限预览读取已经拿到的文本，以 `File` 交给 igv；参考序列是由文件本身构造的染色体长度表（VCF `##contig` / GFF `##sequence-region` 的长度，否则取最远的区间）；关闭了 igv 自带的在线基因组列表和位点检索服务，因此不会发出任何外部请求。igv 会把弹窗和标签当作标记写入：轨道名经过转义，弹窗由 `trackclick` 重建为转义后的文本，序列名里含标记字符的文件只显示列表。关闭视图会移除浏览器。 |
 | [`genome-browser.css`](genome-browser.css) | 基因组浏览器 / 区间列表页签、参考说明和 igv 的容器（保持浅色，与 igv 的绘制一致）。 |
 | [`genome-browser.h97.test.ts`](genome-browser.h97.test.ts) | H-97，经真实解析器：各格式对应的 igv 轨道类型；文件声明的序列长度；由文件构造的参考与初始位点；含标记字符的序列名不会打开 igv；弹窗被转义；查看器交给 igv 的是 `File`（文件文本与长度表），不加载基因组列表、不开检索服务、轨道名转义、挂上弹窗钩子，列表在另一个页签；关闭视图会移除浏览器；载入失败时带说明显示列表。 |

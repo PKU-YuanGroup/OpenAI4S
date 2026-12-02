@@ -2,8 +2,10 @@ import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { abortPreviewReads, setArtifactsFetch } from "./api";
 import { filesT } from "./copy";
+import { setIgvLoader } from "./genome-browser";
 import { genomeCoordinates } from "./genome-coords";
 import { renderGenomeTrack } from "./renderers";
+import { viewerT } from "./viewer-copy";
 import { asElement, stubDocument, stubRoot, type StubNode } from "./viewer-dom-stub";
 
 /**
@@ -16,13 +18,24 @@ describe("genome interval coordinates (H-98)", () => {
   // The real parser: it is the one that normalises to 0-based, half-open.
   const runtime = createRequire(import.meta.url)("../../../../openai4s/server/webui/scientific_renderers.js");
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  let igvAsked = 0;
 
   beforeEach(() => {
     abortPreviewReads();
     vi.stubGlobal("document", stubDocument());
     vi.stubGlobal("OpenAI4SScientificRenderers", runtime);
+    // The genome browser (H-97) cannot open here, and says so at once. Left
+    // to the real loader, the igv.js chunk is fetched and fails to evaluate
+    // on this stub document; when that lands after the globals are unstubbed
+    // (a busy run), the fallback throws an unhandled "document is not defined".
+    igvAsked = 0;
+    setIgvLoader(() => {
+      igvAsked += 1;
+      return Promise.reject(new Error("igv.js is not loaded in this test"));
+    });
   });
   afterEach(() => {
+    setIgvLoader(null);
     setArtifactsFetch(null);
     abortPreviewReads();
     vi.unstubAllGlobals();
@@ -56,6 +69,11 @@ describe("genome interval coordinates (H-98)", () => {
     const oneBased = filesT("viewer.genome.coords.oneBased");
     expect(root.querySelector(".bio-summary")?.textContent).toContain(oneBased);
     expect(header(root)).toContain(filesT("viewer.genome.col.position", oneBased));
+    // The list is what is left when the browser cannot open; this test's
+    // loader answered, so the real chunk was never requested.
+    expect(igvAsked).toBe(1);
+    expect(root.querySelector(".genome-browser-note")?.textContent).toBe(viewerT("viewer.igv.unavailable"));
+    expect(root.querySelector(".genome-browser-tabs")).toBeFalsy();
   });
 
   it("shows a GFF3 start and end as written", async () => {
