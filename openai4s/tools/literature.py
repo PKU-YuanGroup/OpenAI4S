@@ -95,7 +95,7 @@ class VerifyDoisTool(Tool):
 
         if not isinstance(result, dict) or not isinstance(result.get("results"), list):
             return None
-        from openai4s.host.literature import notice_line, status_cell
+        from openai4s.host.literature import notice_line, published_line, status_cell
 
         notices = sum(
             1 for row in result["results"] if isinstance(row, dict) and notice_line(row)
@@ -147,6 +147,8 @@ class VerifyDoisTool(Tool):
                 how = f"{how}: {row['note']}"
             if notice_line(row):
                 how += f" (this is a {notice_line(row)})"
+            if published_line(row):
+                how += f" ({published_line(row)})"
             cells = [
                 str(row.get("doi") or ""),
                 registered,
@@ -312,6 +314,8 @@ class WebFetchManyTool(Tool):
 
         if not isinstance(result, dict) or not isinstance(result.get("results"), list):
             return None
+        from openai4s.host.literature import published_line
+
         rows = [r for r in result["results"] if isinstance(r, dict)]
         terms = [str(t) for t in result.get("find") or []]
         lines = [
@@ -333,6 +337,9 @@ class WebFetchManyTool(Tool):
                 level += f": {row['error']}"
             elif row.get("text_level") != "full_text" and row.get("tried"):
                 level += "; tried " + "; ".join(row["tried"][:3])
+            if published_line(row):
+                # R1-LIT-14: the journal version, without replacing the row.
+                level = f"{published_line(row)}; {level}"
             cells = [
                 str(index),
                 _cell(row.get("doi") or row.get("url"), 60),

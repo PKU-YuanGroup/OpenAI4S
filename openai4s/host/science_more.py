@@ -48,6 +48,7 @@ from openai4s.host.literature import (
     CROSSREF_WORKS,
     normalize_doi,
     notice_line,
+    published_version,
     quote_doi,
     retraction_status,
 )
@@ -264,6 +265,9 @@ def _crossref_record(item: Mapping[str, Any]) -> dict[str, Any] | None:
     work_type = _string(item.get("type"))
     year = _year(item.get("published") or item.get("issued"))
     journal = _clean(_first(item.get("container-title")), 500)
+    # R1-LIT-14: a preprint's journal version (in a full record; the keyword
+    # search's `select` leaves `relation` out).
+    published = published_version(dict(item))
     record = _record(
         doi,
         _clean(_first(item.get("title"))) or doi,
@@ -280,6 +284,7 @@ def _crossref_record(item: Mapping[str, Any]) -> dict[str, Any] | None:
             "retraction": status if status != "none" else None,
             "updates": updates,
             "notice_for": notices,
+            "published_doi": published,
         },
     )
     return _with_line(
@@ -291,6 +296,7 @@ def _crossref_record(item: Mapping[str, Any]) -> dict[str, Any] | None:
             journal,
             _et_al(authors),
             status.replace("_", " ").upper() if status != "none" else "",
+            f"published as {published}" if published else "",
         ],
     )
 

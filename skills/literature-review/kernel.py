@@ -283,7 +283,9 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
     `updates` lists them with dates: the
     "Retraction / correction" column of a literature table. A DOI that is
     itself a notice (e.g. the retraction notice, not the retracted paper) has
-    `notice` (its kind) and `notice_for` ([{type, doi}] it updates).
+    `notice` (its kind) and `notice_for` ([{type, doi}] it updates). A
+    preprint Crossref links to its journal version has `published_doi`:
+    cite "preprint <doi>, published as <published_doi>", not one silently.
 
     H-68: this delegates to the built-in `host.verify_dois` (also the native
     `verify_dois` tool), which checks up to twenty DOIs per Crossref request
@@ -315,6 +317,7 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
                 }
                 # `notice` / `notice_for`: this DOI is itself a retraction or
                 # correction notice FOR another DOI -- cite that work instead.
+                # `published_doi`: this preprint's journal version.
                 for key in (
                     "title",
                     "year",
@@ -322,6 +325,7 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
                     "error",
                     "notice",
                     "notice_for",
+                    "published_doi",
                 ):
                     if row.get(key) not in (None, "", []):
                         entry[key] = row[key]

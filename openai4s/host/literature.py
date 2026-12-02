@@ -30,7 +30,7 @@ CROSSREF_WORKS = "https://api.crossref.org/works"
 DOI_RESOLVER = "https://doi.org/"
 _SELECT = (
     "DOI,title,type,issued,published,container-title,update-to,updated-by,"
-    "author,publisher"
+    "author,publisher,relation"
 )
 
 _DOI_RE = re.compile(r"10\.\d{4,9}/\S+")
@@ -195,7 +195,38 @@ def _row_from_crossref(doi: str, record: dict) -> dict:
         row["notice_for"] = notices
         # R1-LIT-12: which notice, by the strongest update it carries.
         row["notice"] = notice_kind(notices)
+    published = published_version(record)
+    if published:
+        # R1-LIT-14: a preprint's journal version, beside its own DOI.
+        row["published_doi"] = published
     return row
+
+
+def published_version(record: dict) -> str:
+    """The DOI a Crossref preprint record says it was published as, or ``""``."""
+
+    relation = record.get("relation")
+    links = relation.get("is-preprint-of") if isinstance(relation, dict) else None
+    for link in links if isinstance(links, list) else []:
+        if isinstance(link, dict) and str(link.get("id-type") or "") == "doi":
+            doi = normalize_doi(link.get("id"))
+            if doi:
+                return doi
+    return ""
+
+
+def published_line(row: dict) -> str:
+    """``"preprint 10.1101/x, published as 10.1038/y"``, or ``""``.
+
+    Both DOIs: the row is about the preprint the caller named, and the
+    journal version is what a reference list usually wants.
+    """
+
+    published = str(row.get("published_doi") or "")
+    if not published:
+        return ""
+    own = str(row.get("doi") or "")
+    return f"preprint {own}, published as {published}" if own else ""
 
 
 def notice_kind(notices: list[dict]) -> str:
@@ -316,6 +347,8 @@ def _with_card_line(row: dict) -> dict:
         status = str(row.get("retraction") or "")
         if status not in ("", "none", "unknown"):
             bits.append(status.replace("_", " "))
+        if row.get("published_doi"):
+            bits.append(f"preprint, published as {row['published_doi']}")
     elif registered is False:
         bits = ["not registered", doi]
     else:
@@ -490,6 +523,8 @@ __all__ = [
     "normalize_doi",
     "notice_kind",
     "notice_line",
+    "published_line",
+    "published_version",
     "quote_doi",
     "resolver_answer",
     "retraction_status",
