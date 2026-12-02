@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import os
+import posixpath
 import re
 import stat
 from pathlib import Path
@@ -19,6 +20,7 @@ from openai4s.agent.actions import (
     is_completion_only_cell,
 )
 from openai4s.artifact_paths import artifact_role
+from openai4s.server.pipeline_wrapup import PIPELINE_KEY, declared_script
 from openai4s.server.urls import artifact_version_url, completion_artifact_url
 from openai4s.storage.artifacts import ARTIFACT_KINDS
 
@@ -43,7 +45,14 @@ _MAIN_TABLE_KEY = "main_table"
 #: starts with the header and ``cut`` says the file was longer than was read.
 TableReader = Callable[[str], "tuple[list[list[str]], bool] | None"]
 _STRUCTURED_KEYS = set(
-    (*_SUMMARY_KEYS, *_FINDING_KEYS, *_METRIC_KEYS, *_LIMITATION_KEYS, _MAIN_TABLE_KEY)
+    (
+        *_SUMMARY_KEYS,
+        *_FINDING_KEYS,
+        *_METRIC_KEYS,
+        *_LIMITATION_KEYS,
+        _MAIN_TABLE_KEY,
+        PIPELINE_KEY,
+    )
 )
 _ERROR_SECTION = re.compile(
     r"(?:^|\n)ERROR(?P<annotated> \(cell line \d+\))?:\n"
@@ -843,10 +852,28 @@ def completion_message(
     ]
     bullets_at = len(parts)  # the list goes here, once the artifacts are known
 
+    # H-22: the script that reruns the whole analysis gets a line of its own
+    # instead of sitting among the working files.
+    artifacts = [item for item in artifacts if isinstance(item, dict)]
+    script = declared_script(output)
+    script_name = posixpath.basename(script.replace("\\", "/")) if script else ""
+    is_pipeline = [
+        bool(script_name)
+        and posixpath.basename(str(item.get("filename") or "").replace("\\", "/"))
+        == script_name
+        for item in artifacts
+    ]
+    pipeline_lines = _artifact_lines(
+        [item for item, hit in zip(artifacts, is_pipeline) if hit],
+        trusted_delivery=trusted_delivery,
+        role_marks=role_marks,
+        zh=zh,
+    )[:1]
+    artifacts = [item for item, hit in zip(artifacts, is_pipeline) if not hit]
     artifact_lines = _artifact_lines(
         artifacts, trusted_delivery=trusted_delivery, role_marks=role_marks, zh=zh
     )
-    if answered_in_reply and not structured and not artifact_lines:
+    if answered_in_reply and not structured and not artifact_lines + pipeline_lines:
         # CHAT-1: "你好，你是谁？" was answered in 819 characters and then
         # followed by a second message, "向用户介绍了 openai4s ...": the
         # summary paraphrased the reply in the third person, so no substring
@@ -880,6 +907,15 @@ def completion_message(
         else:
             body = "\n".join(f"- {link}" for _kind, link in deliverables)
         parts.append(heading + "\n" + body)
+    for _kind, line in pipeline_lines:
+        parts.append(
+            (
+                "流程脚本（可整套重跑）："
+                if zh
+                else "Pipeline script (reruns the whole analysis): "
+            )
+            + line
+        )
     if others:
         heading = (
             f"其他文件（{len(others)} 个）：" if zh else f"Other files ({len(others)}):"
@@ -899,7 +935,7 @@ def completion_message(
     direct = (
         bool(summary)
         and not structured
-        and not artifact_lines
+        and not artifact_lines + pipeline_lines
         and sum(len(item) for item in fresh_bullets) <= len(summary)
     ) or organised
     if fresh_bullets and not direct:

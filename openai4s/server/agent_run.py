@@ -47,6 +47,7 @@ from openai4s.server.completions import (
     llm_retry_notice,
     outcome_narration,
 )
+from openai4s.server.pipeline_wrapup import with_wrapup
 from openai4s.tools import (
     MAX_TOOL_CALLS_PER_TURN,
     execute_tool_call,
@@ -690,6 +691,9 @@ class WebActionExecutor:
     # The gateway binds this short-lived context to the session while the
     # current Engine action crosses the native-tool or kernel boundary.
     rl_context_sink: Callable[[RunState | None], None] | None = None
+    # H-22: the turn's one wrap-up reminder (`PipelineWrapup.check`), asked at
+    # both completion doors; it records in ``state.metadata`` that it was given.
+    wrapup_check: Callable[[Any, Any], str | None] | None = None
 
     def execute(
         self, action: Action | None, reply: ModelReply, state: RunState
@@ -723,7 +727,11 @@ class WebActionExecutor:
             return execute_finalize_action(
                 action,
                 evidence=execution_evidence(state.metadata),
-                code_evidence=getattr(self.dispatcher(), "verify_code_evidence", None),
+                code_evidence=with_wrapup(
+                    getattr(self.dispatcher(), "verify_code_evidence", None),
+                    self.wrapup_check,
+                    state.metadata,
+                ),
                 reply_content=reply.content,
             )
         if isinstance(action, NativeToolBatch):
@@ -812,6 +820,14 @@ class WebActionExecutor:
                     + str(post_capture_error)
                 )
             completion = getattr(dispatcher, "last_output", None)
+            if completion is not None and self.wrapup_check is not None:
+                # H-22: the same one reminder as the finalize door; the
+                # submission is withdrawn so the turn continues.
+                reminder = self.wrapup_check(completion, state.metadata)
+                if reminder:
+                    dispatcher.last_output = None
+                    completion = None
+                    observation += "\n\n" + reminder
             return self._user_observation(
                 observation,
                 completion=completion,

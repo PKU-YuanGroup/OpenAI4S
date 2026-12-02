@@ -226,6 +226,18 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "number."
             ),
         },
+        "pipeline_script": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1_000,
+            "description": (
+                "Workspace path of the ONE standalone pipeline script that "
+                "reruns this analysis from its input files to its main results "
+                "(parameters as constants at the top), which this run executed "
+                "once as a whole. An analysis that produced deliverables names "
+                "it here; a generated Word/PowerPoint/PDF names its generator."
+            ),
+        },
         "findings": {
             "type": "array",
             "items": _TEXT_ITEM,

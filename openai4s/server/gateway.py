@@ -254,6 +254,7 @@ from openai4s.server.notebook_lineage import (
     bind_cell_lineage,
     official_notebook_enabled,
 )
+from openai4s.server.pipeline_wrapup import PipelineWrapup
 
 # Keep the former gateway helper names as compatibility aliases; plan behavior
 # itself now lives together in PlanService.
@@ -2841,7 +2842,8 @@ cells do.
 - `host.read_file / host.write_file / host.edit_file / host.glob / host.grep / \
 host.list_dir` — file tools scoped to your working directory (edit_file does an exact \
 string replace; grep/glob search your files). write_file is for deliverables and \
-configuration, not for staging a script to run: analysis code runs as a cell.
+configuration, including the one standalone pipeline script an analysis ends with; \
+the analysis steps themselves run as cells.
 - `host.view_image(path, crop=None)` — show a saved image to the user as a card. When \
 this session's model accepts images, it is also attached to the cell's result so you \
 see it when the cell finishes; `crop=[x0, y0, x1, y1]` (fractions of the width and \
@@ -13476,6 +13478,17 @@ class SessionRunner:
             meter_discarded=account_abandoned_reply,
             language=events.language,
         )
+        # H-22: the analysis wrap-up step, held once, from this turn's baseline.
+        wrapup = PipelineWrapup(
+            store=self.store,
+            root_frame_id=rid,
+            workspace=st.workspace,
+            applies=(
+                not st.plan
+                and st.task_mode == TaskMode.ANALYSIS_RUN.value
+                and not getattr(st, "review_followup", None)
+            ),
+        )
         engine = AgentEngine(
             ChatModel(
                 llm_cfg,
@@ -13514,6 +13527,7 @@ class SessionRunner:
                 finalize_plan=finalize_plan,
                 cancelled=st.cancel.is_set,
                 tool_catalog=tool_catalog,
+                wrapup_check=wrapup.check,
                 rl_context_sink=lambda state: setattr(
                     st,
                     "active_rl_context",
