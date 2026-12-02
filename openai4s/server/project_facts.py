@@ -132,7 +132,12 @@ def save(store: Any, root_frame_id: str, completion: Any) -> list[dict]:
     import time
 
     from openai4s.host.memory import session_scope
-    from openai4s.server.memory_capture import acceptable, closest, refusal
+    from openai4s.server.memory_capture import (
+        acceptable,
+        closest,
+        refusal,
+        turned_down,
+    )
     from openai4s.storage.memories import GLOBAL_SCOPE, PENDING, MemoryLimitError
 
     scope = session_scope(store, root_frame_id)
@@ -165,6 +170,10 @@ def save(store: Any, root_frame_id: str, completion: Any) -> list[dict]:
                 if revised is not None:
                     proposed.append(revised)
                     repeated.update(revised, evidence=sessions)
+            continue
+        # R1-MEM-30: nor a fact a person turned down or had forgotten, in
+        # other words.
+        if turned_down(text, known) is not None:
             continue
         try:
             row = store.add_memory(

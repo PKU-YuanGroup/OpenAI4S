@@ -342,7 +342,7 @@ def remember(
     forgotten id; the person brings it back with that change's undo.
     """
 
-    from openai4s.server.memory_capture import closest
+    from openai4s.server.memory_capture import closest, turned_down
     from openai4s.storage.memories import (
         CONFIRMED,
         FORGOTTEN,
@@ -362,7 +362,8 @@ def remember(
     same = closest(text, existing)
     if same is not None:
         return {"ok": True, "memory_id": same["memory_id"], "duplicate": True}
-    gone = closest(text, [row for row in rows if row.get("status") == FORGOTTEN])
+    # R1-MEM-30: the same in other words too.
+    gone = turned_down(text, rows, (FORGOTTEN,))
     if gone is not None:
         return {"error": FORGOTTEN_NOTE.format(memory_id=gone["memory_id"])}
     try:

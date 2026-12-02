@@ -89,6 +89,10 @@ import time
 from typing import Any, Callable
 
 from openai4s import memory_prefs
+
+# R1-MEM-30: `_same_word` is the search's word-form match ("clustering" /
+# "clusters", "normalise" / "normalization"), so a rewording is compared
+# word by word.
 from openai4s.storage.memories import (
     CONFIRMED,
     DISMISSED,
@@ -98,6 +102,7 @@ from openai4s.storage.memories import (
     PENDING,
     REVIEW_STATUSES,
     MemoryLimitError,
+    _same_word,
     source_of,
 )
 
@@ -597,6 +602,58 @@ def closest(text: str, rows: list[dict]) -> dict | None:
     return best if score >= SIMILARITY_THRESHOLD else None
 
 
+def _content_words(text: str) -> set[str]:
+    return {
+        word
+        for word in _words(text)
+        if word not in _COMMON and word not in _CJK_FILLERS
+    }
+
+
+def restates(new: str, old: str) -> bool:
+    """R1-MEM-30: does ``new`` say what ``old`` says, in other words?
+
+    For the rows a person turned down or had forgotten, which character
+    similarity misses once the words move ("Uses Seurat for single-cell
+    clustering." / "The user clusters single-cell data with Seurat."). Every
+    content word of ``old`` is in ``new`` in some form, ``new`` adds at most
+    one, and the two carry the same numbers and negation, with no retraction
+    added. ``old`` needs two content words: one is too little to recognise.
+    """
+
+    left, right = _words(new), _words(old)
+    if _values(left) != _values(right):
+        return False
+    if bool(_NEGATIONS.intersection(left)) != bool(_NEGATIONS.intersection(right)):
+        return False
+    if _RETRACTS.search(new or "") and not _RETRACTS.search(old or ""):
+        return False
+    mine, theirs = _content_words(new), _content_words(old)
+    if len(theirs) < 2:
+        return False
+    if not all(any(_same_word(word, other) for other in mine) for word in theirs):
+        return False
+    extra = [w for w in mine if not any(_same_word(w, other) for other in theirs)]
+    return len(extra) <= 1
+
+
+def turned_down(
+    text: str, rows: list[dict], statuses: tuple[str, ...] = (DISMISSED, FORGOTTEN)
+) -> dict | None:
+    """R1-MEM-30: the dismissed or forgotten row ``text`` repeats, if any --
+    near-identical (:func:`closest`) or the same in other words
+    (:func:`restates`)."""
+
+    gone = [row for row in rows if row.get("status") in statuses]
+    same = closest(text, gone) if gone else None
+    if same is not None:
+        return same
+    return next(
+        (row for row in gone if restates(text, str(row.get("content") or ""))),
+        None,
+    )
+
+
 def probe_only(text: str, source: str) -> bool:
     """H-42: does ``text`` rest on a name the message only checked for?
 
@@ -950,6 +1007,10 @@ class MemoryAutoCapture:
                     sessions = [*(target.get("evidence") or []), root_frame_id]
                     target.update(revised, evidence=list(dict.fromkeys(sessions)))
                 continue
+            # R1-MEM-30: nor what a person turned down or had forgotten, said
+            # again in other words.
+            if turned_down(item["text"], existing) is not None:
+                continue
             scope = person_scope if item["scope"] == PERSON else project_scope
             try:
                 row = store.add_memory(
@@ -1130,6 +1191,8 @@ __all__ = [
     "parse_candidates",
     "probe_only",
     "refusal",
+    "restates",
     "similarity",
     "turn_findings",
+    "turned_down",
 ]
