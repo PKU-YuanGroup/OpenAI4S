@@ -9602,6 +9602,17 @@ class SessionRunner:
                             "reason": str(e),
                         }
                     )
+                # R1-REV-1: a review follow-up dropped before it ran settles
+                # its card (after `finish`: `_queue_review_followup` reads it).
+                self._best_effort(
+                    "review_followup",
+                    lambda: self.review_followups.settle_unrun(
+                        self.store,
+                        self.hub.emitter(root_frame_id),
+                        root_frame_id,
+                        job.request_id,
+                    ),
+                )
             except Exception as e:  # noqa: BLE001
                 if outcome.get("handled") is not e:
                     # Not ours. The lease itself refused, or something outside
@@ -10900,13 +10911,22 @@ class SessionRunner:
             return
         finally:
             reset_correlation_id(token)
-        self.review_followups.register(job.request_id, meta)
         self._best_effort(
             "review_followup",
             lambda: self.review_followups.started(
                 self.store, emit, st.root_frame_id, meta
             ),
         )
+        # R1-REV-1: registered after "in progress" is shown, so a drop that
+        # settles it cannot be overwritten; one dropped already is settled here.
+        self.review_followups.register(job.request_id, meta)
+        if job.done.is_set():
+            self._best_effort(
+                "review_followup",
+                lambda: self.review_followups.settle_unrun(
+                    self.store, emit, st.root_frame_id, job.request_id
+                ),
+            )
 
     def review_call_inflight(self, root_frame_id: str) -> bool:
         return self.reviews.call_inflight(root_frame_id)

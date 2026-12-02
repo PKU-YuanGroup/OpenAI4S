@@ -509,6 +509,25 @@ class ReviewFollowups:
         self.publish(store, emit, root_frame_id, meta, state)
         return state
 
+    def settle_unrun(
+        self,
+        store: Any,
+        emit: Callable[[dict], None],
+        root_frame_id: str,
+        request_id: str | None,
+    ) -> dict[str, Any] | None:
+        """R1-REV-1: a follow-up that left the queue without running.
+
+        Its card read "being checked" for good: only the turn settled it.
+        Whoever takes the meta settles it, so a turn that did start (and took
+        it) is untouched.
+        """
+
+        meta = self.take(request_id)
+        if meta is None:
+            return None
+        return self.settle(store, emit, root_frame_id, meta, None, "cancelled")
+
 
 __all__ = [
     "DEFAULT_MIN_SEVERITY",
