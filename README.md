@@ -255,7 +255,7 @@ openai4s lab add labs/tiagocoutinho__julabo   # any id from https://mhs.openai4s
 openai4s serve                               # Lab tab → Device market → Install
 ```
 
-The `third_party/OpenMHS` submodule is found automatically (no `PYTHONPATH`), pinned at commit `9b97607c72a753f19b643a2a32c7396cc38af97d`. The PyPI and desktop packages do not bundle OpenMHS: run `openai4s lab setup` once, with Git and access to GitHub, to fetch that same commit into `~/.openai4s/openmhs`. The market is 799 devices: 315 hardware devices on fake backends and 484 simulations. 214 of the simulations can also run on their real upstream simulator in a container (`openai4s lab add <id> --backend sim` after `python3 -m mhs sim build <id>`). A pass on a fake backend or on a simulator is not a hardware qualification; driving real hardware stays an explicit operator decision. Details: [OpenMHS guide](docs/openmhs.md).
+The `third_party/OpenMHS` submodule is found automatically (no `PYTHONPATH`), pinned at commit `1a0b65272b15d8399630e21454d9e8d052f0ff51`. The PyPI and desktop packages do not bundle OpenMHS: run `openai4s lab setup` once, with Git and access to GitHub, to fetch that same commit into `~/.openai4s/openmhs`. The market is 799 devices: 315 hardware devices on fake backends and 484 simulations. 214 of the simulations can also run on their real upstream simulator in a container (`openai4s lab add <id> --backend sim` after `python3 -m mhs sim build <id>`). A pass on a fake backend or on a simulator is not a hardware qualification; driving real hardware stays an explicit operator decision. Details: [OpenMHS guide](docs/openmhs.md).
 
 ### 🐳 Docker and Kubernetes
 
