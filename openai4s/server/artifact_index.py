@@ -99,6 +99,11 @@ def session_file_rows(
     a file elsewhere (an upload, another machine's path) is never called
     deleted. Deleted rows keep their order among themselves and move after
     the rest. ``versions`` is `Store.list_root_artifact_versions`.
+
+    H-38: each row also carries ``version_count`` (how many drafts the file
+    has) and ``version_number`` (which of them the current version is, 1 for
+    the first), so a step that saved one draft can say "draft 2 of 3" or
+    "final" by comparing its own version with this row's.
     """
 
     root: Path | None = None
@@ -112,21 +117,31 @@ def session_file_rows(
     for row in rows:
         exists = True
         head = str(row.get("version_id") or "")
-        path = next(
+        # Newest first, so the first version is the last entry.
+        history = list(versions.get(str(row.get("artifact_id") or ""), ()))
+        index = next(
             (
-                v.get("path")
-                for v in versions.get(str(row.get("artifact_id") or ""), ())
+                i
+                for i, v in enumerate(history)
                 if str(v.get("version_id") or "") == head
             ),
             None,
         )
+        path = history[index].get("path") if index is not None else None
         if root is not None and path:
             try:
                 live = Path(str(path)).resolve()
                 exists = not live.is_relative_to(root) or live.is_file()
             except OSError:
                 exists = True
-        out.append({**row, "exists": exists})
+        out.append(
+            {
+                **row,
+                "exists": exists,
+                "version_count": len(history) or None,
+                "version_number": len(history) - index if index is not None else None,
+            }
+        )
     return [row for row in out if row["exists"]] + [
         row for row in out if not row["exists"]
     ]

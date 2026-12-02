@@ -1008,7 +1008,7 @@ current lineage response and is not a portable observation ledger.
 
 | Method & path | Behavior |
 | --- | --- |
-| `GET /frames/{fid}/artifacts` | **Bare array** of artifact JSON. H-23: each row also carries `exists`, `false` when the file its current version was captured from lay in the session's working directory and is gone (the agent deleted it); a file outside that directory is never judged and reads `true`. Deleted rows are listed after the rest; the version and its snapshot remain readable. A Cell that deleted one of the session's files is followed by a *bare* `artifact_created` (see §3), so the list re-reads. |
+| `GET /frames/{fid}/artifacts` | **Bare array** of artifact JSON. H-23: each row also carries `exists`, `false` when the file its current version was captured from lay in the session's working directory and is gone (the agent deleted it); a file outside that directory is never judged and reads `true`. Deleted rows are listed after the rest; the version and its snapshot remain readable. A Cell that deleted one of the session's files is followed by a *bare* `artifact_created` (see §3), so the list re-reads. H-38: each row also carries `version_count` (how many versions, i.e. drafts, the file has) and `version_number` (which of them `version_id` is, 1 for the first); an Artifact step's saved record already carries its own `version_number`, so a step can say "draft 2 of 3" or "final" (its `version_id` equals the row's). |
 | `GET /projects/{pid}/artifacts` | **Bare array** — every artifact across the project's conversations. |
 | `GET /frames/{fid}/artifacts.zip` | Raw ZIP of the session's current Artifact versions. |
 | `GET /projects/{pid}/artifacts.zip` | Raw ZIP of current Artifact versions across the project. |

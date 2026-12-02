@@ -24,6 +24,8 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`copy.ts`](copy.ts) | M-03 搜索/过滤/深链文案；区分核验未知与元数据未提供的数据集来源文案；provenance Environment 面板的无快照与包数量未知/不适用文案；读取失败/完整性状态文案；以及只读 Notebook 标签与省略提示（不改生成的 i18n 字典）。 |
 | [`deeplink.test.ts`](deeplink.test.ts) | 查询串解析；精确 version；禁止静默降级 latest。 |
 | [`deeplink.ts`](deeplink.ts) | `?artifact=&version_id=` 解析/序列化/解析 version。空 versions → not-found。 |
+| [`drafts.test.ts`](drafts.test.ts) | H-38：稿次编号；只有仍然存在的交付文件的当前版本才算“终稿”；只有一个版本时不显示；没有记录稿次的旧步骤显示为较早的一稿；显示为终稿的标记在列表出现更新的一稿后改写。 |
+| [`drafts.ts`](drafts.ts) | H-38：根据会话文件列表的 `version_id`、`version_count`、`version_number` 判断步骤保存的版本是第几稿（`draftInfo`、`draftLabel`：“第 2 稿（共 3 稿）”/“终稿（第 3 稿，共 3 稿）”）；`draftBadge` 生成这一行，列表变化时由同一个监听器改写所有标记。过程文件和已删除的文件不算终稿。 |
 | [`events.test.ts`](events.test.ts) | `artifact_created` 版本同步 + 现场插图；跳过 stub 的 `nbRender`。 |
 | [`encoding-note.ts`](encoding-note.ts) | UP-4：查看器里“按 GB18030 编码显示（自动识别，非 UTF-8）”提示，经读取的 `onEncoding` 在视图仍挂载时追加；UTF-8 不提示。 |
 | [`events.ts`](events.ts) | `artifact_created` 余下 32 行（app.js:5314-5346）。 |

@@ -24,6 +24,8 @@ F-17 artifacts + Files (M-03). Version cache, Files search/filter/pagination/dee
 | [`copy.ts`](copy.ts) | M-03 search/filter/deep-link copy; dataset-source copy with separate unknown-verification and unreported-metadata states; the provenance Environment panel's no-snapshot and unknown/not-applicable package-count strings; read-failure / completeness states; and the read-only notebook labels and omission notices (does not rewrite generated i18n). |
 | [`deeplink.test.ts`](deeplink.test.ts) | Query parse; exact version; no silent latest fallback. |
 | [`deeplink.ts`](deeplink.ts) | `?artifact=&version_id=` parse/serialize/resolve. Empty versions → not-found. |
+| [`drafts.test.ts`](drafts.test.ts) | H-38: draft numbering, "final" only for the current version of a deliverable that still exists, nothing for a single version, an older step without a number reads as an earlier draft, and a badge painted while final is relabelled once a later draft is listed. |
+| [`drafts.ts`](drafts.ts) | H-38: which draft a step's saved version is (`draftInfo`, `draftLabel`: "Draft 2 of 3" / "Final · draft 3 of 3") from the session listing's `version_id`, `version_count` and `version_number`; `draftBadge` makes the line, and one watcher re-labels every badge when the listing changes. A working file or a deleted one is never final. |
 | [`events.test.ts`](events.test.ts) | `artifact_created` version sync + live figure; stub `nbRender` is skipped. |
 | [`encoding-note.ts`](encoding-note.ts) | UP-4: the viewer's "shown as GB18030 (detected encoding, not UTF-8)" note, appended through a read's `onEncoding` while the view is still attached; silent for UTF-8. |
 | [`events.ts`](events.ts) | Remaining 32-line `artifact_created` body (app.js:5314-5346). |

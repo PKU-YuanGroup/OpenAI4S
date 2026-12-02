@@ -23,6 +23,12 @@ export type ArtifactRow = {
    * session's file area; absent means unknown (treated as present).
    */
   exists?: boolean | null;
+  /**
+   * H-38, session listing only: how many versions (drafts) the file has, and
+   * which of them `version_id` is (1 for the first).
+   */
+  version_count?: number | null;
+  version_number?: number | null;
   /** When true, Viewer/artUrl pin this `version_id` and never fall back to latest. */
   _exactVersion?: boolean;
   [key: string]: unknown;
