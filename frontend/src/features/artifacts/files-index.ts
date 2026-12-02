@@ -242,10 +242,12 @@ export function filesPanelCount(rows: readonly ArtifactRow[]): { total: number; 
   const working = rows.filter(isProcessFile).length;
   const inputs = rows.filter((a) => !!a.is_user_upload).length;
   const results = rows.length - working - inputs;
-  const parts = [filesT("files.count.results", results)];
+  // R1-UIB-4: one of a kind reads "1 file: 1 result", not "1 files: 1 results".
+  const parts = [filesT(results === 1 ? "files.count.result" : "files.count.results", results)];
   if (working) parts.push(filesT("files.count.working", working));
-  if (inputs) parts.push(filesT("files.count.inputs", inputs));
-  return { total: rows.length, title: filesT("files.count.total", rows.length, parts.join(filesT("files.count.join"))) };
+  if (inputs) parts.push(filesT(inputs === 1 ? "files.count.input" : "files.count.inputs", inputs));
+  const total = rows.length === 1 ? "files.count.totalOne" : "files.count.total";
+  return { total: rows.length, title: filesT(total, rows.length, parts.join(filesT("files.count.join"))) };
 }
 
 /** app.js:8492-8495. The conversation's inputs and results: no process files. */
