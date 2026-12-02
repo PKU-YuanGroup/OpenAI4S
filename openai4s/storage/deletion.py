@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
+from openai4s.storage.checkpoint_state import MEMORY_TRAIL_KEY
 from openai4s.storage.snapshots import revert_recovery_setting_key
 
 
@@ -648,6 +649,7 @@ class SessionDeletionRepository:
                     f"delegation:{root}",
                     f"session:import-quarantine:{root}",
                     revert_recovery_setting_key(root),
+                    MEMORY_TRAIL_KEY.format(root_frame_id=root),
                 ):
                     self._delete_counted(deleted_rows, "settings", "key=?", (key,))
         for frame_id in frames:

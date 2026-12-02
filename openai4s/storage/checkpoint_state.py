@@ -53,6 +53,56 @@ _REVIEW_SETTING_NAMES = {
     "reviewer_model": "review:model:{root_frame_id}",
 }
 
+#: What this session's restores wrote to memories (``from`` -> ``to`` state
+#: per row), so a later undo or switch back can tell that change as its own.
+MEMORY_TRAIL_KEY = "memory:restore-trail:{root_frame_id}"
+MAX_MEMORY_TRAIL = 1_000
+
+
+def _evidence(raw: Any) -> list[str]:
+    try:
+        values = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    except (TypeError, ValueError):
+        return []
+    return [str(v) for v in values if v] if isinstance(values, list) else []
+
+
+def _status_class(status: Any) -> str:
+    # A memory forgotten by an older build is stored `dismissed`.
+    text = str(status or "confirmed")
+    return "forgotten" if text == "dismissed" else text
+
+
+def _memory_state(row: Mapping[str, Any] | None) -> tuple[Any, Any, str] | None:
+    """What a restore compares and writes: wording, category and state."""
+    if row is None:
+        return None
+    return (row.get("content"), row.get("block"), _status_class(row.get("status")))
+
+
+def _change_state(snapshot: Mapping[str, Any], status: str) -> tuple[Any, Any, str]:
+    return (snapshot.get("content"), snapshot.get("block"), status)
+
+
+def _state_from_json(value: Any) -> tuple[Any, Any, str] | None:
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        return (value[0], value[1], _status_class(value[2]))
+    return None
+
+
+def _reachable(start: Any, goal: Any, moves: set[tuple[Any, Any]]) -> bool:
+    """Whether this session's own changes lead from ``start`` to ``goal``."""
+    seen, frontier = {start}, [start]
+    while frontier:
+        state = frontier.pop()
+        for before, after in moves:
+            if before == state and after not in seen:
+                if after == goal:
+                    return True
+                seen.add(after)
+                frontier.append(after)
+    return False
+
 
 def _canonical_json(value: Any) -> bytes:
     return json.dumps(
@@ -503,7 +553,9 @@ class CheckpointStateRepository:
                 self._restore_review_steps(review["steps"], root_frame_id)
                 self._restore_annotations(review["annotations"], root_frame_id)
                 self._restore_review_settings(review["settings"], root_frame_id)
-                self._restore_memories(state["memory"]["entries"], project_id)
+                memory = self._restore_memories(
+                    state["memory"]["entries"], project_id, root_frame_id
+                )
             except Exception:
                 if commit:
                     self._connection.rollback()
@@ -528,9 +580,12 @@ class CheckpointStateRepository:
                     if item.get("present")
                 ),
             },
+            # Only this session's own memory changes are undone; what other
+            # sessions or a person did since is left as it is, and counted.
             "memory": {
                 "applied": True,
                 "count": len(state["memory"]["entries"]),
+                **memory,
             },
         }
 
@@ -1170,58 +1225,183 @@ class CheckpointStateRepository:
                 )
 
     def _restore_memories(
-        self, memories: list[dict[str, Any]], project_id: str
-    ) -> None:
-        # H-47: a person can move a memory to another scope. A checkpoint
-        # taken before the move still lists it here, and refusing it as a
-        # foreign identity failed every revert and branch switch to that
-        # checkpoint and left the session locked. It stays where it was
-        # moved; nothing is written into another scope.
-        moved = self._moved_memory_ids(memories, project_id)
-        self._connection.execute(
-            "DELETE FROM memories WHERE project_id=?", (project_id,)
-        )
-        for item in memories:
-            if str(item["memory_id"]) in moved:
-                continue
-            self._connection.execute(
-                # `updated_at` too: retention asks when a memory was last
-                # touched, so restoring a corrected memory without it would
-                # re-expire the correction on the original's clock.
-                # A checkpoint from before H-40 has no status: its rows were
-                # in effect, so they come back confirmed.
-                "INSERT INTO memories(memory_id,project_id,block,content,"
-                "created_at,updated_at,status,evidence) VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    item["memory_id"],
-                    project_id,
-                    item.get("block"),
-                    item.get("content"),
-                    int(item.get("created_at") or 0),
-                    item.get("updated_at"),
-                    item.get("status") or "confirmed",
-                    item.get("evidence"),
-                ),
-            )
+        self, memories: list[dict[str, Any]], project_id: str, root_frame_id: str
+    ) -> dict[str, int]:
+        """Undo this session's own memory changes since the snapshot; only those.
 
-    def _moved_memory_ids(
-        self, memories: Sequence[Mapping[str, Any]], project_id: str
-    ) -> set[str]:
-        """The snapshot's memory ids another scope owns now (moved since)."""
-        ids = [str(item["memory_id"]) for item in memories]
-        moved: set[str] = set()
-        for start in range(0, len(ids), 500):
-            chunk = ids[start : start + 500]
-            marks = ",".join("?" for _ in chunk)
-            moved.update(
-                str(row["memory_id"])
-                for row in self._connection.execute(
-                    f"SELECT memory_id FROM memories WHERE memory_id IN ({marks}) "
-                    "AND project_id!=?",
-                    (*chunk, project_id),
-                ).fetchall()
+        The project's memories are shared: other sessions propose into them
+        and a person keeps, types, corrects, moves and deletes them on the
+        Memory page. Putting the whole snapshot back deleted and rewrote all
+        of that on one session's revert. A memory is now set back to its
+        snapshot state only when the difference is provably this session's
+        doing (`_own_memory_moves`); every other difference is left as it is
+        and counted in ``left_as_is``. A memory moved to another scope
+        (H-47) or deleted by a person is never written back.
+        """
+
+        snapshot = {str(item["memory_id"]): item for item in memories}
+        current = {
+            str(row["memory_id"]): dict(row)
+            for row in self._connection.execute(
+                "SELECT memory_id,block,content,created_at,updated_at,status,"
+                "evidence FROM memories WHERE project_id=?",
+                (project_id,),
+            ).fetchall()
+        }
+        trail = self._memory_trail(root_frame_id)
+        moves = self._own_memory_moves(root_frame_id, project_id, current, trail)
+        undone = left = 0
+        written: list[dict[str, Any]] = []
+        for memory_id in sorted(set(snapshot) | set(current)):
+            then = _memory_state(snapshot.get(memory_id))
+            now = _memory_state(current.get(memory_id))
+            if then == now:
+                continue
+            if not _reachable(then, now, moves.get(memory_id, set())):
+                left += 1
+                continue
+            item = snapshot.get(memory_id)
+            if item is None:
+                self._connection.execute(
+                    "DELETE FROM memories WHERE memory_id=?", (memory_id,)
+                )
+            elif memory_id not in current:
+                elsewhere = self._connection.execute(
+                    "SELECT 1 FROM memories WHERE memory_id=?", (memory_id,)
+                ).fetchone()
+                if elsewhere is not None:
+                    left += 1
+                    continue
+                self._connection.execute(
+                    # `updated_at` too: retention asks when a memory was last
+                    # touched, so restoring a corrected memory without it would
+                    # re-expire the correction on the original's clock.
+                    # A checkpoint from before H-40 has no status: its rows
+                    # were in effect, so they come back confirmed.
+                    "INSERT INTO memories(memory_id,project_id,block,content,"
+                    "created_at,updated_at,status,evidence) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (
+                        memory_id,
+                        project_id,
+                        item.get("block"),
+                        item.get("content"),
+                        int(item.get("created_at") or 0),
+                        item.get("updated_at"),
+                        item.get("status") or "confirmed",
+                        item.get("evidence"),
+                    ),
+                )
+            else:
+                # The sessions behind the row stay as they are now.
+                self._connection.execute(
+                    "UPDATE memories SET block=?, content=?, updated_at=?, "
+                    "status=? WHERE memory_id=?",
+                    (
+                        item.get("block"),
+                        item.get("content"),
+                        item.get("updated_at"),
+                        item.get("status") or "confirmed",
+                        memory_id,
+                    ),
+                )
+            written.append({"memory_id": memory_id, "from": now, "to": then})
+            undone += 1
+        if written:
+            self._save_memory_trail(root_frame_id, trail + written)
+        return {"undone": undone, "left_as_is": left}
+
+    def _own_memory_moves(
+        self,
+        root_frame_id: str,
+        project_id: str,
+        current: Mapping[str, Mapping[str, Any]],
+        trail: Sequence[Mapping[str, Any]],
+    ) -> dict[str, set[tuple[Any, Any]]]:
+        """Each memory's state changes this session made, as (from, to) pairs.
+
+        Three sources, all this session's own: its agent's changes, recorded
+        as ``memory`` steps under its frames (H-45); its undecided proposals
+        (``pending`` / ``held`` with this session alone in ``evidence``); and
+        what an earlier restore of this session wrote (the trail), so an undo
+        or a switch back can put it back. A person's Keep, Dismiss, edit,
+        move or delete is in none of them.
+        """
+
+        moves: dict[str, set[tuple[Any, Any]]] = {}
+
+        def add(memory_id: Any, before: Any, after: Any) -> None:
+            moves.setdefault(str(memory_id), set()).add((before, after))
+
+        rows = self._connection.execute(
+            "SELECT output FROM frame_steps WHERE kind='memory' AND frame_id IN "
+            "(SELECT frame_id FROM frames WHERE frame_id=? OR root_frame_id=?) "
+            "ORDER BY created_at, seq",
+            (root_frame_id, root_frame_id),
+        ).fetchall()
+        for row in rows:
+            try:
+                change = (json.loads(row["output"] or "{}") or {}).get("memory")
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if not isinstance(change, Mapping):
+                continue
+            if change.get("project_id") != project_id or not change.get("memory_id"):
+                continue
+            before, after = change.get("before"), change.get("after")
+            action = change.get("action")
+            if action == "remember" and isinstance(after, Mapping):
+                add(change["memory_id"], None, _change_state(after, "confirmed"))
+            elif action == "update" and isinstance(before, Mapping):
+                if isinstance(after, Mapping):
+                    add(
+                        change["memory_id"],
+                        _change_state(before, "confirmed"),
+                        _change_state(after, "confirmed"),
+                    )
+            elif action == "forget" and isinstance(before, Mapping):
+                add(
+                    change["memory_id"],
+                    _change_state(before, "confirmed"),
+                    _change_state(before, "forgotten"),
+                )
+        for memory_id, row in current.items():
+            if str(row.get("status")) in ("pending", "held") and _evidence(
+                row.get("evidence")
+            ) == [root_frame_id]:
+                add(memory_id, None, _memory_state(row))
+        for entry in trail:
+            add(
+                entry.get("memory_id"),
+                _state_from_json(entry.get("from")),
+                _state_from_json(entry.get("to")),
             )
-        return moved
+        return moves
+
+    def _memory_trail(self, root_frame_id: str) -> list[dict[str, Any]]:
+        row = self._connection.execute(
+            "SELECT value FROM settings WHERE key=?",
+            (MEMORY_TRAIL_KEY.format(root_frame_id=root_frame_id),),
+        ).fetchone()
+        try:
+            trail = json.loads(row["value"]) if row is not None else []
+        except (TypeError, ValueError):
+            return []
+        return [entry for entry in trail if isinstance(entry, dict)]
+
+    def _save_memory_trail(
+        self, root_frame_id: str, trail: Sequence[Mapping[str, Any]]
+    ) -> None:
+        self._connection.execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (
+                MEMORY_TRAIL_KEY.format(root_frame_id=root_frame_id),
+                json.dumps(list(trail)[-MAX_MEMORY_TRAIL:]),
+                self._clock_ms(),
+            ),
+        )
 
     def _reject_foreign_ids(
         self,

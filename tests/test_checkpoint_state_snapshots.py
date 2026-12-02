@@ -29,6 +29,50 @@ def _session(tmp_path):
     return database, workspace, store, root, service
 
 
+def _agent_memory(store: Store, root: str, verb: str, **spec) -> str:
+    """A memory change by this session's agent, recorded as the gateway does.
+
+    A restore undoes only the session's own memory changes (R1-MEM): those
+    are the agent's, stored as `memory` steps.
+    """
+    from openai4s.host import memory as memory_service
+
+    def sink(event):
+        if event.get("phase") == "begin":
+            store.add_step(
+                step_id=event["step_id"],
+                frame_id=root,
+                kind=event["kind"],
+                title=event.get("title"),
+                input=event.get("input"),
+            )
+        else:
+            store.update_step(
+                event["step_id"],
+                status=event.get("status"),
+                output=event.get("output"),
+                summary=event.get("summary"),
+            )
+
+    if verb == "remember":
+        result = memory_service.remember(
+            store,
+            root,
+            spec["content"],
+            spec.get("block"),
+            root_frame_id=root,
+            on_step=sink,
+        )
+    else:
+        result = getattr(memory_service, verb)(store, root, spec, on_step=sink)
+    assert result.get("ok"), result
+    return str(result["memory_id"])
+
+
+def _memory_ids(store: Store) -> list[str]:
+    return [row["memory_id"] for row in store.list_memories(project_id="science")]
+
+
 def _review_step(store: Store, root: str, step_id: str, verdict: str) -> None:
     store.add_step(
         step_id=step_id,
@@ -182,8 +226,8 @@ def test_revert_restart_and_undo_restore_plan_review_and_memory(tmp_path):
         confidence="medium",
         steps=[{"id": "s1", "title": "First step"}],
     )
-    first_memory = store.add_memory(
-        project_id="science", block="facts", content="first memory"
+    first_id = _agent_memory(
+        store, root, "remember", content="first memory", block="facts"
     )
     _review_step(store, root, "review-first", "pass")
     store.set_setting(f"review:auto:{root}", "0")
@@ -199,9 +243,9 @@ def test_revert_restart_and_undo_restore_plan_review_and_memory(tmp_path):
         status="completed",
         step_status={"s2": {"status": "completed", "note": "second"}},
     )
-    store.delete_memory(first_memory["memory_id"], project_id="science")
-    second_memory = store.add_memory(
-        project_id="science", block="facts", content="second memory"
+    _agent_memory(store, root, "forget", memory_id=first_id)
+    second_id = _agent_memory(
+        store, root, "remember", content="second memory", block="facts"
     )
     store.update_step(
         "review-first",
@@ -227,7 +271,7 @@ def test_revert_restart_and_undo_restore_plan_review_and_memory(tmp_path):
     assert cloned["source_checkpoint_id"] == first["checkpoint_id"]
     assert store.get_plan(plan["plan_id"])["title"] == "First plan"
     assert store.get_plan(plan["plan_id"])["steps"][0]["id"] == "s1"
-    assert store.list_memories(project_id="science") == [first_memory]
+    assert _memory_ids(store) == [first_id]
     reviews = [item for item in store.list_steps(root) if item["kind"] == "review"]
     assert [item["step_id"] for item in reviews] == ["review-first"]
     assert reviews[0]["output"]["verdict"] == "pass"
@@ -243,7 +287,7 @@ def test_revert_restart_and_undo_restore_plan_review_and_memory(tmp_path):
         workspace=lambda _root, _branch: workspace,
     )
     assert store.get_plan(plan["plan_id"])["title"] == "First plan"
-    assert store.list_memories(project_id="science") == [first_memory]
+    assert _memory_ids(store) == [first_id]
 
     undone = service.revert_undo(
         root,
@@ -254,7 +298,7 @@ def test_revert_restart_and_undo_restore_plan_review_and_memory(tmp_path):
     restored_plan = store.get_plan(plan["plan_id"])
     assert restored_plan["title"] == "Second plan"
     assert restored_plan["steps"][0]["id"] == "s2"
-    assert store.list_memories(project_id="science") == [second_memory]
+    assert _memory_ids(store) == [second_id]
     reviews = [item for item in store.list_steps(root) if item["kind"] == "review"]
     assert [item["step_id"] for item in reviews] == [
         "review-first",
@@ -324,7 +368,7 @@ def test_branch_activation_restores_an_exact_empty_domain_state(tmp_path):
         confidence="high",
         steps=[{"id": "s1", "title": "Later"}],
     )
-    store.add_memory(project_id="science", content="later memory")
+    _agent_memory(store, root, "remember", content="later memory")
     _review_step(store, root, "review-later", "pass")
     store.set_setting(f"review:auto:{root}", "1")
     service.create_checkpoint(root, reason="later")
@@ -509,10 +553,11 @@ def test_quarantined_import_remaps_all_identities_and_forces_review_off(tmp_path
     assert store.get_setting(f"review:auto:{imported_root}") == "0"
     assert store.get_setting(f"review:model:{imported_root}") is None
     assert store.get_plan_by_frame(imported_root)["plan_id"] == imported_plan["plan_id"]
-    assert (
-        store.list_memories(project_id="imported-project")[0]["memory_id"]
-        == imported_memory["memory_id"]
-    )
+    # R1-MEM: a restore writes back only a session's own memory changes. The
+    # package importer writes an imported session's memories itself (from
+    # memory.json), so an imported snapshot row is left to it and counted.
+    assert store.list_memories(project_id="imported-project") == []
+    assert activated["session_state"]["memory"]["left_as_is"] == 1
     store.close()
 
 
