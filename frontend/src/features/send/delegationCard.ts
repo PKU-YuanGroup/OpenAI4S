@@ -54,6 +54,8 @@ const COPY = {
     kvTokens: "Tokens",
     tokens: "{0} in · {1} out",
     none: "—",
+    usagePill: "{0} tokens",
+    usageTitle: "This sub-agent ran for {0} and used {1} tokens ({2} in · {3} out)",
   },
   zh: {
     one: "子智能体 · {0}",
@@ -83,6 +85,8 @@ const COPY = {
     kvTokens: "Token",
     tokens: "输入 {0} · 输出 {1}",
     none: "—",
+    usagePill: "{0} token",
+    usageTitle: "这个子智能体运行了 {0}，用了 {1} token（输入 {2} · 输出 {3}）",
   },
 } as const;
 
@@ -239,6 +243,35 @@ export function childDetailRows(child: Rec): Array<[CopyKey, string]> {
     ]);
   }
   return rows;
+}
+
+/**
+ * H-78: the child's time and tokens on its row ("1 min 12 s · 43k tokens"),
+ * from the envelope's `duration_s` and its frame's token row. Null when the
+ * envelope carries neither (a row stored before H-78).
+ */
+export function childUsagePill(child: Rec): HTMLElement | null {
+  const parts: string[] = [];
+  const seconds = Number(child.duration_s);
+  const timed = child.duration_s != null && Number.isFinite(seconds) && seconds >= 0;
+  if (timed) parts.push(formatElapsedLong(seconds * 1000));
+  const usage = rec(child.usage);
+  const input = Number(usage.input_tokens) || 0;
+  const output = Number(usage.output_tokens) || 0;
+  const metered = usage.input_tokens != null || usage.output_tokens != null;
+  if (metered) parts.push(delegationCopy("usagePill", formatTokens(input + output)));
+  if (!parts.length) return null;
+  const pill = el("span", "dlg-pill dlg-usage", parts.join(" · "));
+  if (timed && metered) {
+    pill.title = delegationCopy(
+      "usageTitle",
+      formatElapsedLong(seconds * 1000),
+      formatTokens(input + output),
+      formatTokens(input),
+      formatTokens(output),
+    );
+  }
+  return pill;
 }
 
 function detailTable(child: Rec, index: number, many: boolean): HTMLElement {

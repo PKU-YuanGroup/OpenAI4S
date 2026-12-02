@@ -30,6 +30,7 @@ import { appendSemanticSkillSearch } from "../judgment/chips";
 import { sendCopy } from "./copy";
 import { questionStepBody } from "./questionCard";
 import {
+  childUsagePill,
   delegatedStepCount,
   delegationDetails,
   delegationRoster,
@@ -311,6 +312,8 @@ function delegateResultRow(view: Record<string, unknown>, compact: boolean): HTM
   if (label) head.appendChild(el("span", "dlg-name", publicText(label, 120)));
   if (typeof view.role === "string" && view.role) head.appendChild(roleBadge(view.role));
   // H-75: the turn budget is an internal counter, not card text.
+  const usage = childUsagePill(view);
+  if (usage) head.appendChild(usage);
   const environment = rec(view.environment);
   const envName = environment.env_name || environment.python;
   if (envName) head.appendChild(el("span", "dlg-pill", publicText(envName, 80)));

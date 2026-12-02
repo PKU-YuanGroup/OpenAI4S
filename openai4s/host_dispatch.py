@@ -1039,6 +1039,14 @@ def _delegate_child_view(result: dict) -> dict:
     }
     if result.get("error"):
         view["error"] = str(result["error"])[:600]
+    # H-78: the child's own wall-clock time and the tokens its frame recorded.
+    if isinstance(result.get("duration_s"), (int, float)):
+        view["duration_s"] = result["duration_s"]
+    if isinstance(result.get("usage"), dict):
+        view["usage"] = {
+            key: int(result["usage"].get(key) or 0)
+            for key in ("input_tokens", "output_tokens")
+        }
     missing = result.get("missing_artifacts")
     if isinstance(missing, list) and missing:
         view["missing_artifacts"] = [str(item)[:200] for item in missing[:50]]

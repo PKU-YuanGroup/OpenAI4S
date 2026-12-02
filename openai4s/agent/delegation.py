@@ -1729,6 +1729,8 @@ class DelegationRunner:
                 # G-70: the first turn says what is already in the working
                 # directory, so the child does not probe for it.
                 first_turn_note=workspace_manifest(child_workspace).strip(),
+                # H-78: the child's replies are charged to its own frame row.
+                meter_frame=child_frame_id is not None,
             )
             if trajectory_recorder is not None:
                 agent_kwargs.update(
@@ -1797,6 +1799,7 @@ class DelegationRunner:
                 "limitations": [],
                 "artifacts": self._child_artifacts(child_frame_id),
                 "artifact_refs": self._publish_scratch(child, scratch, child_frame_id),
+                **self._child_usage(child, child_frame_id),
             }
             self._attach_artifact_evidence(failed, child_frame_id)
             child.finish_failed(detail, failed)
@@ -1848,6 +1851,7 @@ class DelegationRunner:
             "artifact_refs": artifact_refs,
             "request_id": child.request_id,
             "attempt_id": child.attempt_id,
+            **self._child_usage(child, child_frame_id),
         }
         self._attach_artifact_evidence(out, child_frame_id)
         schema = spec.get("output_schema")
@@ -1937,6 +1941,29 @@ class DelegationRunner:
                 if environment.get("environment_root") is not None:
                     info["env_root"] = environment["environment_root"]
         return info
+
+    def _child_usage(self, child: _Child, child_frame_id: str | None) -> dict[str, Any]:
+        """H-78: how long the child ran and the tokens its own frame recorded.
+
+        ``usage`` is read back from the child's ``frames`` row -- the row the
+        child page's header reads -- so the card and that header cannot
+        disagree. No store or frame omits it rather than reporting zero.
+        """
+        extra: dict[str, Any] = {}
+        if child.started_at is not None:
+            elapsed = self._tree.clock() - child.started_at
+            extra["duration_s"] = round(max(0.0, elapsed), 1)
+        if self.store is None or not child_frame_id:
+            return extra
+        try:
+            frame = self.store.get_frame(child_frame_id) or {}
+        except Exception:  # noqa: BLE001 - a usage read must not fail the child
+            return extra
+        extra["usage"] = {
+            "input_tokens": int(frame.get("input_tokens") or 0),
+            "output_tokens": int(frame.get("output_tokens") or 0),
+        }
+        return extra
 
     def _child_artifacts(self, child_frame_id: str | None) -> list[str]:
         """Artifact names the store attributes to the child frame — never
