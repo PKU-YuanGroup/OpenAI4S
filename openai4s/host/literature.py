@@ -89,10 +89,22 @@ def quote_doi(doi: str) -> str:
 
 
 def _date(value: Any) -> str:
+    """``YYYY[-MM[-DD]]`` from Crossref ``date-parts``, as far as it is known.
+
+    Crossref leaves an unknown part null (``[[2021, null]]``); the date stops
+    there (R1-LIT-8) instead of failing the whole batch.
+    """
+
     parts = (value or {}).get("date-parts") if isinstance(value, dict) else None
     if not parts or not isinstance(parts[0], list) or not parts[0]:
         return ""
-    return "-".join(f"{int(p):02d}" if i else str(p) for i, p in enumerate(parts[0]))
+    known: list[str] = []
+    for index, part in enumerate(parts[0][:3]):
+        text = str(part).strip() if isinstance(part, (int, str)) else ""
+        if isinstance(part, bool) or not text.isdigit():
+            break
+        known.append(f"{int(text):02d}" if index else str(int(text)))
+    return "-".join(known)
 
 
 def _first(values: Any) -> str:
