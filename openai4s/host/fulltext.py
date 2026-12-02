@@ -101,14 +101,17 @@ def jats_text(xml: str) -> dict[str, Any]:
     abstract = _words(abstract_node)
     lines: list[str] = []
     sections: list[str] = []
+    paragraphs = 0
 
     def walk(node: Any, depth: int) -> None:
+        nonlocal paragraphs
         for child in node:
             tag = _local(child.tag)
             if tag == "p":
                 text = _words(child)
                 if text:
                     lines.append(text)
+                    paragraphs += 1
             elif tag == "sec":
                 heading = _words(
                     next((c for c in child if _local(c.tag) == "title"), None)
@@ -122,6 +125,10 @@ def jats_text(xml: str) -> dict[str, Any]:
     body = first(article, "body")
     if body is not None:
         walk(body, 0)
+    if not paragraphs:
+        # NCBI answers a PMC article whose publisher withholds the XML with
+        # its front matter only: a title alone is not the full text.
+        return {"error": "no body text (front matter only)"}
     text = "\n".join(([f"# {title}"] if title else []) + lines)
     return {"title": title, "abstract": abstract, "sections": sections, "text": text}
 
