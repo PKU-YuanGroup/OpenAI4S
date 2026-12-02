@@ -72,6 +72,7 @@ import { ago, localDateTime } from "../chrome/dom";
 import { askConfirm, askText } from "../chrome/dialog";
 import { nbLabelT } from "../notebook/copy";
 import {
+  actionErrorText,
   computeRecordsT,
   restartDecisionTitle,
   timelineStatusText,
@@ -2951,7 +2952,7 @@ async function executeRecoveryAction(actionId: string): Promise<void> {
     if (S.currentId === frameId) hint(t("recovery.action.done"));
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.recoveryAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.recoveryAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId && S._recoveryActionLoading === actionId) {
       S._recoveryActionLoading = null;
@@ -3081,7 +3082,7 @@ async function createSessionCheckpoint(): Promise<void> {
     await loadWorkbenchState(frameId, true);
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3111,7 +3112,7 @@ async function forkSessionCheckpoint(checkpointId: string): Promise<void> {
     if (S.currentId === frameId) hint(t("branch.forked", shortRuntime(checkpointId)));
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3198,7 +3199,7 @@ export async function activateSessionBranch(
     if (S.currentId === frameId) hint(switchedText(name, outcome));
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3230,7 +3231,7 @@ async function previewSessionRevert(checkpointId: string): Promise<void> {
       };
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3275,7 +3276,7 @@ async function applySessionRevert(): Promise<void> {
     }
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3312,7 +3313,7 @@ async function undoSessionRevert(): Promise<void> {
     if (S.currentId === frameId) hint(t("branch.undone"));
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;

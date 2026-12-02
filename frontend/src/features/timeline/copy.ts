@@ -8,6 +8,7 @@
  */
 import { copyLookup, overrideLookup, type CopyTable } from "../../i18n/copy";
 import { toolDescription } from "../customize/permissions";
+import { publicText } from "../scrub/scrub";
 
 const COPY: CopyTable = {
   en: {
@@ -288,8 +289,19 @@ const TIMELINE_OVERRIDES: CopyTable = {
     "runtime.revision": "状态版本",
     "runtime.owner": "执行者",
     "runtime.queue": "排队",
+    // R1-UIA-16: a branch or recovery action's failure by the route's error code.
+    "actionError.not_found": "找不到这个会话、分支或检查点，可能已在别处删除；刷新时间线后再看。",
+    "actionError.branch_not_found": "这个分支已经不存在。",
+    "actionError.session_busy": "这个会话里有一轮或一个单元正在运行；等它结束后再试。",
+    "actionError.not_a_session_root": "这是子智能体的记录，不是会话本身；请在会话里操作。",
+    "actionError.internal": "应用内部出错，这次操作可能没有完成；刷新时间线查看当前状态。",
   },
   en: {
+    "actionError.not_found": "The session, branch or checkpoint was not found; it may have been deleted elsewhere. Refresh the Timeline.",
+    "actionError.branch_not_found": "This branch no longer exists.",
+    "actionError.session_busy": "A turn or Cell is running in this session; try again when it has finished.",
+    "actionError.not_a_session_root": "This is a sub-agent's record, not the session; do this from the session.",
+    "actionError.internal": "The app hit an internal error and this may not have finished; refresh the Timeline to see where things stand.",
     "timeline.subtitle": "Every step the agent took in this session: code it ran, tools it called, approvals it waited for. Click a row for details.",
     "timeline.noBranch": "No branch or checkpoint information yet.",
     "timeline.noContext": "No context information yet.",
@@ -299,6 +311,26 @@ const TIMELINE_OVERRIDES: CopyTable = {
 };
 
 export const timelineT = overrideLookup(TIMELINE_OVERRIDES);
+
+/**
+ * R1-UIA-16: why a branch or recovery action failed, by the route's error
+ * code, in the UI language; a code with no wording of its own (a recovery's
+ * 409 carries its specific reason) keeps the server's sentence, which the
+ * banner puts after its localized lead-in.
+ */
+export function actionErrorText(error: unknown): string {
+  const failure = (error || {}) as { code?: unknown; status?: unknown; message?: unknown };
+  const code = String(failure.code || "");
+  const status = Number(failure.status) || 0;
+  const key = ["branch_not_found", "session_busy", "not_a_session_root"].includes(code)
+    ? code
+    : code === "not_found" || status === 404
+      ? "not_found"
+      : status >= 500
+        ? "internal"
+        : "";
+  return key ? timelineT("actionError." + key) : publicText(failure.message, 240);
+}
 
 /**
  * VIEW-1: a row's status in the UI language. The badge printed the server's
