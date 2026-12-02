@@ -24,27 +24,27 @@ from typing import Any, Callable, List
 
 #: The worker's own bounds on one Cell's observed opens (``kernel/worker.py``
 #: ``_MAX_FILES_READ`` entries of ``_MAX_FILE_READ_PATH_CHARS`` characters).
-_FILES_WRITTEN_LIMIT = 256
+_OBSERVED_FILES_LIMIT = 256
 _FILE_PATH_CHARS = 1_024
 
 
-def _files_written(result: dict[str, Any]) -> list[str]:
-    """R2-8: the workspace files the worker says this Cell opened for writing.
+def _observed_files(result: dict[str, Any], key: str) -> list[str]:
+    """The workspace files the worker says this Cell opened, under ``key``.
 
-    The root Web path stores its sweep's list on the Cell; a child Cell has
-    no sweep of its own and stored nothing, so its page showed a Cell that
-    wrote no file. A malformed list is evidence of nothing: it is dropped,
-    never an error (the Cell already ran).
+    R2-8 (``files_written``), R2-9 (``files_read``): the root Web path stores
+    both on the Cell; a child Cell stored neither, so its page showed a Cell
+    that read and wrote no file. A malformed list is evidence of nothing: it
+    is dropped, never an error (the Cell already ran).
     """
-    raw = result.get("files_written")
+    raw = result.get(key)
     if not isinstance(raw, list):
         return []
-    written: list[str] = []
-    for value in raw[:_FILES_WRITTEN_LIMIT]:
+    files: list[str] = []
+    for value in raw[:_OBSERVED_FILES_LIMIT]:
         if type(value) is str and value and len(value) <= _FILE_PATH_CHARS:
-            if value not in written:
-                written.append(value)
-    return written
+            if value not in files:
+                files.append(value)
+    return files
 
 
 class DelegatedCellRecorder:
@@ -140,7 +140,8 @@ class DelegatedCellRecorder:
                 kernel_id=("r" if language == "r" else "python"),
                 language=language,
                 generation_id=generation_id,
-                files_written=_files_written(row_result),
+                files_written=_observed_files(row_result, "files_written"),
+                files_read=_observed_files(row_result, "files_read"),
             )
 
     def _next_ordinal_locked(self) -> int:
