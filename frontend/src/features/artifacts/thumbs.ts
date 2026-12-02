@@ -393,7 +393,8 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
         return;
       }
       if (!state.shape) {
-        d.appendChild(dataCol("table", "data"));
+        // R1-UIB-8: in the reader's language ("数据"), not a fixed English word.
+        d.appendChild(dataCol("table", filesT("files.thumb.data")));
         return;
       }
       const { rows, columns: cols } = state.shape;
@@ -404,7 +405,7 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
     .catch((error: unknown) => {
       if (d.isConnected === false) return;
       d.innerHTML = "";
-      d.appendChild(dataCol("table", "data"));
+      d.appendChild(dataCol("table", filesT("files.thumb.data")));
       // A structured tile cannot show a reason inline, but it must not hide
       // why it fell back: keep the classified reason as the tile's tooltip.
       if (!isArtifactReadAborted(error)) d.title = readFailureText(error);

@@ -165,6 +165,8 @@ const COPY: CopyTable = {
     "files.thumb.col": "{0} 列",
     "files.thumb.cols": "{0} 列",
     "files.thumb.encoding": "按 {0} 编码解码",
+    // R1-UIB-8: a data tile whose shape cannot be read.
+    "files.thumb.data": "数据",
     "viewer.text.complete": "已展示完整原文。",
     "nb.artifact.saving": "正在保存输出…",
     "nb.artifact.unconfirmed": "历史版本无法确认",
@@ -491,6 +493,8 @@ const COPY: CopyTable = {
     "files.thumb.col": "{0} column",
     "files.thumb.cols": "{0} columns",
     "files.thumb.encoding": "Decoded as {0}",
+    // R1-UIB-8: a data tile whose shape cannot be read.
+    "files.thumb.data": "data",
     "viewer.text.complete": "Showing complete text.",
     "nb.artifact.saving": "Saving output…",
     "nb.artifact.unconfirmed": "Historical version could not be confirmed",

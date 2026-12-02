@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LANG, setLang } from "../../i18n/runtime";
 import { resetStoreFields } from "../../stores/signal-field";
 import { setArtifactsFetch } from "./api";
 import { pruneThumbReads, tileThumb } from "./thumbs";
@@ -72,5 +73,50 @@ describe("a Markdown card loads nothing (R1-UIB-3)", () => {
     expect(box!.html).toContain("the site");
     // Math still renders as on every other surface (H-36).
     expect(box!.html).toContain("md-math");
+  });
+});
+
+/**
+ * R1-UIB-8: a data card whose shape cannot be read (a JSON value that is not
+ * a table, an empty CSV, a failed read) was labelled with the fixed English
+ * word "data", in the Chinese UI too.
+ */
+describe("a data card without a shape speaks the page language (R1-UIB-8)", () => {
+  let status: number;
+  let body: string;
+  const before = LANG;
+
+  beforeEach(() => {
+    resetStoreFields();
+    status = 200;
+    setArtifactsFetch(async () => new Response(body, { status }));
+  });
+  afterEach(async () => {
+    pruneThumbReads();
+    setArtifactsFetch(null);
+    vi.unstubAllGlobals();
+    resetStoreFields();
+    await setLang(before);
+  });
+
+  const label = async (name: string, version: string): Promise<string[]> => {
+    const tile = tileThumb({ id: version, filename: name, content_type: "application/json", version_id: version });
+    await settle();
+    const col = walk(tile as unknown as Node).find((node) => node.className === "col");
+    expect(col).toBeTruthy();
+    return col!.children.map((node) => node.textContent).filter(Boolean);
+  };
+
+  it.each([
+    ["zh", "a JSON value that is not a table", 200, "{\"a\": {\"b\": 1}}", "数据"],
+    ["zh", "a failed read", 500, "", "数据"],
+    ["en", "a JSON value that is not a table", 200, "{\"a\": {\"b\": 1}}", "data"],
+  ] as const)("%s: %s", async (lang, _what, code, text, expected) => {
+    // The language first: switching repaints the real document.
+    await setLang(lang);
+    vi.stubGlobal("document", { createElement: () => new Node() });
+    status = code;
+    body = text;
+    expect(await label("lies.json", `v-${lang}-${code}`)).toEqual([expected]);
   });
 });
