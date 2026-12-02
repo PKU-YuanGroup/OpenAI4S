@@ -418,7 +418,11 @@ def test_run_builds_evidence_persists_usage_and_streams_exact_steps(tmp_path):
             "excerpt": "# Report",
         }
     ]
-    assert [cell["cell_index"] for cell in evidence["execution"]] == [2]
+    # H-5: the earlier turn's Cell is in the record too, marked as such.
+    assert [(cell["cell_index"], cell["turn"]) for cell in evidence["execution"]] == [
+        (1, "earlier"),
+        (2, "this"),
+    ]
     assert evidence["tool_evidence"][0]["kind"] == "search"
     assert store.tokens == [("frame", 11, 3)]
     review_step = next(step for step in store.steps if step["kind"] == "review")

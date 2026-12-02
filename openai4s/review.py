@@ -9,6 +9,7 @@ persists as an ordinary ``review`` activity step.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable
 
 from openai4s.config import LLMConfig
@@ -37,7 +38,13 @@ Return one JSON object and no prose:
 
 Use verdict=pass only when there are no material issues. Minor style preferences are not issues.
 If omitted_artifact_count is non-zero, the evidence is incomplete: never return pass.
-Limit the list to the most important 8 findings."""
+Limit the list to the most important 8 findings.
+
+The execution record covers the whole session, not only the latest turn. execution_overview
+says how many Cells ran in earlier turns; execution_index lists every Cell once (turn "earlier"
+or "this"); execution holds the full detail of the Cells the answer cites and of the latest ones.
+Work that ran in an earlier turn is evidence too: never report it as missing only because it
+did not run in the latest turn."""
 
 
 class ReviewError(RuntimeError):
@@ -139,6 +146,70 @@ def normalize_review(value: dict[str, Any]) -> dict[str, Any]:
     return {"verdict": verdict, "summary": summary, "issues": issues}
 
 
+#: "cell 6", "Cells 3-5", "cell #12 and 14", "单元格 7", "代码单元 2、3".
+_CELL_REF = re.compile(
+    r"(?i)(?:\bcells?|单元格|代码单元|代码块)\s*(?:#|no\.?\s*|编号\s*)?(\d{1,6})"
+    r"((?:\s*(?:,|，|、|/|\band\b|\bor\b|&|\bto\b|\bthrough\b|[-–—~～])\s*#?\s*\d{1,6})*)"
+)
+_CELL_REF_TAIL = re.compile(
+    r"(?i)(,|，|、|/|\band\b|\bor\b|&|\bto\b|\bthrough\b|[-–—~～])\s*#?\s*(\d{1,6})"
+)
+_RANGE_JOINERS = {"to", "through", "-", "–", "—", "~", "～"}
+#: A written range wider than this is prose ("cells 1-10000"), not a citation.
+_MAX_CITED_RANGE = 500
+
+
+def cited_cell_indexes(text: str, cells: list[dict[str, Any]]) -> set[int]:
+    """The Cells an answer points at, by number or by a file it names (H-5).
+
+    A Cell is cited when the text names it ("cell 6", "cells 3-5", "单元格 7")
+    or names a file the Cell wrote. Only indexes of Cells that exist count.
+    """
+
+    known: dict[int, dict[str, Any]] = {}
+    for cell in cells:
+        try:
+            known[int(cell.get("cell_index"))] = cell
+        except (TypeError, ValueError):
+            continue
+    named: set[int] = set()
+    for match in _CELL_REF.finditer(text or ""):
+        previous = int(match.group(1))
+        named.add(previous)
+        for joiner, number in _CELL_REF_TAIL.findall(match.group(2) or ""):
+            current = int(number)
+            if joiner.lower() in _RANGE_JOINERS and 0 < current - previous:
+                if current - previous <= _MAX_CITED_RANGE:
+                    named.update(range(previous, current + 1))
+            named.add(current)
+            previous = current
+    cited = {index for index in named if index in known}
+    for index, cell in known.items():
+        for path in cell.get("files_written") or []:
+            name = str(path or "").replace("\\", "/").rsplit("/", 1)[-1]
+            if len(name) >= 3 and name in (text or ""):
+                cited.add(index)
+                break
+    return cited
+
+
+def _cite_text(evidence: dict[str, Any]) -> str:
+    submitted = evidence.get("submitted_output")
+    try:
+        rendered = json.dumps(submitted, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        rendered = str(submitted or "")
+    return str(evidence.get("final_answer") or "") + "\n" + rendered
+
+
+def _first_line(*values: Any) -> str:
+    for value in values:
+        for line in str(value or "").splitlines():
+            if line.strip():
+                return line.strip()
+    return ""
+
+
 def _bounded_packet(evidence: dict[str, Any]) -> str:
     """Budget evidence by field while always returning valid JSON.
 
@@ -200,14 +271,58 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
     if omitted_artifact_count or len(raw_artifacts) > len(artifacts):
         truncated = True
 
-    raw_execution = evidence.get("execution") or []
-    execution = []
-    for cell in raw_execution[-8:]:
-        if not isinstance(cell, dict):
+    raw_execution = [
+        cell for cell in (evidence.get("execution") or []) if isinstance(cell, dict)
+    ]
+
+    def turn_of(cell: dict) -> str:
+        # A caller that does not mark turns hands over only the latest one.
+        return "earlier" if cell.get("turn") == "earlier" else "this"
+
+    def number_of(cell: dict) -> int | None:
+        try:
+            return int(cell.get("cell_index"))
+        except (TypeError, ValueError):
+            return None
+
+    # H-5: the record is not cut at the turn boundary. Every Cell of the
+    # session gets one index line, and the Cells the answer cites get their
+    # content whichever turn they ran in.
+    cited = cited_cell_indexes(_cite_text(evidence), raw_execution)
+    execution_index = [
+        {
+            "cell": cell.get("cell_index"),
+            "turn": turn_of(cell),
+            "status": clip(cell.get("status"), 40),
+            "summary": clip(
+                _first_line(cell.get("stdout"), cell.get("error"), cell.get("stderr")),
+                160,
+            ),
+        }
+        for cell in raw_execution
+    ]
+    earlier_count = sum(1 for cell in raw_execution if turn_of(cell) == "earlier")
+    chosen = [
+        position
+        for position, cell in enumerate(raw_execution)
+        if number_of(cell) in cited
+    ][:16]
+    latest = 0
+    for position in range(len(raw_execution) - 1, -1, -1):
+        if latest >= 8:
+            break
+        if turn_of(raw_execution[position]) != "this":
             continue
+        latest += 1
+        if position not in chosen:
+            chosen.append(position)
+    execution = []
+    for cell in (raw_execution[position] for position in sorted(chosen)):
         execution.append(
             {
-                "cell_index": clip(cell.get("cell_index"), 32),
+                "cell_index": cell.get("cell_index"),
+                "turn": turn_of(cell),
+                "cited": number_of(cell) in cited,
                 "status": clip(cell.get("status"), 80),
                 "files_written": [
                     clip(value, 160) for value in (cell.get("files_written") or [])[:6]
@@ -223,6 +338,19 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
         )
     if len(raw_execution) > len(execution):
         truncated = True
+    execution_overview = {
+        "cells_total": len(raw_execution),
+        "earlier_turn_cells": earlier_count,
+        "this_turn_cells": len(raw_execution) - earlier_count,
+        "cited_cells": sorted(cited),
+        "cells_with_detail": len(execution),
+        "note": (
+            f"{earlier_count} Cells ran in earlier turns of this session and "
+            f"{len(raw_execution) - earlier_count} in the latest turn. Every Cell "
+            "is listed once in execution_index; execution holds the detail of the "
+            "Cells the answer cites and of the latest Cells."
+        ),
+    }
 
     raw_tools = evidence.get("tool_evidence") or []
     tool_evidence = []
@@ -254,6 +382,8 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
         "changed_artifact_count": reported_artifact_count,
         "omitted_artifact_count": omitted_artifact_count,
         "submitted_output": submitted,
+        "execution_overview": execution_overview,
+        "execution_index": execution_index,
         "execution": execution,
         "tool_evidence": tool_evidence,
     }
@@ -305,6 +435,7 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
             (bounded, "submitted_output"),
         ]
     )
+    trim_tier([(entry, "summary") for entry in execution_index])
     trim_tier(
         [
             (item, key)
@@ -330,6 +461,15 @@ def _bounded_packet(evidence: dict[str, Any]) -> str:
             "changed_artifact_count": reported_artifact_count,
             "omitted_artifact_count": omitted_artifact_count,
             "submitted_output": "[truncated]",
+            "execution_overview": execution_overview,
+            "execution_index": [
+                {
+                    "cell": entry.get("cell"),
+                    "turn": entry.get("turn"),
+                    "status": entry.get("status"),
+                }
+                for entry in execution_index[-400:]
+            ],
             "execution": [
                 {"cell_index": cell.get("cell_index"), "status": cell.get("status")}
                 for cell in execution[-4:]

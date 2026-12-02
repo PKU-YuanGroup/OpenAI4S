@@ -488,16 +488,23 @@ class ReviewService:
                     item["excerpt"] = excerpt
                 changed.append(item)
 
-            cells = self.store.list_cells(root_frame_id)[cell_count_before:]
+            # H-5: the whole session's record, each Cell marked with the turn it
+            # ran in. Slicing at `cell_count_before` left a second turn's
+            # reviewer blind to the 17 Cells the answer summarized, and it
+            # reported their results as having no execution evidence.
+            # The packet builder bounds what reaches the model.
+            cells = self.store.list_cells(root_frame_id)
+            boundary = max(0, min(int(cell_count_before or 0), len(cells)))
             execution = []
-            for cell in cells[-24:]:
+            for position, cell in enumerate(cells):
                 execution.append(
                     {
                         "cell_index": cell.get("cell_index"),
-                        "source": str(cell.get("code") or "")[:5_000],
-                        "stdout": str(cell.get("stdout") or "")[:4_000],
-                        "stderr": str(cell.get("stderr") or "")[:2_000],
-                        "error": str(cell.get("error") or "")[:2_000],
+                        "turn": "this" if position >= boundary else "earlier",
+                        "source": str(cell.get("code") or ""),
+                        "stdout": str(cell.get("stdout") or ""),
+                        "stderr": str(cell.get("stderr") or ""),
+                        "error": str(cell.get("error") or ""),
                         "status": cell.get("status"),
                         "files_written": cell.get("files_written") or [],
                         "files_read": cell.get("files_read") or [],
