@@ -486,7 +486,11 @@ listed by the route the Network page reads (`GET /network/settings`,
 came from, saved allow rules for that tool, and a running Cell's "once"
 approvals, each with its scope. A process-wide grant is revoked with
 `DELETE /network/grants/{host}` (an administrator's in team mode), and the next
-request, from the Host tools or this proxy, asks again (R1-NET-5). Anything refused gets a 403
+request, from the Host tools or this proxy, asks again (R1-NET-5). A grant and
+a saved rule are kept under the host as a client dials it: lower case, without
+a trailing dot or port, and an international name in its ASCII (IDNA) form, so
+`Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one
+grant, listed once and revoked by any of those spellings (R1-NET-12). Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
 failed tunnel) and body say why and, where asking can help, to call
 `request_network_access`. In `allowlist` mode a host outside the lists is
@@ -522,7 +526,12 @@ That refusal is kept for the Cell that asked, as "once" is (R1-NET-6): a
 client that retries is refused from memory, so a Cell leaves one durable
 `permission_requests` row per host however many requests it makes, while the
 Cell's `[Network]` line still names the host and counts every refusal; the
-next Cell asks again.
+next Cell asks again. While no one attends, the permission broker answers a
+later network ask for the same session and host from that first refusal
+(R1-NET-9), for the Host's own `web_fetch` / `web_download` too, so an
+unattended session leaves one row per host rather than one per call; a
+standing rule is still read first, and once someone attends the next ask
+raises the card.
 Nothing is asked about a loopback name, a non-public IP literal, a request made
 while no Cell runs, or while a declared `host_only` Skill is bound: those are
 refused at once. The host is not looked up until it is approved, so a held

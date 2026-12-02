@@ -21,6 +21,9 @@ What this deliberately does not do:
   trust anchor.
 * It does nothing when the operator pinned a trust store with ``SSL_CERT_FILE``
   or ``SSL_CERT_DIR``: an explicit bundle is the whole answer, not a floor.
+  The same holds for ``REQUESTS_CA_BUNDLE`` / ``CURL_CA_BUNDLE`` when neither
+  of those is set (R1-NET-11), and a bundle one of them names that cannot be
+  read is refused by name rather than skipped.
 * It does nothing off darwin, and falls back to the defaults when ``security``
   is missing, fails, or prints no certificate.
 """
@@ -100,6 +103,41 @@ def _trust_store_pinned(environ: Mapping[str, str]) -> bool:
     return bool(environ.get("SSL_CERT_FILE") or environ.get("SSL_CERT_DIR"))
 
 
+#: R1-NET-11: the bundles ``requests`` and curl are pointed at, read in the
+#: order ``requests`` reads them. OpenSSL reads neither, so once every guarded
+#: fetch took the standard-library transport (R1-NET-4) a bundle set here was
+#: silently ignored.
+BUNDLE_VARIABLES = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+
+
+class CABundleUnreadable(ValueError):
+    """A CA bundle variable names something that is not a readable bundle."""
+
+
+def _named_bundle_context(environ: Mapping[str, str]) -> ssl.SSLContext | None:
+    """A context trusting exactly the bundle a `BUNDLE_VARIABLES` entry names.
+
+    The whole answer, as it is for ``requests`` and for ``SSL_CERT_FILE``.
+    An empty value names nothing (an empty ``CURL_CA_BUNDLE`` once turned
+    verification off in ``requests``; here nothing is ever relaxed).
+    """
+    for variable in BUNDLE_VARIABLES:
+        path = environ.get(variable) or ""
+        if not path:
+            continue
+        try:
+            if os.path.isdir(path):
+                return ssl.create_default_context(capath=path)
+            return ssl.create_default_context(cafile=path)
+        except (OSError, ssl.SSLError) as error:
+            raise CABundleUnreadable(
+                f"{variable} names {path!r}, which could not be read as a CA "
+                f"bundle ({error}). Point it at a PEM bundle or unset it, and "
+                "restart OpenAI4S."
+            ) from error
+    return None
+
+
 def default_context(
     *,
     environ: Mapping[str, str] | None = None,
@@ -108,11 +146,17 @@ def default_context(
     """``ssl.create_default_context()``, plus Apple's shipped roots on darwin.
 
     A fresh context per call, like the stdlib: callers may set a protocol floor
-    on theirs without changing anybody else's.
+    on theirs without changing anybody else's. ``SSL_CERT_FILE`` /
+    ``SSL_CERT_DIR`` (read by OpenSSL) win; otherwise a bundle named by
+    ``REQUESTS_CA_BUNDLE`` / ``CURL_CA_BUNDLE`` is the trust store.
     """
+    environ = os.environ if environ is None else environ
+    if _trust_store_pinned(environ):
+        return ssl.create_default_context()
+    named = _named_bundle_context(environ)
+    if named is not None:
+        return named
     context = ssl.create_default_context()
-    if _trust_store_pinned(os.environ if environ is None else environ):
-        return context
     pem = _cached_apple_roots() if extra_roots is None else extra_roots
     if pem:
         try:
@@ -204,6 +248,8 @@ def untrusted_certificate(
 
 __all__ = [
     "APPLE_ROOTS_KEYCHAIN",
+    "BUNDLE_VARIABLES",
+    "CABundleUnreadable",
     "UntrustedCertificate",
     "apple_roots_pem",
     "certificate_failure",

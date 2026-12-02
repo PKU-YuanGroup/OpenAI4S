@@ -24,7 +24,8 @@ Shares and memories have no id-addressed GET today (their id routes are
 PUT/DELETE and PATCH/DELETE/POST), so for them every caller gets the
 dispatcher's own 404; a GET added later is checked like the rest. Routes
 that carry their scope in the query string (``/memory?project_id=``) or name
-no id (lists) are outside this walk.
+no id (lists), and every method other than GET, are walked by
+``tests/test_r1_net_team_guard_methods.py``.
 
 Every route that addresses some other id is in `_OTHER_IDS` with the reason
 it is not one of those six; a new id-addressed prefix fails here until
