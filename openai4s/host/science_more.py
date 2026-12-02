@@ -214,11 +214,10 @@ def _exact_doi(query: str) -> str | None:
     text = query.strip()
     if not text or any(ch.isspace() for ch in text):
         return None
-    doi = normalize_doi(text)
-    if doi is None:
-        return None
-    bare = re.sub(r"(?i)^(?:https?://(?:dx\.)?doi\.org/|doi:)", "", text)
-    return doi if urllib.parse.unquote(bare).rstrip(".,;") == doi else None
+    # One token that starts as a DOI is that DOI (normalize_doi drops only a
+    # prefix, encoding, and trailing punctuation or wrapping), so a wrapped
+    # DOI is still an exact lookup, never a relevance search.
+    return normalize_doi(text)
 
 
 def _offset(cursor: str, label: str, maximum: int | None = None) -> int:
