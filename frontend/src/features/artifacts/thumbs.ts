@@ -1,4 +1,6 @@
-import { delimiterFor, parseDelimited, tableShape } from "../csv/csv";
+import { delimiterFor, parseDelimited, parseTable, tableShape } from "../csv/csv";
+import { columnType, tableSummary, type ColumnType } from "../messages/answerFiles";
+import { historyT } from "../messages/copy";
 import { _thumbCache } from "../../stores/artifacts";
 import { artifactCacheKey, artUrl } from "./cache";
 import {
@@ -291,13 +293,60 @@ export function molSvg(pts: MolPoint[]): string {
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">${dots}</svg>`;
 }
 
-function dataCol(iconName: string, label: string): HTMLElement {
-  const c = el("div", "col");
+/** H-92: the glyph in front of a column name, by the type its values share. */
+const COLUMN_ICON: Record<ColumnType, string> = {
+  number: "hash",
+  date: "calendar",
+  boolean: "toggle",
+  text: "type",
+  empty: "minus",
+};
+
+function dataCol(iconName: string, label: string, type?: ColumnType): HTMLElement {
+  const c = el("div", type ? "col col-" + type : "col");
+  if (type) c.title = label + " · " + historyT("answerFiles.type." + type);
   const ic = el("span", "ic");
-  ic.innerHTML = icon(iconName, 12);
+  ic.innerHTML = icon(type ? COLUMN_ICON[type] : iconName, 12);
   c.appendChild(ic);
   c.appendChild(el("span", null, label));
   return c;
+}
+
+/** Data rows a column's type is read from, as the answer cards read it. */
+const TYPE_ROWS = 200;
+
+/**
+ * H-92: the type of each of the first `count` columns, by the inference the
+ * answer cards use (`messages/answerFiles.ts` `columnType`). Every column was
+ * shown with the same "T", numeric ones included. A delimited file is read
+ * through the answer card's own `tableSummary` (whole rows of a prefix only);
+ * a JSON table, read whole, by its rows' values.
+ */
+export function tileColumnTypes(
+  text: string,
+  a: ArtifactRow,
+  truncated: boolean,
+  count = 3,
+): ColumnType[] {
+  const name = String(a.filename || "");
+  const delimited = /\.(csv|tsv)$/i.test(name) || /\bcsv\b|tab-separated/i.test(String(a.content_type || ""));
+  if (delimited) {
+    const summary = tableSummary(text, name, truncated);
+    return summary ? summary.columns.slice(0, count).map((column) => column.type) : [];
+  }
+  if (truncated) return [];
+  const rows = parseTable(text, a);
+  if (!rows || !rows.length) return [];
+  return Object.keys(rows[0] || {})
+    .slice(0, count)
+    .map((key) =>
+      columnType(
+        rows.slice(0, TYPE_ROWS).map((row) => {
+          const value = row[key];
+          return value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+        }),
+      ),
+    );
 }
 
 /** "241 行 · 11 列" / "241 rows · 11 columns", in the reader's language. */
@@ -325,6 +374,7 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
       truncated: read.truncated,
       shape: read.truncated ? null : tableShape(read.text, a),
       columns: read.truncated ? partialColumns(read.text, a) : [],
+      types: tileColumnTypes(read.text, a, read.truncated),
       encoding: read.encoding,
     }),
     d,
@@ -336,7 +386,7 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
         // Only a prefix was read: name the columns, never a row count.
         const rc = d.appendChild(el("div", "rc", filesT("files.thumb.partial")));
         encodingBadge(rc, state.encoding);
-        state.columns.slice(0, 3).forEach((cn) => d.appendChild(dataCol("type", cn)));
+        state.columns.slice(0, 3).forEach((cn, i) => d.appendChild(dataCol("type", cn, state.types[i])));
         return;
       }
       if (!state.shape) {
@@ -346,7 +396,7 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
       const { rows, columns: cols } = state.shape;
       const rc = d.appendChild(el("div", "rc", thumbShapeLabel(rows, cols.length)));
       encodingBadge(rc, state.encoding);
-      cols.slice(0, 3).forEach((cn) => d.appendChild(dataCol("type", cn)));
+      cols.slice(0, 3).forEach((cn, i) => d.appendChild(dataCol("type", cn, state.types[i])));
     })
     .catch((error: unknown) => {
       if (d.isConnected === false) return;
