@@ -73,6 +73,14 @@ def _memory_ids(store: Store) -> list[str]:
     return [row["memory_id"] for row in store.list_memories(project_id="science")]
 
 
+def _forgotten_ids(store: Store) -> list[str]:
+    return [
+        row["memory_id"]
+        for row in store.memories.candidates(["science"])
+        if row["status"] == "forgotten"
+    ]
+
+
 def _review_step(store: Store, root: str, step_id: str, verdict: str) -> None:
     store.add_step(
         step_id=step_id,
@@ -272,7 +280,10 @@ def test_revert_restart_and_undo_restore_plan_review_and_memory(tmp_path):
     assert cloned["source_checkpoint_id"] == first["checkpoint_id"]
     assert store.get_plan(plan["plan_id"])["title"] == "First plan"
     assert store.get_plan(plan["plan_id"])["steps"][0]["id"] == "s1"
-    assert _memory_ids(store) == [first_id]
+    # R1-MEM-28: the second memory is undone, but the forgotten first one
+    # stays forgotten -- a revert does not bring back what was forgotten.
+    assert _memory_ids(store) == []
+    assert _forgotten_ids(store) == [first_id]
     reviews = [item for item in store.list_steps(root) if item["kind"] == "review"]
     assert [item["step_id"] for item in reviews] == ["review-first"]
     assert reviews[0]["output"]["verdict"] == "pass"
@@ -288,7 +299,8 @@ def test_revert_restart_and_undo_restore_plan_review_and_memory(tmp_path):
         workspace=lambda _root, _branch: workspace,
     )
     assert store.get_plan(plan["plan_id"])["title"] == "First plan"
-    assert _memory_ids(store) == [first_id]
+    assert _memory_ids(store) == []
+    assert _forgotten_ids(store) == [first_id]
 
     undone = service.revert_undo(
         root,

@@ -7,7 +7,8 @@ a person typed or corrected on the Memory page -- all deleted or rewritten by
 one session's revert. Now a restore changes a memory only when the difference
 is this session's own doing: its agent's ``remember`` / ``memory_update`` /
 ``memory_forget`` (recorded as ``memory`` steps), its own undecided proposals,
-and what an earlier restore of the same session wrote.
+and what an earlier restore of the same session wrote. R1-MEM-28: except a
+forget -- a memory that is forgotten now is never put back by a restore.
 """
 
 from __future__ import annotations
@@ -137,11 +138,12 @@ def test_a_revert_undoes_this_sessions_own_changes_and_its_undo_redoes_them(
     reverted = service.revert_apply(root, target_checkpoint_id=first["checkpoint_id"])
 
     assert _rows(store) == {
-        person["memory_id"]: ("confirmed", "Plates are 384-well"),
+        # R1-MEM-28: what the session forgot stays forgotten.
+        person["memory_id"]: ("forgotten", "Plates are 384-well"),
         early: ("confirmed", "Reads are paired-end"),
         theirs["memory_id"]: ("pending", "Figures use 600 dpi"),
     }
-    assert reverted["projection"]["session_state"]["memory"]["undone"] == 4
+    assert reverted["projection"]["session_state"]["memory"]["undone"] == 3
     assert proposal["memory_id"] not in _rows(store)
     assert late not in _rows(store)
 
