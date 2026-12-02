@@ -24,6 +24,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
+from openai4s import network_prefs
 from openai4s.config import Config, get_config
 from openai4s.doubao_search import DoubaoSearchService
 from openai4s.host.bash import BashAuthorizationService, redact_shell_text
@@ -3133,7 +3134,10 @@ class HostDispatcher:
             # RL lifecycle starts only after all child/file/approval gates pass;
             # denied credential calls must not leave RL evidence behind.
             rl_handle = self._rl_call_begin(method, args)
-            result = handler(*args)
+            # H-60: a request in this call that would carry the contact e-mail,
+            # with none saved, asks this session's user once (provide / skip).
+            with network_prefs.contact_prompt_bound(self._contact_email_prompt):
+                result = handler(*args)
             if method in NATIVE_ARTIFACT_RECEIPT_METHODS:
                 result = self._commit_or_queue_artifact_receipt(result)
             if (
@@ -4281,6 +4285,12 @@ class HostDispatcher:
             # H-80: the frame says it waits on the user while the card is open.
             mark_waiting=lambda root, on: mark_frame_waiting(self.store, root, on),
         ).ask(spec)
+
+    def _contact_email_prompt(self) -> str:
+        """H-60: the contact address this session's user gives now, or ``""``."""
+        from openai4s.host.contact_ask import contact_asks
+
+        return contact_asks().ask(store=self.store, frame_id=self.frame_id)
 
     # --- delegation + steering -----------------------------------
     def _m_delegate(self, spec: dict) -> Any:
