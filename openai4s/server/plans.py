@@ -20,6 +20,7 @@ from typing import Any, Callable, Protocol
 from openai4s.host.progress import SETTLED_STEP_STATUSES
 from openai4s.server.completions import response_language
 from openai4s.store import Store
+from openai4s.tools import ToolSpec
 
 EventSink = Callable[[dict[str, Any]], None]
 EmitterFactory = Callable[[str], EventSink]
@@ -163,6 +164,86 @@ def plan_draft_instruction(user_text: str) -> str | None:
     if carries_plan_mode_prompt(user_text):
         return None
     return PLAN_DRAFT_INSTRUCTIONS[response_language(user_text)]
+
+
+#: H-73: the tool a turn calls to become a plan turn. A typed "give me the
+#: plan first, run it after I confirm" never reached the plan card: plan mode
+#: was only the request's `plan` flag, and the model wrote the plan as an
+#: ordinary answer the user had to approve by typing "go".
+ENTER_PLAN_MODE_NAME = "enter_plan_mode"
+
+#: What the call returns ahead of the draft instruction, by language.
+PLAN_ENTRY_NOTE = {
+    "en": (
+        "Plan mode is on for the rest of this turn. Your next reply is the "
+        "plan; it goes to a plan card the user approves, revises or rejects, "
+        "and nothing runs until they approve it."
+    ),
+    "zh": (
+        "本回合余下部分已进入计划模式。你的下一条回复就是计划；它会出现在计划卡上，"
+        "由用户批准、修改或放弃，用户批准之前什么都不会执行。"
+    ),
+}
+
+
+def enter_plan_mode_tool_spec() -> ToolSpec:
+    """The declaration a non-plan Web turn offers beside its tools."""
+    return ToolSpec(
+        name=ENTER_PLAN_MODE_NAME,
+        description=(
+            "Turn this turn into a plan turn. Call it, alone, as the only "
+            "action of your first reply when the user asks to see a plan "
+            "before you execute anything (for example 'give me the plan "
+            "first, run it after I confirm' or '先给计划，确认后再执行'). Its "
+            "result tells you the format to draft the plan in; the user then "
+            "approves, revises or rejects it on the plan card. Do not call "
+            "it for a request that wants the work done now."
+        ),
+        input_schema={"type": "object", "properties": {}},
+    )
+
+
+def plan_entry_result(user_text: str) -> str:
+    """What an accepted `enter_plan_mode` call returns to the model."""
+    instruction = plan_draft_instruction(user_text) or plan_draft_supplement(user_text)
+    return PLAN_ENTRY_NOTE[response_language(user_text)] + "\n\n" + instruction
+
+
+def enter_plan_turn(
+    session: Any, user_text: str, reachable: Callable[[], bool]
+) -> str | None:
+    """Switch a running Web turn into plan mode; the call's result, or None.
+
+    Refused (None) for a turn that is already a plan turn or an explore turn
+    (the user is away by definition), and when nobody can approve a plan
+    right now -- no UI attached, or an Auto Mode run owns the conversation --
+    so an unattended run carries on instead of ending on a draft.
+    """
+    if session.plan or getattr(session, "explore", False):
+        return None
+    if not reachable():
+        return None
+    session.plan = True
+    session.plan_captured = False
+    return plan_entry_result(user_text)
+
+
+def plan_entry_tools(session: Any, tools: Any, plan_tools: tuple) -> Any:
+    """A non-plan turn's tool offer, plus `enter_plan_mode` (H-73).
+
+    Read per model call: once the turn has entered plan mode it offers what
+    a plan turn offers (``plan_tools``), as the Plan-first switch does.
+    """
+    if session.plan or getattr(session, "explore", False):
+        return tools
+
+    def offer(messages: Any) -> tuple:
+        if session.plan:
+            return plan_tools
+        base = tools(messages) if callable(tools) else tools
+        return (*base, enter_plan_mode_tool_spec())
+
+    return offer
 
 
 class MessageRunner(Protocol):

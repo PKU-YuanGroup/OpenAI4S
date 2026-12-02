@@ -663,6 +663,17 @@ def _only_questions(action: Action | None) -> bool:
     )
 
 
+def _only_plan_entry(action: Action | None) -> bool:
+    """H-73: a reply whose one action is the ``enter_plan_mode`` call."""
+    from openai4s.server.plans import ENTER_PLAN_MODE_NAME
+
+    return (
+        isinstance(action, NativeToolBatch)
+        and len(action.calls) == 1
+        and action.calls[0].name == ENTER_PLAN_MODE_NAME
+    )
+
+
 @dataclass
 class WebActionExecutor:
     """Execute routed actions through the gateway's persistent session runtime."""
@@ -685,6 +696,9 @@ class WebActionExecutor:
     explore_mode: bool = False
     plan_mode: bool = False
     finalize_plan: Callable[[ModelReply, str], None] | None = None
+    # H-73: switches the turn into plan mode and returns the call's result,
+    # or None when no one can approve a plan here (`plans.enter_plan_turn`).
+    enter_plan: Callable[[], str | None] | None = None
     cancelled: Callable[[], bool] = _never_cancelled
     tool_catalog: Any = None
     # The gateway binds this short-lived context to the session while the
@@ -717,6 +731,13 @@ class WebActionExecutor:
                     stop_reason="cancelled",
                 )
             return ExecutionOutcome(stop_reason="cancelled")
+        if (
+            not self.plan_mode
+            and self.enter_plan is not None
+            and isinstance(action, NativeToolBatch)
+            and _only_plan_entry(action)
+        ):
+            return self._enter_plan(action)
         if self.plan_mode and not _only_questions(action):
             return self._capture_plan(action, reply)
         if isinstance(action, FinalizeAction):
@@ -835,6 +856,40 @@ class WebActionExecutor:
                 stop_reason="plan",
             )
         return ExecutionOutcome(stop_reason="plan")
+
+    def _enter_plan(self, action: NativeToolBatch) -> ExecutionOutcome:
+        """H-73: the sole ``enter_plan_mode`` call, answered here.
+
+        Accepted, the rest of the turn is a plan turn: the next reply is
+        captured as the draft (``_capture_plan``), and the gateway offers
+        only what the Plan-first switch offers. Refused, the model carries on
+        with the task.
+        """
+        assert self.enter_plan is not None
+        call = action.calls[0]
+        text = self.enter_plan()
+        if text is None:
+            content = (
+                f"[Tool error] {call.name}: no one can approve a plan in this "
+                "run; carry on with the task"
+            )
+        else:
+            content = text
+            self.plan_mode = True
+            # A plan turn narrates nothing (see the gateway's WebEventSink).
+            self.events.narrate_actions = False
+        message: dict[str, Any] = {
+            "role": "tool",
+            "tool_call_id": call.id,
+            "wire_id": call.wire_id,
+            "name": call.name,
+            "content": content,
+        }
+        if text is None:
+            message["is_error"] = True
+        return ExecutionOutcome(
+            (message,), observation=finalize_tool_batch([content], 1, [])
+        )
 
     @staticmethod
     def _refuse_native(
