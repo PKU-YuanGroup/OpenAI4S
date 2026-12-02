@@ -19,6 +19,7 @@ from typing import Any, Callable, Protocol
 
 from openai4s.host.progress import SETTLED_STEP_STATUSES
 from openai4s.server import message_origin
+from openai4s.server.artifacts import write_workspace_file
 from openai4s.server.completions import response_language
 from openai4s.store import Store
 from openai4s.tools import ToolSpec
@@ -396,9 +397,9 @@ class PlanService:
                 ensure_ascii=False,
                 indent=2,
             )
-            path = session.workspace / filename
-            path.write_text(body, encoding="utf-8")
             data = body.encode("utf-8")
+            # R1-ART-13: never through a link a Cell left at this name.
+            path = write_workspace_file(session.workspace, filename, data)
             record = self.store.save_artifact(
                 path=str(path),
                 filename=filename,
