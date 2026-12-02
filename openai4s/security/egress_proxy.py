@@ -482,14 +482,17 @@ def _network_disabled() -> bool:
     return os.environ.get("OPENAI4S_ALLOW_NETWORK", "1") in ("0", "false", "no")
 
 
-def _host_on_allowlist(host: str) -> bool:
+def _host_on_allowlist(host: str, frame_id: str | None = None) -> bool:
+    """R1-NET-13: grants and saved rules answer only the session being served."""
+
     from openai4s import egress
 
+    frame = frame_id or ""  # a proxy thread binds no session of its own
     if _ip_literal(host) is not None:
         # An address matches only an exact grant: the catalog's suffix rule
         # is for names, and "2.3.4" must not authorize "10.2.3.4".
-        return host in egress.granted_domains()
-    return egress.domain_in_allowlist(host)
+        return egress.address_granted(host, frame_id=frame)
+    return egress.domain_in_allowlist(host, frame_id=frame)
 
 
 def _never_asked(host: str) -> bool:
@@ -540,7 +543,7 @@ def policy_decision(host: str, port: int, *, frame_id: str | None = None) -> Dec
         return Decision(False, "egress_off", host)
     if port not in ALLOWED_PORTS:
         return Decision(False, "port", host)
-    if not _host_on_allowlist(host):
+    if not _host_on_allowlist(host, frame_id):
         return Decision(False, "not_allowlisted", host)
     try:
         if _host_only_skill(frame_id):

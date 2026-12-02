@@ -154,6 +154,8 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # R1-NET-5: the Network page lists and revokes process-wide grants.
             "grant_records",
             "revoke_domain",
+            # R1-NET-13: the proxy asks about an address for the session it serves.
+            "address_granted",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

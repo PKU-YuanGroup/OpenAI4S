@@ -158,14 +158,13 @@ def test_a_session_rule_is_kept_under_the_host_it_names(daemon):
         decision="allow",
     )
     assert disp("request_network_access", [{"domain": "Bücher.Example."}])["ok"]
-    # One host in both rows: the process grant and the session's rule.
-    assert {(g["host"], g["scope"]) for g in _rows(handler)} == {
-        ("xn--bcher-kva.example", "process"),
-        ("xn--bcher-kva.example", "session"),
-    }
-    # With the process grant revoked, the session rule still answers the
-    # session's own asks about the host in any spelling, without a card.
-    _call(handler, "DELETE", "/network/grants/xn--bcher-kva.example")
+    # One row, under the host's ASCII name: the session's rule, which is the
+    # whole of what the approval put in effect (R1-NET-13).
+    assert [(g["host"], g["scope"]) for g in _rows(handler)] == [
+        ("xn--bcher-kva.example", "session")
+    ]
+    # The rule answers the session's own asks about the host in any
+    # spelling, without a card.
     for spelled in ("bücher.example", "XN--BCHER-KVA.EXAMPLE"):
         result = disp("request_network_access", [{"domain": spelled}])
         assert result.get("ok") is True, (spelled, result)
@@ -266,9 +265,10 @@ def test_a_revoked_grant_refuses_the_next_fetch_from_a_running_kernel(
         assert not served.get("error"), served
         assert "granted-body" in served["stdout"] and len(hits) == 1
 
-        # Listed: the process grant and the session's rule, each revocable.
+        # Listed: the session's rule, the one thing the approval put in
+        # effect (R1-NET-13; it used to add a process-wide grant too).
         rows = [g for g in _rows(handler) if g["host"] == "granted.example"]
-        assert {g["scope"] for g in rows} == {"process", "session"}
+        assert [g["scope"] for g in rows] == ["session"]
         for row in rows:
             code, _ = _call(handler, row["revoke"]["method"], row["revoke"]["path"])
             assert code == 200, row
