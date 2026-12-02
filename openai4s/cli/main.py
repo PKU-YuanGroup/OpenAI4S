@@ -1934,7 +1934,9 @@ exit status:
      refusals still print their error line on stderr
   3  the run ended without completing: stop_reason max_turns, no_progress,
      cancelled (also Ctrl-C: one "interrupted:" line on stderr), or any
-     other value
+     other value; or the kernel process exited three times in a row
+     (kernel_execution_failed: one "error:" line on stderr, --json prints
+     the error and its code on stdout, -v adds the Python traceback)
   4  the model call failed: no API key (llm_not_configured), a key the
      provider rejected (llm_auth_failed), a model or endpoint it does not
      have (llm_model_not_found), a rate limit (llm_rate_limited), an
@@ -2117,6 +2119,63 @@ def _run_llm_failed(args, error, cfg, agent) -> int:
             line += f" The provider said: {payload['detail']}"
         print(line, file=sys.stderr)
     return RUN_LLM_FAILED_EXIT
+
+
+def _run_kernel_failure_text(error, language: str = "en") -> str:
+    """R1-RUN-16: one sentence for a run that kernel deaths ended.
+
+    The Web turn's wording for the same limit (`kernel_turn_failure_text`):
+    how many times in a row, how the process ended, and that the run stopped.
+    Its "press Continue" is the Web's own button and has no CLI meaning.
+    """
+
+    from openai4s.server.cell_run import _kernel_exit_detail, _kernel_exit_detail_zh
+
+    deaths = int(getattr(error, "consecutive_deaths", 0) or 0)
+    code = getattr(error, "exit_code", None)
+    if language == "zh":
+        repeated = f"已连续退出 {deaths} 次，最后一次" if deaths > 1 else ""
+        return (
+            f"内核进程{repeated}在单元运行时退出"
+            f"（{_kernel_exit_detail_zh(code)}），本次运行已停止。"
+        )
+    repeated = f" {deaths} times in a row, the last time" if deaths > 1 else ""
+    return (
+        f"the kernel process exited{repeated} while a cell was running "
+        f"({_kernel_exit_detail(code)}), so this run stopped."
+    )
+
+
+def _run_kernel_failed(args, error, agent) -> int:
+    """A run that kernel deaths ended: one line and exit 3, no traceback.
+
+    The traceback is printed only with -v (or --debug).
+    """
+
+    from openai4s.cli.lang import cli_language
+    from openai4s.server.cell_run import KERNEL_TURN_FAILURE_CODE
+
+    if getattr(args, "verbose", False) or getattr(args, "debug", False):
+        import traceback
+
+        traceback.print_exception(type(error), error, error.__traceback__)
+    payload = {
+        "error": _run_kernel_failure_text(error),
+        "code": KERNEL_TURN_FAILURE_CODE,
+        "consecutive_deaths": int(getattr(error, "consecutive_deaths", 0) or 0),
+        "exit_code": getattr(error, "exit_code", None),
+    }
+    _record_run_answer(agent, args.task, error=payload)
+    frame_id = getattr(agent, "frame_id", None)
+    if frame_id:
+        payload["frame_id"] = str(frame_id)
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        language = cli_language()
+        prefix = "错误：" if language == "zh" else "error: "
+        print(prefix + _run_kernel_failure_text(error, language), file=sys.stderr)
+    return RUN_NOT_COMPLETED_EXIT
 
 
 #: How many directory entries `run` walks to list the files it wrote. Past
@@ -2413,6 +2472,7 @@ def cmd_run(args) -> int:
         review_cli_result,
     )
     from openai4s.host.code_evidence import EVIDENCE_REQUIRED_MODES
+    from openai4s.kernel.errors import KernelWorkerExited
     from openai4s.kernel.readiness import EnvironmentReadinessError
     from openai4s.llm.models import LLMError
 
@@ -2563,6 +2623,10 @@ def cmd_run(args) -> int:
         # traceback with the cause on its last line, and as nothing at all on
         # stdout under --json.
         return _run_llm_failed(args, error, cfg, agent)
+    except KernelWorkerExited as error:
+        # R1-RUN-16: kernel deaths end a run (three in a row, as on the
+        # Web); that is a failed run, not a crash of this program.
+        return _run_kernel_failed(args, error, agent)
     except Exception as error:
         # A crash still ends with its traceback (exit 1), but it used to exist
         # only in the terminal: the support bundle had no trace of it.
