@@ -22,6 +22,30 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable, List
 
+#: The worker's own bounds on one Cell's observed opens (``kernel/worker.py``
+#: ``_MAX_FILES_READ`` entries of ``_MAX_FILE_READ_PATH_CHARS`` characters).
+_FILES_WRITTEN_LIMIT = 256
+_FILE_PATH_CHARS = 1_024
+
+
+def _files_written(result: dict[str, Any]) -> list[str]:
+    """R2-8: the workspace files the worker says this Cell opened for writing.
+
+    The root Web path stores its sweep's list on the Cell; a child Cell has
+    no sweep of its own and stored nothing, so its page showed a Cell that
+    wrote no file. A malformed list is evidence of nothing: it is dropped,
+    never an error (the Cell already ran).
+    """
+    raw = result.get("files_written")
+    if not isinstance(raw, list):
+        return []
+    written: list[str] = []
+    for value in raw[:_FILES_WRITTEN_LIMIT]:
+        if type(value) is str and value and len(value) <= _FILE_PATH_CHARS:
+            if value not in written:
+                written.append(value)
+    return written
+
 
 class DelegatedCellRecorder:
     """Record each delegated child Cell as a durable ``execution_log`` row.
@@ -116,6 +140,7 @@ class DelegatedCellRecorder:
                 kernel_id=("r" if language == "r" else "python"),
                 language=language,
                 generation_id=generation_id,
+                files_written=_files_written(row_result),
             )
 
     def _next_ordinal_locked(self) -> int:
