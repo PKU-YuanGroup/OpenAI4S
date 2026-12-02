@@ -3,7 +3,8 @@ import { t } from "../../i18n";
 import { api, apiErrorText } from "../../features/customize/api";
 import { askText } from "../../features/chrome/dialog";
 import { refreshCustTab } from "../../features/customize/actions";
-import { asList, asString, customizeProject, hint } from "../../features/customize/host";
+import { asList, asRecord, asString, customizeProject, hint } from "../../features/customize/host";
+import { copyLookup } from "../../i18n/copy";
 import {
   MEMORY_BLOCKS,
   filterMemories,
@@ -37,6 +38,23 @@ import { useAlive } from "./use-timer-lease";
 import { useOptimisticToggle, useTabRead } from "./hooks";
 import { type ActionNote, ActionStatus, Empty, Hdr, IconGhost, Pill, Subhead, Toggle } from "./ui";
 import "./memory-tab.css";
+
+/** R1-UIC-16: a proposed correction (`replaces`, R1-MEM-12) and what Keep replaced. */
+const fixT = copyLookup({
+  en: {
+    "memory.fix.pill": "Correction",
+    "memory.fix.replaced": "Replaced: {0}.",
+  },
+  zh: {
+    "memory.fix.pill": "更正",
+    "memory.fix.replaced": "已替换：{0}。",
+  },
+});
+
+/** The text of the memory a proposal would replace, or "". */
+function replacesText(row: MemoryRow): string {
+  return asString(asRecord(row.replaces).content);
+}
 
 /**
  * A scope's name. Its own component: the project list it reads changes far
@@ -141,9 +159,21 @@ export function MemoryTab() {
     setChosen(gid); // the page stays on this group when its queue empties
     setReviewNote(null);
     try {
-      const result = await decideMemories(api, rows, verb, apiErrorText);
+      // A kept correction's answer names the memory it took out of effect.
+      const replaced: string[] = [];
+      const send = async (path: string, init?: RequestInit) => {
+        const answer = await api(path, init);
+        const old = asString(asRecord(answer.replaced).content);
+        if (old) replaced.push(`“${old}”`);
+        return answer;
+      };
+      const result = await decideMemories(send, rows, verb, apiErrorText);
       if (!alive()) return;
-      setReviewNote({ text: memoryDecisionText(verb, result), err: result.failed.length > 0 });
+      const said = memoryDecisionText(verb, result);
+      setReviewNote({
+        text: replaced.length ? said + " " + fixT("memory.fix.replaced", replaced.join("; ")) : said,
+        err: result.failed.length > 0,
+      });
       refreshCustTab("memory");
     } finally {
       if (alive()) setBusy(null);
@@ -273,12 +303,22 @@ export function MemoryTab() {
   const reviewRow = (x: MemoryRow) => {
     const id = asString(x.memory_id);
     const held = x.status === "held";
+    const old = replacesText(x);
     return (
       <div class="cust-row mem-review-row" key={id} data-memory-status={held ? "held" : "pending"}>
         <div class="info">
-          <div class="ds">{asString(x.content)}</div>
+          {old ? (
+            <div class="ds mem-review-fix" data-memory-replaces={asString(asRecord(x.replaces).memory_id)}>
+              <span class="mem-review-old">{old}</span>
+              {" → "}
+              <span>{asString(x.content)}</span>
+            </div>
+          ) : (
+            <div class="ds">{asString(x.content)}</div>
+          )}
           <div class="ds">
             <Pill>{memoryBlockLabel(asString(x.block, "general"))}</Pill>
+            {old ? <Pill>{fixT("memory.fix.pill")}</Pill> : null}
             {held ? <Pill>{memoryGroupsT("memory.review.held")}</Pill> : null}
           </div>
         </div>

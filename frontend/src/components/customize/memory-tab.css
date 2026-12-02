@@ -123,6 +123,11 @@
 #cust .mem-review-row:last-child {
   border-bottom: 0;
 }
+/* R1-UIC-16: a correction shows the memory it replaces, struck through */
+#cust .mem-review-old {
+  text-decoration: line-through;
+  color: var(--text-400);
+}
 #cust .mem-move {
   display: flex;
   flex-wrap: wrap;
