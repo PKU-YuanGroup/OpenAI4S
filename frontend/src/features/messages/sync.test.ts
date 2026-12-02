@@ -1142,10 +1142,11 @@ describe("a turn's code cells, live and reopened", () => {
     expect(live).toEqual([
       "process(closed)",
       "md :: Loading the plate.",
-      "activity.has-steps.ok :: Load the plate3 output lines",
+      // H-30: each head ends with its last printed line or its exception.
+      "activity.has-steps.ok :: Load the plate3 output linesrow 2",
       "step.step-artifact :: Load the plate2 artifacts",
       "md :: The plate loaded.",
-      "activity.failed :: Fit the modelFailed · 3 output lines",
+      "activity.failed :: Fit the modelFailed · 3 output linesValueError: bad shape",
       "md :: This cell failed.",
       "msg-actions",
     ]);
@@ -1195,7 +1196,7 @@ describe("a turn's code cells, live and reopened", () => {
         { producing_cell_id: "c-4", cell_index: 4, origin: "notebook", source: "x", status: "ok", started_at: Date.parse(at(2)) },
       ],
     ));
-    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Analysis · cell 31:05"]);
+    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Analysis · cell 3ok1:05"]);
   });
 
   it("shows the example session's cells as cards on reopen, as it streamed them (SCI-03)", async () => {
@@ -1211,7 +1212,7 @@ describe("a turn's code cells, live and reopened", () => {
         },
       ],
     ));
-    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Fetch the family records"]);
+    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Fetch the family recordsok"]);
   });
 
   it("streams a reopened running turn's replay into the cards the reload drew", async () => {
@@ -1749,7 +1750,7 @@ describe("a finished cell's note", () => {
     expect(live).toEqual([
       "process(closed)",
       "md :: Counting.",
-      "activity.ok :: Count the wells9 output lines2 stderr lines",
+      "activity.ok :: Count the wells9 output lines2 stderr lineswell 8",
       "md :: Nine wells.",
       "msg-actions",
     ]);

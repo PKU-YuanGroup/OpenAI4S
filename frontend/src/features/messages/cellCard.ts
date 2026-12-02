@@ -68,6 +68,8 @@ export function resetActivityCard(card: HTMLElement, label: string): ActivityCar
   // The recorded time stays until the replayed outcome repaints it, from the
   // recorded duration (`dataset.recordedMs`, NB-4) rather than the replay's.
   if (!card.dataset.recordedMs) head.querySelector(".a-time")?.remove();
+  // H-30: the replayed outcome paints its own digest.
+  head.querySelector(".a-digest")?.remove();
   for (const state of ["ok", "failed", "stopped", "ended", "declined", "running"]) card.classList.remove(state);
   delete card.dataset.state;
   delete card.dataset.generatedCell;

@@ -385,6 +385,35 @@
   content: "· ";
 }
 
+/* H-30: the cell's last printed line or its exception, at the end of its head
+   (cellDigest.ts). It gives way to the title, then is cut with an ellipsis. */
+.activity .a-head .a-digest {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 42%;
+  margin-inline-start: -6px;
+  overflow: hidden;
+  color: var(--text-400);
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity .a-head .a-digest::before {
+  content: "· ";
+}
+
+.activity.failed .a-head .a-digest {
+  color: var(--danger);
+}
+
+@media (max-width: 560px) {
+  .activity .a-head .a-digest {
+    max-width: 34%;
+  }
+}
+
 /* G-58: the running cell's last lines of output, without opening its card
    (cardState.ts `showLiveTail`). The column is bottom-aligned, so what does
    not fit is clipped at the top and the newest line stays in view. */
