@@ -24,13 +24,15 @@ What it keeps true:
   wide as it was given (R1-NET-1): "once" covers the Cell that asked, so its
   other connections to that host need no second card and the next Cell asks
   again; a wider scope is the standing rule the broker consults on every ask,
-  so removing the rule in Settings takes effect. A timeout, a stopped turn, a
-  withdrawn request or an unattended refusal is not an answer and is not
-  remembered. The answer never widens the process-wide allowlist; an approved
+  so removing the rule in Settings takes effect. A timeout, a stopped turn or
+  a withdrawn request is not an answer and is not remembered. The answer
+  never widens the process-wide allowlist; an approved
   ``request_network_access`` still does that, and is checked first.
 * **Unattended is refused at once.** With no UI attached the gate answers
   immediately by ``OPENAI4S_UNATTENDED_APPROVAL`` (default ``deny``), exactly
-  as it does for the Host's fetch.
+  as it does for the Host's fetch. That refusal is kept for the Cell that
+  asked, like "once" (R1-NET-6), so a client that retries leaves one durable
+  row per host, not one per attempt; the next Cell asks again.
 * **A hold never blocks anyone else.** Each proxied connection already has its
   own thread, and the gate runs on one more per card. At most
   :data:`MAX_HELD` connections wait at once, :data:`MAX_HELD_PER_LEASE` per
@@ -192,7 +194,10 @@ def classify(gate: dict, store: Any, abandon: threading.Event) -> AskOutcome:
     if state == "cancelled" or message == "turn cancelled":
         return AskOutcome(False, "cancelled", message)
     if context == "unattended":
-        return AskOutcome(False, "unattended", message)
+        # R1-NET-6: kept for the asking Cell, so a client that retries is
+        # refused from memory instead of writing a durable row per attempt;
+        # the next Cell asks again (someone may be attending by then).
+        return AskOutcome(False, "unattended", message, remember=True, cell_only=True)
     if state == "denied" and context == "live_thread":
         return AskOutcome(False, "declined", message, remember=True)
     return AskOutcome(False, "refused", message, remember=answered)

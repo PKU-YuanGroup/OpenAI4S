@@ -513,11 +513,16 @@ connection is refused without a second card. An approval is kept as wide as it
 was given (R1-NET-1): "once" covers the Cell that asked, whose other
 connections to that host need no second card, and the next Cell asks again; a
 wider scope is the standing rule in Settings → Permissions, consulted on every
-ask, so removing it takes effect at once. A timeout, a stopped turn or an
-unattended refusal is not remembered, and the answer never widens the
+ask, so removing it takes effect at once. A timeout or a stopped turn is not
+remembered, and the answer never widens the
 process-wide allowlist (`request_network_access` still does that, and is
 checked first). An unattended run is refused at once under
 `OPENAI4S_UNATTENDED_APPROVAL` (default `deny`), exactly as for `web_fetch`.
+That refusal is kept for the Cell that asked, as "once" is (R1-NET-6): a
+client that retries is refused from memory, so a Cell leaves one durable
+`permission_requests` row per host however many requests it makes, while the
+Cell's `[Network]` line still names the host and counts every refusal; the
+next Cell asks again.
 Nothing is asked about a loopback name, a non-public IP literal, a request made
 while no Cell runs, or while a declared `host_only` Skill is bound: those are
 refused at once. The host is not looked up until it is approved, so a held
