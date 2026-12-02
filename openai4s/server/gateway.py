@@ -822,6 +822,29 @@ _COMPRESSED_CTYPES = {
     "bzip2": "application/x-bzip2",
     "xz": "application/x-xz",
 }
+_GENOMICS_TEXT_SUFFIXES = (
+    ".vcf",
+    ".bed",
+    ".bedgraph",
+    ".gff",
+    ".gff3",
+    ".gtf",
+    ".sam",
+    ".fastq",
+    ".fq",
+    ".faa",
+    ".fna",
+)
+_BINARY_DATA_SUFFIXES = (
+    ".bam",
+    ".bai",
+    ".cram",
+    ".h5ad",
+    ".rds",
+    ".rdata",
+    ".rda",
+    ".parquet",
+)
 
 
 def _guess_ctype(name: str) -> str:
@@ -846,6 +869,14 @@ def _guess_ctype(name: str) -> str:
         (".fasta", ".fa", ".nwk", ".treefile", ".log", ".r", ".rmd", ".jl")
     ):
         return "text/plain; charset=utf-8"
+    # R1-ART-10: genomics text formats are text. mimetypes typed `.vcf` as a
+    # vCard and the host's mime.types `.bed` as a RealVNC file; `.sam`, `.gff`
+    # and `.fastq` were octet-stream. Binary data formats stay bytes whatever
+    # a host's mime.types maps them to.
+    if low.endswith(_GENOMICS_TEXT_SUFFIXES):
+        return "text/plain; charset=utf-8"
+    if low.endswith(_BINARY_DATA_SUFFIXES):
+        return "application/octet-stream"
     ctype, encoding = mimetypes.guess_type(name)
     if encoding:
         # ART-11: `x.csv.gz` guesses ("text/csv", "gzip"). The bytes are the
