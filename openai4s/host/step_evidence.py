@@ -143,9 +143,42 @@ def files_note(result: Mapping[str, Any]) -> str | None:
     return note
 
 
+def delegate_note(
+    children: list[Any], statuses: list[str], words: list[str]
+) -> str | None:
+    """R1-REV-13: which delegated children did not complete, and why.
+
+    ``children`` are the (path-scrubbed) child results in call order,
+    ``statuses`` / ``words`` the dispatcher's done/warning/error and summary
+    word for each. The summary said "12 children: 11 completed, 1 failed";
+    which one failed, and its error, sat inside a child view the bounded
+    copy had already cut.
+    """
+    named: list[str] = []
+    for child, status, word in zip(children, statuses, words):
+        if status == "done":
+            continue
+        item = child if isinstance(child, Mapping) else {}
+        title, name = item.get("title"), item.get("name")
+        who = str(title or name or item.get("child_id") or "a child")[:80]
+        if name and title and name != title:
+            who += f" [{name}]"
+        why = item.get("error") or item.get("reason") or item.get("stop_reason")
+        named.append(f"{who}: {word}" + (f" ({str(why)[:200]})" if why else ""))
+    if not named:
+        return None
+    rest = len(named) - NAMED
+    return (
+        "not completed: "
+        + "; ".join(named[:NAMED])
+        + (f"; and {rest} more" if rest > 0 else "")
+    )
+
+
 __all__ = [
     "NAMED",
     "dataset_import_view",
+    "delegate_note",
     "fetch_many_view",
     "files_note",
     "read_note",

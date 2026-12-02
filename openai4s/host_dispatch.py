@@ -1128,11 +1128,34 @@ def _delegate_step_projection(result: Any, ok: bool) -> tuple[dict, str, str]:
         summary = (
             f"{len(result)} children: {breakdown}"[:200] if result else "0 children"
         )
-        return ({"children": children, "raw": _short(safe, 2000)}, summary, worst)
+        # R1-REV-13: which children did not complete, and why, first.
+        from openai4s.host.step_evidence import delegate_note
+
+        note = delegate_note(
+            list(projected),
+            [_delegate_result_status(item) for item in result],
+            [_delegate_result_word(item) for item in result],
+        )
+        return (
+            {
+                **({"note": note} if note else {}),
+                "children": children,
+                "raw": _short(safe, 2000),
+            },
+            summary,
+            worst,
+        )
     if isinstance(result, dict):
+        from openai4s.host.step_evidence import delegate_note
+
         view = _delegate_child_view(safe if isinstance(safe, dict) else result)
         view["raw"] = _short(safe, 2000)
-        return (view, _delegate_result_word(result), _delegate_result_status(result))
+        status = _delegate_result_status(result)
+        word = _delegate_result_word(result)
+        note = delegate_note([safe if isinstance(safe, dict) else {}], [status], [word])
+        if note:
+            view = {"note": note, **view}
+        return (view, word, status)
     return ({"raw": _short(safe, 2000)}, "malformed result", "error")
 
 

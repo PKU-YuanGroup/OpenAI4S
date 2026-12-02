@@ -421,3 +421,38 @@ def test_a_capped_file_listing_says_how_many_there_were():
     }
     step = _reviewed("glob", {"pattern": "**/*.fastq.gz"}, result)
     assert not _missing(step, "1000", "5234", "truncated", where=RETURNED)
+
+
+# --- R1-REV-13: delegate -------------------------------------------------------
+def _child(index: int, failed: bool) -> dict:
+    child = {
+        "name": f"scout-{index}",
+        "title": f"Check cohort {index}: " + LONG_TITLE[:120],
+        "role": "scout",
+        "child_id": f"c-{index:04d}",
+        "frame_id": f"f-{index:012d}",
+        "task_status": "failed" if failed else "completed",
+        "turns": 7,
+        "max_turns": 20,
+        "output": PARAGRAPH * 6,
+        "limitations": [PARAGRAPH] * 4,
+        "artifacts": [f"results/cohort_{index}/table_{j}.csv" for j in range(20)],
+    }
+    if failed:
+        child["error"] = "kernel died: MemoryError while loading 38 GB matrix"
+    return child
+
+
+def test_a_fan_out_with_one_failed_child_says_which_and_why():
+    result = [_child(i, failed=(i == 9)) for i in range(12)]
+    step = _reviewed(
+        "delegate", {"tasks": [{"task": f"cohort {i}"} for i in range(12)]}, result
+    )
+    assert not _missing(
+        step, "12 children", "1 failed", "scout-9", "MemoryError", where=RETURNED
+    )
+
+
+def test_one_failed_child_says_why():
+    step = _reviewed("delegate", {"task": "cohort 9"}, _child(9, failed=True))
+    assert not _missing(step, "failed", "MemoryError", where=RETURNED)
