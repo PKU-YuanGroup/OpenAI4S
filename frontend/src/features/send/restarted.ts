@@ -13,6 +13,13 @@
  * daemon's English on a Chinese page in an error block. These say what
  * happened in the page's language, from `reason` alone: the check did not
  * finish and nothing was verified; the question was not answered.
+ *
+ * R1-UIA-13: a question the user's Stop ended (R1-RUN-7: `cancelled`,
+ * `reason: "turn_stopped"`, no answers) is settled the same way: "Not
+ * answered: the turn was stopped", each question "Not answered", in the
+ * page's language. Its card read the session's English summary on a Chinese
+ * page with the stored sentence in an error block. Neutral (Stop's icon),
+ * not amber: nothing went wrong, the person stopped the turn.
  */
 
 import { copyLookup, type CopyTable } from "../../i18n/copy";
@@ -27,6 +34,8 @@ const COPY: CopyTable = {
     "restart.question.meta": "Not answered — the app restarted",
     "restart.question.body": "The app restarted before this question was answered; the turn ended without an answer.",
     "restart.question.row": "Not answered",
+    "restart.stopped.meta": "Not answered: the turn was stopped",
+    "restart.stopped.body": "The turn was stopped before this question was answered; nobody chose an answer.",
   },
   zh: {
     "restart.review.meta": "未完成：应用已重启",
@@ -34,6 +43,8 @@ const COPY: CopyTable = {
     "restart.question.meta": "未回答——应用已重启",
     "restart.question.body": "应用在这个问题得到回答之前重启了；本轮没有得到回答就结束了。",
     "restart.question.row": "未回答",
+    "restart.stopped.meta": "未回答：本轮已停止",
+    "restart.stopped.body": "这个问题得到回答之前，本轮已被停止；没有人选择答案。",
   },
 };
 
@@ -45,10 +56,14 @@ function rec(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-/** Which card a restart settled, or null for any other step. */
-export function restartedStep(step: StepLike): "review" | "question" | null {
+export type SettledKind = "review" | "question" | "stopped";
+
+/** Which card a restart (or a Stop, for a question) settled, or null for any other step. */
+export function restartedStep(step: StepLike): SettledKind | null {
   if (step.status === "running") return null;
   const out = rec(step.output);
+  const answered = Array.isArray(out.answers) && out.answers.length > 0;
+  if (step.kind === "question" && out.reason === "turn_stopped" && !answered) return "stopped";
   if (out.reason !== "daemon_restart") return null;
   if (step.kind === "review" && out.verdict === "unavailable") return "review";
   if (step.kind === "question" && !Array.isArray(out.answers)) return "question";
@@ -56,15 +71,15 @@ export function restartedStep(step: StepLike): "review" | "question" | null {
 }
 
 /** The card head's status words. */
-export function restartedMeta(kind: "review" | "question"): string {
+export function restartedMeta(kind: SettledKind): string {
   return restartT(`restart.${kind}.meta`);
 }
 
 /** The card body: what happened and, for a question, what it asked. */
-export function restartedBody(step: StepLike, kind: "review" | "question"): HTMLElement {
+export function restartedBody(step: StepLike, kind: SettledKind): HTMLElement {
   if (kind === "review") return el("div", "review-detail", restartT("restart.review.body"));
   const box = el("div", "q-step");
-  box.appendChild(el("div", "s-note", restartT("restart.question.body")));
+  box.appendChild(el("div", "s-note", restartT(`restart.${kind}.body`)));
   const questions = readQuestions(rec(step.input).questions);
   if (questions.length) {
     const list = el("div", "q-answers");

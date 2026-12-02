@@ -974,9 +974,11 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   // there) is amber, not the red of a failed turn: the sub-agent carried on,
   // and its delegation card says how it ended.
   const childSlip = status === "error" && !blocked && !declined && card.classList.contains("step-child");
+  // R1-UIA-13: a question the person's Stop ended is neither amber nor red.
+  const stopped = restarted === "stopped";
   card.classList.toggle("running", status === "running");
   card.classList.toggle("err", status === "error" && !blocked && !declined && !childSlip && !restarted);
-  card.classList.toggle("warn", status === "warning" || blocked || childSlip || !!restarted);
+  card.classList.toggle("warn", status === "warning" || blocked || childSlip || (!!restarted && !stopped));
   card.classList.toggle("declined", !!declined);
   if (status === "running") {
     ic.innerHTML = icon("loader", 14, "spin");
@@ -985,7 +987,9 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
       blocked
         ? "lock"
         : restarted
-          ? "alert-triangle"
+          ? stopped
+            ? "stop"
+            : "alert-triangle"
           : declined
             ? declined.kind === "stopped"
               ? "stop"
