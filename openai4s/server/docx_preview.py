@@ -69,6 +69,7 @@ MAX_COLUMN_SPAN = 64
 
 _CHUNK = 64 * 1024
 _ZIP_MAGIC = b"PK\x03\x04"
+_CENTRAL_ENTRY = b"PK\x01\x02"
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _FORBIDDEN_XML = re.compile(rb"<!(?:DOCTYPE|ENTITY)")
 _XML_ENCODING = re.compile(
@@ -138,6 +139,7 @@ _RUN_FLAGS = frozenset({"b", "i", "u", "strike", "dstrike"})
 _CJK = "぀-ヿ㐀-䶿一-鿿豈-﫿가-힯" "\U00020000-\U0002fa1f"
 _WORDS = re.compile(rf"[{_CJK}]|[^\s{_CJK}]+")
 _HAS_WORD = re.compile(r"\w")
+_NON_SPACE = re.compile(r"\S+")
 
 #: Text the preview itself writes into the document, in both UI languages:
 #: the HTML is built once per version and read by either.
@@ -211,9 +213,25 @@ def _small_int(value: str | None, default: int, low: int, high: int) -> int:
 
 
 def count_words(text: str) -> int:
-    """Words as Word counts them: CJK characters one each, other runs by spaces."""
+    """Words as Word counts them: CJK characters one each, other runs by spaces.
 
-    return sum(1 for token in _WORDS.findall(text) if _HAS_WORD.search(token))
+    R1-ART-3: matched one at a time, never collected into a list -- one
+    paragraph of a 66 KB file can hold millions of words."""
+
+    return sum(1 for token in _WORDS.finditer(text) if _HAS_WORD.search(token.group()))
+
+
+def _squeezed_head(text: str, size: int) -> str:
+    """``" ".join(text.split())[:size]``, reading only the words it keeps."""
+
+    words: list[str] = []
+    length = 0
+    for match in _NON_SPACE.finditer(text):
+        words.append(match.group())
+        length += len(words[-1]) + 1
+        if length > size:
+            break
+    return " ".join(words)[:size]
 
 
 def _image_type(data: bytes) -> str | None:
@@ -902,7 +920,7 @@ class _Document(_Target):
             return
         self.paragraphs += 1
         if self._excerpt_chars < EXCERPT_CHARS and text.strip():
-            piece = " ".join(text.split())[: EXCERPT_CHARS - self._excerpt_chars]
+            piece = _squeezed_head(text, EXCERPT_CHARS - self._excerpt_chars)
             self.excerpt.append(piece)
             self._excerpt_chars += len(piece) + 1
         content = "".join(para.parts)
@@ -1020,6 +1038,27 @@ def _document_html(title: str, body: str, truncated: bool) -> str:
     )
 
 
+def _central_entries(handle: Any) -> int:
+    """An upper bound on the zip's central directory entries, before parsing.
+
+    R1-ART-4: ``zipfile.ZipFile`` builds one ``ZipInfo`` per entry before
+    ``MAX_MEMBERS`` can be checked, and an entry is 47 bytes: a file under
+    the size cap listed 1.4 million (550 MB, 2 s). Every entry starts with
+    the uncompressed signature counted here, so the count bounds them.
+    """
+
+    handle.seek(0)
+    count = 0
+    tail = b""
+    while True:
+        chunk = handle.read(1 << 20)
+        if not chunk:
+            return count
+        window = tail + chunk
+        count += window.count(_CENTRAL_ENTRY)
+        tail = window[-(len(_CENTRAL_ENTRY) - 1) :]
+
+
 def convert_docx(
     path: Path | str, *, filename: str = "", include_html: bool = True
 ) -> dict[str, Any]:
@@ -1042,6 +1081,8 @@ def convert_docx(
             )
         if not magic.startswith(_ZIP_MAGIC):
             raise _invalid("the file is not a readable .docx (zip) archive")
+        if _central_entries(handle) > MAX_MEMBERS:
+            raise _too_large("the zip archive has too many members to inspect")
         handle.seek(0)
         try:
             archive = zipfile.ZipFile(handle)

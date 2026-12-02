@@ -2185,12 +2185,13 @@ class ArtifactManager:
         removed whatever happens; a symlink, a non-regular file, an oversized
         one or bytes that are not a PNG are ignored."""
 
-        staged = Path(
-            workspace, *PAGE_PREVIEW_STAGING, page_preview_staged_name(relative)
-        )
+        staged = page_preview_staged_name(relative)
+        folder = _staging_folder(workspace, PAGE_PREVIEW_STAGING)
+        if folder is None:
+            return None
         try:
             try:
-                info = os.lstat(staged)
+                info = os.stat(staged, dir_fd=folder, follow_symlinks=False)
             except OSError:
                 return None
             if not stat.S_ISREG(info.st_mode) or not (
@@ -2204,7 +2205,7 @@ class ArtifactManager:
                 return None
             if not target.exists():
                 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                descriptor = os.open(staged, flags)
+                descriptor = os.open(staged, flags, dir_fd=folder)
                 with os.fdopen(descriptor, "rb") as handle:
                     data = handle.read(_PAGE_PREVIEW_MAX_BYTES + 1)
                 if len(data) > _PAGE_PREVIEW_MAX_BYTES or not data.startswith(
@@ -2222,10 +2223,7 @@ class ArtifactManager:
             record_diagnostic(error, surface="artifacts:page_preview")
             return None
         finally:
-            try:
-                staged.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _consume_staged(folder, staged)
 
     def page_preview_file(self, meta: Mapping[str, Any] | None) -> Path | None:
         """H-90: the version's page preview as a regular file in trusted storage."""
@@ -2251,10 +2249,13 @@ class ArtifactManager:
         file, an oversized one or bytes that are not a PDF are ignored.
         """
 
-        staged = Path(workspace, *VECTOR_TWIN_STAGING, vector_twin_staged_name(figure))
+        staged = vector_twin_staged_name(figure)
+        folder = _staging_folder(workspace, VECTOR_TWIN_STAGING)
+        if folder is None:
+            return None
         try:
             try:
-                info = os.lstat(staged)
+                info = os.stat(staged, dir_fd=folder, follow_symlinks=False)
             except OSError:
                 return None
             if not stat.S_ISREG(info.st_mode) or not (
@@ -2266,7 +2267,7 @@ class ArtifactManager:
                 return None
             if not target.exists():
                 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                descriptor = os.open(staged, flags)
+                descriptor = os.open(staged, flags, dir_fd=folder)
                 with os.fdopen(descriptor, "rb") as handle:
                     data = handle.read(_VECTOR_TWIN_MAX_BYTES + 1)
                 if len(data) > _VECTOR_TWIN_MAX_BYTES or not data.startswith(b"%PDF-"):
@@ -2282,10 +2283,7 @@ class ArtifactManager:
             record_diagnostic(error, surface="artifacts:vector_twin")
             return None
         finally:
-            try:
-                staged.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _consume_staged(folder, staged)
 
     def vector_twin_file(self, meta: Mapping[str, Any] | None) -> Path | None:
         """The version's vector twin as a regular file in trusted storage."""
@@ -5133,6 +5131,46 @@ _VECTOR_TWIN_MAX_BYTES = 32 * 1024 * 1024
 #: A figure with more plotted points than this keeps only its PNG: a vector
 #: copy of a dense scatter is slower to write and larger than the raster.
 _VECTOR_TWIN_MAX_POINTS = 200_000
+
+
+def _staging_folder(workspace: Path, parts: tuple[str, ...]) -> int | None:
+    """A descriptor for the staging folder ``workspace/<parts>``, or None.
+
+    R1-ART-1: the kernel owns the workspace and can replace ``.openai4s`` or a
+    staging folder with a link to anywhere. The daemon is not sandboxed, so
+    every step below the workspace is opened without following a link, and
+    the staged file is then read and removed relative to that descriptor:
+    a link only ever names something inside the folder actually opened.
+    """
+
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        descriptor = os.open(workspace, flags)
+    except OSError:
+        return None
+    for part in parts:
+        try:
+            child: int | None = os.open(
+                part, flags | getattr(os, "O_NOFOLLOW", 0), dir_fd=descriptor
+            )
+        except OSError:
+            child = None
+        os.close(descriptor)
+        if child is None:
+            return None
+        descriptor = child
+    return descriptor
+
+
+def _consume_staged(folder: int, name: str) -> None:
+    """Remove the staged entry ``name`` of ``folder`` and close ``folder``."""
+
+    try:
+        os.unlink(name, dir_fd=folder)
+    except OSError:
+        pass
+    finally:
+        os.close(folder)
 
 
 def vector_twin_staged_name(relative: str) -> str:

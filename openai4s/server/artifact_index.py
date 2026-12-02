@@ -144,7 +144,9 @@ def session_file_rows(
             try:
                 live = Path(str(path)).resolve()
                 exists = not live.is_relative_to(root) or live.is_file()
-            except OSError:
+            except (OSError, RuntimeError):
+                # R1-ART-5: Python before 3.13 raises RuntimeError for a link
+                # loop the agent left at the file's path.
                 exists = True
         listed = {
             **row,
@@ -163,6 +165,8 @@ def session_file_rows(
                 row.get("content_type"),
                 path=head_version.get("snapshot_path") or head_version.get("path"),
                 size_bytes=size if isinstance(size, int) else None,
+                # R1-ART-7: reuse the verdict for these bytes, not re-read them.
+                checksum=head_version.get("checksum"),
             )
             # H-90: the card shows the PDF's first page when one was kept.
             if name.lower().endswith(".pdf") and has_page_preview(head_version):
