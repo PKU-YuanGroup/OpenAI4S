@@ -100,7 +100,7 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`text-encoding.ts`](text-encoding.ts) | UP-4 所有有界文本读取共用的解码：UTF-16 BOM 判定 UTF-16，合法 UTF-8 即 UTF-8（去 BOM），合法 GB18030 且读起来是中文文本才判为 GB18030，否则仍按 UTF-8 加替换字符；只读前缀时丢弃截断处的半个字符。与 `openai4s/server/text_decoding.py` 相同。 |
 | [`text-encoding.test.ts`](text-encoding.test.ts) | UTF-8 及其 BOM 不变、识别 GBK、UTF-16 LE/BE BOM、二进制与 Windows-1252 不会被当成中文、面向用户的编码名称。 |
 | [`thumbs.r1.test.ts`](thumbs.r1.test.ts) | R1-UIB-3：Markdown 卡不渲染任何图片和链接，即使是从摘录里去掉一张图片后拼出来的另一张；数学公式照常渲染。R1-UIB-8：读不出形状的数据卡（不是表格的 JSON 值、读取失败）按页面语言标注（“数据”）。 |
-| [`thumbs.h91.test.ts`](thumbs.h91.test.ts) | H-91：Markdown 卡渲染开头几段（不含图片），HTML 卡显示页面标题和可见正文，绝不显示标记或脚本。 |
+| [`thumbs.h91.test.ts`](thumbs.h91.test.ts) | H-91：Markdown 卡渲染开头几段（不含图片），HTML 卡显示页面标题和可见正文，绝不显示标记或脚本。R1-UIB-9：卡里的图片改为绝对地址的 Markdown 图片和一个原始 `<img>` 标签，“图片什么都不留下”（元素、转义后的标签、地址）的断言在去掉摘录的图片过滤后就会失败；相对地址的图片在任何模式下都不会渲染成图片。 |
 | [`thumbs.h92.test.ts`](thumbs.h92.test.ts) | H-92：表格卡按回答卡片的推断给每列标类型（数值、日期、是/否、文本），前缀只看完整的行，数值列不再显示文本的“T”。 |
 | [`thumbs.test.ts`](thumbs.test.ts) | 每个产物版本只读一次；错误页和失败的读取不缓存；LRU 上限。 |
 | [`thumbs.h90.test.ts`](thumbs.h90.test.ts) | H-90：PDF 卡读取该版本的首页预览，或显示它旁边同名的图片；都没有时保留图标且不读取任何东西；同名图片必须路径完全相同且在同一会话。 |
