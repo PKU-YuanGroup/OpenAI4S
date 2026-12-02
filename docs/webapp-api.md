@@ -113,6 +113,8 @@ from REST reopen, and the old claim cannot remain beside its correction.
 
 `GET /frames/{id}/messages` (G-103) labels a user row that handed review findings back to the agent with `review_followup: {review_step_id, findings}`, also carried by its live `user_message` event; `GET|PATCH /frames/{id}/review-settings` reports and switches `review_followup` (default on), and a review step's `output.resolution` is `{status: in_progress|fixed|not_reproduced|unresolved, items: [{finding, outcome, note}], turn_status}` once its findings were handed back.
 
+`GET|PATCH /frames/{id}/review-settings` (H-59) also carries the session's own switches from its options menu: `memory_enabled` (this session's memory switch, default on; off means no saved memory in its prompt or `memory_search`, nothing captured from it, and `memory_update` / `memory_forget` / `host.remember` refuse with "memory is turned off for this session"), `memory_global` (read-only: whether Settings -> Memory has memory on at all) and `specialists: [{name, description, source, enabled}]` (built-in, `source: "bundled"`, and custom, as this session sees them). PATCH `{"specialists": {name: bool}}` writes a session-scope switch that wins over the project and global ones for this session only; a name no specialist has is `404 unknown_specialist` and nothing in the request is applied.
+
 `GET /frames/{id}/messages` may include an optional `review_status` object
 (`status`, `unverified`, `user_truth`) reconstructed from message metadata,
 plus `turn_id` and `execution_id` for a gated row. Refreshing cannot promote a

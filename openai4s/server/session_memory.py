@@ -60,10 +60,18 @@ def session_query(store: Any, root_frame_id: str | None, fallback: str = "") -> 
     return str(fallback or "").strip()[:MAX_QUERY_CHARS]
 
 
-def build(store: Any, project_id: str | None, query: str = "") -> MemorySection:
-    """The memory section for a session in ``project_id`` about ``query``."""
+def build(
+    store: Any,
+    project_id: str | None,
+    query: str = "",
+    root_frame_id: str | None = None,
+) -> MemorySection:
+    """The memory section for a session in ``project_id`` about ``query``.
 
-    if not memory_prefs.memory_enabled(store):
+    H-59: empty for a session whose own memory switch is off.
+    """
+
+    if not memory_prefs.memory_enabled(store, root_frame_id):
         return MemorySection()
     from openai4s.host.memory import PROMPT_GUIDANCE
 
@@ -151,7 +159,12 @@ def refresh(st: Any, store: Any) -> bool:
     query = str(getattr(st, "memory_query", "") or "") or session_query(
         store, getattr(st, "root_frame_id", None)
     )
-    section = build(store, getattr(st, "project_id", None), query)
+    section = build(
+        store,
+        getattr(st, "project_id", None),
+        query,
+        getattr(st, "root_frame_id", None),
+    )
     record(st, section)
     return place(st, section)
 

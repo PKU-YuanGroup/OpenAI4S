@@ -881,9 +881,16 @@ def test_review_settings_route_inherits_then_persists_frame_overrides(tmp_path):
     handler._query = lambda: {}
     handler._body = lambda: {}
     handler._json = lambda obj, code=200: replies.append((code, obj))
+    session_keys = ("memory_enabled", "memory_global", "specialists")
+
+    def review_part(reply):
+        # H-59: the session's own memory and specialist switches ride along.
+        code, body = reply
+        assert set(session_keys) <= set(body)
+        return code, {k: v for k, v in body.items() if k not in session_keys}
 
     handler._api("GET", f"/frames/{fid}/review-settings")
-    assert replies[-1] == (
+    assert review_part(replies[-1]) == (
         200,
         {
             "auto_review": True,
@@ -901,7 +908,7 @@ def test_review_settings_route_inherits_then_persists_frame_overrides(tmp_path):
         "delegation_enabled": False,
     }
     handler._api("PATCH", f"/frames/{fid}/review-settings")
-    assert replies[-1] == (
+    assert review_part(replies[-1]) == (
         200,
         {
             "auto_review": False,

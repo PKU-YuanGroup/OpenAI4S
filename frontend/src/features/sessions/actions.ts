@@ -7,6 +7,7 @@ import { autoModeMenuItem, beginAutoModeStatusRead } from "../automode";
 import { environmentMenuItem } from "../notebook/envmenu";
 import { openCustomize } from "../customize";
 import { nestedEditor, type SkillSeed } from "../customize/state";
+import { specialistDescription, specialistName } from "../customize/copy";
 import { artifacts } from "../../stores/artifacts";
 import { defaultModelName, models } from "../../stores/customize";
 import { _openGen, _titleName, currentId, folders, project, sessions } from "../../stores/session";
@@ -274,6 +275,9 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
     reviewer_model?: string;
     delegation_enabled?: boolean;
     review_followup?: boolean;
+    memory_enabled?: boolean;
+    memory_global?: boolean;
+    specialists?: SessionSpecialist[];
   } = {
     auto_review: false,
     reviewer_model: "",
@@ -289,8 +293,9 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
   // branch reopen. Its Auto Mode read belongs to the previous opening too.
   if (currentId.value !== frameId || _openGen.value !== openGen) return;
   const checked = (on: boolean) => (on ? "✓  " : "");
-  // Four groups under their own headings. The menu ran modes, review switches,
-  // Settings shortcuts and a read-only status block together as one list.
+  // Three groups under their own headings, then one way to Settings. The menu
+  // ran modes, review switches, Settings shortcuts and a read-only status
+  // block together as one list.
   const heading = (key: Parameters<typeof optionsMenuCopy>[0]): MenuItem => {
     const node = el("div", "ctx-heading", optionsMenuCopy(key));
     node.setAttribute("role", "presentation");
@@ -386,26 +391,22 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
       icon: "terminal",
       onClick: runtime.onClick,
     },
-    { sep: true },
-    heading("groupSettings"),
+    // H-59: Memory, Specialist and Compute act on this session, one line
+    // each. They opened Settings, where a switch changed every session.
+    sessionMemoryItem(review),
     {
-      label: t("composer.option.memory"),
-      desc: optionsMenuCopy("memoryDesc"),
-      icon: "book",
-      onClick: () => callLane("openCust", "memory"),
-    },
-    {
-      label: t("composer.option.specialist"),
-      desc: optionsMenuCopy("specialistDesc"),
+      label: t("composer.option.specialist") + specialistCount(review.specialists),
       icon: "users",
-      onClick: () => callLane("openCust", "specialists"),
+      onClick: () => sessionSpecialistsMenu(anchor, frameId, review.specialists || []),
     },
     {
       label: t("composer.option.compute"),
-      desc: optionsMenuCopy("computeDesc"),
-      icon: "sliders",
-      onClick: () => callLane("openCust", "compute"),
+      icon: "server",
+      onClick: () => openRunLocationDialog(frameId),
     },
+    { sep: true },
+    // The one way from this menu to the Settings page.
+    { label: optionsMenuCopy("groupSettings"), icon: "settings", onClick: () => void openCustomize() },
     // Read-only, and separate from the Auto review row above: that row is the
     // old post-completion Reviewer switch and still talks only to
     // review-settings; this block is availability, saved selection and run.
@@ -413,6 +414,64 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
     { sep: true },
     autoModeMenuItem(),
   ]);
+}
+
+/** One specialist as this session sees it (`/frames/{id}/review-settings`). */
+type SessionSpecialist = { name: string; description?: string; source?: string; enabled?: boolean };
+
+function specialistCount(rows: SessionSpecialist[] | undefined): string {
+  if (!rows?.length) return "";
+  return ` · ${rows.filter((row) => row.enabled !== false).length}/${rows.length}`;
+}
+
+/** H-59: this session's memory switch; Settings' own switch wins when it is off. */
+function sessionMemoryItem(review: { memory_enabled?: boolean; memory_global?: boolean }): MenuItem {
+  const label = t("composer.option.memory");
+  if (review.memory_global === false) {
+    return {
+      label: `${label} · ${optionsMenuCopy("memoryOffInSettings")}`,
+      icon: "book",
+      onClick: () => void openCustomize("memory"),
+    };
+  }
+  const on = review.memory_enabled !== false;
+  return {
+    label: (on ? "✓  " : "") + label,
+    icon: "book",
+    onClick: () => void patchSessionOption({ memory_enabled: !on }, label + " · " + composerCopy(!on ? "on" : "off")),
+  };
+}
+
+async function patchSessionOption(body: Record<string, unknown>, done: string): Promise<void> {
+  try {
+    await api(`/frames/${currentId.value}/review-settings`, { method: "PATCH", body: JSON.stringify(body) });
+    hint(done);
+  } catch (e) {
+    hint((e as Error).message, true);
+  }
+}
+
+/** H-59: which specialists this session may hand work to, one ✓ each. */
+function sessionSpecialistsMenu(anchor: Element, frameId: string, rows: SessionSpecialist[]): void {
+  if (currentId.value !== frameId) return;
+  if (!rows.length) {
+    hint(optionsMenuCopy("noSpecialists"));
+    return;
+  }
+  openMenu(
+    anchor,
+    rows.map((row) => {
+      const on = row.enabled !== false;
+      const name = specialistName(row);
+      return {
+        label: (on ? "✓  " : "") + name,
+        desc: specialistDescription(row) || undefined,
+        icon: "users",
+        onClick: () =>
+          void patchSessionOption({ specialists: { [row.name]: !on } }, name + " · " + composerCopy(!on ? "on" : "off")),
+      };
+    }),
+  );
 }
 
 function reviewerModelMenu(anchor: Element, current?: string): void {

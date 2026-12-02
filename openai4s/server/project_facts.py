@@ -65,9 +65,12 @@ def declared_facts(completion: Any) -> list[str] | None:
 class ProjectFactsWrapup:
     """One turn's project-facts step, held where the pipeline wrap-up holds."""
 
-    def __init__(self, *, store: Any, pipeline: Any) -> None:
+    def __init__(
+        self, *, store: Any, pipeline: Any, root_frame_id: str | None = None
+    ) -> None:
         self.store = store
         self.pipeline = pipeline
+        self.root_frame_id = root_frame_id
 
     def _holds(self, payload: Any, metadata: MutableMapping[str, Any]) -> bool:
         if metadata.get(NUDGED_KEY) or not isinstance(payload, Mapping):
@@ -79,7 +82,7 @@ class ProjectFactsWrapup:
             return False
         if declared_facts(payload) is not None:
             return False
-        if not memory_prefs.memory_enabled(self.store):
+        if not memory_prefs.memory_enabled(self.store, self.root_frame_id):
             return False
         return bool(self.pipeline.analysis_delivered())
 
@@ -113,7 +116,8 @@ def save(
     """
 
     facts = declared_facts(completion) or []
-    if not facts or not memory_prefs.memory_enabled(store):
+    # H-59: nor while this session's own memory switch is off.
+    if not facts or not memory_prefs.memory_enabled(store, root_frame_id):
         return []
     from openai4s.host import memory as memory_service
     from openai4s.server.memory_capture import acceptable

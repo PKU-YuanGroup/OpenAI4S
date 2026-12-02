@@ -150,6 +150,7 @@ from openai4s.server import (
     retrieval_source,
     sandbox_grants,
     session_memory,
+    session_options,
     session_pin_routes,
     side_question_routes,
     signin_codes,
@@ -6658,6 +6659,7 @@ class SessionRunner:
                 st.project_id,
                 st.memory_query
                 or session_memory.session_query(self.store, st.root_frame_id),
+                st.root_frame_id,
             )
             session_memory.record(st, section)
             st.memory_section = session_memory.suffix(section)
@@ -13783,7 +13785,7 @@ class SessionRunner:
                 tool_catalog=tool_catalog,
                 # H-46: and the project facts worth keeping, asked with it.
                 wrapup_check=project_facts.ProjectFactsWrapup(
-                    store=self.store, pipeline=wrapup
+                    store=self.store, pipeline=wrapup, root_frame_id=st.root_frame_id
                 ).check,
                 # H-9: a review follow-up does not silently re-run recorded Cells.
                 rerun_guard=(
@@ -19711,11 +19713,18 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             m = re.fullmatch(r"/frames/([^/]+)/review-settings", sub)
             if m and method in ("GET", "PUT", "PATCH"):
                 fid = m.group(1)
-                if not store.get_frame(fid):
+                frame = store.get_frame(fid)
+                if not frame:
                     self._json({"error": "frame not found"}, 404)
                     return
+                # H-59: this session's memory switch and specialists.
+                options_root = str(frame.get("root_frame_id") or fid)
+                options_project = frame.get("project_id") or "default"
                 if method in ("PUT", "PATCH"):
                     b = self._body()
+                    session_options.apply(
+                        store, options_root, options_project, b, _BUILTIN_AGENTS
+                    )
                     if "auto_review" in b:
                         store.set_setting(
                             f"review:auto:{fid}", "1" if b.get("auto_review") else "0"
@@ -19754,6 +19763,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         "inherits_auto_review": local_auto is None,
                         # G-103: review findings go back to the agent.
                         "review_followup": review_followup_enabled(store, fid),
+                        **session_options.read(
+                            store, options_root, options_project, _BUILTIN_AGENTS
+                        ),
                     }
                 )
                 return
