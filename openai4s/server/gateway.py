@@ -3396,6 +3396,10 @@ class SessionRunner:
                 else None
             ),
             team_mode=lambda: bool(getattr(self.cfg, "team_mode", False)),
+            # H-51: what it proposed reaches the session as `memory_proposed`.
+            broadcast=lambda root_frame_id, event: self.hub.broadcast(
+                root_frame_id, event
+            ),
         )
         self.cells = CellExecutionService(
             CellExecutionPorts(

@@ -697,6 +697,76 @@ class MemoryRepository:
             ).fetchone()
         return _row_dict(fresh)
 
+    def move(
+        self,
+        memory_id: str,
+        project_id: str | None,
+        *,
+        to_project_id: str | None = None,
+        block: str | None = None,
+    ) -> dict:
+        """H-47: file one memory under another scope, another category, or both.
+
+        One UPDATE, so a memory is never in two places and never in none.
+        The row keeps its id, text, status and evidence; ``updated_at``
+        moves, as an edit does. A dismissed row is not found -- it is hidden
+        everywhere else too. The target scope's limits are those of
+        :meth:`add`, checked inside the lock that writes.
+        """
+        scope = self._writable_scope(project_id)
+        target = scope if to_project_id is None else self._writable_scope(to_project_id)
+        new_block = str(block).strip() if block is not None else None
+        if new_block == "":
+            raise MemoryLimitError("memory block is empty", code="memory_empty")
+        now = self._clock_ms()
+        cutoff = now - RETENTION_MS
+        with self._lock:
+            row = self._connection.execute(
+                f"SELECT {_COLUMNS} FROM memories WHERE memory_id=? AND project_id=?",
+                (memory_id, scope),
+            ).fetchone()
+            if row is None or row["status"] == DISMISSED:
+                raise MemoryLimitError(
+                    f"no memory {memory_id!r} in scope {scope!r}",
+                    code="memory_not_found",
+                )
+            if target == scope and new_block in (None, row["block"]):
+                raise MemoryLimitError(
+                    "nothing to move: name another project_id, block, or both",
+                    code="memory_no_change",
+                )
+            if target != scope:
+                counts = self._connection.execute(
+                    "SELECT COUNT(*) total, "
+                    "  SUM(CASE WHEN COALESCE(updated_at, created_at) >= ? "
+                    "      THEN 1 ELSE 0 END) live "
+                    "FROM memories WHERE project_id=? AND status != ?",
+                    (cutoff, target, DISMISSED),
+                ).fetchone()
+                if int(counts["live"] or 0) >= MAX_MEMORIES_PER_SCOPE:
+                    raise MemoryLimitError(
+                        f"scope {target!r} already holds {counts['live']} live "
+                        f"memories (limit {MAX_MEMORIES_PER_SCOPE}); delete one first",
+                        code="memory_scope_full",
+                    )
+                if int(counts["total"] or 0) >= MAX_STORED_PER_SCOPE:
+                    raise MemoryLimitError(
+                        f"scope {target!r} stores {counts['total']} memories "
+                        f"(ceiling {MAX_STORED_PER_SCOPE}); delete the expired "
+                        "ones first",
+                        code="memory_scope_full_expired",
+                    )
+            self._connection.execute(
+                "UPDATE memories SET project_id=?, block=?, updated_at=? "
+                "WHERE memory_id=?",
+                (target, new_block or row["block"], now, memory_id),
+            )
+            self._connection.commit()
+            fresh = self._connection.execute(
+                f"SELECT {_COLUMNS} FROM memories WHERE memory_id=?", (memory_id,)
+            ).fetchone()
+        return _row_dict(fresh)
+
     def _writable_scope(self, project_id: str | None) -> str:
         scope = _scope(project_id)
         if scope == ALL_PROJECTS:

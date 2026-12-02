@@ -50,6 +50,14 @@ Limitations section of the answer) now go to the same call as "findings from
 the task", from which only project facts may come; a turn whose message says
 nothing durable, or a harness-composed one, is still asked about them.
 
+H-51: said where it happened. The capture ran silently after the turn and
+the person found 33 new memories in Settings later. When it proposes
+something, the session gets one ``memory_proposed`` event (``frame_id``,
+``memories``: the ``pending`` rows, each with its own ``project_id``); the
+workbench shows them under the answer with Keep and Dismiss, which call
+``POST /memory/{id}/confirm`` / ``dismiss`` with that scope. ``held`` rows
+are not put to the person yet (H-42), so they are not in it.
+
 Bounds, all of them enforced before the call is made:
 
 * memory on and the person's capture switch on (``memory_prefs``);
@@ -441,6 +449,7 @@ class MemoryAutoCapture:
         team_mode: Callable[[], bool] = lambda: False,
         thread_factory: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.time,
+        broadcast: Callable[[str, dict], None] | None = None,
     ) -> None:
         self._store = store
         self._chat_call = chat_call
@@ -448,6 +457,7 @@ class MemoryAutoCapture:
         self._team_mode = team_mode
         self._thread_factory = thread_factory
         self._clock = clock
+        self._broadcast = broadcast
 
     def _owner(self, store: Any, root_frame_id: str) -> str | None:
         if not self._team_mode():
@@ -483,15 +493,49 @@ class MemoryAutoCapture:
             try:
                 cfg = llm_cfg() if callable(llm_cfg) else llm_cfg
                 findings = turn_findings(completion, answer)
-                self.capture(
+                saved = self.capture(
                     root_frame_id, project_id, user_text, cfg, findings=findings
                 )
+                self.announce(root_frame_id, saved)
             except Exception:  # noqa: BLE001 - capture must never break a turn
                 return
 
         factory = self._thread_factory or threading.Thread
         thread = factory(target=target, name="memory-auto-capture", daemon=True)
         thread.start()
+
+    def announce(self, root_frame_id: str, saved: list[dict]) -> dict | None:
+        """H-51: tell the session what this capture put to the person.
+
+        Only ``pending`` rows: a ``held`` profile claim waits for another
+        session before anyone is asked (H-42). Each row keeps its own
+        ``project_id`` -- the scope its Keep and Dismiss must name. Nothing
+        is sent when nothing was proposed. The event sent, or ``None``.
+        """
+
+        rows = [
+            {
+                "memory_id": row.get("memory_id"),
+                "project_id": row.get("project_id"),
+                "block": row.get("block"),
+                "content": row.get("content"),
+                "status": PENDING,
+            }
+            for row in saved or []
+            if row.get("status") == PENDING and row.get("memory_id")
+        ]
+        if not rows or self._broadcast is None:
+            return None
+        event = {
+            "type": "memory_proposed",
+            "frame_id": root_frame_id,
+            "memories": rows,
+        }
+        try:
+            self._broadcast(root_frame_id, event)
+        except Exception:  # noqa: BLE001 - the notice must never undo the capture
+            return None
+        return event
 
     def capture(
         self,

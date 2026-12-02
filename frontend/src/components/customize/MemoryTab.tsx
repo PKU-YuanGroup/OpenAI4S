@@ -15,10 +15,27 @@ import {
   memoryPageT,
   memorySourceLabel,
 } from "../../features/customize/memory";
+import {
+  type MemoryRow,
+  type ReviewQueue,
+  decideMemories,
+  memoriesByCategory,
+  memoryDecisionText,
+  memoryGroupLabel,
+  memoryGroups,
+  memoryGroupsT,
+  memoryMoveBody,
+  memoryMoveCategories,
+  memoryMoveTargets,
+  moveMemory,
+  pickMemoryGroup,
+  reviewRows,
+  rowScope,
+} from "../../features/customize/memoryGroups";
 import { roleT, settingsReadOnly } from "../../features/customize/roles";
 import { useAlive } from "./use-timer-lease";
 import { useOptimisticToggle, useTabRead } from "./hooks";
-import { Empty, Hdr, IconGhost, Pill, Subhead, Toggle } from "./ui";
+import { type ActionNote, ActionStatus, Empty, Hdr, IconGhost, Pill, Subhead, Toggle } from "./ui";
 import "./memory-tab.css";
 
 /**
@@ -27,6 +44,11 @@ import "./memory-tab.css";
  */
 function ScopeName({ pid }: { pid: string }) {
   return <>{memScopeLabel(pid)}</>;
+}
+
+/** H-47: a group's name -- "About you" for the global tier, else the project's. */
+function GroupName({ id }: { id: string }) {
+  return <>{memoryGroupLabel(id)}</>;
 }
 
 function InjectedInto({ pid }: { pid: string }) {
@@ -54,6 +76,13 @@ export function MemoryTab() {
   const [query, setQuery] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearNote, setClearNote] = useState<string | null>(null);
+  // H-47: the group open on the right, the entry being moved, the review
+  // action in flight, and what the last one did.
+  const [review, setReview] = useState<ReviewQueue>({ pending: [], held: [] });
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [moving, setMoving] = useState<{ id: string; to: string; block: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [reviewNote, setReviewNote] = useState<ActionNote>(null);
   const autoSwitch = useOptimisticToggle(auto ? auto.switch === true : null, (on) =>
     api("/memory/auto", { method: "PUT", body: JSON.stringify({ enabled: on }) }),
   );
@@ -70,16 +99,22 @@ export function MemoryTab() {
   useTabRead(
     "memory",
     async (current) => {
-      const [m, mem, cat, context, autoState] = await Promise.all([
+      const [m, mem, cat, context, autoState, queue] = await Promise.all([
         api("/memory/enabled"),
         api("/memory?project_id=all").catch(() => ({ memories: [] })),
         api("/memory/categories?project_id=all").catch(() => ({ categories: [] })),
         api(`/memory/context?project_id=${encodeURIComponent(active)}`).catch(() => null),
         api("/memory/auto").catch(() => null),
+        // H-47: what capture proposed, in every scope, as the list is read.
+        api("/memory/pending?project_id=all").catch(() => ({ pending: [], held: [] })),
       ]);
       if (!current()) return;
       setEnabled(!!m.enabled);
       setAuto(autoState);
+      setReview({
+        pending: asList(queue && queue.pending) as MemoryRow[],
+        held: asList(queue && queue.held) as MemoryRow[],
+      });
       setMemories(asList(mem.memories) as Record<string, unknown>[]);
       setCats(asList(cat.categories) as Record<string, unknown>[]);
       setCtx(context);
@@ -91,12 +126,173 @@ export function MemoryTab() {
 
   if (err) return <div>{err}</div>;
 
-  const groups: Record<string, Record<string, unknown>[]> = {};
+  // H-47: "About you" and one group per project; the search sets the counts.
   const shown = filterMemories(memories, query);
-  shown.forEach((x) => {
-    const b = asString(x.block, "general");
-    (groups[b] = groups[b] || []).push(x);
-  });
+  const current = active === "global" ? null : active;
+  const groups = memoryGroups(memories, review, current, shown);
+  const gid = pickMemoryGroup(groups, chosen, current);
+  const savedHere = shown.filter((x) => rowScope(x) === gid);
+  const pendingHere = review.pending.filter((x) => rowScope(x) === gid);
+  const reviewHere = [...pendingHere, ...review.held.filter((x) => rowScope(x) === gid)];
+
+  const decide = async (rows: MemoryRow[], verb: "confirm" | "dismiss", key: string) => {
+    if (busy) return;
+    setBusy(key);
+    setChosen(gid); // the page stays on this group when its queue empties
+    setReviewNote(null);
+    try {
+      const result = await decideMemories(api, rows, verb, apiErrorText);
+      if (!alive()) return;
+      setReviewNote({ text: memoryDecisionText(verb, result), err: result.failed.length > 0 });
+      refreshCustTab("memory");
+    } finally {
+      if (alive()) setBusy(null);
+    }
+  };
+
+  const move = async (x: MemoryRow) => {
+    if (!moving || busy) return;
+    const body = memoryMoveBody(x, moving.to, moving.block);
+    if (!body) {
+      setMoving(null);
+      return;
+    }
+    setBusy(asString(x.memory_id));
+    setChosen(gid);
+    try {
+      await moveMemory(api, x, body);
+      if (!alive()) return;
+      setMoving(null);
+      hint(memoryGroupsT("memory.move.done", memoryGroupLabel(moving.to), memoryBlockLabel(moving.block)));
+      refreshCustTab("memory");
+    } catch (e) {
+      hint(apiErrorText(e), true);
+    } finally {
+      if (alive()) setBusy(null);
+    }
+  };
+
+  const savedRow = (x: MemoryRow) => {
+    const id = asString(x.memory_id);
+    const here = moving && moving.id === id ? moving : null;
+    return (
+      <div class="cust-row mem-row" key={id}>
+        <div class="info">
+          <div class="ds">{asString(x.content)}</div>
+          <div class="ds">
+            {memorySourceLabel(x.source) ? <Pill>{memorySourceLabel(x.source)}</Pill> : null}
+            {x.updated_at ? <Pill>{t("cust.memory.edited")}</Pill> : null}
+          </div>
+          {here ? (
+            <div class="mem-move" data-memory-move="">
+              <select
+                class="cust-input"
+                aria-label={memoryGroupsT("memory.move.to")}
+                title={memoryGroupsT("memory.move.to")}
+                value={here.to}
+                onChange={(e) => setMoving({ ...here, to: (e.target as HTMLSelectElement).value })}
+              >
+                {memoryMoveTargets(rowScope(x), readOnly).map((pid) => (
+                  <option value={pid} key={pid}>
+                    <GroupName id={pid} />
+                  </option>
+                ))}
+              </select>
+              <select
+                class="cust-input"
+                aria-label={memoryGroupsT("memory.move.category")}
+                title={memoryGroupsT("memory.move.category")}
+                value={here.block}
+                onChange={(e) => setMoving({ ...here, block: (e.target as HTMLSelectElement).value })}
+              >
+                {memoryMoveCategories(asString(x.block, "general")).map((b) => (
+                  <option value={b} key={b}>
+                    {memoryBlockLabel(b)}
+                  </option>
+                ))}
+              </select>
+              <button type="button" class="solid-btn small" disabled={busy === id} onClick={() => void move(x)}>
+                {memoryGroupsT("memory.move.go")}
+              </button>
+              <button type="button" class="outline-btn small" onClick={() => setMoving(null)}>
+                {memoryGroupsT("memory.move.cancel")}
+              </button>
+            </div>
+          ) : null}
+        </div>
+        <div class="mem-row-acts">
+          <IconGhost
+            name="pencil"
+            title={t("common.edit")}
+            size={14}
+            onClick={async () => {
+              const next = await askText(t("cust.memory.editPrompt"), asString(x.content));
+              if (next === null) return;
+              const value = String(next).trim();
+              if (!value || value === asString(x.content)) return;
+              try {
+                await api(
+                  `/memory/${x.memory_id}?project_id=${encodeURIComponent(asString(x.project_id, "global"))}`,
+                  { method: "PATCH", body: JSON.stringify({ content: value }) },
+                );
+                refreshCustTab("memory");
+              } catch (e) {
+                hint(apiErrorText(e), true);
+              }
+            }}
+          />
+          <IconGhost
+            name="folder"
+            title={memoryGroupsT("memory.move")}
+            size={14}
+            onClick={() =>
+              setMoving(here ? null : { id, to: rowScope(x), block: asString(x.block, "general") })
+            }
+          />
+          <IconGhost
+            name="trash-2"
+            title={t("common.delete")}
+            size={14}
+            onClick={async () => {
+              try {
+                await api(
+                  `/memory/${x.memory_id}?project_id=${encodeURIComponent(asString(x.project_id, "global"))}`,
+                  { method: "DELETE" },
+                );
+                refreshCustTab("memory");
+              } catch (e) {
+                hint(apiErrorText(e), true);
+              }
+            }}
+          />
+        </div>
+      </div>
+    );
+  };
+
+  const reviewRow = (x: MemoryRow) => {
+    const id = asString(x.memory_id);
+    const held = x.status === "held";
+    return (
+      <div class="cust-row mem-review-row" key={id} data-memory-status={held ? "held" : "pending"}>
+        <div class="info">
+          <div class="ds">{asString(x.content)}</div>
+          <div class="ds">
+            <Pill>{memoryBlockLabel(asString(x.block, "general"))}</Pill>
+            {held ? <Pill>{memoryGroupsT("memory.review.held")}</Pill> : null}
+          </div>
+        </div>
+        <div class="cust-actrow">
+          <button type="button" class="solid-btn small" disabled={!!busy} onClick={() => void decide([x], "confirm", id)}>
+            {memoryGroupsT("memory.review.keep")}
+          </button>
+          <button type="button" class="outline-btn small" disabled={!!busy} onClick={() => void decide([x], "dismiss", id)}>
+            {memoryGroupsT("memory.review.dismiss")}
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div>
@@ -299,64 +495,82 @@ export function MemoryTab() {
           ) : null}
         </div>
       ) : null}
-      {Object.keys(groups)
-        .sort()
-        .map((b) => (
-          <div key={b}>
-            <Subhead>{memoryBlockLabel(b)}</Subhead>
-            {(groups[b] || []).map((x) => (
-              <div class="cust-row" key={asString(x.memory_id)}>
-                <div class="info">
-                  <div class="ds">{asString(x.content)}</div>
-                  <div class="ds">
-                    <Pill>
-                      <ScopeName pid={asString(x.project_id)} />
-                    </Pill>
-                    {memorySourceLabel(x.source) ? <Pill>{memorySourceLabel(x.source)}</Pill> : null}
-                    {x.updated_at ? <Pill>{t("cust.memory.edited")}</Pill> : null}
-                  </div>
+      {memories.length || reviewRows(review).length ? (
+        <div class="mem-layout" data-memory-groups="">
+          <nav class="mem-groups" aria-label={memoryGroupsT("memory.groups.label")}>
+            {groups.map((g) => (
+              <button
+                type="button"
+                key={g.id}
+                class={"mem-group" + (g.id === gid ? " on" : "")}
+                aria-pressed={g.id === gid}
+                data-memory-group={g.id}
+                onClick={() => {
+                  setChosen(g.id);
+                  setMoving(null);
+                  setReviewNote(null);
+                }}
+              >
+                <span class="mem-group-name">
+                  <GroupName id={g.id} />
+                  {g.id === current ? (
+                    <span class="mem-group-tag">{memoryGroupsT("memory.group.current")}</span>
+                  ) : null}
+                </span>
+                <span class="mem-group-count">{g.saved}</span>
+                {g.review ? (
+                  <span class="mem-group-review">{memoryGroupsT("memory.group.review", g.review)}</span>
+                ) : null}
+              </button>
+            ))}
+          </nav>
+          <div class="mem-group-body">
+            {gid === "global" ? <div class="mem-group-hint">{memoryGroupsT("memory.group.globalHint")}</div> : null}
+            <ActionStatus note={reviewNote} />
+            {reviewHere.length ? (
+              <div class="mem-review" data-memory-review="">
+                <div class="mem-review-head">
+                  <div class="nm">{memoryGroupsT("memory.review.title", reviewHere.length)}</div>
+                  {pendingHere.length > 1 ? (
+                    <div class="cust-actrow">
+                      <button
+                        type="button"
+                        class="outline-btn small"
+                        disabled={!!busy}
+                        onClick={() => void decide(pendingHere, "confirm", "all")}
+                      >
+                        {memoryGroupsT("memory.review.keepAll", pendingHere.length)}
+                      </button>
+                      <button
+                        type="button"
+                        class="outline-btn small"
+                        disabled={!!busy}
+                        onClick={() => void decide(pendingHere, "dismiss", "all")}
+                      >
+                        {memoryGroupsT("memory.review.dismissAll", pendingHere.length)}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
-                <IconGhost
-                  name="pencil"
-                  title={t("common.edit")}
-                  size={14}
-                  onClick={async () => {
-                    const next = await askText(t("cust.memory.editPrompt"), asString(x.content));
-                    if (next === null) return;
-                    const value = String(next).trim();
-                    if (!value || value === asString(x.content)) return;
-                    try {
-                      await api(
-                        `/memory/${x.memory_id}?project_id=${encodeURIComponent(asString(x.project_id, "global"))}`,
-                        { method: "PATCH", body: JSON.stringify({ content: value }) },
-                      );
-                      refreshCustTab("memory");
-                    } catch (e) {
-                      hint(apiErrorText(e), true);
-                    }
-                  }}
-                />
-                <IconGhost
-                  name="trash-2"
-                  title={t("common.delete")}
-                  size={14}
-                  onClick={async () => {
-                    try {
-                      await api(
-                        `/memory/${x.memory_id}?project_id=${encodeURIComponent(asString(x.project_id, "global"))}`,
-                        { method: "DELETE" },
-                      );
-                      refreshCustTab("memory");
-                    } catch (e) {
-                      hint(apiErrorText(e), true);
-                    }
-                  }}
-                />
+                <div class="ds">{memoryGroupsT("memory.review.desc")}</div>
+                {reviewHere.map(reviewRow)}
+              </div>
+            ) : null}
+            {memoriesByCategory(savedHere).map(({ block: b, rows }) => (
+              <div key={b}>
+                <Subhead>{memoryBlockLabel(b) + " · " + rows.length}</Subhead>
+                {rows.map(savedRow)}
               </div>
             ))}
+            {!savedHere.length && !reviewHere.length ? (
+              <Empty>
+                {query.trim() ? memoryPageT("memory.searchNone", query.trim()) : memoryGroupsT("memory.group.empty")}
+              </Empty>
+            ) : null}
           </div>
-        ))}
-      {!memories.length ? <Empty>{t("cust.memory.empty")}</Empty> : null}
+        </div>
+      ) : null}
+      {!memories.length && !reviewRows(review).length ? <Empty>{t("cust.memory.empty")}</Empty> : null}
     </div>
   );
 }
