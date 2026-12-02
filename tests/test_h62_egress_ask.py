@@ -685,6 +685,9 @@ def test_a_real_seatbelt_kernel_that_dies_mid_hold_withdraws_its_card(world, sea
     with Kernel(cwd=str(seatbelt["workspace"]), dispatcher=dispatcher) as kernel:
         thread, out = _running(kernel, _FETCH_CELL)
         assert _wait(lambda: world["asks"].held() == 1, timeout=30)
+        # The connection is held before its card is raised (another thread):
+        # a kernel that dies in between leaves no card to withdraw.
+        assert _wait(lambda: len(_cards(world["events"])) == 1, timeout=30)
         os.kill(kernel.pid, signal.SIGKILL)
         thread.join(30)
         # What the Web turn's ``_kernel_died`` receives: the Cell is recorded
@@ -710,6 +713,9 @@ def test_a_real_seatbelt_cell_interrupted_mid_hold_withdraws_its_card(world, sea
     with Kernel(cwd=str(seatbelt["workspace"]), dispatcher=dispatcher) as kernel:
         thread, out = _running(kernel, _FETCH_CELL)
         assert _wait(lambda: world["asks"].held() == 1, timeout=30)
+        # Interrupt once the card is up, not merely once the connection is
+        # held: the card is raised by another thread a moment later.
+        assert _wait(lambda: len(_cards(world["events"])) == 1, timeout=30)
         kernel.interrupt()
         thread.join(30)
         result = out.get("result") or {}
