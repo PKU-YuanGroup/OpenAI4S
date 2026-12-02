@@ -2255,6 +2255,9 @@ class SessionState:
         # H-44: what the session is about (its first message), which chooses
         # the saved memories its prompt carries.
         self.memory_query = ""
+        # H-50: the memory section at the end of the system prompt, exactly
+        # as placed, so a turn can tell whether it changed.
+        self.memory_section = ""
         self.cell_index = 0
         self.booted = False
         self.turn_lock = threading.Lock()
@@ -6495,32 +6498,6 @@ class SessionRunner:
         sctx = _maybe_call(getattr(skills, "system_context", ""))
         if sctx:
             ctx += "\n\n" + sctx
-        # long-term memory (G-125: on by default): when to read and write it
-        # (G-126) and, H-44, the saved memories most related to this session
-        # (`session_memory.build`), within the budgets of `memory_budget`.
-        st.memories_applied = []
-        try:
-            section = session_memory.build(
-                self.store,
-                st.project_id,
-                st.memory_query
-                or session_memory.session_query(self.store, st.root_frame_id),
-            )
-            if section.text:
-                ctx += "\n\n" + section.text
-            # Which ones, as the prompt was built (M-81): the turn's
-            # "N memories applied" mark reads this record, not the
-            # memories as they are by the time someone looks.
-            st.memories_applied = list(section.applied)
-            # The Context panel reports this. A budget the user cannot
-            # see is one they discover by noticing the agent has
-            # forgotten something, which is the worst way to learn it.
-            if section.omitted:
-                st.context_omissions["memory"] = list(section.omitted)
-            else:
-                st.context_omissions.pop("memory", None)
-        except Exception:  # noqa: BLE001
-            pass
         # Specialists the agent can delegate to (host.delegate(request, name=...))
         try:
             specialists = self.store.specialist_profiles(
@@ -6610,6 +6587,24 @@ class SessionRunner:
             from openai4s.prompts import local_capability_note
 
             ctx += "\n\n" + local_capability_note(st.env_name)
+        except Exception:  # noqa: BLE001
+            pass
+        # Long-term memory (G-125: on by default): when to read and write it
+        # (G-126) and, H-44, the saved memories most related to this session,
+        # recording what was applied (M-81) and omitted. Last, H-50: each turn
+        # re-reads it (`session_memory.refresh`) and rewrites only this tail.
+        st.memories_applied = []
+        st.memory_section = ""
+        try:
+            section = session_memory.build(
+                self.store,
+                st.project_id,
+                st.memory_query
+                or session_memory.session_query(self.store, st.root_frame_id),
+            )
+            session_memory.record(st, section)
+            st.memory_section = session_memory.suffix(section)
+            ctx += st.memory_section
         except Exception:  # noqa: BLE001
             pass
         # The Action Ledger, rather than UI prose/execution-log projections,
@@ -11706,6 +11701,11 @@ class SessionRunner:
                     plan_mode_request_text(user_text) if st.plan else user_text,
                 )
             self._seed_messages(st)
+            # H-50: this turn's memory set, re-read; a memory deleted or
+            # edited since the last turn stops (or starts) being used now.
+            self._best_effort(
+                "memory_refresh", lambda: session_memory.refresh(st, self.store)
+            )
             self.store.update_frame(root_frame_id, status="processing")
             emit(
                 {

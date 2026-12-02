@@ -82,4 +82,87 @@ def build(store: Any, project_id: str | None, query: str = "") -> MemorySection:
     )
 
 
-__all__ = ["MAX_QUERY_CHARS", "MemorySection", "build", "session_query"]
+def suffix(section: MemorySection) -> str:
+    """The text a section adds to the end of a system prompt (H-50)."""
+
+    return "\n\n" + section.text if section.text else ""
+
+
+def record(st: Any, section: MemorySection) -> None:
+    """Note on the session what its prompt now carries and leaves out.
+
+    ``memories_applied`` is what the turn's user message records as "N saved
+    memories applied" (M-81); the Context panel reads ``context_omissions``.
+    """
+
+    st.memories_applied = list(section.applied)
+    if section.omitted:
+        st.context_omissions["memory"] = list(section.omitted)
+    else:
+        st.context_omissions.pop("memory", None)
+
+
+def place(st: Any, section: MemorySection) -> bool:
+    """Make the session's system message carry ``section``; True if it changed.
+
+    H-50. The section is the system prompt's tail, so when the memory set
+    changed only that tail is rewritten -- whatever a provider cached of the
+    prompt before it still matches -- and when nothing changed the message is
+    not touched at all, so the cached prefix is not invalidated every turn.
+    """
+
+    new = suffix(section)
+    old = str(getattr(st, "memory_section", "") or "")
+    system = next(
+        (m for m in getattr(st, "messages", None) or () if m.get("role") == "system"),
+        None,
+    )
+    if system is None or not isinstance(system.get("content"), str):
+        st.memory_section = new
+        return False
+    content = system["content"]
+    if old == new and (not old or content.endswith(old)):
+        return False
+    if old and content.endswith(old):
+        updated = content[: len(content) - len(old)] + new
+    elif old and old in content:
+        head, _sep, tail = content.rpartition(old)
+        updated = head + new + tail
+    else:
+        updated = content + new
+    st.memory_section = new
+    if updated == content:
+        return False
+    system["content"] = updated
+    return True
+
+
+def refresh(st: Any, store: Any) -> bool:
+    """H-50: re-read the session's memory set at the start of a turn.
+
+    The set used to be fixed when the system prompt was built: a session
+    created with one memory said "1 saved memory applied" five turns later,
+    and an entry deleted in Settings stayed in its prompt until a restart,
+    revert or branch rebuilt it. Now every turn rebuilds the section with the
+    session's topic and puts it in place (:func:`place`), and records the
+    turn's applied set. True when the prompt changed.
+    """
+
+    query = str(getattr(st, "memory_query", "") or "") or session_query(
+        store, getattr(st, "root_frame_id", None)
+    )
+    section = build(store, getattr(st, "project_id", None), query)
+    record(st, section)
+    return place(st, section)
+
+
+__all__ = [
+    "MAX_QUERY_CHARS",
+    "MemorySection",
+    "build",
+    "place",
+    "record",
+    "refresh",
+    "session_query",
+    "suffix",
+]
