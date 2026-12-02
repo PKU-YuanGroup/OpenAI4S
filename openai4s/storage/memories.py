@@ -113,18 +113,25 @@ def _with_source(row: dict) -> dict:
 #: person's one-click confirmation; ``held`` is a claim about the person that
 #: still needs a second, independent session before it is even proposed
 #: (H-42). ``dismissed`` was turned down: kept, hidden everywhere, only so the
-#: capture does not propose it again.
+#: capture does not propose it again. ``forgotten`` is a memory the agent took
+#: out of effect (H-45): hidden the same way, but kept so the Undo can put it
+#: back. A row forgotten by an older build is ``dismissed``.
 CONFIRMED = "confirmed"
 PENDING = "pending"
 HELD = "held"
 DISMISSED = "dismissed"
-MEMORY_STATUSES = (CONFIRMED, PENDING, HELD, DISMISSED)
+FORGOTTEN = "forgotten"
+MEMORY_STATUSES = (CONFIRMED, PENDING, HELD, DISMISSED, FORGOTTEN)
 #: The states a person is asked about.
 REVIEW_STATUSES = (PENDING, HELD)
 
 #: How many dismissed rows one scope keeps for the capture to compare against.
 #: Older ones are deleted when another is dismissed; they hold no one's words.
 DISMISSED_KEEP = 100
+#: How many forgotten rows one scope keeps for the Undo. Counted apart from
+#: dismissals: a run of turned-down proposals used to push a forgotten memory
+#: -- the person's own words -- out, and the Undo then found nothing.
+FORGOTTEN_KEEP = 100
 
 _COLUMNS = "memory_id,project_id,block,content,created_at,updated_at,status,evidence"
 
@@ -264,16 +271,8 @@ class MemoryRepository:
         cutoff = now - RETENTION_MS
         with self._lock:
             # A dismissed row is kept only for the capture to compare with; it
-            # holds no slot.
-            counts = self._connection.execute(
-                "SELECT COUNT(*) total, "
-                "  SUM(CASE WHEN COALESCE(updated_at, created_at) >= ? "
-                "      THEN 1 ELSE 0 END) live "
-                "FROM memories WHERE project_id=? AND status != ?",
-                (cutoff, scope, DISMISSED),
-            ).fetchone()
-            stored = int(counts["total"] or 0)
-            live = int(counts["live"] or 0)
+            # holds no slot. A proposal holds one only against other proposals.
+            stored, live = self._occupied(scope, status, cutoff)
             # Live rows, not every row. Expiry withholds a memory from injection
             # and deliberately never deletes it, so a scope whose two hundred
             # entries are all older than the retention window occupied its
@@ -322,6 +321,44 @@ class MemoryRepository:
             "status": status,
             "source": source,
         }
+
+    def _occupied(self, scope: str, status: str, cutoff: int) -> tuple[int, int]:
+        """The rows a write of ``status`` competes with: (stored, live).
+
+        A memory in effect competes only with memories in effect. Proposals
+        (``pending`` / ``held``) nobody asked for used to take the same slots,
+        so a run of turns could fill a scope with them and every
+        ``host.remember`` and Memory-page save was then refused. A proposal
+        competes with everything not dismissed, so proposals stay bounded and
+        never take room from what a person or the agent keeps on purpose.
+        Called inside the lock that writes.
+        """
+        wanted = (CONFIRMED,) if status == CONFIRMED else (CONFIRMED, PENDING, HELD)
+        marks = ",".join("?" for _ in wanted)
+        counts = self._connection.execute(
+            "SELECT COUNT(*) total, "
+            "  SUM(CASE WHEN COALESCE(updated_at, created_at) >= ? "
+            "      THEN 1 ELSE 0 END) live "
+            f"FROM memories WHERE project_id=? AND status IN ({marks})",
+            (cutoff, scope, *wanted),
+        ).fetchone()
+        return int(counts["total"] or 0), int(counts["live"] or 0)
+
+    def _refuse_full(self, scope: str, status: str, cutoff: int) -> None:
+        """``add``'s two limits for a row of ``status`` entering ``scope``."""
+        stored, live = self._occupied(scope, status, cutoff)
+        if live >= MAX_MEMORIES_PER_SCOPE:
+            raise MemoryLimitError(
+                f"scope {scope!r} already holds {live} live memories "
+                f"(limit {MAX_MEMORIES_PER_SCOPE}); delete one first",
+                code="memory_scope_full",
+            )
+        if stored >= MAX_STORED_PER_SCOPE:
+            raise MemoryLimitError(
+                f"scope {scope!r} stores {stored} memories (ceiling "
+                f"{MAX_STORED_PER_SCOPE}); delete the expired ones first",
+                code="memory_scope_full_expired",
+            )
 
     def list(
         self,
@@ -600,18 +637,15 @@ class MemoryRepository:
                     f"memory {memory_id!r} is {row['status']}, not awaiting review",
                     code="memory_not_pending",
                 )
+            if status == CONFIRMED:
+                # Kept, it competes with the memories in effect (`_occupied`).
+                self._refuse_full(scope, CONFIRMED, now - RETENTION_MS)
             self._connection.execute(
                 "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
                 (status, now, memory_id),
             )
             if status == DISMISSED:
-                self._connection.execute(
-                    "DELETE FROM memories WHERE project_id=? AND status=? AND "
-                    "memory_id NOT IN (SELECT memory_id FROM memories WHERE "
-                    "project_id=? AND status=? ORDER BY "
-                    "COALESCE(updated_at, created_at) DESC LIMIT ?)",
-                    (scope, DISMISSED, scope, DISMISSED, DISMISSED_KEEP),
-                )
+                self._prune(scope, DISMISSED, DISMISSED_KEEP)
             self._connection.commit()
             fresh = self._connection.execute(
                 f"SELECT {_COLUMNS} FROM memories WHERE memory_id=?", (memory_id,)
@@ -621,7 +655,7 @@ class MemoryRepository:
     def forget(self, memory_id: str, project_id: str | None) -> dict:
         """H-45: take a confirmed memory out of effect, undoably.
 
-        The agent's ``memory_forget``. The row becomes ``dismissed``: hidden
+        The agent's ``memory_forget``. The row becomes ``forgotten``: hidden
         from lists, search and prompts, not proposed again by capture, and
         brought back by :meth:`restore` (the conversation line's undo). A
         person's Settings delete stays a real DELETE. Only a ``confirmed``
@@ -646,17 +680,18 @@ class MemoryRepository:
                 )
             self._connection.execute(
                 "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
-                (DISMISSED, now, memory_id),
+                (FORGOTTEN, now, memory_id),
             )
-            self._prune_dismissed(scope)
+            self._prune(scope, FORGOTTEN, FORGOTTEN_KEEP)
             self._connection.commit()
         return _row_dict(row)
 
     def restore(self, memory_id: str, project_id: str | None) -> dict:
-        """H-45: undo :meth:`forget` -- a dismissed row is confirmed again.
+        """H-45: undo :meth:`forget` -- a forgotten row is confirmed again.
 
-        Refused when the row is not dismissed (``memory_not_forgotten``) or
-        the scope already holds its live limit (``memory_scope_full``).
+        Refused when the row is not forgotten (``memory_not_forgotten``) or
+        the scope already holds its live limit (``memory_scope_full``). A
+        ``dismissed`` row is accepted too: an older build forgot into it.
         """
         scope = self._writable_scope(project_id)
         now = self._clock_ms()
@@ -671,17 +706,13 @@ class MemoryRepository:
                     f"no memory {memory_id!r} in scope {scope!r}",
                     code="memory_not_found",
                 )
-            if row["status"] != DISMISSED:
+            if row["status"] not in (FORGOTTEN, DISMISSED):
                 raise MemoryLimitError(
                     f"memory {memory_id!r} is {row['status']}, not forgotten",
                     code="memory_not_forgotten",
                 )
-            live = self._connection.execute(
-                "SELECT COUNT(*) FROM memories WHERE project_id=? AND status != ? "
-                "AND COALESCE(updated_at, created_at) >= ?",
-                (scope, DISMISSED, cutoff),
-            ).fetchone()[0]
-            if int(live or 0) >= MAX_MEMORIES_PER_SCOPE:
+            _stored, live = self._occupied(scope, CONFIRMED, cutoff)
+            if live >= MAX_MEMORIES_PER_SCOPE:
                 raise MemoryLimitError(
                     f"scope {scope!r} already holds {live} live memories "
                     f"(limit {MAX_MEMORIES_PER_SCOPE}); delete one first",
@@ -709,9 +740,9 @@ class MemoryRepository:
 
         One UPDATE, so a memory is never in two places and never in none.
         The row keeps its id, text, status and evidence; ``updated_at``
-        moves, as an edit does. A dismissed row is not found -- it is hidden
-        everywhere else too. The target scope's limits are those of
-        :meth:`add`, checked inside the lock that writes.
+        moves, as an edit does. A dismissed or forgotten row is not found --
+        it is hidden everywhere else too. The target scope's limits are those
+        of :meth:`add`, checked inside the lock that writes.
         """
         scope = self._writable_scope(project_id)
         target = scope if to_project_id is None else self._writable_scope(to_project_id)
@@ -725,7 +756,7 @@ class MemoryRepository:
                 f"SELECT {_COLUMNS} FROM memories WHERE memory_id=? AND project_id=?",
                 (memory_id, scope),
             ).fetchone()
-            if row is None or row["status"] == DISMISSED:
+            if row is None or row["status"] in (DISMISSED, FORGOTTEN):
                 raise MemoryLimitError(
                     f"no memory {memory_id!r} in scope {scope!r}",
                     code="memory_not_found",
@@ -736,26 +767,7 @@ class MemoryRepository:
                     code="memory_no_change",
                 )
             if target != scope:
-                counts = self._connection.execute(
-                    "SELECT COUNT(*) total, "
-                    "  SUM(CASE WHEN COALESCE(updated_at, created_at) >= ? "
-                    "      THEN 1 ELSE 0 END) live "
-                    "FROM memories WHERE project_id=? AND status != ?",
-                    (cutoff, target, DISMISSED),
-                ).fetchone()
-                if int(counts["live"] or 0) >= MAX_MEMORIES_PER_SCOPE:
-                    raise MemoryLimitError(
-                        f"scope {target!r} already holds {counts['live']} live "
-                        f"memories (limit {MAX_MEMORIES_PER_SCOPE}); delete one first",
-                        code="memory_scope_full",
-                    )
-                if int(counts["total"] or 0) >= MAX_STORED_PER_SCOPE:
-                    raise MemoryLimitError(
-                        f"scope {target!r} stores {counts['total']} memories "
-                        f"(ceiling {MAX_STORED_PER_SCOPE}); delete the expired "
-                        "ones first",
-                        code="memory_scope_full_expired",
-                    )
+                self._refuse_full(target, str(row["status"]), cutoff)
             self._connection.execute(
                 "UPDATE memories SET project_id=?, block=?, updated_at=? "
                 "WHERE memory_id=?",
@@ -777,14 +789,14 @@ class MemoryRepository:
             )
         return scope
 
-    def _prune_dismissed(self, scope: str) -> None:
-        """Keep the newest ``DISMISSED_KEEP`` dismissed rows of a scope."""
+    def _prune(self, scope: str, status: str, keep: int) -> None:
+        """Keep the newest ``keep`` rows of ``status`` in a scope."""
         self._connection.execute(
             "DELETE FROM memories WHERE project_id=? AND status=? AND "
             "memory_id NOT IN (SELECT memory_id FROM memories WHERE "
             "project_id=? AND status=? ORDER BY "
             "COALESCE(updated_at, created_at) DESC LIMIT ?)",
-            (scope, DISMISSED, scope, DISMISSED, DISMISSED_KEEP),
+            (scope, status, scope, status, keep),
         )
 
     def revise_proposal(
@@ -843,6 +855,7 @@ class MemoryRepository:
         query: str,
         *,
         limit: int = MAX_SEARCH_RESULTS,
+        live_only: bool = False,
     ) -> list[dict]:
         """The effective memories of a scope that match every word of ``query``.
 
@@ -850,13 +863,20 @@ class MemoryRepository:
         ``memory_search`` read the same thing -- what a prompt in that scope
         would carry -- ranked by how often the words occur, capped at
         ``MAX_SEARCH_RESULTS``. An empty query matches nothing.
+        ``live_only`` leaves out what retention withholds from the prompt
+        (the agent's search); the Memory page still finds it.
         """
         terms = _terms(query)
         if not terms:
             return []
         cap = max(1, min(int(limit or MAX_SEARCH_RESULTS), MAX_SEARCH_RESULTS))
+        cutoff = self._clock_ms() - RETENTION_MS
         scored: list[tuple[int, int, dict]] = []
         for index, row in enumerate(self.resolve(project_id)["memories"]):
+            stamp = row.get("updated_at") or row.get("created_at")
+            # No usable timestamp is not expired, as in `memory_budget.select`.
+            if live_only and stamp and int(stamp) < cutoff:
+                continue
             text = f"{row.get('content') or ''} {row.get('block') or ''}".casefold()
             if all(term in text for term in terms):
                 hits = sum(text.count(term) for term in terms)

@@ -8,6 +8,7 @@ it never unlinks a path itself.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable
 from typing import Any
@@ -271,13 +272,18 @@ class SessionDeletionRepository:
                 ).fetchall()
             )
         group_ids = ()
-        if roots:
+        # A delegated child runs its own Agent under its own frame, so its
+        # Action Ledger and kernel generations are keyed by the child's frame
+        # id, not the root's. Keyed by the root alone, they outlived the
+        # session: the sub-agents' text, tool arguments and results stayed.
+        ledger_keys = self._unique(roots + frames)
+        if ledger_keys:
             group_ids = self._unique(
                 row["group_id"]
                 for row in self._connection.execute(
                     "SELECT group_id FROM action_groups "
-                    f"WHERE root_frame_id IN {self._marks(roots)}",
-                    roots,
+                    f"WHERE root_frame_id IN {self._marks(ledger_keys)}",
+                    ledger_keys,
                 ).fetchall()
             )
 
@@ -304,11 +310,17 @@ class SessionDeletionRepository:
                 roots,
             )
         if group_ids:
-            for table in ("action_events", "execution_attempts"):
+            # A repair binding of a child's group would seal its events and
+            # restrict its delete; it goes first, as the root's do above.
+            for table, column in (
+                ("repair_execution_groups", "action_group_id"),
+                ("action_events", "group_id"),
+                ("execution_attempts", "group_id"),
+            ):
                 self._delete_counted(
                     deleted_rows,
                     table,
-                    f"group_id IN {self._marks(group_ids)}",
+                    f"{column} IN {self._marks(group_ids)}",
                     group_ids,
                 )
         # A saved DataPro result has the same lifecycle as its owning session,
@@ -399,8 +411,6 @@ class SessionDeletionRepository:
                     deleted_rows, "delegation_requests", root_where, roots
                 )
             for table in (
-                "action_groups",
-                "kernel_generations",
                 "recovery_journal",
                 "snapshot_operations",
                 "checkpoint_state_snapshots",
@@ -414,6 +424,23 @@ class SessionDeletionRepository:
                 "shares",
             ):
                 self._delete_counted(deleted_rows, table, root_where, roots)
+        if ledger_keys:
+            # H-57's per-call records go with the agent calls they sit beside:
+            # left behind, the Usage page listed a nameless deleted session
+            # carrying only its side calls. A purpose row is keyed by the
+            # frame that ran the turn; a side call by its resolved root.
+            for table in (
+                "action_groups",
+                "kernel_generations",
+                "llm_usage_calls",
+                "llm_turn_purposes",
+            ):
+                self._delete_counted(
+                    deleted_rows,
+                    table,
+                    f"root_frame_id IN {self._marks(ledger_keys)}",
+                    ledger_keys,
+                )
 
         if version_ids or frames or cell_ids:
             lineage_clauses: list[str] = []
@@ -613,6 +640,7 @@ class SessionDeletionRepository:
                 f"session_id IN {self._marks(roots)}",
                 roots,
             )
+            self._drop_proposal_evidence_locked(roots, deleted_rows)
             for root in roots:
                 for key in (
                     f"review:auto:{root}",
@@ -719,6 +747,47 @@ class SessionDeletionRepository:
                 roots + roots,
             ).fetchall()
         )
+
+    def _drop_proposal_evidence_locked(
+        self, roots: tuple[str, ...], deleted_rows: dict[str, int]
+    ) -> None:
+        """Take deleted sessions out of the memory review queue (H-40/H-42).
+
+        A ``pending`` or ``held`` memory is a sentence the capture or a
+        completion drew from a session, waiting for a person's decision, with
+        the sessions behind it in ``evidence``. One that only a deleted session
+        proposed goes with it; one that others proposed too loses that session
+        (so it no longer corroborates a held profile claim). What a person kept
+        or turned down is left as it is.
+        """
+
+        gone = set(roots)
+        changed: dict[str, list[str]] = {}
+        for root in roots:
+            rows = self._connection.execute(
+                "SELECT memory_id,evidence FROM memories "
+                "WHERE status IN ('pending','held') AND instr(evidence, ?) > 0",
+                (json.dumps(root),),
+            ).fetchall()
+            for row in rows:
+                try:
+                    sessions = json.loads(row["evidence"])
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(sessions, list):
+                    changed[str(row["memory_id"])] = [
+                        str(item) for item in sessions if str(item) not in gone
+                    ]
+        for memory_id, left in changed.items():
+            if left:
+                self._connection.execute(
+                    "UPDATE memories SET evidence=? WHERE memory_id=?",
+                    (json.dumps(left), memory_id),
+                )
+            else:
+                self._delete_counted(
+                    deleted_rows, "memories", "memory_id=?", (memory_id,)
+                )
 
     def _delete_counted(
         self,

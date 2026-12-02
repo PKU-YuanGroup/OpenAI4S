@@ -84,6 +84,7 @@ from typing import Any, Callable
 from openai4s import memory_prefs
 from openai4s.storage.memories import (
     DISMISSED,
+    FORGOTTEN,
     GLOBAL_SCOPE,
     HELD,
     PENDING,
@@ -323,13 +324,50 @@ def similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, left, right, autojunk=False).ratio()
 
 
+#: A CJK character is a word of its own when two lines are compared word by
+#: word (Chinese has no spaces).
+_CJK_CHAR = re.compile(r"([぀-ヿ㐀-䶿一-鿿가-힯])")
+#: Words that turn a line into its opposite when one of two lines adds them.
+_NEGATIONS = frozenset(
+    "not no never don doesn didn isn aren won without avoid 不 别 勿 无 没 未 非".split()
+)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", _CJK_CHAR.sub(r" \1 ", str(text or "").casefold()))
+
+
+def contradicts(a: str, b: str) -> bool:
+    """True when two lines say different things however alike they look.
+
+    One replaces a word or number of the other ("hg38" / "hg19", "English" /
+    "Chinese", "0.05" / "0.01"), or adds or drops a negation. Character
+    similarity scores such a pair higher than two wordings of one preference,
+    so without this a correction was taken for a duplicate of what it corrects.
+    """
+
+    left, right = _words(a), _words(b)
+    matcher = difflib.SequenceMatcher(None, left, right, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "replace":
+            return True
+        if tag != "equal" and _NEGATIONS & {*left[i1:i2], *right[j1:j2]}:
+            return True
+    return False
+
+
 def closest(text: str, rows: list[dict]) -> dict | None:
-    """The existing row ``text`` repeats (at ``SIMILARITY_THRESHOLD``), if any."""
+    """The existing row ``text`` repeats (at ``SIMILARITY_THRESHOLD``), if any.
+
+    A row ``text`` contradicts is never the one it repeats: a correction is
+    a new memory, not a duplicate of the old one.
+    """
 
     best, score = None, 0.0
     for row in rows:
-        value = similarity(text, str(row.get("content") or ""))
-        if value > score:
+        content = str(row.get("content") or "")
+        value = similarity(text, content)
+        if value > score and not contradicts(text, content):
             best, score = row, value
     return best if score >= SIMILARITY_THRESHOLD else None
 
@@ -574,12 +612,12 @@ class MemoryAutoCapture:
         # every member's.
         project_scope = project_id or "default"
         person_scope = project_scope if self._team_mode() else GLOBAL_SCOPE
-        # Every state, dismissed included: what a person turned down is not
-        # proposed again. The extractor is shown what is not dismissed.
+        # Every state, dismissed and forgotten included: what a person turned
+        # down is not proposed again. The extractor is shown neither.
         existing = store.memories.candidates(
             list(dict.fromkeys([project_scope, person_scope]))
         )
-        shown = [row for row in existing if row["status"] != DISMISSED]
+        shown = [row for row in existing if row["status"] not in (DISMISSED, FORGOTTEN)]
         shown = shown[:MAX_EXISTING]
         aliases = {f"m{index}": row for index, row in enumerate(shown, 1)}
         candidates = parse_candidates(
@@ -731,6 +769,7 @@ __all__ = [
     "USER",
     "acceptable",
     "closest",
+    "contradicts",
     "extractor_input",
     "parse_candidates",
     "probe_only",
