@@ -252,6 +252,7 @@ from openai4s.server.execution_coordinator import (
     WebExecutionCoordinator,
 )
 from openai4s.server.execution_views import ExecutionViewService
+from openai4s.server.followup_guard import RecordedCellGuard
 from openai4s.server.global_views import GlobalResearchViewService
 from openai4s.server.memory_capture import MemoryAutoCapture
 from openai4s.server.model_discovery import LocalModelDiscoveryService
@@ -13638,6 +13639,16 @@ class SessionRunner:
                 cancelled=st.cancel.is_set,
                 tool_catalog=tool_catalog,
                 wrapup_check=wrapup.check,
+                # H-9: a review follow-up does not silently re-run recorded Cells.
+                rerun_guard=(
+                    RecordedCellGuard(
+                        lambda: self.store.list_cells(rid, branch_id=st.branch_id),
+                        workspace=str(st.workspace),
+                        language=events.language,
+                    ).check
+                    if getattr(st, "review_followup", None)
+                    else None
+                ),
                 rl_context_sink=lambda state: setattr(
                     st,
                     "active_rl_context",
