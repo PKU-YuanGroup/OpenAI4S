@@ -105,9 +105,49 @@ def _names_file(text: str, name: str, pattern: re.Pattern[str]) -> bool:
     return any(_RUNS.search(text[: match.start()]) for match in pattern.finditer(text))
 
 
-def _python_ran(code: str, name: str, pattern: re.Pattern[str]) -> bool:
+def _assigned_strings(cells: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """The strings each plain name was assigned in these Python cells.
+
+    A variable stays in the kernel from one cell to the next, so
+    ``SCRIPT = "pipeline.py"`` in one cell and ``runpy.run_path(SCRIPT)`` in
+    the same or a later one name the same file (R1-RUN-4).
+    """
+
+    names: dict[str, list[str]] = {}
+    for cell in cells:
+        if str(cell.get("language") or "python") != "python":
+            continue
+        try:
+            tree = ast.parse(str(cell.get("code") or ""))
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                targets, value = list(node.targets), node.value
+            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value:
+                targets, value = [node.target], node.value
+            else:
+                continue
+            strings = [
+                sub.value
+                for sub in ast.walk(value)
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+            ]
+            for target in targets:
+                if strings and isinstance(target, ast.Name):
+                    names.setdefault(target.id, []).extend(strings)
+    return names
+
+
+def _python_ran(
+    code: str,
+    name: str,
+    pattern: re.Pattern[str],
+    names: Mapping[str, list[str]] | None = None,
+) -> bool:
     """A call in this Python cell that runs ``name``: a runner (``run_path``,
-    ``exec``, ``subprocess.run``, ``host.bash`` …) whose arguments name it.
+    ``exec``, ``subprocess.run``, ``host.bash`` …) whose arguments name it,
+    as a string or through a variable the turn's cells assigned it to.
 
     Read from the syntax tree, so the file name in a comment, in a
     ``print``, or in the script's own source text the cell writes out (its
@@ -132,11 +172,13 @@ def _python_ran(code: str, name: str, pattern: re.Pattern[str]) -> bool:
         arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
         for argument in arguments:
             for sub in ast.walk(argument):
-                if (
-                    isinstance(sub, ast.Constant)
-                    and isinstance(sub.value, str)
-                    and _names_file(sub.value, name, pattern)
-                ):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    texts = [sub.value]
+                elif isinstance(sub, ast.Name) and names:
+                    texts = list(names.get(sub.id) or ())
+                else:
+                    continue
+                if any(_names_file(text, name, pattern) for text in texts):
                     return True
     return False
 
@@ -156,13 +198,15 @@ def script_ran(cells: Iterable[Mapping[str, Any]], script: str) -> bool:
     if not name:
         return False
     pattern = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])")
+    cells = list(cells)
+    names = _assigned_strings(cells)
     for cell in cells:
         status = str(cell.get("status") or "").lower()
         if status in _FAILED or cell.get("error"):
             continue
         code = str(cell.get("code") or "")
         if str(cell.get("language") or "python") == "python":
-            if _python_ran(code, name, pattern):
+            if _python_ran(code, name, pattern, names):
                 return True
             continue
         for match in pattern.finditer(code):
