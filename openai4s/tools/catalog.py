@@ -285,6 +285,7 @@ _TOOL_GROUP = {
             "env_create",
             "web_search",
             "web_fetch",
+            "verify_dois",
         )
     },
     "list_skills": "skills",

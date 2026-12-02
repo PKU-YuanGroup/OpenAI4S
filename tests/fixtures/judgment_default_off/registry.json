@@ -417,10 +417,21 @@
     }
   },
   {
-    "description": "Fetch a URL and return its content as markdown/text/html/json.",
+    "description": "Fetch a URL and return its content as markdown/text/html/json. A JSON answer shows its structure and first items; pass `fields` to get values.",
     "name": "web_fetch",
     "parameters": {
       "properties": {
+        "fields": {
+          "description": "For a JSON answer: the field paths to return, e.g. [\"message.items[].DOI\", \"message.items[].title\"] ([] = every item of a list, [0] = one item). Without it a JSON answer shows only its structure and first items.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "type": "array"
+        },
         "format": {
           "description": "One of markdown|text|html|json (default markdown).",
           "enum": [
@@ -468,6 +479,34 @@
       },
       "required": [
         "url"
+      ]
+    }
+  },
+  {
+    "description": "Check up to 100 DOIs in one call against their registration records (Crossref, then doi.org): per DOI whether it is registered, its title, year, journal and type, and whether it was retracted, corrected or has an expression of concern.",
+    "name": "verify_dois",
+    "parameters": {
+      "properties": {
+        "dois": {
+          "description": "DOIs, bare or as doi.org links.",
+          "items": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        },
+        "timeout": {
+          "description": "Seconds per request (default 30).",
+          "maximum": 120,
+          "minimum": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "dois"
       ]
     }
   },

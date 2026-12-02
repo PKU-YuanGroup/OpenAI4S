@@ -27,6 +27,8 @@ describe("step titles and summaries in the UI language (I18N-1)", () => {
     expect(stepSummaryText("Review unavailable")).toBe("审阅未完成");
     expect(stepSummaryText("No issues found")).toBe("未发现问题");
     expect(stepSummaryText("Review cancelled")).toBe("审阅已取消");
+    // H-68: the built-in DOI check.
+    expect(stepTitleText("Checking 14 DOIs")).toBe("核对 14 个 DOI");
   });
 
   it("says which lines a paged read returned, and names a spill file plainly (TURN-3)", async () => {

@@ -18,6 +18,7 @@ type Rule = [RegExp, string];
 const TITLE_ZH: Rule[] = [
   [/^Reviewer$/, "审阅"],
   [/^Searching the web$/, "搜索网页"],
+  [/^Checking (\d+) DOIs$/, "核对 $1 个 DOI"],
   [/^Reading project file (.+)$/, "读取项目文件 $1"],
   [/^Reading history for (.+)$/, "读取 $1 的历史"],
   [/^Reading an earlier step's full output$/, "读取先前步骤的完整输出"],

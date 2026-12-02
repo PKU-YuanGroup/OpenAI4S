@@ -64,6 +64,7 @@ from openai4s.tools.env_list import EnvListTool
 from openai4s.tools.env_use import EnvUseTool
 from openai4s.tools.glob_files import GlobFilesTool
 from openai4s.tools.list_directory import ListDirectoryTool
+from openai4s.tools.literature import VerifyDoisTool
 from openai4s.tools.mcp import (
     CallMCPTool,
     GetMCPPromptTool,
@@ -150,6 +151,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     WebSearchTool,
     WebDownloadTool,
     WebFetchTool,
+    VerifyDoisTool,
     ScienceListDatabasesTool,
     ScienceSearchTool,
     ScienceImportDatasetTool,

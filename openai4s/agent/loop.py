@@ -160,6 +160,12 @@ straight to synthetic data when a real lookup is possible.
 it in ONE python cell with a loop — `host.web_fetch_many([...])`, or a loop over \
 `host.web_fetch` / `host.science.search` — and print one compact table of what \
 matched, what did not and why. Do not spend one native call or one cell per item.
+- DOIs: check every DOI you cite with ONE native `verify_dois` call (or \
+`host.verify_dois([...])`): it returns, per DOI, whether it is registered, its \
+title, year and journal, and its retraction / correction status. Never verify a \
+DOI by reading Crossref one `web_fetch` at a time or by following doi.org \
+redirects (a refused publisher redirect says nothing about the DOI). A table of \
+papers you deliver has a "Retraction / correction" column filled from that result.
 - Treat accelerator discovery, checkpoint acquisition, and model admission as \
 separate states. When a selected operation needs a GPU, call \
 `host.accelerator_status()`: it probes local hardware first and then reports \

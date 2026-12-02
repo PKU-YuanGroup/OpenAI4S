@@ -1346,6 +1346,23 @@ class _Host:
             ],
         )
 
+    def verify_dois(self, dois: list[str], *, timeout: float = 30) -> dict:
+        """Check many DOIs in one call against their registration records.
+
+        Crossref first (up to twenty DOIs per request), doi.org (one HEAD,
+        redirects not followed) for the DOIs Crossref does not hold. Returns
+        ``{"results": [...], "count", "registered", "not_registered",
+        "unverified", "retracted", ...}`` with one row per DOI, in order:
+        ``registered`` (True / False / None = could not be checked),
+        ``title``, ``year``, ``journal``, ``type``, ``first_author``,
+        ``retraction`` (``none`` / ``retracted`` / ``withdrawn`` /
+        ``expression_of_concern`` / ``corrected`` / ``unknown``), the dated
+        ``updates`` behind it, and ``verified_by``. A DOI that cannot be
+        checked has an ``error``; it never fails the batch. At most 100.
+        """
+        targets = [dois] if isinstance(dois, str) else list(dois)
+        return self._call("verify_dois", [{"dois": targets, "timeout": timeout}])
+
     #: The most URLs one ``web_fetch_many`` call takes.
     WEB_FETCH_MANY_MAX = 50
 

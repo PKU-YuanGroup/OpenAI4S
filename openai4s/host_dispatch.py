@@ -247,6 +247,10 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
                 "max_bytes": a.get("max_bytes") or DEFAULT_MAX_BYTES,
             },
         )
+    if method == "verify_dois":
+        raw_dois = a.get("dois")
+        dois: list[Any] = raw_dois if isinstance(raw_dois, list) else []
+        return ("search", f"Checking {len(dois)} DOIs", {"dois": dois[:100]})
     if method == "science_import_dataset":
         return (
             "fetch",
