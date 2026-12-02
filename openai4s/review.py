@@ -488,6 +488,12 @@ HOW_TO_READ_LOG = (
 )
 
 
+def _title_key(title: str) -> str:
+    """A finding title compared without case or spacing (R1-REV-4)."""
+
+    return " ".join(str(title).split()).casefold()
+
+
 def recheck_findings(evidence: dict[str, Any]) -> list[dict[str, Any]]:
     """H-15: the handed-back findings a re-check is about, bounded."""
 
@@ -1033,6 +1039,18 @@ def review_evidence(
         # H-15: which handed-back findings this re-check covered.
         numbers = [item["finding"] for item in recheck]
         normalized["recheck_of"] = numbers
+        # R1-REV-4: the numbers skip (1, 3), so a Reviewer may call one by the
+        # wrong number while copying its title; that title names the finding.
+        titled: dict[str, list[int]] = {}
+        for item in recheck:
+            key = _title_key(item["title"].strip()[:160])
+            if key:
+                titled.setdefault(key, []).append(item["finding"])
+        for issue in normalized["issues"]:
+            if "finding" in issue and issue["finding"] not in numbers:
+                match = titled.get(_title_key(issue["title"]), [])
+                if len(match) == 1:
+                    issue["finding"] = match[0]
         # A number it was not given is dropped; an unnumbered one is kept, so a
         # finding is never called closed only because the answer left it out.
         normalized["issues"] = [
