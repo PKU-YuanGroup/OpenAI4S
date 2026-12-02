@@ -49,6 +49,8 @@ import { renderAudioPreview } from "./audio";
 import { renderWordPreview } from "./word";
 import { genomeCoordinates } from "./genome-coords";
 import { renderGenomeBrowser } from "./genome-browser";
+import { renderStructureDepictions, structureInputs } from "./structure-depiction";
+import { viewerT } from "./viewer-copy";
 import { numberSourceLines } from "./source-lines";
 import { isJsonArtifact, renderJsonTable } from "./json-view";
 import { partialNotice, previewDownload } from "./partial";
@@ -630,6 +632,8 @@ export function renderChemistry2D(container: HTMLElement, a: ArtifactRow, url: s
       const model = runtime && runtime.parseMolfile(text);
       const drawing = molecule2dSvg(model || null);
       const wrap = el("div", "chemistry-view");
+      // H-99: what the drawings of every SMILES line / SD record replace.
+      let whenDrawn = (): void => {};
       if (drawing && model) {
         const head = el(
           "div",
@@ -638,6 +642,11 @@ export function renderChemistry2D(container: HTMLElement, a: ArtifactRow, url: s
         );
         wrap.appendChild(head);
         wrap.appendChild(drawing);
+        // An SD file's first record, drawn again among all of them.
+        whenDrawn = () => {
+          head.remove();
+          drawing.remove();
+        };
       } else {
         // SCI-26: say what is missing in the chemist's terms ("No safe 2D
         // coordinates were found" read as an error), and where SMILES can be
@@ -650,6 +659,15 @@ export function renderChemistry2D(container: HTMLElement, a: ArtifactRow, url: s
           filesT(isSmiles ? "viewer.chem.smilesNoDrawing" : "viewer.chem.noCoordinates"),
         );
         wrap.appendChild(note);
+        // Drawn after all: say so, and keep the note's editor button (flag):
+        // the message is the note's first (text) child, the button after it.
+        if (isSmiles) {
+          whenDrawn = () => {
+            const message = note.firstChild;
+            if (message) message.textContent = viewerT("viewer.structure.smilesDrawn");
+            else note.textContent = viewerT("viewer.structure.smilesDrawn");
+          };
+        }
         if (isSmiles) {
           withWorkbenchFlag(note, () => {
             const open = el("button", "outline-btn small chem-open-ketcher", filesT("viewer.chem.openKetcher"));
@@ -679,6 +697,13 @@ export function renderChemistry2D(container: HTMLElement, a: ArtifactRow, url: s
       details.appendChild(pre);
       wrap.appendChild(details);
       container.appendChild(wrap);
+      // H-99: a read-only drawing of each structure, on by default (Ketcher).
+      const { items, total } = structureInputs(
+        text,
+        String(a.filename || ""),
+        runtime ? (source) => runtime.smilesLines(source) : null,
+      );
+      renderStructureDepictions(wrap, items, total, whenDrawn);
       if (slice.truncated) partialPreview(container, a, url, slice.shown.length);
     })
     .catch(readFailure(container, a, url, () => renderChemistry2D(container, a, url)));

@@ -2,7 +2,7 @@ import { copyLookup, type CopyTable } from "../../i18n/copy";
 
 /**
  * Copy for the viewers added in the H-9x round (the Word preview, H-104;
- * the genome browser, H-97).
+ * the genome browser, H-97; the structure drawings, H-99).
  * Kept apart from `copy.ts` so these viewers do not rewrite the shared Files
  * table; the viewer kind labels stay there, beside the other `viewer.kind.*`
  * names `rendererLabel` reads.
@@ -27,6 +27,12 @@ const COPY: CopyTable = {
     "viewer.igv.reference": "参考：文件自身的 {0} 条序列（长度取文件声明的值，否则到最远的区间为止）。没有加载参考基因组或基因注释。",
     "viewer.igv.reference.one": "参考：文件自身的 1 条序列（长度取文件声明的值，否则到最远的区间为止）。没有加载参考基因组或基因注释。",
     "viewer.igv.unavailable": "基因组浏览器无法在这里打开，下面显示区间列表。",
+    // H-99: read-only structure drawings.
+    "viewer.structure.drawing": "正在绘制结构…",
+    "viewer.structure.more": "只绘制了前 {0} 个结构；其余见下方的原始内容。",
+    "viewer.structure.failed": "无法绘制这个结构。",
+    "viewer.structure.record": "记录 {0}",
+    "viewer.structure.smilesDrawn": "上面的结构由每一行 SMILES 绘制（只读）。下面列出每一条 SMILES。",
   },
   en: {
     "viewer.word.loading": "Converting the Word document…",
@@ -45,6 +51,11 @@ const COPY: CopyTable = {
     "viewer.igv.reference": "Reference: the file's own {0} sequences (lengths as the file declares them, else up to the furthest interval). No reference genome or gene annotation is loaded.",
     "viewer.igv.reference.one": "Reference: the file's own sequence (its length as the file declares it, else up to the furthest interval). No reference genome or gene annotation is loaded.",
     "viewer.igv.unavailable": "The genome browser could not open here; the interval list is shown below.",
+    "viewer.structure.drawing": "Drawing the structures…",
+    "viewer.structure.more": "Only the first {0} structures are drawn; the rest are in the original content below.",
+    "viewer.structure.failed": "This structure could not be drawn.",
+    "viewer.structure.record": "Record {0}",
+    "viewer.structure.smilesDrawn": "The structures above are drawn from each SMILES line (read-only). Each SMILES is listed below.",
   },
 };
 

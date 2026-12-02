@@ -43,8 +43,11 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`json-view.ts`](json-view.ts) | H-102：JSON 文件里 `rows` / `data` / `candidates` / `items`（或顶层数组）是一张表时，表格视图保留，并多一个“原始 JSON”页签，用可折叠的树显示整个文档。树在页签第一次打开时才构建；每个对象或数组在第一次展开时才构建子节点，每次 200 个，可“显示更多”；键和值只以文本插入。`isJsonArtifact` 与文本查看器判断 JSON 的条件相同，用来把该查看器标成“JSON”而不是“文本”。不是 JSON 文档的文本只显示表格。 |
 | [`json-view.css`](json-view.css) | 表格 / 原始 JSON 页签，以及树的缩进和值的颜色（浅色与深色，H-102）。 |
 | [`json-view.h102.test.ts`](json-view.h102.test.ts) | H-102：`data.json` 里 `experiment` 对象与 5×6 的 `rows` 表并存时，先显示表格，原始 JSON 页签里两个键都在，折叠的对象展开时才构建子节点；`.json` 的头部写 JSON，`.txt` 写文本；450 项的数组每次显示 200 项；键和值不会变成标记；JSON 内容类型下的分隔文本只显示表格。 |
+| [`structure-depiction.ts`](structure-depiction.ts) | H-99：默认对 `.smi`（每行 SMILES 一个，最多 24 个）和 `.sdf`（每条记录一个）里的每个结构做只读绘制。绘制引擎是仓库内置的 Ketcher：在一个隐藏的同源框架里加载它自己的入口页（沿用它原有的安全策略，未改动），整页复用，一次画一个结构；每张 SVG 以视图持有的 blob URL 作为 `<img>` 显示，其中任何内容都不会执行。绘制结果取代 SD 文件原先对第一条记录的内置绘制，并把 SMILES 的说明改为"由每一行绘制"；画不出的结构在自己的格子里说明；Ketcher 无法载入时视图保持原样。这里没有编辑器：编辑仍由 `OPENAI4S_STAGE9_ARTIFACT_WORKBENCH` 控制。 |
+| [`structure-depiction.css`](structure-depiction.css) | 结构网格、每个绘图的浅色卡片与说明文字，以及屏幕外的引擎框架（H-99）。 |
+| [`structure-depiction.h99.test.ts`](structure-depiction.h99.test.ts) | H-99，经真实 SMILES 解析器：SD 记录按 `$$$$` 拆分并截止到 `M  END`；每行 SMILES、每条记录各一个输入（无名的行沿用列表里的名字），有上限；查看器把每行 SMILES 和每条 SD 记录画成带说明文字的 blob 图片，单个结构失败时说明，取代第一条记录的内置绘制，保留 SMILES 列表和受开关控制的编辑按钮；引擎无法载入时保留原来的视图。 |
 | [`viewer-dom-stub.ts`](viewer-dom-stub.ts) | 轻量查看器的 Vitest 用的最小 DOM（不用 jsdom）：带 class、属性、文本、事件、`contains` 以及 `.class` / 标签选择器的元素；`stubDocument()` 供 `vi.stubGlobal("document", …)`，`stubRoot()` 返回一个算作挂在页面上的根节点。 |
-| [`viewer-copy.ts`](viewer-copy.ts) | H-9x 这一轮新增查看器（Word 预览，H-104；基因组浏览器，H-97）的双语文案，与共用的 Files 文案表分开。 |
+| [`viewer-copy.ts`](viewer-copy.ts) | H-9x 这一轮新增查看器（Word 预览，H-104；基因组浏览器，H-97；结构绘制，H-99）的双语文案，与共用的 Files 文案表分开。 |
 | [`word.ts`](word.ts) | H-104：Word 查看器。`.docx`（服务端 `word` renderer）先读取小摘要，把字数放进头部，再用空 sandbox（无脚本、无同源）的 iframe 显示服务端转换好的 HTML，读取的是冻结的版本；文档被截断或有图片未显示时会说明并保留下载；被拒绝时（旧版 `.doc`、损坏、过大）说明原因。 |
 | [`word.css`](word.css) | Word 预览框（像 HTML 预览一样占满查看器）及其提示。 |
 | [`word-summary.ts`](word-summary.ts) | H-104：Word 文件的判断、摘要路由及其结构，以及回答卡片的摘录读取：回答里的版本链接按 `links.ts` 的规则（头版本，否则同名的唯一一行）找到所属产物，并请求那个确切版本。与 `word.ts` 分开，消息列表不会加载查看器。 |

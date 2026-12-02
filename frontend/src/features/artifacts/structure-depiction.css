@@ -1,0 +1,62 @@
+/* H-99: the read-only structure drawings and the hidden drawing engine. */
+.structure-engine {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 800px;
+  height: 600px;
+  border: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.structure-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+  padding: 12px 14px 4px;
+}
+.structure-grid:empty {
+  display: none;
+}
+.structure-depiction {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  border: 0.5px solid var(--border, #e6dfd8);
+  border-radius: 9px;
+  overflow: hidden;
+  /* Ketcher draws dark bonds on a transparent ground: keep it light. */
+  background: #fff;
+}
+.structure-image {
+  display: block;
+  width: 100%;
+  height: 180px;
+  /* Same bond length for every structure: shrink a large one, never enlarge a small one. */
+  object-fit: scale-down;
+  padding: 8px;
+  box-sizing: border-box;
+}
+.structure-failed {
+  height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  color: #6c6a64;
+  font-size: 12px;
+  text-align: center;
+}
+.structure-caption {
+  padding: 6px 9px;
+  border-top: 0.5px solid #e6dfd8;
+  color: #3d3d3a;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.structure-status,
+.structure-more {
+  margin: 10px 14px 0;
+}
