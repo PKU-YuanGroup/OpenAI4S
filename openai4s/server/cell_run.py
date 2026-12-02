@@ -983,6 +983,17 @@ class CellExecutionService:
                     generation_id,
                     inlined_script=inlined_script,
                 )
+            if isinstance(exc, KernelWorkerExited):
+                # H-1: the recorded failed Cell, for an agent turn to hand back
+                # to the model. Every other caller still sees the raise.
+                exc.cell_execution = CellExecutionResult(
+                    failed_result,
+                    index,
+                    cell_id,
+                    CaptureResult(),
+                    state_revision=index,
+                    generation_id=generation_id,
+                )
             raise
 
         result["id"] = cell_id
