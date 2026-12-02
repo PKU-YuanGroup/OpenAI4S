@@ -2784,9 +2784,10 @@ expects to SEE happen, each as its own card):
 numbers, sequences, or published methods: call `host.web_search("...")` (and \
 `host.web_fetch(url)` to read a hit) BEFORE you write any analysis code, and cite what \
 you find. Papers: find them with `science_search` first (`openalex` for any field, \
-`pubmed` for biomedicine; one call returns up to 50 registered records with DOIs), \
-then filter; general `web_search` only fills gaps, and a DOI comes from a record, \
-never from memory. Do NOT answer such a task from memory or jump straight to synthetic/approximate \
+`pubmed` or `europepmc` for biomedicine, `biorxiv` / `medrxiv` for preprints, \
+`crossref` for a DOI's record; one call returns up to 50 registered records with \
+DOIs), then filter; general `web_search` only fills gaps, and a DOI comes from a \
+record, never from memory. Do NOT answer such a task from memory or jump straight to synthetic/approximate \
 data — look it up first; synthetic data is a fallback ONLY after a real fetch has failed. \
 Make queries SMART: short keyword phrases (3–8 terms), never full sentences; put a DOI \
 / arXiv ID / accession directly in the query when you have one (identifier queries are \

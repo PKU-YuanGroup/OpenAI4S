@@ -18,6 +18,11 @@ records without scraping provider-specific pages.
 | `openalex` | OpenAlex Works API | multidisciplinary literature | work, DOI, authors, concepts, citations, OA state |
 | `string` | STRING REST API | biology | protein-protein interactions, partner, confidence scores |
 | `bindingdb` | BindingDB REST | biology, chemistry | experimental binding affinity (Ki, Kd, IC50, EC50), SMILES, ligand structure |
+| `crossref` | Crossref REST API | multidisciplinary literature | DOI record: type, year, container, publisher, authors, citation count, retraction or correction notices |
+| `europepmc` | Europe PMC REST | literature, biology | PMID/PMCID/preprint id, DOI, journal, year, open-access and full-text flags |
+| `biorxiv` | bioRxiv API, Europe PMC preprint index | literature, biology | preprint DOI, versions, first posted date, category, license, published DOI |
+| `medrxiv` | medRxiv API, Europe PMC preprint index | literature, biology | preprint DOI, versions, first posted date, category, license, published DOI |
+| `geo` | NCBI GEO DataSets E-utilities | biology | GSE/GDS/GPL/GSM accession, organism, sample count, platforms, PubMed ids, files URL |
 | `clinvar` | ClinVar E-utilities | biology | variant accession, interpretation, gene |
 | `pubmed` | PubMed E-utilities | literature | PMID, title, journal, date |
 | `clinicaltrials` | ClinicalTrials.gov API v2 | biology, literature | NCT id, title, status |
@@ -94,11 +99,53 @@ Source-specific filters are intentionally bounded:
   default, or `physical`) for STRING;
 - `cutoff` (finite positive float or integer in nM, default `100`) and
   `affinity_type` (`Ki`, `IC50`, `Kd`, `EC50`) for BindingDB;
-- `year_from`, `year_to`, and `work_type` for OpenAlex.
+- `year_from`, `year_to`, and `work_type` for OpenAlex and Crossref
+  (Crossref's `work_type` is its own vocabulary, e.g. `journal-article`,
+  `posted-content`);
+- `year_from` and `year_to` for Europe PMC, bioRxiv and medRxiv;
+- `organism_id` (NCBI taxon id), `year_from` and `year_to` for GEO.
 
-arXiv, OpenAlex and Zenodo return cursors. Other first-batch connectors are bounded
+arXiv, OpenAlex, Zenodo, Crossref, Europe PMC, GEO and the text search of
+bioRxiv/medRxiv return cursors. Other first-batch connectors are bounded
 single-page searches. PubChem uses its exact name/synonym endpoint rather than
 claiming fuzzy text-search semantics.
+
+### Crossref, Europe PMC, bioRxiv / medRxiv and GEO (H-58)
+
+These five sources are always served; each has its own switch in Settings →
+Connectors like the others. A result's `title`, `url` and a short `snippet`
+(at most 280 characters) are what the step card shows.
+
+- **Crossref** searches with `query.bibliographic` in relevance order and pages
+  by offset (Crossref stops at 10,000). A query that is exactly a DOI reads
+  `/works/{doi}`. A 404 there is an empty result with a `note` saying Crossref
+  holds no record of the DOI (another registration agency may, so
+  `verify_dois` asks doi.org). Supplementary-file records (Crossref type
+  `component`) are left out of a page, and the `note` counts them. A
+  retracted work keeps its `retraction` status and the snippet says so.
+- **Europe PMC** uses the `lite` result type and its `cursorMark`. A DOI, PMCID
+  or PMID query is turned into the matching field search, and an empty answer
+  to one carries a `note` naming the identifier.
+- **bioRxiv** and **medRxiv** are two sources. Neither server has a keyword
+  API, so a text query goes through Europe PMC's preprint index restricted to
+  that publisher; a query that is exactly a DOI (`10.1101/…` or the newer
+  `10.64898/…`) reads `api.biorxiv.org` and returns the newest version with
+  the version count. Every record says `peer_reviewed: false`.
+- **GEO** searches the NCBI GEO DataSets index (`db=gds`) through E-utilities.
+  An accession query (`GSE…`, `GDS…`, `GPL…`, `GSM…`) keeps only the exact
+  match. E-utilities silently drop terms they do not know; the `note` names
+  them, so a search that ran without part of the query says so.
+
+An upstream rate limit (HTTP 429) or server failure (5xx) is a per-source
+error that says it is not an empty result; it is never returned as "no
+results". The envelope carries `note` only when a source set one. The
+adapters add no `tool`, `email` or `mailto` parameter of their own: the
+contact e-mail from Settings → Network is added on the way out to Crossref,
+Europe PMC and E-utilities only when the user saved one. Europe PMC REST lives
+on `www.ebi.ac.uk`, a Genomics egress host, and GEO is read through
+E-utilities, an NCBI / NIH host: `europepmc`, the `biorxiv` / `medrxiv` text
+search and `geo` need those groups switched on as well as Literature (all
+three are on by default).
 
 ### STRING interaction partners
 

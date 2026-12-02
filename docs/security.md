@@ -169,6 +169,12 @@ Crossref or OpenAlex (`mailto`) and Europe PMC REST (`email`), matched exactly
 (`network_prefs.CONTACT_RECIPIENTS`): a look-alike or child host, another path,
 plain HTTP or another port gets nothing. It is removed from the final URL and
 from a failure's message before either reaches the transcript.
+With none saved, the first request in a session that would carry it asks the
+user once on the question card (H-60): an address typed there is saved as that
+setting, and a skip is remembered for the session. Only text that is exactly
+one address is saved; nothing is inferred. No UI attached, an Auto Mode run and
+team mode (where only an administrator changes the Network page) skip without
+asking, and the answer never passes through the model.
 
 `web_fetch` rejects loopback and private-network targets by default to reduce
 SSRF risk. `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local

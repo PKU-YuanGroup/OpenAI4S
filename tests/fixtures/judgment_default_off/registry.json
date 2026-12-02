@@ -610,6 +610,11 @@
             "openalex",
             "string",
             "bindingdb",
+            "crossref",
+            "europepmc",
+            "biorxiv",
+            "medrxiv",
+            "geo",
             "clinvar",
             "pubmed",
             "clinicaltrials"

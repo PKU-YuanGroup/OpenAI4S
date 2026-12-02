@@ -162,9 +162,10 @@ it in ONE python cell with a loop — `host.web_fetch_many([...])`, or a loop ov
 `host.web_fetch` / `host.science.search` — and print one compact table of what \
 matched, what did not and why. Do not spend one native call or one cell per item.
 - Papers: find them with `science_search` first (`openalex` for any field, \
-`pubmed` for biomedicine; one call returns up to 50 registered records with DOIs), \
-then filter; general `web_search` only fills gaps, and a DOI comes from a record, \
-never from memory.
+`pubmed` or `europepmc` for biomedicine, `biorxiv` / `medrxiv` for preprints, \
+`crossref` for a DOI's record; one call returns up to 50 registered records with \
+DOIs), then filter; general `web_search` only fills gaps, and a DOI comes from a \
+record, never from memory.
 - DOIs: check every DOI you cite with ONE native `verify_dois` call (or \
 `host.verify_dois([...])`): it returns, per DOI, whether it is registered, its \
 title, year and journal, and its retraction / correction status. Never verify a \

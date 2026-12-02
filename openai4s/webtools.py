@@ -410,6 +410,23 @@ def _no_redirect_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(_NoRedirect, tls_trust.https_handler())
 
 
+def _would_go_out(url: str) -> bool:
+    """Whether the network switch and the egress allowlist let ``url`` go out.
+
+    H-60: nobody is asked for a contact address for a request that is about
+    to be refused anyway.
+    """
+    if not network_allowed():
+        return False
+    from openai4s import egress
+
+    try:
+        egress.check_url(url)
+    except Exception:  # noqa: BLE001 - refused here, refused again when sent
+        return False
+    return True
+
+
 #: The 3xx codes a redirect-following client would act on. 304 is deliberately
 #: absent -- it is a cache answer, not a redirect, and has no Location.
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
@@ -430,10 +447,14 @@ def _open_http_response(
     Crossref, OpenAlex, Europe PMC) gets the one saved on Settings -> Network,
     added on the wire only. The final URL handed back and a failure's message
     never carry it, since both reach the transcript and the model provider.
+    H-60: with none saved, the session's user is asked once (provide or skip)
+    before the first such request that would actually go out.
     """
     from openai4s import network_prefs
 
     contact = network_prefs.contact_email()
+    if not contact and network_prefs.asks_for_contact(url) and _would_go_out(url):
+        contact = network_prefs.prompt_for_contact()
     try:
         with _open_guarded_response(
             url,

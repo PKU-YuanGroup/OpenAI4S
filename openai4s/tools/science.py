@@ -87,6 +87,11 @@ class ScienceSearchTool(Tool):
                     "openalex",
                     "string",
                     "bindingdb",
+                    "crossref",
+                    "europepmc",
+                    "biorxiv",
+                    "medrxiv",
+                    "geo",
                     "clinvar",
                     "pubmed",
                     "clinicaltrials",
@@ -230,6 +235,10 @@ class ScienceSearchTool(Tool):
             key: result.get(key)
             for key in ("database", "source", "query", "count", "next_cursor")
         }
+        if result.get("note"):
+            # H-58: what the search left out or could not find (a made-up DOI,
+            # terms NCBI searched without), ahead of the records.
+            receipt["note"] = result["note"]
         receipt["provenance"] = result.get("provenance")
         receipt["hash_scope"] = "metadata_response_only_not_dataset_file_bytes"
         if result.get("artifact"):

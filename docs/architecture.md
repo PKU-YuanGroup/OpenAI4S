@@ -712,7 +712,8 @@ cannot meet. An `analysis_run` completion is unchanged.
 Scientific database breadth does not expand the model's tool count. The
 registry exposes only `science_list_dbs` and `science_search`; a connector
 service normalizes Zenodo, UniProt, RCSB PDB, Ensembl, ChEMBL, PubChem, arXiv,
-OpenAlex, STRING and BindingDB records behind that pair, plus ClinVar, PubMed
+OpenAlex, STRING, BindingDB, Crossref, Europe PMC, bioRxiv, medRxiv and GEO
+records behind that pair, plus ClinVar, PubMed
 and ClinicalTrials.gov unless `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS=0`. The same operations are available as
 `host.science.*` for loop/join-heavy code cells. Fixed HTTPS endpoints still
 pass through the normal network switch, SSRF and redirect guards, egress

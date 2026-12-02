@@ -25,10 +25,12 @@ the page says which ones do. The values are read through the Store
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import re
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 PROXY_URL = "network_proxy_url"
@@ -375,6 +377,51 @@ def scrub_exception(exc: BaseException, email: str | None) -> None:
         pass
 
 
+# --------------------------------------------------------------------------- #
+#  H-60: asked once per session when a request would carry it and none is set
+# --------------------------------------------------------------------------- #
+#: Bound by the Host around one call (``host_dispatch``). Called when a
+#: request to a :data:`CONTACT_RECIPIENTS` service is about to go out and no
+#: address is saved; returns the address the user gave just now, or ``""``.
+_CONTACT_PROMPT: contextvars.ContextVar[Callable[[], str] | None] = (
+    contextvars.ContextVar("openai4s_contact_prompt", default=None)
+)
+
+
+@contextlib.contextmanager
+def contact_prompt_bound(prompt: Callable[[], str] | None) -> Iterator[None]:
+    """Let requests made inside this block ask ``prompt`` for the address."""
+
+    token = _CONTACT_PROMPT.set(prompt)
+    try:
+        yield
+    finally:
+        _CONTACT_PROMPT.reset(token)
+
+
+def asks_for_contact(url: str) -> bool:
+    """Whether ``url`` goes to a service that takes the contact email."""
+
+    return bool(_recipient(url))
+
+
+def prompt_for_contact() -> str:
+    """The address the bound prompt gives now, or ``""``.
+
+    ``""`` when nothing is bound (the CLI, a thread outside the call's
+    context), when the user skipped, and when the answer is not exactly one
+    address: nothing is guessed from it.
+    """
+
+    prompt = _CONTACT_PROMPT.get()
+    if prompt is None:
+        return ""
+    try:
+        return validate_email(prompt())
+    except Exception:  # noqa: BLE001 - a failed ask sends the request without one
+        return ""
+
+
 __all__ = [
     "CONDA_CHANNEL_ALIAS",
     "CONTACT_EMAIL",
@@ -384,10 +431,13 @@ __all__ = [
     "PROXY_URL",
     "PYPI_INDEX_URL",
     "URL_FIELDS",
+    "asks_for_contact",
     "contact_email",
+    "contact_prompt_bound",
     "contact_state",
     "env_overrides_in_effect",
     "install_env_overrides",
+    "prompt_for_contact",
     "read",
     "scrub_exception",
     "scrub_text",

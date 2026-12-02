@@ -176,6 +176,8 @@ class ScienceConnectorService:
         # Upstream responses observed during the call in flight. Reset per
         # search so one query never inherits another's provenance.
         self._responses: list[dict[str, Any]] = []
+        # H-58: what a search left out or could not find, said in the result.
+        self._notes: list[str] = []
         # G-116: PubMed, ClinVar and ClinicalTrials.gov are offered unless
         # `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` turns them off; the Stage
         # 10 flag (`stage10`, Artifact recording) still implies them.
@@ -193,13 +195,22 @@ class ScienceConnectorService:
         self._disabled = frozenset(disabled)
 
     def _catalog(self) -> tuple[ScienceDatabase, ...]:
+        # H-58: Crossref, Europe PMC, bioRxiv, medRxiv and GEO, always offered.
+        from openai4s.host.science_more import MORE_DATABASES
+
         if not self._stage10:
-            catalog = DATABASES
+            catalog = DATABASES + MORE_DATABASES
         else:
             from openai4s.host.stage10_science import STAGE10_DATABASES
 
-            catalog = DATABASES + STAGE10_DATABASES
+            catalog = DATABASES + MORE_DATABASES + STAGE10_DATABASES
         return tuple(item for item in catalog if item.id not in self._disabled)
+
+    def note(self, text: str) -> None:
+        """Say in this search's result what it left out or could not find."""
+        line = _string(text, 500)
+        if line and line not in self._notes:
+            self._notes.append(line)
 
     def list_databases(self, domain: str = "all") -> dict[str, Any]:
         selected = str(domain or "all").strip().lower()
@@ -287,6 +298,15 @@ class ScienceConnectorService:
             )
 
         adapter = getattr(self, f"_search_{database_id}", None)
+        if adapter is None:
+            from openai4s.host.science_more import MORE_SEARCHERS
+
+            more = MORE_SEARCHERS.get(database_id)
+            if more is not None:
+
+                def adapter(*args, _search=more):
+                    return _search(self, *args)
+
         if adapter is None and self._stage10:
             from openai4s.host.stage10_science import SEARCHERS
 
@@ -299,6 +319,7 @@ class ScienceConnectorService:
         if adapter is None:
             raise ScienceConnectorError(f"unknown scientific database {database_id!r}")
         self._responses = []
+        self._notes = []
         retrieved_at = int(time.time() * 1000)
         try:
             results, next_cursor, request_url = adapter(
@@ -316,6 +337,7 @@ class ScienceConnectorService:
             ) from exc
         responses = list(self._responses)
         self._responses = []
+        notes, self._notes = list(self._notes), []
         return {
             "database": database_id,
             "source": metadata.label,
@@ -324,6 +346,9 @@ class ScienceConnectorService:
             "results": results[:requested_limit],
             "next_cursor": next_cursor or None,
             "request_url": request_url,
+            # H-58: what the search left out or could not find, in one line the
+            # model and the step card read; absent when there is nothing.
+            **({"note": "; ".join(notes)} if notes else {}),
             # The provenance envelope. Without it a retrieved record cannot
             # answer the two questions that decide whether it is evidence:
             # when was this true, and was it the same bytes I am looking at?
