@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, MutableMapping, Protocol
 
 from openai4s.endpoint_identity import normalize_endpoint
+from openai4s.server.review_reader import ReviewReader, review_tool_budget
 
 #: How long one Reviewer request may wait for the provider, never more than the
 #: session's own limit. It was 45 s while a review was something a person asked
@@ -131,6 +132,16 @@ def auto_review_setting(store: Any, root_frame_id: str) -> bool:
     if value is None:
         return auto_review_default()
     return str(value or "").strip().lower() in _LEGACY_TRUE
+
+
+def _local_workspace(state: Any) -> Path | None:
+    """The session workspace on this machine, for the reviewer's file reads."""
+
+    for name in ("workspace", "local_workspace"):
+        value = getattr(state, name, None)
+        if value and Path(value).is_dir():
+            return Path(value)
+    return None
 
 
 def _destination(config: Any) -> tuple[str, str]:
@@ -574,6 +585,19 @@ class ReviewService:
             review_done = self._event()
             review_cancelled = self._event()
             review_box: dict = {}
+            # H-7: read-only tools over this session's record, handed to the
+            # reviewer through the evidence it already receives.
+            max_steps, deadline_s = review_tool_budget()
+            if max_steps:
+                evidence["reader"] = ReviewReader(
+                    cells=execution,
+                    artifacts=artifacts,
+                    resolve_artifact_path=self.store.resolve_artifact_path,
+                    workspace=_local_workspace(state),
+                    max_steps=max_steps,
+                    deadline_s=deadline_s,
+                    should_stop=review_cancelled.is_set,
+                )
             with self.lock:
                 previous = self.provider_calls.get(root_frame_id)
                 if previous is not None and not previous.is_set():

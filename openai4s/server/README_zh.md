@@ -82,6 +82,7 @@ gateway.py
 | [`evidence_adapters.py`](evidence_adapters.py) | 冻结 Artifact version 的只读 PDF/图像/结构/表格适配器。仅有文件名不算覆盖。 |
 | [`evidence_snapshot.py`](evidence_snapshot.py) | 构造不可变的 Stage 3 Evidence Snapshot：计划、checksum、lineage、适配器、省略声明和可解析的 `evidence_refs`。不含主 Agent 隐藏推理。 |
 | [`review_scratch.py`](review_scratch.py) | Reviewer 校验用的隔离 scratch：子进程环境已擦除秘密，无网络、不能写正式工作区、不能 MCP、不能 `submit_output`。 |
+| [`review_reader.py`](review_reader.py) | H-7：审阅者在单个会话上的只读工具：`list_cells` / `read_cell`（任一单元的任一字段，带偏移和长度）以及 `list_files` / `read_file`（本会话的产物和工作区文本文件，带偏移和长度）。不写、不执行、不联网；路径必须解析到工作区之内，点文件不列也不读，只打开普通文件（非阻塞）。`review_tool_budget` 读取 `OPENAI4S_REVIEW_MAX_STEPS`（默认 4，`0` 关闭工具）和 `OPENAI4S_REVIEW_DEADLINE_S`（默认 180）。 |
 | [`scientific_review.py`](scientific_review.py) | Stage 3 shadow 编排。冻结 Reviewer 身份，运行确定性检查与独立模型审核，绑定 evidence refs，并记录不把门的 shadow 判断。 |
 | [`cell_run.py`](cell_run.py) | 按固定顺序跑完一个 Python/R Cell：readiness 准入、身份/attempt 分配、安全检查、内核执行、实时输出、Artifact 捕获、执行日志、终止投影。Stage 1 的准入端口会在任何 Cell id 或 runtime 出现之前拒绝。在用户代码即将开始之前还会再检查一次取消：准备 runtime（冷内核的 bootstrap）的过程无法被中断，所以落在这段时间里的 Stop 或 daemon 关闭，会让这个 Cell 以 interrupted 结束、一行代码都不运行，而不是先让它跑起来、等下一次轮询再去中断它。这个事务跑完只是一条 observation，它不会判定 Agent 的任务已经完成。 |
 | [`completion_gate.py`](completion_gate.py) | Stage 4 的候选→审核→晋升。它先记下 provisional 候选，等 Scientific Reviewer，再盖上 Verified / completed_with_issues / review_unavailable。它不启动 Repair。 |
