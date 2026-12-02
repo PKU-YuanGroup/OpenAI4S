@@ -485,8 +485,9 @@ def test_a_cell_that_lacks_a_package_says_what_to_install_and_how():
     assert "“Build managed R environment” in Settings → Compute" in en
     assert "托管的 R 环境自带它" in zh and "构建托管的 R 环境" in zh
 
+    # H-29: an ordinary failure states the fact; it promises no retry.
     other, _ = failed("python", "ValueError: bad input")
-    assert "will correct it from this error" in other
+    assert other == "This cell failed: `ValueError: bad input`."
 
 
 def test_code_outcome_narration_uses_real_error_and_redacts_secrets():

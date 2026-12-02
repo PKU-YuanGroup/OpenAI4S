@@ -97,7 +97,8 @@ export const PROGRESS_COPY: Record<Lang, Record<ProgressKey, string>> = {
     next: "我正在执行下一步，并会把关键结果反馈在对话中。",
     "stop.budget": "_已停止：已达到自动模式预算。_",
     "stop.user": "_已由用户停止。_",
-    failed: "这个单元运行出错：`{0}`。智能体会根据这条报错修正后重试。",
+    // H-29: the fact only; the narration after it says whether there is a retry.
+    failed: "这个单元运行出错：`{0}`。",
     "failed.module":
       "这个单元运行出错：`{0}`。`{1}` 由 `{2}` 包提供，当前环境没有安装。智能体安装前会先询问你；也可以在 设置 → 计算 里安装。",
     "failed.package":
@@ -151,7 +152,7 @@ export const PROGRESS_COPY: Record<Lang, Record<ProgressKey, string>> = {
     next: "I am running the next step and will report its key result in the conversation.",
     "stop.budget": "_Stopped: the Auto Mode budget was reached._",
     "stop.user": "_Stopped by user._",
-    failed: "This cell failed: `{0}`. The agent will correct it from this error and try again.",
+    failed: "This cell failed: `{0}`.",
     "failed.module":
       "This cell failed: `{0}`. `{1}` is installed as the `{2}` package, which this environment does not have. The agent asks before installing it; you can also install it in Settings → Compute.",
     "failed.package":
@@ -204,13 +205,16 @@ export const PROGRESS_SHOWN: Partial<Record<Lang, Partial<Record<ProgressKey, st
 
 /**
  * Rows stored by earlier versions, recognised as the template they became:
- * "a R cell" before SCI-35, "Cell" before the zh term was 单元.
+ * "a R cell" before SCI-35, "Cell" before the zh term was 单元, and a failed
+ * cell's promise of a retry before H-29 (said again without it).
  */
 const LEGACY: ReadonlyArray<{ key: ProgressKey; lang: Lang; text: string }> = [
   { key: "cell.r", lang: "en", text: PROGRESS_COPY.en["cell.r"].replace("an R", "a R") },
   // Built from the current wording: the old zh term is recognised, never shown.
   { key: "cell.python", lang: "zh", text: PROGRESS_COPY.zh["cell.python"].replace("单元", "Cell") },
   { key: "cell.r", lang: "zh", text: PROGRESS_COPY.zh["cell.r"].replace("单元", "Cell") },
+  { key: "failed", lang: "en", text: PROGRESS_COPY.en.failed + " The agent will correct it from this error and try again." },
+  { key: "failed", lang: "zh", text: PROGRESS_COPY.zh.failed + "智能体会根据这条报错修正后重试。" },
 ];
 
 /**
