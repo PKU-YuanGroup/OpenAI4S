@@ -36,6 +36,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`genome-coords.css`](genome-coords.css) | 区间列表的表头行（H-98）。 |
 | [`genome-coords.h98.test.ts`](genome-coords.h98.test.ts) | H-98，经真实解析器：VCF 的 POS 12345 和 GFF3 的 1000–9000 在列表、悬停提示和轨道标题里都按文件原样显示（不是 12,344 / 999）；BED 的 999–9000 保持从 0 开始；摘要与列表表头写出坐标系；格式到坐标系的映射。 |
 | [`http-stub.ts`](http-stub.ts) | Vitest 用的 JSON `Response` 替身，带真实 body 流，使有界读取与浏览器一致。 |
+| [`json-view.ts`](json-view.ts) | H-102：JSON 文件里 `rows` / `data` / `candidates` / `items`（或顶层数组）是一张表时，表格视图保留，并多一个“原始 JSON”页签，用可折叠的树显示整个文档。树在页签第一次打开时才构建；每个对象或数组在第一次展开时才构建子节点，每次 200 个，可“显示更多”；键和值只以文本插入。`isJsonArtifact` 与文本查看器判断 JSON 的条件相同，用来把该查看器标成“JSON”而不是“文本”。不是 JSON 文档的文本只显示表格。 |
+| [`json-view.css`](json-view.css) | 表格 / 原始 JSON 页签，以及树的缩进和值的颜色（浅色与深色，H-102）。 |
+| [`json-view.h102.test.ts`](json-view.h102.test.ts) | H-102：`data.json` 里 `experiment` 对象与 5×6 的 `rows` 表并存时，先显示表格，原始 JSON 页签里两个键都在，折叠的对象展开时才构建子节点；`.json` 的头部写 JSON，`.txt` 写文本；450 项的数组每次显示 200 项；键和值不会变成标记；JSON 内容类型下的分隔文本只显示表格。 |
 | [`viewer-dom-stub.ts`](viewer-dom-stub.ts) | 轻量查看器的 Vitest 用的最小 DOM（不用 jsdom）：带 class、属性、文本、事件、`contains` 以及 `.class` / 标签选择器的元素；`stubDocument()` 供 `vi.stubGlobal("document", …)`，`stubRoot()` 返回一个算作挂在页面上的根节点。 |
 | [`index.ts`](index.ts) | 对外 re-export。 |
 | [`links.test.ts`](links.test.ts) | 普通点击会话内的制品链接会打开 Viewer；带修饰键的点击、其他会话的制品、精确版本链接与外部链接仍交给浏览器。 |

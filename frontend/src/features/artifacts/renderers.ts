@@ -41,13 +41,13 @@ import {
   type LatexBlock,
   type MolfileModel,
 } from "./catalog";
-import { renderSheet } from "./sheet";
 import { renderTablePreview } from "./table-preview";
 import { renderHtmlPreview } from "./preview";
 import { renderNotebookArtifact } from "./notebook";
 import { renderAudioPreview } from "./audio";
 import { genomeCoordinates } from "./genome-coords";
 import { numberSourceLines } from "./source-lines";
+import { isJsonArtifact, renderJsonTable } from "./json-view";
 import { partialNotice, previewDownload } from "./partial";
 import { readScienceSearchEnvelope, renderScienceResults } from "./science-results";
 import type { ArtifactRow } from "./types";
@@ -274,7 +274,8 @@ export function renderStructuredText(
     renderRawSource(container, a, text, url);
     return;
   }
-  renderSheet(container, rows);
+  // H-102: the table, plus the whole document in a "Raw JSON" tab.
+  renderJsonTable(container, rows, text);
 }
 
 export function renderTextArtifact(container: HTMLElement, a: ArtifactRow, url: string): void {
@@ -866,7 +867,9 @@ export function renderArtifactDescriptor(
   // ART-15: what the viewer is, in the reader's language. The server label
   // ("Binary artifact") and how the renderer was matched ("匹配：content_type")
   // were developer metadata; the match is kept only as a tooltip.
-  const name = el("span", "renderer-name", rendererLabel(rendererId, renderer.label));
+  // H-102: a JSON file in the text viewer is labelled JSON, not Text.
+  const kind = rendererId === "text" && isJsonArtifact(target) ? "json" : rendererId;
+  const name = el("span", "renderer-name", rendererLabel(kind, renderer.label));
   if (descriptor.matched_by && descriptor.matched_by !== "compatibility") {
     name.title = publicText(String(renderer.label || rendererId), 80) + " · " + publicText(String(descriptor.matched_by), 30);
   }
