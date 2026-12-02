@@ -445,6 +445,13 @@ def _no_attempt_finish(attempt_id: str, terminal_state: str, error: Any = None) 
     del attempt_id, terminal_state, error
 
 
+def _no_previous_generation(
+    session: "CellSession", language: str, origin: str
+) -> str | None:
+    del session, language, origin
+    return None
+
+
 class CellSession(Protocol):
     root_frame_id: str
     project_id: str
@@ -516,6 +523,12 @@ class CellExecutionPorts:
     # (a cold kernel's bootstrap) and nothing can interrupt it, so a
     # cancellation that lands there must not be answered by running the Cell.
     cancelled: Callable[[CellSession], bool] = _never_cancelled
+    # H-3: the worker generation of the session's last recorded Cell of a
+    # language and origin, read once per session so a restart before this
+    # daemon started (or before the session was reopened) is noticed too.
+    previous_generation: Callable[[CellSession, str, str], str | None] = (
+        _no_previous_generation
+    )
 
 
 #: Author-written, never a rendering of an exception. The timeout wording keeps
@@ -825,6 +838,9 @@ class CellExecutionService:
                 )
             self._finish_attempt(attempt_id, "prepare_failed", exc)
             raise
+        kernel_restarted = self._note_generation(
+            session, request.language, request.origin, generation_id
+        )
         try:
             title = self.title_factory(request.code, index)
             show_in_notebook = not (
@@ -841,6 +857,7 @@ class CellExecutionService:
                     kernel_id,
                     title,
                     generation_id,
+                    kernel_restarted=kernel_restarted,
                 )
                 if show_in_notebook
                 else None
@@ -1165,7 +1182,43 @@ class CellExecutionService:
             capture,
             state_revision=index,
             generation_id=generation_id,
+            kernel_restarted=kernel_restarted,
         )
+
+    def _note_generation(
+        self,
+        session: CellSession,
+        language: str,
+        origin: str,
+        generation_id: str | None,
+    ) -> bool:
+        """H-3: whether this Cell runs in a different kernel than the last one.
+
+        Compared per language and origin against the session's previous Cell
+        of the same origin -- the agent's state is what an agent Cell can lose,
+        even when Notebook cells ran in between: the one this daemon ran, else
+        (once per session) the last recorded one, so a restart from a kernel
+        death, the watchdog, an idle release, the Notebook's own restart or a
+        daemon restart is noticed alike.
+        """
+        if not generation_id:
+            return False
+        seen = getattr(session, "cell_generations", None)
+        if not isinstance(seen, dict):
+            seen = {}
+            try:
+                setattr(session, "cell_generations", seen)
+            except Exception:  # noqa: BLE001 - a projection must not break a Cell
+                return False
+        key = (language, origin)
+        previous = seen.get(key)
+        if previous is None:
+            try:
+                previous = self.ports.previous_generation(session, language, origin)
+            except Exception:  # noqa: BLE001 - a projection must not break a Cell
+                previous = None
+        seen[key] = generation_id
+        return bool(previous) and previous != generation_id
 
     def _start_stream(
         self,
@@ -1177,6 +1230,8 @@ class CellExecutionService:
         kernel_id: str,
         title: str,
         generation_id: str | None,
+        *,
+        kernel_restarted: bool = False,
     ) -> _LiveCellStream | None:
         if not request.stream:
             return None
@@ -1184,6 +1239,8 @@ class CellExecutionService:
         # reopens a session while this cell still runs (its execution-log row
         # does not exist yet) counts from here and not from the reload.
         started_at = int(time.time() * 1000)
+        # H-3: only when true, so every other start event keeps its shape.
+        restarted = {"kernel_restarted": True} if kernel_restarted else {}
         emit(
             {
                 "type": "notebook_cell_start",
@@ -1200,6 +1257,7 @@ class CellExecutionService:
                 "title": title,
                 "status": "running",
                 "started_at": started_at,
+                **restarted,
             }
         )
         # Keep the text activity stream for older clients and for the chat-side
@@ -1216,6 +1274,7 @@ class CellExecutionService:
                 "kernel_id": kernel_id,
                 "language": request.language,
                 "started_at": started_at,
+                **restarted,
             }
         )
         emit(

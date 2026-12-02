@@ -23,7 +23,7 @@ import {
   type MdCutState,
 } from "./cut";
 import { toolMetaLabel, type StreamingPreHandle } from "./delta";
-import { buildActivityCard, cellCardOnScreen, resetActivityCard } from "./cellCard";
+import { buildActivityCard, cellCardOnScreen, markKernelRestarted, resetActivityCard } from "./cellCard";
 import { foldCellNote } from "./cellNote";
 import { noteProse } from "./stepGroup";
 import {
@@ -338,6 +338,8 @@ export function feed(
       // analysis · cell 2" in English above the code (CHAT-6).
       // Not a success check until the cell says so (cardState.ts).
       if (!suba) markCardRunning(card, event);
+      // H-3: the server compared this Cell's kernel with the previous one.
+      if (!suba && event && event.kernel_restarted === true) markKernelRestarted(card);
       if (!stored || !adoptIntoLiveStream(card)) {
         sealText(st);
         placeCardInTurn(st, card);

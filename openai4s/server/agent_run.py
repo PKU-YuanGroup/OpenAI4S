@@ -74,6 +74,14 @@ KERNEL_DIED_NOTE = (
     "not redo finished steps."
 )
 
+#: H-3: the first line of the observation of a Cell that ran in a different
+#: kernel generation than the session's previous Cell in its language.
+KERNEL_RESTARTED_NOTE = (
+    "[Kernel restarted] This cell ran in a new kernel: the kernel was restarted "
+    "since the previous cell, so variables and imports from earlier cells are "
+    "gone unless this cell defined them again."
+)
+
 
 def _never_cancelled() -> bool:
     return False
@@ -832,6 +840,9 @@ class WebActionExecutor:
                 )
                 if cell_outcome.get("kernel_died"):
                     observation += "\n\n" + KERNEL_DIED_NOTE
+                if cell_outcome.get("kernel_restarted"):
+                    # H-3: first, so it is read before an error it explains.
+                    observation = KERNEL_RESTARTED_NOTE + "\n\n" + observation
             if count_code_blocks(reply.content) > 1 or has_incomplete_code_block(
                 reply.content
             ):

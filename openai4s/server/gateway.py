@@ -3390,6 +3390,7 @@ class SessionRunner:
                 ),
                 bind_lineage=self._bind_notebook_lineage,
                 cancelled=self._cell_cancelled,
+                previous_generation=self._previous_cell_generation,
             )
         )
         self.recovery = SessionRecoveryService(
@@ -8142,6 +8143,20 @@ class SessionRunner:
             self._ensure_kernel(st)
             return None
         return f"unsupported kernel language: {language}"
+
+    def _previous_cell_generation(
+        self, st: SessionState, language: str, origin: str
+    ) -> str | None:
+        """H-3: the worker generation of the session's last recorded Cell."""
+        cells = self.store.list_cells(st.root_frame_id, branch_id=st.branch_id)
+        for cell in reversed(cells):
+            if (
+                str(cell.get("language") or "python") == language
+                and str(cell.get("origin") or "") == origin
+                and cell.get("generation_id")
+            ):
+                return str(cell["generation_id"])
+        return None
 
     def _cell_cancelled(self, st: SessionState) -> bool:
         """Whether the Cell about to start belongs to a cancelled execution.
@@ -14042,6 +14057,8 @@ class SessionRunner:
             # to a real failure).  The agent executor's evidence ledger keys
             # off this.
             "executed": executed.executed,
+            # H-3: the observation says when the kernel was replaced.
+            "kernel_restarted": executed.kernel_restarted,
         }
 
     def _emit_artifact_step(

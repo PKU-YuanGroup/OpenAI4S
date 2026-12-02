@@ -15,6 +15,7 @@
 
 import { paintIcon } from "../icons/paths";
 import { settleStoredCellCard } from "./cardState";
+import { historyT } from "./copy";
 import { OUTPUT_DIVIDER, bindStreamingPre, toolMetaLabel, type StreamingPreHandle } from "./delta";
 import { el, messagesHost } from "./dom";
 
@@ -104,14 +105,47 @@ const CHAT_ORIGINS = new Set(["agent", "example"]);
  */
 export function chatCells(entries: unknown): StoredCell[] {
   if (!Array.isArray(entries)) return [];
-  return (entries as StoredCell[]).filter(
-    (cell) =>
-      !!cell &&
-      typeof cell === "object" &&
-      CHAT_ORIGINS.has(String(cell.origin)) &&
-      typeof cell.producing_cell_id === "string" &&
-      Number(cell.started_at) > 0,
+  return restartMarked(
+    (entries as StoredCell[]).filter(
+      (cell) =>
+        !!cell &&
+        typeof cell === "object" &&
+        CHAT_ORIGINS.has(String(cell.origin)) &&
+        typeof cell.producing_cell_id === "string" &&
+        Number(cell.started_at) > 0,
+    ),
   );
+}
+
+/**
+ * H-3: a card whose Cell's kernel generation differs from the previous card's
+ * in its language ran in a restarted kernel (a Notebook cell in between does
+ * not hide it: the agent's state is what was lost). The live start event says
+ * so with `kernel_restarted`; a reopen derives the same from the log.
+ */
+function restartMarked(entries: StoredCell[]): StoredCell[] {
+  const last: Record<string, string> = {};
+  return entries.map((cell) => {
+    if (!cell || typeof cell !== "object") return cell;
+    const generation = typeof cell.generation_id === "string" ? cell.generation_id : "";
+    if (!generation) return cell;
+    const language = String(cell.language || "python");
+    const previous = last[language];
+    last[language] = generation;
+    return previous && previous !== generation ? { ...cell, kernel_restarted: true } : cell;
+  });
+}
+
+/** H-3: the card head says its Cell ran in a restarted kernel. Idempotent. */
+export function markKernelRestarted(card: HTMLElement): void {
+  card.dataset.kernelRestarted = "1";
+  const head = card.querySelector(".a-head") as HTMLElement | null;
+  if (!head || head.querySelector(".a-restart")) return;
+  const badge = el("span", "a-note a-restart", historyT("cell.kernelRestarted"));
+  badge.title = historyT("cell.kernelRestarted.title");
+  const meta = head.querySelector(".meta");
+  if (meta && meta.nextSibling) head.insertBefore(badge, meta.nextSibling);
+  else head.appendChild(badge);
 }
 
 /** The title the live card had: the server's, else its generated "Running analysis · cell N". */
@@ -145,6 +179,7 @@ export function renderStoredCell(cell: StoredCell, target?: ParentNode | null): 
   probe.append(output);
   meta.textContent = toolMetaLabel(probe.outputLines, true);
   settleStoredCellCard(card, cell);
+  if (cell.kernel_restarted) markKernelRestarted(card);
   let filled = false;
   head.onclick = () => {
     if (!filled) {
