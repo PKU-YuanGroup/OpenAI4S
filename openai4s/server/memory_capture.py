@@ -224,8 +224,10 @@ _SYSTEM = (
 )
 
 #: Words that mark a line as being about a credential, whatever its shape.
+#: R1-MEM-18: not a bare "pass" -- samples pass QC, a second pass, reads that
+#: pass the filter.
 _SECRET_WORDS = re.compile(
-    r"(?i)\b(pass(word|wd)?|secret|token|api[\s_-]?key|private[\s_-]?key|"
+    r"(?i)\b(pass(word|wd|phrase|code)|secret|token|api[\s_-]?key|private[\s_-]?key|"
     r"credential|ssh[\s_-]?key|密码|密钥|口令|令牌)\b"
 )
 
