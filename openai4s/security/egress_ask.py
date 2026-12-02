@@ -6,8 +6,8 @@ domain approval card (G-87). The kernel's egress proxy (G-76) refused the same
 host outright, so a Cell's ``requests.get`` never produced a card although the
 setting said "asks you first". This module is the proxy's half of that card:
 :mod:`openai4s.security.egress_proxy` decides what may be asked about at all,
-and this module asks, once per host per session, and hands each waiting
-connection the answer.
+and this module asks, one card per host per session at a time, and hands each
+waiting connection the answer.
 
 What it keeps true:
 

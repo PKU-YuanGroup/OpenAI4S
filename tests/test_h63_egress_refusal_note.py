@@ -295,7 +295,10 @@ def test_the_proxy_passage_describes_the_hold_only_in_ask_mode():
     )
     for passage in (ask, strict):
         assert "`ProxyError`" in passage and "`[Network]` line" in passage
-    assert "approval card (once per host per session)" in ask
+    # R1-NET-1: an approval given once covers the asking cell, not the session.
+    assert "approval card (one card per host at a time" in ask
+    assert "covers only the cell that asked" in ask
+    assert "once per host per session" not in ask
     assert "approval card" not in strict
 
 
