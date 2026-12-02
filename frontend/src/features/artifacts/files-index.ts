@@ -209,6 +209,28 @@ export function isDeletedFile(a: ArtifactRow): boolean {
   return a.exists === false;
 }
 
+/**
+ * H-26 / H-27: the session's generated files as its file area shows them.
+ * `shown` is every result, none folded: starred first, then the files an
+ * answer cited or the user asked for (`cited`), then figures and reports,
+ * each newest first. `working` is the process files, the only ones folded
+ * (behind "Working files · N"). The heading's count is the sum of the two.
+ */
+export function sessionStripFiles(): { shown: ArtifactRow[]; working: ArtifactRow[] } {
+  const src = ((artifactsSignal.value as ArtifactRow[]) || []).filter(
+    (a) => !!a && (a.priority || 0) >= 0 && a.role !== "internal" && !isDeletedFile(a) && !a.is_user_upload,
+  );
+  const rank = (a: ArtifactRow): number => {
+    const kind = artifactKind(a);
+    return a.cited === true ? 0 : kind === "image" || kind === "report" ? 1 : 2;
+  };
+  const shown = src
+    .filter((a) => !isProcessFile(a))
+    .sort((x, y) => (y.priority || 0) - (x.priority || 0) || rank(x) - rank(y) || createdMs(y) - createdMs(x));
+  const working = src.filter((a) => isProcessFile(a)).sort((x, y) => createdMs(y) - createdMs(x));
+  return { shown, working };
+}
+
 /** app.js:8492-8495. The conversation's inputs and results: no process files. */
 export function visibleArtifacts(): ArtifactRow[] {
   const src = (artifactsSignal.value as ArtifactRow[]) || [];

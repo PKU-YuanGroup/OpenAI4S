@@ -27,7 +27,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 from urllib.parse import unquote
 
 from openai4s.artifact_paths import artifact_role
@@ -89,8 +89,14 @@ def session_file_rows(
     rows: list[dict],
     versions: Mapping[str, list[Mapping[str, Any]]],
     workspace: Path | str | None,
+    *,
+    cited: Iterable[str] = (),
 ) -> list[dict]:
     """A session's file list as it is on disk (H-23).
+
+    H-26: ``cited`` names the Artifacts an answer cited or the user asked for
+    (the ``deliverable`` marks of `Store.artifact_role_marks`); their rows
+    carry ``cited: true`` so the session's file area can put them first.
 
     The agent deleted two intermediate figures and the list still showed
     them, ahead of the final figure. Each row gains ``exists``: False when the
@@ -113,6 +119,7 @@ def session_file_rows(
             root = candidate if candidate.is_dir() else None
         except OSError:
             root = None
+    named = {str(artifact_id) for artifact_id in cited}
     out: list[dict] = []
     for row in rows:
         exists = True
@@ -152,6 +159,8 @@ def session_file_rows(
                 path=head_version.get("snapshot_path") or head_version.get("path"),
                 size_bytes=size if isinstance(size, int) else None,
             )
+        if str(row.get("artifact_id") or "") in named:
+            listed["cited"] = True
         out.append(listed)
     return [row for row in out if row["exists"]] + [
         row for row in out if not row["exists"]

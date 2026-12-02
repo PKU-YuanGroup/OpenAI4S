@@ -15,7 +15,7 @@ import {
 } from "./deeplink";
 import { labTabLabel, mountLab } from "../lab";
 import { computeTabLabel, mountCompute } from "../compute";
-import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, visibleArtifacts } from "./files-index";
+import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, sessionStripFiles, visibleArtifacts } from "./files-index";
 import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
 import { answerVersionNote, filesIndexError, filesIndexItems, filesView, viewerVersionState } from "./state";
@@ -304,7 +304,8 @@ export function renderConversationArtifacts(): void {
   // Repaint: reads whose tiles were just removed have no attached consumer.
   pruneThumbReads();
   const arts = visibleArtifacts();
-  if (!arts.length) return;
+  const generated = sessionStripFiles();
+  if (!arts.length && !generated.working.length) return;
   const mkTile = (a: ArtifactRow) => {
     const tile = el("div", "tile");
     tile.appendChild(tileThumb(a));
@@ -318,8 +319,10 @@ export function renderConversationArtifacts(): void {
     return tile;
   };
   const CAP = 6;
-  const section = (cls: string, label: string, list: ArtifactRow[], title?: string) => {
-    if (!list.length) return;
+  // H-26: results are never folded; only `working` (process files) is, behind
+  // its own "Working files · N" tile. H-27: the heading counts both.
+  const section = (cls: string, label: string, list: ArtifactRow[], title?: string, working: ArtifactRow[] = []) => {
+    if (!list.length && !working.length) return;
     // ART-9: the strips sat at the end of the conversation as two rows of
     // cards, ~60% of a 1024x768 viewport, pushing the running cell and the
     // latest narration out of view. They are one collapsed line now; the
@@ -327,7 +330,7 @@ export function renderConversationArtifacts(): void {
     // and tiles (and their thumbnail reads) are built only once opened.
     const g = el("details", cls) as HTMLDetailsElement;
     const key = `${currentId.value || ""}:${cls}`;
-    const heading = el("summary", "gen-label", `${label} · ${list.length}`);
+    const heading = el("summary", "gen-label", `${label} · ${list.length + working.length}`);
     if (title) heading.title = title;
     g.appendChild(heading);
     const tiles = el("div", "gen-tiles");
@@ -335,7 +338,19 @@ export function renderConversationArtifacts(): void {
     const build = () => {
       if (built) return;
       built = true;
-      if (list.length <= CAP) {
+      if (cls === "generated") {
+        list.forEach((a) => tiles.appendChild(mkTile(a)));
+        if (working.length) {
+          const fold = el("div", "tile tile-more tile-working");
+          fold.title = filesT("art.session.working.title");
+          fold.appendChild(el("div", "tile-more-n", filesT("art.session.working", working.length)));
+          fold.onclick = () => {
+            fold.remove();
+            working.forEach((a) => tiles.appendChild(mkTile(a)));
+          };
+          tiles.appendChild(fold);
+        }
+      } else if (list.length <= CAP) {
         list.forEach((a) => tiles.appendChild(mkTile(a)));
       } else {
         list.slice(0, CAP - 1).forEach((a) => tiles.appendChild(mkTile(a)));
@@ -372,8 +387,9 @@ export function renderConversationArtifacts(): void {
   section(
     "generated",
     filesT("art.session.files"),
-    arts.filter((a) => !a.is_user_upload),
+    generated.shown,
     filesT("art.session.files.title"),
+    generated.working,
   );
   callWindow("down");
 }

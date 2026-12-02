@@ -35,6 +35,8 @@ export type ArtifactRow = {
    * absent where the name decides.
    */
   kind?: Exclude<FilesKind, ""> | null;
+  /** H-26, session listing only: an answer cited the file or the user asked for it. */
+  cited?: boolean | null;
   /** When true, Viewer/artUrl pin this `version_id` and never fall back to latest. */
   _exactVersion?: boolean;
   [key: string]: unknown;

@@ -20848,6 +20848,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     [_artifact_json(a, marks) for a in offered],
                     store.list_root_artifact_versions(fid) if offered else {},
                     runner.active_workspace_for(fid) if offered else None,
+                    cited=[aid for aid, role in marks.items() if role == "deliverable"],
                 )
                 self._json(with_artifact_descriptions(store, rows))
                 return
