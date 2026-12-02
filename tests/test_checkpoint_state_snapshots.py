@@ -150,8 +150,12 @@ def test_checkpoint_captures_full_structured_state_and_survives_reopen(tmp_path)
     )
     # The snapshot keeps the table's columns; G-125's `source` is derived from
     # the id when a row is read, so it is compared through the id.
+    # H-40: with its review state, so a restore cannot confirm a pending row.
     assert state["memory"]["entries"] == [
-        {key: value for key, value in memory.items() if key != "source"}
+        {
+            **{key: value for key, value in memory.items() if key != "source"},
+            "evidence": None,
+        }
     ]
     digest = snapshot["state_sha256"]
     store.close()

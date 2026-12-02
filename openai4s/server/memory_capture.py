@@ -8,6 +8,14 @@ about the person's work ("plots in English", "works on zebrafish"). What comes
 back is filtered again here: one short line each, nothing credential-shaped,
 nothing already remembered. Each is saved labelled ``auto``.
 
+H-40: proposed, not imposed. A real run's capture saved one-off task
+constraints ("do not install packages", "deliver as docx", "show a plan
+first") as standing preferences, and every later session obeyed them. The
+extractor now labels each item ``durable`` or ``task`` and only durable ones
+are kept; an unlabelled item counts as not durable. And what is kept starts
+``pending``: listed for a one-click confirmation (``GET /memory/pending``) and
+never injected, searched or exported until a person confirms it.
+
 Bounds, all of them enforced before the call is made:
 
 * memory on and the person's capture switch on (``memory_prefs``);
@@ -29,7 +37,7 @@ import time
 from typing import Any, Callable
 
 from openai4s import memory_prefs
-from openai4s.storage.memories import GLOBAL_SCOPE, MemoryLimitError
+from openai4s.storage.memories import GLOBAL_SCOPE, PENDING, MemoryLimitError
 
 #: A shorter message says nothing durable; no call is made for it.
 MIN_MESSAGE_CHARS = 20
@@ -41,18 +49,28 @@ MAX_SOURCE_CHARS = 2000
 MAX_ITEMS = 3
 MAX_ITEM_CHARS = 200
 
-CAPTURE_MAX_TOKENS = 300
+CAPTURE_MAX_TOKENS = 600
+
+#: H-40: what each proposed item is labelled. Only ``durable`` is kept.
+DURABLE = "durable"
+TASK = "task"
+LIFETIMES = (DURABLE, TASK)
 
 _SYSTEM = (
     "You maintain a research assistant's long-term memory about its user. "
-    "Read the user's message and extract at most three DURABLE preferences or "
-    "facts about the user or their research work that would still help in a "
-    "future, unrelated session: preferred languages, tools or conventions, "
-    "their field, organisms or systems they study, how they like results "
-    "presented. Do NOT extract details of this one task, data values, file "
-    "contents, paths, URLs, credentials, keys, passwords, or anyone's contact "
-    "details. Write each as one short sentence in the message's language. "
-    "Reply with a JSON array of strings only, or [] when nothing is durable."
+    "Read the user's message and propose at most three preferences or facts "
+    'about the user or their research work. Label each one. "durable": it '
+    "would still help in a future, unrelated session -- preferred languages, "
+    "tools or conventions, their field, organisms or systems they study, how "
+    'they like results presented. "task": a constraint or detail of this one '
+    'request, even when phrased as always or never -- for example "do not '
+    'install packages", "show me a plan first", "deliver it as docx", "if a '
+    'site needs a login, use another source". Only durable items are kept, so '
+    "when in doubt say task. Do NOT propose data values, file contents, paths, "
+    "URLs, credentials, keys, passwords, or anyone's contact details. Write "
+    "each as one short sentence in the message's language. Reply with a JSON "
+    'array only, each element {"text": "...", "lifetime": "durable" or '
+    '"task"}, or [] when nothing is worth keeping.'
 )
 
 #: Words that mark a line as being about a credential, whatever its shape.
@@ -83,8 +101,19 @@ def acceptable(item: Any) -> str | None:
     return text
 
 
-def parse_items(content: str) -> list[str]:
-    """The extractor's JSON array, filtered; [] for anything else."""
+def _label(value: Any, allowed: tuple[str, ...]) -> str | None:
+    text = str(value or "").strip().casefold()
+    return text if text in allowed else None
+
+
+def parse_candidates(content: str) -> list[dict]:
+    """The extractor's JSON array of labelled items, filtered; [] otherwise.
+
+    Each kept item is ``{"text", "lifetime"}``. A bare string or an item with
+    no recognisable lifetime is not durable by anyone's say-so and is dropped
+    (H-40): the extractor was asked to label, and an unlabelled answer is the
+    one-off constraint the label exists to catch.
+    """
 
     raw = str(content or "").strip()
     start, end = raw.find("["), raw.rfind("]")
@@ -96,11 +125,17 @@ def parse_items(content: str) -> list[str]:
         return []
     if not isinstance(values, list):
         return []
-    kept: list[str] = []
+    kept: list[dict] = []
+    seen: set[str] = set()
     for value in values:
-        text = acceptable(value)
-        if text and text.casefold() not in {k.casefold() for k in kept}:
-            kept.append(text)
+        if not isinstance(value, dict):
+            continue
+        text = acceptable(value.get("text"))
+        lifetime = _label(value.get("lifetime"), LIFETIMES)
+        if not text or lifetime is None or text.casefold() in seen:
+            continue
+        seen.add(text.casefold())
+        kept.append({"text": text, "lifetime": lifetime})
         if len(kept) >= MAX_ITEMS:
             break
     return kept
@@ -180,29 +215,38 @@ class MemoryAutoCapture:
             return []
         if not memory_prefs.take_call(store, _today(self._clock), user_id):
             return []
-        items = parse_items(self._ask(source, llm_cfg, root_frame_id))
+        candidates = parse_candidates(self._ask(source, llm_cfg, root_frame_id))
+        # H-40: a one-off constraint of this task is not a standing preference.
+        items = [item for item in candidates if item["lifetime"] == DURABLE]
         if not items:
             return []
         scope = (project_id or "default") if self._team_mode() else GLOBAL_SCOPE
+        # Every state, dismissed included: what a person turned down is not
+        # proposed again.
         known = {
             str(row.get("content") or "").casefold()
-            for row in store.list_memories(project_id=scope)
+            for row in store.memories.candidates([scope])
         }
         saved: list[dict] = []
         for item in items:
-            if item.casefold() in known:
+            text = item["text"]
+            if text.casefold() in known:
                 continue
             try:
                 saved.append(
                     store.add_memory(
-                        content=item,
+                        content=text,
                         block="preference",
                         project_id=scope,
                         source="auto",
+                        # H-40: proposed, not in effect until confirmed.
+                        status=PENDING,
+                        evidence=[root_frame_id],
                     )
                 )
             except MemoryLimitError:
                 break
+            known.add(text.casefold())
         return saved
 
     def _ask(self, source: str, llm_cfg: Any, root_frame_id: str) -> str:
@@ -240,10 +284,13 @@ class MemoryAutoCapture:
 
 
 __all__ = [
+    "DURABLE",
+    "LIFETIMES",
     "MAX_ITEMS",
     "MAX_ITEM_CHARS",
     "MIN_MESSAGE_CHARS",
     "MemoryAutoCapture",
+    "TASK",
     "acceptable",
-    "parse_items",
+    "parse_candidates",
 ]

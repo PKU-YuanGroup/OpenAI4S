@@ -186,6 +186,9 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # P0-2: the same receipt for a manual Notebook Cell. Additive: one
         # empty table and its index, keyed the same way.
         "repl_admissions",
+        # H-40: memories gain a review status (existing rows confirmed) and
+        # the sessions that proposed an automatic capture.
+        "memory_review_state",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0
@@ -215,8 +218,12 @@ def test_v45_database_gets_repl_admissions_and_keeps_its_rows(tmp_path):
     upgraded = get_store(db)
     try:
         state = upgraded.schema_state()
-        assert state["version"] == SCHEMA_VERSION == 46
-        assert state["applied"][-1]["name"] == "repl_admissions"
+        # H-40 added migration 47 on top; 46 still ran first.
+        assert state["version"] == SCHEMA_VERSION == 47
+        assert [row["name"] for row in state["applied"]][-2:] == [
+            "repl_admissions",
+            "memory_review_state",
+        ]
         objects = {
             (row[0], row[1])
             for row in upgraded._conn.execute(

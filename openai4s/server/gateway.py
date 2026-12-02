@@ -22580,6 +22580,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 "auto",
                 "search",
                 "clear",
+                "pending",
             ):
                 m = None
             if m and method == "PATCH":

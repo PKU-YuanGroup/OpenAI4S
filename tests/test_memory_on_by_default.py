@@ -12,7 +12,7 @@ from openai4s import memory_prefs
 from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
-from openai4s.server.memory_capture import MemoryAutoCapture, parse_items
+from openai4s.server.memory_capture import MemoryAutoCapture, parse_candidates
 from openai4s.store import get_store
 
 
@@ -156,16 +156,19 @@ def capture_on(monkeypatch):
     monkeypatch.delenv(memory_prefs.AUTO_ENV, raising=False)
 
 
+def _durable(*texts):
+    """The extractor's reply: each item labelled durable (H-40)."""
+    return json.dumps([{"text": text, "lifetime": "durable"} for text in texts])
+
+
 def test_one_metered_call_keeps_clean_durable_lines_labelled_auto(tmp_path, capture_on):
-    reply = json.dumps(
-        [
-            "Prefers English axis labels on figures.",
-            # Built, so the source holds no key-shaped literal.
-            "Their API key is " + "sk-" + "live-" + "1234567890abcdef" * 2,
-            "The password for the cluster is hunter2",
-            "x" * 400,
-            "Prefers English axis labels on figures.",
-        ]
+    reply = _durable(
+        "Prefers English axis labels on figures.",
+        # Built, so the source holds no key-shaped literal.
+        "Their API key is " + "sk-" + "live-" + "1234567890abcdef" * 2,
+        "The password for the cluster is hunter2",
+        "x" * 400,
+        "Prefers English axis labels on figures.",
     )
     store, model, metered, service = _capture(tmp_path, reply)
     saved = service.capture("frame-1", "proj_x", MESSAGE, object())
@@ -173,6 +176,8 @@ def test_one_metered_call_keeps_clean_durable_lines_labelled_auto(tmp_path, capt
         "Prefers English axis labels on figures."
     ]
     assert saved[0]["source"] == "auto" and saved[0]["project_id"] == "global"
+    # H-40: proposed, not in effect until a person confirms it.
+    assert saved[0]["status"] == "pending"
     assert len(model.calls) == 1 and len(metered) == 1
     assert metered[0][0] == "frame-1"
     # The extractor read the user's message only.
@@ -205,7 +210,7 @@ def test_the_server_switch_turns_capture_off(tmp_path, monkeypatch):
 
 
 def test_team_mode_capture_is_the_owners_and_stays_in_the_project(tmp_path, capture_on):
-    reply = json.dumps(["Works on zebrafish."])
+    reply = _durable("Works on zebrafish.")
     real, _model, _metered, _service = _capture(tmp_path, reply, team=True)
 
     class _TeamStore:
@@ -240,7 +245,11 @@ def test_the_page_reads_and_sets_the_capture_switch(tmp_path, capture_on):
     assert call("PUT", "/memory/auto", {"enabled": "no"})["code"] == 400
 
 
-def test_parse_items_takes_only_a_json_array_of_short_lines():
-    assert parse_items("no json here") == []
-    assert parse_items('Sure: ["a fact about them"] done') == ["a fact about them"]
-    assert parse_items('{"not": "a list"}') == []
+def test_parse_candidates_takes_only_a_json_array_of_labelled_short_lines():
+    assert parse_candidates("no json here") == []
+    assert parse_candidates(
+        'Sure: [{"text": "a fact about them", "lifetime": "durable"}] done'
+    ) == [{"text": "a fact about them", "lifetime": "durable"}]
+    assert parse_candidates('{"not": "a list"}') == []
+    # H-40: an unlabelled line is not durable by anyone's say-so.
+    assert parse_candidates('["a fact about them"]') == []
