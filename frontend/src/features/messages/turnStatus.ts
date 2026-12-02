@@ -30,7 +30,7 @@ import { S } from "../timeline/s";
 import { currentId } from "../../stores/session";
 import { running, stepEls, stream as liveStream } from "../../stores/stream";
 import { onSessionEvent } from "../ws/connect";
-import { approvalPendingFor } from "./approval";
+import { approvalPendingFor, questionPendingFor } from "./approval";
 import { el, messagesHost } from "./dom";
 import { isProgressLine } from "./progress";
 import { down } from "./scroll";
@@ -53,6 +53,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     running: "Running the cell",
     tool: "Waiting for the tool",
     approval: "Waiting for your approval",
+    question: "Waiting for your answer",
     line: "{0} line so far",
     lines: "{0} lines so far",
     seconds: "{0} s",
@@ -75,6 +76,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     running: "正在运行单元",
     tool: "等待工具返回",
     approval: "等待你的审批",
+    question: "等待你的回答",
     line: "已 {0} 行",
     lines: "已 {0} 行",
     seconds: "已 {0} 秒",
@@ -90,7 +92,7 @@ function copy(key: string, ...args: Array<string | number>): string {
   return text;
 }
 
-export type TurnPhase = "thinking" | "writing" | "running" | "tool" | "reviewing" | "approval";
+export type TurnPhase = "thinking" | "writing" | "running" | "tool" | "reviewing" | "approval" | "question";
 
 type LiveCell = { draft?: unknown; status?: unknown; source?: unknown; origin?: unknown };
 type StepHandle = { card?: Node; step?: { status?: unknown; kind?: unknown } };
@@ -116,6 +118,8 @@ export function turnPhase(): { phase: TurnPhase; lines: number } | null {
   const cell = (_liveCell.value as LiveCell | null) || null;
   const lines = cell && cell.draft && typeof cell.source === "string" && cell.source ? cell.source.split("\n").length : 0;
   if (approvalPendingFor.value && approvalPendingFor.value === currentId.value) return { phase: "approval", lines: 0 };
+  // H-80: `ask_user` blocks on the person, not on a tool.
+  if (questionPendingFor.value && questionPendingFor.value === currentId.value) return { phase: "question", lines: 0 };
   const step = stepRunning();
   if (step) return { phase: step, lines: 0 };
   if (cell && !cell.draft && cell.status === "running" && cell.origin !== "notebook") return { phase: "running", lines: 0 };
@@ -470,6 +474,7 @@ export function bindTurnStatus(): void {
       void running.value;
       void _liveCell.value;
       void approvalPendingFor.value;
+      void questionPendingFor.value;
       void currentId.value;
       void liveStream.value;
       untracked(() => syncTurnStatus());

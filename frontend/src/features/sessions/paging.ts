@@ -26,6 +26,8 @@ export type SessionLike = {
   status?: string;
   /** A running turn blocked on an approval request (`GET /frames`). */
   awaiting_approval?: boolean;
+  /** H-80: the running turn waits on the user's answer to `ask_user`. */
+  awaiting_answer?: boolean;
   kernel_alive?: boolean;
 };
 export type FolderLike = { folder_id?: string; name?: string };

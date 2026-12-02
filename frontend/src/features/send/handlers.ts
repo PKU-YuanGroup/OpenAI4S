@@ -28,7 +28,7 @@ import { handleEnvironmentReadinessTerminal } from "./environment";
 import { setCancelHidden } from "./host";
 import { renderPermissionCard, resolvePermissionCard } from "./permission";
 import { renderPlanCard, updatePlanProgress } from "./plan";
-import { renderQuestionRequest, settleQuestion } from "./questionCard";
+import { remindQuestion, renderQuestionRequest, settleQuestion } from "./questionCard";
 import { noteQuestionAsked } from "../sessions/notify";
 import { renderAttachmentProblems, renderRefProblems } from "./problems";
 import { addLiveStep, updateLiveStep } from "./step";
@@ -108,6 +108,11 @@ function handleQuestionResolved(m: WsMessage): void {
   if (mine(eventFrameId(m)) && typeof m.question_id === "string") {
     settleQuestion(m.question_id, typeof m.outcome === "string" ? m.outcome : undefined);
   }
+}
+
+/** H-80: the question is about to be left to the agent; remind once. */
+function handleQuestionReminder(m: WsMessage): void {
+  if (mine(eventFrameId(m))) remindQuestion(rec(m));
 }
 
 function handleAwaitPermission(m: WsMessage): void {
@@ -201,6 +206,7 @@ export function registerSendHandlers(): void {
   registerWsHandler("plan_progress", handlePlanProgress);
   registerWsHandler("question_request", handleQuestionRequest);
   registerWsHandler("question_resolved", handleQuestionResolved);
+  registerWsHandler("question_reminder", handleQuestionReminder);
   registerWsHandler("await_permission", handleAwaitPermission);
   registerWsHandler("permission_resolved", handlePermissionResolved);
   registerWsHandler("candidate_ready", handleCandidateReady);

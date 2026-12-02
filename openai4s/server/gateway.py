@@ -4533,6 +4533,21 @@ class SessionRunner:
         # sidebars say "waiting for approval" rather than "running". Every
         # request in the tree is the root's (the broker keys them by root).
         approval = kind in ("await_permission", "permission_resolved")
+        # H-80: a question the agent put to the user blocks the turn the same
+        # way, and the sidebars say "waiting for your answer".
+        question = kind in ("question_request", "question_resolved")
+        if question:
+            frame = self.store.get_frame(root_frame_id) or {}
+            notify = getattr(self.hub, "notify_directory", None)
+            if callable(notify):
+                payload = _session_status_event(
+                    root_frame_id, frame.get("project_id"), "question"
+                )
+                payload["awaiting_answer"] = kind == "question_request" or (
+                    self.question_waiting(root_frame_id)
+                )
+                notify(root_frame_id, frame.get("project_id"), payload)
+            return
         if not approval and kind != "frame_update":
             return
         if not approval and event.get("frame_id") not in (None, root_frame_id):
@@ -4558,6 +4573,16 @@ class SessionRunner:
                 broker().human_reachable(store=self.store, frame_id=root_frame_id)
             )
         except Exception:  # noqa: BLE001 - unreadable attendance is no one
+            return False
+
+    @staticmethod
+    def question_waiting(root_frame_id: str) -> bool:
+        """H-80: whether this session's turn waits on the user's answer."""
+        try:
+            from openai4s.questions import question_broker
+
+            return bool(question_broker().is_pending(root_frame_id))
+        except Exception:  # noqa: BLE001 - a status read never fails a request
             return False
 
     @staticmethod
@@ -19155,6 +19180,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             # the sidebar says so rather than "running".
                             fj["awaiting_approval"] = bool(
                                 fj["running"] and runner.approval_waiting(f["frame_id"])
+                            )
+                            # H-80: and one blocked on a question to the user.
+                            fj["awaiting_answer"] = bool(
+                                fj["running"] and runner.question_waiting(f["frame_id"])
                             )
                             fj["kernel_alive"] = runner.kernel_alive(f["frame_id"])
                             fj["_cursor"] = (

@@ -146,6 +146,8 @@ def test_status_combines_the_turn_and_the_kernel(tmp_path):
         # A turn blocked on an approval request reads `processing` like any
         # running turn; this is what tells the two apart.
         "awaiting_approval": False,
+        # H-80: and one blocked on a question to the user.
+        "awaiting_answer": False,
         "kernel": {"state": "busy"},
     }
 

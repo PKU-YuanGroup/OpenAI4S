@@ -83,6 +83,29 @@ def validated_answers(
     return answers
 
 
+#: H-80: the frame status a turn holds while a person is asked. The schema
+#: and `host/data.py` already named it; nothing wrote it, so the session read
+#: `processing` -- "running" -- for the whole wait.
+AWAITING_USER_RESPONSE = "awaiting_user_response"
+
+
+def mark_frame_waiting(store: Any, root_frame_id: str, waiting: bool) -> None:
+    """Move a root frame between ``processing`` and the waiting status.
+
+    Only that pair: a frame in any other status (a terminal one written by a
+    stop, a status set elsewhere) is left alone, so the wait never revives a
+    finished turn or hides how one ended.
+    """
+    try:
+        current = (store.get_frame(root_frame_id) or {}).get("status")
+        if waiting and current == "processing":
+            store.update_frame(root_frame_id, status=AWAITING_USER_RESPONSE)
+        elif not waiting and current == AWAITING_USER_RESPONSE:
+            store.update_frame(root_frame_id, status="processing")
+    except Exception:  # noqa: BLE001 - a status projection never fails the call
+        pass
+
+
 def agent_decides(questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
@@ -107,12 +130,14 @@ class QuestionService:
         in_cell: Callable[[], bool],
         broker: QuestionBroker | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        mark_waiting: Callable[[str, bool], None] | None = None,
     ) -> None:
         self._channel = channel
         self._delegated = delegated
         self._in_cell = in_cell
         self._broker = broker or question_broker()
         self._timeout = timeout
+        self._mark_waiting = mark_waiting
 
     def ask(self, spec: dict[str, Any]) -> dict[str, Any]:
         if self._in_cell():
@@ -134,13 +159,21 @@ class QuestionService:
                 questions, agent_decides(questions), AGENT_DECIDES, reason
             )
         root, emit, cancel_event = channel
-        outcome, raw = self._broker.ask(
-            root,
-            questions,
-            emit=emit,
-            cancel_event=cancel_event,
-            timeout=self._timeout,
-        )
+        # H-80: the session waits on a person, not on work, while the card
+        # is open; `mark_frame_waiting` writes that and restores it.
+        if self._mark_waiting is not None:
+            self._mark_waiting(root, True)
+        try:
+            outcome, raw = self._broker.ask(
+                root,
+                questions,
+                emit=emit,
+                cancel_event=cancel_event,
+                timeout=self._timeout,
+            )
+        finally:
+            if self._mark_waiting is not None:
+                self._mark_waiting(root, False)
         if outcome == ANSWERED and raw is not None:
             answers = validated_answers(questions, raw) or agent_decides(questions)
             status = (
@@ -195,8 +228,10 @@ def question_step_end(result: dict[str, Any]) -> tuple[dict, str, list[dict]]:
 
 
 __all__ = [
+    "AWAITING_USER_RESPONSE",
     "QuestionService",
     "agent_decides",
+    "mark_frame_waiting",
     "question_step_end",
     "validated_answers",
 ]

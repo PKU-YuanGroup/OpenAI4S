@@ -16,6 +16,7 @@ const KIND_STATE: Record<AttentionSourceKind, string> = {
   running: "running",
   queued: "queued",
   approval: "pending",
+  question: "waiting",
   recovery: "failed",
   blocked: "view_only",
   compute: "unknown",
@@ -25,6 +26,7 @@ const KIND_HINT: Record<AttentionSourceKind, string> = {
   running: "watch",
   queued: "queue:2",
   approval: "approve",
+  question: "answer",
   recovery: "restore",
   blocked: "inspect",
   compute: "inspect",
@@ -34,6 +36,7 @@ const KIND_SEVERITY: Record<AttentionSourceKind, string> = {
   running: "medium",
   queued: "low",
   approval: "high",
+  question: "high",
   recovery: "high",
   blocked: "medium",
   compute: "high",
@@ -69,8 +72,8 @@ describe("M-02 six-kind state → card mapping", () => {
       projects: [{ project_id: "proj-1", name: "Attention Lab" }],
       now: NOW,
     });
-    expect(cards).toHaveLength(6);
-    expect(new Set(cards.map((c) => c.sourceKind)).size).toBe(6);
+    expect(cards).toHaveLength(7);
+    expect(new Set(cards.map((c) => c.sourceKind)).size).toBe(7);
     expect(cards.map((c) => c.sourceKind).sort()).toEqual([...SOURCE_KINDS].sort());
   });
 
@@ -117,7 +120,7 @@ describe("M-02 six-kind state → card mapping", () => {
       state: "succeeded",
     };
     const cards = cardsFromItems([...SIX, idle, completed], { now: NOW });
-    expect(cards).toHaveLength(6);
+    expect(cards).toHaveLength(7);
     expect(cards.every((c) => (SOURCE_KINDS as readonly string[]).includes(c.sourceKind))).toBe(
       true,
     );
@@ -192,6 +195,7 @@ describe("Needs attention lists decisions only", () => {
       "approval",
       "blocked",
       "compute",
+      "question",
       "recovery",
     ]);
     const runningJob = cardsFromItems(

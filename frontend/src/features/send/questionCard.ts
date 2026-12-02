@@ -19,6 +19,7 @@ import "./question.css";
 import { LANG } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { planStatus } from "../../stores/stream";
+import { approvalCopy, syncPendingApproval } from "../messages/approval";
 import { el } from "../messages/dom";
 import { down } from "../messages/scroll";
 import { ensure, placeInLiveStream } from "../messages/stream";
@@ -330,6 +331,18 @@ export function renderQuestionRequest(m: Record<string, unknown>): void {
   if (st) placeInLiveStream(wrap, st);
   else if (typeof document !== "undefined") document.getElementById("messages")?.appendChild(wrap);
   down();
+  // H-80: the session now waits on the person; every surface says so.
+  syncPendingApproval({ reveal: true });
+}
+
+/** H-80: the one reminder before the agent decides by itself. */
+export function remindQuestion(m: Record<string, unknown>): void {
+  const questionId = typeof m.question_id === "string" ? m.question_id : "";
+  const wrap = questionId ? liveCards.get(questionId) : undefined;
+  if (!wrap || !wrap.isConnected) return;
+  const left = typeof m.seconds_left === "number" ? m.seconds_left : 120;
+  hint(approvalCopy("question.reminder", Math.max(1, Math.round(left / 60))));
+  wrap.classList.add("reminded");
 }
 
 /** `question_resolved` (or our own send): the card becomes a one-line receipt. */
@@ -340,6 +353,7 @@ export function settleQuestion(questionId: string, outcome?: string): void {
   wrap.innerHTML = "";
   wrap.classList.add("settled");
   wrap.appendChild(el("div", "q-settled", questionCopy(outcome === "answered" ? "sent" : "settled")));
+  syncPendingApproval();
 }
 
 /**

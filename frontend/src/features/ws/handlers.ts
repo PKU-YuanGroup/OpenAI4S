@@ -105,12 +105,18 @@ export function patchSessionFromFrameUpdate(m: WsMessage): void {
   if (typeof status === "string" && TERMINAL_FRAME_STATUS.includes(status)) {
     row.running = false;
     row.awaiting_approval = false;
+    row.awaiting_answer = false;
   }
   // `session_status` for an approval request opening or being answered: the
   // row says "waiting for approval" rather than "running" while one is open.
   if (status === "approval" && typeof m.awaiting_approval === "boolean") {
     row.awaiting_approval = m.awaiting_approval;
     if (m.awaiting_approval) row.running = true;
+  }
+  // H-80: the same for a question the agent put to the user.
+  if (status === "question" && typeof m.awaiting_answer === "boolean") {
+    row.awaiting_answer = m.awaiting_answer;
+    if (m.awaiting_answer) row.running = true;
   }
   if (status === "titled" && m.task_summary) row.task_summary = m.task_summary;
   if (status === "updated") {
