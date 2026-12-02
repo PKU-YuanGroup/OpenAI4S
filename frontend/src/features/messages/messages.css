@@ -502,19 +502,21 @@
   padding: 4px 6px 4px 12px;
 }
 
+/* `.os-code` is the dark code window (style.css): the code, its numbers and
+   Copy use that window's colours, not the page's ink. */
 .activity .a-code .a-copy {
   padding: 2px 8px;
-  border: 0.5px solid var(--border);
+  border: 0;
   border-radius: 6px;
-  background: var(--bg-000);
-  color: var(--text-300);
+  background: var(--dark);
+  color: var(--on-dark-soft);
   font: inherit;
   font-size: 11.5px;
   cursor: pointer;
 }
 
 .activity .a-code .a-copy:hover {
-  color: var(--text-100);
+  color: var(--on-dark);
 }
 
 .activity .a-code .a-copy:focus-visible {
@@ -528,6 +530,7 @@
   align-items: start;
   max-height: 280px;
   overflow: auto;
+  background: var(--dark-soft);
 }
 
 .activity .a-code .a-lines > .a-gutter,
@@ -543,8 +546,8 @@
 .activity .a-code .a-lines > .a-gutter {
   padding-left: 10px;
   padding-right: 8px;
-  border-right: 0.5px solid var(--border);
-  color: var(--text-400);
+  border-right: 0.5px solid var(--dark-elevated);
+  color: var(--on-dark-soft);
   text-align: right;
   white-space: pre;
   -webkit-user-select: none;
@@ -557,7 +560,7 @@
   overflow-x: auto;
   padding-left: 10px;
   padding-right: 10px;
-  color: var(--text-200);
+  color: var(--on-dark);
   white-space: pre;
   word-break: normal;
   overflow-wrap: normal;

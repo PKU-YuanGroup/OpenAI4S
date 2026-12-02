@@ -3,6 +3,9 @@
  * · Copy) and line numbers, and the output is a block of its own instead of
  * following a "----- output -----" rule.
  */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "../../i18n/runtime";
 import { renderStoredCell } from "./cellCard";
@@ -87,5 +90,22 @@ describe("a cell card's code and output blocks (H-35)", () => {
     onEvent(toolChunk("checked 3 claims\n", {}));
     expect(card().querySelector(".a-code")).toBeNull();
     expect(text("pre.a-out")).toBe("checked 3 claims\n");
+  });
+
+  it("draws the code in the dark code window's own colours, so it reads", () => {
+    // `.os-code` is the dark window (style.css): text in the page's ink
+    // colours is dark on dark. The code, its numbers and Copy use its tokens.
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "messages.css"), "utf8").replace(/\s+/g, " ");
+    const rule = (selector: string): string => {
+      const at = css.lastIndexOf(selector + " {");
+      return at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+    };
+    expect(rule(".activity .a-code .a-lines > pre.a-src")).toContain("color: var(--on-dark)");
+    expect(rule(".activity .a-code .a-lines")).toContain("background: var(--dark-soft)");
+    expect(rule(".activity .a-code .a-lines > .a-gutter")).toContain("color: var(--on-dark-soft)");
+    expect(rule(".activity .a-code .a-copy")).toContain("color: var(--on-dark-soft)");
+    for (const selector of [".activity .a-code .a-lines > pre.a-src", ".activity .a-code .a-lines > .a-gutter", ".activity .a-code .a-copy"]) {
+      expect(rule(selector), selector).not.toMatch(/var\(--text-\d00\)/);
+    }
   });
 });
