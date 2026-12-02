@@ -198,6 +198,9 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # H-64 (50): how many of a Cell's requests the egress proxy refused.
         # One nullable column; historical rows stay NULL.
         "execution_log_egress_blocked",
+        # R1-MEM-12 (51): the memory a proposed correction would replace.
+        # One nullable column; existing rows stay NULL.
+        "memory_replaces",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0

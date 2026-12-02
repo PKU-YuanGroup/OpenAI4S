@@ -33,6 +33,7 @@ being discovered by noticing the agent forgot something.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import uuid
 from typing import Any, Callable, Iterable
@@ -42,6 +43,7 @@ from openai4s.memory_budget import (
     MAX_MEMORY_CHARS,
     MAX_STORED_PER_SCOPE,
     RETENTION_MS,
+    search_tokens,
 )
 
 #: The explicit cross-project scope. Spelled out at the call site so that
@@ -133,7 +135,10 @@ DISMISSED_KEEP = 100
 #: -- the person's own words -- out, and the Undo then found nothing.
 FORGOTTEN_KEEP = 100
 
-_COLUMNS = "memory_id,project_id,block,content,created_at,updated_at,status,evidence"
+_COLUMNS = (
+    "memory_id,project_id,block,content,created_at,updated_at,status,evidence,"
+    "replaces"
+)
 
 
 def create_memory_review_schema(conn: sqlite3.Connection) -> None:
@@ -158,6 +163,21 @@ def create_memory_review_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS ix_memories_scope_status "
         "ON memories(project_id, status)"
     )
+
+
+def create_memory_replaces_schema(conn: sqlite3.Connection) -> None:
+    """Migration 51: ``replaces`` on ``memories`` (R1-MEM-12).
+
+    The id of the confirmed memory a proposed correction would replace. NULL
+    for every other row, so additive; a re-run finds the column there.
+    """
+    from openai4s.storage.migrations import _is_duplicate_column
+
+    try:
+        conn.execute("ALTER TABLE memories ADD COLUMN replaces TEXT")
+    except sqlite3.OperationalError as error:
+        if not _is_duplicate_column(error):
+            raise
 
 
 def _evidence_list(raw: Any) -> list[str]:
@@ -195,9 +215,60 @@ def _review_dict(row: Any) -> dict:
 #: The most rows a memory search returns.
 MAX_SEARCH_RESULTS = 20
 
+#: Endings taken off an English word before two words are compared, longest
+#: first, so "corrected" meets "correction" and "figures" meets "figure".
+_SUFFIXES = (
+    "ations",
+    "ation",
+    "ments",
+    "ment",
+    "ings",
+    "ing",
+    "ions",
+    "ion",
+    "ies",
+    "ied",
+    "es",
+    "ed",
+    "s",
+    "e",
+)
 
-def _terms(query: str) -> list[str]:
-    return [term for term in str(query or "").casefold().split() if term]
+
+def _stem(word: str) -> str:
+    if word.endswith("ss"):  # "mass", "class", "process"
+        return word
+    for suffix in _SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            stem = word[: -len(suffix)]
+            # "mapping" -> "map", "planned" -> "plan"; not "calling" or "seeded".
+            if (
+                suffix in ("ings", "ing", "ed")
+                and stem[-1] == stem[-2]
+                and stem[-1] not in "aeioulsz"
+            ):
+                stem = stem[:-1]
+            return stem
+    return word
+
+
+def _same_word(term: str, word: str) -> bool:
+    """``word`` is ``term`` in another form, or one starts the other.
+
+    Only between words of letters: a value ("hg19", "0.05") and a CJK pair
+    match exactly or not at all.
+    """
+
+    if term == word:
+        return True
+    if not (term.isalpha() and word.isalpha()) or not (
+        term.isascii() and word.isascii()
+    ):
+        return False
+    if term + "s" == word or word + "s" == term:  # "id" / "ids"
+        return True
+    short, long = sorted((_stem(term), _stem(word)), key=len)
+    return short == long or (len(short) >= 4 and long.startswith(short))
 
 
 class MemoryRepository:
@@ -223,12 +294,14 @@ class MemoryRepository:
         source: str = "user",
         status: str = CONFIRMED,
         evidence: Iterable[str] | None = None,
+        replaces: str | None = None,
     ) -> dict:
         """Insert one memory, or refuse before inserting anything.
 
         ``status`` is ``confirmed`` for what a person or the agent wrote;
         automatic capture writes ``pending`` (or ``held``) with the session it
-        came from in ``evidence`` (H-40).
+        came from in ``evidence`` (H-40), and, for a correction, the id of the
+        memory it would replace in ``replaces`` (R1-MEM-12).
 
         Both limits are checked ahead of the INSERT, and the count is checked
         inside the same lock that performs it. Pruning afterwards would mean
@@ -265,6 +338,12 @@ class MemoryRepository:
                 f"a new memory cannot start as {status!r}",
                 code="memory_status_invalid",
             )
+        replaces = str(replaces or "").strip() or None
+        if replaces is not None and status == CONFIRMED:
+            raise MemoryLimitError(
+                "only a proposal can replace a memory",
+                code="memory_status_invalid",
+            )
         sessions = list(dict.fromkeys(str(s) for s in (evidence or ()) if s))
         now = self._clock_ms()
         memory_id = f"{_SOURCE_PREFIX[source]}{uuid.uuid4().hex[:12]}"
@@ -299,7 +378,7 @@ class MemoryRepository:
                 )
             self._connection.execute(
                 "INSERT INTO memories(memory_id,project_id,block,content,created_at,"
-                "status,evidence) VALUES(?,?,?,?,?,?,?)",
+                "status,evidence,replaces) VALUES(?,?,?,?,?,?,?,?)",
                 (
                     memory_id,
                     scope,
@@ -308,6 +387,7 @@ class MemoryRepository:
                     now,
                     status,
                     json.dumps(sessions) if sessions else None,
+                    replaces,
                 ),
             )
             self._connection.commit()
@@ -320,6 +400,7 @@ class MemoryRepository:
             "updated_at": None,
             "status": status,
             "source": source,
+            **({"replaces": replaces} if replaces else {}),
         }
 
     def _occupied(self, scope: str, status: str, cutoff: int) -> tuple[int, int]:
@@ -585,19 +666,45 @@ class MemoryRepository:
             ]
         queue: dict[str, list[dict]] = {PENDING: [], HELD: []}
         for row in rows:
-            queue[str(row["status"])].append(_review_dict(row))
+            item = _review_dict(row)
+            replaced = self.replaced_memory(row["replaces"], row["project_id"])
+            if replaced is not None:
+                item["replaces"] = replaced
+            queue[str(row["status"])].append(item)
         return queue
+
+    def replaced_memory(self, memory_id: str | None, scope: str) -> dict | None:
+        """R1-MEM-12: ``{"memory_id", "content"}`` of the memory a proposal in
+        ``scope`` would replace, while it is still in effect there; else
+        ``None`` (Keep then simply adds the proposal)."""
+
+        if not memory_id:
+            return None
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT memory_id,content FROM memories WHERE memory_id=? "
+                "AND project_id=? AND status=?",
+                (memory_id, scope, CONFIRMED),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"memory_id": row["memory_id"], "content": row["content"]}
 
     def candidates(self, scopes: list[str]) -> list[dict]:
         """Every row in ``scopes`` the capture must not repeat, in any state.
 
         Each carries ``evidence`` (the sessions behind it) so a merge can add
-        to it. Dismissed rows are included: proposing them again is the
-        repetition a dismissal is meant to stop.
+        to it, and a proposed correction ``replaces`` (R1-MEM-12). Dismissed
+        rows are included: proposing them again is the repetition a dismissal
+        is meant to stop.
         """
         rows = self._select(list(scopes), None, MEMORY_STATUSES)
         return [
-            {**_row_dict(row), "evidence": _evidence_list(row["evidence"])}
+            {
+                **_row_dict(row),
+                "evidence": _evidence_list(row["evidence"]),
+                **({"replaces": row["replaces"]} if row["replaces"] else {}),
+            }
             for row in rows
         ]
 
@@ -608,6 +715,12 @@ class MemoryRepository:
         a code, so a stale card cannot resurrect a dismissed row or rewrite a
         confirmed one. Confirming touches ``updated_at``: retention counts from
         the moment a person said yes.
+
+        R1-MEM-12: confirming a proposed correction takes the memory it
+        ``replaces`` out of effect as :meth:`forget` does (``forgotten``,
+        restorable), in the same transaction, and the answer names it under
+        ``replaced``. One in, one out, so no limit is checked. A replaced
+        memory no longer in effect leaves the confirmation a plain one.
         """
         scope = _scope(project_id)
         if scope == ALL_PROJECTS:
@@ -637,20 +750,45 @@ class MemoryRepository:
                     f"memory {memory_id!r} is {row['status']}, not awaiting review",
                     code="memory_not_pending",
                 )
-            if status == CONFIRMED:
+            replaced = None
+            if status == CONFIRMED and row["replaces"]:
+                # Only in the proposal's own scope: a person deciding there
+                # may not take a memory out of effect anywhere else.
+                replaced = self._connection.execute(
+                    "SELECT memory_id,project_id,content FROM memories "
+                    "WHERE memory_id=? AND project_id=? AND status=?",
+                    (row["replaces"], scope, CONFIRMED),
+                ).fetchone()
+            if status == CONFIRMED and replaced is None:
                 # Kept, it competes with the memories in effect (`_occupied`).
                 self._refuse_full(scope, CONFIRMED, now - RETENTION_MS)
             self._connection.execute(
                 "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
                 (status, now, memory_id),
             )
+            if replaced is not None:
+                self._connection.execute(
+                    "UPDATE memories SET status=?, updated_at=? WHERE memory_id=?",
+                    (FORGOTTEN, now, replaced["memory_id"]),
+                )
+                self._prune(scope, FORGOTTEN, FORGOTTEN_KEEP)
             if status == DISMISSED:
                 self._prune(scope, DISMISSED, DISMISSED_KEEP)
             self._connection.commit()
             fresh = self._connection.execute(
                 f"SELECT {_COLUMNS} FROM memories WHERE memory_id=?", (memory_id,)
             ).fetchone()
-        return _row_dict(fresh) if fresh is not None else {}
+        if fresh is None:
+            return {}
+        if replaced is None:
+            return _row_dict(fresh)
+        return {
+            **_row_dict(fresh),
+            "replaced": {
+                "memory_id": replaced["memory_id"],
+                "content": replaced["content"],
+            },
+        }
 
     def forget(self, memory_id: str, project_id: str | None) -> dict:
         """H-45: take a confirmed memory out of effect, undoably.
@@ -857,32 +995,53 @@ class MemoryRepository:
         limit: int = MAX_SEARCH_RESULTS,
         live_only: bool = False,
     ) -> list[dict]:
-        """The effective memories of a scope that match every word of ``query``.
+        """The effective memories of a scope that match ``query``, best first.
 
         G-125 / G-126: the Memory page's search and the agent's
         ``memory_search`` read the same thing -- what a prompt in that scope
-        would carry -- ranked by how often the words occur, capped at
-        ``MAX_SEARCH_RESULTS``. An empty query matches nothing.
+        would carry -- capped at ``MAX_SEARCH_RESULTS``. R1-MEM-13: a memory
+        matching any word of the query is a candidate (requiring every word
+        missed "reference genome build" for want of "build"), ranked by the
+        words it matches, each weighted by how few memories have it. A word
+        matches its other forms ("figures" / "figure", "corrected" /
+        "correction") and a longer word it starts (four letters or more);
+        Chinese is compared by character pairs, having no spaces. An empty
+        query, one of stopwords only, or one no memory matches finds nothing.
         ``live_only`` leaves out what retention withholds from the prompt
         (the agent's search); the Memory page still finds it.
         """
-        terms = _terms(query)
+        terms = sorted(search_tokens(query))
         if not terms:
             return []
         cap = max(1, min(int(limit or MAX_SEARCH_RESULTS), MAX_SEARCH_RESULTS))
         cutoff = self._clock_ms() - RETENTION_MS
-        scored: list[tuple[int, int, dict]] = []
-        for index, row in enumerate(self.resolve(project_id)["memories"]):
+        rows: list[tuple[dict, frozenset[str]]] = []
+        for row in self.resolve(project_id)["memories"]:
             stamp = row.get("updated_at") or row.get("created_at")
             # No usable timestamp is not expired, as in `memory_budget.select`.
             if live_only and stamp and int(stamp) < cutoff:
                 continue
-            text = f"{row.get('content') or ''} {row.get('block') or ''}".casefold()
-            if all(term in text for term in terms):
-                hits = sum(text.count(term) for term in terms)
-                scored.append((-hits, index, row))
+            text = f"{row.get('content') or ''} {row.get('block') or ''}"
+            rows.append((row, search_tokens(text, stored=True)))
+        matched: list[list[str]] = [[] for _row in rows]
+        weight: dict[str, float] = {}
+        for term in terms:
+            having = [
+                index
+                for index, (_row, words) in enumerate(rows)
+                if term in words or any(_same_word(term, word) for word in words)
+            ]
+            if having:
+                weight[term] = math.log(1 + len(rows) / len(having))
+            for index in having:
+                matched[index].append(term)
+        scored = [
+            (-sum(weight[term] for term in found), index, rows[index][0])
+            for index, found in enumerate(matched)
+            if found
+        ]
         scored.sort(key=lambda item: (item[0], item[1]))
-        return [row for _hits, _index, row in scored[:cap]]
+        return [row for _score, _index, row in scored[:cap]]
 
     def clear(self, project_id: str | None) -> int:
         """Delete every memory in a scope; the number deleted.

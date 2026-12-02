@@ -21,10 +21,13 @@ you run.
   end-to-end encryption (the relay is in your own trust domain).
 - **What a share publishes** (shown in the confirm dialog): the conversation of
   the current branch, the Notebook code and output, artifact files, and the
-  environment package list. It never includes project memories, permission or
-  capability state, API keys, `.env`/key files, or the live kernel. Residual
-  secrets fail the publish closed; filtered files are reported as an excluded
-  count.
+  environment package list. It never includes the saved memories themselves,
+  permission or capability state, API keys, `.env`/key files, or the live
+  kernel. Where the session's own memory tool calls read or changed a memory
+  from outside the session's project (the global "about you" tier, another
+  project), the bundle keeps the call and what it found (count, ids,
+  categories) but not that memory's text. Residual secrets fail the publish
+  closed; filtered files are reported as an excluded count.
 
 ## Architecture
 

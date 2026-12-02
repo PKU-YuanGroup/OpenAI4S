@@ -27,7 +27,10 @@ class MemorySearchTool(Tool):
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 200,
-                "description": "Words to look for; every word must match.",
+                "description": (
+                    "A few topic words, English or Chinese; entries matching "
+                    "more of them, and rarer ones, come first."
+                ),
             },
             "limit": {
                 "type": "integer",

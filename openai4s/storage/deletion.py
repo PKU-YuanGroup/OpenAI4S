@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
+from openai4s.storage.checkpoint_state import MEMORY_TRAIL_KEY
 from openai4s.storage.snapshots import revert_recovery_setting_key
 
 
@@ -289,6 +290,27 @@ class SessionDeletionRepository:
 
         if roots:
             root_where = f"root_frame_id IN {self._marks(roots)}"
+            # An Auto Mode run's budget rows are keyed by its run id only, so
+            # they are reached through the runs before those go.
+            run_ids = self._unique(
+                row["run_id"]
+                for row in self._connection.execute(
+                    "SELECT run_id FROM auto_mode_runs WHERE " + root_where, roots
+                ).fetchall()
+            )
+            if run_ids:
+                run_marks = self._marks(run_ids)
+                for table in (
+                    "auto_mode_budget_events",
+                    "auto_mode_budget_reservations",
+                    "auto_mode_budget_state",
+                ):
+                    self._delete_counted(
+                        deleted_rows,
+                        table,
+                        f"run_id IN {run_marks} OR root_run_id IN {run_marks}",
+                        run_ids + run_ids,
+                    )
             # Remove Auto Mode bindings before deleting action-ledger rows.
             # Sealed repair ledgers reject event/attempt DELETE while their
             # binding exists; aggregate deletion intentionally removes the
@@ -466,6 +488,22 @@ class SessionDeletionRepository:
                 lineage_params,
             )
         if artifacts:
+            # A file's description and use (artifact_notes) and the script
+            # rebuilt from the session's cells (artifact_reproduction) are
+            # settings keyed by its artifact or version id.
+            setting_keys = (
+                *(f"artifact_role:{artifact_id}" for artifact_id in artifacts),
+                *(
+                    f"{prefix}{version_id}"
+                    for version_id in version_ids
+                    for prefix in ("artifact_note:", "artifact_repro:")
+                ),
+            )
+            for start in range(0, len(setting_keys), 300):
+                chunk = setting_keys[start : start + 300]
+                self._delete_counted(
+                    deleted_rows, "settings", f"key IN {self._marks(chunk)}", chunk
+                )
             artifact_where = f"artifact_id IN {self._marks(artifacts)}"
             self._delete_counted(
                 deleted_rows,
@@ -586,6 +624,7 @@ class SessionDeletionRepository:
                 "frame_steps",
                 "plans",
                 "background_exec_receipts",
+                "session_seen_marks",
             ):
                 self._delete_counted(deleted_rows, table, frame_where, frames)
             self._delete_counted(
@@ -604,6 +643,18 @@ class SessionDeletionRepository:
             if frames:
                 clauses.append(f"frame_id IN {self._marks(frames)}")
                 params += frames
+            # Guardian's shadow verdict on a request is keyed by its decision.
+            for row in self._connection.execute(
+                "SELECT decision_id FROM permission_requests WHERE "
+                + " OR ".join(clauses),
+                params,
+            ).fetchall():
+                self._delete_counted(
+                    deleted_rows,
+                    "settings",
+                    "key=?",
+                    (f"guardian-shadow:{row['decision_id']}",),
+                )
             self._delete_counted(
                 deleted_rows,
                 "permission_requests",
@@ -641,13 +692,22 @@ class SessionDeletionRepository:
                 roots,
             )
             self._drop_proposal_evidence_locked(roots, deleted_rows)
+            self._drop_pins_locked(roots)
+            # Every per-session settings key; tests/test_r1_mem_deletion_
+            # inventory.py holds the decision for each key a writer builds.
             for root in roots:
                 for key in (
                     f"review:auto:{root}",
                     f"review:model:{root}",
+                    f"review:followup:{root}",  # gateway review-settings, G-103
+                    f"review-gate:{root}",  # completion_gate.REVIEW_GATE_SETTING
                     f"delegation:{root}",
+                    f"memory:session:{root}",  # memory_prefs, H-59 switch
+                    f"subagent_model:{root}",  # model_options, session choice
+                    f"continuation:{root}",  # continuation, what it came from
                     f"session:import-quarantine:{root}",
                     revert_recovery_setting_key(root),
+                    MEMORY_TRAIL_KEY.format(root_frame_id=root),
                 ):
                     self._delete_counted(deleted_rows, "settings", "key=?", (key,))
         for frame_id in frames:
@@ -758,15 +818,15 @@ class SessionDeletionRepository:
         the sessions behind it in ``evidence``. One that only a deleted session
         proposed goes with it; one that others proposed too loses that session
         (so it no longer corroborates a held profile claim). What a person kept
-        or turned down is left as it is.
+        or turned down stays, without the deleted session in its evidence.
         """
 
         gone = set(roots)
-        changed: dict[str, list[str]] = {}
+        changed: dict[str, tuple[bool, list[str]]] = {}
         for root in roots:
             rows = self._connection.execute(
-                "SELECT memory_id,evidence FROM memories "
-                "WHERE status IN ('pending','held') AND instr(evidence, ?) > 0",
+                "SELECT memory_id,status,evidence FROM memories "
+                "WHERE instr(evidence, ?) > 0",
                 (json.dumps(root),),
             ).fetchall()
             for row in rows:
@@ -775,11 +835,12 @@ class SessionDeletionRepository:
                 except (TypeError, ValueError):
                     continue
                 if isinstance(sessions, list):
-                    changed[str(row["memory_id"])] = [
-                        str(item) for item in sessions if str(item) not in gone
-                    ]
-        for memory_id, left in changed.items():
-            if left:
+                    changed[str(row["memory_id"])] = (
+                        str(row["status"]) in ("pending", "held"),
+                        [str(item) for item in sessions if str(item) not in gone],
+                    )
+        for memory_id, (proposal, left) in changed.items():
+            if left or not proposal:
                 self._connection.execute(
                     "UPDATE memories SET evidence=? WHERE memory_id=?",
                     (json.dumps(left), memory_id),
@@ -788,6 +849,31 @@ class SessionDeletionRepository:
                 self._delete_counted(
                     deleted_rows, "memories", "memory_id=?", (memory_id,)
                 )
+
+    def _drop_pins_locked(self, roots: tuple[str, ...]) -> None:
+        """Take deleted sessions out of every person's pinned list (G-37).
+
+        The sidebar hides a pin it cannot resolve, but the id kept one of the
+        person's ``MAX_PINS`` places and named the session after it was gone.
+        """
+
+        for root in roots:
+            rows = self._connection.execute(
+                "SELECT key,value FROM settings WHERE (key='session_pins' "
+                "OR key LIKE 'session\\_pins:user:%' ESCAPE '\\') "
+                "AND instr(value, ?) > 0",
+                (json.dumps(root),),
+            ).fetchall()
+            for row in rows:
+                try:
+                    pins = json.loads(row["value"])
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(pins, list):
+                    self._connection.execute(
+                        "UPDATE settings SET value=? WHERE key=?",
+                        (json.dumps([p for p in pins if p != root]), row["key"]),
+                    )
 
     def _delete_counted(
         self,
