@@ -56,16 +56,37 @@ class VerifyDoisTool(Tool):
         "Check up to 100 DOIs in one call against their registration records "
         "(Crossref, then doi.org): per DOI whether it is registered, its title, "
         "year, journal and type, and whether it was retracted, corrected or "
-        "has an expression of concern."
+        "has an expression of concern. When you check a reference someone "
+        "cited, pass it as {doi, title, first_author, year} instead of the bare "
+        "DOI, so a DOI whose record has another title, first author or year is "
+        "reported as MISMATCH."
     )
     parameters = {
         "properties": {
             "dois": {
                 "type": "array",
-                "items": {"type": "string", "minLength": 1, "maxLength": 300},
+                # R1-LIT-17: a DOI string, or a cited reference. The schema
+                # subset has no anyOf, so the item is untyped: the string
+                # limits bind a string, the object rules bind an object, and
+                # `validation_error` refuses any other kind of item.
+                "items": {
+                    "description": "A DOI, or a cited reference to compare "
+                    "with the DOI's record.",
+                    "minLength": 1,
+                    "maxLength": 300,
+                    "properties": {
+                        "doi": {"type": "string", "minLength": 1, "maxLength": 300},
+                        "title": {"type": "string", "maxLength": 1000},
+                        "first_author": {"type": "string", "maxLength": 300},
+                        "year": {"type": "integer", "minimum": 1500, "maximum": 2100},
+                    },
+                    "required": ["doi"],
+                    "additionalProperties": False,
+                },
                 "minItems": 1,
                 "maxItems": 100,
-                "description": "DOIs, bare or as doi.org links.",
+                "description": "DOIs, bare or as doi.org links, or references "
+                "{doi, title, first_author, year}.",
             },
             "timeout": {
                 "type": "number",
@@ -90,6 +111,18 @@ class VerifyDoisTool(Tool):
             resource_key("network", "api.crossref.org"),
             resource_key("network", "doi.org"),
         )
+
+    def validation_error(self, arguments: Any) -> str | None:
+        error = super().validation_error(arguments)
+        if error is not None or not isinstance(arguments, dict):
+            return error
+        for index, item in enumerate(arguments.get("dois") or []):
+            if not isinstance(item, (str, dict)):
+                return (
+                    f"invalid arguments: $.dois[{index}]: expected a DOI string "
+                    "or a reference object {doi, title, first_author, year}"
+                )
+        return None
 
     def execute(self, runtime: Any, arguments: dict) -> dict:
         from openai4s.host.literature import verify_dois
