@@ -3,8 +3,13 @@
  * sessions this user may read, grouped by project and session: memory and CPU
  * with small sparklines, busy or idle, how long idle, Cells run, the last
  * Cell's title and code, a Growing badge, and Stop per session.
+ *
+ * H-93: inside a session, that session comes first under a "This session"
+ * mark, and every other session folds into one summary row (how many
+ * sessions, kernels and how much memory) that expands to the full list.
  */
 import { useEffect, useRef } from "preact/hooks";
+import { currentId } from "../../stores/session";
 import { askConfirm } from "../chrome/dialog";
 import { hint } from "../sessions/chrome";
 import { computeCount, computeT } from "./copy";
@@ -12,6 +17,7 @@ import {
   formatBytes,
   formatIdle,
   groupKernels,
+  splitCurrentSession,
   kernelMonitor,
   kernelMonitorError,
   refreshKernelMonitor,
@@ -20,6 +26,7 @@ import {
   stoppingSessions,
   type KernelRow,
   type MonitorView,
+  type ProjectGroup,
   type SessionGroup,
 } from "./monitor";
 
@@ -111,11 +118,12 @@ async function confirmAndStop(session: SessionGroup): Promise<void> {
   await refreshKernelMonitor();
 }
 
-export function SessionBlock({ session }: { session: SessionGroup }) {
+export function SessionBlock({ session, current = false }: { session: SessionGroup; current?: boolean }) {
   const stopping = stoppingSessions.value.has(session.frame_id);
   return (
-    <section class="cm-session" data-frame-id={session.frame_id}>
+    <section class={current ? "cm-session current" : "cm-session"} data-frame-id={session.frame_id}>
       <div class="cm-session-head">
+        {current ? <span class="cm-current-mark">{computeT("compute.current")}</span> : null}
         <span class="cm-session-title">{session.title || computeT("compute.untitled")}</span>
         <button
           type="button"
@@ -135,7 +143,64 @@ export function SessionBlock({ session }: { session: SessionGroup }) {
   );
 }
 
-export function MonitorBody({ view, error }: { view: MonitorView | null; error: string }) {
+function ProjectList({ groups }: { groups: readonly ProjectGroup[] }) {
+  return (
+    <>
+      {groups.map((project) => (
+        <div class="cm-project" key={project.project_id} data-project-id={project.project_id}>
+          <div class="cm-project-head">{computeT("compute.project", project.project_name || project.project_id)}</div>
+          {project.sessions.map((session) => (
+            <SessionBlock key={session.frame_id} session={session} />
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/**
+ * H-93: the open session first, with its mark (or a line saying it has no
+ * kernel), then the others folded into one expandable row. The native
+ * `<details>` keeps its open state across the 5 s repaints.
+ */
+function CurrentFirst({ frameId, groups }: { frameId: string; groups: readonly ProjectGroup[] }) {
+  const { current, others } = splitCurrentSession(groups, frameId);
+  return (
+    <>
+      {current ? (
+        <SessionBlock session={current} current />
+      ) : (
+        <div class="cm-note cm-current-none">
+          <span class="cm-current-mark">{computeT("compute.current")}</span> {computeT("compute.currentNone")}
+        </div>
+      )}
+      {others.sessions > 0 ? (
+        <details class="cm-others">
+          <summary>
+            {computeT(
+              "compute.others",
+              computeCount("compute.sessionCount", others.sessions),
+              computeCount("compute.kernelCount", others.kernels),
+              formatBytes(others.rss_bytes),
+            )}
+          </summary>
+          <ProjectList groups={others.groups} />
+        </details>
+      ) : null}
+    </>
+  );
+}
+
+export function MonitorBody({
+  view,
+  error,
+  current = null,
+}: {
+  view: MonitorView | null;
+  error: string;
+  /** H-93: the session open in the workbench, or null on the home page. */
+  current?: string | null;
+}) {
   if (!view) return <div class="cm-note">{error ? computeT("compute.loadFailed", error) : "…"}</div>;
   const host = view.host;
   const groups = groupKernels(view.kernels);
@@ -159,14 +224,7 @@ export function MonitorBody({ view, error }: { view: MonitorView | null; error: 
       {error ? <div class="cm-note err">{computeT("compute.loadFailed", error)}</div> : null}
       {view.sampler === "unavailable" ? <div class="cm-note">{computeT("compute.unavailable")}</div> : null}
       {groups.length === 0 ? <div class="cm-note">{computeT("compute.empty")}</div> : null}
-      {groups.map((project) => (
-        <div class="cm-project" key={project.project_id} data-project-id={project.project_id}>
-          <div class="cm-project-head">{computeT("compute.project", project.project_name || project.project_id)}</div>
-          {project.sessions.map((session) => (
-            <SessionBlock key={session.frame_id} session={session} />
-          ))}
-        </div>
-      ))}
+      {groups.length && current ? <CurrentFirst frameId={current} groups={groups} /> : <ProjectList groups={groups} />}
     </>
   );
 }
@@ -186,7 +244,7 @@ export function ComputePanel() {
   return (
     <div class="cm-root" ref={root}>
       <h2 class="cm-title">{computeT("compute.title")}</h2>
-      <MonitorBody view={kernelMonitor.value} error={kernelMonitorError.value} />
+      <MonitorBody view={kernelMonitor.value} error={kernelMonitorError.value} current={currentId.value} />
     </div>
   );
 }
