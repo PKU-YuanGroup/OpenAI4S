@@ -16,7 +16,7 @@ openai4s serve                               # open the Lab tab beside the Noteb
 ```
 
 `--recursive` fetches the `third_party/OpenMHS` submodule, pinned to OpenMHS
-commit `5ffa2bc58ff31a6016693af068d65f5d477b9b07`, the commit this version is
+commit `14929172ee8a6b97aa2675280248be7cb707d8a4`, the commit this version is
 tested with. OpenAI4S finds it on its own: no `PYTHONPATH`, no settings file to
 write. `openai4s lab add` installs the device on its fake backend, starts the
 lab (three built-in demo devices plus what you added), registers the connectors.
@@ -26,7 +26,7 @@ Already cloned without `--recursive`? Run `git submodule update --init third_par
 Installed OpenAI4S with `pip`? `openai4s lab setup` downloads that same commit
 into `~/.openai4s/openmhs` (or the Lab panel's **Set up OpenMHS** button does
 it): about 35 MB to download, about 150 MB on disk. Without git, download
-<https://github.com/PKU-YuanGroup/OpenMHS/archive/5ffa2bc58ff31a6016693af068d65f5d477b9b07.tar.gz>,
+<https://github.com/PKU-YuanGroup/OpenMHS/archive/14929172ee8a6b97aa2675280248be7cb707d8a4.tar.gz>,
 unpack it, and point `OPENAI4S_OPENMHS` at that directory. No other `lab`
 command downloads it silently: `search`, `show`, `add` and `up` ask first on a
 terminal, refuse in a script, and download only with `--yes`. In the workbench
@@ -36,7 +36,7 @@ everything else is one click: Lab tab → **Device market** → **Install**.
 
 The [OpenMHS market](https://mhs.openai4s.org/market/) lists 799 devices that
 passed their contract check on the fake backend: 315 hardware devices (served
-on fake backends, so no instrument is needed) and 484 simulations. 212 of the
+on fake backends, so no instrument is needed) and 484 simulations. 213 of the
 simulations can also run on their real upstream simulator in a container
 (`openai4s lab add <id> --backend sim` after `python3 -m mhs sim build <id>`).
 Each entry has an introduction, what it measures, adjusts and does, its
