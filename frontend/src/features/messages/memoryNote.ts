@@ -182,7 +182,11 @@ export function proposedMemories(raw: unknown): ProposedMemory[] {
 const NOTE = "mem-note";
 const ROW = "mem-note-row";
 
-/** How a row ended: its state, the word it then shows, and a line beside it. */
+/**
+ * How a row ended: its state, the word it then shows, and a line beside it.
+ * The word and the line are copy keys, said when the row is drawn, so a row
+ * redrawn after a language switch speaks the new language (R1-UIA-4).
+ */
 type Ending = { state: string; what: string | null; note?: string };
 
 /** What a row already settled on this page (kept across a repaint of the transcript). */
@@ -249,11 +253,11 @@ function settle(row: HTMLElement, ending: Ending): void {
   row.dataset.state = ending.state;
   row.classList.add("settled");
   const label = kids(row).find((node) => has(node, "mem-note-what"));
-  if (label && ending.what) label.textContent = ending.what;
+  if (label && ending.what) label.textContent = memoryNoteT(ending.what);
   kids(row)
     .filter((node) => has(node, "mem-note-btn"))
     .forEach((node) => node.remove());
-  say(row, ending.note || "", false);
+  say(row, ending.note ? memoryNoteT(ending.note) : "", false);
   remember(String(row.dataset.key || ""), ending);
 }
 
@@ -296,7 +300,7 @@ async function act(
   } catch (error) {
     const why = code(error);
     if (why === "memory_not_found") {
-      settle(row, { state: "gone", what: null, note: memoryNoteT("memNote.gone") });
+      settle(row, { state: "gone", what: null, note: "memNote.gone" });
     } else if (already && (why === "memory_not_pending" || why === "memory_not_forgotten")) {
       settle(row, already);
     } else {
@@ -351,7 +355,7 @@ function changeRow(key: string, change: MemoryChange): HTMLElement {
   }
   const undo = change.undo;
   if (undo) {
-    const undone: Ending = { state: "undone", what: memoryNoteT("memNote.undone") };
+    const undone: Ending = { state: "undone", what: "memNote.undone" };
     row.insertBefore(
       button(memoryNoteT("memNote.undo"), () => {
         void act(
@@ -409,11 +413,11 @@ function proposedRow(key: string, memory: ProposedMemory): HTMLElement {
     settle(row, prior);
     return row;
   }
-  const decided: Ending = { state: "decided", what: null, note: memoryNoteT("memNote.decided") };
+  const decided: Ending = { state: "decided", what: null, note: "memNote.decided" };
   const status = kids(row).find((node) => has(node, "mem-note-status")) || null;
   row.insertBefore(
     button(memoryNoteT("memNote.keep"), () => {
-      void act(row, () => decide(memory, "confirm"), { state: "kept", what: memoryNoteT("memNote.kept") }, decided);
+      void act(row, () => decide(memory, "confirm"), { state: "kept", what: "memNote.kept" }, decided);
     }),
     status,
   );
@@ -422,7 +426,7 @@ function proposedRow(key: string, memory: ProposedMemory): HTMLElement {
       void act(
         row,
         () => decide(memory, "dismiss"),
-        { state: "dismissed", what: memoryNoteT("memNote.dismissed") },
+        { state: "dismissed", what: "memNote.dismissed" },
         decided,
       );
     }),

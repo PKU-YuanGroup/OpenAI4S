@@ -132,8 +132,12 @@ function isSpace(ch: string | undefined): boolean {
  * Tokenize TeX math out of one inline run, before any escaping or emphasis can
  * touch its `_`, `*`, `<` or `&`. Pandoc's rule decides a single `$`: the
  * opener is followed by a non-space, the closer is preceded by a non-space and
- * not followed by a digit, so "$5 and $10" stays text. `\$` is a literal
- * dollar. A delimiter with no partner is left exactly as written.
+ * not followed by a digit, so "$5 and $10" stays text. Two more keep prose
+ * dollars out of formulas (R1-UIA-1): the closer is not followed by an ASCII
+ * letter either (`$HOME/$USER`, R's `df$p and df$q`), and the first `$` the
+ * scan meets that cannot close ends it, so a price never pairs with a dollar
+ * further on. `\$` is a literal dollar. A delimiter with no partner is left
+ * exactly as written.
  */
 function tokenizeMath(t: string, out: MdMath[]): string {
   let result = "";
@@ -188,8 +192,8 @@ function tokenizeMath(t: string, out: MdMath[]): string {
           j++;
           continue;
         }
-        if (c === "$" && !isSpace(t.charAt(j - 1)) && !/\d/.test(t.charAt(j + 1))) {
-          close = j;
+        if (c === "$") {
+          if (!isSpace(t.charAt(j - 1)) && !/[0-9A-Za-z]/.test(t.charAt(j + 1))) close = j;
           break;
         }
       }

@@ -22,11 +22,19 @@ export const DIGEST_CHARS = 60;
 /** An exception's own line: `ValueError: …`, `pkg.HostError: …`, R's `Error in …` / `Error: …`. */
 const HEADLINE = /^(?:[A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit)\b|Error\b)/;
 
+/** R1-UIA-3: colour and cursor codes (CSI sequences), which a terminal does not print. */
+const TERMINAL_CODES = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/**
+ * The lines a terminal would leave on screen: no colour codes, and of a line
+ * redrawn with "\r" (a progress bar) its last non-blank state (R1-UIA-3).
+ */
 function nonEmptyLines(text: unknown): string[] {
   return String(text || "")
     .replace(LIVE_OUTPUT_TRUNCATION, "")
+    .replace(TERMINAL_CODES, "")
     .split(/\r?\n/)
-    .map((line) => line.trim())
+    .map((line) => line.split("\r").map((part) => part.trim()).filter(Boolean).pop() || "")
     .filter(Boolean);
 }
 
