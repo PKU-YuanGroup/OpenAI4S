@@ -8,8 +8,8 @@ Committed output of `frontend/` (`npm run build`). The gateway serves this tree 
 
 | File | Responsibility |
 | --- | --- |
+| `CapabilityBadges-CYgsZP0L.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `CapabilityBadges-DYvqrr9A.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `CapabilityBadges-DgVlD0GX.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `KaTeX_AMS-Regular-BQhdFMY1.woff2` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `KaTeX_AMS-Regular-DMm9YOAa.woff` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `KaTeX_AMS-Regular-DRggAlZN.ttf` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
@@ -71,12 +71,12 @@ Committed output of `frontend/` (`npm run build`). The gateway serves this tree 
 | `KaTeX_Typewriter-Regular-CO6r4hn1.woff2` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `KaTeX_Typewriter-Regular-D3Ib7_Hf.ttf` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `en-BRK109D2.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `index-BFS25oCQ.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `index-BITSQvnJ.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `index-D9TC1_8y.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `katex-DkY1ss7a.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `katex-IejJBL89.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `mount-BAm5Yvpf.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `mount-BIkLX0o1.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `mount-BJIxn_8n.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `mount-Cxhng9cy.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `mount-DdBigOow.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `mount-Uc3euWQ1.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `zh-CbWSriuu.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
