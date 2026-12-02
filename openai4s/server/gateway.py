@@ -113,6 +113,7 @@ from openai4s.server import (
     attention_routes,
     auto_mode_routes,
     base_path,
+    cited_dois,
     cluster_config_routes,
     compute_credentials_routes,
     compute_session_routes,
@@ -13930,8 +13931,16 @@ class SessionRunner:
                 cancelled=st.cancel.is_set,
                 tool_catalog=tool_catalog,
                 # H-46: and the project facts worth keeping, asked with it.
-                wrapup_check=project_facts.ProjectFactsWrapup(
-                    store=self.store, pipeline=wrapup, root_frame_id=st.root_frame_id
+                # R2-11: and any DOI the answer cites that nothing checked.
+                wrapup_check=cited_dois.CitedDoiWrapup(
+                    store=self.store,
+                    root_frame_id=st.root_frame_id,
+                    inner=project_facts.ProjectFactsWrapup(
+                        store=self.store,
+                        pipeline=wrapup,
+                        root_frame_id=st.root_frame_id,
+                    ).check,
+                    applies=not st.plan,
                 ).check,
                 # H-9: a review follow-up does not silently re-run recorded Cells.
                 rerun_guard=(
