@@ -220,6 +220,7 @@ def _document_row(
     record: dict | None,
     *,
     timeout: float,
+    search_error: str | None = None,
 ) -> dict[str, Any]:
     tried: list[str] = []
     row: dict[str, Any] = {"doi": doi}
@@ -299,7 +300,10 @@ def _document_row(
         row["abstract"] = abstract
         row["text"] = abstract
         if not record and not preprint:
-            tried.append("not in Europe PMC (no open-access copy found)")
+            # A failed search says nothing about whether the paper is there.
+            tried.append(
+                search_error or "not in Europe PMC (no open-access copy found)"
+            )
     if tried and row["text_level"] != "full_text":
         row["tried"] = tried
     return row
@@ -356,7 +360,13 @@ def fetch_documents(
                 "text_level": "none",
                 "error": "not a DOI (a DOI looks like 10.1234/abc)",
             }
-        row = _document_row(fetch, doi, records.get(doi.lower()), timeout=timeout)
+        row = _document_row(
+            fetch,
+            doi,
+            records.get(doi.lower()),
+            timeout=timeout,
+            search_error=search_error,
+        )
         if search_error:
             row["search_error"] = search_error
         return _finish(row, terms, summary, max_chars)
