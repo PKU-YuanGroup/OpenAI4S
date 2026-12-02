@@ -12,7 +12,8 @@ M-01 首次运行向导视图。四个决策步骤、skip，以及三态能力 b
 | [`ReadinessPanel.h52.test.tsx`](ReadinessPanel.h52.test.tsx) | H-52：找到同名环境却没有对应解释器时，经过清洗后仍保留独立的 `runtime_mismatch` 状态；卡片用自己的文案说明，不列缺包，也不提供重新构建。 |
 | [`index.ts`](index.ts) | 再导出 host、badge 与 readiness 面板。 |
 | [`onboarding.css`](onboarding.css) | 车道本地遮罩；≤900px 时触控目标 ≥40px。G-31：项目步骤里折叠的描述 / 项目指令区块。 |
-| [`ProvisionPanel.tsx`](ProvisionPanel.tsx) | G-16 / G-25：一键构建托管环境——珊瑚色按钮（失败后变为「重试」）、它做什么和装在哪里、每个环境的构建状态、失败命令的最后几行以及日志尾部。任务属于守护进程（`/environments/provision`），刷新页面后状态不变；团队成员看到的是「只有管理员可以构建」。出现在环境卡片里（首次设置和「设置 → 计算」），R 那一行只针对 `r`。 |
+| [`ProvisionPanel.tsx`](ProvisionPanel.tsx) | G-16 / G-25：一键构建托管环境——珊瑚色按钮（失败后变为「重试」）、它做什么和装在哪里、每个环境的构建状态、失败命令的最后几行以及日志尾部。任务属于守护进程（`/environments/provision`），刷新页面后状态不变；团队成员看到的是「只有管理员可以构建」。出现在环境卡片里（首次设置和「设置 → 计算」），R 那一行只针对 `r`。R1-UIC-2：已结束或失败的任务（标题、各环境结果、失败的最后几行、日志）只在构建其中某个环境的那一栏里显示；正在运行的任务仍会在另一栏里写明自己。 |
+| [`ProvisionPanel.r1.test.tsx`](ProvisionPanel.r1.test.tsx) | R1-UIC-2：深度学习环境构建失败只在深度学习那一栏里说明，不出现在 Python 和 R 下面；Python 和 R 构建完成只在 Python 和 R 那一栏里说明，不出现在深度学习下面；正在运行的构建仍会在另一栏里写明自己。 |
 | [`provision.css`](provision.css) | 环境卡片里「构建托管环境」区域的样式：日志和失败尾部会自动换行，不会把页面撑宽。 |
 | [`ReadinessPanel.h53.test.tsx`](ReadinessPanel.h53.test.tsx) | H-53：Python 和 R 就绪后，环境卡片提供「加装深度学习环境」，只构建 `deep-learning`；任务状态保留这个名字，成功提示说明要在 Notebook 里选中它；加装失败不会让 Python 和 R 那一栏提供重建。 |
 | [`ReadinessPanel.test.tsx`](ReadinessPanel.test.tsx) | 就绪卡片的复制在纯 http 下通过选区复制完成，没复制成功时如实提示；卡片头部带上宿主传入的操作按钮。 缺失的环境只列一次，不列其清单；缺少的软件包写明所属环境；联网卡片区分应用联网与内核联网，并说明域名限制是否开启；缺少环境时唯一给出的命令是 `openai4s setup`。 |
