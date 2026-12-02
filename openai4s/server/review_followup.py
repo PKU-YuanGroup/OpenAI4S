@@ -284,6 +284,17 @@ _READER_COPY = {
 }
 
 
+def followup_preview(meta: Mapping[str, Any]) -> str:
+    """R1-REV-7: what the queue shows for a waiting follow-up.
+
+    The label line the conversation shows for it ("Review findings · N to
+    check"), never the instruction text the agent is sent.
+    """
+
+    language = str(meta.get("language") or "en")
+    return label_text({"findings": len(meta.get("findings") or [])}, language)
+
+
 def reader_label(message: Mapping[str, Any]) -> dict[str, Any] | None:
     """H-10: the follow-up label a reader is shown in place of this row's
     text, or None for any row that is not a review follow-up."""
@@ -541,6 +552,7 @@ __all__ = [
     "OUTCOMES",
     "ReviewFollowups",
     "followup_enabled",
+    "followup_preview",
     "followup_text",
     "label_text",
     "message_label",

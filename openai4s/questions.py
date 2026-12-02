@@ -59,6 +59,7 @@ class QuestionBroker:
         cancel_event: threading.Event | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         remind_before: float = REMIND_BEFORE,
+        asked_by_app: bool = False,
     ) -> tuple[str, list[dict[str, Any]] | None]:
         """Publish ``questions`` and wait; ``(how it ended, answers or None)``.
 
@@ -67,6 +68,8 @@ class QuestionBroker:
         event tells every open tab the card is settled. H-80: once, when
         ``remind_before`` seconds are left (and the wait is longer than
         that), a ``question_reminder`` event says the agent will decide soon.
+        R1-REV-8: ``asked_by_app`` marks a question the app itself asks (the
+        contact e-mail); only daemon code passes it, never a tool's arguments.
         """
         question_id = "q-" + uuid.uuid4().hex[:12]
         payload = {
@@ -75,6 +78,7 @@ class QuestionBroker:
             "question_id": question_id,
             "questions": copy.deepcopy(questions),
             "created_at": int(time.time() * 1000),
+            **({"asked_by_app": True} if asked_by_app is True else {}),
         }
         waiting = _Waiting(root_frame_id, payload)
         with self._lock:

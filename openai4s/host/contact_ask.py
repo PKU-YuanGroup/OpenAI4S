@@ -190,6 +190,8 @@ class ContactAsks:
                     # The broker's reminder says the agent will decide; here a
                     # silence only sends the requests without an address.
                     remind_before=0,
+                    # R1-REV-8: the card says the app asked, not the model.
+                    asked_by_app=True,
                 )
             finally:
                 mark_frame_waiting(store, root, False)
