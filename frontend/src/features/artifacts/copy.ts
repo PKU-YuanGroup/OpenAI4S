@@ -1,4 +1,5 @@
 import { copyLookup, type CopyTable } from "../../i18n/copy";
+import { LANG } from "../../i18n/runtime";
 import { ApiError, ArtifactReadError, bytes, isSnapshotUnavailable } from "./api";
 
 /**
@@ -317,6 +318,27 @@ const COPY: CopyTable = {
     "repro.reason.failed": "无法生成脚本：{0}",
     "repro.readFailed": "无法读取复现脚本的状态：{0}",
     "repro.retry": "重试",
+    // R1-UIB-7: counts of exactly one (see `countKey`); Chinese does not inflect.
+    "viewer.table.shape.1n": "共 {0} 行 × {1} 列",
+    "viewer.table.shape.n1": "共 {0} 行 × {1} 列",
+    "viewer.table.shape.11": "共 {0} 行 × {1} 列",
+    "nb.table.rowsHidden.1": "… {0} 行未显示",
+    "nb.table.colsHidden.1": "… {0} 列未显示",
+    "nb.table.bothHidden.1n": "… {0} 行、{1} 列未显示",
+    "nb.table.bothHidden.n1": "… {0} 行、{1} 列未显示",
+    "nb.table.bothHidden.11": "… {0} 行、{1} 列未显示",
+    "viewer.genome.features.1n": "{0} 个特征 · {1} 条染色体/序列",
+    "viewer.genome.features.n1": "{0} 个特征 · {1} 条染色体/序列",
+    "viewer.genome.features.11": "{0} 个特征 · {1} 条染色体/序列",
+    "viewer.genome.invalid.1": "忽略 {0} 条无效记录",
+    "viewer.sequence.omitted.1": "为保持界面流畅，其余 {0} 个残基未展开。",
+    "science.records.saved.1": "本文件保存 {0} 条记录。",
+    "notebook.meta.1": "{0} 个单元 · 语言 {1}",
+    "notebook.cellsOmitted.1": "另有 {0} 个单元未显示（上限 200 个）。",
+    "notebook.outputsOmitted.1": "此单元另有 {0} 个输出未显示（每个单元上限 20 个）。",
+    "notebook.showMore.1": "显示更多（还有 {0} 个单元）",
+    "viewer.text.lineOutOfRange.1": "没有第 {0} 行：显示的文本共 {1} 行。",
+    "sheet.filtered.1": "筛选出 {0} / {1} 行",
   },
   en: {
     "artifact.invalidMetadata": "The response does not contain valid artifact metadata. Export stopped.",
@@ -614,10 +636,51 @@ const COPY: CopyTable = {
     "repro.reason.failed": "Could not generate the script: {0}",
     "repro.readFailed": "Could not read the reproduction script's state: {0}",
     "repro.retry": "Retry",
+    // R1-UIB-7: counts of exactly one (see `countKey`).
+    "viewer.table.shape.1n": "{0} row × {1} columns",
+    "viewer.table.shape.n1": "{0} rows × {1} column",
+    "viewer.table.shape.11": "{0} row × {1} column",
+    "nb.table.rowsHidden.1": "… {0} row not shown",
+    "nb.table.colsHidden.1": "… {0} column not shown",
+    "nb.table.bothHidden.1n": "… {0} row and {1} columns not shown",
+    "nb.table.bothHidden.n1": "… {0} rows and {1} column not shown",
+    "nb.table.bothHidden.11": "… {0} row and {1} column not shown",
+    "viewer.genome.features.1n": "{0} feature · {1} chromosomes/sequences",
+    "viewer.genome.features.n1": "{0} features · {1} chromosome/sequence",
+    "viewer.genome.features.11": "{0} feature · {1} chromosome/sequence",
+    "viewer.genome.invalid.1": "Ignored {0} invalid record",
+    "viewer.sequence.omitted.1": "{0} additional residue is collapsed to keep the viewer responsive.",
+    "science.records.saved.1": "This file contains {0} record.",
+    "notebook.meta.1": "{0} cell · language {1}",
+    "notebook.cellsOmitted.1": "{0} more cell is not shown (limit 200).",
+    "notebook.outputsOmitted.1": "{0} more output in this cell is not shown (limit 20 per cell).",
+    "notebook.showMore.1": "Show more ({0} more cell)",
+    "viewer.text.lineOutOfRange.1": "There is no line {0}: the text shown has {1} line.",
+    "sheet.filtered.1": "{0} of {1} row matches",
   },
 };
 
 export const filesT = copyLookup(COPY);
+
+/**
+ * R1-UIB-7: a count as the page's language writes numbers ("20,000"); the
+ * viewer printed some counts bare ("20000 chromosomes/sequences").
+ */
+export function countText(n: number): string {
+  return Number(n).toLocaleString(LANG === "zh" ? "zh-CN" : "en-US");
+}
+
+/**
+ * R1-UIB-7: the key whose wording fits these counts. A string with one count
+ * of exactly one takes `<key>.1`; with two counts, `<key>.1n`, `.n1` or `.11`
+ * by which of them is one. Every other case is `key` itself, so the plural
+ * wording stays where it always was (the generated dictionaries, or this
+ * table), and English reads "1 row × 3 columns", not "1 rows × 3 columns".
+ */
+export function countKey(key: string, ...counts: number[]): string {
+  if (!counts.some((n) => n === 1)) return key;
+  return key + "." + counts.map((n) => (n === 1 ? "1" : "n")).join("");
+}
 
 /**
  * The honest one-line reason a bounded preview read stopped: over the limit,

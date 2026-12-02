@@ -29,7 +29,7 @@ import {
   previewReadSignal,
 } from "./api";
 import { previewSlice } from "./cache";
-import { filesT, readFailureText, readRetryHelps } from "./copy";
+import { countKey, countText, filesT, readFailureText, readRetryHelps } from "./copy";
 import { downloadLink } from "./partial";
 import type { ArtifactRow } from "./types";
 import { mdCodeBlock, renderMd } from "../md";
@@ -427,7 +427,9 @@ function renderCellOutputs(
     cellNode.appendChild(holder);
   }
   if (cell.omittedOutputs) {
-    cellNode.appendChild(note(filesT("notebook.outputsOmitted", cell.omittedOutputs)));
+    cellNode.appendChild(
+      note(filesT(countKey("notebook.outputsOmitted", cell.omittedOutputs), countText(cell.omittedOutputs))),
+    );
   }
 }
 
@@ -483,8 +485,8 @@ function renderParsedNotebook(
       "div",
       "notebook-meta",
       filesT(
-        "notebook.meta",
-        Math.min(notebook.cells.length, NOTEBOOK_MAX_CELLS).toLocaleString(),
+        countKey("notebook.meta", Math.min(notebook.cells.length, NOTEBOOK_MAX_CELLS)),
+        countText(Math.min(notebook.cells.length, NOTEBOOK_MAX_CELLS)),
         notebook.language || filesT("notebook.languageUnknown"),
       ),
     ),
@@ -505,14 +507,14 @@ function renderParsedNotebook(
     rendered = end;
     const remaining = notebook.cells.length - rendered;
     more.hidden = remaining === 0;
-    if (remaining > 0) more.textContent = filesT("notebook.showMore", remaining.toLocaleString());
+    if (remaining > 0) more.textContent = filesT(countKey("notebook.showMore", remaining), countText(remaining));
   };
   more.onclick = () => {
     paintBatch();
   };
   paintBatch();
   if (notebook.omittedCells) {
-    shell.appendChild(note(filesT("notebook.cellsOmitted", notebook.omittedCells)));
+    shell.appendChild(note(filesT(countKey("notebook.cellsOmitted", notebook.omittedCells), countText(notebook.omittedCells))));
     shell.appendChild(downloadLink(url, a));
   }
   container.appendChild(shell);

@@ -21,7 +21,8 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`cache.ts`](cache.ts) | `artifactCacheKey` / `syncArtifactVersion` / `artUrl`（精确 version 不走 latest）；`previewSlice(text, limit)` 是共享的 F3 显示截取（`{shown, truncated}`，不拆代理对），所有受限预览与旧表格兜底共用。 |
 | [`catalog.test.ts`](catalog.test.ts) | UMD 空值防御、兼容渲染器 id、PDB CA 点。 |
 | [`catalog.ts`](catalog.ts) | `scientificRenderers()` 空值防御、catalog 与 descriptor 拉取；目录失败不缓存为空成功，HTTP 200 但 `renderers` 不是数组同样算失败（空数组是真实目录并保持缓存）。`rendererCatalog.value` 保持 null、清在途 promise 并拒绝，由该目录算出的描述符一并失效；并发调用共享一次 `/renderers` 请求，成功目录保持缓存。兼容映射让 `.ipynb` 走 notebook 渲染器而不是通用文本路径。 |
-| [`copy.ts`](copy.ts) | M-03 搜索/过滤/深链文案；区分核验未知与元数据未提供的数据集来源文案；provenance Environment 面板的无快照与包数量未知/不适用文案；读取失败/完整性状态文案；以及只读 Notebook 标签与省略提示（不改生成的 i18n 字典）。 |
+| [`copy.ts`](copy.ts) | M-03 搜索/过滤/深链文案；区分核验未知与元数据未提供的数据集来源文案；provenance Environment 面板的无快照与包数量未知/不适用文案；读取失败/完整性状态文案；以及只读 Notebook 标签与省略提示（不改生成的 i18n 字典）。R1-UIB-7：`countKey` 在数量为 1 时选用单数文案（`<key>.1`，两个数量时为 `.1n` / `.n1` / `.11`；字典里文案的单数形式放在这里），`countText` 按页面语言给数字分组。 |
+| [`copy.r1.test.ts`](copy.r1.test.ts) | R1-UIB-7，一张表：查看器中所有可能遇到 1 的数量句子（表格形状与隐藏的行/列、基因组特征与序列、无效记录、残基、保存的记录、Notebook 单元与输出、文本行数、筛选行数、Word 图片）在英文下用单数，复数不变，数字分组显示。 |
 | [`deeplink.test.ts`](deeplink.test.ts) | 查询串解析；精确 version；禁止静默降级 latest。 |
 | [`deeplink.ts`](deeplink.ts) | `?artifact=&version_id=` 解析/序列化/解析 version。空 versions → not-found。 |
 | [`drafts.test.ts`](drafts.test.ts) | H-38：稿次编号；只有仍然存在的交付文件的当前版本才算“终稿”；只有一个版本时不显示；没有记录稿次的旧步骤显示为较早的一稿；显示为终稿的标记在列表出现更新的一稿后改写。 |

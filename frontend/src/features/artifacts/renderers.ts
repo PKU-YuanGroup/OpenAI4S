@@ -31,7 +31,7 @@ import {
   translate,
   TEXT_SOURCE_PREVIEW_CHARACTERS,
 } from "./api";
-import { filesT, readFailureText, readRetryHelps } from "./copy";
+import { countKey, countText, filesT, readFailureText, readRetryHelps } from "./copy";
 import { artifactMetadataTarget, artUrl, newerVersionThan, previewSlice } from "./cache";
 import {
   artifactRendererDescriptor,
@@ -369,7 +369,7 @@ export function renderSequenceArtifact(container: HTMLElement, a: ArtifactRow, u
           el(
             "div",
             "renderer-note",
-            translate("viewer.sequence.omitted", (parsed.total_length - shown).toLocaleString()),
+            filesT(countKey("viewer.sequence.omitted", parsed.total_length - shown), countText(parsed.total_length - shown)),
           ),
         );
       }
@@ -415,11 +415,16 @@ export function renderAlignmentArtifact(container: HTMLElement, a: ArtifactRow, 
       );
       if (omitted) {
         container.appendChild(
-          el("div", "renderer-note", translate("viewer.sequence.omitted", omitted.toLocaleString())),
+          el("div", "renderer-note", filesT(countKey("viewer.sequence.omitted", omitted), countText(omitted))),
         );
       }
     })
     .catch(readFailure(container, a, url, () => renderAlignmentArtifact(container, a, url)));
+}
+
+/** R1-UIB-7: "2 features · 1 chromosome/sequence", both counts as the page writes numbers. */
+export function genomeCountText(features: number, sequences: number): string {
+  return filesT(countKey("viewer.genome.features", features, sequences), countText(features), countText(sequences));
 }
 
 export function renderGenomeTrack(container: HTMLElement, a: ArtifactRow, url: string): void {
@@ -435,7 +440,7 @@ export function renderGenomeTrack(container: HTMLElement, a: ArtifactRow, url: s
         el(
           "div",
           "bio-summary",
-          `${parsed.format} · ${translate("viewer.genome.features", parsed.features.length.toLocaleString(), parsed.chromosomes.length)} · ${coords.label}`,
+          `${parsed.format} · ${genomeCountText(parsed.features.length, parsed.chromosomes.length)} · ${coords.label}`,
         ),
       );
       if (parsed.invalid) {
@@ -443,7 +448,7 @@ export function renderGenomeTrack(container: HTMLElement, a: ArtifactRow, url: s
           el(
             "div",
             "renderer-note",
-            translate("viewer.genome.invalid", parsed.invalid.toLocaleString()),
+            filesT(countKey("viewer.genome.invalid", parsed.invalid), countText(parsed.invalid)),
           ),
         );
       }

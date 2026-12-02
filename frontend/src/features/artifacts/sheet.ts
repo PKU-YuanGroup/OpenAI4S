@@ -1,5 +1,5 @@
-import { el, translate } from "./api";
-import { filesT } from "./copy";
+import { el } from "./api";
+import { countKey, countText, filesT } from "./copy";
 
 /**
  * app.js:8771-8774. Union of every row's keys — not `rows[0]`, which hides
@@ -60,15 +60,16 @@ export function sheetHiddenText(
 ): string {
   const hiddenRows = Math.max(0, shape.rows - shownRows);
   const hiddenColumns = Math.max(0, shape.columns - shownColumns);
+  // R1-UIB-7: "1 row", not "1 rows" (countKey).
   if (hiddenRows && hiddenColumns) {
-    return translate(
-      "nb.table.bothHidden",
-      hiddenRows.toLocaleString(),
-      hiddenColumns.toLocaleString(),
+    return filesT(
+      countKey("nb.table.bothHidden", hiddenRows, hiddenColumns),
+      countText(hiddenRows),
+      countText(hiddenColumns),
     );
   }
-  if (hiddenRows) return translate("nb.table.rowsHidden", hiddenRows.toLocaleString());
-  if (hiddenColumns) return translate("nb.table.colsHidden", hiddenColumns.toLocaleString());
+  if (hiddenRows) return filesT(countKey("nb.table.rowsHidden", hiddenRows), countText(hiddenRows));
+  if (hiddenColumns) return filesT(countKey("nb.table.colsHidden", hiddenColumns), countText(hiddenColumns));
   return "";
 }
 
@@ -78,7 +79,11 @@ export function sheetShapeText(
   shownRows: number,
   shownColumns: number,
 ): string {
-  const text = translate("viewer.table.shape", shape.rows.toLocaleString(), shape.columns.toLocaleString());
+  const text = filesT(
+    countKey("viewer.table.shape", shape.rows, shape.columns),
+    countText(shape.rows),
+    countText(shape.columns),
+  );
   const hidden = sheetHiddenText(shape, shownRows, shownColumns);
   return hidden ? text + " " + hidden : text;
 }
@@ -218,7 +223,9 @@ export function renderSheet(
       : SHEET_MAX_ROWS;
     const drawn = shown.slice(0, rowLimit);
     const notes: string[] = [];
-    if (state.query.trim()) notes.push(filesT("sheet.filtered", shown.length.toLocaleString(), rows.length.toLocaleString()));
+    if (state.query.trim()) {
+      notes.push(filesT(countKey("sheet.filtered", rows.length), countText(shown.length), countText(rows.length)));
+    }
     if (state.allColumns || state.query.trim() || state.sortKey) {
       if (drawn.length < shown.length) notes.push(filesT("sheet.rowsCapped", drawn.length.toLocaleString()));
     }
