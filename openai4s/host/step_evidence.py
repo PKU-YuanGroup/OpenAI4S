@@ -175,6 +175,38 @@ def delegate_note(
     )
 
 
+def shell_note(safe: Mapping[str, Any], stderr_tail: str) -> str:
+    """R1-REV-15: how a ``host.bash`` command ended, why, and what it left.
+
+    ``safe`` is ``BashAuthorizationService._safe_result``'s record; its
+    2,000-character stdout preview sits ahead of stderr, so the Reviewer's
+    copy kept the exit code and lost the error that explained it, how much
+    of the output was cut, and which files the command wrote.
+    ``stderr_tail`` is the redacted end of stderr, used only on failure.
+    """
+    status = str(safe.get("status") or "")
+    failed = status != "completed" or safe.get("exit_code") != 0
+    ended = {"timed_out": "timed out", "launch_failed": "failed to launch"}
+    bits = [ended.get(status) or f"exit {safe.get('exit_code')}"]
+    if failed and stderr_tail.strip():
+        bits.append("stderr ends: " + " ".join(stderr_tail.split()))
+    for stream in ("stdout", "stderr"):
+        counters = safe.get(stream)
+        if isinstance(counters, Mapping) and counters.get("truncated"):
+            seen = int(counters.get("seen_chars") or 0)
+            kept = int(counters.get("retained_chars") or 0)
+            bits.append(f"{stream} cut: {kept:,} of {seen:,} chars kept")
+    diff = safe.get("workspace_diff")
+    diff = diff if isinstance(diff, Mapping) else {}
+    for key in ("created", "modified", "deleted"):
+        paths = [str(path) for path in diff.get(key) or ()]
+        if paths:
+            bits.append(f"{key}: " + _named(paths))
+    if diff.get("truncated"):
+        bits.append("the file change list was cut")
+    return "; ".join(bits)
+
+
 __all__ = [
     "NAMED",
     "dataset_import_view",
@@ -182,4 +214,5 @@ __all__ = [
     "fetch_many_view",
     "files_note",
     "read_note",
+    "shell_note",
 ]

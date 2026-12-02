@@ -556,3 +556,104 @@ def test_an_edited_answer_rewrites_the_note(tmp_path):
     assert next(iter(step["output"])) == "note"
     assert step["output"]["note"] == "q1: T2T-CHM13"
     store.close()
+
+
+# --- R1-REV-15: bash -----------------------------------------------------------
+def _shell_step(tmp_path, report: dict) -> dict[str, str]:
+    """A ``host.bash`` command's card, recorded the way the kernel reports it."""
+
+    from openai4s.host.bash import BashAuthorizationService, command_digest
+
+    ended: list[dict] = []
+    service = BashAuthorizationService(
+        workspace=lambda: tmp_path,
+        frame_id=lambda: "frame-1",
+        step_sink=lambda: ended.append,
+        token_factory=lambda: "test-token-0123456789abcdef0123456789",
+    )
+    command = "Rscript de.R"
+    proposal = {
+        "command": command,
+        "command_sha256": command_digest(command),
+        "cwd": str(tmp_path.resolve()),
+        "workspace": str(tmp_path.resolve()),
+        "generation": "python:g-7",
+        "challenge": "challenge-0123456789abcdef",
+        "timeout": 30,
+    }
+    kind, title, step_input = step_view("authorize_bash", [proposal])
+    capability = service.authorize(proposal)
+    assert service.attach_step(
+        capability["token"], step_id="s-bash", view=(kind, title, step_input)
+    )
+    binding = {
+        key: capability[key]
+        for key in ("token", "command_sha256", "cwd", "generation", "challenge")
+    }
+    assert service.consume(binding)["ok"] is True
+    assert service.record_result({**binding, **report})["ok"] is True
+    (end,) = ended
+    packet = json.loads(
+        _bounded_packet(
+            {
+                "user_request": "Run the differential expression.",
+                "final_answer": "Done.",
+                "tool_evidence": [
+                    {
+                        "kind": kind,
+                        "title": title,
+                        "status": end["status"],
+                        "summary": end["summary"],
+                        "input": step_input,
+                        "output": end["output"],
+                    }
+                ],
+            }
+        )
+    )
+    (step,) = packet["tool_evidence"]
+    return {key: str(step[key]).replace("[truncated]", "") for key in EVERYWHERE}
+
+
+def test_a_failed_shell_command_says_why_how_much_was_cut_and_what_it_wrote(
+    tmp_path,
+):
+    stdout = "".join(f"sample_{i:03d}\tQC pass\treads=4{i:05d}\n" for i in range(900))
+    stderr = (
+        "Warning: package 'DESeq2' was built under R version 4.3.2\n" * 3
+        + "Error in DESeqDataSetFromMatrix(countData = counts, colData = meta): "
+        "ncol(countData) == nrow(colData) is not TRUE\nExecution halted\n"
+    )
+    step = _shell_step(
+        tmp_path,
+        {
+            "status": "completed",
+            "exit_code": 1,
+            "stdout": stdout[-30000:],
+            "stdout_seen_chars": 480000,
+            "stderr": stderr,
+            "workspace_diff": {"created": ["qc/summary.tsv"]},
+            "duration_ms": 8123,
+        },
+    )
+    assert step["status"] == "error"
+    assert not _missing(
+        step, "exit 1", "ncol(countData) == nrow(colData)", "480000", where=RETURNED
+    )
+    assert not _missing(step, "qc/summary.tsv", where=RETURNED)
+
+
+def test_a_clean_shell_command_does_not_claim_a_cut_or_an_error(tmp_path):
+    step = _shell_step(
+        tmp_path,
+        {
+            "status": "completed",
+            "exit_code": 0,
+            "stdout": "42 genes\n",
+            "stderr": "",
+            "workspace_diff": {},
+        },
+    )
+    assert step["status"] == "done"
+    assert "exit 0" in step["output"]
+    assert "cut" not in step["output"] and "stderr ends" not in step["output"]
