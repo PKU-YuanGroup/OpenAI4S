@@ -34,6 +34,15 @@ describe("a memory row shows its whole wording (R1-UIA-2)", () => {
     expect(text).not.toMatch(/overflow:\s*hidden/);
     expect(text).toMatch(/overflow-wrap:\s*anywhere/);
   });
+
+  it("on a phone the label takes its own line, so the buttons stay together beside the wording", () => {
+    // With the text wrapping, a 375 px row put Keep on the first line and
+    // Dismiss alone under the row (Chinese), or both under the label (English).
+    const narrow = css.match(/@media \(max-width: ?(\d+)px\) ?\{([^@]*?\})\s*\}/g) || [];
+    const phone = narrow.find((block) => /\.mem-note-what\{[^}]*flex-basis:\s*100%/.test(block));
+    expect(phone).toBeTruthy();
+    expect(Number(/max-width: ?(\d+)px/.exec(phone!)![1])).toBeGreaterThanOrEqual(420);
+  });
 });
 
 describe("a settled row speaks the language it is drawn in (R1-UIA-4)", () => {
