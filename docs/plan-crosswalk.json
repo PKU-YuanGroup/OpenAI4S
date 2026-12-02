@@ -745,7 +745,7 @@
       "tests": "tests/test_annotation_version_binding.py,tests/test_checkpoint_binding_survival.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "fa3962f71b667467bdd578ab2118dcda1a013ddd994f04dd48af18d2230f955b"
+      "evidence_digest": "bd051aa3a8f8aabeefddf800ba502d59a763d0aecedbac9006ed63bc5b8769ff"
     },
     {
       "source": "R7",
