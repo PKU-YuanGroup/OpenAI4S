@@ -251,20 +251,20 @@ def test_revert_partial_tree_failure_compensates_before_unlock(tmp_path, monkeyp
     connection, repository, service, workspace, _state, _events = _service(tmp_path)
     try:
         target = _two_file_revert_history(service, workspace)
-        original_atomic = service.cas._atomic_write
+        original_write = service.cas._write_below
         workspace_writes = 0
         injected = False
 
-        def fail_second_workspace_write(path, data, *, mode):
+        def fail_second_workspace_write(base, destination, data, *, mode):
             nonlocal workspace_writes, injected
-            if workspace in path.parents and not injected:
+            if workspace in destination.parents and not injected:
                 workspace_writes += 1
                 if workspace_writes == 2:
                     injected = True
                     raise OSError("injected second-file restore failure")
-            return original_atomic(path, data, mode=mode)
+            return original_write(base, destination, data, mode=mode)
 
-        monkeypatch.setattr(service.cas, "_atomic_write", fail_second_workspace_write)
+        monkeypatch.setattr(service.cas, "_write_below", fail_second_workspace_write)
         with pytest.raises(OSError, match="second-file"):
             service.revert_and_continue(
                 "root",

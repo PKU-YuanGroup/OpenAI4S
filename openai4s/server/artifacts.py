@@ -37,7 +37,12 @@ from openai4s.artifact_restore import (
     trusted_snapshot_roots,
 )
 from openai4s.execution import CaptureResult
-from openai4s.security.fsprobe import lstat_is_symlink
+from openai4s.security.fsprobe import (
+    lstat_is_symlink,
+    open_file_nofollow,
+    open_folder_nofollow,
+    write_file_nofollow,
+)
 from openai4s.server.errors import record_diagnostic
 from openai4s.storage.artifacts import (
     LEGACY_PYTHON_KERNEL_MODES,
@@ -5141,25 +5146,10 @@ def _staging_folder(workspace: Path, parts: tuple[str, ...]) -> int | None:
     every step below the workspace is opened without following a link, and
     the staged file is then read and removed relative to that descriptor:
     a link only ever names something inside the folder actually opened.
+    The walk itself is ``fsprobe.open_folder_nofollow`` (R1-ART-16).
     """
 
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    try:
-        descriptor = os.open(workspace, flags)
-    except OSError:
-        return None
-    for part in parts:
-        try:
-            child: int | None = os.open(
-                part, flags | getattr(os, "O_NOFOLLOW", 0), dir_fd=descriptor
-            )
-        except OSError:
-            child = None
-        os.close(descriptor)
-        if child is None:
-            return None
-        descriptor = child
-    return descriptor
+    return open_folder_nofollow(workspace, parts)
 
 
 def write_workspace_file(workspace: Path, relative: str, data: bytes) -> Path:
@@ -5175,40 +5165,7 @@ def write_workspace_file(workspace: Path, relative: str, data: bytes) -> Path:
     parts = PurePosixPath(str(relative).replace("\\", "/")).parts
     if not parts or any(part in ("", ".", "..", "/") for part in parts):
         raise OSError(f"not a workspace file name: {relative!r}")
-    folder = _staging_folder(workspace, tuple(parts[:-1]))
-    if folder is None:
-        raise OSError(f"cannot open the folder of {relative!r} in the workspace")
-    name = parts[-1]
-    temporary = f".{name}.{uuid.uuid4().hex[:12]}.tmp"
-    created = False
-    try:
-        descriptor = os.open(
-            temporary,
-            os.O_WRONLY
-            | os.O_CREAT
-            | os.O_EXCL
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_CLOEXEC", 0),
-            0o666,
-            dir_fd=folder,
-        )
-        created = True
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(descriptor, view) :]
-        finally:
-            os.close(descriptor)
-        os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
-    except BaseException:
-        if created:
-            try:
-                os.unlink(temporary, dir_fd=folder)
-            except OSError:
-                pass
-        raise
-    finally:
-        os.close(folder)
+    write_file_nofollow(workspace, parts, data)
     return Path(workspace, *parts)
 
 
@@ -5223,15 +5180,7 @@ def open_workspace_file(workspace: Path, parts: tuple[str, ...], flags: int) -> 
     is not a folder.
     """
 
-    if not parts or any(part in ("", ".", "..") or "/" in part for part in parts):
-        raise OSError(f"not a workspace file name: {'/'.join(parts)!r}")
-    folder = _staging_folder(workspace, tuple(parts[:-1]))
-    if folder is None:
-        raise OSError(f"cannot open the folder of {parts[-1]!r} without a link")
-    try:
-        return os.open(parts[-1], flags | getattr(os, "O_NOFOLLOW", 0), dir_fd=folder)
-    finally:
-        os.close(folder)
+    return open_file_nofollow(workspace, parts, flags)
 
 
 def _consume_staged(folder: int, name: str) -> None:
