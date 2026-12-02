@@ -59,6 +59,9 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | [`progress.ts`](progress.ts) | 决策 30：`resayProgress` 在显示时把服务器自己写的进度语句（`openai4s/server/completions.py`：各种动作语句、停止标记、带缺包提示的失败、拒绝、记账单元的语句、单元运行结束的标题和说明）按界面语言重新说出。整行（或整个实时片段）恰好是某个模板时，不论原文是中文还是英文（包括以前存下的 "a R cell" 和 "Cell" 写法），都用 `PROGRESS_COPY` 重新生成，参数保留（步骤数、R 或 Python、报错文本、总数、文件名或环境名）；单元的输出块原样保留；服务器中文语句里的 "Artifacts" 显示为「产物」（`PROGRESS_SHOWN`，决策 10）；其他内容，尤其是模型自己写的文字，按原样显示。`list.ts`（存储的行、重新打开的轮次）和 `stream.ts`（实时片段）都经由它渲染；存储的文本不变，复制、评分键和轮次结束时的核对仍读原文。服务器模板没有原样出现在此文件中时，`tests/test_progress_copy_parity.py` 会失败。`isProgressLine` 让回合状态行区分进度行与模型自己的文字（CHAT-7）。 `finishedCellNote` 为 `cellNote.ts` 读出单元结束说明（总行数、长输出字符数、stderr 行数）（G-57）。 |
 | [`progress.test.ts`](progress.test.ts) | 每个整行模板中英互换后一致；参数（步骤数、语言、报错文本、缺失的包、拒绝原因）保留；能识别 SCI-35 之前的写法和 "Cell" 写法；实时片段保留前后空白；不指定语言时跟随界面语言；记账语句保留数字、版本号和文件名；单元结束语句的输出块原样保留；模型自己的文字（模板前后另有内容、中英混排）不被改动。 |
 | [`raf.ts`](raf.ts) | 共用 `requestAnimationFrame` / setTimeout 回退。 |
+| [`reviewCard.ts`](reviewCard.ts) | 审阅卡上的发现（`reviewIssuesBody`，由 `send/step.ts` 调用）：每条发现一行，写明严重程度、标题、说明、证据，交回智能体后还写明处理结果（G-103）。H-12：`kind` 为 `unverified` 的发现带「未能核实」标记；只有 `wrong` 的发现才会交回。 |
+| [`reviewCard.css`](reviewCard.css) | `reviewCard.ts` 的样式：「未能核实」标记，以及未核实发现弱化的严重程度。 |
+| [`reviewCard.h12.test.ts`](reviewCard.h12.test.ts) | H-12：只有未能核实的发现带「Could not verify」/「未能核实」；没有 `kind` 的旧记录照旧显示。 |
 | [`scroll.ts`](scroll.ts) | `down` / `updateJumpPill` 合并进一个 rAF；节流 scroll 监听，由 `bindMessageScroll` 在渲染后绑定。scroll 事件只测量并刷新跳转按钮，只有 `down()` 会滚动。只有读者向上滚动才会停止跟随；`ResizeObserver` 监视转录中的每一行和转录框本身，内容自行变高（图片加载、画廊填充、步骤卡展开）或转录框变矮（输入框变高、面板打开；M-12）时让跟随中的视图保持在底部。有待批准卡片不在视野内时，跳转按钮指向它（「待批准」，其 `data-i18n` 暂存起来，切换语言的重绘不会改回「最新」），点击把卡片带回视野。 |
 | [`skillSuggestion.css`](skillSuggestion.css) | G-107：可复用回答下方的“保存为技能”提示，有可见的键盘焦点。 |
 | [`skillSuggestion.test.ts`](skillSuggestion.test.ts) | 只有服务端给出的建议才显示提示；按钮打开已注册的“保存为技能”流程，自身不保存任何东西；实时情况下提示只加在最新回答下方一次。 |

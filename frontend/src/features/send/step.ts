@@ -49,13 +49,8 @@ import {
   stepNetworkLabel,
   stepNetworkMeta,
 } from "./skill-network";
-import {
-  reviewFailureText,
-  reviewFirstRunText,
-  reviewOutcomeText,
-  reviewResolutionText,
-  reviewerText,
-} from "./review-copy";
+import { reviewIssuesBody } from "../messages/reviewCard";
+import { reviewFailureText, reviewFirstRunText, reviewResolutionText, reviewerText } from "./review-copy";
 import { stepSummaryFromParts, stepSummaryText, stepTitleText } from "./step-title";
 
 export type Step = {
@@ -443,30 +438,8 @@ export function stepBody(step: Step): HTMLElement {
     box.appendChild(networkNoticeBody(notice));
     return box;
   }
-  if (k === "review") {
-    const issues = Array.isArray(out.issues) ? out.issues : [];
-    if (out.verdict === "pass") return box;
-    // G-103: each finding handed back to the agent shows how it ended.
-    const resolved = Array.isArray(rec(out.resolution).items) ? (rec(out.resolution).items as unknown[]) : [];
-    issues.forEach((raw, index) => {
-      const issue = rec(raw);
-      const row = el("div", "review-issue " + (issue.severity || "medium"));
-      const head = el("div", "review-issue-head");
-      head.appendChild(el("span", "review-severity", String(issue.severity || "medium")));
-      head.appendChild(el("strong", null, String(issue.title || sendCopy("reviewFinding"))));
-      const settled = resolved.map(rec).find((item) => item.finding === index + 1);
-      const outcome = settled ? reviewOutcomeText(settled.outcome) : "";
-      if (outcome) head.appendChild(el("span", "review-outcome " + String(settled!.outcome), outcome));
-      row.appendChild(head);
-      if (settled && settled.note) row.appendChild(el("div", "review-outcome-note", String(settled.note)));
-      if (issue.detail) row.appendChild(el("div", "review-detail", String(issue.detail)));
-      if (issue.evidence) {
-        row.appendChild(el("div", "review-evidence", String(issue.evidence)));
-      }
-      box.appendChild(row);
-    });
-    return box;
-  }
+  // G-103/H-12: the findings, each with how it ended (messages/reviewCard.ts).
+  if (k === "review") return reviewIssuesBody(out, box);
   if (k === "search") {
     if (inp.query) box.appendChild(el("div", "s-q", "“" + String(inp.query) + "”"));
     const results = Array.isArray(out.results) ? out.results : [];

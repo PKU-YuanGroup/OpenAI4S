@@ -75,6 +75,9 @@ def qualifying_findings(review: Any, minimum: str) -> list[dict[str, Any]]:
     for number, issue in enumerate(issues, 1):
         if not isinstance(issue, Mapping):
             continue
+        if str(issue.get("kind") or "").strip().lower() == "unverified":
+            # H-12: "could not verify" is shown on the card, not handed back.
+            continue
         severity = str(issue.get("severity") or "medium").strip().lower()
         severity = severity if severity in SEVERITY_RANK else "medium"
         if SEVERITY_RANK[severity] < floor:

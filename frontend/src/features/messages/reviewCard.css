@@ -1,0 +1,3 @@
+/* H-12: a finding the reviewer could not check from the evidence. */
+.review-unverified{font-size:10px;line-height:1;padding:3px 6px;border-radius:999px;background:var(--bg-300);color:var(--text-300)}
+.review-issue.unverified .review-severity{background:var(--bg-300);color:var(--text-300)}

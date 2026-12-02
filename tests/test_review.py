@@ -106,6 +106,8 @@ def test_normalize_review_cleans_caps_and_forces_issue_verdict():
     assert result["summary"] == "Material evidence problems"
     assert len(result["issues"]) == 8
     assert result["issues"][0] == {
+        # H-12: every finding says whether the answer is wrong or unverified.
+        "kind": "wrong",
         "severity": "medium",
         "title": ("Finding " + ("x" * 200))[:160],
         "detail": "detail 0",
