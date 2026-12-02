@@ -20,7 +20,8 @@ H-40: automatic capture proposes; a person decides.
   Each row is a memory row plus ``status`` and ``sessions`` (how many
   independent sessions proposed it). ``held`` rows are claims about the person
   still waiting for a second session (H-42). ``frame_id`` keeps what that one
-  session proposed (the "remembered ..." line under an answer).
+  session proposed (the "remembered ..." line under an answer). A team
+  member is not shown the global tier's rows: they may not decide them.
 * ``POST /memory/{id}/confirm?project_id=``: the row becomes ``confirmed`` and
   is in effect from the next prompt on; answers the row.
 * ``POST /memory/{id}/dismiss?project_id=``: the row becomes ``dismissed``:
@@ -199,7 +200,23 @@ def _pending(self: Any, q: dict, store: Any) -> None:
     self._team_guard_memory_scope(scope)
     frame_id = str((q.get("frame_id") or [""])[0] or "").strip() or None
     queue = store.memories.review(scope, root_frame_id=frame_id)
+    if scope != GLOBAL_SCOPE and not _may_decide(self, GLOBAL_SCOPE):
+        # A team member cannot keep or dismiss the operator's global tier
+        # (the decision routes answer 404), so its proposals are not theirs
+        # to be asked about.
+        queue = {
+            state: [row for row in rows if row.get("project_id") != GLOBAL_SCOPE]
+            for state, rows in queue.items()
+        }
     self._json({"project_id": scope, **queue})
+
+
+def _may_decide(self: Any, scope: str) -> bool:
+    try:
+        self._team_guard_memory_scope(scope)
+    except GatewayError:
+        return False
+    return True
 
 
 def _decide(self: Any, q: dict, store: Any, memory_id: str, verb: str) -> None:
