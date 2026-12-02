@@ -456,3 +456,103 @@ def test_a_fan_out_with_one_failed_child_says_which_and_why():
 def test_one_failed_child_says_why():
     step = _reviewed("delegate", {"task": "cohort 9"}, _child(9, failed=True))
     assert not _missing(step, "failed", "MemoryError", where=RETURNED)
+
+
+# --- R1-REV-14: question -------------------------------------------------------
+def test_a_question_keeps_every_answer():
+    questions = [
+        {
+            "id": f"q{i}",
+            "header": f"Choice {i}",
+            "question": f"Question {i}: " + PARAGRAPH * 2,
+            "options": [
+                {"label": f"Option {i}A", "description": PARAGRAPH},
+                {"label": f"Option {i}B", "description": PARAGRAPH},
+            ],
+        }
+        for i in range(1, 5)
+    ]
+    answers = [
+        {
+            "id": f"q{i}",
+            "question": questions[i - 1]["question"],
+            "choice": f"Option {i}B",
+            "text": "use 8 donors" if i == 3 else None,
+            "decided_by": "user",
+        }
+        for i in range(1, 4)
+    ] + [
+        {
+            "id": "q4",
+            "question": questions[3]["question"],
+            "choice": None,
+            "text": None,
+            "decided_by": "agent",
+        }
+    ]
+    result = {"status": "answered", "questions": questions, "answers": answers}
+    step = _reviewed("ask_user", {"questions": questions}, result)
+    assert not _missing(
+        step,
+        "Option 1B",
+        "Option 2B",
+        "Option 3B",
+        "use 8 donors",
+        "q4",
+        where=RETURNED,
+    )
+    # The fourth was left to the agent, and the copy says so.
+    assert "agent" in step["output"].split("q4", 1)[1][:80]
+
+
+def test_an_edited_answer_rewrites_the_note(tmp_path):
+    """The edit route keeps the note leading and true to the edited answers."""
+
+    from openai4s.host.questions import question_step_end, validated_answers
+    from openai4s.server import question_routes
+    from openai4s.store import Store
+    from openai4s.tools.ask_user import normalize_questions
+
+    store = Store(tmp_path / "q.db")
+    root = store.new_frame(project_id="default", status="ready")
+    questions = normalize_questions(
+        {
+            "questions": [
+                {
+                    "id": "q1",
+                    "header": "Reference",
+                    "question": "Which reference genome?",
+                    "options": [
+                        {"label": "GRCh38", "description": "The usual one."},
+                        {"label": "T2T-CHM13", "description": "Gapless."},
+                    ],
+                }
+            ]
+        }
+    )
+    first = validated_answers(questions, [{"id": "q1", "choice": "GRCh38"}])
+    output, _summary, _parts = question_step_end(
+        {"status": "answered", "questions": questions, "answers": first}
+    )
+    store.add_step(
+        step_id="s-q1",
+        frame_id=root,
+        kind="question",
+        title="Asking you 1 question",
+        input={"questions": questions},
+    )
+    store.update_step("s-q1", status="done", output=output)
+    store.create_plan(
+        frame_id=root,
+        title="Align",
+        rationale="",
+        confidence="high",
+        steps=[{"id": "s1", "title": "Align"}],
+        status="draft",
+    )
+
+    question_routes.edit(store, root, "s-q1", [{"id": "q1", "choice": "T2T-CHM13"}])
+    (step,) = [s for s in store.list_steps(root) if s["step_id"] == "s-q1"]
+    assert next(iter(step["output"])) == "note"
+    assert step["output"]["note"] == "q1: T2T-CHM13"
+    store.close()
