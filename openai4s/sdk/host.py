@@ -1370,7 +1370,8 @@ class _Host:
         ``registered`` (True / False / None = could not be checked),
         ``title``, ``year``, ``journal``, ``type``, ``first_author``,
         ``retraction`` (``none`` / ``retracted`` / ``withdrawn`` /
-        ``expression_of_concern`` / ``corrected`` / ``unknown``), the dated
+        ``reinstated`` / ``expression_of_concern`` / ``corrected`` /
+        ``unknown``), the dated
         ``updates`` behind it, and ``verified_by``. A DOI that cannot be
         checked has an ``error``; it never fails the batch. At most 100.
         """

@@ -278,8 +278,9 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
     fabricated.
     `retracted` is True/False only on a CrossRef hit; None when the registry
     is non-CrossRef or the lookup was unverified. `retraction` names the
-    strongest update (retracted / withdrawn / expression_of_concern /
-    corrected / none / unknown) and `updates` lists them with dates: the
+    strongest update (retracted / withdrawn / reinstated, i.e. retracted then
+    reinstated / expression_of_concern / corrected / none / unknown) and
+    `updates` lists them with dates: the
     "Retraction / correction" column of a literature table. A DOI that is
     itself a notice (e.g. the retraction notice, not the retracted paper) has
     `notice` (its kind) and `notice_for` ([{type, doi}] it updates).

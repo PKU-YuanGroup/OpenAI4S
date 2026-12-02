@@ -48,8 +48,17 @@ _STATUS_BY_UPDATE = {
     "erratum": "corrected",
     "addendum": "corrected",
     "clarification": "corrected",
+    # Retraction Watch's record of a reversed retraction (R1-LIT-13).
+    "reinstatement": "reinstated",
 }
-_STATUS_RANK = ("retracted", "withdrawn", "expression_of_concern", "corrected", "none")
+_STATUS_RANK = (
+    "retracted",
+    "withdrawn",
+    "reinstated",
+    "expression_of_concern",
+    "corrected",
+    "none",
+)
 
 Fetch = Callable[..., Any]
 
@@ -116,9 +125,11 @@ def _first(values: Any) -> str:
 def retraction_status(record: dict) -> tuple[str, list[dict]]:
     """(status, updates) for one Crossref work record.
 
-    ``status`` is ``retracted`` | ``withdrawn`` | ``expression_of_concern`` |
-    ``corrected`` | ``none``. A title Crossref prefixes with "RETRACTED" or
-    "WITHDRAWN" counts even where no update record exists.
+    ``status`` is ``retracted`` | ``withdrawn`` | ``reinstated`` |
+    ``expression_of_concern`` | ``corrected`` | ``none``. A title Crossref
+    prefixes with "RETRACTED" or "WITHDRAWN" counts even where no update
+    record exists. A reinstatement dated on or after the last retraction or
+    withdrawal reverses it: the status is then ``reinstated``.
     """
 
     updates = []
@@ -136,6 +147,15 @@ def retraction_status(record: dict) -> tuple[str, list[dict]]:
                 "source": str(item.get("source") or ""),
             }
         )
+    reinstated = [u["date"] for u in updates if u["type"] == "reinstatement"]
+    removed = [
+        u["date"]
+        for u in updates
+        if _STATUS_BY_UPDATE.get(u["type"]) in ("retracted", "withdrawn")
+    ]
+    if reinstated and max(reinstated) >= max(removed, default=""):
+        found -= {"retracted", "withdrawn"}
+        return next(s for s in _STATUS_RANK if s in found), updates
     title = _first(record.get("title")).lstrip().upper()
     if title.startswith("RETRACTED"):
         found.add("retracted")
