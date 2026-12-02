@@ -124,6 +124,9 @@ const COPY: CopyTable = {
     "viewer.kind.download": "暂无内置预览",
     "viewer.kind.spreadsheet": "Excel 工作簿",
     "viewer.kind.compressed": "压缩文件（gzip）",
+    // H-100: the audio player.
+    "viewer.kind.audio": "音频",
+    "viewer.audio.unplayable": "浏览器无法播放这个音频文件（格式不受支持或读取失败）。可以下载后用其他软件打开。",
     "sheet.filter.ph": "筛选：任意列包含…，或 列名:值",
     "sheet.filter.label": "筛选表格行",
     "sheet.filtered": "筛选出 {0} / {1} 行",
@@ -393,6 +396,8 @@ const COPY: CopyTable = {
     "viewer.kind.download": "No built-in preview",
     "viewer.kind.spreadsheet": "Excel workbook",
     "viewer.kind.compressed": "Compressed file (gzip)",
+    "viewer.kind.audio": "Audio",
+    "viewer.audio.unplayable": "The browser cannot play this audio file (unsupported format or a failed read). Download it to open it elsewhere.",
     "sheet.filter.ph": "Filter: any column contains…, or column:value",
     "sheet.filter.label": "Filter table rows",
     "sheet.filtered": "{0} of {1} rows match",

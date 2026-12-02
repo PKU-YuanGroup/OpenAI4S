@@ -12,6 +12,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`read-budget.test.ts`](read-budget.test.ts) | F1/F2 读取契约：恰好等于上限时严格模式返回完整文件、伪造/超额/缺失 Content-Length、跨 chunk 越限即 cancel reader、HTTP 状态抛 ApiError、超时、外部中止、无 body 回退规则、前缀模式在 UTF-8 边界截断且不产生替换字符。 |
 | [`api.test.ts`](api.test.ts) | `looksBinary`：单行序列仍是文本；base64 块、控制字符与转义转储仍判为二进制；只对前 1 MiB 做一次线性扫描。 |
 | [`artifacts.css`](artifacts.css) | Files 工具条 / 过滤 / Load more / 过期 version 横幅；序列查看器每 60 个残基一行的编号排版（位置列不可选中）；高亮源码文件在页面底色上的词法颜色（亮色与暗色，M-62）。 |
+| [`audio.ts`](audio.ts) | H-100：音频播放器。`.wav`/`.mp3`/`.ogg`/`.flac`/`.m4a` 等产物（服务端 `audio` renderer）用浏览器自带的 `<audio controls preload="metadata">` 打开，源是确切版本的同源字节 URL，工作台 CSP 本来就允许（`media-src` 回落到 `default-src 'self'`；不需要也不新增 `blob:`/`data:` 来源）；浏览器解不了码时只提示一次（`role="alert"`）并保留下载；关闭或替换视图时经该视图的读取信号停止加载。`AUDIO_EXT` 与兼容描述符共用。 |
+| [`audio.css`](audio.css) | 音频播放器布局：整宽的原生控件，下方是下载与“无法播放”提示。 |
+| [`audio.h100.test.ts`](audio.h100.test.ts) | H-100：`audio` 描述符在同源确切版本 URL（从不是 `blob:`）上画出一个原生播放器，带下载、没有“只能下载”卡；类型名已翻译；解码错误只提示一次；关闭视图会清空源；兼容描述符按文件名或 `audio/*` 类型选中播放器。 |
 | [`boot.test.ts`](boot.test.ts) | DOM 挂载顺序及初始路由先于深链的回归覆盖。 |
 | [`boot.ts`](boot.ts) | `bootArtifacts` / `installArtifacts`。挂上 `parseTable` 与 `renderSheet`。 |
 | [`cache.test.ts`](cache.test.ts) | 版本缓存、dock 原位 mutate、过期 `loadArtifacts`。 |
@@ -30,6 +33,7 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`files-view.css`](files-view.css) | 会话分组的标题（展开三角、名称、数量和时间）与组内网格；列表布局的带边框行（手机宽度下隐藏时间列）与网格/列表切换；手机宽度下不横向溢出。 |
 | [`files-view.test.ts`](files-view.test.ts) | 分组顺序与最新时间、每个会话一个默认展开且带名称和数量的分组、卡片不再逐张写“来自某会话”、过程文件按组折叠、折叠选择保留，以及 Files 面板只在项目范围下画分组。列表行（保留标识、不读缩略图、过程文件行折叠、项目范围下分组）、Enter/空格打开，以及存储被阻止时布局选择仍可用。 |
 | [`http-stub.ts`](http-stub.ts) | Vitest 用的 JSON `Response` 替身，带真实 body 流，使有界读取与浏览器一致。 |
+| [`viewer-dom-stub.ts`](viewer-dom-stub.ts) | 轻量查看器的 Vitest 用的最小 DOM（不用 jsdom）：带 class、属性、文本、事件、`contains` 以及 `.class` / 标签选择器的元素；`stubDocument()` 供 `vi.stubGlobal("document", …)`，`stubRoot()` 返回一个算作挂在页面上的根节点。 |
 | [`index.ts`](index.ts) | 对外 re-export。 |
 | [`links.test.ts`](links.test.ts) | 普通点击会话内的制品链接会打开 Viewer；带修饰键的点击、其他会话的制品、精确版本链接与外部链接仍交给浏览器。 |
 | [`links.ts`](links.ts) | 一个委托点击监听：渲染后的 Markdown（完成摘要的“产物”列表）里的制品链接在应用内 Viewer 打开，而不是跳到原始字节。 |

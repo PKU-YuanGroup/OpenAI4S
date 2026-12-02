@@ -1,0 +1,16 @@
+/* H-100: the audio player. The browser's own controls, full width, with the
+   download entry and a "cannot play" note under them. */
+.renderer-audio {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px 16px;
+}
+.renderer-audio audio {
+  width: 100%;
+  max-width: 640px;
+}
+.renderer-audio-error {
+  margin: 0;
+}

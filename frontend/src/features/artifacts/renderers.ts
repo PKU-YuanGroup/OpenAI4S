@@ -45,6 +45,7 @@ import { renderSheet } from "./sheet";
 import { renderTablePreview } from "./table-preview";
 import { renderHtmlPreview } from "./preview";
 import { renderNotebookArtifact } from "./notebook";
+import { renderAudioPreview } from "./audio";
 import { partialNotice, previewDownload } from "./partial";
 import { readScienceSearchEnvelope, renderScienceResults } from "./science-results";
 import type { ArtifactRow } from "./types";
@@ -909,6 +910,7 @@ export function renderArtifactDescriptor(
   const nm = String(target.filename || "").toLowerCase();
   if (rendererId === "image") renderImageGlue(content, target, url);
   else if (rendererId === "pdf") renderPdfGlue(content, target, url);
+  else if (rendererId === "audio") renderAudioPreview(content, target, url);
   else if (rendererId === "html-preview") renderHtmlPreviewGlue(content, target);
   else if (rendererId === "molecule-3d") renderMolecule3dGlue(content, target, url, nm);
   else if (rendererId === "chemistry-2d") renderChemistry2D(content, target, url);
