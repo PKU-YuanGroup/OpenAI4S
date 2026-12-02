@@ -108,9 +108,9 @@ def test_forget_takes_it_out_of_effect_and_restore_brings_it_back(tmp_path):
         "path": f"/memory/{row['memory_id']}/restore?project_id={alpha}",
         "body": None,
     }
-    # The capture is not to propose it again: it is kept, dismissed.
+    # The capture is not to propose it again: it is kept, forgotten.
     statuses = {r["memory_id"]: r["status"] for r in store.memories.candidates([alpha])}
-    assert statuses[row["memory_id"]] == "dismissed"
+    assert statuses[row["memory_id"]] == "forgotten"
     restored = store.memories.restore(row["memory_id"], alpha)
     assert restored["status"] == "confirmed"
     assert [m["content"] for m in store.list_memories(alpha)] == [

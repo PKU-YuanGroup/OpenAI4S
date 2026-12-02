@@ -84,6 +84,7 @@ from typing import Any, Callable
 from openai4s import memory_prefs
 from openai4s.storage.memories import (
     DISMISSED,
+    FORGOTTEN,
     GLOBAL_SCOPE,
     HELD,
     PENDING,
@@ -611,12 +612,12 @@ class MemoryAutoCapture:
         # every member's.
         project_scope = project_id or "default"
         person_scope = project_scope if self._team_mode() else GLOBAL_SCOPE
-        # Every state, dismissed included: what a person turned down is not
-        # proposed again. The extractor is shown what is not dismissed.
+        # Every state, dismissed and forgotten included: what a person turned
+        # down is not proposed again. The extractor is shown neither.
         existing = store.memories.candidates(
             list(dict.fromkeys([project_scope, person_scope]))
         )
-        shown = [row for row in existing if row["status"] != DISMISSED]
+        shown = [row for row in existing if row["status"] not in (DISMISSED, FORGOTTEN)]
         shown = shown[:MAX_EXISTING]
         aliases = {f"m{index}": row for index, row in enumerate(shown, 1)}
         candidates = parse_candidates(

@@ -33,8 +33,10 @@ H-40: automatic capture proposes; a person decides.
 
 H-45: the agent's ``memory_forget`` takes a memory out of effect undoably.
 
-* ``POST /memory/{id}/restore?project_id=``: the undo -- a forgotten
-  (``dismissed``) row is ``confirmed`` again; answers the row.
+* ``POST /memory/{id}/restore?project_id=``: the undo -- a ``forgotten`` row
+  (``dismissed`` when an older build forgot it) is ``confirmed`` again;
+  answers the row. Forgotten rows are kept apart from turned-down proposals,
+  so later dismissals do not push one out.
   ``404 memory_not_found`` outside the scope, ``409 memory_not_forgotten``
   for a row that is not forgotten, ``400 memory_scope_full`` at the cap.
 
