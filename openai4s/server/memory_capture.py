@@ -323,13 +323,50 @@ def similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, left, right, autojunk=False).ratio()
 
 
+#: A CJK character is a word of its own when two lines are compared word by
+#: word (Chinese has no spaces).
+_CJK_CHAR = re.compile(r"([぀-ヿ㐀-䶿一-鿿가-힯])")
+#: Words that turn a line into its opposite when one of two lines adds them.
+_NEGATIONS = frozenset(
+    "not no never don doesn didn isn aren won without avoid 不 别 勿 无 没 未 非".split()
+)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", _CJK_CHAR.sub(r" \1 ", str(text or "").casefold()))
+
+
+def contradicts(a: str, b: str) -> bool:
+    """True when two lines say different things however alike they look.
+
+    One replaces a word or number of the other ("hg38" / "hg19", "English" /
+    "Chinese", "0.05" / "0.01"), or adds or drops a negation. Character
+    similarity scores such a pair higher than two wordings of one preference,
+    so without this a correction was taken for a duplicate of what it corrects.
+    """
+
+    left, right = _words(a), _words(b)
+    matcher = difflib.SequenceMatcher(None, left, right, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "replace":
+            return True
+        if tag != "equal" and _NEGATIONS & {*left[i1:i2], *right[j1:j2]}:
+            return True
+    return False
+
+
 def closest(text: str, rows: list[dict]) -> dict | None:
-    """The existing row ``text`` repeats (at ``SIMILARITY_THRESHOLD``), if any."""
+    """The existing row ``text`` repeats (at ``SIMILARITY_THRESHOLD``), if any.
+
+    A row ``text`` contradicts is never the one it repeats: a correction is
+    a new memory, not a duplicate of the old one.
+    """
 
     best, score = None, 0.0
     for row in rows:
-        value = similarity(text, str(row.get("content") or ""))
-        if value > score:
+        content = str(row.get("content") or "")
+        value = similarity(text, content)
+        if value > score and not contradicts(text, content):
             best, score = row, value
     return best if score >= SIMILARITY_THRESHOLD else None
 
@@ -731,6 +768,7 @@ __all__ = [
     "USER",
     "acceptable",
     "closest",
+    "contradicts",
     "extractor_input",
     "parse_candidates",
     "probe_only",
