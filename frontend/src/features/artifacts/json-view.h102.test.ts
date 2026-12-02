@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetStoreFields } from "../../stores/signal-field";
 import { abortPreviewReads, setArtifactsFetch } from "./api";
@@ -106,6 +107,13 @@ describe("JSON table with the raw document (H-102)", () => {
     more.dispatch("click");
     expect(children.children).toHaveLength(450);
     expect(more.hidden).toBe(true);
+  });
+
+  it("really hides a used-up show-more button", () => {
+    // `.outline-btn` sets a display value that beats the UA `[hidden]` rule,
+    // so "Show more (0 left)" stayed on screen (seen in the browser).
+    const css = readFileSync(new URL("./json-view.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\.json-more\[hidden\] \{\s*display: none;/);
   });
 
   it("puts keys and values in as text, never markup", () => {

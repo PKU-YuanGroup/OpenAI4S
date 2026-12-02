@@ -65,6 +65,10 @@
 .json-more {
   margin: 4px 0 4px 18px;
 }
+/* `.outline-btn` sets its own display, which beats the UA `[hidden]` rule. */
+.json-more[hidden] {
+  display: none;
+}
 html[data-theme="dark"] .json-string {
   color: #98c379;
 }
