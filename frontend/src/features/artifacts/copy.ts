@@ -159,6 +159,8 @@ const COPY: CopyTable = {
     "sheet.columns.first": "只显示前 {0} 列",
     "sheet.sort.hint": "点击列名排序：升序、降序、原始顺序",
     "sheet.noMatch": "没有匹配的行。",
+    // R1-UIB-10: a cell value nested deeper than the table writes out.
+    "sheet.cell.nested": "（嵌套 {0} 层）",
     "viewer.encoding.detected": "按 {0} 编码显示（自动识别，非 UTF-8）",
     "files.thumb.row": "{0} 行",
     "files.thumb.rows": "{0} 行",
@@ -487,6 +489,8 @@ const COPY: CopyTable = {
     "sheet.columns.first": "Show only the first {0} columns",
     "sheet.sort.hint": "Click a column name to sort: ascending, descending, original order",
     "sheet.noMatch": "No rows match.",
+    // R1-UIB-10: a cell value nested deeper than the table writes out.
+    "sheet.cell.nested": "(nested {0} levels)",
     "viewer.encoding.detected": "Shown as {0} (detected encoding, not UTF-8)",
     "files.thumb.row": "{0} row",
     "files.thumb.rows": "{0} rows",
