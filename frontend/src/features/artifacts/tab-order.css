@@ -18,3 +18,17 @@
   flex: none;
   color: var(--text-400, #6c6a64);
 }
+
+/* R1-UIB-15: the folder that tells apart two open files of the same name,
+   smaller and quieter than the name, cut off before the name is. */
+.dock-tab .t-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 12em;
+  margin-inline-start: 2px;
+  overflow: hidden;
+  color: var(--text-400, #6c6a64);
+  font-size: 0.85em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

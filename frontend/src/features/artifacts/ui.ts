@@ -88,6 +88,36 @@ export function dockTabLabel(a: ArtifactRow): {
 }
 
 /**
+ * R1-UIB-15: what tells apart open tabs whose files share a name. H-95 put
+ * the path in the tooltip only, so `run_a/results.csv` and
+ * `run_b/results.csv` were two tabs reading "results.csv". For each tab
+ * whose file name another open tab also has (at a different path), this is
+ * the shortest end of its folder path no other such tab shares ("run_a",
+ * "x/same"), as editors show it; "" for every other tab, and for a file at
+ * the top, whose name alone then reads as the top one.
+ */
+export function dockTabHints(tabs: readonly ArtifactRow[]): string[] {
+  const parts = tabs.map((a) => String(a.filename || "artifact").split(/[\\/]/).filter(Boolean));
+  const base = (i: number) => (parts[i] as string[])[(parts[i] as string[]).length - 1] || "";
+  const dirs = (i: number) => (parts[i] as string[]).slice(0, -1);
+  return tabs.map((_a, i) => {
+    const mine = dirs(i);
+    const others = new Set<string>();
+    parts.forEach((_p, j) => {
+      const theirs = dirs(j);
+      if (base(j) === base(i) && theirs.join("/") !== mine.join("/")) others.add(theirs.join("/"));
+    });
+    if (!others.size || !mine.length) return "";
+    const theirs = [...others].map((path) => (path ? path.split("/") : []));
+    for (let k = 1; k <= mine.length; k++) {
+      const end = mine.slice(-k).join("/");
+      if (theirs.every((other) => other.slice(-k).join("/") !== end)) return end;
+    }
+    return mine.join("/");
+  });
+}
+
+/**
  * A pane another feature adds to the dock (G-62: the plan's document tab).
  * `tab` builds its tab button, or returns null while there is nothing to
  * show; `render` paints `#dock-<id>` when the tab is selected. Registered
@@ -119,10 +149,17 @@ export function renderDockTabs(): void {
   // file tabs follow them. Every opened file used to be put in front, so two
   // of them pushed Timeline and Files out of view.
   const fileTabs: HTMLElement[] = [];
-  ((openTabs.value as ArtifactRow[]) || []).forEach((a) => {
+  const opened = (openTabs.value as ArtifactRow[]) || [];
+  const hints = dockTabHints(opened);
+  opened.forEach((a, index) => {
     const named = dockTabLabel(a);
     const tab = tabBtn("div", artIcon(a), named.label);
     tab.title = named.title + "\n" + filesT("tab.reorder.hint");
+    // R1-UIB-15: a folder hint after the name, only where two names collide.
+    if (hints[index]) {
+      tab.appendChild(el("span", "t-dir", hints[index]));
+      tab.setAttribute("aria-label", named.label + " — " + hints[index]);
+    }
     if (named.version) {
       // H-95: which version the tab holds is a small icon, worded in the tooltip.
       const mark = el("span", "t-ver t-ver-" + named.version);
