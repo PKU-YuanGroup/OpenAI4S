@@ -11,6 +11,7 @@ import { stepEls, stream as liveStream } from "../../stores/stream";
 import { bytes, looksBinary } from "../artifacts/api";
 import { artUrl } from "../artifacts/cache";
 import { filesT } from "../artifacts/copy";
+import { draftBadge } from "../artifacts/drafts";
 import { applyArtifactDeepLink, dockOpen } from "../artifacts/ui";
 import { mdHighlight } from "../md/highlight";
 import { renderMd } from "../md/render";
@@ -716,6 +717,9 @@ function figureThumb(a: Record<string, unknown>): HTMLElement {
     fig.appendChild(el("div", "s-note s-fig-note", filesT("files.version.unrecorded")));
   }
   if (a.filename) fig.appendChild(el("figcaption", "s-fig-cap", String(a.filename)));
+  // H-38: which draft of the figure this step saved, and whether it is the
+  // final one. Empty, and hidden, while the file has a single version.
+  fig.appendChild(draftBadge(a, "s-fig-draft"));
   const check = figureCheckNote(a.figure_check);
   if (check) fig.appendChild(check);
   if (typeof a.size_bytes === "number") fig.title += " · " + bytes(a.size_bytes);

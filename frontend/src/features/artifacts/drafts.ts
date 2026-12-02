@@ -82,7 +82,9 @@ export function draftBadge(record: DraftRecord, className = "s-fig-cap"): HTMLEl
     watching = true;
     effect(() => {
       void artifactsSignal.value;
-      paintDraftBadges();
+      // The watcher outlives the page that started it only in a test run,
+      // where the next file's store reset fires it with no document.
+      if (typeof document !== "undefined") paintDraftBadges(document);
     });
   }
   return badge;
