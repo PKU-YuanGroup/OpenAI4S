@@ -304,6 +304,7 @@ from openai4s.server.review_followup import (
     ReviewFollowups,
 )
 from openai4s.server.review_followup import followup_enabled as review_followup_enabled
+from openai4s.server.review_followup import followup_preview as _followup_preview
 from openai4s.server.review_followup import followup_text as _followup_text
 from openai4s.server.review_followup import message_label as _followup_label
 from openai4s.server.review_followup import recheck_request
@@ -9327,6 +9328,7 @@ class SessionRunner:
         mentions: list[dict] | None = None,
         attachments: list[dict] | None = None,
         steer: bool = False,
+        preview: str | None = None,
     ) -> MessageJob:
         """Start a user turn in a background thread.
 
@@ -9411,7 +9413,8 @@ class SessionRunner:
             # would show a queued item running under a configuration it is not.
             metadata={
                 # Display text: a text-form `@name#v-<id>` previews as `@name`.
-                "preview": queue_preview(artifact_refs.display_text(text)),
+                # R1-REV-7: a caller's own label (a review follow-up's) instead.
+                "preview": queue_preview(preview or artifact_refs.display_text(text)),
                 # The sender's `X-Request-Id` (its `user_message` carries it
                 # too): the sending tab knows its own bubble by it before the
                 # 202 has named the execution, so the bubble every tab draws
@@ -10907,7 +10910,11 @@ class SessionRunner:
         token = set_correlation_id(new_correlation_id())
         try:
             job = self.submit_message(
-                st.root_frame_id, st.project_id, _followup_text(meta)
+                st.root_frame_id,
+                st.project_id,
+                _followup_text(meta),
+                # R1-REV-7: the queue shows its label, not the instruction.
+                preview=_followup_preview(meta),
             )
         except Exception as error:  # noqa: BLE001 - the answer stands as is
             record_diagnostic(error, surface="review:followup")
