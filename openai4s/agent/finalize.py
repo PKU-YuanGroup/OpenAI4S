@@ -17,7 +17,11 @@ import copy
 import json
 from typing import Any, Callable, Iterable, Mapping, MutableMapping, TypedDict
 
-from openai4s.host.completion import first_english_word, validate_completion_bullets
+from openai4s.host.completion import (
+    first_english_word,
+    main_table_shape_error,
+    validate_completion_bullets,
+)
 from openai4s.tools import ToolSpec, finalize_tool_batch, validate_json_schema
 
 from .actions import (
@@ -506,7 +510,8 @@ def _main_table_error(table: Any) -> str | None:
     if rows:
         if not table.get("columns"):
             return "invalid arguments: $.main_table: `rows` need `columns`"
-        return None
+        shape = main_table_shape_error(table)
+        return f"invalid arguments: $.{shape}" if shape else None
     if table.get("path"):
         return None
     return (

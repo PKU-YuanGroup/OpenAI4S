@@ -291,6 +291,47 @@ def validate_completion_bullets(bullets: list) -> str | None:
     return None
 
 
+def main_table_shape_error(table: Any) -> str | None:
+    """Why a ``main_table``'s inline rows do not fit its columns, or ``None``.
+
+    The answer body draws one cell per column: a longer row was cut and a
+    shorter one padded, without a word, and a row that is not a list was
+    dropped. A real completion repeated one cell (5 cells under 4 columns),
+    so the table showed a group's mean in its SD column, and it took an
+    automatic review and a repair turn to find. Said here, the model fixes
+    the row in the same step. With no ``columns`` the first row is the header,
+    as the renderer reads it.
+    """
+    if not isinstance(table, Mapping):
+        return None
+    rows = table.get("rows")
+    if not isinstance(rows, (list, tuple)) or not rows:
+        return None
+    columns = table.get("columns")
+    if isinstance(columns, (list, tuple)) and columns:
+        header, first = list(columns), 1
+    elif isinstance(rows[0], (list, tuple)) and rows[0]:
+        header, rows, first = list(rows[0]), rows[1:], 2
+    else:
+        header, first = [], 1
+    width = len(header)
+    for number, row in enumerate(rows, first):
+        if not isinstance(row, (list, tuple)):
+            return (
+                f"main_table row {number} is not a list of cells: give each "
+                "row as a list with one cell per column, in column order"
+            )
+        if width and len(row) != width:
+            names = ", ".join(str(item) for item in header)[:200]
+            cells = f"{len(row)} cell" + ("" if len(row) == 1 else "s")
+            return (
+                f"main_table row {number} has {cells} but the table has "
+                f"{width} columns ({names}): give every row exactly one cell "
+                "per column"
+            )
+    return None
+
+
 def validate_output_schema(output: Any, schema: dict) -> str | None:
     """Apply the legacy minimal JSON-schema-like output validation."""
     if not isinstance(schema, dict):
@@ -924,6 +965,12 @@ class CompletionService:
             error = validate_output_schema(spec.get("output"), schema)
             if error:
                 return {"error": error}
+
+        output = spec.get("output")
+        if isinstance(output, Mapping):
+            error = main_table_shape_error(output.get("main_table"))
+            if error:
+                return {"error": error + ", then call host.submit_output again"}
 
         code_error, file_seal = self._verify_code_claims_with_seal(spec)
         if code_error:
