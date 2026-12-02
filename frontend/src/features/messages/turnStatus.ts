@@ -39,7 +39,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
   en: {
     thinking: "Waiting for the model",
     reasoning: "The model is thinking",
-    generating: "The model is writing",
+    generating: "Writing the answer",
     retrying: "Retrying (attempt {0})",
     retryingOf: "Retrying (attempt {0} of {1})",
     reviewing: "Reviewing the answer",
@@ -62,7 +62,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
   zh: {
     thinking: "等待模型响应",
     reasoning: "模型正在思考",
-    generating: "正在生成",
+    generating: "正在写回答",
     retrying: "正在重试（第 {0} 次）",
     retryingOf: "正在重试（第 {0} 次，共 {1} 次）",
     reviewing: "正在审阅回答",
@@ -379,6 +379,13 @@ function stop(): void {
   if (timer) clearInterval(timer);
   timer = null;
   row?.remove();
+  // H-33: the row is reused by the next turn, and its parts are written only
+  // when their text changes. Forgetting what was written without clearing it
+  // left "request sent, no reply yet" beside the next turn's streaming answer.
+  for (const part of [label, detail, note, summary]) {
+    if (part) part.textContent = "";
+  }
+  if (summary) summary.title = "";
   shown = null;
   shownWords = "";
   shownNote = "";

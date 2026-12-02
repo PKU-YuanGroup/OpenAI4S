@@ -1400,7 +1400,7 @@ describe("the running turn's status row", () => {
     onEvent({ type: "text_reset", root_frame_id: "f-1" });
     expect(label()).toBe("Waiting for the model");
     onEvent(chunk("Loading the plate"));
-    expect(label()).toBe("The model is writing");
+    expect(label()).toBe("Writing the answer");
     // A cell ran: the next model call waits for its first words again.
     _liveCell.value = { status: "running", source: "x = 1" };
     _liveCell.value = null;
@@ -1411,7 +1411,7 @@ describe("the running turn's status row", () => {
     onEvent(chunk("\n\n_模型长时间没有返回数据，正在重新请求（第 3 次）…_\n\n"));
     expect(label()).toBe("Retrying (attempt 3)");
     onEvent(chunk("Back to the fit."));
-    expect(label()).toBe("The model is writing");
+    expect(label()).toBe("Writing the answer");
   });
 
   it("says its words again in the language just picked, without waiting for its next tick (I18N-1)", async () => {
@@ -2025,7 +2025,7 @@ describe("a long model wait", () => {
     expect(note()).toBe("the model sent nothing for too long");
     // The model's words: no longer a retry, nothing to explain.
     onEvent(chunk("Back to the fit."));
-    expect(label()).toBe("The model is writing");
+    expect(label()).toBe("Writing the answer");
     expect(note()).toBe("");
   });
 
@@ -2112,7 +2112,7 @@ describe("the model's reasoning while it thinks", () => {
     await setLang("en");
     // The model's reply text: the thinking line is over.
     onEvent(chunk("The four-parameter fit is better."));
-    expect(label()).toBe("The model is writing");
+    expect(label()).toBe("Writing the answer");
     expect(summary()?.textContent).toBe("");
   });
 
