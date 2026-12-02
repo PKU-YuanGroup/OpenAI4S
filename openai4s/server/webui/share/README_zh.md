@@ -17,5 +17,5 @@ ShareRouter 的静态白名单确实放行了那两个文件，好让更完整�
 | 文件 | 作用 |
 |---|---|
 | `share.html` | 查看器外壳：静态标记、在本地运行面板，以及 `<script src="/static/share.js">` 和样式表链接。无内联脚本。 |
-| `share.js` | 自包含的查看器逻辑：拉取 meta/view、一个安全的极简 Markdown 渲染器、单元/产物渲染、图片/CSV 预览，以及中英切换。 |
+| `share.js` | 自包含的查看器逻辑：拉取 meta/view、一个安全的极简 Markdown 渲染器、单元/产物渲染、图片/CSV 预览，以及中英切换。H-10：审核跟进行（视图里带 `review_followup`）显示为自动审核的一行，即标签和发现，而不是用户发言。 |
 | `share.css` | 查看器的主题感知样式（通过 `prefers-color-scheme` 支持浅色/深色）、在本地运行面板、单元与产物网格。 |
