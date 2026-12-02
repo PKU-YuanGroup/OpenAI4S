@@ -4,7 +4,7 @@
 
 可选的 OpenMHS 模拟实验室：仪器、实验室管理进程、设备市场，以及工作台"实验室"面板展示的数据。它需要 OpenMHS（SDK `mhs` 与参考主机 `openai4s_mhs`）；[`openmhs.py`](openmhs.py) 会在 `third_party/OpenMHS` 子模块（或 `openai4s lab setup` 下载的固定版本）中找到它，无需设置 `PYTHONPATH`。核心只导入这个查找器（不联网，也不导入 OpenMHS 本身）；`OPENAI4S_OPENMHS=off` 可关闭它。这里没有任何东西控制硬件：仪器是模拟器，其余设备都运行在 fake 后端上；`openai4s lab add <id> --backend sim` 则让该包跑在已记录的上游模拟器容器里（没有网络，仅 MCP；环境须事先用 `python3 -m mhs sim build <id>` 构建好）。
 
-实验室始终带三台内置设备，分别走三种 OpenMHS 接入路径：酶抑制工作站经 MCP 连接器 `mhs-assay`（HTTP 端点）；流动反应器经原生 `mhs_*` 工具（HTTP 上的 MHS JSON-RPC，不经 MCP）；xArm 7 经 MCP 连接器 `mhs-xarm`（stdio 驱动进程）。OpenMHS 市场的 799 台设备都可以加入（`openai4s lab add <id>` 或实验室面板里的设备市场）：315 台硬件设备跑在 fake 后端上，484 个是仿真，其中 211 个还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。在 fake 后端上，每台可任选一种接入：**MHS**（原生工具，HTTP 端点，端口从 7420 起）或 **MCP**（连接器行，由投影进程通过 stdio 拉起驱动）。内核 Cell 保持沙箱隔离，设备指令是控制面的工具调用。
+实验室始终带三台内置设备，分别走三种 OpenMHS 接入路径：酶抑制工作站经 MCP 连接器 `mhs-assay`（HTTP 端点）；流动反应器经原生 `mhs_*` 工具（HTTP 上的 MHS JSON-RPC，不经 MCP）；xArm 7 经 MCP 连接器 `mhs-xarm`（stdio 驱动进程）。OpenMHS 市场的 799 台设备都可以加入（`openai4s lab add <id>` 或实验室面板里的设备市场）：315 台硬件设备跑在 fake 后端上，484 个是仿真，其中 212 个还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。在 fake 后端上，每台可任选一种接入：**MHS**（原生工具，HTTP 端点，端口从 7420 起）或 **MCP**（连接器行，由投影进程通过 stdio 拉起驱动）。内核 Cell 保持沙箱隔离，设备指令是控制面的工具调用。
 
 ## 文件
 
