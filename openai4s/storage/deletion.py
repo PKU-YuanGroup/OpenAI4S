@@ -272,13 +272,18 @@ class SessionDeletionRepository:
                 ).fetchall()
             )
         group_ids = ()
-        if roots:
+        # A delegated child runs its own Agent under its own frame, so its
+        # Action Ledger and kernel generations are keyed by the child's frame
+        # id, not the root's. Keyed by the root alone, they outlived the
+        # session: the sub-agents' text, tool arguments and results stayed.
+        ledger_keys = self._unique(roots + frames)
+        if ledger_keys:
             group_ids = self._unique(
                 row["group_id"]
                 for row in self._connection.execute(
                     "SELECT group_id FROM action_groups "
-                    f"WHERE root_frame_id IN {self._marks(roots)}",
-                    roots,
+                    f"WHERE root_frame_id IN {self._marks(ledger_keys)}",
+                    ledger_keys,
                 ).fetchall()
             )
 
@@ -305,11 +310,17 @@ class SessionDeletionRepository:
                 roots,
             )
         if group_ids:
-            for table in ("action_events", "execution_attempts"):
+            # A repair binding of a child's group would seal its events and
+            # restrict its delete; it goes first, as the root's do above.
+            for table, column in (
+                ("repair_execution_groups", "action_group_id"),
+                ("action_events", "group_id"),
+                ("execution_attempts", "group_id"),
+            ):
                 self._delete_counted(
                     deleted_rows,
                     table,
-                    f"group_id IN {self._marks(group_ids)}",
+                    f"{column} IN {self._marks(group_ids)}",
                     group_ids,
                 )
         # A saved DataPro result has the same lifecycle as its owning session,
@@ -400,8 +411,6 @@ class SessionDeletionRepository:
                     deleted_rows, "delegation_requests", root_where, roots
                 )
             for table in (
-                "action_groups",
-                "kernel_generations",
                 "recovery_journal",
                 "snapshot_operations",
                 "checkpoint_state_snapshots",
@@ -415,6 +424,14 @@ class SessionDeletionRepository:
                 "shares",
             ):
                 self._delete_counted(deleted_rows, table, root_where, roots)
+        if ledger_keys:
+            for table in ("action_groups", "kernel_generations"):
+                self._delete_counted(
+                    deleted_rows,
+                    table,
+                    f"root_frame_id IN {self._marks(ledger_keys)}",
+                    ledger_keys,
+                )
 
         if version_ids or frames or cell_ids:
             lineage_clauses: list[str] = []
