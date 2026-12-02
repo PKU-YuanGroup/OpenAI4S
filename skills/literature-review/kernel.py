@@ -308,6 +308,7 @@ def verify_dois(dois: list[str] | list[dict]) -> dict[str, dict]:
     {"doi", "title", "first_author", "year"} (any of the last three) and its
     entry gets `citation` (matches / mismatch / not compared) and
     `citation_mismatch` ([{field, cited, record}]); it is keyed by its DOI.
+    A DOI two references cite has `cited_times`, and keeps a mismatch.
 
     H-68: this delegates to the built-in `host.verify_dois` (also the native
     `verify_dois` tool), which checks up to twenty DOIs per Crossref request
@@ -371,6 +372,15 @@ def verify_dois(dois: list[str] | list[dict]) -> dict[str, dict]:
                 ):
                     if row.get(key) not in (None, "", []):
                         entry[key] = row[key]
+                previous = out_built.get(given)
+                if previous is not None:
+                    # R1-LIT-19: two references cite this DOI. A later one
+                    # that matches must not hide one that does not.
+                    entry["cited_times"] = previous.get("cited_times", 1) + 1
+                    kept = previous.get("citation") == "mismatch"
+                    if kept and entry.get("citation") != "mismatch":
+                        previous["cited_times"] = entry["cited_times"]
+                        continue
                 out_built[given] = entry
         return out_built
     out: dict[str, dict] = {}
