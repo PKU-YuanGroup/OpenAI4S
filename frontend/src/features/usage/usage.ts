@@ -22,6 +22,11 @@ export type UsageBucket = {
 
 export type UsageDay = UsageBucket & { day: string };
 export type UsageModel = UsageBucket & { model: string };
+/**
+ * H-57: what the calls were spent on. `unattributed` is an agent call
+ * recorded before calls carried a purpose; `other` one that named none.
+ */
+export type UsagePurpose = UsageBucket & { purpose: string };
 export type UsageSession = UsageBucket & {
   session_id: string;
   name: string;
@@ -36,6 +41,8 @@ export type UsageReport = {
   days: UsageDay[];
   sessions: UsageSession[];
   models: UsageModel[];
+  /** H-57: the same calls, by purpose (empty from an older server). */
+  purposes: UsagePurpose[];
   /** G-129: present only when some model has a price the user entered. */
   cost_estimate: { currency: string; priced_models: string[] } | null;
 };
@@ -91,6 +98,7 @@ export function sanitizeUsage(raw: unknown): UsageReport {
       deleted: item.deleted === true,
     })),
     models: rows(row.models).map((item) => ({ ...bucket(item), model: text(item.model) })),
+    purposes: rows(row.purposes).map((item) => ({ ...bucket(item), purpose: text(item.purpose) || "other" })),
     cost_estimate: costEstimate(row.cost_estimate),
   };
 }

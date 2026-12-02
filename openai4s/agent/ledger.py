@@ -328,6 +328,9 @@ class RuntimeActionLedger:
     branch_id: str | None = None
     tool_resolver: ToolResolver | None = field(default=None, repr=False)
     tool_policy_resolver: ToolPolicyResolver | None = field(default=None, repr=False)
+    #: H-57: what this turn's model calls are for (``agent`` when unset; a
+    #: delegated child's turn is ``delegation`` whatever this says).
+    purpose: str | None = None
     current_group_id: str | None = field(default=None, init=False)
     terminal_recorded: bool = field(default=False, init=False)
     _reply: ModelReply | None = field(default=None, init=False, repr=False)
@@ -560,7 +563,14 @@ class RuntimeActionLedger:
         # per-frame counters and never the ledger the quota check reads.
         from openai4s.storage.governance import record_session_llm_usage
 
-        record_session_llm_usage(self.store, self.root_frame_id, usage)
+        record_session_llm_usage(
+            self.store,
+            self.root_frame_id,
+            usage,
+            purpose=self.purpose or "agent",
+            model=self.model,
+            turn_id=self.turn_id,
+        )
 
     def record_abandoned_usage(self, usage: Mapping[str, Any] | None) -> None:
         """Meter a cancelled provider call whose late reply cannot be replayed.

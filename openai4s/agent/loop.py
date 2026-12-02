@@ -1013,7 +1013,7 @@ class Agent:
         store = getattr(self.dispatcher, "store", None)
         if store is None or not self.frame_id:
             return
-        record_session_llm_usage(store, str(self.frame_id), usage)
+        record_session_llm_usage(store, str(self.frame_id), usage, purpose="compaction")
 
     def _record_screening_usage(self, usage: Any) -> None:
         """Charge a pre-execution screener's tokens to this run.

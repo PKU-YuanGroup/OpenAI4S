@@ -3444,7 +3444,7 @@ class HostDispatcher:
             )
         except Exception:  # noqa: BLE001 - metering never breaks the call
             pass
-        record_session_llm_usage(store, str(frame_id), usage)
+        record_session_llm_usage(store, str(frame_id), usage, purpose="kernel_llm")
 
     def _record_screening_usage(self, usage: Any) -> None:
         """Charge a pre-execution screener's tokens to this frame.

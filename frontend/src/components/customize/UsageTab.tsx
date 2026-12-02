@@ -116,6 +116,13 @@ export function UsageTab() {
   );
 }
 
+/** H-57: a purpose in words; one this page does not know is shown as is. */
+export function purposeLabel(purpose: string): string {
+  const key = "usage.purpose." + (purpose || "other");
+  const label = usageT(key);
+  return label === key ? purpose : label;
+}
+
 /** G-130: the cached part of all input, as a whole percent ("–" without input). */
 export function cacheShare(row: UsageBucket): string {
   const input = row.fresh_input + row.cached_input;
@@ -207,6 +214,22 @@ export function UsageBody({ report }: { report: UsageReport }) {
           </tr>
         ))}
       </Table>
+      {report.purposes.length ? (
+        <>
+          <h3 class="usage-h">{usageT("usage.byPurpose")}</h3>
+          <Table label={usageT("usage.byPurpose")} first={usageT("usage.purpose")} currency={currency}>
+            {report.purposes.map((row) => (
+              <tr key={row.purpose} data-usage-purpose={row.purpose}>
+                <th scope="row">{purposeLabel(row.purpose)}</th>
+                <Cells row={row} currency={currency} />
+              </tr>
+            ))}
+          </Table>
+          <p class="usage-note" data-usage-purpose-note="">
+            {usageT("usage.purposeNote")}
+          </p>
+        </>
+      ) : null}
     </>
   );
 }

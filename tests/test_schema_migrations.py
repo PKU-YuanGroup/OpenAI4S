@@ -189,6 +189,9 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # H-40: memories gain a review status (existing rows confirmed) and
         # the sessions that proposed an automatic capture.
         "memory_review_state",
+        # H-57 (52): per-call purpose of metered model calls. Additive: two
+        # empty tables.
+        "usage_purpose",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0
@@ -218,11 +221,12 @@ def test_v45_database_gets_repl_admissions_and_keeps_its_rows(tmp_path):
     upgraded = get_store(db)
     try:
         state = upgraded.schema_state()
-        # H-40 added migration 47 on top; 46 still ran first.
-        assert state["version"] == SCHEMA_VERSION == 47
-        assert [row["name"] for row in state["applied"]][-2:] == [
+        # H-40 added migration 47 on top, H-57 migration 52; 46 still ran first.
+        assert state["version"] == SCHEMA_VERSION == 52
+        assert [row["name"] for row in state["applied"]][-3:] == [
             "repl_admissions",
             "memory_review_state",
+            "usage_purpose",
         ]
         objects = {
             (row[0], row[1])

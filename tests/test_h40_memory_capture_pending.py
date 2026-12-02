@@ -205,7 +205,8 @@ def test_a_v46_database_keeps_every_memory_in_effect(tmp_path):
 
     upgraded = get_store(db)
     try:
-        assert upgraded.schema_state()["version"] == 47
+        # 47 ran; later migrations (H-57's 52) ran on top of it.
+        assert upgraded.schema_state()["version"] >= 47
         row = upgraded._conn.execute(
             "SELECT status, evidence FROM memories WHERE memory_id=?",
             (kept["memory_id"],),

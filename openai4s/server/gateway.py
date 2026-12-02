@@ -3367,6 +3367,7 @@ class SessionRunner:
                     root_frame_id,
                     usage,
                     unmeasured_kind="llm_overhead_unmeasured",
+                    purpose="title",
                 )
                 if root_frame_id
                 else None
@@ -3384,6 +3385,7 @@ class SessionRunner:
                     root_frame_id,
                     usage,
                     unmeasured_kind="llm_overhead_unmeasured",
+                    purpose="memory",
                 )
                 if root_frame_id
                 else None
@@ -6057,7 +6059,7 @@ class SessionRunner:
         if not root_frame_id:
             return
         self._add_frame_tokens_best_effort(root_frame_id, usage)
-        record_review_llm_usage(self.store, root_frame_id, usage)
+        record_review_llm_usage(self.store, root_frame_id, usage, purpose="review")
 
     def _add_frame_tokens_best_effort(self, root_frame_id: str, usage: Any) -> None:
         """The legacy per-frame counter half, which is a display projection.
@@ -6077,7 +6079,9 @@ class SessionRunner:
         except Exception:  # noqa: BLE001 - metering never breaks the call
             pass
 
-    def _record_overhead_usage(self, root_frame_id: str, usage: Any) -> None:
+    def _record_overhead_usage(
+        self, root_frame_id: str, usage: Any, purpose: str | None = None
+    ) -> None:
         """Charge a daemon-owned call to a session: both halves.
 
         Used by the context summarizer and by the V2 scientific Reviewer.
@@ -6094,7 +6098,8 @@ class SessionRunner:
         call are real spend and belong in the window.
         """
         self._add_frame_tokens_best_effort(root_frame_id, usage)
-        record_session_llm_usage(self.store, root_frame_id, usage)
+        # H-57: the caller names the purpose; none is recorded as "other".
+        record_session_llm_usage(self.store, root_frame_id, usage, purpose=purpose)
 
     def _record_screening_usage(self, root_frame_id: str, usage: Any) -> None:
         """Charge a pre-execution screener's tokens to a session.
@@ -12037,6 +12042,8 @@ class SessionRunner:
                 tool_policy_resolver=getattr(
                     st.dispatcher, "control_tool_policy", None
                 ),
+                # H-57: a turn answering review findings is metered as such.
+                purpose=("review_followup" if st.review_followup else None),
             )
             bind_evidence_scope = getattr(
                 st.dispatcher, "set_task_evidence_scope", None
@@ -13843,7 +13850,7 @@ class SessionRunner:
                     # it and both halves have to be wired here.
                     quota_gate=lambda: self.enforce_llm_quota(st.root_frame_id),
                     usage_sink=lambda usage: self._record_overhead_usage(
-                        st.root_frame_id, usage
+                        st.root_frame_id, usage, "compaction"
                     ),
                 ),
                 # G-48: a queued message marked "Insert at next step" joins
