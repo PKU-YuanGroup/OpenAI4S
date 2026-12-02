@@ -42,6 +42,7 @@ from openai4s.agent.models import ExecutionOutcome, ModelReply, RunState
 from openai4s.agent.runtime import evidence_cell_id, format_observation
 from openai4s.kernel.errors import KernelWorkerExited
 from openai4s.llm.images import take_viewed_images
+from openai4s.security.egress_proxy import egress_refusal_note
 from openai4s.server.artifacts import figure_check_observation
 from openai4s.server.cell_run import kernel_cell_death_narration
 from openai4s.server.completions import (
@@ -875,6 +876,12 @@ class WebActionExecutor:
                     result.get("id") if executed and isinstance(result, dict) else None,
                 ),
             )
+            refused = egress_refusal_note(
+                result.get("egress_refusals") if isinstance(result, dict) else None
+            )
+            if refused:
+                # H-63: the cell's HTTP client hid the egress proxy's 403.
+                observation += "\n\n" + refused
             if isinstance(cell_outcome, dict):
                 # G-99: the after-cell geometry check of the Cell's figures.
                 observation += figure_check_observation(

@@ -20,8 +20,10 @@ never calls ``grant_domain`` and never widens this allowlist. It is:
 * **ask by default** (G-87) — the mode defaults to ``ask``: the agent's own
   ``web_fetch`` / ``web_download`` to a host outside the categories switched on
   in Settings → Network raises the domain approval card, and an unattended run
-  is refused with a message naming the host and the setting. Nothing is
-  hard-blocked in ``ask`` and Cell admission is unchanged; ``allowlist`` is the
+  is refused with a message naming the host and the setting. A Cell's HTTP(S)
+  through the kernel egress proxy to such a host waits on the same card
+  (H-62, ``security/egress_ask.py``). Nothing is hard-blocked for the Host
+  tools in ``ask`` and Cell admission is unchanged; ``allowlist`` is the
   strict fence below, ``off`` checks nothing. The Network page switches the
   mode and the categories while the daemon runs (the ``egress_mode`` and
   ``egress_categories_disabled`` settings, G-88); ``OPENAI4S_EGRESS``, when
@@ -83,12 +85,15 @@ EGRESS_GROUPS: list[dict] = [
         "domains": [
             "pubmed.ncbi.nlm.nih.gov",
             "pmc.ncbi.nlm.nih.gov",  # PubMed Central
+            # PubMed's E-utilities, which science_search and web_fetch_many
+            # call; also under NCBI / NIH, so it stays on with either category.
+            "eutils.ncbi.nlm.nih.gov",
             "crossref.org",  # CrossRef (+ api.crossref.org)
             "openalex.org",  # OpenAlex (+ api.openalex.org)
             "europepmc.org",
             "arxiv.org",  # arXiv (+ export.arxiv.org)
-            "biorxiv.org",  # bioRxiv (+ api.biorxiv.org)
-            "medrxiv.org",
+            "biorxiv.org",  # bioRxiv (+ api., www. -- the JATS full text)
+            "medrxiv.org",  # medRxiv (+ www.)
             "doi.org",  # DOI resolver used by literature-review HEAD probes
             "semanticscholar.org",  # (+ api.semanticscholar.org)
         ],
@@ -236,9 +241,10 @@ _LOCK = threading.Lock()
 EGRESS_MODE_SETTING = "egress_mode"
 #: The modes the Network page can choose, in the order it shows them.
 #: ``ask`` (G-87): the agent's web pages and downloads outside the enabled
-#: categories raise the domain approval card; nothing is hard-blocked and Cell
-#: admission is unchanged. ``allowlist``: the strict fence (proxy 403, and a new
-#: Cell needs a proven raw-network block).
+#: categories raise the domain approval card, and so does a Cell's request
+#: through the kernel egress proxy (H-62); Cell admission is unchanged.
+#: ``allowlist``: the strict fence (proxy 403, and a new Cell needs a proven
+#: raw-network block).
 EGRESS_MODES: tuple[str, ...] = ("off", "ask", "allowlist")
 #: The mode when neither ``OPENAI4S_EGRESS`` nor the stored setting names one.
 DEFAULT_EGRESS_MODE = "ask"

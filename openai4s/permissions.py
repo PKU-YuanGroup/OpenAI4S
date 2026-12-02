@@ -32,6 +32,8 @@ from openai4s.storage.permissions import installs_packages
 
 _SCOPES = ("once", "conversation", "project", "global")
 _TRUE = frozenset({"1", "true", "yes", "on"})
+#: H-62: why a request ended when its caller's ``abandon`` event was set.
+ABANDONED_MESSAGE = "the request that asked stopped waiting"
 
 
 def _scope(value: str | None) -> str:
@@ -1006,7 +1008,11 @@ class PermissionBroker:
         approvals_reviewer: str | None = None,
         timeout: float | None = None,
         choices: list[dict] | None = None,
+        abandon: threading.Event | None = None,
     ) -> dict:
+        # ``abandon`` (H-62): set by a caller whose request stopped waiting --
+        # the kernel egress proxy, when the last connection that asked is
+        # gone. The card is withdrawn as ``cancelled``; it never allows.
         # ``choices`` turns the card into "allow, using which one": each entry
         # is {"id", "label"}, the person picks one, and the chosen id is both
         # the returned ``choice`` and the pattern of any remembered rule.
@@ -1365,18 +1371,25 @@ class PermissionBroker:
             }
 
         cancel_ev = chan.get("cancel")
-        if cancel_ev is not None and cancel_ev.is_set():
+        early_cancel = (
+            "turn cancelled"
+            if cancel_ev is not None and cancel_ev.is_set()
+            else (
+                ABANDONED_MESSAGE if abandon is not None and abandon.is_set() else None
+            )
+        )
+        if early_cancel is not None:
             try:
                 store.resolve_permission_request(
                     did,
                     state="cancelled",
                     scope="once",
-                    message="turn cancelled",
+                    message=early_cancel,
                     resolution_context="live_thread",
                 )
             except Exception:  # noqa: BLE001
                 pass
-            return {"allow": False, "message": "turn cancelled"}
+            return {"allow": False, "message": early_cancel}
 
         pend = _Pending(
             payload,
@@ -1415,6 +1428,9 @@ class PermissionBroker:
                 if cancel_ev is not None and cancel_ev.is_set():
                     pend.allow, pend.message = False, "turn cancelled"
                     break
+                if abandon is not None and abandon.is_set():
+                    pend.allow, pend.message = False, ABANDONED_MESSAGE
+                    break
                 if time.time() >= deadline:
                     pend.allow, pend.message = False, "approval timed out"
                     break
@@ -1434,7 +1450,7 @@ class PermissionBroker:
                 if requested_allow
                 else (
                     "cancelled"
-                    if pend.message == "turn cancelled"
+                    if pend.message in ("turn cancelled", ABANDONED_MESSAGE)
                     else (
                         "timed_out"
                         if pend.message == "approval timed out"
