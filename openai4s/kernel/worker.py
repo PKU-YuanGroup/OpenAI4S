@@ -249,6 +249,9 @@ def _setup_protocol_channels() -> None:
         proto_in_fd = os.dup(0)
         proto_out_fd = os.dup(1)
         reserve_fd = os.dup(0)  # spare for one-shot recovery
+        # Pipes mean the manager spawned this worker, so its parent is the
+        # manager. A dialled-in remote worker's parent is only its launcher.
+        _watch_manager(os.getppid())
     for fd in (proto_in_fd, proto_out_fd, reserve_fd):
         if fd < 0:
             continue
@@ -289,6 +292,50 @@ def _setup_protocol_channels() -> None:
     # Shared locks, published so every SDK fragment grabs the SAME singletons.
     sys._openai4s_protocol_lock = threading.Lock()  # type: ignore[attr-defined]
     sys._openai4s_host_call_lock = threading.Lock()  # type: ignore[attr-defined]
+
+
+def _watch_manager(parent: int, interval: float = 1.0) -> None:
+    """Exit, with the work this worker started, once its manager is gone.
+
+    A manager killed with SIGKILL closes the protocol pipes, but a worker only
+    notices them on its next read or write. An idle worker reads EOF and
+    exits, and a Cell inside a ``host_call`` gets an error. A Cell in user
+    code runs on to its end, which may be never, with nobody to report to.
+
+    This thread notices instead (R1-RUN-14). It reads ``os.getppid()`` and
+    nothing else: the frame reader, the id-routed ``host_response`` and the
+    host-call lock are not touched. It is not ``PR_SET_PDEATHSIG``. On Linux
+    that follows the spawning thread, and the direct spawn path runs on a
+    request thread (kernel/transport.py).
+
+    On exit it kills, with SIGKILL:
+    - the ``host.bash`` groups still running (sdk/bash.py gives each command
+      a session of its own);
+    - this worker's own group, when the manager made it its leader. That
+      group holds whatever a Cell started without a session of its own, as
+      the manager's ``kill()`` would.
+    """
+    if os.name != "posix" or parent <= 1:
+        return  # no parent to compare against: already orphaned, or pid 1
+    # Bound now, so a Cell that rebinds these names cannot blind the watch.
+    getppid, getpid, getpgrp, killpg = os.getppid, os.getpid, os.getpgrp, os.killpg
+    exit_now, sleep, sigkill = os._exit, time.sleep, signal.SIGKILL
+
+    def watch() -> None:
+        while getppid() == parent:
+            sleep(interval)
+        bash = sys.modules.get("openai4s.sdk.bash")
+        groups = list(getattr(bash, "LIVE_GROUPS", ()))
+        if getpgrp() == getpid():
+            groups.append(getpid())
+        for pgid in groups:
+            try:
+                killpg(pgid, sigkill)
+            except OSError:
+                pass
+        exit_now(0)
+
+    threading.Thread(target=watch, name="openai4s-manager-watch", daemon=True).start()
 
 
 def _fd_ident(fd: int) -> tuple[int, int]:
