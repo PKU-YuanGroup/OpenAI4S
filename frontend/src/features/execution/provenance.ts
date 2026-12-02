@@ -29,6 +29,7 @@ import { ago } from "../sessions/dom";
 import { fetchRecentMessages, type ChatMessage } from "../sessions/messages";
 import { api, apiErrorText, ApiError } from "./api";
 import { provenanceT } from "./copy";
+import "./provenance.css";
 import { validateEnvironment, validateLineage } from "./validation";
 import {
   captureInRootNotebook,
@@ -194,8 +195,14 @@ export function renderProvenanceInto(v: HTMLElement, a: unknown): void {
       if (recorded) renderProvReview(body, art, lin);
     }
   } else if (provSub.value === "exec") {
-    if (!art.root_frame_id || art.root_frame_id !== currentId.value) {
-      body.appendChild(el("div", "dock-empty", provenanceT(art.root_frame_id ? "otherNotebook" : "unknownSession")));
+    if (!art.root_frame_id) {
+      body.appendChild(el("div", "dock-empty", provenanceT("unknownSession")));
+      return;
+    }
+    if (art.root_frame_id !== currentId.value) {
+      // H-96: opened from the library or another session -- that session's
+      // log, read-only, instead of "belongs to another session".
+      void renderSourceExecLog(body, art);
       return;
     }
     body.appendChild(notebookExportLink(art.root_frame_id));
@@ -376,6 +383,70 @@ async function renderProvEnvironment(body: HTMLElement, a: ArtifactRow): Promise
   tbl.appendChild(tb);
   wrap.appendChild(tbl);
   body.appendChild(wrap);
+}
+
+let execLogRequest = 0;
+let execLogRead: PendingRead<NotebookCell[]> | null = null;
+
+/** The cells of a session's execution log (`GET /frames/{fid}/execution-log`). */
+function execLogEntries(value: unknown): NotebookCell[] {
+  const entries = value && typeof value === "object" ? (value as { entries?: unknown }).entries : null;
+  return Array.isArray(entries) ? (entries.filter((cell) => cell && typeof cell === "object") as NotebookCell[]) : [];
+}
+
+/**
+ * H-96: the execution log of the session that produced an artifact opened
+ * from the library or from another session. It was "This artifact belongs to
+ * another session", and reading it meant leaving for that session. The log is
+ * read from the artifact's source session -- its root frame, also for a file
+ * a sub-agent wrote -- and shown read-only, with the notebook download and a
+ * way to open that session. Nothing here opens, subscribes to or marks that
+ * session seen, and the open session's own Notebook is untouched. In team
+ * mode the server answers 404 for a session the reader may not see; that is
+ * said as "not available", never as an empty log.
+ */
+async function renderSourceExecLog(body: HTMLElement, art: ArtifactRow): Promise<void> {
+  const target = artifactMetadataTarget(art);
+  const owner = readOwner(target);
+  const request = ++execLogRequest;
+  const current = () => request === execLogRequest && ownsRead(owner) && provSub.value === "exec";
+  const frameId = String(target.root_frame_id || "");
+  body.appendChild(el("div", "dock-empty", t("common.loading")));
+  let list: NotebookCell[];
+  try {
+    if (!sameRead(execLogRead, owner)) {
+      execLogRead = {
+        ...owner,
+        promise: api(`/frames/${encodeURIComponent(frameId)}/execution-log`).then(execLogEntries),
+      };
+    }
+    list = await execLogRead!.promise;
+  } catch (e) {
+    if (!current()) return;
+    if (e instanceof ApiError && e.status === 404) {
+      body.innerHTML = "";
+      body.appendChild(el("div", "dock-empty", provenanceT("sourceUnavailable")));
+      return;
+    }
+    readFailure(body, e, () => {
+      if (current()) { execLogRead = null; body.innerHTML = ""; void renderSourceExecLog(body, target); }
+    });
+    return;
+  }
+  if (!current()) return;
+  body.innerHTML = "";
+  const head = el("div", "prov-source");
+  head.appendChild(el("span", "prov-source-note", provenanceT("execSource")));
+  const open = el("button", "outline-btn small prov-source-open", provenanceT("openSource"));
+  open.onclick = () => {
+    const call = (globalThis as { openConversation?: unknown }).openConversation;
+    if (isReady(call)) void (call as (fid: string, pid: string | null) => unknown)(frameId, target.project_id || null);
+  };
+  head.appendChild(open);
+  body.appendChild(head);
+  body.appendChild(notebookExportLink(frameId));
+  if (!list.length) body.appendChild(el("div", "dock-empty", t("prov.exec.noRecords")));
+  list.forEach((cell) => body.appendChild(cellNode(cell)));
 }
 
 async function renderProvMessages(body: HTMLElement, art: ArtifactRow): Promise<void> {

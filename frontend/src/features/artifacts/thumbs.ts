@@ -1,7 +1,12 @@
-import { delimiterFor, parseDelimited, tableShape } from "../csv/csv";
-import { _thumbCache } from "../../stores/artifacts";
+import { delimiterFor, parseDelimited, parseTable, tableShape } from "../csv/csv";
+import { columnType, excerpt, tableSummary, type ColumnType } from "../messages/answerFiles";
+import { renderMd } from "../md/render";
+import { historyT } from "../messages/copy";
+import { _thumbCache, artifacts as artifactsSignal } from "../../stores/artifacts";
 import { artifactCacheKey, artUrl } from "./cache";
+import { filesIndexItems } from "./state";
 import {
+  API,
   ArtifactReadError,
   artifactMediaType,
   el,
@@ -32,7 +37,7 @@ export const THUMB_CACHE_LIMIT = 64;
  */
 export { THUMB_READ_CONCURRENCY, THUMB_READ_MAX_BYTES };
 
-type ThumbKind = "text" | "data" | "mol" | "image";
+type ThumbKind = "text" | "data" | "mol" | "image" | "md" | "html";
 
 /**
  * One in-flight or queued tile read. Every tile DOM element showing the same
@@ -291,13 +296,60 @@ export function molSvg(pts: MolPoint[]): string {
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">${dots}</svg>`;
 }
 
-function dataCol(iconName: string, label: string): HTMLElement {
-  const c = el("div", "col");
+/** H-92: the glyph in front of a column name, by the type its values share. */
+const COLUMN_ICON: Record<ColumnType, string> = {
+  number: "hash",
+  date: "calendar",
+  boolean: "toggle",
+  text: "type",
+  empty: "minus",
+};
+
+function dataCol(iconName: string, label: string, type?: ColumnType): HTMLElement {
+  const c = el("div", type ? "col col-" + type : "col");
+  if (type) c.title = label + " · " + historyT("answerFiles.type." + type);
   const ic = el("span", "ic");
-  ic.innerHTML = icon(iconName, 12);
+  ic.innerHTML = icon(type ? COLUMN_ICON[type] : iconName, 12);
   c.appendChild(ic);
   c.appendChild(el("span", null, label));
   return c;
+}
+
+/** Data rows a column's type is read from, as the answer cards read it. */
+const TYPE_ROWS = 200;
+
+/**
+ * H-92: the type of each of the first `count` columns, by the inference the
+ * answer cards use (`messages/answerFiles.ts` `columnType`). Every column was
+ * shown with the same "T", numeric ones included. A delimited file is read
+ * through the answer card's own `tableSummary` (whole rows of a prefix only);
+ * a JSON table, read whole, by its rows' values.
+ */
+export function tileColumnTypes(
+  text: string,
+  a: ArtifactRow,
+  truncated: boolean,
+  count = 3,
+): ColumnType[] {
+  const name = String(a.filename || "");
+  const delimited = /\.(csv|tsv)$/i.test(name) || /\bcsv\b|tab-separated/i.test(String(a.content_type || ""));
+  if (delimited) {
+    const summary = tableSummary(text, name, truncated);
+    return summary ? summary.columns.slice(0, count).map((column) => column.type) : [];
+  }
+  if (truncated) return [];
+  const rows = parseTable(text, a);
+  if (!rows || !rows.length) return [];
+  return Object.keys(rows[0] || {})
+    .slice(0, count)
+    .map((key) =>
+      columnType(
+        rows.slice(0, TYPE_ROWS).map((row) => {
+          const value = row[key];
+          return value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+        }),
+      ),
+    );
 }
 
 /** "241 行 · 11 列" / "241 rows · 11 columns", in the reader's language. */
@@ -325,6 +377,7 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
       truncated: read.truncated,
       shape: read.truncated ? null : tableShape(read.text, a),
       columns: read.truncated ? partialColumns(read.text, a) : [],
+      types: tileColumnTypes(read.text, a, read.truncated),
       encoding: read.encoding,
     }),
     d,
@@ -336,7 +389,7 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
         // Only a prefix was read: name the columns, never a row count.
         const rc = d.appendChild(el("div", "rc", filesT("files.thumb.partial")));
         encodingBadge(rc, state.encoding);
-        state.columns.slice(0, 3).forEach((cn) => d.appendChild(dataCol("type", cn)));
+        state.columns.slice(0, 3).forEach((cn, i) => d.appendChild(dataCol("type", cn, state.types[i])));
         return;
       }
       if (!state.shape) {
@@ -346,7 +399,7 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
       const { rows, columns: cols } = state.shape;
       const rc = d.appendChild(el("div", "rc", thumbShapeLabel(rows, cols.length)));
       encodingBadge(rc, state.encoding);
-      cols.slice(0, 3).forEach((cn) => d.appendChild(dataCol("type", cn)));
+      cols.slice(0, 3).forEach((cn, i) => d.appendChild(dataCol("type", cn, state.types[i])));
     })
     .catch((error: unknown) => {
       if (d.isConnected === false) return;
@@ -374,6 +427,98 @@ function fillTextPreview(d: HTMLElement, a: ArtifactRow): void {
       const decodedAs =
         encoding && encoding !== "utf-8" ? filesT("files.thumb.encoding", encodingLabel(encoding)) + "\n" : "";
       d.textContent = (truncated ? filesT("files.thumb.partial") + "\n" : "") + decodedAs + snip;
+    })
+    .catch((error: unknown) => {
+      if (d.isConnected === false || isArtifactReadAborted(error)) return;
+      thumbFallback(d, "file-text");
+      d.title = readFailureText(error);
+    });
+}
+
+/** H-91: what a Markdown card renders: its opening lines, links and pictures left out. */
+export function markdownExcerpt(text: string): string {
+  return excerpt(text, 24, 1200)
+    // A picture would be a read per card (and its link points at the file's
+    // own folder); its alt text stands in for it.
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<img\b[^>]*>/gi, "");
+}
+
+const HTML_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", plusmn: "\u00b1", times: "\u00d7",
+  middot: "\u00b7", hellip: "\u2026", mdash: "\u2014", ndash: "\u2013", deg: "\u00b0", micro: "\u00b5",
+  copy: "\u00a9", reg: "\u00ae", laquo: "\u00ab", raquo: "\u00bb", lsquo: "\u2018", rsquo: "\u2019",
+  ldquo: "\u201c", rdquo: "\u201d", le: "\u2264", ge: "\u2265", alpha: "\u03b1", beta: "\u03b2",
+};
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
+    if (code[0] === "#") {
+      const n = code[1] === "x" || code[1] === "X" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+      return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole;
+    }
+    return HTML_ENTITIES[code.toLowerCase()] ?? whole;
+  });
+}
+
+function oneLine(text: string): string {
+  return decodeEntities(text.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+/**
+ * H-91: an HTML document's title and the opening of its visible text, read
+ * from its source without running or loading anything in it (no parser, no
+ * frame): scripts, styles, comments and the head are dropped, every tag is
+ * stripped, entities decoded. The title falls back to the first heading.
+ */
+export function htmlSummary(source: string): { title: string; text: string } {
+  const src = String(source || "");
+  const titleTag = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(src);
+  const heading = /<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]\s*>/i.exec(src);
+  const title = oneLine((titleTag && titleTag[1]) || (heading && heading[1]) || "").slice(0, 160);
+  const body = src
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+    .replace(/<(script|style|noscript|template|svg|head)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, " ")
+    .replace(/<\/?(?:p|div|h[1-6]|li|tr|br|section|article|header|footer|table|ul|ol|pre|blockquote)\b[^>]*>/gi, "\n")
+    .replace(/<[^>]*>/g, " ");
+  let text = decodeEntities(body)
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
+  // The page's own heading usually repeats its title.
+  if (title && text.startsWith(title)) text = text.slice(title.length).replace(/^\s+/, "");
+  return { title, text: text.slice(0, 600) };
+}
+
+function fillMarkdownPreview(d: HTMLElement, a: ArtifactRow): void {
+  thumbRead("md", a, (read) => (looksBinary(read.text) ? null : markdownExcerpt(read.text)), d)
+    .then((source) => {
+      if (d.isConnected === false) return;
+      if (source === null || !source.trim()) return thumbFallback(d, "file-text");
+      d.className = "md-thumb";
+      d.innerHTML = renderMd(source);
+      // A picture of the report: nothing in it takes a click or focus.
+      if (typeof d.querySelectorAll === "function") {
+        for (const link of Array.from(d.querySelectorAll("a"))) link.removeAttribute("href");
+      }
+    })
+    .catch((error: unknown) => {
+      if (d.isConnected === false || isArtifactReadAborted(error)) return;
+      thumbFallback(d, "file-text");
+      d.title = readFailureText(error);
+    });
+}
+
+function fillHtmlPreview(d: HTMLElement, a: ArtifactRow): void {
+  thumbRead("html", a, (read) => (looksBinary(read.text) ? null : htmlSummary(read.text)), d)
+    .then((summary) => {
+      if (d.isConnected === false) return;
+      if (!summary || (!summary.title && !summary.text)) return thumbFallback(d, "file-text");
+      d.className = "html-thumb";
+      d.innerHTML = "";
+      if (summary.title) d.appendChild(el("div", "html-thumb-title", summary.title));
+      if (summary.text) d.appendChild(el("div", "html-thumb-text", summary.text));
     })
     .catch((error: unknown) => {
       if (d.isConnected === false || isArtifactReadAborted(error)) return;
@@ -444,9 +589,9 @@ async function tileImageBlob(full: Blob): Promise<Blob> {
  * the download remains the way to get the bytes. The artifact URL is never
  * assigned to `img.src`, and what a tile keeps is `tileImageBlob`'s copy.
  */
-function fillImageThumb(tile: HTMLElement, a: ArtifactRow): void {
+function fillImageThumb(tile: HTMLElement, a: ArtifactRow, source?: ImageSource): void {
   const cache = _thumbCache.value as Record<string, Promise<unknown>>;
-  const key = `image|${artifactCacheKey(a)}|${a.size_bytes ?? ""}`;
+  const key = source?.key ?? `image|${artifactCacheKey(a)}|${a.size_bytes ?? ""}`;
   const apply = (objectUrl: string) => {
     if (tile.isConnected === false) return;
     tile.innerHTML = "";
@@ -516,7 +661,7 @@ function fillImageThumb(tile: HTMLElement, a: ArtifactRow): void {
           maxBytes: PREVIEW_READ_MAX_BYTES,
         });
       }
-      return readArtifactBytes(artUrl(a), {
+      return readArtifactBytes(source?.url ?? artUrl(a), {
         maxBytes: PREVIEW_READ_MAX_BYTES,
         signal: controller.signal,
       });
@@ -525,7 +670,7 @@ function fillImageThumb(tile: HTMLElement, a: ArtifactRow): void {
       // Still inside the thumb slot, so at most four full images decode at once.
       tileImageBlob(
         new Blob([bytes], {
-          type: artifactMediaType(a.filename, a.content_type, "application/octet-stream"),
+          type: source?.type ?? artifactMediaType(a.filename, a.content_type, "application/octet-stream"),
         }),
       ),
     )
@@ -550,6 +695,55 @@ function fillImageThumb(tile: HTMLElement, a: ArtifactRow): void {
   evictThumbCache(cache);
 }
 
+/** What an image tile reads instead of the row's own bytes (H-90). */
+type ImageSource = { url: string; key: string; type: string };
+
+const PDF_SIBLING_IMAGE = /\.(png|jpe?g|webp|gif|svg)$/i;
+
+/**
+ * H-90: a raster image saved beside a PDF under the same name (`fig.png`
+ * next to `fig.pdf`, in the same session). Its tile is the same read the
+ * image's own card makes, so the PDF card costs no extra request.
+ */
+export function pdfSiblingImage(a: ArtifactRow, rows: readonly (ArtifactRow | null | undefined)[]): ArtifactRow | null {
+  const name = a.filename || "";
+  const stem = name.replace(/\.pdf$/i, "");
+  if (!stem || stem === name) return null;
+  const session = a.root_frame_id || "";
+  for (const row of rows) {
+    const other = row?.filename || "";
+    if (!row || row.id === a.id || (row.root_frame_id || "") !== session) continue;
+    if (PDF_SIBLING_IMAGE.test(other) && other.replace(PDF_SIBLING_IMAGE, "") === stem) return row;
+  }
+  return null;
+}
+
+/**
+ * H-90: a PDF card shows its first page instead of an icon. A figure a Cell
+ * saved as a PDF had a small PNG of it kept at capture (`page_preview`); a PDF
+ * saved beside a same-named image shows that image. Anything else keeps the
+ * icon: the browser cannot draw a PDF page without reading the whole file.
+ */
+function fillPdfThumb(tile: HTMLElement, a: ArtifactRow): boolean {
+  const version = a.version_id || a.latest_version_id;
+  if (a.page_preview && version) {
+    fillImageThumb(tile, a, {
+      url: `${API}/artifacts/versions/${encodeURIComponent(String(version))}/page-preview`,
+      key: `page|${String(version)}`,
+      type: "image/png",
+    });
+    return true;
+  }
+  const listed = [
+    ...((artifactsSignal.value as ArtifactRow[] | null) || []),
+    ...((filesIndexItems.value as ArtifactRow[] | null) || []),
+  ];
+  const sibling = pdfSiblingImage(a, listed);
+  if (!sibling) return false;
+  fillImageThumb(tile, sibling);
+  return true;
+}
+
 /** app.js:8416-8424 */
 export function tileThumb(a: ArtifactRow): HTMLElement {
   const t = el("div", "thumb");
@@ -561,6 +755,8 @@ export function tileThumb(a: ArtifactRow): HTMLElement {
     t.appendChild(compressedTile());
   } else if (ct.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/i.test(nm)) {
     fillImageThumb(t, a);
+  } else if ((/\.pdf$/i.test(nm) || ct === "application/pdf") && fillPdfThumb(t, a)) {
+    // H-90: the PDF's first page (or its same-named image), not an icon.
   } else if (/csv|tsv/.test(ct) || /\.(csv|tsv)$/i.test(nm)) {
     const d = el("div", "data");
     d.appendChild(el("div", "rc", "…"));
@@ -575,6 +771,16 @@ export function tileThumb(a: ArtifactRow): HTMLElement {
     d.appendChild(el("div", "rc", "…"));
     t.appendChild(d);
     fillDataPreview(d, a);
+  } else if (/\.(md|markdown)$/i.test(nm) || ct.startsWith("text/markdown")) {
+    // H-91: rendered, not its source.
+    const d = el("div", "md-thumb");
+    t.appendChild(d);
+    fillMarkdownPreview(d, a);
+  } else if (/\.html?$/i.test(nm) || ct.startsWith("text/html")) {
+    // H-91: the page's title and text, not "<!doctype html>…".
+    const d = el("div", "html-thumb");
+    t.appendChild(d);
+    fillHtmlPreview(d, a);
   } else if (TEXT_EXT.test(nm) || ct.startsWith("text/")) {
     const d = el("div", "txt");
     t.appendChild(d);

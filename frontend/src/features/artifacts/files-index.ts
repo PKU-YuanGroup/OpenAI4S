@@ -231,6 +231,23 @@ export function sessionStripFiles(): { shown: ArtifactRow[]; working: ArtifactRo
   return { shown, working };
 }
 
+/**
+ * H-27: the Files panel's count. It left the working files out, so a session
+ * whose file area said "This session's files · 33" (results and working
+ * files, as the answer's "33 files in all" does) showed 29 in the panel. The
+ * count is now every file listed; its tooltip gives the parts, which add up
+ * to it: results, working files and, when listed, the person's own inputs.
+ */
+export function filesPanelCount(rows: readonly ArtifactRow[]): { total: number; title: string } {
+  const working = rows.filter(isProcessFile).length;
+  const inputs = rows.filter((a) => !!a.is_user_upload).length;
+  const results = rows.length - working - inputs;
+  const parts = [filesT("files.count.results", results)];
+  if (working) parts.push(filesT("files.count.working", working));
+  if (inputs) parts.push(filesT("files.count.inputs", inputs));
+  return { total: rows.length, title: filesT("files.count.total", rows.length, parts.join(filesT("files.count.join"))) };
+}
+
 /** app.js:8492-8495. The conversation's inputs and results: no process files. */
 export function visibleArtifacts(): ArtifactRow[] {
   const src = (artifactsSignal.value as ArtifactRow[]) || [];

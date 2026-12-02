@@ -31,8 +31,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`events.ts`](events.ts) | `artifact_created` 余下 32 行（app.js:5314-5346）。 |
 | [`files-index.test.ts`](files-index.test.ts) | cursor 生命周期（filter/project 丢弃）、禁止数组 route 回退、首屏 ≤50。 |
 | [`files-index.h23.test.ts`](files-index.h23.test.ts) | H-23：只有 `exists: false` 表示文件已删除；会话文件区不显示它，文件面板只在显示隐藏文件时列出它，且排在最后。 |
+| [`files-index.h27.test.ts`](files-index.h27.test.ts) | H-27：文件面板的数字是列出的全部文件，过程文件也算在内，与“本会话的文件”一致；悬浮提示给出各部分。 |
 | [`files-index.h28.test.ts`](files-index.h28.test.ts) | H-28：PowerPoint 是报告，空文件归“其他”，列表按内容给出的 `kind` 优先于文件名，未知的值不采用。 |
-| [`files-index.ts`](files-index.ts) | 只走 B-06 `GET .../artifact-index`。filter fingerprint 丢弃旧 cursor。ART-12：`artifactKind`（与服务端同一张类别表）、`kind`/`hidden` 过滤，以及 `sortArtifactsForFiles`（星标在前，再按最新/最早/名称；以前是随机 ID 顺序）。H-26：`sessionStripFiles` 给会话文件区排好结果的顺序（被引用的、图和报告、其余），并把过程文件单独列出。H-28：`artifactKind` 优先采用列表按内容给出的 `kind`，空文件归“其他”；PowerPoint 归报告。H-23：`isDeletedFile`（列表的 `exists: false`）；已删除的文件排在最后，不进 `visibleArtifacts`，文件面板只在显示隐藏文件时列出。 |
+| [`files-index.ts`](files-index.ts) | 只走 B-06 `GET .../artifact-index`。filter fingerprint 丢弃旧 cursor。ART-12：`artifactKind`（与服务端同一张类别表）、`kind`/`hidden` 过滤，以及 `sortArtifactsForFiles`（星标在前，再按最新/最早/名称；以前是随机 ID 顺序）。H-26：`sessionStripFiles` 给会话文件区排好结果的顺序（被引用的、图和报告、其余），并把过程文件单独列出。H-28：`artifactKind` 优先采用列表按内容给出的 `kind`，空文件归“其他”；PowerPoint 归报告。H-23：`isDeletedFile`（列表的 `exists: false`）；已删除的文件排在最后，不进 `visibleArtifacts`，文件面板只在显示隐藏文件时列出。H-27：`filesPanelCount` 给出文件面板的数字（列出的全部文件）和各部分的悬浮提示（结果、过程文件、输入）。 |
 | [`files-view.ts`](files-view.ts) | Files 卡片及其排列：`artCard`、`paintCards`（先结果，再按组折叠 ART-4 的过程文件），以及 G-111 的 `paintSessionGroups`——项目范围下按列表顺序每个会话一个可折叠分组，组标题是会话名、文件数和最新文件的时间；读者的折叠选择在重绘后保留。G-112：`artRow` 是列表布局——每个文件一行（类型图标、名称、说明、类型和大小、时间），不读缩略图，保留卡片的 `.art` / `data-artifact-id` / `.a-name` 标识。卡片和行都可获得焦点，按 Enter 或空格打开。 |
 | [`files-view.css`](files-view.css) | 会话分组的标题（展开三角、名称、数量和时间）与组内网格；列表布局的带边框行（手机宽度下隐藏时间列）与网格/列表切换；手机宽度下不横向溢出。 |
 | [`files-view.test.ts`](files-view.test.ts) | 分组顺序与最新时间、每个会话一个默认展开且带名称和数量的分组、卡片不再逐张写“来自某会话”、过程文件按组折叠、折叠选择保留，以及 Files 面板只在项目范围下画分组。列表行（保留标识、不读缩略图、过程文件行折叠、项目范围下分组）、Enter/空格打开，以及存储被阻止时布局选择仍可用。 |
@@ -89,17 +90,21 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`state.ts`](state.ts) | 车道局部 M-03 signal。不上升进 `stores/`。G-112：`filesView`（网格或列表），浏览器允许时保存在 `localStorage`，每次访问都有保护。 |
 | [`table-preview.ts`](table-preview.ts) | ART-11：浏览器不整份读取的表格——超过 8 MiB 读取预算的 CSV、`.xlsx` 工作簿（工作表标签）或 gzip 文件——经 `GET /artifacts/{id}/preview-table` 读取确切版本的前若干行。用 `renderSheet` 绘制，其提示改为整份文件的规模（“共 900,000 行 × 6 列，仅显示前 100 行（文件 39.0 MB，……）”），保留确切版本下载，并逐一说明拒绝原因（`not_tabular`、`unsupported_format` 等），不提供无意义的重试。每个视图只发一个请求，随视图或更新的工作表请求取消，30 秒期限后结束。另含 gzip 磁贴与 gzip/工作簿判定。文案在它自己的表里。 |
 | [`table-preview.test.ts`](table-preview.test.ts) | 路由路径与响应校验、行记录的键（重复表头、xlsx 行号）、文件规模句（精确、下限、gzip、超出预算）、拒绝文案、切换工作表时较慢的旧响应不会覆盖、500 后重试、期限、随视图取消、默认表格查看器在超预算和二进制字节时的移交，以及不读取任何字节的 gzip 磁贴。 |
-| [`thumbs.ts`](thumbs.ts) | 由按版本、有上限的预览缓存生成磁贴缩略图、`parseMolPoints` / `molSvg`。全局 FIFO 前缀队列（最多 4 个在途、共享 15 秒期限），每个磁贴 DOM 元素登记为缓存键的消费者，`pruneThumbReads()` 只在全部消费者都离开文档时中止并释放图片 blob URL；同一版本缓存未命中时，仍有磁贴在显示则复用那份 blob，全部消费者离开后才释放；被截断的文本/分子磁贴标“部分预览”，被截断的数据磁贴只显示列名、不显示行数。行列数标签按界面语言显示（“241 行 · 11 列”），按非 UTF-8 解码的磁贴会标出编码（UP-4）。图片磁贴按 8 MiB 主预览上限整文件读取（前缀无法解码），绝不把产物 URL 赋给 `img.src`；超过 256 KiB 磁贴预算的位图先缩成 480 px 副本，磁贴只保留该副本。 |
+| [`thumbs.ts`](thumbs.ts) | 由按版本、有上限的预览缓存生成磁贴缩略图、`parseMolPoints` / `molSvg`。全局 FIFO 前缀队列（最多 4 个在途、共享 15 秒期限），每个磁贴 DOM 元素登记为缓存键的消费者，`pruneThumbReads()` 只在全部消费者都离开文档时中止并释放图片 blob URL；同一版本缓存未命中时，仍有磁贴在显示则复用那份 blob，全部消费者离开后才释放；被截断的文本/分子磁贴标“部分预览”，被截断的数据磁贴只显示列名、不显示行数。行列数标签按界面语言显示（“241 行 · 11 列”），按非 UTF-8 解码的磁贴会标出编码（UP-4）。图片磁贴按 8 MiB 主预览上限整文件读取（前缀无法解码），绝不把产物 URL 赋给 `img.src`；超过 256 KiB 磁贴预算的位图先缩成 480 px 副本，磁贴只保留该副本。H-92：数据磁贴按回答卡片的推断给每列标类型（`tileColumnTypes`）。H-91：Markdown 磁贴渲染开头几行（`markdownExcerpt`，图片换成替代文字，链接不可点）；HTML 磁贴显示页面标题和可见正文的开头（`htmlSummary`，从源码读取，去掉脚本、样式和 head；页面里的任何东西都不运行、不加载）。H-90：PDF 卡显示第一页：列表标了 `page_preview` 时读该版本的 PNG，否则用同一会话里与它同名的图片（`pdfSiblingImage`，与那张图自己的卡片是同一次读取），再否则显示图标，从不读取 PDF 本身。 |
 | [`tab-order.ts`](tab-order.ts) | G-113：右侧面板的文件标签页可在彼此之间重排——把一个拖到另一个上（拖动数据带专用类型，从桌面拖入的文件不会被当成标签页），或在获得焦点的标签页上按 Ctrl+Shift+← / →；焦点不在文本框时，在整个页面按这组键会移动当前的文件标签页（`bindTabReorderShortcut`，启动时只绑定一次）。固定标签页位置不变。文件标签页可获得焦点，按 Enter 或空格打开，带 `aria-keyshortcuts`，键盘移动后焦点留在原标签页上。 |
-| [`tab-order.css`](tab-order.css) | 拖动中标签页的半透明效果，以及放在前面 / 后面的落点标记。 |
+| [`tab-order.css`](tab-order.css) | 拖动中标签页的半透明效果，以及放在前面 / 后面的落点标记；H-95 固定版本标签上的小图标。 |
 | [`tab-order.test.ts`](tab-order.test.ts) | 移动一位（到头为止）、放在前 / 后、快捷键的确切按键、获得焦点时的键盘移动与 Enter、拖放标签页与忽略桌面文件，以及整页快捷键跳过文本框和固定标签页。 |
 | [`text-encoding.ts`](text-encoding.ts) | UP-4 所有有界文本读取共用的解码：UTF-16 BOM 判定 UTF-16，合法 UTF-8 即 UTF-8（去 BOM），合法 GB18030 且读起来是中文文本才判为 GB18030，否则仍按 UTF-8 加替换字符；只读前缀时丢弃截断处的半个字符。与 `openai4s/server/text_decoding.py` 相同。 |
 | [`text-encoding.test.ts`](text-encoding.test.ts) | UTF-8 及其 BOM 不变、识别 GBK、UTF-16 LE/BE BOM、二进制与 Windows-1252 不会被当成中文、面向用户的编码名称。 |
+| [`thumbs.h91.test.ts`](thumbs.h91.test.ts) | H-91：Markdown 卡渲染开头几段（不含图片），HTML 卡显示页面标题和可见正文，绝不显示标记或脚本。 |
+| [`thumbs.h92.test.ts`](thumbs.h92.test.ts) | H-92：表格卡按回答卡片的推断给每列标类型（数值、日期、是/否、文本），前缀只看完整的行，数值列不再显示文本的“T”。 |
 | [`thumbs.test.ts`](thumbs.test.ts) | 每个产物版本只读一次；错误页和失败的读取不缓存；LRU 上限。 |
+| [`thumbs.h90.test.ts`](thumbs.h90.test.ts) | H-90：PDF 卡读取该版本的首页预览，或显示它旁边同名的图片；都没有时保留图标且不读取任何东西；同名图片必须路径完全相同且在同一会话。 |
 | [`types.ts`](types.ts) | Artifact DTO、页大小 50/100、TEXT_EXT / MOL_EXT。 |
 | [`vector-twin.test.ts`](vector-twin.test.ts) | 只有带 PDF 副本的版本才显示 PDF 链接；下载的是该版本自己的副本，文件名取自图的文件名主干。 |
 | [`vector-twin.ts`](vector-twin.ts) | G-101：自动捕获的图的 PDF 矢量副本（版本列表里的 `vector_twin`，由 `/artifacts/versions/{id}/vector` 提供）在版本历史行和查看器标题栏（异步读取、按版本缓存）里显示为“PDF”下载链接（功能内文案）。 |
-| [`ui.ts`](ui.ts) | Files 网格、dock 标签、`openViewer`、深链；`renderViewer` 交给 islands 的 Viewer。提供 `version_id` 时绝不静默 latest。卡片显示按人能读懂的类型而非 MIME，被隐藏的文件显示「已隐藏」与「在列表中显示」（`unhideArtifact`，ART-12）。Files 标签出现过一次后就保留在标签栏里，打开很多文件时当前标签会滚动到可见处（ART-15）。 |
+| [`ui.ts`](ui.ts) | Files 网格、dock 标签、`openViewer`、深链；`renderViewer` 交给 islands 的 Viewer。提供 `version_id` 时绝不静默 latest。卡片显示按人能读懂的类型而非 MIME，被隐藏的文件显示「已隐藏」与「在列表中显示」（`unhideArtifact`，ART-12）。Files 标签出现过一次后就保留在标签栏里，打开很多文件时当前标签会滚动到可见处（ART-15）。H-95：文件标签只写文件名，路径和版本类型放在悬浮提示里，固定版本或历史版本用小图标表示（`dockTabLabel`）。 |
+| [`ui.h95.test.ts`](ui.h95.test.ts) | H-95：dock 标签只写文件名，路径放在悬浮提示里，固定版本用小图标表示，不再加“· 固定版本”后缀。 |
 | [`ui.test.ts`](ui.test.ts) | 深链 apply / `openViewer` 精确 pin / stale 不打开 latest。 |
 | [`editor.ts`](editor.ts) | 版本绑定草稿、有界 UTF-8 存储、校验读取与条件保存。UTF-8 BOM 不进入文本框，保存时放回文件最前（ART-13），在开头输入的字符不会跑到 BOM 前面。 |
 | [`editor-view.ts`](editor-view.ts) | 编辑控件及冲突／未知结果的只读恢复。 |

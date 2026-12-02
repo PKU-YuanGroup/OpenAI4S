@@ -15,7 +15,8 @@ import {
 } from "./deeplink";
 import { labTabLabel, mountLab } from "../lab";
 import { computeTabLabel, mountCompute } from "../compute";
-import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, sessionStripFiles, visibleArtifacts } from "./files-index";
+import { fitDockForArtifact } from "../chrome/resizer";
+import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesPanelCount, filesReadFailed, sessionStripFiles, visibleArtifacts } from "./files-index";
 import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
 import { answerVersionNote, filesIndexError, filesIndexItems, filesView, viewerVersionState } from "./state";
@@ -62,14 +63,26 @@ function artIcon(a: ArtifactRow): string {
  * VIEW-3: a pinned tab read "pca.png · v-7331c85411a5". It says which kind of
  * version it shows -- pinned, or an earlier one once the file has moved on --
  * and keeps the id for the tooltip.
+ *
+ * H-95: the title then read "probe_out/… · Pinned version", cut off before
+ * the file's own name. The label is the file name alone; the path, the kind
+ * of version and its id are the tooltip, and `version` says which small icon
+ * marks the tab (a pin, or a clock for an earlier version).
  */
-export function dockTabLabel(a: ArtifactRow): { label: string; title: string } {
-  const name = String(a.filename || "artifact");
-  if (!a._exactVersion) return { label: name, title: name };
-  const kind = filesT(newerVersionThan(a) ? "viewer.tab.older" : "viewer.version.pinned");
+export function dockTabLabel(a: ArtifactRow): {
+  label: string;
+  title: string;
+  version: "pinned" | "older" | null;
+} {
+  const path = String(a.filename || "artifact");
+  const label = path.split(/[\\/]/).filter(Boolean).pop() || path;
+  if (!a._exactVersion) return { label, title: path, version: null };
+  const older = !!newerVersionThan(a);
+  const kind = filesT(older ? "viewer.tab.older" : "viewer.version.pinned");
   return {
-    label: name + " · " + kind,
-    title: filesT("viewer.tab.versionTip", name, String(a.version_id || "")),
+    label,
+    title: filesT("viewer.tab.versionTip", path + " · " + kind, String(a.version_id || "")),
+    version: older ? "older" : "pinned",
   };
 }
 
@@ -109,6 +122,13 @@ export function renderDockTabs(): void {
     const named = dockTabLabel(a);
     const tab = tabBtn("div", artIcon(a), named.label);
     tab.title = named.title + "\n" + filesT("tab.reorder.hint");
+    if (named.version) {
+      // H-95: which version the tab holds is a small icon, worded in the tooltip.
+      const mark = el("span", "t-ver t-ver-" + named.version);
+      mark.innerHTML = icon(named.version === "older" ? "clock" : "pin", 12);
+      mark.title = filesT(named.version === "older" ? "viewer.tab.older" : "viewer.version.pinned");
+      tab.appendChild(mark);
+    }
     if (activeTab.value === artifactTabKey(a)) tab.classList.add("active");
     const close = el("span", "t-close");
     close.innerHTML = icon("x", 14);
@@ -439,7 +459,12 @@ function paintFilesGrid(): void {
   // The previous grid's cards are detached now: drop the tile reads no other
   // view still shows before painting their replacements.
   pruneThumbReads();
-  if (count) count.textContent = pending ? "…" : String(arts.length);
+  if (count) {
+    // H-27: every listed file, working files included; the parts are the tooltip.
+    const counted = filesPanelCount(arts);
+    count.textContent = pending ? "…" : String(counted.total);
+    count.title = pending || !arts.length ? "" : counted.title;
+  }
   paintVersionBanner(list);
   if (readFailed) paintReadError(list, arts.length > 0);
   const indexErr = filesListingIsCurrent() ? filesIndexError.value : null;
@@ -461,9 +486,8 @@ function paintFilesGrid(): void {
     return;
   }
   // ART-4: scratch scripts and logs are how the results were made. They stay
-  // one click away, folded under the results and out of their count.
-  const working = arts.filter(isProcessFile);
-  if (count && working.length) count.textContent = String(arts.length - working.length);
+  // one click away, folded under the results; H-27: the panel's count includes
+  // them, as the session's file area and the answer's total do.
   // G-111: the project listing is grouped by session.
   if (filesScope.value === "project") paintSessionGroups(list, arts, cardActions, filesView.value);
   else paintCards(list, arts, "frame", cardActions, filesView.value);
@@ -520,6 +544,8 @@ export function presentViewer(a: ArtifactRow): void {
   rememberViewerVersion(viewerVersionFor(a));
   dockArtifact.value = a;
   provMode.value = false;
+  // H-94: room for the file, unless the reader has dragged the panel to a width.
+  fitDockForArtifact();
   addOpenTab(a);
   setActiveTab(artifactTabKey(a));
 }
