@@ -63,6 +63,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`renderers.test.ts`](renderers.test.ts) | 文本渲染器：每次渲染只读一次（无下载/文本循环）；序列按源码显示；JSON 只按控制字符判定二进制；body 已被替换时晚到的描述符不再执行渲染胶水。 侧栏与全屏的读取和 Notebook 图片会话彼此独立；关闭后的迟到描述符不能重启读取。FASTA 经真实解析器渲染出记录摘要、每条长度和每 60 个残基一行的编号（SCI-27）。R 脚本高亮后文本逐字节不变，文件里自带的标记会被转义（M-62）。 |
 | [`sheet.test.ts`](sheet.test.ts) | `sheetShape` 键并集；5000×100 上限；ART-3 表头排序（数值序、空值置后、回到文件原序、键盘）、`列名:值` 与任意列筛选及匹配计数、显示全部列开关及其提示。 |
 | [`sheet.ts`](sheet.ts) | `renderSheet` / `sheetShape`（app.js:8771-8802）。ART-3：默认（未开工作台）表格点击表头排序（升序、降序、文件原序），按子串或 `列名:值` 筛选，超过 100 列时可按需显示全部列，绘制行数按同样的 50 万单元格预算截断；全部在前端对已读取的行完成。 |
+| [`source-lines.ts`](source-lines.ts) | H-101：文本与代码查看器的行号和“跳到行”。行号是源码 `<pre>` 旁边一个 `aria-hidden`、不可选中的栏，不在 `<pre>` 里面，所以复制源码只复制文件内容。跳到行只接受 1 到 N，行不存在时会说明，否则标出该行并滚动到它。带行号的源码不自动换行，长行横向滚动。 |
+| [`source-lines.css`](source-lines.css) | 跳到行工具栏、带行号的框、行号栏（`user-select: none`）和行标记（H-101）。 |
+| [`source-lines.h101.test.ts`](source-lines.h101.test.ts) | H-101：600 行的日志和高亮的脚本在单独的行号栏里编号，`<pre>` 文本保持为文件原文；跳到行标出正确的行，对 4 行文本的第 9 行给出提示并拒绝，回车键可用；加载完整文本后重新编号；行数计算；行号栏的 `user-select: none`。 |
 | [`state.ts`](state.ts) | 车道局部 M-03 signal。不上升进 `stores/`。G-112：`filesView`（网格或列表），浏览器允许时保存在 `localStorage`，每次访问都有保护。 |
 | [`table-preview.ts`](table-preview.ts) | ART-11：浏览器不整份读取的表格——超过 8 MiB 读取预算的 CSV、`.xlsx` 工作簿（工作表标签）或 gzip 文件——经 `GET /artifacts/{id}/preview-table` 读取确切版本的前若干行。用 `renderSheet` 绘制，其提示改为整份文件的规模（“共 900,000 行 × 6 列，仅显示前 100 行（文件 39.0 MB，……）”），保留确切版本下载，并逐一说明拒绝原因（`not_tabular`、`unsupported_format` 等），不提供无意义的重试。每个视图只发一个请求，随视图或更新的工作表请求取消，30 秒期限后结束。另含 gzip 磁贴与 gzip/工作簿判定。文案在它自己的表里。 |
 | [`table-preview.test.ts`](table-preview.test.ts) | 路由路径与响应校验、行记录的键（重复表头、xlsx 行号）、文件规模句（精确、下限、gzip、超出预算）、拒绝文案、切换工作表时较慢的旧响应不会覆盖、500 后重试、期限、随视图取消、默认表格查看器在超预算和二进制字节时的移交，以及不读取任何字节的 gzip 磁贴。 |

@@ -47,6 +47,7 @@ import { renderHtmlPreview } from "./preview";
 import { renderNotebookArtifact } from "./notebook";
 import { renderAudioPreview } from "./audio";
 import { genomeCoordinates } from "./genome-coords";
+import { numberSourceLines } from "./source-lines";
 import { partialNotice, previewDownload } from "./partial";
 import { readScienceSearchEnvelope, renderScienceResults } from "./science-results";
 import type { ArtifactRow } from "./types";
@@ -216,14 +217,16 @@ export function renderRawSource(container: HTMLElement, a: ArtifactRow, text: st
   const slice = previewSlice(text, SOURCE_PREVIEW_CHARACTERS);
   const lang = codeLanguage(a.filename);
   const pre = el("pre", lang ? "renderer-source renderer-code" : "renderer-source");
+  // H-101: a line-number gutter beside the source and "go to line N".
+  const numberLines = numberSourceLines(container, pre);
   // `mdHighlight` escapes every character it emits (its spans' text is the
   // source byte for byte), so file text reaches the DOM only as text.
   const show = (value: string): void => {
     if (lang) pre.innerHTML = mdHighlight(value, lang);
     else pre.textContent = value;
+    numberLines(value);
   };
   show(slice.shown);
-  container.appendChild(pre);
   if (!slice.truncated) return false;
   partialNotice(container, slice.shown.length);
   // The raw-source preview can prove the already-read bytes are complete, so

@@ -116,7 +116,8 @@ it("preserves mixed JSON as raw text and expands fetched long source without ano
   );
   const pre = childrenByTag(host, "pre")[0];
   expect(pre?.textContent).toBe(source.slice(0, 300000));
-  const expand = childrenByTag(host, "button")[0];
+  // H-101 puts the go-to-line button first; the expansion is the one with `aria-expanded`.
+  const expand = childrenByTag(host, "button").find((b) => "aria-expanded" in b.attrs);
   expect(expand).toBeDefined();
   expect(childrenByTag(host, "a")[0]?.href).toBe("/api/v1/artifacts/versions/v1");
   expand?.onclick?.();
@@ -138,7 +139,8 @@ it("routes fetched long mixed JSON to source preview and expands without another
   await vi.waitFor(() => expect(childrenByTag(host, "pre")).toHaveLength(1));
   const pre = childrenByTag(host, "pre")[0];
   expect(pre?.textContent).toBe(source.slice(0, 300000));
-  const expand = childrenByTag(host, "button")[0];
+  // H-101 puts the go-to-line button first; the expansion is the one with `aria-expanded`.
+  const expand = childrenByTag(host, "button").find((b) => "aria-expanded" in b.attrs);
   expect(expand?.attrs["aria-expanded"]).toBe("false");
   expand?.onclick?.();
   expect(pre?.textContent).toBe(source);
