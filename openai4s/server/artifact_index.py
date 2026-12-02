@@ -144,7 +144,9 @@ def session_file_rows(
             try:
                 live = Path(str(path)).resolve()
                 exists = not live.is_relative_to(root) or live.is_file()
-            except OSError:
+            except (OSError, RuntimeError):
+                # R1-ART-5: Python before 3.13 raises RuntimeError for a link
+                # loop the agent left at the file's path.
                 exists = True
         listed = {
             **row,
