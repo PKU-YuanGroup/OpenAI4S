@@ -167,6 +167,36 @@ def test_dois_get_the_open_access_full_text_one_row_each():
     assert len(text) < 6_000
 
 
+def test_a_preprint_under_the_openrxiv_prefix_gets_its_full_text_too():
+    """bioRxiv and medRxiv register new preprints under 10.64898 (recorded on
+    2026-12-02 in ``science_more_recorded.py``); Europe PMC had no full text
+    for this one, so the JATS file the server's own API names is the copy."""
+    new_doi = "10.64898/2026.10.28.762453"
+
+    class _Recent(_Runtime):
+        def fetch_web(self, url: str, **options):
+            if url == f"https://api.biorxiv.org/details/medrxiv/{new_doi}":
+                self.fetched.append(url)
+                details = copy.deepcopy(BIORXIV_DETAILS)
+                details["collection"][-1].update(doi=new_doi, date="2026-10-28")
+                return {"url": url, "json": details}
+            return super().fetch_web(url, **options)
+
+    runtime = _Recent()
+    result, _text = _run(runtime, {"dois": [new_doi, _PREPRINT]})
+
+    recent, older = result["results"]
+    assert recent["text_level"] == "full_text" and recent["source"] == "medrxiv"
+    assert recent["year"] == "2026"
+    assert recent["sections"] == ["Introduction", "Methods", "Results"]
+    assert older["text_level"] == "full_text" and older["source"] == "biorxiv"
+    # Both servers were asked about it, bioRxiv first (it had no such post).
+    assert [u for u in runtime.fetched if u.endswith(new_doi)] == [
+        f"https://api.biorxiv.org/details/biorxiv/{new_doi}",
+        f"https://api.biorxiv.org/details/medrxiv/{new_doi}",
+    ]
+
+
 def test_summary_false_returns_the_texts():
     result, text = _run(_Runtime(), {"dois": [_PMC_PAPER], "summary": False})
     (row,) = result["results"]

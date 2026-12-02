@@ -9,8 +9,9 @@ biomedical papers sit on hosts already on the literature allowlist:
    preprint (PPR) id, open-access flag, title, journal and abstract;
 2. per DOI, the first full text that answers: Europe PMC ``fullTextXML``, the
    same PMC article from NCBI ``efetch`` (Europe PMC's full-text endpoint
-   answers HTTP 500 for hours at a time), then, for a ``10.1101/`` DOI, the
-   bioRxiv / medRxiv JATS file named by ``api.biorxiv.org``;
+   answers HTTP 500 for hours at a time), then, for a bioRxiv / medRxiv DOI
+   (``10.1101/``, or ``10.64898/`` for one posted since openRxiv took the
+   servers over), the JATS file named by ``api.biorxiv.org``;
 3. otherwise the abstract, and the row says so.
 
 The JATS body is reduced to headed plain text. Each row says which source
@@ -48,6 +49,9 @@ SNIPPETS_PER_TERM = 3
 EUROPEPMC_REST = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 NCBI_PMC_EFETCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 BIORXIV_API = "https://api.biorxiv.org/details"
+#: The DOI prefixes bioRxiv and medRxiv register under: Cold Spring Harbor
+#: Laboratory's, and openRxiv's for preprints posted since it took them over.
+PREPRINT_DOI_PREFIXES = ("10.1101/", "10.64898/")
 
 
 def _local(tag: Any) -> str:
@@ -251,7 +255,7 @@ def _document_row(
             tried.append(f"pmc {ident}: {error}")
 
     preprint = None
-    if parsed is None and doi.lower().startswith("10.1101/"):
+    if parsed is None and doi.lower().startswith(PREPRINT_DOI_PREFIXES):
         preprint = _biorxiv_record(fetch, doi, timeout, tried)
         if preprint:
             row["title"] = row.get("title") or str(preprint.get("title") or "")
