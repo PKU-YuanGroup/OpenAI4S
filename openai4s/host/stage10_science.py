@@ -44,6 +44,8 @@ STAGE10_DATABASES: tuple[ScienceDatabase, ...] = (
         ("literature", "biology"),
         "article",
         "PubMed query, PMID, author, journal, or MeSH term.",
+        # R2-7: the publication year, as the other literature sources take it.
+        ("year_from", "year_to"),
     ),
     ScienceDatabase(
         "clinicaltrials",
@@ -310,17 +312,23 @@ def search_pubmed(
     filters: Mapping[str, Any],
     timeout: float,
 ):
-    del filters
     start = int(cursor or 0)
-    search_url = _ncbi(
-        {
-            "op": "esearch.fcgi",
-            "db": "pubmed",
-            "term": query,
-            "retmax": limit,
-            "retstart": start,
-        }
-    )
+    params: dict[str, Any] = {
+        "op": "esearch.fcgi",
+        "db": "pubmed",
+        "term": query,
+        "retmax": limit,
+        "retstart": start,
+    }
+    if filters.get("year_from") or filters.get("year_to"):
+        # R2-7: by publication date, the parameters GEO's search sends. The
+        # range is part of the URL, so of the cache key too.
+        params.update(
+            datetype="pdat",
+            mindate=str(filters.get("year_from") or 1000),
+            maxdate=str(filters.get("year_to") or 3000),
+        )
+    search_url = _ncbi(params)
     cache_key = f"pubmed:{search_url}"
     cached = _cached_search(service, cache_key)
     if cached is not None:

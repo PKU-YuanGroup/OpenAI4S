@@ -102,7 +102,8 @@ Source-specific filters are intentionally bounded:
 - `year_from`, `year_to`, and `work_type` for OpenAlex and Crossref
   (Crossref's `work_type` is its own vocabulary, e.g. `journal-article`,
   `posted-content`);
-- `year_from` and `year_to` for Europe PMC, bioRxiv and medRxiv;
+- `year_from` and `year_to` for Europe PMC, bioRxiv, medRxiv and PubMed
+  (PubMed: the publication date, `datetype=pdat`);
 - `organism_id` (NCBI taxon id), `year_from` and `year_to` for GEO.
 
 arXiv, OpenAlex, Zenodo, Crossref, Europe PMC, GEO and the text search of
