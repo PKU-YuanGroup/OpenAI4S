@@ -159,8 +159,9 @@ class VerifyDoisTool(Tool):
             and row.get("registered") is True
             and row.get("retraction") == "unknown"
         )
+        count = int(result.get("count") or 0)
         lines = [
-            f"{result.get('count', 0)} DOIs: {result.get('registered', 0)} "
+            f"{count} DOI{'' if count == 1 else 's'}: {result.get('registered', 0)} "
             f"registered, {result.get('not_registered', 0)} not registered, "
             f"{result.get('unverified', 0)} could not be checked; "
             f"{result.get('retracted', 0)} retracted or withdrawn, "
@@ -384,10 +385,12 @@ class WebFetchManyTool(Tool):
         rows = [r for r in result["results"] if isinstance(r, dict)]
         terms = [str(t) for t in result.get("find") or []]
         cut = sum(1 for r in rows if r.get("truncated"))
+        pages = int(result.get("pages") or 0)
         lines = [
-            f"{len(rows)} documents: {result.get('full_text', 0)} full text, "
+            f"{len(rows)} document{'' if len(rows) == 1 else 's'}: "
+            f"{result.get('full_text', 0)} full text, "
             f"{result.get('abstract_only', 0)} abstract only, "
-            f"{result.get('pages', 0)} web pages, {result.get('none', 0)} "
+            f"{pages} web page{'' if pages == 1 else 's'}, {result.get('none', 0)} "
             "with no text"
             + (f"; {cut} text(s) cut (see the text column)." if cut else "."),
             "",
