@@ -393,7 +393,13 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
   down();
 }
 
-const POINT_BULLET = /^\s*(?:[-*•·]|\(?\d{1,2}[.)、]|[①-⑩])\s*/;
+// R1-UIC-3: "1." is a marker, "0.5" is a number.
+const POINT_BULLET = /^\s*(?:[-*•·]|\(?\d{1,2}(?:[)、]|\.(?!\d))|[①-⑩])\s*/;
+// R1-UIC-3: a period after an abbreviation or an initial ("et al. (2020)",
+// "e.g. HeLa", "Fig. S2", "U.S. Census") ends no sentence; a numbered marker
+// still starts a point.
+const POINT_SPLIT =
+  /(?<=[。；;])\s*|(?<=\.)\s+(?=\d{1,2}[).、]\s)|(?<=\.)(?<!\b(?:e\.g|i\.e|et al|cf|vs|approx|ca|[Ff]igs?|[Ee]qs?|[Rr]efs?|[Ss]uppl|[Ss]ec|Dr|Prof|St|[A-Z])\.)\s+(?=[A-Z(])/;
 
 /**
  * H-83: short points from a list, or from text written one per line -- and
@@ -405,7 +411,7 @@ export function planPoints(value: unknown): string[] {
   if (Array.isArray(value)) parts = value.map((item) => String(item ?? ""));
   else if (typeof value === "string" && value.trim()) {
     const lines = value.split(/\n+/).filter((line) => line.trim());
-    parts = lines.length > 1 ? lines : value.split(/(?<=[。；;])\s*|(?<=\.)\s+(?=[A-Z(]|\d{1,2}[).、]\s)/);
+    parts = lines.length > 1 ? lines : value.split(POINT_SPLIT);
   }
   return parts.map((part) => part.replace(POINT_BULLET, "").trim()).filter(Boolean);
 }
