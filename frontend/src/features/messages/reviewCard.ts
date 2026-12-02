@@ -26,6 +26,9 @@ const COPY: CopyTable = {
     "reviewCard.minor.one": "1 minor suggestion",
     "reviewCard.minorMore.one": "1 more minor suggestion",
     "reviewCard.viewEvidence": "View evidence",
+    "reviewCard.severity.high": "high",
+    "reviewCard.severity.medium": "medium",
+    "reviewCard.severity.low": "low",
   },
   zh: {
     "reviewCard.unverified": "未能核实",
@@ -35,10 +38,20 @@ const COPY: CopyTable = {
     "reviewCard.minor.one": "1 条次要建议",
     "reviewCard.minorMore.one": "另有 1 条次要建议",
     "reviewCard.viewEvidence": "查看证据",
+    "reviewCard.severity.high": "高",
+    "reviewCard.severity.medium": "中",
+    "reviewCard.severity.low": "低",
   },
 };
 
 export const reviewCardT = copyLookup(COPY);
+
+/** R1-UIA-7: a finding's severity in the UI language; a level the card does not know reads as stored. */
+export function severityLabel(severity: string): string {
+  return severity === "high" || severity === "medium" || severity === "low"
+    ? reviewCardT("reviewCard.severity." + severity)
+    : severity;
+}
 
 type Rec = Record<string, unknown>;
 
@@ -57,7 +70,7 @@ function issueRow(issue: Rec, settled: Rec | undefined): HTMLElement {
   const kind = findingKind(issue);
   const row = el("div", "review-issue " + String(issue.severity || "medium") + (kind ? " " + kind : ""));
   const head = el("div", "review-issue-head");
-  head.appendChild(el("span", "review-severity", String(issue.severity || "medium")));
+  head.appendChild(el("span", "review-severity", severityLabel(String(issue.severity || "medium"))));
   head.appendChild(el("strong", null, String(issue.title || sendCopy("reviewFinding"))));
   if (kind === "unverified") {
     const chip = el("span", "review-unverified", reviewCardT("reviewCard.unverified"));
