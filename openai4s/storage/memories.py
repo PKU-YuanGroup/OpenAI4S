@@ -855,6 +855,7 @@ class MemoryRepository:
         query: str,
         *,
         limit: int = MAX_SEARCH_RESULTS,
+        live_only: bool = False,
     ) -> list[dict]:
         """The effective memories of a scope that match every word of ``query``.
 
@@ -862,13 +863,20 @@ class MemoryRepository:
         ``memory_search`` read the same thing -- what a prompt in that scope
         would carry -- ranked by how often the words occur, capped at
         ``MAX_SEARCH_RESULTS``. An empty query matches nothing.
+        ``live_only`` leaves out what retention withholds from the prompt
+        (the agent's search); the Memory page still finds it.
         """
         terms = _terms(query)
         if not terms:
             return []
         cap = max(1, min(int(limit or MAX_SEARCH_RESULTS), MAX_SEARCH_RESULTS))
+        cutoff = self._clock_ms() - RETENTION_MS
         scored: list[tuple[int, int, dict]] = []
         for index, row in enumerate(self.resolve(project_id)["memories"]):
+            stamp = row.get("updated_at") or row.get("created_at")
+            # No usable timestamp is not expired, as in `memory_budget.select`.
+            if live_only and stamp and int(stamp) < cutoff:
+                continue
             text = f"{row.get('content') or ''} {row.get('block') or ''}".casefold()
             if all(term in text for term in terms):
                 hits = sum(text.count(term) for term in terms)

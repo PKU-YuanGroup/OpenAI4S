@@ -76,7 +76,11 @@ def search(store: Any, frame_id: str | None, query: str, limit: Any = None) -> d
     except (TypeError, ValueError):
         cap = MAX_RESULTS
     cap = max(1, min(cap, MAX_RESULTS))
-    rows = store.search_memories(session_scope(store, frame_id), text, limit=cap)
+    # Not what retention withholds from the prompt (H-44): a stale convention
+    # handed back here would be followed as a saved one.
+    rows = store.memories.search(
+        session_scope(store, frame_id), text, limit=cap, live_only=True
+    )
     out = []
     for row in rows:
         content = str(row.get("content") or "")
