@@ -8,5 +8,3 @@
 .step .review-resolution.unresolved,.review-outcome.unresolved{background:var(--warn-bg);color:var(--warn-text)}
 .review-outcome{font-size:10px;line-height:1;padding:3px 6px;border-radius:999px;background:var(--bg-300);color:var(--text-200)}
 .review-outcome-note{font-size:12px;color:var(--text-300)}
-/* G-103: a user row that hands review findings back to the agent. */
-.msg.user.review-followup .review-followup-label{align-self:flex-end;margin-bottom:4px;font-size:11px;color:var(--text-300)}

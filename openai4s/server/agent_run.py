@@ -537,6 +537,8 @@ class WebEventSink:
     # H-4: the exit status of the Cell whose kernel just died, set by the
     # executor and read once by the next outcome narration.
     kernel_death: tuple[int | None] | None = field(default=None, init=False)
+    # H-9: what to say for a Cell handed back as its recorded result.
+    held_narration: str | None = field(default=None, init=False)
 
     def emit(self, event: AgentEvent) -> None:
         # Persist the canonical engine event before projecting it to transient
@@ -607,7 +609,10 @@ class WebEventSink:
             if self._code_draft is not None:
                 self._code_draft.clear("action_finished")
             death, self.kernel_death = self.kernel_death, None
-            if self.narrate_actions and not self.cancelled():
+            held, self.held_narration = self.held_narration, None
+            if held is not None and self.narrate_actions and not self.cancelled():
+                self._publish(held, before_action=False)
+            elif self.narrate_actions and not self.cancelled():
                 self._publish(
                     (
                         kernel_cell_death_narration(death[0], self.language)
@@ -742,6 +747,9 @@ class WebActionExecutor:
     wrapup_check: Callable[[Any, Any], str | None] | None = None
     # H-1: kernel deaths since the last Cell that finished; one executor per turn.
     consecutive_kernel_deaths: int = field(default=0, init=False)
+    # H-9: in a review follow-up, `RecordedCellGuard.check`: a Cell this session
+    # already ran comes back as its recorded result instead of running again.
+    rerun_guard: Callable[[CodeCell], Any] | None = None
 
     def execute(
         self, action: Action | None, reply: ModelReply, state: RunState
@@ -835,6 +843,11 @@ class WebActionExecutor:
                 return outcome
             return self._apply_trailing_pending(outcome)
         if isinstance(action, CodeCell):
+            held = self.rerun_guard(action) if self.rerun_guard is not None else None
+            if held is not None:
+                # H-9: nothing runs; the model reads the recorded result.
+                self.events.held_narration = held.narration
+                return self._user_observation(held.observation)
             self.admit_cell(action)
             self.apply_pending()
             # G-98: what an earlier, failed Cell viewed is not this Cell's.

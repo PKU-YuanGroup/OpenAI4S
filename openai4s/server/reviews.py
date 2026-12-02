@@ -18,6 +18,7 @@ from typing import Any, Callable, Mapping, MutableMapping, Protocol
 
 from openai4s.endpoint_identity import normalize_endpoint
 from openai4s.server.review_reader import ReviewReader, review_tool_budget
+from openai4s.server.review_refs import attach_refs
 
 #: How long one Reviewer request may wait for the provider, never more than the
 #: session's own limit. It was 45 s while a review was something a person asked
@@ -27,6 +28,9 @@ from openai4s.server.review_reader import ReviewReader, review_tool_budget
 #: packet, the wait hit 45.4 s, and the card read "Review unavailable" on a
 #: turn whose own model calls had taken up to 54 s without complaint.
 REVIEW_TIMEOUT_S = 120.0
+#: H-15: the light re-review after a follow-up reads with at most this many
+#: tool steps (the full review's cap is `OPENAI4S_REVIEW_MAX_STEPS`).
+RECHECK_MAX_STEPS = 3
 
 
 class ReviewStore(Protocol):
@@ -490,9 +494,17 @@ class ReviewService:
         cell_count_before: int,
         step_count_before: int = 0,
         mode: str = "auto",
+        recheck: list[dict[str, Any]] | None = None,
     ) -> dict | None:
-        """Persist and stream one constrained Reviewer step."""
+        """Persist and stream one constrained Reviewer step.
+
+        H-15: ``recheck`` (the findings a follow-up was given, each with the
+        agent's reported outcome) makes it the light re-review: only those
+        findings are checked, with at most ``RECHECK_MAX_STEPS`` tool steps.
+        """
         root_frame_id = state.root_frame_id
+        if recheck:
+            mode = "recheck"
         step_id = f"review-{uuid.uuid4().hex[:12]}"
         config_provider = self.ports.review_config_for or self.llm_config
         config = config_provider(state)
@@ -629,6 +641,8 @@ class ReviewService:
                 "changed_artifact_count": changed_total,
                 "omitted_artifact_count": max(0, changed_total - len(changed)),
             }
+            if recheck:
+                evidence["recheck"] = [dict(item) for item in recheck]
             if state.cancel.is_set():
                 output = {
                     "verdict": "cancelled",
@@ -658,6 +672,8 @@ class ReviewService:
             # H-7: read-only tools over this session's record, handed to the
             # reviewer through the evidence it already receives.
             max_steps, deadline_s = review_tool_budget()
+            if recheck:
+                max_steps = min(max_steps, RECHECK_MAX_STEPS)
             if max_steps:
                 evidence["reader"] = ReviewReader(
                     cells=execution,
@@ -793,6 +809,10 @@ class ReviewService:
                 for artifact in changed
                 if artifact.get("latest_version_id")
             }
+            # H-17: the step and answer sentence each finding names.
+            attach_refs(
+                result.get("issues"), execution, evidence.get("submitted_output")
+            )
             summary = result.get("summary") or "No issues found"
             self.store.update_step(
                 step_id,
