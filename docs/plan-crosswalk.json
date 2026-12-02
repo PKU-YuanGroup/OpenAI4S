@@ -39,7 +39,7 @@
       "tests": "tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "b695dee774416f97abc46e096f27171f72e3984c6c14ba289289ee7112922c0b"
+      "evidence_digest": "1ca950c8940945bb6001a5c94c17c52da787919ecd662cd9d8d7fc3b2f2263e8"
     },
     {
       "source": "R1",
@@ -300,7 +300,7 @@
       "tests": "tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "b695dee774416f97abc46e096f27171f72e3984c6c14ba289289ee7112922c0b"
+      "evidence_digest": "1ca950c8940945bb6001a5c94c17c52da787919ecd662cd9d8d7fc3b2f2263e8"
     },
     {
       "source": "R3",
@@ -397,7 +397,7 @@
       "tests": "tests/test_materialisation_atomicity.py,tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "dcafe554b26ea43c113960a1fee9c7a00aee424d3bb6a468a92f929f0c920248"
+      "evidence_digest": "e41a66ec471dd6159c2eb429567a6cde7fa5a094c0c835f6ca3429028f38f21e"
     },
     {
       "source": "R4",
@@ -495,7 +495,7 @@
       "tests": "tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "b695dee774416f97abc46e096f27171f72e3984c6c14ba289289ee7112922c0b"
+      "evidence_digest": "1ca950c8940945bb6001a5c94c17c52da787919ecd662cd9d8d7fc3b2f2263e8"
     },
     {
       "source": "R5",
@@ -634,7 +634,7 @@
       "tests": "tests/test_materialisation_atomicity.py,tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "dcafe554b26ea43c113960a1fee9c7a00aee424d3bb6a468a92f929f0c920248"
+      "evidence_digest": "e41a66ec471dd6159c2eb429567a6cde7fa5a094c0c835f6ca3429028f38f21e"
     },
     {
       "source": "R6",
