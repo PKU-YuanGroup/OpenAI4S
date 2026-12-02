@@ -10,7 +10,9 @@
  */
 
 import { LANG } from "../../i18n/runtime";
+import { stream as liveStream } from "../../stores/stream";
 import { el, keepStripsLast, messagesHost } from "./dom";
+import { placeInLiveStream, type LiveStream } from "./stream";
 
 export type BackgroundExecRecord = {
   exec_id: string;
@@ -102,6 +104,32 @@ export function backgroundNoteRow(record: BackgroundExecRecord): HTMLElement {
   return row;
 }
 
+/** What a finished turn ends with (`list.ts` `historyTurns` adds these after every stored row of the turn). */
+const TURN_END = ["msg-failure-meta", "skill-suggestion", "mem-note", "msg-actions"];
+
+/**
+ * R1-UIA-9: where a reopen draws the stored row. While a turn streams, at
+ * that point of it, so what the model writes after the job ended reads below
+ * the note. After the turn, in that turn above the rows it ended with. After
+ * a stopped turn, or a question with no turn yet, a row of its own.
+ */
+function placeNote(host: HTMLElement, row: HTMLElement): void {
+  const st = liveStream.value as LiveStream | null;
+  if (st && st.wrap && host.contains(st.wrap)) {
+    placeInLiveStream(row, st);
+    return;
+  }
+  const turns = Array.from(host.children).filter((node) => node.classList?.contains("msg"));
+  const last = turns[turns.length - 1] as HTMLElement | undefined;
+  if (last && last.classList.contains("assistant") && !last.classList.contains("turn-stopped")) {
+    const end = Array.from(last.children).find((node) => TURN_END.some((name) => node.classList?.contains(name)));
+    last.insertBefore(row, end || null);
+    return;
+  }
+  host.appendChild(row);
+  keepStripsLast(host);
+}
+
 /** The live `background_exec_finished` event: one note, never two for a job. */
 export function appendBackgroundNote(value: unknown): HTMLElement | null {
   const record = backgroundExecRecord(value);
@@ -112,7 +140,6 @@ export function appendBackgroundNote(value: unknown): HTMLElement | null {
   );
   if (seen) return null;
   const row = backgroundNoteRow(record);
-  host.appendChild(row);
-  keepStripsLast(host);
+  placeNote(host, row);
   return row;
 }

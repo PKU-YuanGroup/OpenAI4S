@@ -795,8 +795,12 @@ export function historyTurns(): HistoryTurns {
     // the turn it lands in, and not part of how long that turn took.
     const ended = m.role !== "user" ? backgroundExecRecord(m.background_exec) : null;
     if (ended) {
-      flush();
-      (group ? group.wrap : target).appendChild(backgroundNoteRow(ended));
+      // R1-UIA-9: with a prose block of its own after it, as live places it,
+      // so the words the model wrote after the job ended read below the note.
+      if (group) {
+        flush();
+        placeCardInTurn(group, backgroundNoteRow(ended));
+      } else target.appendChild(backgroundNoteRow(ended));
       return;
     }
     // H-79: a continued session's link back is a note, not an answer.
