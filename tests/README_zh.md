@@ -484,6 +484,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_renderer_registry.py`](test_renderer_registry.py) | 三个测试：renderer 的选择是确定性的，重复的 renderer ID 会被拒绝，公开 descriptor 里的版本与溯源始终绑在产出它的那个 renderer 上。 |
 | [`test_h103_text_renderer_config_formats.py`](test_h103_text_renderer_config_formats.py) | H-103：YAML、TOML、INI 以及工作台按文本显示的其他配置与源码格式都选中文本 renderer，查看器头部不再在可见文本上方写“暂无内置预览”；`TEXT_EXT` 里的每个扩展名都有服务端 renderer，有专属查看器的格式保持不变。 |
 | [`test_h100_audio_renderer.py`](test_h100_audio_renderer.py) | H-100：WAV、MP3、Ogg、Opus、FLAC、M4A、AAC 文件按文件名和 `mimetypes` 类型都选中 `audio` renderer，`audio/*` 类型或 `audio` kind 也一样，且该 renderer 只声明 `view`；服务端给出的每个 renderer id 都在客户端 `LOCAL_RENDERER_IDS`（`scientific_renderers.js`）里，客户端会把不在其中的 id 变成 `download`。 |
+| [`test_h104_word_preview.py`](test_h104_word_preview.py) | H-104：`.docx` 选中 `word` renderer（按文件名、类型和 kind；`.doc` 仍为下载）；一份简报被转换成标题（包括本地化的标题样式）、粗体/斜体、嵌套与编号列表、带表头行和跨列的表格以及内嵌 PNG，删除的修订文字被丢弃，字数与摘录精确；摘要模式不读取图片；文本和 alt 都被转义；从不跟随外部关系、链接图片和超链接目标；部件上限、共享解压预算、标记上限、DOCTYPE/ENTITY、bzip2、旧版 OLE、xlsx 和纯文本的拒绝；摘要与文档路由（惰性 CSP）、404 和 422。 |
 | [`test_retrosynthesis_evidence_regressions.py`](test_retrosynthesis_evidence_regressions.py) | 逆合成路线的证据检索。这里每个测试都是为了不让“候选”冒充“已核实”：只有候选来源时，coverage 不能被抬过 30；显式的空记录包装不能摇身变成伪证据；没有真正核实过，verified 就一直是 false。检索里的搜索或抓取失败会被隔离，不能把已经拿回来的来源一起拖没。 |
 | [`test_retrosynthesis_evaluator.py`](test_retrosynthesis_evaluator.py) | 已安装公开及私有数据集的哈希校验、严格映射 fixture 类型，以及可直接运行的 GT 入口。 |
 | [`test_retrosynthesis_generated_programs.py`](test_retrosynthesis_generated_programs.py) | 生成 Scenario CLI 合约：生产化学规范化、唯一映射标识及公开 fixture 兼容性。 |

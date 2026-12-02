@@ -35,11 +35,23 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`genome-coords.ts`](genome-coords.ts) | H-98：区间查看器按文件自己的坐标显示。解析器为了绘图统一转成从 0 开始的半开区间；`genomeCoordinates(format)` 把 VCF/GFF/GTF 换回从 1 开始的闭区间（单个位置只显示一个数），BED/bedGraph 保持从 0 开始的半开区间，并用界面语言写出坐标系。轨道标题、特征列表和每个特征的悬停提示都经它显示，列表表头注明坐标系。 |
 | [`genome-coords.css`](genome-coords.css) | 区间列表的表头行（H-98）。 |
 | [`genome-coords.h98.test.ts`](genome-coords.h98.test.ts) | H-98，经真实解析器：VCF 的 POS 12345 和 GFF3 的 1000–9000 在列表、悬停提示和轨道标题里都按文件原样显示（不是 12,344 / 999）；BED 的 999–9000 保持从 0 开始；摘要与列表表头写出坐标系；格式到坐标系的映射。 |
+| [`genome-browser.ts`](genome-browser.ts) | H-97：VCF/BED/GFF/GTF/bedGraph 用 igv.js 打开（按需作为独立分块载入），区间列表作为旁边的页签，igv 载入失败时退回到它。轨道数据就是受限预览读取已经拿到的文本，以 `File` 交给 igv；参考序列是由文件本身构造的染色体长度表（VCF `##contig` / GFF `##sequence-region` 的长度，否则取最远的区间）；关闭了 igv 自带的在线基因组列表和位点检索服务，因此不会发出任何外部请求。igv 会把弹窗和标签当作标记写入：轨道名经过转义，弹窗由 `trackclick` 重建为转义后的文本，序列名里含标记字符的文件只显示列表。关闭视图会移除浏览器。 |
+| [`genome-browser.css`](genome-browser.css) | 基因组浏览器 / 区间列表页签、参考说明和 igv 的容器（保持浅色，与 igv 的绘制一致）。 |
+| [`genome-browser.h97.test.ts`](genome-browser.h97.test.ts) | H-97，经真实解析器：各格式对应的 igv 轨道类型；文件声明的序列长度；由文件构造的参考与初始位点；含标记字符的序列名不会打开 igv；弹窗被转义；查看器交给 igv 的是 `File`（文件文本与长度表），不加载基因组列表、不开检索服务、轨道名转义、挂上弹窗钩子，列表在另一个页签；关闭视图会移除浏览器；载入失败时带说明显示列表。 |
+| [`igv-entry.ts`](igv-entry.ts) | H-97：igv.js 的动态导入入口，把版本、npm integrity 和 MIT 许可文本带进构建产物里的 igv 分块。 |
 | [`http-stub.ts`](http-stub.ts) | Vitest 用的 JSON `Response` 替身，带真实 body 流，使有界读取与浏览器一致。 |
 | [`json-view.ts`](json-view.ts) | H-102：JSON 文件里 `rows` / `data` / `candidates` / `items`（或顶层数组）是一张表时，表格视图保留，并多一个“原始 JSON”页签，用可折叠的树显示整个文档。树在页签第一次打开时才构建；每个对象或数组在第一次展开时才构建子节点，每次 200 个，可“显示更多”；键和值只以文本插入。`isJsonArtifact` 与文本查看器判断 JSON 的条件相同，用来把该查看器标成“JSON”而不是“文本”。不是 JSON 文档的文本只显示表格。 |
 | [`json-view.css`](json-view.css) | 表格 / 原始 JSON 页签，以及树的缩进和值的颜色（浅色与深色，H-102）。 |
 | [`json-view.h102.test.ts`](json-view.h102.test.ts) | H-102：`data.json` 里 `experiment` 对象与 5×6 的 `rows` 表并存时，先显示表格，原始 JSON 页签里两个键都在，折叠的对象展开时才构建子节点；`.json` 的头部写 JSON，`.txt` 写文本；450 项的数组每次显示 200 项；键和值不会变成标记；JSON 内容类型下的分隔文本只显示表格。 |
+| [`structure-depiction.ts`](structure-depiction.ts) | H-99：默认对 `.smi`（每行 SMILES 一个，最多 24 个）和 `.sdf`（每条记录一个）里的每个结构做只读绘制。绘制引擎是仓库内置的 Ketcher：在一个隐藏的同源框架里加载它自己的入口页（沿用它原有的安全策略，未改动），整页复用，一次画一个结构；每张 SVG 以视图持有的 blob URL 作为 `<img>` 显示，其中任何内容都不会执行。绘制结果取代 SD 文件原先对第一条记录的内置绘制，并把 SMILES 的说明改为"由每一行绘制"；画不出的结构在自己的格子里说明；Ketcher 无法载入时视图保持原样。这里没有编辑器：编辑仍由 `OPENAI4S_STAGE9_ARTIFACT_WORKBENCH` 控制。 |
+| [`structure-depiction.css`](structure-depiction.css) | 结构网格、每个绘图的浅色卡片与说明文字，以及屏幕外的引擎框架（H-99）。 |
+| [`structure-depiction.h99.test.ts`](structure-depiction.h99.test.ts) | H-99，经真实 SMILES 解析器：SD 记录按 `$$$$` 拆分并截止到 `M  END`；每行 SMILES、每条记录各一个输入（无名的行沿用列表里的名字），有上限；查看器把每行 SMILES 和每条 SD 记录画成带说明文字的 blob 图片，单个结构失败时说明，取代第一条记录的内置绘制，保留 SMILES 列表和受开关控制的编辑按钮；引擎无法载入时保留原来的视图。 |
 | [`viewer-dom-stub.ts`](viewer-dom-stub.ts) | 轻量查看器的 Vitest 用的最小 DOM（不用 jsdom）：带 class、属性、文本、事件、`contains` 以及 `.class` / 标签选择器的元素；`stubDocument()` 供 `vi.stubGlobal("document", …)`，`stubRoot()` 返回一个算作挂在页面上的根节点。 |
+| [`viewer-copy.ts`](viewer-copy.ts) | H-9x 这一轮新增查看器（Word 预览，H-104；基因组浏览器，H-97；结构绘制，H-99）的双语文案，与共用的 Files 文案表分开。 |
+| [`word.ts`](word.ts) | H-104：Word 查看器。`.docx`（服务端 `word` renderer）先读取小摘要，把字数放进头部，再用空 sandbox（无脚本、无同源）的 iframe 显示服务端转换好的 HTML，读取的是冻结的版本；文档被截断或有图片未显示时会说明并保留下载；被拒绝时（旧版 `.doc`、损坏、过大）说明原因。 |
+| [`word.css`](word.css) | Word 预览框（像 HTML 预览一样占满查看器）及其提示。 |
+| [`word-summary.ts`](word-summary.ts) | H-104：Word 文件的判断、摘要路由及其结构，以及回答卡片的摘录读取：回答里的版本链接按 `links.ts` 的规则（头版本，否则同名的唯一一行）找到所属产物，并请求那个确切版本。与 `word.ts` 分开，消息列表不会加载查看器。 |
+| [`word.h104.test.ts`](word.h104.test.ts) | H-104：`word` 描述符在冻结版本上用 `sandbox=""` 显示转换后的文档，并把字数放进头部；固定版本的页签请求该版本；截断和未显示的图片会说明；被拒绝时保留下载；类型名已翻译；共用的描述符关口保留 `word`；兼容描述符按文件名或类型选中它，`.doc` 不受影响；回答里的版本链接解析到正确的产物和版本。 |
 | [`index.ts`](index.ts) | 对外 re-export。 |
 | [`links.test.ts`](links.test.ts) | 普通点击会话内的制品链接会打开 Viewer；带修饰键的点击、其他会话的制品、精确版本链接与外部链接仍交给浏览器。 |
 | [`links.ts`](links.ts) | 一个委托点击监听：渲染后的 Markdown（完成摘要的“产物”列表）里的制品链接在应用内 Viewer 打开，而不是跳到原始字节。 |

@@ -8,6 +8,7 @@ import { artifactRendererVersion } from "./cache";
 import type { ArtifactRow, RendererCatalogItem, RendererDescriptor } from "./types";
 import { COMPRESSED_EXT, TEXT_EXT, XLSX_EXT } from "./types";
 import { AUDIO_EXT } from "./audio";
+import { WORD_EXT, WORD_TYPE } from "./word-summary";
 
 /**
  * app.js:8578. Empty-value defense: the UMD script may be absent. Do not
@@ -131,6 +132,8 @@ export function compatibilityRendererDescriptor(a: ArtifactRow): RendererDescrip
   // `.csv.gz` registered before gzip typing still carries `text/csv`.
   if (COMPRESSED_EXT.test(nm) || /gzip/.test(ct)) id = "compressed";
   else if (XLSX_EXT.test(nm) || /spreadsheetml\.sheet/.test(ct)) id = "spreadsheet";
+  // H-104: a `.docx` is a zip as well; only the server can read it.
+  else if (WORD_EXT.test(nm) || WORD_TYPE.test(ct)) id = "word";
   else if (ct.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/i.test(nm)) id = "image";
   else if (ct === "application/pdf" || nm.endsWith(".pdf")) id = "pdf";
   else if (ct.startsWith("audio/") || AUDIO_EXT.test(nm)) id = "audio";
