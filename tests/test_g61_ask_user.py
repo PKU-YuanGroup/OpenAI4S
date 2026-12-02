@@ -156,7 +156,8 @@ def test_a_stopped_or_unanswered_question_does_not_hang():
     stop = threading.Event()
     stop.set()
     stopped = _service(("root", lambda _e: None, stop)).ask(_SPEC)
-    assert stopped["status"] == AGENT_DECIDES and "stopped" in stopped["reason"]
+    # R1-RUN-7: Stop leaves it unanswered; nobody decided.
+    assert stopped["status"] == "cancelled" and "stopped" in stopped["reason"]
 
     started = time.monotonic()
     late = _service(("root", lambda _e: None, threading.Event()), timeout=0.2).ask(

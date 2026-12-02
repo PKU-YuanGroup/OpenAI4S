@@ -131,6 +131,31 @@ def settle_after_restart(store: Any, step: dict[str, Any], language: str) -> boo
     return True
 
 
+#: R1-RUN-7: the call's status when the user's Stop ended the wait. The
+#: broker already names that outcome; it was stored as ``agent_decides`` and
+#: the card said "Left to the agent", which no one decided.
+CANCELLED = "cancelled"
+STOP_TEXT = {
+    "en": "The turn was stopped before this question was answered.",
+    "zh": "这个问题得到回答之前，本轮已被停止。",
+}
+STOP_SUMMARY = {"en": "Not answered: the turn was stopped", "zh": "未回答：本轮已停止"}
+
+
+def stopped_step_end(store: Any, root_frame_id: str) -> tuple[dict, str, str]:
+    """R1-RUN-7: ``(output, summary, step status)`` of a question Stop ended.
+
+    The card R1-REV-6 leaves for a restart, with Stop's words: ``cancelled``,
+    no answers (the card would word each as "Left to the agent"), the
+    reason, in the session's language.
+    """
+    from openai4s.host.contact_ask import session_language
+
+    lang = "zh" if session_language(store, root_frame_id) == "zh" else "en"
+    output = {"error": STOP_TEXT[lang], "reason": "turn_stopped", "status": CANCELLED}
+    return output, STOP_SUMMARY[lang], "cancelled"
+
+
 def agent_decides(questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
@@ -209,7 +234,9 @@ class QuestionService:
                 else AGENT_DECIDES
             )
             return self._result(questions, answers, status, None)
-        why = "the turn was stopped" if outcome == "cancelled" else "no answer came"
+        if outcome == CANCELLED:
+            return self._result(questions, [], CANCELLED, "the turn was stopped")
+        why = "no answer came"
         return self._result(questions, agent_decides(questions), AGENT_DECIDES, why)
 
     @staticmethod
@@ -219,17 +246,25 @@ class QuestionService:
         status: str,
         reason: str | None,
     ) -> dict[str, Any]:
-        head = (
-            "The user answered:"
-            if status == ANSWERED
-            else f"No answer from the user ({reason}); decide yourself:"
-        )
+        if status == CANCELLED:
+            content = (
+                f"No answer from the user ({reason}); these questions are still "
+                "unanswered:\n"
+                + "\n".join(f"- {question['question']}" for question in questions)
+            )
+        else:
+            head = (
+                "The user answered:"
+                if status == ANSWERED
+                else f"No answer from the user ({reason}); decide yourself:"
+            )
+            content = head + "\n" + answer_lines(questions, answers)
         return {
             "status": status,
             **({"reason": reason} if reason else {}),
             "questions": questions,
             "answers": answers,
-            "content": head + "\n" + answer_lines(questions, answers),
+            "content": content,
         }
 
 
@@ -261,5 +296,6 @@ __all__ = [
     "mark_frame_waiting",
     "question_step_end",
     "settle_after_restart",
+    "stopped_step_end",
     "validated_answers",
 ]
