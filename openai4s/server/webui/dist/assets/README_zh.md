@@ -8,8 +8,8 @@
 
 | 文件 | 职责 |
 | --- | --- |
+| `CapabilityBadges-CtOXfWqo.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `CapabilityBadges-DYvqrr9A.css` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
-| `CapabilityBadges-hxzUeT7V.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `KaTeX_AMS-Regular-BQhdFMY1.woff2` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `KaTeX_AMS-Regular-DMm9YOAa.woff` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `KaTeX_AMS-Regular-DRggAlZN.ttf` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
@@ -72,12 +72,12 @@
 | `KaTeX_Typewriter-Regular-D3Ib7_Hf.ttf` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `en-BRK109D2.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `igv-entry-PxpWMeYu.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
-| `index-Cpiff30f.css` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
-| `index-DBQPDgwa.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
+| `index-D-xf5fCF.css` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
+| `index-Dm4JhRbV.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `katex-DkY1ss7a.css` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `katex-IejJBL89.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
-| `mount-BiyIstKF.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
+| `mount-C8yhv7Nx.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `mount-Cuk_m8Fv.css` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
-| `mount-DkVvjG3n.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
+| `mount-DaU5F3cD.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `mount-Uc3euWQ1.css` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |
 | `zh-CbWSriuu.js` | Vite 构建产物。不要手改；在 `frontend/` 里重新 build。 |

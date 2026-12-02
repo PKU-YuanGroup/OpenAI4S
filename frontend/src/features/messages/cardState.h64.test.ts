@@ -5,6 +5,9 @@
  * UI language. A reopened session draws the same note from the Cell's
  * execution-log entry, which stores the count (null when nothing was refused).
  */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "../../i18n/runtime";
 import { markEgressBlocked, settleLiveCellCard } from "./cardState";
@@ -231,5 +234,26 @@ describe("H-64 blocked-request note", () => {
     ) as unknown as Fake;
     expect(notes(clean.querySelector(".a-head") as Fake)).toEqual([]);
     expect(clean.dataset.egressBlocked).toBeUndefined();
+  });
+
+  it("takes a line of its own under the title on a phone, so the title is not squeezed out", () => {
+    // At 375px the sentence sat beside the title and left it one letter wide.
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "messages.css"), "utf8").replace(/\s+/g, " ");
+    const at = css.lastIndexOf("@media (max-width: 560px) { .activity .a-head:has(> .a-egress)");
+    expect(at).toBeGreaterThan(-1);
+    const phone = css.slice(at, css.indexOf("} }", at) + 3);
+    expect(phone).toContain("flex-wrap: wrap");
+    const note = phone.slice(phone.indexOf(".activity .a-head .a-egress {"));
+    const rule = note.slice(0, note.indexOf("}"));
+    // A whole line, after the chevron (`order: 1` in style.css) and, coming
+    // earlier in the head, above the H-30 digest (also `order: 2`).
+    expect(rule).toContain("order: 2");
+    expect(rule).toContain("flex: 0 1 100%");
+    // A sentence wraps; the count notes it shares `.a-note` with do not.
+    expect(rule).toContain("white-space: normal");
+    expect(phone).toContain(".activity .a-head .a-egress::before { content: none; }");
+    // It overrides `.a-note` (same specificity), so it has to come later.
+    expect(at).toBeGreaterThan(css.indexOf(".activity .a-head .a-note {"));
+    expect(css.indexOf(".activity .a-head .a-note {")).toBeGreaterThan(-1);
   });
 });
