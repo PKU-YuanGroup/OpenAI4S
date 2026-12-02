@@ -214,11 +214,10 @@ def _exact_doi(query: str) -> str | None:
     text = query.strip()
     if not text or any(ch.isspace() for ch in text):
         return None
-    doi = normalize_doi(text)
-    if doi is None:
-        return None
-    bare = re.sub(r"(?i)^(?:https?://(?:dx\.)?doi\.org/|doi:)", "", text)
-    return doi if urllib.parse.unquote(bare).rstrip(".,;") == doi else None
+    # One token that starts as a DOI is that DOI (normalize_doi drops only a
+    # prefix, encoding, and trailing punctuation or wrapping), so a wrapped
+    # DOI is still an exact lookup, never a relevance search.
+    return normalize_doi(text)
 
 
 def _offset(cursor: str, label: str, maximum: int | None = None) -> int:
@@ -758,7 +757,16 @@ def _geo_record(row: Mapping[str, Any]) -> dict[str, Any] | None:
     )
 
 
-def _geo_notes(service: Any, result: Mapping[str, Any], found: bool) -> None:
+def ncbi_term_notes(
+    service: Any, result: Mapping[str, Any], found: bool, label: str = "GEO"
+) -> bool:
+    """Note the terms an E-utilities ``esearchresult`` searched without.
+
+    NCBI drops a term it does not recognise and answers as if nothing was
+    dropped; ``errorlist`` / ``warninglist`` are the only trace. True when a
+    note was made.
+    """
+    noted = False
     errors = result.get("errorlist")
     warnings = result.get("warninglist")
     missing = (
@@ -773,13 +781,16 @@ def _geo_notes(service: Any, result: Mapping[str, Any], found: bool) -> None:
     if missing and found:
         _note(
             service,
-            "GEO did not recognise "
+            f"{label} did not recognise "
             + ", ".join(missing)
             + " and searched without "
             + ("it" if len(missing) == 1 else "them"),
         )
+        noted = True
     if ignored:
-        _note(service, "GEO ignored " + ", ".join(ignored))
+        _note(service, f"{label} ignored " + ", ".join(ignored))
+        noted = True
+    return noted
 
 
 def search_geo(
@@ -830,7 +841,7 @@ def search_geo(
             error
         )
     ids = [str(item) for item in raw_ids if str(item).isdigit()]
-    _geo_notes(service, result, bool(ids))
+    ncbi_term_notes(service, result, bool(ids))
     if not ids:
         if accession:
             _note(service, f"GEO has no record {accession}")

@@ -330,11 +330,17 @@ def search_pubmed(
         raise ScienceConnectorError(
             "PubMed returned an unexpected search schema"
         ) from error
+    from openai4s.host.science_more import ncbi_term_notes
+
+    # R1-LIT-5: name the terms NCBI searched without. A noted answer is not
+    # cached, so a repeat of the search says it again.
+    cacheable = not ncbi_term_notes(service, result, bool(ids), "PubMed")
     if not ids:
         normalized = ([], "", search_url)
-        _store_cached_search(
-            cache_key, normalized, _cache_observations(service, before)
-        )
+        if cacheable:
+            _store_cached_search(
+                cache_key, normalized, _cache_observations(service, before)
+            )
         return normalized
     summary_url = _ncbi({"op": "esummary.fcgi", "db": "pubmed", "id": ",".join(ids)})
     summary = _json(service, summary_url, timeout)
@@ -347,6 +353,16 @@ def search_pubmed(
         if not isinstance(row, dict):
             continue
         title = _string(row.get("title") or pmid)
+        # R1-LIT-7: the DOI is an article id; older records carry it only
+        # there, with an empty elocationid.
+        doi = next(
+            (
+                _string(item.get("value"))
+                for item in row.get("articleids") or []
+                if isinstance(item, dict) and item.get("idtype") == "doi"
+            ),
+            "",
+        ) or _string((row.get("elocationid") or "").replace("doi: ", ""))
         records.append(
             _record(
                 pmid,
@@ -357,13 +373,16 @@ def search_pubmed(
                     "pmid": pmid,
                     "journal": _string(row.get("fulljournalname") or row.get("source")),
                     "pubdate": _string(row.get("pubdate")),
-                    "doi": _string((row.get("elocationid") or "").replace("doi: ", "")),
+                    "doi": doi,
                 },
             )
         )
     next_cursor = str(start + len(ids)) if start + len(ids) < count else ""
     normalized = (records[:limit], next_cursor, search_url)
-    _store_cached_search(cache_key, normalized, _cache_observations(service, before))
+    if cacheable:
+        _store_cached_search(
+            cache_key, normalized, _cache_observations(service, before)
+        )
     return normalized
 
 

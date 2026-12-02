@@ -17,6 +17,7 @@ egress allowlist and the SSRF guard apply to every hop. Standard library only.
 
 from __future__ import annotations
 
+import html
 import re
 import urllib.parse
 from typing import Any, Callable
@@ -62,12 +63,20 @@ def normalize_doi(text: Any) -> str | None:
     segments could make an invented identifier look registered.
     """
 
-    value = urllib.parse.unquote(str(text or "").strip())
+    value = html.unescape(urllib.parse.unquote(str(text or "").strip()))
     value = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", value, flags=re.I)
     match = _DOI_RE.match(value)
     if match is None:
         return None
     doi = match.group(0).rstrip(".,;")
+    # What prose wraps a DOI in -- "(doi: 10.1/x)." -- is not part of it: a
+    # closing quote, or a closing bracket the DOI never opened. A balanced
+    # one stays (SICI DOIs carry "(...)" and "<...>").
+    while doi and doi[-1] in "\"')]}>":
+        opener = {")": "(", "]": "[", "}": "{", ">": "<"}.get(doi[-1])
+        if opener and doi.count(opener) >= doi.count(doi[-1]):
+            break
+        doi = doi[:-1].rstrip(".,;")
     if any(seg in ("", ".", "..") for seg in doi.split("/")[1:]):
         return None
     return doi
@@ -273,6 +282,17 @@ def _row_from_resolver(doi: str, answer: dict, crossref_error: str | None) -> di
                 "DataCite, mEDRA and others hold such DOIs"
             ),
         )
+        if crossref_error:
+            # Crossref was not asked successfully: it may well hold the DOI.
+            row.update(
+                registry=None,
+                note=(
+                    f"registered (doi.org answers with a redirect); its "
+                    f"Crossref record could not be read ({crossref_error}), "
+                    "so its title and retraction status were not checked: "
+                    "check this DOI again"
+                ),
+            )
     elif status == 404:
         row.update(
             registered=False,
@@ -382,7 +402,11 @@ def status_cell(row: dict) -> str:
 
     status = str(row.get("retraction") or "unknown")
     if status == "unknown":
-        return "not checked (not a Crossref record)" if row.get("registered") else ""
+        if not row.get("registered"):
+            return ""
+        if row.get("crossref_error"):
+            return "not checked (Crossref could not be read)"
+        return "not checked (not a Crossref record)"
     if status == "none":
         return "none"
     relevant = [

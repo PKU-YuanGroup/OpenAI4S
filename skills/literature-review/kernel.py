@@ -290,8 +290,11 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
     if callable(getattr(sdk, "verify_dois", None)):
         out_built: dict[str, dict] = {}
         for start in range(0, len(dois), 100):
-            batch = sdk.verify_dois([d.strip() for d in dois[start : start + 100]])
-            for row in batch.get("results") or []:
+            asked = [d.strip() for d in dois[start : start + 100]]
+            batch = sdk.verify_dois(asked)
+            # One row per DOI asked, in order. Keyed by the caller's spelling,
+            # as the loop below is: a row's `doi` is the normalized form.
+            for given, row in zip(asked, batch.get("results") or []):
                 registered = row.get("registered")
                 status = row.get("retraction")
                 entry = {
@@ -310,7 +313,7 @@ def verify_dois(dois: list[str]) -> dict[str, dict]:
                 for key in ("title", "year", "journal", "error"):
                     if row.get(key) not in (None, ""):
                         entry[key] = row[key]
-                out_built[str(row.get("doi") or "")] = entry
+                out_built[given] = entry
         return out_built
     out: dict[str, dict] = {}
     for d in dois:

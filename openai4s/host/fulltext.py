@@ -101,14 +101,17 @@ def jats_text(xml: str) -> dict[str, Any]:
     abstract = _words(abstract_node)
     lines: list[str] = []
     sections: list[str] = []
+    paragraphs = 0
 
     def walk(node: Any, depth: int) -> None:
+        nonlocal paragraphs
         for child in node:
             tag = _local(child.tag)
             if tag == "p":
                 text = _words(child)
                 if text:
                     lines.append(text)
+                    paragraphs += 1
             elif tag == "sec":
                 heading = _words(
                     next((c for c in child if _local(c.tag) == "title"), None)
@@ -122,6 +125,10 @@ def jats_text(xml: str) -> dict[str, Any]:
     body = first(article, "body")
     if body is not None:
         walk(body, 0)
+    if not paragraphs:
+        # NCBI answers a PMC article whose publisher withholds the XML with
+        # its front matter only: a title alone is not the full text.
+        return {"error": "no body text (front matter only)"}
     text = "\n".join(([f"# {title}"] if title else []) + lines)
     return {"title": title, "abstract": abstract, "sections": sections, "text": text}
 
@@ -213,6 +220,7 @@ def _document_row(
     record: dict | None,
     *,
     timeout: float,
+    search_error: str | None = None,
 ) -> dict[str, Any]:
     tried: list[str] = []
     row: dict[str, Any] = {"doi": doi}
@@ -292,7 +300,10 @@ def _document_row(
         row["abstract"] = abstract
         row["text"] = abstract
         if not record and not preprint:
-            tried.append("not in Europe PMC (no open-access copy found)")
+            # A failed search says nothing about whether the paper is there.
+            tried.append(
+                search_error or "not in Europe PMC (no open-access copy found)"
+            )
     if tried and row["text_level"] != "full_text":
         row["tried"] = tried
     return row
@@ -349,7 +360,13 @@ def fetch_documents(
                 "text_level": "none",
                 "error": "not a DOI (a DOI looks like 10.1234/abc)",
             }
-        row = _document_row(fetch, doi, records.get(doi.lower()), timeout=timeout)
+        row = _document_row(
+            fetch,
+            doi,
+            records.get(doi.lower()),
+            timeout=timeout,
+            search_error=search_error,
+        )
         if search_error:
             row["search_error"] = search_error
         return _finish(row, terms, summary, max_chars)
