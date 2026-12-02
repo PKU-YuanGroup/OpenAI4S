@@ -32,6 +32,8 @@ const COPY: CopyTable = {
     "review.firstRun":
       "Auto-review is on: after an answer that completes a task, one more model call ({0}) checks it against the recorded code, outputs and files, and is counted in this session's usage. Turn it off in the session menu → Review → Auto-review.",
     "review.firstRun.sessionModel": "the session's model",
+    "review.by": "Reviewed by {0}",
+    "review.by.same": "Reviewed by the same model that wrote the answer ({0})",
     "review.resolution.label": "Findings: {0}",
     "review.resolution.in_progress": "handed back to the agent, being checked",
     "review.resolution.fixed": "Fixed",
@@ -52,6 +54,8 @@ const COPY: CopyTable = {
     "review.firstRun":
       "自动审核已开启：每次完成任务的回答之后，会再调用一次模型（{0}），对照已记录的代码、输出和文件检查回答，用量计入本会话。可在会话菜单 → 审阅 → 自动审核 中关闭。",
     "review.firstRun.sessionModel": "会话所用的模型",
+    "review.by": "审阅模型：{0}",
+    "review.by.same": "由写出回答的同一模型审阅（{0}）",
     "review.resolution.label": "审核发现：{0}",
     "review.resolution.in_progress": "已交回智能体核实中",
     "review.resolution.fixed": "已修复",
@@ -81,6 +85,19 @@ export function reviewRefusalText(error: unknown): string {
 export function reviewFirstRunText(model: unknown): string {
   const name = typeof model === "string" && model.trim() ? model.trim() : reviewT("review.firstRun.sessionModel");
   return reviewT("review.firstRun", name);
+}
+
+/**
+ * H-13: who reviewed an answer, from the review record's `reviewer`, or ""
+ * for a record from before it was kept.
+ */
+export function reviewerText(reviewer: unknown): string {
+  const who = reviewer && typeof reviewer === "object" ? (reviewer as Record<string, unknown>) : {};
+  const model = typeof who.model === "string" ? who.model.trim() : "";
+  if (who.same_model_as_agent === true) {
+    return reviewT("review.by.same", model || reviewT("review.firstRun.sessionModel"));
+  }
+  return model ? reviewT("review.by", model) : "";
 }
 
 const OUTCOMES = new Set(["in_progress", "fixed", "not_reproduced", "unresolved"]);

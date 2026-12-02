@@ -317,28 +317,91 @@ class ReviewService:
             return False
         return True
 
+    def _profile_usable(self, profile: Mapping[str, Any]) -> bool:
+        try:
+            if self.ports.profile_credential is not None:
+                return bool(self.ports.profile_credential(profile).usable)
+            return bool(str(self.ports.resolve_profile_key(profile) or "").strip())
+        except Exception:  # noqa: BLE001 - an unreadable profile is not usable
+            return False
+
+    def _second_model(self, agent_config: Any) -> Mapping[str, Any] | None:
+        """H-13: the first usable saved model that is not the agent's own."""
+
+        agent_model = str(getattr(agent_config, "model", "") or "").strip()
+        if not agent_model:
+            return None
+        try:
+            profiles = self.store.list_model_profiles()
+            known = self.ports.providers()
+        except Exception:  # noqa: BLE001 - no second model, not a failed review
+            return None
+        for profile in profiles:
+            if not isinstance(profile, Mapping) or profile.get("deleted_at"):
+                continue
+            model = str(profile.get("model") or "").strip()
+            provider = str(profile.get("provider") or "").strip().lower()
+            if not model or model == agent_model:
+                continue
+            if known and provider not in known:
+                continue
+            if self._profile_usable(profile):
+                return profile
+        return None
+
+    def model_choice(
+        self, root_frame_id: str, agent_config: Any
+    ) -> tuple[str, str, Mapping[str, Any] | None]:
+        """Which model reviews this session, and why (H-13).
+
+        ``(choice, model, profile)``: ``session`` or ``instance`` when someone
+        chose a Review model (an explicit choice always wins, including the
+        session's "agent model" sentinel); else ``second_model``, the first
+        usable profile in Settings -> Models whose model is not the agent's;
+        else ``agent``. An empty model means the agent's own.
+        """
+
+        local_model = self.store.get_setting(f"review:model:{root_frame_id}")
+        if local_model is not None:
+            model = "" if local_model == "__agent__" else str(local_model).strip()
+            return ("session", model, None)
+        instance = str(self.store.get_setting("reviewer_model") or "").strip()
+        if instance:
+            return ("instance", instance, None)
+        second = self._second_model(agent_config)
+        if second is not None:
+            return ("second_model", str(second.get("model") or "").strip(), second)
+        return ("agent", "", None)
+
+    def reviewer_identity(self, state: ReviewState, config: Any) -> dict[str, Any]:
+        """What the review record says about who reviewed (H-13)."""
+
+        agent = self.ports.llm_config_for(state)
+        choice, _model, _profile = self.model_choice(state.root_frame_id, agent)
+        model = str(getattr(config, "model", "") or "").strip()
+        agent_model = str(getattr(agent, "model", "") or "").strip()
+        return {
+            "model": model or None,
+            "provider": str(getattr(config, "provider", "") or "") or None,
+            "choice": choice,
+            "same_model_as_agent": bool(model) and model == agent_model,
+        }
+
     def llm_config(self, state: ReviewState):
         """Resolve the Reviewer model while retaining the agent-model sentinel."""
         config = self.ports.llm_config_for(state)
-        local_model = self.store.get_setting(f"review:model:{state.root_frame_id}")
-        if local_model == "__agent__":
-            model = None
-        else:
-            model = local_model
-        if local_model is None and not model:
-            model = self.store.get_setting("reviewer_model")
+        _choice, model, profile = self.model_choice(state.root_frame_id, config)
         overrides: dict = {"timeout_s": min(float(config.timeout_s), REVIEW_TIMEOUT_S)}
-        model = (model or "").strip()
-        profile: Mapping[str, Any] | None = None
         if model:
-            profile = next(
-                (
-                    item
-                    for item in self.store.list_model_profiles()
-                    if str(item.get("model") or "").strip() == model
-                ),
-                None,
-            )
+            if profile is None:
+                profile = next(
+                    (
+                        item
+                        for item in self.store.list_model_profiles()
+                        if str(item.get("model") or "").strip() == model
+                    ),
+                    None,
+                )
             provider = str((profile or {}).get("provider") or "").strip()
             if not provider:
                 provider = next(
@@ -433,7 +496,12 @@ class ReviewService:
         step_id = f"review-{uuid.uuid4().hex[:12]}"
         config_provider = self.ports.review_config_for or self.llm_config
         config = config_provider(state)
-        step_input: dict[str, Any] = {"mode": mode, "model": config.model or None}
+        step_input: dict[str, Any] = {
+            "mode": mode,
+            "model": config.model or None,
+            # H-13: who reviewed, and whether it is the model that answered.
+            "reviewer": self.reviewer_identity(state, config),
+        }
         if (
             mode == "auto"
             and self._on_by_default(root_frame_id)
@@ -714,6 +782,7 @@ class ReviewService:
             if review_box.get("error") is not None:
                 raise review_box["error"]
             result = review_box["result"]
+            result["reviewer"] = dict(step_input["reviewer"])
             result["reviewed_artifacts"] = [
                 artifact["artifact_id"] for artifact in changed
             ]

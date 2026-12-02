@@ -384,7 +384,17 @@ def test_run_reviewer_pass_persists_evidence_step_and_usage(monkeypatch, tmp_pat
 
     step = next(step for step in store.list_steps(fid) if step["kind"] == "review")
     assert step["kind"] == "review"
-    assert step["input"] == {"mode": "auto", "model": "reviewer-model"}
+    # H-13: the record names who reviewed and whether it answered too.
+    assert step["input"] == {
+        "mode": "auto",
+        "model": "reviewer-model",
+        "reviewer": {
+            "model": "reviewer-model",
+            "provider": "deepseek",
+            "choice": "session",
+            "same_model_as_agent": False,
+        },
+    }
     assert step["status"] == "done"
     assert step["summary"] == "No issues found"
     assert step["output"]["reviewed_artifacts"] == [new["artifact_id"]]
