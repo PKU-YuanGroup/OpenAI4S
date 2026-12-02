@@ -146,12 +146,8 @@ def redirect_access(result: dict) -> dict[str, str]:
     host = egress.domain_of(location)
     if not host:
         return {}
-    if egress.ask_host_for_call("web_fetch", [{"url": location}]):
-        access = "needs approval"
-    elif egress.domain_allowed(location):
-        access = "allowed"
-    else:
-        access = "blocked"
+    # R1-NET-3: the rule a followed redirect hop is decided by, too.
+    access = egress.hop_access(location)
     out = {"location": location, "location_host": host, "location_access": access}
     if access != "allowed":
         why = (

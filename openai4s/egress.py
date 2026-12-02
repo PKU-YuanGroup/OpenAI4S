@@ -38,11 +38,13 @@ Credential-bearing managed integrations opt into exact-host matching instead.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import re
 import threading
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 # --------------------------------------------------------------------------- #
@@ -607,6 +609,66 @@ def ask_host_for_call(method: str, args: Any) -> str | None:
     if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
         url = "https://" + url  # as web_fetch reads a bare host
     return ask_host(url)
+
+
+def hop_access(url: str) -> str:
+    """``allowed`` / ``needs approval`` / ``blocked`` for a request to ``url``.
+
+    The rule a first request is decided by (G-87 ask, the strict allowlist),
+    applied to any URL: a redirect target (R1-NET-3) or a location a HEAD
+    reported without following it (H-65, ``tools.web_fetch.redirect_access``).
+    """
+
+    if ask_host(url):
+        return "needs approval"
+    if not domain_allowed(url):
+        return "blocked"
+    return "allowed"
+
+
+#: R1-NET-3: how a redirect hop that :func:`hop_access` says needs approval is
+#: decided, for the request being served. The caller that decided the first
+#: request binds it (the Host dispatcher asks on the same card; the fixed-host
+#: literature fetch refuses); ``None`` leaves the hop to :func:`check_url`.
+_REDIRECT_DECIDER: contextvars.ContextVar[Callable[[str], None] | None] = (
+    contextvars.ContextVar("openai4s_redirect_decider", default=None)
+)
+
+
+@contextlib.contextmanager
+def redirect_hops_decided_by(decide: Callable[[str], None] | None) -> Iterator[None]:
+    """Decide every redirect hop needing approval in this block with ``decide(host)``.
+
+    ``decide`` returns to let the hop go on and raises :class:`EgressBlocked`
+    to refuse it. Binding ``None`` clears an outer binding: the rule belongs
+    to the call being served, never to whoever called it.
+    """
+
+    token = _REDIRECT_DECIDER.set(decide)
+    try:
+        yield
+    finally:
+        _REDIRECT_DECIDER.reset(token)
+
+
+def check_redirect_hop(url: str, decided: set[str] | None = None) -> None:
+    """Decide a redirect hop to ``url`` as a first request to it would be.
+
+    Raises :class:`EgressBlocked` when the bound decider refuses. ``decided``
+    holds the hosts already settled for this request (its first host
+    included), so a chain that comes back to one is not asked about twice.
+    """
+
+    check_url(url)
+    decide = _REDIRECT_DECIDER.get()
+    if decide is None or hop_access(url) != "needs approval":
+        return
+    host = domain_of(url)
+    if decided is not None and host in decided:
+        return
+    decide(host)
+    if decided is not None:
+        decided.add(host)
 
 
 def ask_refusal(host: str, reason: str | None = None) -> str:

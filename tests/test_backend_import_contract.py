@@ -146,6 +146,11 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # G-87: the domain card for a host outside the enabled categories.
             "ask_host_for_call",
             "ask_refusal",
+            # R1-NET-3: a redirect hop is decided by that same rule.
+            "ASK_TOOLS",
+            "check_redirect_hop",
+            "hop_access",
+            "redirect_hops_decided_by",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

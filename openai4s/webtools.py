@@ -539,11 +539,20 @@ def _open_guarded_response(
     cur = url
     from openai4s import egress
 
+    # R1-NET-3: a redirect hop is decided by the rule the first request was
+    # (under `ask`, the same card); the first host was decided by the caller.
+    decided = {egress.domain_of(url)}
+    redirected = False
     # The one 429 retry is not a redirect and does not spend a hop.
     retried = False
     hops = 0
     while hops <= _max_redirects:
-        egress.check_url(cur)
+        if redirected:
+            # Asked here, after the redirect's own response is closed.
+            egress.check_redirect_hop(cur, decided)
+            redirected = False
+        else:
+            egress.check_url(cur)
         _guard_url(cur)
         _throttle.wait(cur)
         if requests is not None:
@@ -559,6 +568,7 @@ def _open_guarded_response(
                 if response.is_redirect and response.headers.get("Location"):
                     cur = urllib.parse.urljoin(cur, response.headers["Location"])
                     hops += 1
+                    redirected = True
                     continue
                 status_code = int(response.status_code)
                 wait = _retry_after_429(status_code, response.headers, retried)
@@ -590,6 +600,7 @@ def _open_guarded_response(
                 error.close()
                 cur = urllib.parse.urljoin(cur, location)
                 hops += 1
+                redirected = True
                 continue
             wait = _retry_after_429(error.code, error.headers, retried)
             if wait is not None:

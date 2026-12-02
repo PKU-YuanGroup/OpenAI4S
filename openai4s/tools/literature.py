@@ -20,16 +20,29 @@ def _fixed_host_fetch(runtime: Any) -> Any:
 
     from openai4s import egress
 
+    def refusal(host: str) -> str:
+        return (
+            f"{host} is outside the network categories switched on "
+            "in Settings -> Network (Literature & preprints); switch it on, "
+            "or read the page with web_fetch, which can ask."
+        )
+
+    def refuse_hop(host: str) -> None:
+        # R1-NET-3: a redirect to such a host is refused like a first request.
+        raise egress.EgressBlocked(
+            f"redirected to {host}, not followed: " + refusal(host)
+        )
+
     def fetch(url: str, **options: Any) -> Any:
         # The answer web_fetch's approval card would ask about, for this URL.
         host = egress.ask_host_for_call("web_fetch", [{"url": url}])
         if host:
-            return {
-                "error": f"{host} is outside the network categories switched on "
-                "in Settings -> Network (Literature & preprints); switch it on, "
-                "or read the page with web_fetch, which can ask."
-            }
-        return runtime.fetch_web(url, **options)
+            return {"error": refusal(host)}
+        with egress.redirect_hops_decided_by(refuse_hop):
+            try:
+                return runtime.fetch_web(url, **options)
+            except egress.EgressBlocked as error:
+                return {"error": str(error)}
 
     return fetch
 
