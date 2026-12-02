@@ -130,13 +130,14 @@ export async function fetchArtifactIndexPage(
     init,
   );
   if (!body || typeof body !== "object") {
-    return { artifacts: [], next_cursor: null, has_more: false };
+    return { artifacts: [], next_cursor: null, has_more: false, total: null };
   }
   const rec = body as Record<string, unknown>;
   return {
     artifacts: asArtifactList(rec.artifacts),
     next_cursor: rec.next_cursor == null ? null : String(rec.next_cursor),
     has_more: !!rec.has_more,
+    total: typeof rec.total === "number" && Number.isFinite(rec.total) && rec.total >= 0 ? rec.total : null,
   };
 }
 

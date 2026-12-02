@@ -226,6 +226,9 @@ const COPY: CopyTable = {
     "files.count.working": "过程文件 {0} 个",
     "files.count.inputs": "输入 {0} 个",
     "files.count.input": "输入 {0} 个",
+    // R1-UIB-12: a project listing loaded page by page; {0} is every match, {1} the rows loaded.
+    "files.count.loaded": "共 {0} 个文件；已载入 {1} 个",
+    "files.count.loaded.1": "共 {0} 个文件；已载入 {1} 个",
     "artifact.unhide": "在列表中显示",
     "artifact.unhidden": "已重新显示：{0}",
     "artifact.unhideFailed": "无法重新显示：{0}",
@@ -554,6 +557,8 @@ const COPY: CopyTable = {
     "files.count.working": "{0} working",
     "files.count.inputs": "{0} inputs",
     "files.count.input": "{0} input",
+    "files.count.loaded": "{0} files; {1} loaded so far",
+    "files.count.loaded.1": "{0} file; {1} loaded so far",
     "artifact.unhide": "Show in list",
     "artifact.unhidden": "Shown again: {0}",
     "artifact.unhideFailed": "Could not show it again: {0}",

@@ -9,10 +9,12 @@ vi.mock("./thumbs", () => ({
 }));
 
 import { artifacts as artifactsSignal, artifactsFrameGeneration, artifactsFrameId, filesScope } from "../../stores/artifacts";
-import { _openGen, currentId } from "../../stores/session";
+import { _openGen, currentId, project } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
+import { setArtifactsFetch } from "./api";
 import { browseFiles, filesGridArtifacts, filesPanelCount, sessionStripFiles, sortArtifactsForFiles } from "./files-index";
-import { filesKind } from "./state";
+import { jsonResponse } from "./http-stub";
+import { filesKind, resetFilesIndexState } from "./state";
 import { renderFilesGrid } from "./ui";
 import type { ArtifactRow } from "./types";
 
@@ -157,5 +159,68 @@ describe("Newest first follows the current version, not the first one (R1-UIB-11
       "order_b.csv",
       "gone.csv",
     ]);
+  });
+});
+
+/**
+ * R1-UIB-12: in project scope the count was the cards loaded: "50" beside
+ * "Load more" in a project of 1,036 files. The index now says how many rows
+ * the filter matches (`total`), and the count is that.
+ */
+describe("the project Files count is every matching file, not the cards loaded (R1-UIB-12)", () => {
+  let list: Node;
+  let count: Node;
+  const pages: Record<string, unknown>[] = [];
+
+  beforeEach(() => {
+    resetStoreFields();
+    resetFilesIndexState();
+    list = new Node();
+    count = new Node();
+    vi.stubGlobal("document", {
+      createElement: () => new Node(),
+      getElementById: (id: string) => (id === "results-list" ? list : id === "results-count" ? count : null),
+    });
+    pages.length = 0;
+    setArtifactsFetch(async () => jsonResponse(pages.shift() ?? { artifacts: [], next_cursor: null, has_more: false }));
+    project.value = "p1";
+    filesScope.value = "project";
+  });
+  afterEach(() => {
+    setArtifactsFetch(null);
+    vi.unstubAllGlobals();
+    resetFilesIndexState();
+    resetStoreFields();
+  });
+
+  const page = (from: number, n: number, more: boolean, total?: number): Record<string, unknown> => ({
+    artifacts: Array.from({ length: n }, (_v, i) => row(from + i)),
+    next_cursor: more ? "c" + (from + n) : null,
+    has_more: more,
+    ...(total === undefined ? {} : { total }),
+  });
+
+  it("counts every match and says how many are loaded", async () => {
+    pages.push(page(0, 50, true, 1036), page(50, 50, true, 1036));
+    await browseFiles({ reset: true });
+    renderFilesGrid();
+    expect(count.textContent).toBe("1036");
+    expect(count.title).toBe("1,036 files; 50 loaded so far");
+    await browseFiles({ loadMore: true });
+    renderFilesGrid();
+    expect(count.textContent).toBe("1036");
+    expect(count.title).toBe("1,036 files; 100 loaded so far");
+  });
+
+  it("keeps the parts once everything is loaded, and the loaded count when the server does not say", async () => {
+    pages.push(page(0, 7, false, 7));
+    await browseFiles({ reset: true });
+    renderFilesGrid();
+    expect([count.textContent, count.title]).toEqual(["7", "7 files: 7 results"]);
+    // An older server: no `total`, so the count is what is loaded, as before.
+    pages.push(page(0, 50, true));
+    await browseFiles({ reset: true });
+    renderFilesGrid();
+    expect([count.textContent, count.title]).toEqual(["50", "50 files: 50 results"]);
   });
 });

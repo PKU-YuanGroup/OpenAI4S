@@ -708,7 +708,13 @@ def test_priority_hidden_rows_are_filtered_before_pagination(server):
         runner.store.set_priority(aid, -1)
     status, body = client.get(f"/projects/{pid}/artifact-index")
     assert status == 200
-    assert body == {"artifacts": [], "next_cursor": None, "has_more": False}
+    # R1-UIB-12: the envelope also says how many rows match in all.
+    assert body == {
+        "artifacts": [],
+        "next_cursor": None,
+        "has_more": False,
+        "total": 0,
+    }
 
 
 def test_human_kinds_and_shown_hidden_rows(server):

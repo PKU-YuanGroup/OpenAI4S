@@ -110,6 +110,8 @@ export type ArtifactIndexPage = {
   artifacts: ArtifactRow[];
   next_cursor: string | null;
   has_more: boolean;
+  /** R1-UIB-12: every row the filter matches, across all pages; null when the server did not say. */
+  total: number | null;
 };
 
 export type ArtifactDeepLink = {
