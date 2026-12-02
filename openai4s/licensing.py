@@ -152,6 +152,9 @@ _FRONTEND = (
     {"name": "Preact", "license": "MIT", "used_for": "workbench UI"},
     {"name": "@preact/signals", "license": "MIT", "used_for": "workbench UI"},
     {"name": "KaTeX", "license": "MIT", "used_for": "math in Markdown files"},
+    # H-97: loaded as its own chunk when a genome file opens. It bundles
+    # DOMPurify (Apache-2.0 / MPL-2.0) and pako (MIT AND Zlib).
+    {"name": "igv.js", "license": "MIT", "used_for": "genome browser"},
 )
 
 

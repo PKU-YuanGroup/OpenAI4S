@@ -1,7 +1,8 @@
 import { copyLookup, type CopyTable } from "../../i18n/copy";
 
 /**
- * Copy for the viewers added in the H-9x round (the Word preview, H-104).
+ * Copy for the viewers added in the H-9x round (the Word preview, H-104;
+ * the genome browser, H-97).
  * Kept apart from `copy.ts` so these viewers do not rewrite the shared Files
  * table; the viewer kind labels stay there, beside the other `viewer.kind.*`
  * names `rendererLabel` reads.
@@ -19,6 +20,13 @@ const COPY: CopyTable = {
     "viewer.word.invalid": "这个 Word 文档已损坏或不是有效的 .docx 文件，无法预览。",
     "viewer.word.failed": "Word 预览读取失败。",
     "viewer.word.failedStatus": "Word 预览读取失败（HTTP {0}）。",
+    // H-97: the genome browser.
+    "viewer.igv.tab.browser": "基因组浏览器",
+    "viewer.igv.tab.intervals": "区间列表",
+    "viewer.igv.loading": "正在加载基因组浏览器…",
+    "viewer.igv.reference": "参考：文件自身的 {0} 条序列（长度取文件声明的值，否则到最远的区间为止）。没有加载参考基因组或基因注释。",
+    "viewer.igv.reference.one": "参考：文件自身的 1 条序列（长度取文件声明的值，否则到最远的区间为止）。没有加载参考基因组或基因注释。",
+    "viewer.igv.unavailable": "基因组浏览器无法在这里打开，下面显示区间列表。",
   },
   en: {
     "viewer.word.loading": "Converting the Word document…",
@@ -31,6 +39,12 @@ const COPY: CopyTable = {
     "viewer.word.invalid": "This Word document is damaged or is not a valid .docx file, so it cannot be previewed.",
     "viewer.word.failed": "The Word preview could not be read.",
     "viewer.word.failedStatus": "The Word preview could not be read (HTTP {0}).",
+    "viewer.igv.tab.browser": "Genome browser",
+    "viewer.igv.tab.intervals": "Intervals",
+    "viewer.igv.loading": "Loading the genome browser…",
+    "viewer.igv.reference": "Reference: the file's own {0} sequences (lengths as the file declares them, else up to the furthest interval). No reference genome or gene annotation is loaded.",
+    "viewer.igv.reference.one": "Reference: the file's own sequence (its length as the file declares it, else up to the furthest interval). No reference genome or gene annotation is loaded.",
+    "viewer.igv.unavailable": "The genome browser could not open here; the interval list is shown below.",
   },
 };
 

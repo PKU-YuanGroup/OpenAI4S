@@ -38,6 +38,7 @@ import {
   compatibilityRendererDescriptor,
   scientificRenderers,
   type GenomeFeature,
+  type GenomeParse,
   type LatexBlock,
   type MolfileModel,
 } from "./catalog";
@@ -47,6 +48,7 @@ import { renderNotebookArtifact } from "./notebook";
 import { renderAudioPreview } from "./audio";
 import { renderWordPreview } from "./word";
 import { genomeCoordinates } from "./genome-coords";
+import { renderGenomeBrowser } from "./genome-browser";
 import { numberSourceLines } from "./source-lines";
 import { isJsonArtifact, renderJsonTable } from "./json-view";
 import { partialNotice, previewDownload } from "./partial";
@@ -443,72 +445,85 @@ export function renderGenomeTrack(container: HTMLElement, a: ArtifactRow, url: s
           ),
         );
       }
-      const grouped = new Map<string, GenomeFeature[]>();
-      parsed.features.forEach((feature) => {
-        const list = grouped.get(feature.chrom) || [];
-        list.push(feature);
-        grouped.set(feature.chrom, list);
-      });
-      const tracks = el("div", "genome-tracks");
-      let budget = 500;
-      parsed.chromosomes.slice(0, 24).forEach((chromosome) => {
-        const row = el("section", "genome-row");
-        const head = el("div", "genome-head");
-        head.appendChild(el("strong", null, chromosome.chrom));
-        head.appendChild(
-          el(
-            "span",
-            null,
-            `${coords.range(chromosome.start, chromosome.end)} · ${chromosome.count}`,
-          ),
-        );
-        row.appendChild(head);
-        const svg = svgElement("svg", {
-          viewBox: "0 0 1000 58",
-          role: "img",
-          "aria-label": `${chromosome.chrom} genome track`,
-        });
-        svg.appendChild(svgElement("line", { x1: 18, y1: 29, x2: 982, y2: 29, class: "genome-axis" }));
-        const span = Math.max(1, chromosome.end - chromosome.start);
-        const features = (grouped.get(chromosome.chrom) || []).slice(0, Math.max(0, budget));
-        budget -= features.length;
-        features.forEach((feature, index) => {
-          const x = 18 + 964 * ((feature.start - chromosome.start) / span);
-          const width = Math.max(2, 964 * ((feature.end - feature.start) / span));
-          const rect = svgElement("rect", {
-            x: x.toFixed(2),
-            y: 9 + (index % 5) * 8,
-            width: Math.min(982 - x, width).toFixed(2),
-            height: 6,
-            rx: 2,
-            class: `genome-feature genome-${String(feature.type || "feature").replace(/[^a-z0-9_-]/gi, "").toLowerCase()}`,
-          });
-          const title = svgElement("title");
-          title.textContent = `${feature.label} · ${feature.chrom}:${coords.interval(feature.start, feature.end)} · ${feature.type}`;
-          rect.appendChild(title);
-          svg.appendChild(rect);
-        });
-        row.appendChild(svg);
-        tracks.appendChild(row);
-      });
-      container.appendChild(tracks);
-      const details = el("details", "genome-descriptors");
-      details.appendChild(el("summary", null, translate("viewer.genome.list")));
-      const header = el("div", "genome-descriptor genome-descriptor-head");
-      header.appendChild(el("span", null, filesT("viewer.genome.col.position", coords.label)));
-      header.appendChild(el("span", null, filesT("viewer.genome.col.type")));
-      header.appendChild(el("span", null, filesT("viewer.genome.col.name")));
-      details.appendChild(header);
-      parsed.features.slice(0, 300).forEach((feature) => {
-        const row = el("div", "genome-descriptor");
-        row.appendChild(el("code", null, `${feature.chrom}:${coords.interval(feature.start, feature.end)}`));
-        row.appendChild(el("span", "genome-type", feature.type));
-        row.appendChild(el("span", "genome-label", feature.label));
-        details.appendChild(row);
-      });
-      container.appendChild(details);
+      // H-97: the genome browser, with this list as the tab beside it and
+      // the fallback when the browser cannot open.
+      renderGenomeBrowser(container, text, parsed, String(a.filename || ""), (pane) =>
+        renderGenomeIntervals(pane, parsed, coords),
+      );
     })
     .catch(readFailure(container, a, url, () => renderGenomeTrack(container, a, url)));
+}
+
+/** The interval tracks and list (the genome viewer before H-97). */
+function renderGenomeIntervals(
+  container: HTMLElement,
+  parsed: GenomeParse,
+  coords: ReturnType<typeof genomeCoordinates>,
+): void {
+  const grouped = new Map<string, GenomeFeature[]>();
+  parsed.features.forEach((feature) => {
+    const list = grouped.get(feature.chrom) || [];
+    list.push(feature);
+    grouped.set(feature.chrom, list);
+  });
+  const tracks = el("div", "genome-tracks");
+  let budget = 500;
+  parsed.chromosomes.slice(0, 24).forEach((chromosome) => {
+    const row = el("section", "genome-row");
+    const head = el("div", "genome-head");
+    head.appendChild(el("strong", null, chromosome.chrom));
+    head.appendChild(
+      el(
+        "span",
+        null,
+        `${coords.range(chromosome.start, chromosome.end)} · ${chromosome.count}`,
+      ),
+    );
+    row.appendChild(head);
+    const svg = svgElement("svg", {
+      viewBox: "0 0 1000 58",
+      role: "img",
+      "aria-label": `${chromosome.chrom} genome track`,
+    });
+    svg.appendChild(svgElement("line", { x1: 18, y1: 29, x2: 982, y2: 29, class: "genome-axis" }));
+    const span = Math.max(1, chromosome.end - chromosome.start);
+    const features = (grouped.get(chromosome.chrom) || []).slice(0, Math.max(0, budget));
+    budget -= features.length;
+    features.forEach((feature, index) => {
+      const x = 18 + 964 * ((feature.start - chromosome.start) / span);
+      const width = Math.max(2, 964 * ((feature.end - feature.start) / span));
+      const rect = svgElement("rect", {
+        x: x.toFixed(2),
+        y: 9 + (index % 5) * 8,
+        width: Math.min(982 - x, width).toFixed(2),
+        height: 6,
+        rx: 2,
+        class: `genome-feature genome-${String(feature.type || "feature").replace(/[^a-z0-9_-]/gi, "").toLowerCase()}`,
+      });
+      const title = svgElement("title");
+      title.textContent = `${feature.label} · ${feature.chrom}:${coords.interval(feature.start, feature.end)} · ${feature.type}`;
+      rect.appendChild(title);
+      svg.appendChild(rect);
+    });
+    row.appendChild(svg);
+    tracks.appendChild(row);
+  });
+  container.appendChild(tracks);
+  const details = el("details", "genome-descriptors");
+  details.appendChild(el("summary", null, translate("viewer.genome.list")));
+  const header = el("div", "genome-descriptor genome-descriptor-head");
+  header.appendChild(el("span", null, filesT("viewer.genome.col.position", coords.label)));
+  header.appendChild(el("span", null, filesT("viewer.genome.col.type")));
+  header.appendChild(el("span", null, filesT("viewer.genome.col.name")));
+  details.appendChild(header);
+  parsed.features.slice(0, 300).forEach((feature) => {
+    const row = el("div", "genome-descriptor");
+    row.appendChild(el("code", null, `${feature.chrom}:${coords.interval(feature.start, feature.end)}`));
+    row.appendChild(el("span", "genome-type", feature.type));
+    row.appendChild(el("span", "genome-label", feature.label));
+    details.appendChild(row);
+  });
+  container.appendChild(details);
 }
 
 function chemistryElementColor(element: string): string {
