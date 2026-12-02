@@ -204,3 +204,20 @@ def test_figure_style_says_what_focal_palette_takes_and_returns():
 
     assert line.startswith("focal_palette(labels, focal, focal_color, other='muted'")
     assert "list" in line and "label order" in line
+
+
+def test_the_prompt_names_the_keys_a_load_really_returns():
+    """A real-model run sliced the result as text (`skill[:3000]`, KeyError):
+    the prompt named the call and not what it returns."""
+    from openai4s.agent.loop import SYSTEM_PROMPT
+    from openai4s.skills_loader.loader import SkillLoader
+
+    (line,) = [
+        line for line in SYSTEM_PROMPT.splitlines() if "host.load_skill(name)" in line
+    ]
+    assert "-> dict" in line
+    loader = SkillLoader()
+    loader.discover()
+    result = _service(loader.skills()["figure-style"]).load("figure-style")
+    for key in ("content", "import", "helpers"):
+        assert f'["{key}"]' in line and key in result

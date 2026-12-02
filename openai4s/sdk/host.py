@@ -1188,8 +1188,9 @@ class _Host:
         """Load a skill's full SKILL.md guidance by name (fuzzy). Surfaces a
         'Loading <skill> skill guidance' step. Returns {name, description,
         content, ...}; a skill with kernel.py helpers also carries `import`,
-        the line that imports them -- they are not imported for you. Read
-        it, then follow it while doing the analysis."""
+        the line that imports them -- they are not imported for you -- and
+        `helpers`, their signatures. Read `content`, then follow it while
+        doing the analysis."""
         return self._call("load_skill", [name])
 
     # --- opencode-parity harness tools -----------------------------------

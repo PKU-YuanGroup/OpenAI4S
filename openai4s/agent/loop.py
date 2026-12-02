@@ -126,7 +126,8 @@ finishing happen in python.
     host.remote_gpu_status() -> dict    # configured SSH GPU hosts + capabilities
     host.register_remote_capability(alias, capability, ...)  # verified remote service
     host.todo_write(todos)              # optional progress tracker card (long tasks only — never your first move)
-    host.env.list/use/create, host.load_skill(name)          # prebuilt envs + recipes
+    host.env.list/use/create            # prebuilt envs
+    host.load_skill(name) -> dict       # a recipe: ["content"] is its text; one with kernel.py helpers also has ["import"] and ["helpers"] (their signatures)
 - `host` is already injected into every python kernel as a global; use it \
 directly. No import is needed (`import host` returns the same object).
 - When this session's project has a local folder, use project_list_dir, \
