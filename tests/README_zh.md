@@ -433,6 +433,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_remote_compute_control_tools.py`](test_remote_compute_control_tools.py) | 远程算力这几个 Tool。提交任务要审批，取消与关闭不用——因为哪怕正在拒绝新工作，清理这条路也必须留着能走。 |
 | [`test_renderer_capability_honesty.py`](test_renderer_capability_honesty.py) | renderer 目录被允许宣称什么。没有实现的能力——`sort`、`filter`、`compare_versions`——必须直接删掉，而不是写进文档；没有解析器的列式二进制文件要明确声明为只能下载，而不是先承诺一张画不出来的表。flag 打开时可以声明 `sort`/`filter`/`profile`/`export`，`parquet` 仅在 optional 引擎确实可导入时才出现。 |
 | [`test_renderer_registry.py`](test_renderer_registry.py) | 三个测试：renderer 的选择是确定性的，重复的 renderer ID 会被拒绝，公开 descriptor 里的版本与溯源始终绑在产出它的那个 renderer 上。 |
+| [`test_h103_text_renderer_config_formats.py`](test_h103_text_renderer_config_formats.py) | H-103：YAML、TOML、INI 以及工作台按文本显示的其他配置与源码格式都选中文本 renderer，查看器头部不再在可见文本上方写“暂无内置预览”；`TEXT_EXT` 里的每个扩展名都有服务端 renderer，有专属查看器的格式保持不变。 |
 | [`test_retrosynthesis_evidence_regressions.py`](test_retrosynthesis_evidence_regressions.py) | 逆合成路线的证据检索。这里每个测试都是为了不让“候选”冒充“已核实”：只有候选来源时，coverage 不能被抬过 30；显式的空记录包装不能摇身变成伪证据；没有真正核实过，verified 就一直是 false。检索里的搜索或抓取失败会被隔离，不能把已经拿回来的来源一起拖没。 |
 | [`test_retrosynthesis_evaluator.py`](test_retrosynthesis_evaluator.py) | 已安装公开及私有数据集的哈希校验、严格映射 fixture 类型，以及可直接运行的 GT 入口。 |
 | [`test_retrosynthesis_generated_programs.py`](test_retrosynthesis_generated_programs.py) | 生成 Scenario CLI 合约：生产化学规范化、唯一映射标识及公开 fixture 兼容性。 |

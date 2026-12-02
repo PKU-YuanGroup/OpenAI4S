@@ -29,6 +29,54 @@ class Renderer:
         return asdict(self)
 
 
+#: H-103: plain-text configuration and source files the workbench already shows
+#: as text (its ``TEXT_EXT``). Without them a ``config.yaml`` fell through to
+#: the download renderer, so the header said "No built-in preview" above the
+#: text the client drew anyway. Formats with a viewer of their own (Markdown,
+#: LaTeX, notebooks, sequences) are not listed here.
+_TEXT_SOURCE_EXTENSIONS: tuple[str, ...] = (
+    ".text",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".env",
+    ".jl",
+    ".js",
+    ".ts",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".bib",
+    ".xml",
+    ".css",
+    ".sql",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".h",
+    ".hpp",
+    ".java",
+    ".go",
+    ".rs",
+    ".rb",
+    ".php",
+    ".nwk",
+    ".nb",
+)
+
+#: The types a tool may stamp on YAML/TOML; Python's ``mimetypes`` has none.
+_TEXT_CONFIG_CONTENT_TYPES: tuple[str, ...] = (
+    "application/yaml",
+    "application/x-yaml",
+    "text/yaml",
+    "text/x-yaml",
+    "application/toml",
+)
+
+
 #: A capability name here is a promise to whoever reads the artifact that the
 #: viewer can do that thing with it.  ``compare_versions`` was declared on five
 #: renderers while no version-comparison UI exists anywhere, so it is removed
@@ -186,8 +234,9 @@ DEFAULT_RENDERERS: tuple[Renderer, ...] = (
         "text",
         "Plain text",
         kinds=("text", "log", "code"),
-        content_types=("text/plain", "application/json"),
-        extensions=(".txt", ".log", ".json", ".jsonl", ".py", ".r"),
+        content_types=("text/plain", "application/json") + _TEXT_CONFIG_CONTENT_TYPES,
+        extensions=(".txt", ".log", ".json", ".jsonl", ".py", ".r")
+        + _TEXT_SOURCE_EXTENSIONS,
         capabilities=("view", "search", "copy"),
     ),
     Renderer(
