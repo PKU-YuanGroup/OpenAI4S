@@ -362,6 +362,21 @@ class KernelGenerationRepository:
             self._connection.commit()
             return int(cursor.rowcount)
 
+    def live_elsewhere(self, *, owner_instance_id: str) -> list[KernelGenerationDTO]:
+        """The rows `abandon_live` would end, read first (R1-RUN-15)."""
+
+        owner_instance_id = _required_text("owner_instance_id", owner_instance_id)
+        placeholders = ",".join("?" for _ in LIVE_STATES)
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM kernel_generations WHERE ended_at IS NULL "
+                f"AND state IN ({placeholders}) "
+                "AND (owner_instance_id IS NULL OR owner_instance_id<>?) "
+                "ORDER BY started_at",
+                (*sorted(LIVE_STATES), owner_instance_id),
+            ).fetchall()
+        return [self._normalize(row) for row in rows]
+
     def get(self, generation_id: str) -> KernelGenerationDTO | None:
         with self._lock:
             row = self._connection.execute(

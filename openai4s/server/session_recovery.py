@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -30,6 +31,8 @@ RESTART_STEP_SUMMARY = {
     "en": "Not finished: the app restarted",
     "zh": "未完成：应用已重启",
 }
+#: R1-RUN-12: the error a recovery attempt the daemon died under ends with.
+RESTART_RECOVERY_ERROR = "the app restarted while this recovery was running"
 
 
 def kernel_idle_ttl(
@@ -112,6 +115,10 @@ class SessionRecoveryService:
         self.reconciled_auto_mode_candidates: list[dict[str, Any]] = []
         # R1-REV-6: how many review/question cards start-up settled.
         self.settled_waits = 0
+        # R1-RUN-12: the recovery attempts start-up ended, one entry each.
+        self.settled_recoveries: list[dict[str, Any]] = []
+        # R1-RUN-15: old workers whose pid still answered, listed, not stopped.
+        self.leftover_workers: list[dict[str, Any]] = []
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -124,6 +131,14 @@ class SessionRecoveryService:
         """Mark only older-daemon live rows abandoned, never recovered."""
 
         now = self.now_ms()
+        try:
+            left_live = list(
+                self.store.live_kernel_generations_elsewhere(
+                    owner_instance_id=self.owner_instance_id
+                )
+            )
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            left_live = []
         generations = self.store.abandon_live_kernel_generations(
             owner_instance_id=self.owner_instance_id,
             reason="daemon_restart",
@@ -183,7 +198,118 @@ class SessionRecoveryService:
             self.settled_waits = self._settle_interrupted_waits()
         except Exception:  # noqa: BLE001 — boot must not fail on this
             self.settled_waits = 0
+        try:
+            self.settled_recoveries = self._settle_recovery_journal(now)
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.settled_recoveries = []
+        try:
+            self.leftover_workers = self._record_leftover_workers(left_live)
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.leftover_workers = []
         return generations
+
+    @staticmethod
+    def _record_leftover_workers(rows: list[Any]) -> list[dict[str, Any]]:
+        """R1-RUN-15: name the old workers that may still run. Stop none.
+
+        A Python worker exits by itself once its manager is gone
+        (kernel/worker.py `_watch_manager`). A single-threaded R worker runs
+        its Cell to the end first, and a Cell may never end. The generation
+        row keeps only a pid and the daemon's own clock, and a pid can be
+        reused, so nothing here proves the process is the old worker:
+        signalling it could stop an unrelated program. A pid that answers is
+        listed here and on stderr (the daemon log the support bundle reads),
+        for the operator to check.
+        """
+
+        if os.name != "posix":  # os.kill(pid, 0) terminates on Windows
+            return []
+        found: list[dict[str, Any]] = []
+        for row in rows:
+            pid = row.get("worker_pid")
+            if type(pid) is not int or pid <= 1:
+                continue
+            try:
+                os.kill(pid, 0)
+            except OSError:  # gone, or another user's: not this daemon's worker
+                continue
+            entry = {
+                "generation_id": row.get("generation_id"),
+                "root_frame_id": row.get("root_frame_id"),
+                "language": row.get("language"),
+                "worker_pid": pid,
+                "stopped": False,
+                "reason": "identity_unproven",
+            }
+            found.append(entry)
+            print(
+                f"[openai4s] a {entry['language']} kernel worker from before the "
+                f"restart may still be running: pid {pid}, session "
+                f"{entry['root_frame_id']}. It was not stopped, because a pid "
+                "alone does not prove it is the same process.",
+                file=sys.stderr,
+                flush=True,
+            )
+        return found
+
+    def _settle_recovery_journal(self, now: int) -> list[dict[str, Any]]:
+        """R1-RUN-12: end the recovery attempts no process is running any more.
+
+        The journal is the only record of a recovery, and only the process
+        that ran it appends to it. An attempt whose newest event is a running
+        phase (replaying, validating, ...) was the dead daemon's: left as it
+        is, the card says it is still running and every recovery action stays
+        disabled for good. It ends with a terminal ``restore: failed`` event
+        whose detail names ``reason: daemon_restart``, so retry and a fresh
+        restart are offered. A workspace revert is left alone: its own
+        barrier setting already reports it as recoverable work.
+
+        R1-RUN-13: an attempt that finished (``active``) published a kernel
+        that went with the old process. It gets ``release: completed``
+        (``reason: daemon_restart``) and reads ``ended``: restore and a
+        fresh restart are offered, and the next Cell starts a fresh kernel.
+        """
+
+        from openai4s.server.recovery_control import RUNNING_STATES, journal_state
+
+        latest = getattr(self.store, "latest_recovery_events", None)
+        if not callable(latest):
+            return []
+        settled: list[dict[str, Any]] = []
+        for row in latest():
+            state = journal_state([row])
+            if row.get("phase") == "revert_workspace":
+                continue
+            if state in RUNNING_STATES:
+                phase, status, settled_as = "restore", "failed", "failed"
+                detail = {"reason": "daemon_restart", "error": RESTART_RECOVERY_ERROR}
+            elif state == "active":
+                phase, status, settled_as = "release", "completed", "ended"
+                detail = {"reason": "daemon_restart"}
+            else:
+                continue
+            self.store.append_recovery_event(
+                recovery_id=str(row["recovery_id"]),
+                root_frame_id=str(row["root_frame_id"]),
+                branch_id=str(row["branch_id"]),
+                source_generation_id=row.get("source_generation_id"),
+                candidate_generation_id=row.get("candidate_generation_id"),
+                phase=phase,
+                status=status,
+                detail=detail,
+                created_at=now,
+            )
+            settled.append(
+                {
+                    "recovery_id": str(row["recovery_id"]),
+                    "root_frame_id": str(row["root_frame_id"]),
+                    "branch_id": str(row["branch_id"]),
+                    "state": state,
+                    "settled_as": settled_as,
+                    "reason": "daemon_restart",
+                }
+            )
+        return settled
 
     def _settle_interrupted_waits(self) -> int:
         """Settle the review and question cards of turns no process runs now.
