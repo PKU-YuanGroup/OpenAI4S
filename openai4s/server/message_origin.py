@@ -59,6 +59,13 @@ HARNESS_KINDS = frozenset(
     }
 )
 
+#: Harness prompts that carry no request at all: a review follow-up and the
+#: workbench's "continue" prompts say what to do next, not what the work is
+#: about, so nothing in them can name a skill the turn needs (H-67).
+NO_REQUEST_KINDS = frozenset(
+    {REVIEW_FOLLOWUP, CONTINUE_AFTER_STOP, CONTINUE_AFTER_RESTART}
+)
+
 #: A harness wrapper around the person's own words: the plan-revision seed
 #: ends with the change requests they typed (``plan_mode_request_text`` cuts
 #: there).

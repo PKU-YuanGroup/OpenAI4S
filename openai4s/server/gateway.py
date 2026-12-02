@@ -11881,9 +11881,11 @@ class SessionRunner:
             # G-123: up to three skills that may fit the request, as one line
             # of model-only context; nothing is loaded. H-67: the suggestion is
             # also a step the page shows, closed with what the turn loaded.
+            # A review follow-up or a "continue" prompt is the harness's own
+            # wording ("correct the report, table or figure"): it suggests none.
             skill_match = SkillMatchStep.begin(
                 self._skills_for(st),
-                title_text,
+                "" if harness_kind in message_origin.NO_REQUEST_KINDS else title_text,
                 session_id=root_frame_id,
                 sink=getattr(st.dispatcher, "on_step", None),
             )
