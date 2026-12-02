@@ -133,8 +133,33 @@
   white-space: nowrap;
   font-style: italic;
 }
-.turn-status .ts-summary:empty {
+.turn-status .ts-summary:empty,
+.turn-status .ts-summary[hidden],
+.turn-status .ts-reason[hidden] {
   display: none;
+}
+/* H-32: the reasoning line is behind this button, closed by default. */
+.turn-status .ts-reason {
+  flex: none;
+  margin: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-400);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.turn-status .ts-reason:hover {
+  color: var(--text-200);
+  background: var(--bg-200);
+}
+.turn-status .ts-reason:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 1px;
 }
 .turn-status .ts-dot {
   flex: none;
