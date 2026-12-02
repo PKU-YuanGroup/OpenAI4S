@@ -14,7 +14,8 @@ memory), the right memory was in the agent's results (``limit`` 10) for 7 of
 20 queries before and is for 20 of 20 now, first each time. The word rules
 were shaped while looking at those queries, so 24 more (``HELDOUT``) were
 written after the change and not used to tune it: 3 of 24 before, 22 of 24
-now (21 first). The two it misses are named in ``KNOWN_MISSES``.
+now (21 first). The two it missed were word forms R1-MEM-20 joins; it now
+finds all 24 (``KNOWN_MISSES`` is empty).
 
 Now a memory matching any query word is a candidate, ranked by the words it
 matches weighted by how rare each is among the memories; a word matches its
@@ -144,9 +145,9 @@ HELDOUT = [
     ("离群值检测", 59),
 ]
 
-# Word forms the matching does not join: "quantification" / "quantify",
-# "normalization" / "normalise". Shrink this when it improves.
-KNOWN_MISSES = {"quantification software", "normalization method"}
+# Word forms the matching did not join until R1-MEM-20 ("quantification" /
+# "quantify", "normalization" / "normalise"); it now misses none.
+KNOWN_MISSES: set[str] = set()
 
 
 def _store(tmp_path):
