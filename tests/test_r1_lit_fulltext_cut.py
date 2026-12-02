@@ -73,9 +73,9 @@ def _run(runtime, arguments):
 
 
 def _summary(table: str) -> str:
-    """The table's summary line ("1 documents: ...")."""
+    """The table's summary line ("1 document: ...")."""
 
-    return next(line for line in table.splitlines() if " documents: " in line)
+    return next(line for line in table.splitlines() if " document: " in line)
 
 
 def test_a_text_cut_at_max_chars_says_so_in_the_row_and_the_text():

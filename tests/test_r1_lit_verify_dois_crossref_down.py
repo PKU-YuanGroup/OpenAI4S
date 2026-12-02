@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 from openai4s.tools.registry import format_tool_result, get_tool
-from tests.literature_recorded import DOI_ORG_HEAD
+from tests.literature_recorded import DOI_ORG_HEAD, not_found
 
 pytestmark = pytest.mark.stubbed_backend
 
@@ -37,6 +37,9 @@ class _Runtime:
                 # Crossref answered and holds none of the DOIs asked about.
                 return {"url": url, "json": {"message": {"items": []}}}
             raise RuntimeError("HTTP Error 503: Service Unavailable")
+        if url.startswith("https://api.datacite.org/dois/"):
+            # R1-LIT-21: DataCite does not hold a Crossref DOI.
+            raise not_found(url)
         raise AssertionError(f"unexpected request {url}")
 
 
@@ -65,4 +68,5 @@ def test_a_doi_crossref_does_not_hold_still_reads_as_another_agencys():
     result, text = _verify(_Runtime(crossref_ok=True))
     row = result["results"][0]
     assert row["registry"] == "other" and "crossref_error" not in row
+    assert "datacite_error" not in row  # DataCite's 404: it does not hold it
     assert "not checked (not a Crossref record)" in text

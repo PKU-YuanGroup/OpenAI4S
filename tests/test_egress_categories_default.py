@@ -52,6 +52,7 @@ def test_the_default_mode_is_ask(default_mode):
         "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
         "https://pubmed.ncbi.nlm.nih.gov/123/",
         "https://api.crossref.org/works",
+        "https://api.datacite.org/dois/10.5281/zenodo.3242074",
         "https://api.openalex.org/works",
         "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
         "https://export.arxiv.org/api/query",

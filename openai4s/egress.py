@@ -92,6 +92,9 @@ EGRESS_GROUPS: list[dict] = [
             # database (ClinVar, Gene, SRA ...), not only PubMed, so it is an
             # NCBI / NIH host and switching that category off stops it.
             "crossref.org",  # CrossRef (+ api.crossref.org)
+            # DataCite (api.datacite.org): verify_dois reads the record of a
+            # DOI Crossref does not hold (R1-LIT-21).
+            "datacite.org",
             "openalex.org",  # OpenAlex (+ api.openalex.org)
             "europepmc.org",
             # Not www.ebi.ac.uk, where Europe PMC's REST API lives

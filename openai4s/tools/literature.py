@@ -12,8 +12,8 @@ from openai4s.tools.taxonomy import resource_key
 def _fixed_host_fetch(runtime: Any) -> Any:
     """The Host's guarded fetch, refusing a fixed host the user switched off.
 
-    These tools choose their own destinations (Crossref, doi.org, Europe
-    PMC, bioRxiv), so they never raise the domain approval card. Under egress
+    These tools choose their own destinations (Crossref, DataCite, doi.org,
+    Europe PMC, bioRxiv), so they never raise the domain approval card. Under egress
     mode ``ask`` a host outside the enabled categories is therefore refused
     here, naming the setting, instead of being reached unasked.
     """
@@ -54,18 +54,42 @@ class VerifyDoisTool(Tool):
     host_method = "verify_dois"
     description = (
         "Check up to 100 DOIs in one call against their registration records "
-        "(Crossref, then doi.org): per DOI whether it is registered, its title, "
+        "(Crossref, then DataCite, then doi.org): per DOI whether it is "
+        "registered, its title, "
         "year, journal and type, and whether it was retracted, corrected or "
-        "has an expression of concern."
+        "has an expression of concern. When you check a reference someone "
+        "cited, put it in `references` as {doi, title, first_author, year} "
+        "instead of in `dois`, so a DOI whose record has another title, first "
+        "author or year is reported as MISMATCH. Rows come back in order: "
+        "`dois` first, then `references`."
     )
     parameters = {
         "properties": {
             "dois": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1, "maxLength": 300},
-                "minItems": 1,
                 "maxItems": 100,
                 "description": "DOIs, bare or as doi.org links.",
+            },
+            # R1-LIT-22: cited references in their own typed array. R1-LIT-17
+            # put them in `dois` through an untyped item node (DOI or
+            # object), which no provider had been sent before.
+            "references": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "doi": {"type": "string", "minLength": 1, "maxLength": 300},
+                        "title": {"type": "string", "maxLength": 1000},
+                        "first_author": {"type": "string", "maxLength": 300},
+                        "year": {"type": "integer", "minimum": 1500, "maximum": 2100},
+                    },
+                    "required": ["doi"],
+                    "additionalProperties": False,
+                },
+                "maxItems": 100,
+                "description": "Cited references to compare with each DOI's "
+                "record: {doi, title, first_author, year}.",
             },
             "timeout": {
                 "type": "number",
@@ -74,13 +98,13 @@ class VerifyDoisTool(Tool):
                 "description": "Seconds per request (default 30).",
             },
         },
-        "required": ["dois"],
+        "required": [],
     }
     needs_network = True
     screen_untrusted_output = True
-    # Fixed destinations (Crossref's REST API and the doi.org resolver), read
-    # only, like `science_search`; every request still passes the egress
-    # allowlist and the SSRF guard in the Host's fetch.
+    # Fixed destinations (Crossref's and DataCite's REST APIs and the doi.org
+    # resolver), read only, like `science_search`; every request still passes
+    # the egress allowlist and the SSRF guard in the Host's fetch.
     requires_approval = False
     output_limit = 30_000
     permission_target_default = "api.crossref.org"
@@ -88,15 +112,34 @@ class VerifyDoisTool(Tool):
     def resource_keys(self, arguments: Any) -> tuple[str, ...]:
         return (
             resource_key("network", "api.crossref.org"),
+            resource_key("network", "api.datacite.org"),
             resource_key("network", "doi.org"),
         )
+
+    def validation_error(self, arguments: Any) -> str | None:
+        error = super().validation_error(arguments)
+        if error is not None or not isinstance(arguments, dict):
+            return error
+        count = len(arguments.get("dois") or []) + len(
+            arguments.get("references") or []
+        )
+        if not count:
+            return "invalid arguments: give at least one DOI in `dois` or `references`"
+        if count > 100:
+            return (
+                f"invalid arguments: at most 100 DOIs and references together; "
+                f"got {count}"
+            )
+        return None
 
     def execute(self, runtime: Any, arguments: dict) -> dict:
         from openai4s.host.literature import verify_dois
 
         try:
+            # `dois` may also hold reference objects when a Cell calls
+            # `host.verify_dois` (the facade sends one mixed list there).
             return verify_dois(
-                arguments.get("dois") or [],
+                [*(arguments.get("dois") or []), *(arguments.get("references") or [])],
                 fetch=_fixed_host_fetch(runtime),
                 timeout=float(arguments.get("timeout") or 30),
             )
@@ -126,8 +169,9 @@ class VerifyDoisTool(Tool):
             and row.get("registered") is True
             and row.get("retraction") == "unknown"
         )
+        count = int(result.get("count") or 0)
         lines = [
-            f"{result.get('count', 0)} DOIs: {result.get('registered', 0)} "
+            f"{count} DOI{'' if count == 1 else 's'}: {result.get('registered', 0)} "
             f"registered, {result.get('not_registered', 0)} not registered, "
             f"{result.get('unverified', 0)} could not be checked; "
             f"{result.get('retracted', 0)} retracted or withdrawn, "
@@ -351,10 +395,12 @@ class WebFetchManyTool(Tool):
         rows = [r for r in result["results"] if isinstance(r, dict)]
         terms = [str(t) for t in result.get("find") or []]
         cut = sum(1 for r in rows if r.get("truncated"))
+        pages = int(result.get("pages") or 0)
         lines = [
-            f"{len(rows)} documents: {result.get('full_text', 0)} full text, "
+            f"{len(rows)} document{'' if len(rows) == 1 else 's'}: "
+            f"{result.get('full_text', 0)} full text, "
             f"{result.get('abstract_only', 0)} abstract only, "
-            f"{result.get('pages', 0)} web pages, {result.get('none', 0)} "
+            f"{pages} web page{'' if pages == 1 else 's'}, {result.get('none', 0)} "
             "with no text"
             + (f"; {cut} text(s) cut (see the text column)." if cut else "."),
             "",

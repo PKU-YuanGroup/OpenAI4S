@@ -8,6 +8,8 @@ capabilities:
     mode: host_only
     domains:
       - api.crossref.org
+      # DataCite: verify_dois reads a DOI Crossref does not hold here.
+      - api.datacite.org
       - api.openalex.org
       - doi.org
       - pubmed.ncbi.nlm.nih.gov
@@ -95,7 +97,7 @@ After the first sweep, take the two or three most relevant hits and walk one ste
 
 ## Retractions and the null result
 
-Sensational papers are findable because they were sensational, and some were later retracted or failed to replicate. Check every DOI you cite in one call: the built-in `verify_dois` tool (`host.verify_dois([...])` in a cell; `lr.verify_dois` delegates to it) reads each registration record and returns, per DOI, whether it is registered, its title, year and journal, and its `retraction` status (retracted, withdrawn, expression of concern, corrected, or none) from Crossref's `updated-by` records, which include the Retraction Watch database. Do not verify DOIs one `web_fetch` at a time, and do not follow doi.org redirects to publisher sites to "check" a DOI: the publisher host is often outside the network allowlist, and a refused redirect says nothing about the DOI. A table of papers carries a **Retraction / correction** column filled from that result (`none`, `retracted 2010`, `corrected 2004`, `expression of concern`, `not checked` for a non-Crossref DOI); the column is data, not process narration. The related trap is the question whose honest answer is "no such paper exists": when someone asks for "the paper showing X" and X fell apart or was never established, the right answer names the claim, says what happened to it, and points to what the actual evidence shows — not the closest-matching citation.
+Sensational papers are findable because they were sensational, and some were later retracted or failed to replicate. Check every DOI you cite in one call: the built-in `verify_dois` tool (`host.verify_dois([...])` in a cell; `lr.verify_dois` delegates to it) reads each registration record and returns, per DOI, whether it is registered, its title, year and journal, and its `retraction` status (retracted, withdrawn, expression of concern, corrected, or none) from Crossref's `updated-by` records, which include the Retraction Watch database. Pass each DOI with the title, first author and year you cite it with, as `{doi, title, first_author, year}` in the tool's `references` (in a cell, in the list given to `host.verify_dois` or `lr.verify_dois`): a registered DOI whose record has another title, first author or year then comes back as MISMATCH, which a bare DOI never shows; `lr.parse_references(text)` reads a pasted reference list into that form. Do not verify DOIs one `web_fetch` at a time, and do not follow doi.org redirects to publisher sites to "check" a DOI: the publisher host is often outside the network allowlist, and a refused redirect says nothing about the DOI. A table of papers carries a **Retraction / correction** column filled from that result (`none`, `retracted 2010`, `corrected 2004`, `expression of concern`, `not checked` for a non-Crossref DOI); the column is data, not process narration. The related trap is the question whose honest answer is "no such paper exists": when someone asks for "the paper showing X" and X fell apart or was never established, the right answer names the claim, says what happened to it, and points to what the actual evidence shows — not the closest-matching citation.
 
 ## Synthesis is comparison, not summary
 
