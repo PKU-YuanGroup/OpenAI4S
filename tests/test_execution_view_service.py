@@ -81,6 +81,7 @@ def test_execution_log_keeps_order_defaults_and_first_seen_kernels():
             "files_read": ["input.csv"],
             "cpu_s": 1.25,
             "peak_rss_kb": 4096,
+            "egress_blocked": 3,
             "created_at": 1_795_000_000_900,
             "started_at": 1_795_000_000_100,
             "finished_at": 1_795_000_000_800,
@@ -132,6 +133,7 @@ def test_execution_log_keeps_order_defaults_and_first_seen_kernels():
         "inlined_script",
         "cpu_seconds",
         "peak_rss_kb",
+        "egress_blocked",
         "title",
         "started_at",
         "finished_at",
@@ -172,6 +174,7 @@ def test_execution_log_keeps_order_defaults_and_first_seen_kernels():
         "inlined_script": None,
         "cpu_seconds": None,
         "peak_rss_kb": None,
+        "egress_blocked": None,
         "title": "Running analysis · cell 2",
         "started_at": None,
         "finished_at": None,
@@ -187,6 +190,8 @@ def test_execution_log_keeps_order_defaults_and_first_seen_kernels():
     assert second["finished_at"] == 1_795_000_000_800
     assert second["cpu_seconds"] == 1.25
     assert second["peak_rss_kb"] == 4096
+    # H-64: the stored count, under the live event's name.
+    assert second["egress_blocked"] == 3
     assert interrupted["status"] == "interrupted"
     assert interrupted["cpu_seconds"] == 0.0
     assert interrupted["peak_rss_kb"] == 0

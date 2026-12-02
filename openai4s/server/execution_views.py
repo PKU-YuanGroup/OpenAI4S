@@ -161,6 +161,10 @@ class ExecutionViewService:
                     "inlined_script": cell.get("inlined_script"),
                     "cpu_seconds": cell.get("cpu_s"),
                     "peak_rss_kb": cell.get("peak_rss_kb"),
+                    # H-64: how many of the Cell's requests the egress proxy
+                    # refused, under the name `notebook_cell_finished` uses, so
+                    # a reopened card draws the live card's line (null: none).
+                    "egress_blocked": cell.get("egress_blocked"),
                     # The conversation's card for this Cell (M-69): its title as
                     # the live card had it, and when it ran, so a reopened turn
                     # puts the card where the live turn showed it. A record with

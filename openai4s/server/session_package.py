@@ -4064,6 +4064,9 @@ class SessionPackageService:
                     if isinstance(path, str) and not _is_secret_path(path)
                 ],
                 generation_id=generation_id,
+                # H-64: the recorded count, kept like the usage above; the
+                # store keeps only a positive integer.
+                egress_blocked=item.get("egress_blocked"),
             )
         return mapping, revision_map
 

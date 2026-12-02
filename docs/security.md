@@ -524,7 +524,8 @@ is refused. The log line -- a `kernel.egress` event in the always-on
 decision, plus the session's `frame_id` and the running Cell's `cell_id` when
 the kernel has them (H-64), never a path, query, header, body or token. A
 Cell whose requests were refused says "N requests blocked by network policy"
-on its chat card while the session is open. At most 64 connections
+on its chat card; the count is kept with the Cell's execution record, so the
+card still says it after the session is reopened. At most 64 connections
 are served at once; an idle
 tunnel closes after five minutes.
 
