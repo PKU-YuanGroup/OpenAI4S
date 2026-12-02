@@ -1192,7 +1192,43 @@ class ModelProfileService:
             # built from this cannot disagree with the next request.  Absent
             # detail here is honest: an undispatchable protocol has no decision.
             "effective_capabilities": self.effective_capabilities(profile),
+            # G-53: the saved profile a turn continues on, once, after this
+            # one declines, returns nothing, or cannot be reached.
+            "fallback_profile_id": str(profile.get("fallback_profile_id") or ""),
         }
+
+    @staticmethod
+    def _fallback_target(
+        profiles: list[dict[str, Any]], profile_id: str, value: Any
+    ) -> str:
+        """A validated ``fallback_profile_id`` ("" clears it)."""
+
+        target = str(value or "").strip()
+        if not target:
+            return ""
+        if target == profile_id or not any(
+            str(item.get("id") or "") == target and not item.get("deleted_at")
+            for item in profiles
+        ):
+            raise ModelProfileError(
+                "fallback_profile_id must name another saved model profile"
+            )
+        return target
+
+    @staticmethod
+    def _picker_tags(provider: str, model: str, base_url: str) -> dict[str, Any]:
+        """G-45: the capability tags the composer's model menu shows.
+
+        Read from the same capability resolution a request uses; an entry the
+        table cannot place gets no tags rather than a guess.
+        """
+        try:
+            from openai4s.llm.capabilities import get_model_capabilities
+
+            caps = get_model_capabilities(provider, model, base_url=base_url or None)
+        except Exception:  # noqa: BLE001 - unknown is "no tags", never a failure
+            return {"vision": False, "reasoning": False}
+        return {"vision": bool(caps.vision), "reasoning": bool(caps.reasoning)}
 
     def models_payload(
         self, default_model_id: str, *, hide_endpoint: bool = False
@@ -1242,6 +1278,13 @@ class ModelProfileService:
                 live,
                 live,
                 " · ".join(part for part in (live_provider, str(live)) if part),
+                # G-45: where the entry comes from, and what the model can do.
+                source="environment",
+                **self._picker_tags(
+                    live_provider,
+                    str(live),
+                    str(self.store.get_setting("llm_base_url") or ""),
+                ),
             )
         elif str(default_model_id or "").strip() in {"", "default", str(live)}:
             default_model_id = str(live_profile["id"])
@@ -1271,6 +1314,10 @@ class ModelProfileService:
                 model=model_id,
                 provider=provider,
                 base_url=base_url,
+                source="profile",
+                **self._picker_tags(
+                    provider, model_id, str(profile.get("base_url") or "")
+                ),
                 # The revision a choice of this entry pins now. A session pinned
                 # to an earlier one of the same profile shows the difference
                 # instead of this entry, so choosing it is a change that re-pins.
@@ -1547,6 +1594,12 @@ class ModelProfileService:
                     )
             if protocol is not None:
                 profile["provider"] = protocol
+            if "fallback_profile_id" in body:
+                # Not a revisioned field: the fallback does not change what
+                # this profile's own requests are.
+                profile["fallback_profile_id"] = self._fallback_target(
+                    profiles, profile_id, body.get("fallback_profile_id")
+                )
             # Credentials are provider-bound.  Keeping a Claude/OpenAI key
             # while changing only the protocol to Ark would make the next
             # activation (and the managed DataPro fallback) send that old key

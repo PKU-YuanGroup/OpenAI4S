@@ -26,7 +26,8 @@ def _clean_egress(monkeypatch):
     # Each test starts from a known state: no runtime grants, egress OFF unless
     # the test opts in via `_allowlist`. egress_mode() reads the env fresh, so
     # monkeypatch.setenv is enough to flip enforcement — no config rebuild.
-    monkeypatch.delenv("OPENAI4S_EGRESS", raising=False)
+    # Pinned rather than unset: the product default became `ask` (G-87).
+    monkeypatch.setenv("OPENAI4S_EGRESS", "off")
     egress.reset_grants()
     yield
     egress.reset_grants()
@@ -37,13 +38,20 @@ def _allowlist(monkeypatch):
 
 
 # --- mode gating ----------------------------------------------------------
-def test_mode_defaults_off_and_parses_aliases(monkeypatch):
-    assert egress.egress_mode() == "off"
+def test_mode_defaults_ask_and_parses_aliases(monkeypatch):
+    # G-87: unset (or blank) is the category allowlist `ask`, not `off`.
+    monkeypatch.delenv("OPENAI4S_EGRESS", raising=False)
+    assert egress.egress_mode() == "ask"
+    monkeypatch.setenv("OPENAI4S_EGRESS", "")
+    assert egress.egress_mode() == "ask"
     for on in ("allowlist", "allow_list", "on", "1", "enforce", "ALLOWLIST"):
         monkeypatch.setenv("OPENAI4S_EGRESS", on)
         assert egress.egress_mode() == "allowlist"
+    for ask in ("ask", "ASK", "categories"):
+        monkeypatch.setenv("OPENAI4S_EGRESS", ask)
+        assert egress.egress_mode() == "ask"
     # any unrecognized value degrades to off (fail-open)
-    for off in ("off", "0", "false", "nonsense", ""):
+    for off in ("off", "0", "false", "nonsense"):
         monkeypatch.setenv("OPENAI4S_EGRESS", off)
         assert egress.egress_mode() == "off"
 

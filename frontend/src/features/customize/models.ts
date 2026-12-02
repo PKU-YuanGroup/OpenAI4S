@@ -259,6 +259,11 @@ export type ComposerModel = {
   model: string;
   /** The profile revision choosing this entry pins now; 0 for the live entry. */
   revision: number;
+  /** G-45: `environment` (the server's configured model) or `profile` (a saved one). */
+  source?: string;
+  /** G-45: capability tags for the composer's model menu. */
+  vision?: boolean;
+  reasoning?: boolean;
 };
 
 /**
@@ -290,6 +295,9 @@ function readComposerModels(payload: Record<string, unknown>): ComposerModel[] {
         description: entryText(row.description),
         model: entryText(row.model),
         revision: Number.isInteger(revision) && revision > 0 ? revision : 0,
+        source: entryText(row.source),
+        vision: row.vision === true,
+        reasoning: row.reasoning === true,
       });
     });
   });

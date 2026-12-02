@@ -318,6 +318,43 @@
     }
   },
   {
+    "description": "Create a new environment for this task from an explicit list of conda-forge packages, in OpenAI4S's data folder, and switch the session's Python kernel to it from the next cell. Use it only when no environment env_list shows has what the task needs; the user approves every one, and the build can take minutes.",
+    "name": "env_create_task",
+    "parameters": {
+      "properties": {
+        "name": {
+          "description": "Short name for the task, e.g. 'ml-regression'; the environment is called task-<name>.",
+          "maxLength": 45,
+          "minLength": 1,
+          "type": "string"
+        },
+        "packages": {
+          "description": "conda-forge package names, optionally with a version ('scikit-learn>=1.5').",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 40,
+          "minItems": 1,
+          "type": "array"
+        },
+        "python": {
+          "description": "Python version, e.g. '3.11' (default 3.11).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "One sentence on why no existing environment will do; shown on the approval card.",
+          "maxLength": 300,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "packages"
+      ]
+    }
+  },
+  {
     "description": "Live web search; uses Ollama when its cloud key is configured, then Doubao Search with an Agent Plan Key, otherwise built-in engines. Returns {title, url, snippet}.",
     "name": "web_search",
     "parameters": {
@@ -790,6 +827,29 @@
     }
   },
   {
+    "description": "Search the user's long-term memory (preferences, facts about their work, project conventions) for a topic, e.g. 'plot style' or 'survival analysis'. Use it at the start of a task whose conventions the user may have stated before, before asking them again. Returns at most 10 short entries from this project and the global tier.",
+    "name": "memory_search",
+    "parameters": {
+      "properties": {
+        "limit": {
+          "description": "At most this many entries (default 10).",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Words to look for; every word must match.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
     "description": "List or search versioned artifacts and their metadata.",
     "name": "list_artifacts",
     "parameters": {
@@ -1136,12 +1196,17 @@
     }
   },
   {
-    "description": "Update one step of the approved plan with observed progress.",
+    "description": "Update one step of the approved plan with observed progress. When a step ends, give its one-line result (the key numbers or finding), shown under the step.",
     "name": "update_plan_step",
     "parameters": {
       "properties": {
         "note": {
           "maxLength": 4000,
+          "type": "string"
+        },
+        "result": {
+          "description": "One line on what the step found or produced, e.g. 'Rejection sets match statsmodels; r = 0.0001/0.4999'.",
+          "maxLength": 300,
           "type": "string"
         },
         "status": {
@@ -1162,6 +1227,81 @@
       "required": [
         "step_id",
         "status"
+      ]
+    }
+  },
+  {
+    "description": "Ask the user up to 4 questions before acting, each with 2-4 options (label, optional description, pros, cons; mark at most one recommended). The user can also answer in their own words or let you decide. Use it only when a design choice would change the conclusion and the request does not settle it; otherwise decide and say so. In plan mode it is the one tool you may call.",
+    "name": "ask_user",
+    "parameters": {
+      "properties": {
+        "questions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "header": {
+                "description": "A two-to-four-word label for the question.",
+                "maxLength": 40,
+                "type": "string"
+              },
+              "id": {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cons": {
+                      "maxLength": 200,
+                      "type": "string"
+                    },
+                    "description": {
+                      "maxLength": 300,
+                      "type": "string"
+                    },
+                    "label": {
+                      "maxLength": 80,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "pros": {
+                      "maxLength": 200,
+                      "type": "string"
+                    },
+                    "recommended": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "label"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 4,
+                "minItems": 2,
+                "type": "array"
+              },
+              "question": {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "question",
+              "options"
+            ],
+            "type": "object"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "questions"
       ]
     }
   },
@@ -1259,7 +1399,7 @@
     }
   },
   {
-    "description": "Delegate one self-contained task to a sub-agent or specialist.",
+    "description": "Delegate one self-contained task to a sub-agent or specialist. Brief it in four parts: context (what is known and done, exact file paths), task (the one thing to do, exact commands), output_format (the fields or files to return, with checks such as row counts) and constraints (what not to do); give it a short distinct title.",
     "name": "delegate_task",
     "parameters": {
       "properties": {
@@ -1270,6 +1410,21 @@
           },
           "maxItems": 100,
           "type": "array"
+        },
+        "constraints": {
+          "description": "What the child must not do (e.g. 'Do not make figures or reports.').",
+          "items": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "context": {
+          "description": "Prior context: what is already known or done, inputs and exact file paths the child should use.",
+          "maxLength": 20000,
+          "type": "string"
         },
         "context_summary": {
           "maxLength": 20000,
@@ -1290,6 +1445,11 @@
           "minLength": 1,
           "type": "string"
         },
+        "output_format": {
+          "description": "What to hand back: fields, files, and the checks that prove it (e.g. row counts).",
+          "maxLength": 20000,
+          "type": "string"
+        },
         "output_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -1306,7 +1466,7 @@
           "type": "object"
         },
         "request": {
-          "description": "Self-contained task with inputs and desired output.",
+          "description": "Self-contained task with inputs and desired output (free text; or use task with the structured fields).",
           "maxLength": 100000,
           "minLength": 1,
           "type": "string"
@@ -1329,6 +1489,18 @@
           "minimum": 1,
           "type": "integer"
         },
+        "task": {
+          "description": "The one task to do now, with exact commands.",
+          "maxLength": 100000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "description": "Short name of this sub-task shown to the user (2-6 words, e.g. 'Positive correlation run'); distinct per child.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
         "unrestricted": {
           "type": "boolean"
         },
@@ -1337,9 +1509,7 @@
           "type": "boolean"
         }
       },
-      "required": [
-        "request"
-      ]
+      "required": []
     }
   },
   {

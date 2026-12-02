@@ -6,16 +6,20 @@ import { refreshCustTab } from "../../features/customize/actions";
 import { asList, asString, customizeProject, hint } from "../../features/customize/host";
 import {
   MEMORY_BLOCKS,
+  filterMemories,
   memScopeIds,
   memScopeLabel,
   memoryAppliedText,
   memoryBlockHint,
   memoryBlockLabel,
+  memoryPageT,
+  memorySourceLabel,
 } from "../../features/customize/memory";
 import { roleT, settingsReadOnly } from "../../features/customize/roles";
 import { useAlive } from "./use-timer-lease";
 import { useOptimisticToggle, useTabRead } from "./hooks";
 import { Empty, Hdr, IconGhost, Pill, Subhead, Toggle } from "./ui";
+import "./memory-tab.css";
 
 /**
  * A scope's name. Its own component: the project list it reads changes far
@@ -45,6 +49,14 @@ export function MemoryTab() {
   const [scope, setScope] = useState(active);
   const [content, setContent] = useState("");
   const [saving, setSaving] = useState(false);
+  // G-125: automatic capture, search, and a clear-all with an in-page confirm.
+  const [auto, setAuto] = useState<Record<string, unknown> | null>(null);
+  const [query, setQuery] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearNote, setClearNote] = useState<string | null>(null);
+  const autoSwitch = useOptimisticToggle(auto ? auto.switch === true : null, (on) =>
+    api("/memory/auto", { method: "PUT", body: JSON.stringify({ enabled: on }) }),
+  );
   const memory = useOptimisticToggle(
     enabled,
     (on) =>
@@ -58,14 +70,16 @@ export function MemoryTab() {
   useTabRead(
     "memory",
     async (current) => {
-      const [m, mem, cat, context] = await Promise.all([
+      const [m, mem, cat, context, autoState] = await Promise.all([
         api("/memory/enabled"),
         api("/memory?project_id=all").catch(() => ({ memories: [] })),
         api("/memory/categories?project_id=all").catch(() => ({ categories: [] })),
         api(`/memory/context?project_id=${encodeURIComponent(active)}`).catch(() => null),
+        api("/memory/auto").catch(() => null),
       ]);
       if (!current()) return;
       setEnabled(!!m.enabled);
+      setAuto(autoState);
       setMemories(asList(mem.memories) as Record<string, unknown>[]);
       setCats(asList(cat.categories) as Record<string, unknown>[]);
       setCtx(context);
@@ -78,7 +92,8 @@ export function MemoryTab() {
   if (err) return <div>{err}</div>;
 
   const groups: Record<string, Record<string, unknown>[]> = {};
-  memories.forEach((x) => {
+  const shown = filterMemories(memories, query);
+  shown.forEach((x) => {
     const b = asString(x.block, "general");
     (groups[b] = groups[b] || []).push(x);
   });
@@ -103,6 +118,23 @@ export function MemoryTab() {
           }}
         />
       </div>
+      {auto ? (
+        <div class="cust-row" data-memory-auto="">
+          <div class="info">
+            <div class="nm">{memoryPageT("memory.auto.name")}</div>
+            <div class="ds">
+              {memoryPageT("memory.auto.desc", Number(auto.daily_cap) || 0)}
+              {auto.server_off ? " " + memoryPageT("memory.auto.serverOff") : ""}
+            </div>
+          </div>
+          <Toggle
+            on={autoSwitch.on && memory.on && !auto.server_off}
+            label={memoryPageT("memory.auto.name")}
+            disabled={!autoSwitch.ready || !memory.on || !!auto.server_off}
+            onClick={autoSwitch.toggle}
+          />
+        </div>
+      ) : null}
       <div class="cust-row">
         <div class="info">
           <div class="nm">{t("cust.memory.addName")}</div>
@@ -206,6 +238,67 @@ export function MemoryTab() {
           </div>
         </div>
       ) : null}
+      {memories.length ? (
+        <div class="cust-row mem-tools">
+          <div class="info">
+            <input
+              class="cust-input"
+              type="search"
+              value={query}
+              placeholder={memoryPageT("memory.search")}
+              aria-label={memoryPageT("memory.search")}
+              onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+            />
+            {query.trim() && !shown.length ? (
+              <div class="ds" role="status">
+                {memoryPageT("memory.searchNone", query.trim())}
+              </div>
+            ) : null}
+            {confirmClear ? (
+              <div class="mem-clear-ask" role="alert">
+                <div class="ds prof-warn">{memoryPageT("memory.clearAsk", memories.length)}</div>
+                <div class="cust-actrow">
+                  <button
+                    type="button"
+                    class="outline-btn small mem-clear-go"
+                    onClick={async () => {
+                      try {
+                        const r = await api("/memory/clear", {
+                          method: "POST",
+                          body: JSON.stringify({ project_id: "all", confirm: true }),
+                        });
+                        setClearNote(memoryPageT("memory.cleared", Number(r.deleted) || 0));
+                        setConfirmClear(false);
+                        refreshCustTab("memory");
+                      } catch (e) {
+                        setClearNote(apiErrorText(e));
+                      }
+                    }}
+                  >
+                    {memoryPageT("memory.clearConfirm")}
+                  </button>
+                  <button type="button" class="outline-btn small" onClick={() => setConfirmClear(false)}>
+                    {memoryPageT("memory.clearCancel")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {clearNote ? <div class="ds">{clearNote}</div> : null}
+          </div>
+          {!readOnly && !confirmClear ? (
+            <button
+              type="button"
+              class="outline-btn small"
+              onClick={() => {
+                setClearNote(null);
+                setConfirmClear(true);
+              }}
+            >
+              {memoryPageT("memory.clear")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {Object.keys(groups)
         .sort()
         .map((b) => (
@@ -219,6 +312,7 @@ export function MemoryTab() {
                     <Pill>
                       <ScopeName pid={asString(x.project_id)} />
                     </Pill>
+                    {memorySourceLabel(x.source) ? <Pill>{memorySourceLabel(x.source)}</Pill> : null}
                     {x.updated_at ? <Pill>{t("cust.memory.edited")}</Pill> : null}
                   </div>
                 </div>

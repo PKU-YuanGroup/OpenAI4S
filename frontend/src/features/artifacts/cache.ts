@@ -143,7 +143,7 @@ export function artifactMetadataCacheKey(a: ArtifactRow | null | undefined): str
     : `artifact-metadata-latest:${JSON.stringify([target.id, target.checksum || "unknown"])}`;
 }
 
-export function artifactMetadataUrl(a: ArtifactRow, surface: "lineage" | "environment"): string {
+export function artifactMetadataUrl(a: ArtifactRow, surface: "lineage" | "environment" | "review" | "reproduction"): string {
   const target = artifactMetadataTarget(a);
   const suffix = target._exactVersion
     ? `?version=${encodeURIComponent(String(target.version_id))}`

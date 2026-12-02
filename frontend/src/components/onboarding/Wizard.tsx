@@ -17,6 +17,7 @@ import {
   mergeReadinessRefresh,
   probeModelProfile,
   saveModelProfile,
+  saveResearchProfile,
   updateModelProfile,
 } from "../../features/onboarding/api";
 import { ot } from "../../features/onboarding/copy";
@@ -38,12 +39,19 @@ import {
   type WizardState,
 } from "../../features/onboarding/machine";
 import type { OnboardingStatus } from "../../features/onboarding/status";
-import { displayProjectName } from "../../features/sessions/copy";
+import {
+  EMPTY_PROFILE,
+  profileT,
+  sameProfile,
+  type ResearchProfile,
+} from "../../features/onboarding/profile";
+import { displayProjectName, projectInstructionsCopy } from "../../features/sessions/copy";
 import { createProject, openProject } from "../../features/sessions/projects";
 import { loadProjects } from "../../features/sessions/load";
 import { projects } from "../../stores/session";
 import { CapabilityBadges } from "./CapabilityBadges";
 import { ReadinessPanel } from "./ReadinessPanel";
+import { ResearchProfileCard } from "./ResearchProfileCard";
 import { SearchSetupCard, type SearchSetupHandle } from "./SearchSetupCard";
 import "./onboarding.css";
 
@@ -108,6 +116,28 @@ export function defaultPath(status: OnboardingStatus): PathChoice | null {
   const choices = status.profiles.length + (env ? 1 : 0);
   if (choices !== 1) return null;
   return env || pathFromProfile(status.profiles[0] as Profile);
+}
+
+/**
+ * G-28: the model the wizard may test by itself, without a click. Only the
+ * choice step 1 would start on anyway (`defaultPath`), and only when it has
+ * a credential to test with: the environment's model (its key is set by
+ * construction), or a saved profile with a key of its own, a keyless local
+ * endpoint, or the environment's key for its provider at the default
+ * endpoint (the server's credential rule). Anything else waits for the user.
+ */
+export function autoTestPath(status: OnboardingStatus): PathChoice | null {
+  const path = defaultPath(status);
+  if (!path) return null;
+  if (!path.profileId) return path;
+  const row = status.profiles.find((p) => asString(p.id) === path.profileId);
+  if (!row) return null;
+  const baseUrl = asString(row.base_url).trim();
+  const keyed =
+    row.has_api_key === true ||
+    !!loopbackModelBase(row.base_url) ||
+    (status.has_api_key && asString(row.provider).trim() === status.provider.trim() && !baseUrl);
+  return keyed ? path : null;
 }
 
 /** The env model is the path: chosen but not saved yet (its profile id is still empty). */
@@ -517,19 +547,23 @@ function PathStep({
   );
 }
 
-function ProjectStep({
+export function ProjectStep({
   busy,
   onOpen,
   onCreate,
 }: {
   busy: boolean;
   onOpen: (id: string) => void;
-  onCreate: (name: string) => void;
+  /** G-31: the optional description and instructions travel with the name. */
+  onCreate: (name: string, description: string, instructions: string) => void;
 }) {
   const [name, setName] = useState("");
   const [selected, setSelected] = useState("");
+  const [description, setDescription] = useState("");
+  const [instructions, setInstructions] = useState("");
   const list = projects.value as Array<{ project_id?: string; id?: string; name?: string }>;
-  const create = (typed: string) => onCreate(typed.trim() || t("palette.action.newProject"));
+  const create = (typed: string) =>
+    onCreate(typed.trim() || t("palette.action.newProject"), description.trim(), instructions.trim());
   return (
     <div class="onb-list">
       {list.length ? (
@@ -573,6 +607,35 @@ function ProjectStep({
         }}
         placeholder={t("projModal.name.placeholder")}
       />
+      {/* G-31: the dashboard's New Project dialog offers these two; the wizard
+          offered only the name. Optional, so they stay folded. */}
+      <details class="onb-more onb-project-more" data-onboarding-project-more="">
+        <summary>{projectInstructionsCopy("optional")}</summary>
+        <label class="skill-lbl" for="onb-project-desc">{t("skill.label.desc")}</label>
+        <textarea
+          id="onb-project-desc"
+          class="cust-input"
+          rows={2}
+          value={description}
+          disabled={busy}
+          onInput={(e) => setDescription((e.currentTarget as HTMLTextAreaElement).value)}
+          placeholder={t("projModal.desc.placeholder")}
+        />
+        <label class="skill-lbl" for="onb-project-instructions">{projectInstructionsCopy("label")}</label>
+        <textarea
+          id="onb-project-instructions"
+          class="cust-input"
+          rows={3}
+          value={instructions}
+          disabled={busy}
+          aria-describedby="onb-project-instructions-note"
+          onInput={(e) => setInstructions((e.currentTarget as HTMLTextAreaElement).value)}
+          placeholder={projectInstructionsCopy("placeholder")}
+        />
+        <div id="onb-project-instructions-note" class="ds onb-field-note">
+          {projectInstructionsCopy("note")}
+        </div>
+      </details>
       <button
         type="button"
         class="solid-btn"
@@ -614,6 +677,11 @@ export function WizardHost() {
   wasReadinessShown.current = readinessShown;
   // ONB-2: the search card's pending choice, which Continue applies.
   const searchPending: SearchSetupHandle = useRef<SearchSetupHandle["current"]>(null);
+  // G-28: the wizard is testing a model it found configured, on its own.
+  // Last, so the hooks above keep their order.
+  const [autoTesting, setAutoTesting] = useState(false);
+  // G-30: the optional "about your work" answers, saved with the project.
+  const [answers, setAnswers] = useState<ResearchProfile | null>(null);
 
   useEffect(() => {
     alive.current = true;
@@ -624,6 +692,8 @@ export function WizardHost() {
 
   const load = async () => {
     setBusy(true);
+    let detected: PathChoice | null = null;
+    let snapshot: OnboardingStatus | null = null;
     try {
       const next = await fetchOnboarding();
       if (!alive.current) return;
@@ -648,6 +718,10 @@ export function WizardHost() {
         // hidden until the single radio was clicked.
         const preset = defaultPath(next);
         if (preset) dispatch({ type: "choosePath", path: preset });
+        if (next.can_configure && !next.complete) {
+          detected = autoTestPath(next);
+          snapshot = next;
+        }
       }
     } catch (error) {
       if (!alive.current) return;
@@ -659,6 +733,52 @@ export function WizardHost() {
       });
     } finally {
       if (alive.current) setBusy(false);
+    }
+    // After `busy` is released: the probe must leave Skip usable.
+    if (detected && snapshot && alive.current) await autoAdvance(detected, snapshot);
+  };
+
+  /**
+   * G-28: a model is already configured (the environment's, or the one saved
+   * profile that has a key). Instead of asking for Continue, Test and Continue
+   * again, the wizard saves/activates it as Continue would, tests the
+   * connection itself, and moves on only when the endpoint answered. A failed
+   * probe stays on the Test step with its error and no tick; Skip, Back and
+   * the step rail retire a probe still waiting, so its answer moves nothing.
+   */
+  const autoAdvance = async (path: PathChoice, snapshot: OnboardingStatus) => {
+    setAutoTesting(true);
+    try {
+      let id = path.profileId;
+      setBusy(true);
+      try {
+        if (!id) {
+          id = await saveProfile(path, "", snapshot);
+          if (!alive.current || !id) return;
+          dispatch({ type: "choosePath", path: { ...path, profileId: id }, saved: true });
+          const refreshed = await fetchOnboarding();
+          if (!alive.current) return;
+          setStatus(refreshed);
+        } else {
+          if (snapshot.active_id !== id) {
+            const refreshed = await activateExistingModelProfile(id);
+            void loadModels();
+            if (!alive.current) return;
+            setStatus(refreshed);
+          }
+          dispatch({ type: "choosePath", path, saved: true });
+        }
+      } catch (error) {
+        if (alive.current) fail(error);
+        return;
+      } finally {
+        if (alive.current) setBusy(false);
+      }
+      if (!alive.current) return;
+      dispatch({ type: "next" });
+      if (await runProbe(id)) dispatch({ type: "next" });
+    } finally {
+      if (alive.current) setAutoTesting(false);
     }
   };
 
@@ -760,7 +880,13 @@ export function WizardHost() {
   };
 
   /** Save (or update) the profile for `path`, activate it, and return its id. */
-  const saveProfile = async (path: PathChoice, apiKey: string): Promise<string> => {
+  const saveProfile = async (
+    path: PathChoice,
+    apiKey: string,
+    // The status this save is decided against; the first load's is not in
+    // `status` yet when it saves (G-28).
+    snapshot: OnboardingStatus | null = status,
+  ): Promise<string> => {
     const body: Record<string, unknown> = {
       name: path.name.trim(),
       provider: path.provider,
@@ -769,7 +895,7 @@ export function WizardHost() {
     };
     if (apiKey.trim()) body.api_key = apiKey.trim();
     let id = "";
-    const known = savedProfiles.current[path.kind] || sameProfileId(status, body);
+    const known = savedProfiles.current[path.kind] || sameProfileId(snapshot, body);
     if (known) {
       try {
         await updateModelProfile(known, body);
@@ -785,7 +911,7 @@ export function WizardHost() {
       // Saved, not yet activated or tested: from here a reload would read the
       // install as `complete` and hide the remaining steps. Only a daemon that
       // can tell "finished" from "configured" gets a marker to resume from.
-      if (status?.completed_explicitly === false) writeResumeMarker(id);
+      if (snapshot?.completed_explicitly === false) writeResumeMarker(id);
       await activateModelProfile(id);
     }
     // The composer's `#model-select` lists saved profiles and marks the active one.
@@ -870,13 +996,22 @@ export function WizardHost() {
       dispatch({ type: "fail", message: ot("onboarding.test.needProfile"), requestId: "" });
       return;
     }
+    await runProbe(id);
+  };
+
+  /**
+   * Probe `id` and file the answer under the selected path. True only when the
+   * endpoint answered and this probe is still the wizard's current one: Skip,
+   * Back, the rail and a new Test retire it.
+   */
+  const runProbe = async (id: string): Promise<boolean> => {
     const run = (probeRun.current += 1);
     const current = () => alive.current && probeRun.current === run;
     dispatch({ type: "startTest" });
     setTesting(true);
     try {
       const result = await probeModelProfile(id);
-      if (!current()) return;
+      if (!current()) return false;
       const detail = publicText(result.detail, 240);
       dispatch({
         type: "testResult",
@@ -892,8 +1027,9 @@ export function WizardHost() {
           requestId: asString(result.request_id),
         });
       }
+      return result.reachable === true;
     } catch (error) {
-      if (!current()) return;
+      if (!current()) return false;
       const next = wizardErrorFromUnknown(error);
       dispatch({ type: "fail", message: next.message, requestId: next.requestId });
       dispatch({
@@ -903,6 +1039,7 @@ export function WizardHost() {
         reachable: false,
         profileId: id,
       });
+      return false;
     } finally {
       if (current()) setTesting(false);
     }
@@ -961,8 +1098,34 @@ export function WizardHost() {
     dispatch({ type: "next" });
   };
 
+  /**
+   * G-30: save the answers when they differ from what the server holds. A
+   * refusal is said and keeps the wizard here, before any project is made:
+   * the user can retry, or set the answers back to "Not saying".
+   */
+  const saveAnswers = async (): Promise<boolean> => {
+    const saved = status?.research_profile || EMPTY_PROFILE;
+    if (!answers || sameProfile(answers, saved)) return true;
+    try {
+      const stored = await saveResearchProfile(answers);
+      if (alive.current) setStatus((prev) => (prev ? { ...prev, research_profile: stored } : prev));
+      return true;
+    } catch (error) {
+      if (!alive.current) return false;
+      const failure = wizardErrorFromUnknown(error);
+      dispatch({
+        type: "fail",
+        message: profileT("profile.saveFailed", failure.message),
+        requestId: failure.requestId,
+      });
+      setBusy(false);
+      return false;
+    }
+  };
+
   const onOpenProject = async (id: string) => {
     setBusy(true);
+    if (!(await saveAnswers())) return;
     try {
       await openProject(id);
       dispatch({ type: "markProjectOpened" });
@@ -973,14 +1136,15 @@ export function WizardHost() {
     }
   };
 
-  const onCreateProject = async (name: string) => {
+  const onCreateProject = async (name: string, description = "", instructions = "") => {
     if (!name) {
       dispatch({ type: "fail", message: ot("onboarding.project.needName"), requestId: "" });
       return;
     }
     setBusy(true);
+    if (!(await saveAnswers())) return;
     try {
-      await createProject(name, "", "");
+      await createProject(name, description, instructions);
       dispatch({ type: "markProjectOpened" });
       await onFinish();
     } catch (error) {
@@ -1081,6 +1245,11 @@ export function WizardHost() {
                 {state.providerRequests === 0 ? (
                   <div class="ds">{ot("onboarding.test.idle")}</div>
                 ) : null}
+                {autoTesting && testing ? (
+                  <div class="ds" role="status" data-onboarding-auto-test="">
+                    {ot("onboarding.test.auto", state.path?.name || state.path?.model || "")}
+                  </div>
+                ) : null}
                 {state.testClicked && !testing && state.receipt?.reachable === true ? (
                   <div class="onb-ok" role="status" data-onboarding-test-ok="">
                     {ot("onboarding.test.ok")}
@@ -1112,10 +1281,19 @@ export function WizardHost() {
               </>
             ) : null}
             {state.step === "project" ? (
+              <ResearchProfileCard
+                value={answers || status?.research_profile || EMPTY_PROFILE}
+                disabled={busy}
+                onChange={setAnswers}
+              />
+            ) : null}
+            {state.step === "project" ? (
               <ProjectStep
                 busy={busy}
                 onOpen={(id) => void onOpenProject(id)}
-                onCreate={(name) => void onCreateProject(name)}
+                onCreate={(name, description, instructions) =>
+                  void onCreateProject(name, description, instructions)
+                }
               />
             ) : null}
           </>

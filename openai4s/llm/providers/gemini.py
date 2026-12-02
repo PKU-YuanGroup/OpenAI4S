@@ -6,6 +6,7 @@ from typing import Any
 
 from ..messages import _gemini_contents
 from ..models import LLMError
+from ..reasoning import apply_gemini
 from ..tooling import _apply_gemini_tools, _assistant_message, _normalized_tool_call
 
 
@@ -23,7 +24,12 @@ def _chat_gemini(
     tool_choice=None,
     parallel_tool_calls=None,
     post_json,
+    on_reasoning=None,
 ) -> dict:
+    # ``on_reasoning`` (G-59) is accepted and unused: this adapter is a
+    # blocking ``generateContent`` call, so there is no stream to summarize
+    # while the model thinks, and non-streaming calls are left unchanged.
+    del on_reasoning
     url = f"{base.rstrip('/')}/v1beta/models/{model}:generateContent"
     system_txt, contents = _gemini_contents(messages, model=model)
     payload: dict[str, Any] = {
@@ -38,6 +44,8 @@ def _chat_gemini(
     if stop:
         payload["generationConfig"]["stopSequences"] = stop
     _apply_gemini_tools(payload, tools or [], tool_choice, parallel_tool_calls)
+    # G-44: the thinking level or budget the session chose.
+    apply_gemini(payload, cfg, model)
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": cfg.api_key,

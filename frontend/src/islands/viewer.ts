@@ -22,7 +22,9 @@ import { scienceSourceStatus } from "../features/artifacts/science-results";
 import { publicText } from "../features/scrub/scrub";
 import { answerVersionNote, viewerVersionState } from "../features/artifacts/state";
 import type { ArtifactRow } from "../features/artifacts/types";
+import { appendVectorTwinLink, vectorTwinLink, type VectorTwin } from "../features/artifacts/vector-twin";
 import { closeTab, openViewer } from "../features/artifacts/ui";
+import { locateInConversation } from "../features/artifacts/locate";
 import { detachArtifactEditor, renderArtifactEditor } from "../features/artifacts/editor-view";
 import {
   decorateViewerWithProvenance,
@@ -37,6 +39,7 @@ import { ago } from "../features/sessions/dom";
 import { $, el, ghostIconBtn, icon } from "./dom";
 import { callWindow, translate } from "./host";
 import { molTeardown } from "./mol";
+import { cloudT, exportToCloud } from "../features/cloud/export";
 
 type DiffPanel = HTMLElement & { _diffRequest?: number };
 
@@ -49,6 +52,8 @@ type VersionRow = {
   /** P1-2: false when the exact read cannot serve this version; absent on older servers. */
   snapshot_available?: boolean;
   retrieval_source?: Record<string, unknown>;
+  /** G-101: an auto-captured figure's PDF twin; absent on older servers. */
+  vector_twin?: VectorTwin;
 };
 
 const RETRIEVAL_FIELD_ORDER = [
@@ -345,6 +350,8 @@ function artifactMenu(anchor: Element, a: ArtifactRow): void {
   const items: MenuItem[] = [
     { label: translate("menu.versionHistory"), icon: "clock", onClick: () => void showVersions(a) },
     { label: translate("menu.provenance"), icon: "provenance", onClick: () => callWindow("showProvenance", a) },
+    // G-110: back to the step that produced this version (or the answer that links it).
+    { label: filesT("artifact.locate"), icon: "message-square", onClick: () => void locateInConversation(a) },
     { sep: true },
     {
       label: starred ? translate("menu.unstar") : translate("menu.star"),
@@ -367,6 +374,8 @@ function artifactMenu(anchor: Element, a: ArtifactRow): void {
     },
     { label: translate("folder.menu.rename"), icon: "pencil", onClick: () => void renameArtifact(a) },
     { label: translate("menu.exportMetadata"), icon: "file-text", onClick: () => void exportMetadata(a) },
+    // G-84: this exact version to the S3-compatible bucket set up in Settings → Storage.
+    { label: cloudT("cloud.export"), icon: "cloud-upload", onClick: () => void exportToCloud(a, hint) },
     { sep: true },
     { label: translate("common.delete"), icon: "trash-2", danger: true, onClick: () => void deleteArtifact(a) },
   ];
@@ -473,6 +482,8 @@ export async function showVersions(a: ArtifactRow): Promise<void> {
         view.target = "_blank";
         acts.appendChild(view);
       }
+      const pdf = vectorTwinLink(v.version_id, v.vector_twin, a.filename);
+      if (pdf) acts.appendChild(pdf);
       // Version diffs are served only by the Stage 9 workbench routes; with
       // the flag off every comparison answered 403 "artifact workbench is
       // disabled", so the button is not offered at all (ART-3).
@@ -641,6 +652,7 @@ function paintViewer(): void {
   acts.appendChild(maxBtn);
   acts.appendChild(dl);
   acts.appendChild(closeBtn);
+  void appendVectorTwinLink(acts, a, closeBtn);
   head.appendChild(acts);
   v.appendChild(head);
   if (provMode.value) {

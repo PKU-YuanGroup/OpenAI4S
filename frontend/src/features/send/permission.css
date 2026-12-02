@@ -1,0 +1,24 @@
+/* Permission gate cards: feature-local additions to the `.perm-*` rules in style.css. */
+
+/* G-91: each remember scope carries one line on how long it lasts and what it covers */
+.perm-scope.perm-scope-described{display:flex;flex-wrap:wrap;gap:8px}
+.perm-opt{display:flex;flex:1 1 140px;flex-direction:column;gap:2px;min-width:0}
+.perm-opt>.perm-seg{align-self:flex-start}
+.perm-seg-desc{padding:0 12px;font-size:12px;line-height:1.4;color:var(--text-300);overflow-wrap:anywhere}
+.perm-seg-desc:empty{display:none}
+/* the rule a widened scope saves */
+.perm-preview{margin-top:10px;font-size:12.5px;line-height:1.45;color:var(--text-200);overflow-wrap:anywhere}
+.perm-preview:empty{display:none}
+.perm-card.resolved .perm-preview{display:none}
+/* G-92: interpreter path, working directory and sandbox backend, collapsed */
+.perm-more{margin:-4px 0 10px}
+.perm-more>.perm-more-sum{cursor:pointer;font-size:12.5px;color:var(--text-300)}
+.perm-more>.perm-more-sum:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.perm-more>.perm-ctx{margin:4px 0 0;font-size:12.5px;color:var(--text-300)}
+.perm-card.resolved .perm-more{display:none}
+/* G-93: the first card of a session points at Auto Mode (opens its setting, never enables it) */
+.perm-automode{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:12px;font-size:12.5px;line-height:1.45;color:var(--text-300)}
+.perm-automode-btn{padding:2px 10px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text-200);font-size:12.5px}
+.perm-automode-btn:hover{color:var(--text-000)}
+.perm-automode-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.perm-card.resolved .perm-automode{display:none}

@@ -50,6 +50,31 @@ export const answerVersionNote = signal<{ artifactId: string; versionId: string;
 /** The session whose last `/frames/{id}/artifacts` read failed. Failed is not empty. */
 export const artifactsReadError = signal<{ frameId: string; generation: number } | null>(null);
 
+/** G-112: how the Files panel lays its files out. */
+export type FilesView = "grid" | "list";
+const FILES_VIEW_KEY = "openai4s.files.view";
+
+function storedFilesView(): FilesView {
+  try {
+    const stored = (globalThis as { localStorage?: Storage }).localStorage?.getItem(FILES_VIEW_KEY);
+    return stored === "list" ? "list" : "grid";
+  } catch {
+    return "grid";
+  }
+}
+
+/** The reader's grid/list choice; remembered in this browser when storage allows. */
+export const filesView = signal<FilesView>(storedFilesView());
+
+export function setFilesView(view: FilesView): void {
+  filesView.value = view === "list" ? "list" : "grid";
+  try {
+    (globalThis as { localStorage?: Storage }).localStorage?.setItem(FILES_VIEW_KEY, filesView.value);
+  } catch {
+    /* A private window or blocked storage: the choice lasts for this page. */
+  }
+}
+
 export function resetFilesIndexState(): void {
   filesQuery.value = "";
   filesContentType.value = "";

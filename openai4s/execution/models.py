@@ -33,6 +33,9 @@ class CaptureResult:
     # outward projections drop them (``ArtifactManager.public_capture_record``).
     artifacts: list[dict] = field(default_factory=list)
     files_read: list[str] = field(default_factory=list)
+    # G-99: the after-cell geometry check of each figure the Cell left open
+    # (``server/artifacts.py``), already bounded; empty without matplotlib.
+    figure_checks: list[dict] = field(default_factory=list)
 
 
 @dataclass

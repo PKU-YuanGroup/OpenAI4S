@@ -3382,6 +3382,9 @@ class Store:
     def cell_count(self, root_frame_id: str) -> int:
         return self._frames.cell_count(root_frame_id)
 
+    def kernel_cell_summary(self, root_frame_id: str, generation_id: str) -> dict:
+        return self._frames.kernel_cell_summary(root_frame_id, generation_id)
+
     def latest_state_revision(self, root_frame_id: str) -> int:
         return self._frames.latest_state_revision(root_frame_id)
 
@@ -5021,7 +5024,12 @@ class Store:
         )
 
     def set_plan_step_status(
-        self, plan_id: str, step_id: str, status: str, note: str | None = None
+        self,
+        plan_id: str,
+        step_id: str,
+        status: str,
+        note: str | None = None,
+        result: str | None = None,
     ) -> dict | None:
         """Merge one step's status into the plan's ``step_status`` JSON.
 
@@ -5034,7 +5042,9 @@ class Store:
         different function. A caller that believed it would read `steps[i]
         ["status"]`, find nothing, and conclude no step had progressed.
         """
-        return self._plans.set_step_status(plan_id, step_id, status, note)
+        return self._plans.set_step_status(
+            plan_id, step_id, status, note, result=result
+        )
 
     def delete_plans_for_frame(self, frame_id: str) -> None:
         self._plans.delete_for_frame(frame_id)
@@ -5060,13 +5070,29 @@ class Store:
 
     # --- memories --------------------------------------------------------
     def add_memory(
-        self, *, content: str, block: str = "general", project_id: str = "default"
+        self,
+        *,
+        content: str,
+        block: str = "general",
+        project_id: str = "default",
+        source: str = "user",
     ) -> dict:
         return self._memories.add(
             content=content,
             block=block,
             project_id=project_id,
+            source=source,
         )
+
+    def search_memories(
+        self, project_id: str | None, query: str, *, limit: int = 20
+    ) -> list[dict]:
+        """G-125 / G-126: a scope's effective memories matching ``query``."""
+        return self._memories.search(project_id, query, limit=limit)
+
+    def clear_memories(self, project_id: str | None) -> int:
+        """G-125: delete every memory in a scope; the number deleted."""
+        return self._memories.clear(project_id)
 
     def update_memory(
         self,

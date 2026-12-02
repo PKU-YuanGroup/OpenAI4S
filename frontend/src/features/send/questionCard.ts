@@ -1,0 +1,383 @@
+/**
+ * G-61: the card the agent's questions are answered on.
+ *
+ * `ask_user` pauses its turn like an approval and sends `question_request`
+ * (up to four questions, two to four options each). The card pages through
+ * them one at a time: each option a radio button with its description, pros,
+ * cons and a "Recommended" badge, a free-text answer, and "Let the agent
+ * decide"; Back, Skip (leave this one to the agent) and Next / Send answers.
+ * Sending POSTs `/frames/{id}/questions/{question_id}`; `question_resolved`
+ * settles every open copy. The answers then live on the step card the call
+ * left (`question` kind, collapsed), and while the session's plan is a draft
+ * "Change answers" reopens this card on them (PUT on the step).
+ *
+ * Plain buttons and a textarea throughout, so every control is reachable by
+ * keyboard; nothing in the card is wider than the conversation column.
+ */
+
+import "./question.css";
+import { LANG } from "../../i18n/runtime";
+import { currentId } from "../../stores/session";
+import { planStatus } from "../../stores/stream";
+import { el } from "../messages/dom";
+import { down } from "../messages/scroll";
+import { ensure, placeInLiveStream } from "../messages/stream";
+import { api, apiErrorText } from "../sessions/api";
+import { hint } from "../sessions/chrome";
+import { publicText } from "../scrub/scrub";
+
+export type QuestionOption = {
+  label: string;
+  description?: string;
+  pros?: string;
+  cons?: string;
+  recommended?: boolean;
+};
+
+export type Question = { id: string; header?: string; question: string; options: QuestionOption[] };
+
+export type Answer = {
+  id: string;
+  question?: string;
+  choice?: string | null;
+  text?: string | null;
+  decided_by?: string;
+};
+
+const COPY = {
+  en: {
+    title: "The agent has a question before it continues",
+    page: "Question {0} of {1}",
+    recommended: "Recommended",
+    pros: "Pros",
+    cons: "Cons",
+    own: "Or answer in your own words",
+    agent: "Let the agent decide",
+    back: "Back",
+    skip: "Skip",
+    next: "Next",
+    send: "Send answers",
+    sending: "Sending…",
+    sent: "Answers sent",
+    settled: "This question was settled",
+    failed: "The answers were not sent: {0}",
+    youChose: "You chose: {0}",
+    youSaid: "You said: {0}",
+    leftToAgent: "Left to the agent",
+    change: "Change answers",
+    saved: "Answers changed: the plan will use them when you approve it",
+    review: "Review your answers",
+  },
+  zh: {
+    title: "智能体在继续之前有问题想问你",
+    page: "第 {0} 题，共 {1} 题",
+    recommended: "推荐",
+    pros: "优点",
+    cons: "缺点",
+    own: "或者用你自己的话回答",
+    agent: "让智能体决定",
+    back: "上一题",
+    skip: "跳过",
+    next: "下一题",
+    send: "提交回答",
+    sending: "正在提交…",
+    sent: "已提交回答",
+    settled: "这个问题已经结束",
+    failed: "回答未能提交：{0}",
+    youChose: "你选择了：{0}",
+    youSaid: "你说：{0}",
+    leftToAgent: "交给智能体决定",
+    change: "修改回答",
+    saved: "回答已修改：批准计划时会按新的回答执行",
+    review: "检查你的回答",
+  },
+} as const;
+
+type CopyKey = keyof (typeof COPY)["en"];
+
+export function questionCopy(key: CopyKey, ...args: Array<string | number>): string {
+  let text: string = COPY[LANG === "en" ? "en" : "zh"][key];
+  args.forEach((value, index) => {
+    text = text.split("{" + index + "}").join(String(value));
+  });
+  return text;
+}
+
+function rec(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** The questions an event or a stored step carries, defensively typed. */
+export function readQuestions(value: unknown): Question[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(rec)
+    .filter((q) => typeof q.id === "string" && typeof q.question === "string" && Array.isArray(q.options))
+    .map((q) => ({
+      id: String(q.id),
+      header: typeof q.header === "string" ? q.header : "",
+      question: String(q.question),
+      options: (q.options as unknown[]).map(rec).map((o) => ({
+        label: String(o.label || ""),
+        description: typeof o.description === "string" ? o.description : undefined,
+        pros: typeof o.pros === "string" ? o.pros : undefined,
+        cons: typeof o.cons === "string" ? o.cons : undefined,
+        recommended: o.recommended === true,
+      })),
+    }));
+}
+
+/** One answer in words: the choice, the user's own text, or "left to the agent". */
+export function answerWords(answer: Answer | undefined): string {
+  if (!answer || answer.decided_by !== "user") return questionCopy("leftToAgent");
+  const choice = answer.choice ? String(answer.choice) : "";
+  const text = answer.text ? String(answer.text) : "";
+  if (choice && text) return questionCopy("youChose", choice) + " — " + text;
+  if (choice) return questionCopy("youChose", choice);
+  return questionCopy("youSaid", text);
+}
+
+/** A card's state: which page, and what each question has so far. */
+type Draft = { page: number; picks: Record<string, { choice: string | null; text: string; agent: boolean }> };
+
+function emptyDraft(questions: Question[], prior: Answer[] = []): Draft {
+  const picks: Draft["picks"] = {};
+  for (const q of questions) {
+    const before = prior.find((a) => a.id === q.id);
+    picks[q.id] = {
+      choice: before && before.decided_by === "user" && before.choice ? String(before.choice) : null,
+      text: before && before.decided_by === "user" && before.text ? String(before.text) : "",
+      agent: !!before && before.decided_by !== "user",
+    };
+  }
+  return { page: 0, picks };
+}
+
+/** The body a card posts: one entry per question, as the user left it. */
+export function draftAnswers(questions: Question[], draft: Draft): Array<{ id: string; choice?: string; text?: string }> {
+  return questions.map((q) => {
+    const pick = draft.picks[q.id] || { choice: null, text: "", agent: true };
+    if (pick.agent) return { id: q.id };
+    const out: { id: string; choice?: string; text?: string } = { id: q.id };
+    if (pick.choice) out.choice = pick.choice;
+    if (pick.text.trim()) out.text = pick.text.trim();
+    return out;
+  });
+}
+
+type Submit = (answers: ReturnType<typeof draftAnswers>) => Promise<void>;
+
+/**
+ * The paging form for `questions`. `submit` sends the answers; the card turns
+ * into a one-line receipt when it resolves.
+ */
+export function questionForm(questions: Question[], submit: Submit, prior: Answer[] = []): HTMLElement {
+  const card = el("div", "q-card");
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-label", questionCopy("title"));
+  const draft = emptyDraft(questions, prior);
+  // A repaint rebuilds the controls; keyboard focus returns to the one used.
+  let focusKey = "";
+  const focusables: Record<string, HTMLElement> = {};
+  const paint = (): void => {
+    card.innerHTML = "";
+    for (const key of Object.keys(focusables)) delete focusables[key];
+    const q = questions[draft.page];
+    if (!q) return;
+    const pick = draft.picks[q.id]!;
+    const head = el("div", "q-head");
+    head.appendChild(el("div", "q-eyebrow", questionCopy("title")));
+    if (questions.length > 1) head.appendChild(el("div", "q-page", questionCopy("page", draft.page + 1, questions.length)));
+    card.appendChild(head);
+    if (q.header) card.appendChild(el("div", "q-header", publicText(q.header, 40)));
+    card.appendChild(el("div", "q-text", publicText(q.question, 500)));
+    const group = el("div", "q-options");
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", publicText(q.question, 200));
+    q.options.forEach((option, index) => {
+      const selected = !pick.agent && pick.choice === option.label;
+      const btn = el("button", "q-option" + (selected ? " selected" : ""));
+      focusables["opt-" + index] = btn;
+      btn.setAttribute("type", "button");
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", selected ? "true" : "false");
+      const top = el("div", "q-option-top");
+      top.appendChild(el("span", "q-option-label", publicText(option.label, 80)));
+      if (option.recommended) top.appendChild(el("span", "q-badge", questionCopy("recommended")));
+      btn.appendChild(top);
+      if (option.description) btn.appendChild(el("div", "q-option-d", publicText(option.description, 300)));
+      if (option.pros) btn.appendChild(el("div", "q-option-pc pro", questionCopy("pros") + ": " + publicText(option.pros, 200)));
+      if (option.cons) btn.appendChild(el("div", "q-option-pc con", questionCopy("cons") + ": " + publicText(option.cons, 200)));
+      btn.onclick = () => {
+        pick.choice = pick.choice === option.label && !pick.agent ? null : option.label;
+        pick.agent = false;
+        focusKey = "opt-" + index;
+        paint();
+      };
+      group.appendChild(btn);
+    });
+    const agent = el("button", "q-option q-agent" + (pick.agent ? " selected" : ""));
+    agent.setAttribute("type", "button");
+    agent.setAttribute("role", "radio");
+    agent.setAttribute("aria-checked", pick.agent ? "true" : "false");
+    agent.appendChild(el("span", "q-option-label", questionCopy("agent")));
+    focusables.agent = agent;
+    agent.onclick = () => {
+      pick.agent = !pick.agent;
+      if (pick.agent) {
+        pick.choice = null;
+        pick.text = "";
+      }
+      focusKey = "agent";
+      paint();
+    };
+    group.appendChild(agent);
+    card.appendChild(group);
+    const own = el("textarea", "q-own") as HTMLTextAreaElement;
+    own.setAttribute("aria-label", questionCopy("own"));
+    own.placeholder = questionCopy("own");
+    own.rows = 2;
+    own.value = pick.text;
+    own.oninput = () => {
+      pick.text = own.value;
+      if (own.value.trim()) pick.agent = false;
+    };
+    card.appendChild(own);
+    const nav = el("div", "q-nav");
+    if (draft.page > 0) {
+      const back = el("button", "outline-btn small", questionCopy("back"));
+      back.setAttribute("type", "button");
+      back.onclick = () => {
+        draft.page -= 1;
+        focusKey = "go";
+        paint();
+      };
+      nav.appendChild(back);
+    }
+    const skip = el("button", "outline-btn small", questionCopy("skip"));
+    skip.setAttribute("type", "button");
+    const last = draft.page === questions.length - 1;
+    const go = el("button", "approve-btn", questionCopy(last ? "send" : "next"));
+    go.setAttribute("type", "button");
+    const advance = (): void => {
+      if (!last) {
+        draft.page += 1;
+        focusKey = "opt-0";
+        paint();
+        return;
+      }
+      go.setAttribute("disabled", "true");
+      go.textContent = questionCopy("sending");
+      void submit(draftAnswers(questions, draft)).catch((error: unknown) => {
+        hint(questionCopy("failed", apiErrorText(error)), true);
+        paint();
+      });
+    };
+    skip.onclick = () => {
+      pick.agent = true;
+      pick.choice = null;
+      pick.text = "";
+      advance();
+    };
+    go.onclick = advance;
+    nav.appendChild(skip);
+    nav.appendChild(go);
+    focusables.go = go;
+    card.appendChild(nav);
+    const target = focusKey ? focusables[focusKey] : undefined;
+    focusKey = "";
+    if (target && typeof target.focus === "function") target.focus();
+  };
+  paint();
+  return card;
+}
+
+/** The settled receipt: each question and what came of it. */
+export function answeredSummary(questions: Question[], answers: Answer[]): HTMLElement {
+  const box = el("div", "q-answers");
+  for (const q of questions) {
+    const row = el("div", "q-answer");
+    row.appendChild(el("div", "q-answer-q", publicText(q.header || q.question, 200)));
+    row.appendChild(el("div", "q-answer-a", publicText(answerWords(answers.find((a) => a.id === q.id)), 400)));
+    box.appendChild(row);
+  }
+  return box;
+}
+
+/** Live cards by question id, so a replayed request is not painted twice. */
+const liveCards = new Map<string, HTMLElement>();
+
+export function renderQuestionRequest(m: Record<string, unknown>): void {
+  const questionId = typeof m.question_id === "string" ? m.question_id : "";
+  const frameId = typeof m.frame_id === "string" ? m.frame_id : currentId.value;
+  const questions = readQuestions(m.questions);
+  if (!questionId || !questions.length || !frameId) return;
+  const existing = liveCards.get(questionId);
+  if (existing && existing.isConnected) return;
+  const wrap = el("div", "q-wrap");
+  wrap.dataset.questionId = questionId;
+  wrap.appendChild(
+    questionForm(questions, async (answers) => {
+      await api(`/frames/${frameId}/questions/${questionId}`, {
+        method: "POST",
+        body: JSON.stringify({ answers }),
+      });
+      settleQuestion(questionId, "answered");
+    }),
+  );
+  liveCards.set(questionId, wrap);
+  const st = ensure();
+  if (st) placeInLiveStream(wrap, st);
+  else if (typeof document !== "undefined") document.getElementById("messages")?.appendChild(wrap);
+  down();
+}
+
+/** `question_resolved` (or our own send): the card becomes a one-line receipt. */
+export function settleQuestion(questionId: string, outcome?: string): void {
+  const wrap = liveCards.get(questionId);
+  if (!wrap) return;
+  liveCards.delete(questionId);
+  wrap.innerHTML = "";
+  wrap.classList.add("settled");
+  wrap.appendChild(el("div", "q-settled", questionCopy(outcome === "answered" ? "sent" : "settled")));
+}
+
+/**
+ * A stored `question` step's body: the answers, and while the plan is a
+ * draft a "Change answers" button that reopens the form on them.
+ */
+export function questionStepBody(step: { step_id?: string; input?: unknown; output?: unknown }): HTMLElement {
+  const box = el("div", "q-step");
+  const questions = readQuestions(rec(step.input).questions);
+  const answers = (Array.isArray(rec(step.output).answers) ? rec(step.output).answers : []) as Answer[];
+  box.appendChild(answeredSummary(questions, answers));
+  if (planStatus.value === "draft" && step.step_id && questions.length) {
+    const change = el("button", "outline-btn small q-change", questionCopy("change"));
+    change.setAttribute("type", "button");
+    change.onclick = (event?: Event) => {
+      event?.stopPropagation?.();
+      const fid = currentId.value;
+      if (!fid) return;
+      const form = questionForm(
+        questions,
+        async (next) => {
+          const saved = rec(
+            await api(`/frames/${fid}/questions/${step.step_id}`, {
+              method: "PUT",
+              body: JSON.stringify({ answers: next }),
+            }),
+          );
+          const updated = (Array.isArray(saved.answers) ? saved.answers : []) as Answer[];
+          step.output = { ...rec(step.output), answers: updated };
+          box.replaceWith(questionStepBody(step));
+          hint(questionCopy("saved"));
+        },
+        answers,
+      );
+      box.innerHTML = "";
+      box.appendChild(form);
+    };
+    box.appendChild(change);
+  }
+  return box;
+}

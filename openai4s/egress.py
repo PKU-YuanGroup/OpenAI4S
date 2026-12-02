@@ -17,9 +17,16 @@ never calls ``grant_domain`` and never widens this allowlist. It is:
 * **host-stamped** — the allowlist is owned by the host process; the agent can only
   *request* a widening through the gated ``request_network_access`` tool, which the
   permission broker routes to the user. The agent cannot widen it unilaterally.
-* **fail-open when unconfigured** — the mode defaults to ``off``
-  (``OPENAI4S_EGRESS``), so nothing changes for an install that relies on
-  "networking is ON". Set ``OPENAI4S_EGRESS=allowlist`` to enforce.
+* **ask by default** (G-87) — the mode defaults to ``ask``: the agent's own
+  ``web_fetch`` / ``web_download`` to a host outside the categories switched on
+  in Settings → Network raises the domain approval card, and an unattended run
+  is refused with a message naming the host and the setting. Nothing is
+  hard-blocked in ``ask`` and Cell admission is unchanged; ``allowlist`` is the
+  strict fence below, ``off`` checks nothing. The Network page switches the
+  mode and the categories while the daemon runs (the ``egress_mode`` and
+  ``egress_categories_disabled`` settings, G-88); ``OPENAI4S_EGRESS``, when
+  set, wins over that switch. Loopback is never asked about, and the model
+  provider's endpoint never passes through this module.
 
 Matching is suffix-based by default: an allowlist entry ``ncbi.nlm.nih.gov`` also
 authorizes ``eutils.ncbi.nlm.nih.gov`` and ``sra-download.ncbi.nlm.nih.gov``
@@ -44,34 +51,11 @@ from typing import Any
 #  authenticated origins opt into exact matching below.
 # --------------------------------------------------------------------------- #
 EGRESS_GROUPS: list[dict] = [
+    # G-87: categories, each a toggle on Settings -> Network (``id`` is the
+    # toggle's key). Every host the earlier purpose groups listed is still in
+    # one of them.
     {
-        "name": "Scientific databases",
-        "enabled": True,
-        "domains": [
-            "ncbi.nlm.nih.gov",  # NCBI (+ E-utilities, GEO, SRA subdomains)
-            "ebi.ac.uk",  # EBI (+ ENA, Europe PMC subdomains)
-            "uniprot.org",  # UniProt (+ rest.uniprot.org)
-            "rcsb.org",  # RCSB PDB (+ files./data. subdomains)
-            "ensembl.org",  # Ensembl (+ rest.ensembl.org)
-            "openalex.org",  # OpenAlex (+ api.openalex.org)
-            "string-db.org",  # STRING protein association networks
-            "bindingdb.org",  # BindingDB protein-ligand affinities
-            "crossref.org",  # CrossRef (+ api.crossref.org)
-        ],
-    },
-    {
-        "name": "Literature & preprints",
-        "enabled": True,
-        "domains": [
-            "arxiv.org",  # arXiv (+ export.arxiv.org)
-            "biorxiv.org",  # bioRxiv / medRxiv (+ api.biorxiv.org)
-            "doi.org",  # DOI resolver used by literature-review HEAD probes
-            "pubmed.ncbi.nlm.nih.gov",
-            "europepmc.org",
-            "semanticscholar.org",  # (+ api.semanticscholar.org)
-        ],
-    },
-    {
+        "id": "packages",
         "name": "Package indexes",
         "enabled": True,
         "domains": [
@@ -93,26 +77,25 @@ EGRESS_GROUPS: list[dict] = [
         ],
     },
     {
-        "name": "Data repositories",
+        "id": "literature",
+        "name": "Literature & preprints",
         "enabled": True,
         "domains": [
-            "ftp.ncbi.nlm.nih.gov",  # GEO / SRA downloads
-            "sra-download.ncbi.nlm.nih.gov",
-            "trace.ncbi.nlm.nih.gov",
-            "cellxgene.cziscience.com",  # CELLxGENE (+ datasets./api.)
-            "ftp.ebi.ac.uk",  # ENA / ArrayExpress
-            "zenodo.org",  # Zenodo public dataset metadata
+            "pubmed.ncbi.nlm.nih.gov",
+            "pmc.ncbi.nlm.nih.gov",  # PubMed Central
+            "crossref.org",  # CrossRef (+ api.crossref.org)
+            "openalex.org",  # OpenAlex (+ api.openalex.org)
+            "europepmc.org",
+            "arxiv.org",  # arXiv (+ export.arxiv.org)
+            "biorxiv.org",  # bioRxiv (+ api.biorxiv.org)
+            "medrxiv.org",
+            "doi.org",  # DOI resolver used by literature-review HEAD probes
+            "semanticscholar.org",  # (+ api.semanticscholar.org)
         ],
     },
     {
-        "name": "Professional datasets",
-        "enabled": True,
-        # Exact host, not the Volcengine parent domain or a child host: this
-        # authenticated connector must not widen the general outbound fence.
-        "exact": True,
-        "domains": ["datapro.hqd.cn-beijing.volces.com"],
-    },
-    {
+        # The configured search engines, beside the literature they find.
+        "id": "search",
         "name": "Web search",
         "enabled": True,
         "exact_domains": [
@@ -144,7 +127,95 @@ EGRESS_GROUPS: list[dict] = [
             "mojeek.com",
         ],
     },
+    {
+        "id": "ncbi",
+        "name": "NCBI / NIH",
+        "enabled": True,
+        "domains": [
+            "ncbi.nlm.nih.gov",  # NCBI (+ E-utilities, GEO, SRA subdomains)
+            "ftp.ncbi.nlm.nih.gov",  # GEO / SRA downloads
+            "sra-download.ncbi.nlm.nih.gov",
+            "trace.ncbi.nlm.nih.gov",
+            # Named hosts, not the nlm.nih.gov / nih.gov parents: a parent
+            # entry would let every sibling under it match.
+            "www.nlm.nih.gov",
+            "www.nih.gov",
+        ],
+    },
+    {
+        "id": "genomics",
+        "name": "Genomics",
+        "enabled": True,
+        "domains": [
+            "ebi.ac.uk",  # EBI (+ ENA, Europe PMC, Expression Atlas)
+            "ftp.ebi.ac.uk",  # ENA / ArrayExpress
+            "ensembl.org",  # Ensembl (+ rest.ensembl.org)
+            "genome.ucsc.edu",  # UCSC Genome Browser
+            "hgdownload.soe.ucsc.edu",
+            "gtexportal.org",
+            "gnomad.broadinstitute.org",
+            "encodeproject.org",
+            "cellxgene.cziscience.com",  # CELLxGENE (+ datasets./api.)
+            "humancellatlas.org",
+            "ddbj.nig.ac.jp",
+            "ngdc.cncb.ac.cn",  # China National Center for Bioinformation
+            "zenodo.org",  # Zenodo public dataset metadata
+            "figshare.com",
+        ],
+    },
+    {
+        "id": "proteomics",
+        "name": "Proteomics & structures",
+        "enabled": True,
+        "domains": [
+            "uniprot.org",  # UniProt (+ rest.uniprot.org)
+            "rcsb.org",  # RCSB PDB (+ files./data. subdomains)
+            "wwpdb.org",
+            "pdbj.org",
+            "alphafold.ebi.ac.uk",
+            "alphafold.com",
+            "string-db.org",  # STRING protein association networks
+            "bindingdb.org",  # BindingDB protein-ligand affinities
+            "expasy.org",  # (+ swissmodel.)
+            "proteomexchange.org",
+            "peptideatlas.org",
+        ],
+    },
+    {
+        "id": "clinical",
+        "name": "Clinical & pharmacology",
+        "enabled": True,
+        "domains": [
+            "clinicaltrials.gov",
+            "fda.gov",  # openFDA (+ api.fda.gov)
+            "dailymed.nlm.nih.gov",
+            "rxnav.nlm.nih.gov",
+            "pubchem.ncbi.nlm.nih.gov",
+            "drugbank.com",
+            "ema.europa.eu",
+            "who.int",
+            "pharmgkb.org",
+            "clinpgx.org",
+            "guidetopharmacology.org",
+            "opentargets.org",  # (+ api.platform.opentargets.org)
+            "cancer.gov",
+        ],
+    },
+    {
+        "id": "connectors",
+        "name": "Professional datasets",
+        "enabled": True,
+        # Exact host, not the Volcengine parent domain or a child host: this
+        # authenticated connector must not widen the general outbound fence.
+        "exact": True,
+        "domains": ["datapro.hqd.cn-beijing.volces.com"],
+    },
 ]
+
+#: Category ids, in the order the Network page lists them.
+EGRESS_CATEGORY_IDS: tuple[str, ...] = tuple(group["id"] for group in EGRESS_GROUPS)
+#: Settings-store key: the categories switched off on the Network page (JSON list).
+EGRESS_CATEGORIES_SETTING = "egress_categories_disabled"
 
 
 class EgressBlocked(RuntimeError):
@@ -161,19 +232,138 @@ _RUNTIME_GRANTS: set[str] = set()
 _LOCK = threading.Lock()
 
 
-def egress_mode() -> str:
-    """Current enforcement mode: ``"allowlist"`` or ``"off"`` (the default).
+#: Settings-store key for the egress mode chosen on the Network page (G-88).
+EGRESS_MODE_SETTING = "egress_mode"
+#: The modes the Network page can choose, in the order it shows them.
+#: ``ask`` (G-87): the agent's web pages and downloads outside the enabled
+#: categories raise the domain approval card; nothing is hard-blocked and Cell
+#: admission is unchanged. ``allowlist``: the strict fence (proxy 403, and a new
+#: Cell needs a proven raw-network block).
+EGRESS_MODES: tuple[str, ...] = ("off", "ask", "allowlist")
+#: The mode when neither ``OPENAI4S_EGRESS`` nor the stored setting names one.
+DEFAULT_EGRESS_MODE = "ask"
 
-    Read fresh from the environment on every call (mirroring
-    ``webtools.network_allowed``) so a UI/toggle or a test that flips
-    ``OPENAI4S_EGRESS`` takes effect without rebuilding the config singleton.
-    Any unrecognized value degrades to ``off`` (fail-open)."""
-    val = (os.environ.get("OPENAI4S_EGRESS", "off") or "off").strip().lower()
-    return (
-        "allowlist"
-        if val in ("allowlist", "allow_list", "on", "1", "enforce")
-        else "off"
-    )
+_MODE_ALIASES = {
+    "off": "off",
+    "ask": "ask",
+    "categories": "ask",
+    "allowlist": "allowlist",
+    "allow_list": "allowlist",
+    "on": "allowlist",
+    "1": "allowlist",
+    "enforce": "allowlist",
+}
+
+# The Store whose settings hold the Network page's choice. A weak reference: a
+# closed or collected Store simply stops answering, and the default applies.
+_SETTINGS_STORE: Any = None
+
+
+def parse_egress_mode(value: Any) -> str | None:
+    """A canonical mode for a spelling, or ``None`` when it names none."""
+
+    if not isinstance(value, str):
+        return None
+    return _MODE_ALIASES.get(value.strip().lower())
+
+
+def env_egress_mode() -> str | None:
+    """The mode ``OPENAI4S_EGRESS`` forces, or ``None`` when it is unset/blank.
+
+    The operator's variable always wins over the stored setting. A value it
+    does not recognise degrades to ``off`` (fail-open), as it always has.
+    """
+
+    raw = os.environ.get("OPENAI4S_EGRESS")
+    if raw is None or not raw.strip():
+        return None
+    return parse_egress_mode(raw) or "off"
+
+
+def attach_settings_store(store: Any) -> None:
+    """Read the stored egress mode from ``store`` (``None`` detaches).
+
+    Called once by the daemon (and the CLI runtime) at start, so the Network
+    page's choice applies to the next request without a restart.
+    """
+
+    import weakref
+
+    global _SETTINGS_STORE
+    _SETTINGS_STORE = weakref.ref(store) if store is not None else None
+
+
+def settings_store() -> Any:
+    """The attached Store whose settings the network policy reads, or ``None``.
+
+    Shared with :mod:`openai4s.network_prefs` (proxy, mirrors, contact email),
+    so the daemon attaches one Store for every Network-page setting.
+    """
+    ref = _SETTINGS_STORE
+    store = ref() if ref is not None else None
+    if store is None or getattr(store, "_closed", False):
+        return None
+    return store
+
+
+def stored_egress_mode() -> str | None:
+    """The mode saved on the Network page, or ``None`` when none is saved."""
+
+    store = settings_store()
+    if store is None:
+        return None
+    try:
+        raw = store.get_setting(EGRESS_MODE_SETTING, None)
+    except Exception:  # noqa: BLE001 - an unreadable setting is no setting
+        return None
+    return parse_egress_mode(raw) if raw else None
+
+
+def set_stored_egress_mode(store: Any, mode: str) -> str:
+    """Save the Network page's mode. Raises ``ValueError`` for an unknown one."""
+
+    parsed = parse_egress_mode(mode)
+    if parsed is None or parsed not in EGRESS_MODES:
+        raise ValueError(
+            f"egress mode must be one of {', '.join(EGRESS_MODES)}; got {mode!r}"
+        )
+    store.set_setting(EGRESS_MODE_SETTING, parsed)
+    return parsed
+
+
+def egress_mode_source() -> str:
+    """Where the current mode comes from: ``env``, ``setting`` or ``default``."""
+
+    if env_egress_mode() is not None:
+        return "env"
+    if stored_egress_mode() is not None:
+        return "setting"
+    return "default"
+
+
+def egress_mode() -> str:
+    """Current enforcement mode: ``"allowlist"`` or ``"off"``.
+
+    ``OPENAI4S_EGRESS``, when set, wins; otherwise the mode saved on the
+    Network page (G-88); otherwise :data:`DEFAULT_EGRESS_MODE`. Both are read
+    on every call, so a switch on the page or a test that flips the variable
+    takes effect at the next request without a restart. An unrecognised
+    environment value degrades to ``off`` (fail-open)."""
+    return env_egress_mode() or stored_egress_mode() or DEFAULT_EGRESS_MODE
+
+
+def egress_mode_state() -> dict[str, Any]:
+    """What the Network page shows about the mode and who decides it."""
+
+    raw_env = os.environ.get("OPENAI4S_EGRESS")
+    return {
+        "mode": egress_mode(),
+        "source": egress_mode_source(),
+        "env_value": raw_env.strip() if raw_env and raw_env.strip() else None,
+        "stored": stored_egress_mode(),
+        "default": DEFAULT_EGRESS_MODE,
+        "modes": list(EGRESS_MODES),
+    }
 
 
 def _norm(host: str) -> str:
@@ -204,9 +394,70 @@ def _host_matches(host: str, allowed: str) -> bool:
     return host == allowed or host.endswith("." + allowed)
 
 
+def _read_disabled(store: Any) -> set[str]:
+    """The switched-off category ids stored in ``store`` (unknown ids dropped)."""
+
+    import json
+
+    if store is None:
+        return set()
+    try:
+        raw = store.get_setting(EGRESS_CATEGORIES_SETTING, None)
+        value = json.loads(raw) if raw else []
+    except Exception:  # noqa: BLE001 - an unreadable setting is no setting
+        return set()
+    if not isinstance(value, list):
+        return set()
+    return {
+        item for item in value if isinstance(item, str) and item in EGRESS_CATEGORY_IDS
+    }
+
+
+def disabled_categories() -> frozenset[str]:
+    """Category ids switched off on the Network page (G-87)."""
+
+    return frozenset(_read_disabled(settings_store()))
+
+
+def set_category_enabled(store: Any, category: str, enabled: bool) -> None:
+    """Switch one category on or off. Raises ``ValueError`` for an unknown id."""
+
+    import json
+
+    if category not in EGRESS_CATEGORY_IDS:
+        raise ValueError(f"unknown egress category {category!r}")
+    current = _read_disabled(store)
+    if enabled:
+        current.discard(category)
+    else:
+        current.add(category)
+    ordered = [item for item in EGRESS_CATEGORY_IDS if item in current]
+    store.set_setting(EGRESS_CATEGORIES_SETTING, json.dumps(ordered))
+
+
+def _enabled_groups() -> list[dict]:
+    off = disabled_categories()
+    return [group for group in EGRESS_GROUPS if group.get("id") not in off]
+
+
+def category_state() -> list[dict[str, Any]]:
+    """Every category with its host list and whether it is on."""
+
+    off = disabled_categories()
+    return [
+        {
+            "id": group["id"],
+            "name": group["name"],
+            "enabled": group["id"] not in off,
+            "domains": list(group.get("domains", [])),
+        }
+        for group in EGRESS_GROUPS
+    ]
+
+
 def builtin_domains() -> frozenset[str]:
-    """Flattened base domains from EGRESS_GROUPS."""
-    return frozenset(_norm(d) for g in EGRESS_GROUPS for d in g.get("domains", []))
+    """Flattened base domains of the categories that are switched on."""
+    return frozenset(_norm(d) for g in _enabled_groups() for d in g.get("domains", []))
 
 
 def exact_builtin_domains() -> frozenset[str]:
@@ -219,7 +470,7 @@ def exact_builtin_domains() -> frozenset[str]:
     """
 
     exact: set[str] = set()
-    for group in EGRESS_GROUPS:
+    for group in _enabled_groups():
         if group.get("exact"):
             exact.update(_norm(d) for d in group.get("domains", []))
         exact.update(_norm(d) for d in group.get("exact_domains", []))
@@ -293,6 +544,70 @@ def domain_allowed(host_or_url: str) -> bool:
     if not domain_of(host_or_url):
         return True
     return domain_in_allowlist(host_or_url)
+
+
+#: The agent's host-side network tools whose destination it chooses itself.
+#: Under ``ask`` mode a destination outside the enabled categories raises the
+#: domain approval card (G-87). Fixed-destination tools (web search, the
+#: science connectors) and the model provider's endpoint never ask here.
+ASK_TOOLS = frozenset({"web_fetch", "web_download"})
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def ask_host(url_or_host: str) -> str | None:
+    """The host a request must ask about under ``ask`` mode, else ``None``.
+
+    ``None`` in every other mode, for a loopback destination, and for a host
+    in an enabled category or granted at runtime (an approved
+    ``request_network_access``). Matching is the catalog's own: a suffix entry
+    needs the boundary dot, an exact entry the whole host.
+    """
+
+    if egress_mode() != "ask":
+        return None
+    host = domain_of(url_or_host)
+    if not host or _is_loopback(host):
+        return None
+    if domain_in_allowlist(host):
+        return None
+    return host
+
+
+def ask_host_for_call(method: str, args: Any) -> str | None:
+    """:func:`ask_host` for a Host call's arguments (``web_fetch`` / ``web_download``)."""
+
+    if method not in ASK_TOOLS:
+        return None
+    first = args[0] if isinstance(args, (list, tuple)) and args else None
+    url = first.get("url") if isinstance(first, Mapping) else first
+    if not isinstance(url, str) or not url.strip():
+        return None
+    url = url.strip()
+    if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
+        url = "https://" + url  # as web_fetch reads a bare host
+    return ask_host(url)
+
+
+def ask_refusal(host: str, reason: str | None = None) -> str:
+    """Why a request outside the enabled categories did not run (names host and setting)."""
+
+    detail = f" ({reason})" if reason else ""
+    return (
+        f"network access to {host!r} was not approved{detail}. The host is "
+        "outside the allowlist categories switched on in Settings -> Network "
+        "(egress mode 'ask'). Ask the user to approve it on the approval card, "
+        "or to switch on its category or set the egress mode to 'off' there."
+    )
 
 
 def blocked_message(domain: str) -> str:

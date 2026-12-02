@@ -181,11 +181,13 @@ def test_root_help_lists_every_supported_subcommand_through_python_m():
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert (
-        "{serve,status,doctor,verify-package,inspect-package,diagnostics,stop,url,"
-        "run,init,setup,benchmark,env,jupyter,share,cluster,user,lab,relay}"
-        in proc.stdout
-    )
+    # G-1: the overview lists each command once, on its own line inside its
+    # group, instead of argparse's flat `{serve,status,...}`.
+    listed = {
+        line.split()[0]
+        for line in proc.stdout.splitlines()
+        if line.startswith("  ") and not line.startswith("   ")
+    }
     for command in (
         "serve",
         "status",
@@ -223,7 +225,7 @@ def test_root_help_lists_every_supported_subcommand_through_python_m():
         "cluster",
         "relay",
     ):
-        assert command in proc.stdout
+        assert command in listed, command
 
 
 def test_root_version_prints_the_declared_package_version(capsys):
@@ -309,7 +311,7 @@ def test_url_uses_the_live_recorded_endpoint_without_losing_url_semantics(
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: True)
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
 
-    assert module.cmd_url(SimpleNamespace()) == 0
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
     assert capsys.readouterr().out.strip() == (f"http://{url_host}:9876/?token={token}")
 
 
@@ -322,7 +324,7 @@ def test_url_ignores_a_recorded_endpoint_when_the_pid_is_not_live(
     monkeypatch.setattr(module, "get_config", lambda **_: config)
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: False)
 
-    assert module.cmd_url(SimpleNamespace()) == 0
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
     captured = capsys.readouterr()
     assert captured.out.strip() == "http://127.0.0.1:8760/"
     # NAV-5: a link to a port nothing listens on used to be printed with no
@@ -340,8 +342,10 @@ def test_url_does_not_warn_when_the_daemon_is_live(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: True)
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
 
-    assert module.cmd_url(SimpleNamespace()) == 0
-    assert capsys.readouterr().err == ""
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
+    # G-9: stderr now carries the link's validity and the remote-use hint,
+    # never the not-running warning.
+    assert "warning:" not in capsys.readouterr().err
 
 
 def _plant_token(data_dir: Path) -> str:
@@ -364,7 +368,7 @@ def test_url_follows_team_mode_recorded_by_the_live_daemon(
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: True)
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
 
-    assert module.cmd_url(SimpleNamespace()) == 0
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
     output = capsys.readouterr().out.strip()
     assert output == "http://172.25.100.5:9876/login"
     assert token not in output
@@ -388,7 +392,7 @@ def test_url_follows_a_single_user_daemon_even_when_this_shell_says_team(
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: True)
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
 
-    assert module.cmd_url(SimpleNamespace()) == 0
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
     assert capsys.readouterr().out.strip() == f"http://172.25.100.5:9876/?token={token}"
 
 
@@ -417,7 +421,7 @@ def test_url_falls_back_to_cfg_when_an_old_statefile_omits_team_mode(
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: True)
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
 
-    assert module.cmd_url(SimpleNamespace()) == 0
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
     output = capsys.readouterr().out.strip()
     assert output == "http://172.25.100.5:9876/login"
     assert token not in output
@@ -436,7 +440,7 @@ def test_url_ignores_a_non_bool_team_mode_in_the_statefile(
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: True)
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
 
-    assert module.cmd_url(SimpleNamespace()) == 0
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
     assert capsys.readouterr().out.strip() == (
         f"http://172.25.100.5:9876/?token={token}"
     )
@@ -456,7 +460,7 @@ def test_url_ignores_team_mode_recorded_for_a_different_pid(
     monkeypatch.setattr(module, "_daemon_alive", lambda _cfg, _pid: True)
     monkeypatch.setattr(module, "_process_start_token", lambda _pid: "daemon-start")
 
-    assert module.cmd_url(SimpleNamespace()) == 0
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
     assert capsys.readouterr().out.strip() == (f"http://127.0.0.1:8760/?token={token}")
 
 
@@ -610,7 +614,7 @@ def test_url_on_macos_names_the_port_the_daemon_was_started_on(
     _as_darwin(module, monkeypatch, _darwin_kinfo_record())
     monkeypatch.setattr(module, "get_config", lambda **_: config)
 
-    assert module.cmd_url(SimpleNamespace()) == 0
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
     assert capsys.readouterr().out.strip() == (f"http://127.0.0.1:9734/?token={token}")
 
 
@@ -658,7 +662,7 @@ def test_a_reused_pid_on_macos_still_falls_back_to_the_callers_config(
     monkeypatch.setattr(module, "get_config", lambda **_: config)
 
     assert module._daemon_alive(config, os.getpid()) is False
-    assert module.cmd_url(SimpleNamespace()) == 0
+    assert module.cmd_url(SimpleNamespace(token=True)) == 0
     assert capsys.readouterr().out.strip().startswith("http://127.0.0.1:8760/")
 
 
@@ -1603,8 +1607,9 @@ def test_status_never_prints_the_access_token_and_points_at_url(
     assert "daemon: running (pid 4321) at http://127.0.0.1:9222/\n" in output
     assert "openai4s url" in output
 
-    # The command that exists to hand a person the working URL still does.
-    assert module.main(["url"]) == 0
+    # The command that exists to hand a person the working URL still does
+    # (G-8: the long-lived form is `url --token`; the default is single-use).
+    assert module.main(["url", "--token"]) == 0
     assert capsys.readouterr().out.strip() == (f"http://127.0.0.1:9222/?token={token}")
 
 

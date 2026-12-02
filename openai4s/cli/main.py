@@ -672,6 +672,26 @@ def _apply_serve_overrides(args, cfg) -> None:
     if port is not None:
         cfg.port = int(port)
         os.environ["OPENAI4S_PORT"] = str(port)
+    base = getattr(args, "base_path", None)
+    if base is not None:
+        # G-10: the gateway reads the base from the environment when it
+        # builds its handler; a detached child inherits it the same way.
+        from openai4s.server.base_path import ENV
+
+        os.environ[ENV] = base
+
+
+def _base_path_arg(value: str) -> str:
+    """`--base-path`: the normalized prefix (`/` is the root, ``""``)."""
+    from openai4s.server.base_path import normalize
+
+    try:
+        return normalize(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a path prefix: use plain segments such as /bio "
+            "or /lab/openai4s"
+        ) from exc
 
 
 def _tcp_port(value: str) -> int:
@@ -950,6 +970,11 @@ def cmd_serve(args) -> int:
     if cfg is None:
         return 1
     _apply_serve_overrides(args, cfg)
+    if getattr(args, "verbose", False):
+        # Read by the gateway's startup notes; a detached child inherits it.
+        from openai4s.server.local_auth import STARTUP_VERBOSE_ENV
+
+        os.environ[STARTUP_VERBOSE_ENV] = "1"
     if getattr(args, "detached", False):
         # The parent never claims the singleton: the detached child re-runs
         # this command and acquires the pidfile under its own pid, which is
@@ -1017,12 +1042,15 @@ def cmd_serve(args) -> int:
     # No sign-in line here: build_server has just printed the gateway's
     # startup notice with the same sentence (or team mode's /login address),
     # and printing ours too showed it twice in two wordings.
+    # G-14: with the gateway's one sign-in line, these make the whole
+    # three-line banner: address, data dir, how to sign in. The optional
+    # packages this Python lacks are `openai4s doctor`'s (or `--verbose`'s).
     print(
         f"openai4s listening at {_url(cfg, with_token=False)} "
-        f"(model={cfg.llm.model})",
+        f"(model={cfg.llm.model}); web UI ready, Ctrl-C to stop.",
         flush=True,
     )
-    print("web UI ready. Ctrl-C to stop.", flush=True)
+    print(f"data dir: {cfg.data_dir}", flush=True)
     if cfg.team_mode:
         # First boot of team mode with no accounts: print the bootstrap
         # command and start normally — never prompt, never block (M1-3).
@@ -1124,11 +1152,52 @@ def cmd_doctor(args) -> int:
         )
     else:
         result = doctor.report(_doctor_config(), language=language)
+    # G-14: the optional packages this Python lacks used to be the first line
+    # of every `serve`; they are a fact about the install, so doctor says them.
+    # Informational: they never change the verdict or the exit status.
+    optional_missing = _optional_packages_missing()
     if as_json:
+        result = {**result, "optional_packages_missing": optional_missing}
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
-        print(doctor.render(result, language=language))
+        rendered = doctor.render(result, language=language)
+        if optional_missing:
+            from openai4s.cli.lang import phrases
+
+            note = phrases(language)(
+                "doctor.optional_missing",
+                count=len(optional_missing),
+                names=", ".join(optional_missing),
+                remedy=_optional_packages_remedy(language),
+            )
+            # Under the checks, above the blank line and the verdict, which
+            # stays the last line (scripts and the language tests read it).
+            checks, _, verdict = rendered.rpartition("\n\n")
+            rendered = f"{checks}\n{note}\n\n{verdict}"
+        print(rendered)
     return {doctor.OK: 0, doctor.WARN: 1, doctor.FAIL: 2}[result["status"]]
+
+
+def _optional_packages_missing() -> list[str]:
+    """The optional scientific packages this Python lacks (pip names).
+
+    `missing_core` only reads package metadata: nothing is installed, and
+    nothing leaves the machine.
+    """
+    try:
+        from openai4s.kernel import preinstall
+
+        return [pip for pip, _module in preinstall.missing_core()]
+    except Exception:  # noqa: BLE001 - a note must not break doctor
+        return []
+
+
+def _optional_packages_remedy(language: str) -> str:
+    from openai4s import doctor
+
+    return doctor._COPY["zh" if language == "zh" else "en"][
+        "runtime.missing_envs.remedy"
+    ]
 
 
 def _diagnostics_bundle_note(path) -> str | None:
@@ -1361,13 +1430,16 @@ def cmd_status(args) -> int:
                     {
                         "running": True,
                         "pid": pid,
-                        "version": (state or {}).get("version"),
+                        "version": (state or {}).get("version")
+                        or health.get("version"),
                         "bundle_id": (state or {}).get("bundle_id"),
                         "url": _url(cfg, with_token=False, endpoint=endpoint),
                         "host": host,
                         "port": port,
                         "model": health.get("model"),
                         "data_dir": str(cfg.data_dir),
+                        # G-5: what the daemon reports about itself.
+                        **_status_runtime(health, state),
                     }
                 )
             )
@@ -1385,6 +1457,14 @@ def cmd_status(args) -> int:
             "OpenAI4S folder without it on PATH: `uv run openai4s url`)"
         )
         print(f"  model    : {health.get('model')}")
+        # G-5: the same facts `--json` carries, one short line each.
+        recorded_state = _recorded_state(cfg)
+        version = health.get("version") or (recorded_state or {}).get("version")
+        if version:
+            print(f"  version  : {version}")
+        runtime = _status_runtime(health, recorded_state)
+        for line in _status_runtime_lines(runtime):
+            print(line)
         from openai4s import doctor
 
         if doctor.credential_missing(cfg):
@@ -1407,6 +1487,44 @@ def cmd_status(args) -> int:
         # `ValueError`. Both used to escape as a traceback and exit 1.
         print(f"daemon: pid {pid} alive but /health unreachable")
         return 2
+
+
+def _status_runtime(health: dict, state: dict | None) -> dict:
+    """`uptime_s`, `sandbox`, `rss_mb`, `active_sessions` for `status` (G-5).
+
+    From the daemon's own `/health`; an older daemon without those fields
+    still gets an uptime from the statefile it wrote at start.
+    """
+    uptime = health.get("uptime_s")
+    if not isinstance(uptime, (int, float)) or isinstance(uptime, bool):
+        started = (state or {}).get("started_at")
+        uptime = (
+            max(0, int(time.time()) - started)
+            if isinstance(started, int) and not isinstance(started, bool)
+            else None
+        )
+    sandbox = health.get("sandbox")
+    return {
+        "uptime_s": uptime,
+        "sandbox": sandbox if isinstance(sandbox, dict) else None,
+        "rss_mb": health.get("rss_mb"),
+        "active_sessions": health.get("active_sessions"),
+    }
+
+
+def _status_runtime_lines(runtime: dict) -> list[str]:
+    from openai4s.server.health import format_uptime
+
+    lines = [f"  uptime   : {format_uptime(runtime.get('uptime_s'))}"]
+    sandbox = runtime.get("sandbox")
+    if isinstance(sandbox, dict):
+        state = "active" if sandbox.get("active") else "NOT active"
+        lines.append(f"  sandbox  : {sandbox.get('mode')} ({state})")
+    if runtime.get("rss_mb") is not None:
+        lines.append(f"  memory   : {runtime['rss_mb']} MB")
+    if runtime.get("active_sessions") is not None:
+        lines.append(f"  sessions : {runtime['active_sessions']} running a turn")
+    return lines
 
 
 def _wait_pid_exit(
@@ -1526,27 +1644,245 @@ def cmd_lab(args) -> int:
     return lab_main(list(args.lab_args))
 
 
+def _open_in_browser(url: str) -> bool:
+    """Hand ``url`` to the default browser; False when none could be started."""
+    try:
+        import webbrowser
+
+        return bool(webbrowser.open(url))
+    except Exception:  # noqa: BLE001 - no browser is an answer, not a crash
+        return False
+
+
+def cmd_open(args) -> int:
+    """Open the running daemon's web UI in the default browser, signed in (G-2).
+
+    `serve` opens a tab once, at startup; after that the only way back in was
+    `openai4s url` and a copy-paste. This is the explicit request, so
+    OPENAI4S_NO_OPEN (which silences the implicit open at startup) does not
+    apply. With no daemon running it opens nothing and says how to start one.
+    """
+    cfg = _state_config()
+    refusal = _data_dir_not_a_directory(cfg)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        return 1
+    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
+    if not (pid and _daemon_alive(cfg, pid)):
+        print(
+            f"error: no OpenAI4S daemon is running for data dir {cfg.data_dir}. "
+            "Start one with `openai4s serve` (it opens the browser itself) or "
+            "`openai4s serve --detached` to keep this terminal, then run "
+            "`openai4s open` again. If it was started with another data dir or "
+            "port, pass the same --data-dir / OPENAI4S_PORT here.",
+            file=sys.stderr,
+        )
+        return 1
+    endpoint = _live_endpoint(cfg)
+    team_mode = _live_team_mode(cfg)
+    # G-8: the single-use link `openai4s url` prints (one click on its Sign in
+    # page), or the long-lived form from a daemon that predates those.
+    link, _kind = _browser_link(cfg, endpoint, team_mode)
+    origin = _url(cfg, with_token=False, endpoint=endpoint)
+    if _open_in_browser(link):
+        print(f"opened {origin} in your browser")
+        return 0
+    # No browser here (a server, an SSH session): the link is the way in.
+    print(
+        "could not start a browser here; open this link yourself "
+        "(`openai4s url` prints it again, with how to reach it remotely):",
+        file=sys.stderr,
+    )
+    print(link)
+    return 1
+
+
+def _running_daemon_health(cfg) -> dict | None:
+    """The running daemon's `/health`, ``{}`` when it does not answer, or
+    None when no daemon runs for this data dir."""
+    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
+    if not (pid and _daemon_alive(cfg, pid)):
+        return None
+    endpoint = _live_endpoint(cfg)
+    try:
+        with _open_daemon(
+            _url(cfg, with_token=False, endpoint=endpoint) + "health", timeout=3
+        ) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def cmd_update(args) -> int:
+    """`openai4s update --check | --apply | --to VERSION` (G-6)."""
+    from openai4s.update import install
+
+    cfg = _prepared_config()
+    if cfg is None:
+        return 1
+    deps = install.Deps(health=lambda: _running_daemon_health(cfg))
+    if getattr(args, "apply", False) or getattr(args, "to", None):
+        return install.run_apply(
+            cfg, deps, to=getattr(args, "to", None), force=bool(args.force)
+        )
+    return install.run_check(cfg, deps, as_json=bool(args.json), out=sys.stdout)
+
+
+def cmd_service(args) -> int:
+    """`openai4s service install|uninstall|status|print` (G-12)."""
+    from openai4s.cli import service
+
+    cfg = _state_config()
+    refusal = _data_dir_not_a_directory(cfg)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        return 1
+    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
+    return service.run(
+        args.service_action,
+        cfg,
+        daemon_running=bool(pid and _daemon_alive(cfg, pid)),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+
+
+def cmd_logs(args) -> int:
+    """Print the daemon's event log, `--follow` to keep printing (G-3)."""
+    from openai4s.cli import logs
+
+    cfg = _state_config()
+    refusal = _data_dir_not_a_directory(cfg)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        return 1
+    return logs.run(
+        Path(cfg.data_dir) / "logs",
+        tail=int(getattr(args, "tail", 50)),
+        as_json=bool(getattr(args, "json", False)),
+        follow_file=bool(getattr(args, "follow", False)),
+    )
+
+
+def _signin_link(cfg, endpoint=None) -> str | None:
+    """A single-use, three-minute sign-in link from the running daemon (G-8).
+
+    Minted by the daemon over an authenticated local call (the access token
+    in a header, never in the URL). None when there is no token to present,
+    no daemon answers, or the daemon predates single-use links.
+    """
+    from openai4s.server import contract, local_auth
+
+    token = _daemon_token(cfg)
+    if not token:
+        return None
+    base = _url(cfg, with_token=False, endpoint=endpoint).rstrip("/")
+    request = urllib.request.Request(
+        base + contract.API_ROOT + "/auth/signin-code", data=b"{}", method="POST"
+    )
+    request.add_header("Content-Type", "application/json")
+    request.add_header(local_auth.TOKEN_HEADER, token)
+    try:
+        with _open_daemon(request, timeout=5) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    path = payload.get("path") if isinstance(payload, dict) else None
+    if not isinstance(path, str) or not path.startswith("/signin?code="):
+        return None
+    return base + path
+
+
+def _browser_link(cfg, endpoint=None, team_mode: bool = False) -> tuple[str, str]:
+    """``(link, kind)`` to hand a person: ``single_use``, ``token`` or ``team``.
+
+    The single-use link when the daemon can mint one; the long-lived token
+    form only for a daemon that cannot (one that predates single-use links).
+    """
+    if team_mode:
+        return _sign_in_url(cfg, endpoint=endpoint, team_mode=True), "team"
+    link = _signin_link(cfg, endpoint)
+    if link:
+        return link, "single_use"
+    return _sign_in_url(cfg, endpoint=endpoint, team_mode=False), "token"
+
+
+def _url_notes(cfg, *, endpoint=None, kind: str = "token") -> list[str]:
+    """What a person needs beside the sign-in link (G-9), one line each.
+
+    How long the link works, and how to reach the daemon from another
+    computer. OpenAI4S needs one forwarded port: artifact previews run on the
+    same port under the other loopback name (`localhost` <-> `127.0.0.1`),
+    which an SSH forward to loopback serves under both names.
+    """
+    port = endpoint[1] if endpoint is not None else cfg.port
+    if kind == "team":
+        valid = (
+            "valid: this is the sign-in page; it asks for your account and the "
+            "link itself grants nothing."
+        )
+    elif kind == "single_use":
+        valid = (
+            "valid: one sign-in, within 3 minutes. It opens a page with a Sign "
+            "in button, so a link preview cannot use it up; this browser then "
+            "stays signed in. Scripts that need the long-lived form: "
+            "`openai4s url --token`."
+        )
+    elif kind == "none":
+        return []
+    else:
+        valid = (
+            "valid: this link carries the daemon's long-lived access token. It "
+            "signs a browser in for 30 days and keeps working after restarts, "
+            "so do not share it."
+        )
+    remote = (
+        f"remote: from another computer, forward port {port} over SSH "
+        f"(`ssh -L {port}:127.0.0.1:{port} <this machine>`) and open the link "
+        "there. That one port carries the app and its artifact previews; keep "
+        "it on loopback there (localhost / 127.0.0.1), not a network address."
+    )
+    return [valid, remote]
+
+
 def cmd_url(args) -> int:
     cfg = _state_config()
     refusal = _data_dir_not_a_directory(cfg)
     if refusal is not None:
         print(refusal, file=sys.stderr)
         return 1
-    print(
-        _sign_in_url(
-            cfg,
-            endpoint=_live_endpoint(cfg),
-            team_mode=_live_team_mode(cfg),
+    endpoint = _live_endpoint(cfg)
+    team_mode = _live_team_mode(cfg)
+    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
+    alive = bool(pid and _daemon_alive(cfg, pid))
+    fallback = False
+    if getattr(args, "token", False) and not team_mode:
+        # The long-lived form, for scripts and launchers (G-8).
+        link, kind = _sign_in_url(cfg, endpoint=endpoint, team_mode=False), "token"
+    elif alive or team_mode:
+        link, kind = _browser_link(cfg, endpoint, team_mode)
+        fallback = kind == "token"
+    else:
+        # No daemon to mint a single-use code: the plain address, and the
+        # warning below. `--token` still prints the long-lived form.
+        link, kind = _url(cfg, with_token=False, endpoint=endpoint), "none"
+    print(link)
+    # G-9: how long the link works and how to use it from another computer.
+    # On stderr, so stdout stays exactly one URL for `$(openai4s url)`.
+    for line in _url_notes(cfg, endpoint=endpoint, kind=kind):
+        print(line, file=sys.stderr)
+    if fallback:
+        print(
+            "note: the running daemon did not issue a single-use link (it may "
+            "predate them; restart it to get them), so this is the long-lived "
+            "form.",
+            file=sys.stderr,
         )
-    )
     # The URL still goes to stdout (scripts read it, and a daemon may be about
     # to start), but a link to a port nothing listens on is a dead end for a
     # person: say so on stderr, and name the usual cause — a daemon started
     # with a different data dir or port than this shell has.
-    pid = _read_pid(cfg) if getattr(cfg, "pidfile", None) is not None else None
-    if getattr(cfg, "pidfile", None) is not None and not (
-        pid and _daemon_alive(cfg, pid)
-    ):
+    if getattr(cfg, "pidfile", None) is not None and not alive:
         missing = "" if Path(cfg.data_dir).exists() else " (it does not exist)"
         print(
             "warning: no OpenAI4S daemon is running for data dir "
@@ -2125,6 +2461,18 @@ def cmd_run(args) -> int:
     # behind a number is found later (it was in no file, no terminal and no
     # Notebook), and `--auto`'s post-run review judges what the run recorded.
     agent_options["record_cells"] = True
+    # G-23: the default kernel environment a Web session gets (the managed
+    # `python` generation when one exists), not the CLI's own virtualenv.
+    from openai4s.agent.models import KernelEnvSpec
+    from openai4s.kernel.environments import default_kernel_environment
+
+    default_env = default_kernel_environment()
+    if default_env is not None:
+        agent_options["env"] = KernelEnvSpec(
+            python=default_env.interpreter,
+            env_root=str(default_env.root) if default_env.is_conda else None,
+            env_name=default_env.name,
+        )
     progress = None
     if not getattr(args, "quiet", False):
         # On stderr, so stdout stays the result. Without it a run printed
@@ -2766,9 +3114,11 @@ def _existing_envs() -> dict[str, Path]:
 def _create_cmd(tool: str, name: str, yml: Path) -> list[str]:
     """The env-creation argv for ``tool`` from spec file ``yml``.
 
-    micromamba/mamba/conda all accept ``env create -f <file>``; conda derives
-    the env name from the file's ``name:`` field."""
-    return [tool, "env", "create", "-f", str(yml)]
+    Solved from the spec's own channels only (G-17): see
+    `openai4s.kernel.conda_argv` for why each tool spells that differently."""
+    from openai4s.kernel.conda_argv import create_argv
+
+    return create_argv(tool, yml, name=name)
 
 
 def _update_cmd(tool: str, prefix: Path, yml: Path) -> list[str]:
@@ -2783,14 +3133,63 @@ def _update_cmd(tool: str, prefix: Path, yml: Path) -> list[str]:
 
     ``--prune`` is deliberately omitted so setup never removes packages the user
     installed after the initial environment creation.
+
+    Like :func:`_create_cmd`, solved from the spec's own channels only (G-17).
     """
-    return [tool, "env", "update", "-p", str(prefix), "-f", str(yml)]
+    from openai4s.kernel.conda_argv import update_argv
+
+    return update_argv(tool, prefix, yml)
+
+
+def _setup_managed(args, say) -> int:
+    """`openai4s setup` without --in-place (G-19): `env apply` for a profile.
+
+    Applied generations under <data dir>/environments are what discovery
+    resolves first (they win a name collision with a conda env of the same
+    name), so building them by default keeps the product's envs out of the
+    user's own conda installation, where `python` and `r` are easily names
+    the user already has.
+    """
+    if args.only:
+        names = [args.only]
+    elif getattr(args, "profile", None):
+        names = list(_ENV_PROFILES[args.profile])
+    else:
+        names = list(_DEFAULT_ENVS)
+    tool = _find_conda_tool()
+    if not tool:
+        print(say("setup.no_conda"), file=sys.stderr)
+        print(say("setup.install_conda"), file=sys.stderr)
+        return 1
+    cfg = _prepared_config()
+    if cfg is None:
+        return 1
+    dry_run = bool(args.dry_run)
+    print(
+        say(
+            "setup.managed.using",
+            tool=tool,
+            root=Path(cfg.data_dir) / "environments",
+            dry_run=say("setup.dry_run") if dry_run else "",
+        )
+    )
+    code = cmd_env_apply(
+        argparse.Namespace(
+            names=names, repair=bool(getattr(args, "update", False)), dry_run=dry_run
+        )
+    )
+    if not dry_run:
+        print(say("setup.managed.done" if code == 0 else "setup.managed.failed"))
+    print(say("setup.managed.in_place_hint"))
+    return code
 
 
 def cmd_setup(args) -> int:
     from openai4s.cli.lang import phrases
 
     say = phrases()  # CLI-35: one language for the whole run
+    if not getattr(args, "in_place", False):
+        return _setup_managed(args, say)
     tool = _find_conda_tool()
     if not tool:
         print(say("setup.no_conda"), file=sys.stderr)
@@ -3021,16 +3420,11 @@ def cmd_env_apply(args) -> int:
             # The *staged* spec, never the live one: the manifest records the
             # hash taken under the apply lock, and building from a file that
             # can still be edited would make that hash describe something else.
-            return [
-                _tool,
-                "env",
-                "create",
-                "--yes",
-                "--prefix",
-                str(prefix),
-                "-f",
-                str(staged_spec),
-            ]
+            # Solved from that spec's channels only, so a `.condarc` naming
+            # `defaults` cannot stop the build at conda's terms check (G-17).
+            from openai4s.kernel.conda_argv import create_argv
+
+            return create_argv(_tool, staged_spec, prefix=prefix, assume_yes=True)
 
         try:
             result = store.apply(
@@ -3973,14 +4367,110 @@ def cmd_user(args) -> int:
     return 0
 
 
+#: `openai4s --help` lists every subcommand once, in one of three groups
+#: (G-1): what a scientist runs daily, what an operator runs to install and
+#: keep it healthy, and the rest. Each line is `help.cmd.<name>` in
+#: `openai4s.cli.lang`, so the overview follows the CLI's language.
+_COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("everyday", ("serve", "open", "url", "status", "stop", "run")),
+    (
+        "maintenance",
+        (
+            "init",
+            "doctor",
+            "logs",
+            "update",
+            "service",
+            "setup",
+            "env",
+            "diagnostics",
+        ),
+    ),
+    (
+        "advanced",
+        (
+            "share",
+            "cluster",
+            "user",
+            "lab",
+            "jupyter",
+            "verify-package",
+            "inspect-package",
+            "benchmark",
+            "relay",
+        ),
+    ),
+)
+
+#: (command line, `help.example.<key>`) for the overview's examples.
+_HELP_EXAMPLES = (
+    ("openai4s init", "init"),
+    ("openai4s serve --detached", "serve"),
+    ("openai4s url", "url"),
+    ('openai4s run "summarise data.csv"', "run"),
+)
+
+
+def _overview_description(say) -> str:
+    import textwrap
+
+    width = max(len(name) for _, names in _COMMAND_GROUPS for name in names) + 2
+    lines = [textwrap.fill(say("help.intro"), width=78), ""]
+    for group, names in _COMMAND_GROUPS:
+        lines.append(say(f"help.group.{group}"))
+        for name in names:
+            lines.append(
+                textwrap.fill(
+                    say(f"help.cmd.{name}"),
+                    width=78,
+                    initial_indent=f"  {name:<{width}}",
+                    subsequent_indent=" " * (width + 2),
+                )
+            )
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _overview_epilog(say) -> str:
+    width = max(len(line) for line, _ in _HELP_EXAMPLES) + 2
+    lines = [say("help.examples")]
+    for line, key in _HELP_EXAMPLES:
+        lines.append(f"  {line:<{width}}{say(f'help.example.{key}')}")
+    lines += ["", say("help.more")]
+    return "\n".join(lines)
+
+
+_SERVE_DESCRIPTION = (
+    "Start the OpenAI4S daemon: the web UI, the agent and its Python/R\n"
+    "kernels, on this machine. It listens on 127.0.0.1 unless told otherwise,\n"
+    "every page needs the sign-in link, and it runs until Ctrl-C or\n"
+    "`openai4s stop`. ./start.sh runs this command."
+)
+
+_SERVE_EXAMPLES = """\
+examples:
+  openai4s serve
+      start here and open a signed-in browser tab
+  openai4s serve --detached --no-open
+      start in the background, e.g. on a server; `openai4s url` prints the link
+  OPENAI4S_DATA_DIR=~/second openai4s serve --port 8770
+      a second instance with its own sessions, beside the first
+  ssh -L 8760:127.0.0.1:8760 <server>
+      use a daemon on <server> from this computer: run this here, then open
+      the link `openai4s url` prints on the server
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
+    from openai4s.cli.lang import phrases
+
+    say = phrases()
     p = argparse.ArgumentParser(
         prog="openai4s",
-        description="OpenAI4S command line. A new installation goes: `openai4s "
-        "init` (choose the model) -> `openai4s doctor` (check the install) -> "
-        "`openai4s serve` or ./start.sh (the web UI) -> `openai4s url` (the "
-        "sign-in link). In a checkout set up by ./setup.sh, run it as `uv run "
-        "openai4s ...`.",
+        usage=say("help.usage"),
+        description=_overview_description(say),
+        epilog=_overview_epilog(say),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument(
         "-V",
@@ -3988,26 +4478,83 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"%(prog)s {__version__}",
     )
-    sub = p.add_subparsers(dest="cmd", required=True)
+    # The grouped overview above lists the commands; argparse's own flat
+    # `{serve,status,...}` list is suppressed so each one is said once.
+    # `prog` keeps each subcommand's usage line `openai4s serve [...]`: argparse
+    # otherwise prefixes it with the custom top-level usage above.
+    sub = p.add_subparsers(
+        dest="cmd",
+        required=True,
+        metavar="<command>",
+        help=argparse.SUPPRESS,
+        prog="openai4s",
+    )
 
-    ps = sub.add_parser("serve", help="start the daemon")
-    ps.add_argument("--host", help="listen host (default: OPENAI4S_HOST or 127.0.0.1)")
+    ps = sub.add_parser(
+        "serve",
+        help="start the daemon",
+        description=_SERVE_DESCRIPTION,
+        epilog=_SERVE_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ps.add_argument(
+        "--host",
+        metavar="ADDRESS",
+        help="the address to listen on (default: OPENAI4S_HOST, else "
+        "127.0.0.1: this machine only). Keep the default; to use OpenAI4S from "
+        "another computer, forward the port over SSH (see the examples). "
+        "Risk: 0.0.0.0 or a network address lets anyone who can reach this "
+        "machine try to sign in, and the access token is then the only lock "
+        "(docs/security.md).",
+    )
     ps.add_argument(
         "--port",
         type=_tcp_port,
-        help="listen port (default: OPENAI4S_PORT or 8760)",
+        help="the port to listen on (default: OPENAI4S_PORT, else 8760). "
+        "Change it when 8760 is taken, or to run a second instance beside the "
+        "first -- give that one its own data directory too, or both use the "
+        "same sessions and settings. Ports below 1024 need root; do not run "
+        "OpenAI4S as root.",
+    )
+    ps.add_argument(
+        "--base-path",
+        type=_base_path_arg,
+        metavar="PATH",
+        help="serve the web UI under a sub-path such as /bio, for a reverse "
+        "proxy that publishes it at https://<host>/bio/ (default: "
+        "OPENAI4S_BASE_PATH, else the root). The proxy must forward the "
+        "prefix unchanged (the daemon strips it itself) and pass WebSocket "
+        "upgrades through (the UI's socket is <prefix>/api/v1/ws). "
+        "Plain path segments only. No risk of its own: it relaxes no Host or "
+        "Origin check, and a proxy that rewrites Host still needs "
+        "OPENAI4S_TRUSTED_PROXY_ORIGINS (docs/configuration.md).",
     )
     ps.add_argument(
         "--no-open",
         "--no-browser",
         dest="no_open",
         action="store_true",
-        help="don't open a browser",
+        help="do not open a browser tab (OPENAI4S_NO_OPEN=1 does the same). "
+        "Use it on a server, over SSH or in a script; print the sign-in link "
+        "later with `openai4s url`. No risk.",
     )
     ps.add_argument(
         "--detached",
         action="store_true",
-        help="run in the background (Linux/macOS, including WSL2)",
+        help="start in the background and return once the daemon answers "
+        "(Linux/macOS, including WSL2). Its output goes to "
+        "<data dir>/logs/app.out and `openai4s stop` ends it. It is not "
+        "restarted after a crash or a reboot; `openai4s service install` "
+        "does that.",
+    )
+    ps.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="also print the startup notes a plain start leaves out, such as "
+        "the optional scientific packages this Python lacks (`openai4s "
+        "doctor` lists those too). Use it when something seems missing. No "
+        "risk.",
     )
     ps.set_defaults(fn=cmd_serve)
     pstatus = sub.add_parser("status", help="check daemon status")
@@ -4015,7 +4562,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="machine-readable: running, pid, version, url, host, port, model, "
-        "data_dir",
+        "data_dir, uptime_s, sandbox (mode, active), rss_mb, active_sessions",
     )
     pstatus.set_defaults(fn=cmd_status)
     pdoc = sub.add_parser(
@@ -4051,6 +4598,97 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="machine-readable diagnosis"
     )
     pinspect.set_defaults(fn=cmd_inspect_package)
+    pupdate = sub.add_parser(
+        "update",
+        help="check for a new release, and install it on a checkout or venv",
+        description="--check (the default) asks whether a newer release "
+        "exists. --apply installs the latest verified release on the two "
+        "installs that can be updated safely: a git checkout (fast-forward to "
+        "the release tag, then `uv sync --locked`; refused over uncommitted "
+        "changes or local commits) and a pip-installed wheel (the exact "
+        "version, pinned to the digest both release witnesses agree on). "
+        "Other installs (the macOS app, a container, the Linux/WSL bundles) "
+        "get their exact manual steps. --apply refuses while a session is "
+        "running a turn unless --force; after installing it runs the new "
+        "`openai4s --version` and puts the previous version back if that "
+        "fails. It never restarts the daemon itself.",
+    )
+    update_mode = pupdate.add_mutually_exclusive_group()
+    update_mode.add_argument(
+        "--check", action="store_true", help="only report (the default)"
+    )
+    update_mode.add_argument(
+        "--apply", action="store_true", help="install the latest verified release"
+    )
+    update_mode.add_argument(
+        "--to",
+        metavar="VERSION",
+        help="install this exact version (X.Y.Z), e.g. to go back to the one "
+        "you had; an older one needs --force",
+    )
+    pupdate.add_argument(
+        "--force",
+        action="store_true",
+        help="install even while a session is running a turn, or when the "
+        "version is older than the running one (a newer database may then "
+        "be refused until you upgrade again)",
+    )
+    pupdate.add_argument(
+        "--json", action="store_true", help="with --check: machine-readable"
+    )
+    pupdate.set_defaults(fn=cmd_update)
+    pservice = sub.add_parser(
+        "service",
+        help="keep the daemon running: start at login, restart after a crash",
+        description="Run the daemon under this computer's own supervisor: a "
+        "launchd agent on macOS, a systemd user unit on Linux (no root). It "
+        "starts `openai4s serve` for this data dir, port and host at login, "
+        "restarts it when it crashes (not when `openai4s stop` ends it), with "
+        "a throttle, and appends its output to <data dir>/logs/service.out. "
+        "One unit per data dir.",
+    )
+    svsub = pservice.add_subparsers(dest="service_action", required=True)
+    svi = svsub.add_parser("install", help="write the unit and load it")
+    svi.add_argument(
+        "--dry-run", action="store_true", help="say what would be done, do nothing"
+    )
+    svi.set_defaults(fn=cmd_service)
+    svu = svsub.add_parser("uninstall", help="unload the unit and remove it")
+    svu.add_argument(
+        "--dry-run", action="store_true", help="say what would be done, do nothing"
+    )
+    svu.set_defaults(fn=cmd_service)
+    svsub.add_parser(
+        "status", help="is the unit installed, and what the supervisor says"
+    ).set_defaults(fn=cmd_service)
+    svsub.add_parser(
+        "print", help="show the unit and its commands; touches nothing"
+    ).set_defaults(fn=cmd_service)
+    plogs = sub.add_parser(
+        "logs",
+        help="show the daemon's event log",
+        description="Print <data dir>/logs/events.log, oldest first across its "
+        "rotated generations: the daemon's start and stop, each model call "
+        "(duration, retries, why it failed), tool errors, approval waits and "
+        "kernel spawns and exits. Ids, durations and reason codes only; no "
+        "prompts, messages or keys are ever written there. Needs no daemon.",
+    )
+    plogs.add_argument(
+        "-n",
+        "--tail",
+        type=int,
+        default=50,
+        metavar="N",
+        help="how many of the latest events to print (default 50; 0 prints all)",
+    )
+    plogs.add_argument(
+        "-f",
+        "--follow",
+        action="store_true",
+        help="keep printing new events as they are written, until Ctrl-C",
+    )
+    plogs.add_argument("--json", action="store_true", help="print the raw JSON lines")
+    plogs.set_defaults(fn=cmd_logs)
     pd = sub.add_parser(
         "diagnostics",
         help="write a redacted diagnostic bundle for a bug report (its "
@@ -4077,7 +4715,31 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     pstop.set_defaults(fn=cmd_stop)
-    sub.add_parser("url", help="print the web UI url").set_defaults(fn=cmd_url)
+    purl = sub.add_parser(
+        "url",
+        help="print the web UI url",
+        description="Print a link that signs a browser in to the running "
+        "daemon. By default it is single use and lasts 3 minutes: it opens a "
+        "page with a Sign in button, so a link preview cannot use it up. The "
+        "link goes to stdout alone; how long it works and how to use it from "
+        "another computer go to stderr. In team mode it is the /login page.",
+    )
+    purl.add_argument(
+        "--token",
+        action="store_true",
+        help="print the long-lived form instead (/?token=<access token>), for "
+        "scripts and launchers: it keeps working until the token changes, so "
+        "keep it out of chats, tickets and logs",
+    )
+    purl.set_defaults(fn=cmd_url)
+    sub.add_parser(
+        "open",
+        help="open the running daemon's web UI in your browser, signed in",
+        description="Open the running daemon's web UI in the default browser, "
+        "already signed in. Unlike the tab `serve` opens at startup, this "
+        "ignores OPENAI4S_NO_OPEN: you asked for it. With no daemon running it "
+        "says how to start one; with no browser available it prints the link.",
+    ).set_defaults(fn=cmd_open)
 
     pr = sub.add_parser(
         "run",
@@ -4205,15 +4867,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     pu = sub.add_parser(
         "setup",
-        help="build the kernel conda envs (python, r, phylo, struct) in place; "
-        "`env` builds them as generations you can roll back",
-        description="Create or update the kernel conda environments from "
-        "envs/*.yml with micromamba, mamba or conda, in place: each spec becomes "
-        "an ordinary conda env named python, r, phylo or struct in that tool's "
-        "own envs directory. An env of that name that already exists is skipped "
-        "unless --update is given. `openai4s env` builds the same specs instead "
-        "as verified generations under the OpenAI4S data directory, keeps the "
-        "previous one, and can roll back; the agent finds envs made either way.",
+        help="build the kernel envs (python, r, phylo, struct) in the data "
+        "dir; --in-place puts them in your own conda instead",
+        description="Build the kernel environments from envs/*.yml with "
+        "micromamba, mamba or conda. By default they are managed generations "
+        "under <data dir>/environments, exactly what `openai4s env apply` "
+        "builds: each is verified before it becomes current, the previous one "
+        "is kept, `openai4s env rollback` returns to it, and nothing is "
+        "written into your own conda installation. --in-place instead creates "
+        "ordinary conda envs named python, r, phylo or struct in that tool's "
+        "own envs directory (where names like `python` easily collide with "
+        "envs you already have); an env of that name that already exists is "
+        "then skipped unless --update is given. The agent finds envs made "
+        "either way, and a managed one wins a name collision.",
     )
     setup_selection = pu.add_mutually_exclusive_group()
     setup_selection.add_argument(
@@ -4235,7 +4901,19 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument(
         "--update",
         action="store_true",
-        help="update existing envs without pruning user-installed packages",
+        help="managed (default): build a fresh generation even when the spec "
+        "is unchanged, to pick up newer packages (the previous one stays for "
+        "`env rollback`; packages you installed into it are not carried "
+        "over). --in-place: update existing conda envs without pruning "
+        "packages you installed",
+    )
+    pu.add_argument(
+        "--in-place",
+        dest="in_place",
+        action="store_true",
+        help="create or update ordinary conda envs named python, r, phylo, "
+        "struct in your conda tool's own envs directory (the behaviour before "
+        "managed generations)",
     )
     pu.set_defaults(fn=cmd_setup)
 
@@ -4258,12 +4936,14 @@ def build_parser() -> argparse.ArgumentParser:
     pe = sub.add_parser(
         "env",
         help="build the kernel envs as verified generations you can roll back; "
-        "`setup` builds them in place",
+        "`setup` does the same for a profile, `setup --in-place` builds them in "
+        "place",
         description="Build the envs/*.yml specs as generations under "
         "<data dir>/environments: each apply builds a fresh environment, "
         "verifies it by starting its interpreter, and only then makes it "
         "current, keeping the previous generation for `env rollback`. "
-        "`openai4s setup` instead creates or updates ordinary conda envs in "
+        "`openai4s setup` runs this same apply for a profile; `openai4s setup "
+        "--in-place` instead creates or updates ordinary conda envs in "
         "place; the agent finds envs made either way.",
     )
     esub = pe.add_subparsers(dest="env_action", required=True)
@@ -4511,7 +5191,106 @@ def build_parser() -> argparse.ArgumentParser:
     rs.set_defaults(fn=cmd_relay_serve)
     rg = rsub.add_parser("gen-token", help="print a fresh publisher token")
     rg.set_defaults(fn=cmd_relay_gen_token)
+    _add_global_options(p)
     return p
+
+
+_DATA_DIR_HELP = (
+    "use this data directory instead of OPENAI4S_DATA_DIR / ~/.openai4s: "
+    "sessions, settings, the access token and the daemon's pidfile all live "
+    "there. Accepted before or after the command, and it wins over the "
+    "environment variable; give each instance its own when running more than one"
+)
+
+
+def _add_global_options(parser: argparse.ArgumentParser) -> None:
+    """`--data-dir`, on the top level and on every (sub)subcommand (G-11).
+
+    On the top level it has a default; on each subcommand the default is
+    `SUPPRESS`, so `openai4s --data-dir A status` is not reset to None by the
+    subparser that never saw it, and `openai4s status --data-dir A` works too.
+    `lab` hands its tail to the lab's own parser; `main` takes the option out
+    of that tail instead.
+    """
+
+    def _walk(node: argparse.ArgumentParser, *, top: bool) -> None:
+        if node.prog != "openai4s lab":
+            node.add_argument(
+                "--data-dir",
+                dest="global_data_dir",
+                metavar="PATH",
+                default=None if top else argparse.SUPPRESS,
+                help=_DATA_DIR_HELP if top else argparse.SUPPRESS,
+            )
+        for action in node._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for child in dict.fromkeys(action.choices.values()):
+                    _walk(child, top=False)
+
+    _walk(parser, top=True)
+
+
+def _take_data_dir(argv: list[str]) -> tuple[list[str], str | None]:
+    """``argv`` without its ``--data-dir PATH`` / ``--data-dir=PATH``, and PATH.
+
+    Only for the argv `argparse` never sees: the leading options before `lab`
+    and the lab's own tail. Stops at ``--``.
+    """
+    rest: list[str] = []
+    value: str | None = None
+    index = 0
+    while index < len(argv):
+        part = argv[index]
+        if part == "--":
+            rest.extend(argv[index:])
+            break
+        if part == "--data-dir" and index + 1 < len(argv):
+            value = argv[index + 1]
+            index += 2
+            continue
+        if part.startswith("--data-dir="):
+            value = part.split("=", 1)[1]
+            index += 1
+            continue
+        rest.append(part)
+        index += 1
+    return rest, value
+
+
+def _lab_position(raw: list[str]) -> int | None:
+    """Index of the `lab` subcommand when only `--data-dir` precedes it."""
+    index = 0
+    while index < len(raw):
+        part = raw[index]
+        if part == "--data-dir":
+            index += 2
+            continue
+        if part.startswith("--data-dir="):
+            index += 1
+            continue
+        return index if part == "lab" else None
+    return None
+
+
+def _use_data_dir(value: str) -> Path:
+    """Point this process (and any child it starts) at data dir ``value``.
+
+    Applied before any command reads its config, through the same
+    `OPENAI4S_DATA_DIR` every module and a detached `serve` child already
+    honour; a relative path is made absolute first, since the detached child
+    runs with the data dir as its working directory.
+    """
+    from openai4s import config as config_module
+
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    os.environ["OPENAI4S_DATA_DIR"] = str(path)
+    current = config_module._CONFIG
+    if current is not None and Path(current.data_dir) != path:
+        # A config resolved earlier in this process names another directory.
+        config_module._CONFIG = None
+    return path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -4520,14 +5299,25 @@ def main(argv: list[str] | None = None) -> int:
     if is_wsl():
         os.environ["PATH"] = linux_path(os.environ.get("PATH", os.defpath))
     raw = list(sys.argv[1:] if argv is None else argv)
-    if raw[:1] == ["lab"]:
+    lab_at = _lab_position(raw)
+    if lab_at is not None:
         # `lab` hands its whole tail to the lab's own parser, but
         # `argparse.REMAINDER` does not capture a *leading* option: `openai4s
         # lab --help` -- the command the lab's own errors point people at --
-        # died here as "unrecognized arguments: --help", exit 2.
-        args = argparse.Namespace(cmd="lab", fn=cmd_lab, lab_args=raw[1:])
+        # died here as "unrecognized arguments: --help", exit 2. A global
+        # `--data-dir` before `lab` or inside its tail is taken out here.
+        _, data_dir = _take_data_dir(raw[:lab_at])
+        tail, tail_data_dir = _take_data_dir(raw[lab_at + 1 :])
+        args = argparse.Namespace(
+            cmd="lab",
+            fn=cmd_lab,
+            lab_args=tail,
+            global_data_dir=tail_data_dir or data_dir,
+        )
     else:
         args = build_parser().parse_args(raw)
+    if getattr(args, "global_data_dir", None):
+        _use_data_dir(args.global_data_dir)
     try:
         return args.fn(args)
     except MigrationError as exc:

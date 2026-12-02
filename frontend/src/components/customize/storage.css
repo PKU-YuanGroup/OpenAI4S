@@ -1,0 +1,109 @@
+/* G-85: Settings -> Storage. Workbench tokens only; long paths wrap. */
+.storage-path {
+  font: 12px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+}
+.storage-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 10px 0 4px;
+  font-weight: 500;
+}
+.storage-note {
+  margin: 4px 0;
+  color: var(--warn-text);
+  font-size: 12px;
+}
+.storage-row .info {
+  min-width: 0;
+}
+.storage-bar {
+  display: block;
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: var(--bg-200);
+  overflow: hidden;
+}
+.storage-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.storage-size {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.storage-bytes {
+  font-weight: 600;
+}
+.storage-files {
+  color: var(--text-300);
+  font-size: 12px;
+}
+.storage-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+}
+.storage-confirm .solid-btn,
+.storage-confirm .outline-btn {
+  cursor: pointer;
+}
+
+/* G-84: cloud storage settings below the usage. */
+.cs-box {
+  margin-top: 18px;
+}
+.cs-state {
+  margin: 4px 0 8px;
+  color: var(--text-300);
+  font-size: 12px;
+}
+.cs-state.ok {
+  color: var(--success-text);
+}
+.cs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px 12px;
+}
+.cs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-200);
+}
+.cs-field .cust-input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.cs-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.cs-note {
+  margin-bottom: 8px;
+  color: var(--text-300);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

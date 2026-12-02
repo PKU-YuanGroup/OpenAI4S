@@ -51,6 +51,7 @@ import {
   actionTimelineOverviewVisualExtent,
   actionTimelineSelectionOverlaps,
   latestActionTimelineAttempt,
+  timelineCellTitle,
   timelineCost,
   timelineDurationValue,
   timelineEpochMs,
@@ -177,6 +178,9 @@ export function timelineGroupTitle(group: any): string {
     ? group.step_titles.filter((title: unknown) => typeof title === "string" && title)
     : [];
   if (steps.length) return steps.map((title) => stepTitleText(title)).join(" · ");
+  // G-55: a Cell's row by the Cell's own title, never its first line of code.
+  const cellTitle = timelineCellTitle(group, (id) => nbFindCell(id)?.title);
+  if (cellTitle) return cellTitle;
   return (group && group.title) || t("timeline.kind." + timelineKind(group || {}));
 }
 
@@ -3653,7 +3657,9 @@ export function renderSecurityPanel(): HTMLElement {
       [sandbox.self_test_passed ? workbenchT("wb.security.passed") : workbenchT("wb.security.notPassed")],
       sandbox.self_test_passed ? "ok" : "warn",
     );
-  row(workbenchT("wb.security.network"), [kernelNetworkText(sandbox.network_policy, notStarted)]);
+  row(workbenchT("wb.security.network"), [
+    kernelNetworkText(sandbox.network_policy, notStarted, sandbox.egress_proxy),
+  ]);
   (sandbox.runtimes || [])
     .filter((runtime: any) => runtime.generation_ended)
     .forEach((runtime: any) => {
@@ -3675,6 +3681,7 @@ export function renderSecurityPanel(): HTMLElement {
     sandbox.state ? "state=" + sandbox.state : "",
     sandbox.backend ? "backend=" + sandbox.backend : "",
     sandbox.network_policy ? "network_policy=" + sandbox.network_policy : "",
+    sandbox.egress_proxy ? "egress_proxy=" + sandbox.egress_proxy : "",
     permission.mode ? "permission=" + permission.mode : "",
   ].filter(Boolean);
   if (sandbox.detail || raw.length) {
@@ -3697,8 +3704,10 @@ function sandboxBackendName(backend: unknown): string {
 }
 
 /** What code in cells can do on the network, from the kernel's measured policy. */
-function kernelNetworkText(policy: unknown, notStarted: boolean): string {
+function kernelNetworkText(policy: unknown, notStarted: boolean, egressProxy?: unknown): string {
   const value = String(policy || "");
+  // G-76: raw network is still blocked; allowlisted HTTP(S) goes through the proxy.
+  if (value === "blocked" && String(egressProxy || "") === "on") return workbenchT("wb.security.net.proxy");
   if (value === "blocked") return workbenchT("wb.security.net.blocked");
   if (value === "raw_allowed") return workbenchT("wb.security.net.allowed");
   if (notStarted) return workbenchT("wb.security.net.unknown");
@@ -4196,7 +4205,8 @@ export function renderDelegationPanel(): HTMLElement {
     row.style.setProperty("--delegation-indent", Math.min(child.depth || 0, 4) * 10 + "px");
     const head = el("div", "delegation-child-head");
     head.appendChild(
-      el("span", "delegation-child-name", child.name || shortRuntime(child.child_id)),
+      // G-68: a live child event carries its title; the role is not a name.
+      el("span", "delegation-child-name", child.title || child.name || shortRuntime(child.child_id)),
     );
     if (child.task_status) head.appendChild(delegateTaskChip(child));
     head.appendChild(

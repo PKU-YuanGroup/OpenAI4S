@@ -3,8 +3,10 @@
  * fork-without-checkpoint is distinguishable from other errors.
  */
 
-/** Local copy so this module does not import the WS layer (and its stores). */
-export const API = "/api/v1";
+/** From base-path.ts (G-10), so this module does not import the WS layer (and its stores). */
+import { API } from "../../base-path";
+
+export { API };
 
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 

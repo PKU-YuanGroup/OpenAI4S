@@ -30,6 +30,7 @@ from typing import Any, Mapping
 from urllib.parse import unquote
 
 from openai4s.artifact_paths import artifact_role
+from openai4s.server.artifact_notes import with_descriptions
 from openai4s.server.errors import GatewayError
 from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES
 
@@ -245,7 +246,10 @@ def browse_index(
     return {
         # Dropped after the cursor is cut from the full page, so `has_more`
         # and the next page stay sound; this page is merely shorter.
-        "artifacts": [artifact_row_json(row, marks) for row in offered],
+        # G-105: a delivered file's one-line description, when one is kept.
+        "artifacts": with_descriptions(
+            store, [artifact_row_json(row, marks) for row in offered]
+        ),
         "next_cursor": next_cursor,
         "has_more": has_more,
     }

@@ -744,7 +744,7 @@ function Start-Bootstrap([string] $Distro, [string] $BootstrapLinux, [string[]] 
 }
 
 function Get-AppUrl([string] $Distro, [string] $BootstrapLinux, [string] $BundleDir) {
-    $result = Invoke-BootstrapCapture $Distro $BootstrapLinux @('cli', $BundleDir, 'url')
+    $result = Invoke-BootstrapCapture $Distro $BootstrapLinux @('cli', $BundleDir, 'url', '--token')
     if ($result.ExitCode -ne 0) {
         Stop-WithGuidance 'the secure browser URL could not be read.' @(
             'Run OpenAI4S.cmd url to inspect the error.'

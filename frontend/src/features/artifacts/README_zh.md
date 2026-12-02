@@ -26,14 +26,26 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`events.ts`](events.ts) | `artifact_created` 余下 32 行（app.js:5314-5346）。 |
 | [`files-index.test.ts`](files-index.test.ts) | cursor 生命周期（filter/project 丢弃）、禁止数组 route 回退、首屏 ≤50。 |
 | [`files-index.ts`](files-index.ts) | 只走 B-06 `GET .../artifact-index`。filter fingerprint 丢弃旧 cursor。ART-12：`artifactKind`（与服务端同一张类别表）、`kind`/`hidden` 过滤，以及 `sortArtifactsForFiles`（星标在前，再按最新/最早/名称；以前是随机 ID 顺序）。 |
+| [`files-view.ts`](files-view.ts) | Files 卡片及其排列：`artCard`、`paintCards`（先结果，再按组折叠 ART-4 的过程文件），以及 G-111 的 `paintSessionGroups`——项目范围下按列表顺序每个会话一个可折叠分组，组标题是会话名、文件数和最新文件的时间；读者的折叠选择在重绘后保留。G-112：`artRow` 是列表布局——每个文件一行（类型图标、名称、说明、类型和大小、时间），不读缩略图，保留卡片的 `.art` / `data-artifact-id` / `.a-name` 标识。卡片和行都可获得焦点，按 Enter 或空格打开。 |
+| [`files-view.css`](files-view.css) | 会话分组的标题（展开三角、名称、数量和时间）与组内网格；列表布局的带边框行（手机宽度下隐藏时间列）与网格/列表切换；手机宽度下不横向溢出。 |
+| [`files-view.test.ts`](files-view.test.ts) | 分组顺序与最新时间、每个会话一个默认展开且带名称和数量的分组、卡片不再逐张写“来自某会话”、过程文件按组折叠、折叠选择保留，以及 Files 面板只在项目范围下画分组。列表行（保留标识、不读缩略图、过程文件行折叠、项目范围下分组）、Enter/空格打开，以及存储被阻止时布局选择仍可用。 |
 | [`http-stub.ts`](http-stub.ts) | Vitest 用的 JSON `Response` 替身，带真实 body 流，使有界读取与浏览器一致。 |
 | [`index.ts`](index.ts) | 对外 re-export。 |
 | [`links.test.ts`](links.test.ts) | 普通点击会话内的制品链接会打开 Viewer；带修饰键的点击、其他会话的制品、精确版本链接与外部链接仍交给浏览器。 |
 | [`links.ts`](links.ts) | 一个委托点击监听：渲染后的 Markdown（完成摘要的“产物”列表）里的制品链接在应用内 Viewer 打开，而不是跳到原始字节。 |
+| [`locate.ts`](locate.ts) | G-110：查看器菜单的「在对话中定位」把对话滚动到生成当前版本的单元卡片（通过对话自己的 `cellCardOnScreen` 查找；生成它的单元先从 Notebook 记录的输出版本读取，否则读产物的版本列表），展开把它收起的步骤组并短暂高亮；没有单元写过的文件退回到链接它的回答，对话里从不出现的单元（手动 Notebook 单元）在 Notebook 中定位并高亮；其他会话的文件先打开那个会话。点击回答里的文件名也会定位生成它的步骤，只用页面已知的信息（不额外读取）。 |
+| [`locate.css`](locate.css) | 被定位节点的短暂描边（减少动态效果时为静态）。 |
+| [`locate.test.ts`](locate.test.ts) | 生成者的选取（固定版本、最新版本、Notebook 绑定、无单元）、最近一条链接回答、展开隐藏的步骤组、退回到回答与「找不到」提示、先打开其他会话，以及点击回答里的链接定位且不额外读取。 |
 | [`load.ts`](load.ts) | `loadArtifacts` / `loadProjectArtifacts` / `setFilesScope`。 |
 | [`partial.ts`](partial.ts) | F3 `partial` 约定集中于此：`partialNotice`（持续可见的 `role="status"` 提示，`data-state="partial"`）、`downloadLink` 与 `previewDownload`（确切版本下载），由各渲染器、notebook、科学检索视图与旧版表格回退共用。 |
 | [`preview.ts`](preview.ts) | 精确版本的 scoped grant 升级（按版本缓存 grant、改写说明文字），以及 grant 被拒后回退到惰性的 `/preview/<id-or-version>`。 |
 | [`preview.test.ts`](preview.test.ts) | 生产渲染器 grant 生命周期、grant 复用与过期、源与路径拒绝、精确版本回退、非回环源保持惰性及已移除 iframe 回归测试。 |
+| [`repro-panel.ts`](repro-panel.ts) | G-108：溯源 → 代码里的「独立运行的复现脚本」卡片，位于生成该版本的单元原始代码之上（原始代码带「实际运行的代码」标签）。读取 `GET /artifacts/{id}/reproduction?version=`（不调用模型）以得知会用到的单元和该确切版本已缓存的脚本；只有点击「生成脚本」才发出那一次计量的 `POST`（运行期间显示已有的 `prov.code.generating` 文案）。脚本标明为模型生成——模型、单元、时间、「使用前请核对」——并提供复制、下载和重新生成。没有模型或没有 Python/R 单元时按钮禁用并说明原因。读取失败提供重试，生成失败说明原因。状态按确切版本在重绘之间保留。 |
+| [`repro-panel.css`](repro-panel.css) | 复现卡片、标记、说明、操作按钮，以及原始代码的标签。 |
+| [`repro-panel.test.ts`](repro-panel.test.ts) | 卡片位于带标签的原始代码之上、点击前只读取不调用模型、生成中的状态、带复制/下载/重新生成的已标注脚本、无模型时禁用、模型错误说明、读取失败后重试，以及返回内容校验。 |
+| [`review-tab.ts`](review-tab.ts) | G-109：溯源的「审阅」页签（`checks`，在「来源」之后）。读取当前显示的确切版本的 `GET /artifacts/{id}/review?version=` 并重新校验类型（格式不对视为读取失败并提供重试），逐条画出看过这个版本的审阅——类型、结论、时间、G-103 的处理结果——先列提到此文件的发现（严重程度、标题、说明、证据、结果和备注），同一次审阅的其他发现折叠；对较早版本的审阅各一行。审阅文字一律以纯文本显示。页签已切走时迟到的结果会被丢弃。 |
+| [`review-tab.css`](review-tab.css) | 审阅页签的卡片、发现行、严重程度和结果的颜色；并让溯源的六个页签在手机宽度下换行。 |
+| [`review-tab.test.ts`](review-tab.test.ts) | 先列提到此文件的发现及其结果和备注、其余折叠、无审阅时的提示与较早版本的行、按确切版本读取且失败后可重试、丢弃迟到的结果，以及拒绝格式不对的结果。 |
 | [`science-results.ts`](science-results.ts) | `readScienceSearchEnvelope(text)`：顶层键集合封闭（`query`/`endpoint`/`request_url`/`retrieved_at`/`source_checksum`/`response_sha256`/`accessions`/`result`），`result.results` 必须是对象数组且 `id`/`title`/`url`/`type`/`attributes` 类型受检，并要求检索身份标记，因此任意带 `result` 的无关 JSON 返回 null 并保持通用路径。视图含“检索记录”（默认）与“原始 JSON”两个标签页：每页 50 最多 500 条、显示“本文件保存 N 条记录”、`next_cursor` 只提示“还有后续页未包含在此文件中”（绝不称数据库总量）、可展开最多 8 个标量属性且一律 textContent、标题/标识/类型/属性与链接显示文本都经 publicText 脱敏、仅 http(s) 链接渲染为 `<a target="_blank" rel="noopener noreferrer">` 且显示文本经 publicText 脱敏，原始 JSON 页保留原文显示/展开/下载并绑定 A3 冻结的确切版本；同时保留 `scienceSourceStatus` 供版本历史来源面板使用，读取当前 `alias_conflicts` 键（并兼容旧的 `source_conflicts` 拼写），冲突同样会被点名。 |
 | [`science-results.test.ts`](science-results.test.ts) | envelope 拒绝（坏 JSON、缺身份标记、字段类型错误、`result.results` 非数组/非对象、任何多余顶层键）、规范/旧键、next_cursor、外链协议/凭据脱敏与显示脱敏、标题/属性纯文本与 8 标量上限、空结果、50/500 分页与超限下载、原始 JSON 页（共享与回退）、版本隔离与零网络读取。 |
 | [`markdown-assets.ts`](markdown-assets.ts) | ART-2 Markdown 产物里的相对图片：`siblingPath` 以报告所在目录解析 `src`（解码、去掉查询串/片段、不能越出工作区），`findSibling` 先找完全相同的相对文件名，否则找同会话里唯一的同名文件，`resolveRelativeImages` 经 `readArtifactBytes` 读取为视图自有的 blob URL；找不到时显示“图片未找到”提示。 |
@@ -44,14 +56,19 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`renderers.test.ts`](renderers.test.ts) | 文本渲染器：每次渲染只读一次（无下载/文本循环）；序列按源码显示；JSON 只按控制字符判定二进制；body 已被替换时晚到的描述符不再执行渲染胶水。 侧栏与全屏的读取和 Notebook 图片会话彼此独立；关闭后的迟到描述符不能重启读取。FASTA 经真实解析器渲染出记录摘要、每条长度和每 60 个残基一行的编号（SCI-27）。R 脚本高亮后文本逐字节不变，文件里自带的标记会被转义（M-62）。 |
 | [`sheet.test.ts`](sheet.test.ts) | `sheetShape` 键并集；5000×100 上限；ART-3 表头排序（数值序、空值置后、回到文件原序、键盘）、`列名:值` 与任意列筛选及匹配计数、显示全部列开关及其提示。 |
 | [`sheet.ts`](sheet.ts) | `renderSheet` / `sheetShape`（app.js:8771-8802）。ART-3：默认（未开工作台）表格点击表头排序（升序、降序、文件原序），按子串或 `列名:值` 筛选，超过 100 列时可按需显示全部列，绘制行数按同样的 50 万单元格预算截断；全部在前端对已读取的行完成。 |
-| [`state.ts`](state.ts) | 车道局部 M-03 signal。不上升进 `stores/`。 |
+| [`state.ts`](state.ts) | 车道局部 M-03 signal。不上升进 `stores/`。G-112：`filesView`（网格或列表），浏览器允许时保存在 `localStorage`，每次访问都有保护。 |
 | [`table-preview.ts`](table-preview.ts) | ART-11：浏览器不整份读取的表格——超过 8 MiB 读取预算的 CSV、`.xlsx` 工作簿（工作表标签）或 gzip 文件——经 `GET /artifacts/{id}/preview-table` 读取确切版本的前若干行。用 `renderSheet` 绘制，其提示改为整份文件的规模（“共 900,000 行 × 6 列，仅显示前 100 行（文件 39.0 MB，……）”），保留确切版本下载，并逐一说明拒绝原因（`not_tabular`、`unsupported_format` 等），不提供无意义的重试。每个视图只发一个请求，随视图或更新的工作表请求取消，30 秒期限后结束。另含 gzip 磁贴与 gzip/工作簿判定。文案在它自己的表里。 |
 | [`table-preview.test.ts`](table-preview.test.ts) | 路由路径与响应校验、行记录的键（重复表头、xlsx 行号）、文件规模句（精确、下限、gzip、超出预算）、拒绝文案、切换工作表时较慢的旧响应不会覆盖、500 后重试、期限、随视图取消、默认表格查看器在超预算和二进制字节时的移交，以及不读取任何字节的 gzip 磁贴。 |
 | [`thumbs.ts`](thumbs.ts) | 由按版本、有上限的预览缓存生成磁贴缩略图、`parseMolPoints` / `molSvg`。全局 FIFO 前缀队列（最多 4 个在途、共享 15 秒期限），每个磁贴 DOM 元素登记为缓存键的消费者，`pruneThumbReads()` 只在全部消费者都离开文档时中止并释放图片 blob URL；同一版本缓存未命中时，仍有磁贴在显示则复用那份 blob，全部消费者离开后才释放；被截断的文本/分子磁贴标“部分预览”，被截断的数据磁贴只显示列名、不显示行数。行列数标签按界面语言显示（“241 行 · 11 列”），按非 UTF-8 解码的磁贴会标出编码（UP-4）。图片磁贴按 8 MiB 主预览上限整文件读取（前缀无法解码），绝不把产物 URL 赋给 `img.src`；超过 256 KiB 磁贴预算的位图先缩成 480 px 副本，磁贴只保留该副本。 |
+| [`tab-order.ts`](tab-order.ts) | G-113：右侧面板的文件标签页可在彼此之间重排——把一个拖到另一个上（拖动数据带专用类型，从桌面拖入的文件不会被当成标签页），或在获得焦点的标签页上按 Ctrl+Shift+← / →；焦点不在文本框时，在整个页面按这组键会移动当前的文件标签页（`bindTabReorderShortcut`，启动时只绑定一次）。固定标签页位置不变。文件标签页可获得焦点，按 Enter 或空格打开，带 `aria-keyshortcuts`，键盘移动后焦点留在原标签页上。 |
+| [`tab-order.css`](tab-order.css) | 拖动中标签页的半透明效果，以及放在前面 / 后面的落点标记。 |
+| [`tab-order.test.ts`](tab-order.test.ts) | 移动一位（到头为止）、放在前 / 后、快捷键的确切按键、获得焦点时的键盘移动与 Enter、拖放标签页与忽略桌面文件，以及整页快捷键跳过文本框和固定标签页。 |
 | [`text-encoding.ts`](text-encoding.ts) | UP-4 所有有界文本读取共用的解码：UTF-16 BOM 判定 UTF-16，合法 UTF-8 即 UTF-8（去 BOM），合法 GB18030 且读起来是中文文本才判为 GB18030，否则仍按 UTF-8 加替换字符；只读前缀时丢弃截断处的半个字符。与 `openai4s/server/text_decoding.py` 相同。 |
 | [`text-encoding.test.ts`](text-encoding.test.ts) | UTF-8 及其 BOM 不变、识别 GBK、UTF-16 LE/BE BOM、二进制与 Windows-1252 不会被当成中文、面向用户的编码名称。 |
 | [`thumbs.test.ts`](thumbs.test.ts) | 每个产物版本只读一次；错误页和失败的读取不缓存；LRU 上限。 |
 | [`types.ts`](types.ts) | Artifact DTO、页大小 50/100、TEXT_EXT / MOL_EXT。 |
+| [`vector-twin.test.ts`](vector-twin.test.ts) | 只有带 PDF 副本的版本才显示 PDF 链接；下载的是该版本自己的副本，文件名取自图的文件名主干。 |
+| [`vector-twin.ts`](vector-twin.ts) | G-101：自动捕获的图的 PDF 矢量副本（版本列表里的 `vector_twin`，由 `/artifacts/versions/{id}/vector` 提供）在版本历史行和查看器标题栏（异步读取、按版本缓存）里显示为“PDF”下载链接（功能内文案）。 |
 | [`ui.ts`](ui.ts) | Files 网格、dock 标签、`openViewer`、深链；`renderViewer` 交给 islands 的 Viewer。提供 `version_id` 时绝不静默 latest。卡片显示按人能读懂的类型而非 MIME，被隐藏的文件显示「已隐藏」与「在列表中显示」（`unhideArtifact`，ART-12）。Files 标签出现过一次后就保留在标签栏里，打开很多文件时当前标签会滚动到可见处（ART-15）。 |
 | [`ui.test.ts`](ui.test.ts) | 深链 apply / `openViewer` 精确 pin / stale 不打开 latest。 |
 | [`editor.ts`](editor.ts) | 版本绑定草稿、有界 UTF-8 存储、校验读取与条件保存。UTF-8 BOM 不进入文本框，保存时放回文件最前（ART-13），在开头输入的字符不会跑到 BOM 前面。 |

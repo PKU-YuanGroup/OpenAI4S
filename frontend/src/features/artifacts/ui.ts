@@ -4,7 +4,7 @@ import {
 } from "../../stores/artifacts";
 import { currentId, projects, sessions } from "../../stores/session";
 import { activeTab, dock, openTabs, provMode } from "../../stores/ui";
-import { api, apiErrorText, bytes, callWindow, el, icon, translate } from "./api";
+import { api, apiErrorText, callWindow, el, icon, translate } from "./api";
 import { artifactTabKey, newerVersionThan } from "./cache";
 import { filesT } from "./copy";
 import {
@@ -14,11 +14,14 @@ import {
   versionResolveMessage,
 } from "./deeplink";
 import { labTabLabel, mountLab } from "../lab";
-import { artifactKind, browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, visibleArtifacts } from "./files-index";
+import { computeTabLabel, mountCompute } from "../compute";
+import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, visibleArtifacts } from "./files-index";
+import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
-import { answerVersionNote, filesIndexError, filesIndexItems, viewerVersionState } from "./state";
+import { answerVersionNote, filesIndexError, filesIndexItems, filesView, viewerVersionState } from "./state";
 import { abortPreviewReads } from "./api";
-import { pruneThumbReads, tileThumb, tileThumbBig } from "./thumbs";
+import { pruneThumbReads, tileThumb } from "./thumbs";
+import { bindFileTab, setTabStripRepaint } from "./tab-order";
 import type { ArtifactDeepLink, ArtifactRow, VersionResolve } from "./types";
 
 export function addOpenTab(a: ArtifactRow): void {
@@ -70,6 +73,20 @@ export function dockTabLabel(a: ArtifactRow): { label: string; title: string } {
   };
 }
 
+/**
+ * A pane another feature adds to the dock (G-62: the plan's document tab).
+ * `tab` builds its tab button, or returns null while there is nothing to
+ * show; `render` paints `#dock-<id>` when the tab is selected. Registered
+ * from the feature, so this module imports none of them.
+ */
+export type DockPane = { id: string; tab: () => HTMLElement | null; render: () => void };
+
+const extraPanes: DockPane[] = [];
+
+export function registerDockPane(pane: DockPane): void {
+  if (!extraPanes.some((known) => known.id === pane.id)) extraPanes.push(pane);
+}
+
 function tabBtn(kind: "div" | "button", iconName: string, label: string): HTMLElement {
   const node = el(kind, "dock-tab");
   const ic = el("span", "ic");
@@ -91,7 +108,7 @@ export function renderDockTabs(): void {
   ((openTabs.value as ArtifactRow[]) || []).forEach((a) => {
     const named = dockTabLabel(a);
     const tab = tabBtn("div", artIcon(a), named.label);
-    tab.title = named.title;
+    tab.title = named.title + "\n" + filesT("tab.reorder.hint");
     if (activeTab.value === artifactTabKey(a)) tab.classList.add("active");
     const close = el("span", "t-close");
     close.innerHTML = icon("x", 14);
@@ -101,11 +118,14 @@ export function renderDockTabs(): void {
       closeTab(artifactTabKey(a));
     };
     tab.appendChild(close);
-    tab.onclick = () => {
+    const open = () => {
       dockArtifact.value = a;
       provMode.value = false;
       setActiveTab(artifactTabKey(a));
     };
+    tab.onclick = open;
+    // G-113: focusable, opens on Enter/Space, reorders by drag or Ctrl+Shift+←/→.
+    bindFileTab(tab, a, open);
     fileTabs.push(tab);
   });
   const notebook = tabBtn("button", "notebook", "Notebook");
@@ -122,6 +142,23 @@ export function renderDockTabs(): void {
   if (activeTab.value === "timeline") timeline.classList.add("active");
   timeline.onclick = () => setActiveTab("timeline");
   bar.appendChild(timeline);
+  for (const pane of extraPanes) {
+    const tab = pane.tab();
+    if (!tab) continue;
+    if (activeTab.value === pane.id) tab.classList.add("active");
+    tab.onclick = () => setActiveTab(pane.id);
+    bar.appendChild(tab);
+  }
+  // G-72: the kernel monitor joins the strip once it has been opened (from
+  // the sidebar summary or Settings → Compute), as Files does.
+  if (activeTab.value === "compute") computeTabShown = true;
+  if (computeTabShown) {
+    const compute = tabBtn("button", "grid", computeTabLabel());
+    if (compute.dataset) compute.dataset.dockTab = "compute";
+    if (activeTab.value === "compute") compute.classList.add("active");
+    compute.onclick = () => setActiveTab("compute");
+    bar.appendChild(compute);
+  }
   // ART-15: Files stays a tab once the dock has shown it, so opening a file
   // from the list no longer makes the way back disappear.
   if (activeTab.value === "files") filesTabShown = true;
@@ -140,12 +177,16 @@ export function renderDockTabs(): void {
   }
 }
 
+setTabStripRepaint(() => renderDockTabs());
+
 /** The Files tab joins the strip the first time the Files pane is shown. */
 let filesTabShown = false;
+/** Likewise the Compute tab (G-72). */
+let computeTabShown = false;
 
 export function showDockPane(pane: string): void {
   if (typeof document === "undefined") return;
-  ["viewer", "notebook", "lab", "timeline", "files"].forEach((p) => {
+  ["viewer", "notebook", "lab", "timeline", "files", "compute", ...extraPanes.map((x) => x.id)].forEach((p) => {
     const n = document.getElementById("dock-" + p);
     if (n) n.classList.toggle("hidden", p !== pane);
   });
@@ -198,8 +239,10 @@ export function setActiveTab(tab: string, selectArtifact = true): void {
   }
   dockOpen();
   renderDockTabs();
-  const pane =
-    tab === "notebook"
+  const extra = extraPanes.find((known) => known.id === tab);
+  const pane = extra
+    ? extra.id
+    : tab === "notebook"
       ? "notebook"
       : tab === "lab"
         ? "lab"
@@ -207,11 +250,15 @@ export function setActiveTab(tab: string, selectArtifact = true): void {
           ? "timeline"
           : tab === "files"
             ? "files"
-            : "viewer";
+            : tab === "compute"
+              ? "compute"
+              : "viewer";
   if (pane !== "viewer") abortPreviewReads(viewerEl());
   showDockPane(pane);
-  if (tab === "notebook") callWindow("renderNotebook");
+  if (extra) extra.render();
+  else if (tab === "notebook") callWindow("renderNotebook");
   else if (tab === "lab") mountLab();
+  else if (tab === "compute") mountCompute();
   else if (tab === "timeline") {
     callWindow("loadWorkbenchState", currentId.value);
     callWindow("renderActionTimeline");
@@ -357,8 +404,12 @@ export function renderFilesGrid(): void {
   paintFilesGrid();
 }
 
-/** The reader's choice to unfold the process files, kept across repaints. */
-let processFilesOpen = false;
+/** What the Files cards do, and the name a session group shows. */
+const cardActions: CardActions = {
+  open: (a) => presentViewer(a),
+  unhide: (a) => void unhideArtifact(a),
+  sessionName: (frameId) => sessionNameFor(frameId),
+};
 
 function paintFilesGrid(): void {
   const list = document.getElementById("results-list");
@@ -397,47 +448,9 @@ function paintFilesGrid(): void {
   // one click away, folded under the results and out of their count.
   const working = arts.filter(isProcessFile);
   if (count && working.length) count.textContent = String(arts.length - working.length);
-  const fold = working.length ? el("div", "files-process-grid") : null;
-  arts.forEach((a) => {
-    const hidden = (a.priority || 0) < 0;
-    const card = el("div", hidden ? "art art-hidden" : "art");
-    card.dataset.artifactId = a.id;
-    card.appendChild(tileThumbBig(a));
-    card.appendChild(
-      el("div", "a-name", ((a.priority || 0) > 0 ? "⭐ " : "") + (a.filename || "artifact")),
-    );
-    // ART-12: a kind a person reads ("表格"), not a MIME type that overflows.
-    const meta = el("div", "a-meta", filesT("files.filter.kind." + artifactKind(a)) + " · " + bytes(a.size_bytes));
-    meta.title = String(a.content_type || "");
-    card.appendChild(meta);
-    if (hidden) {
-      // Hidden used to be one-way: listed again only through "show hidden".
-      const row = el("div", "a-hidden");
-      row.appendChild(el("span", "a-hidden-badge", filesT("files.hiddenBadge")));
-      const unhide = el("button", "outline-btn small", filesT("artifact.unhide"));
-      unhide.setAttribute("type", "button");
-      unhide.onclick = (event: Event) => {
-        event.stopPropagation();
-        void unhideArtifact(a);
-      };
-      row.appendChild(unhide);
-      card.appendChild(row);
-    }
-    if (filesScope.value === "project") {
-      card.appendChild(el("div", "a-src", translate("files.fromSession", sessionNameFor(a.root_frame_id))));
-    }
-    card.onclick = () => presentViewer(a);
-    (fold && isProcessFile(a) ? fold : list).appendChild(card);
-  });
-  if (!fold) return;
-  const group = el("details", "files-process") as HTMLDetailsElement;
-  group.open = processFilesOpen;
-  group.ontoggle = () => {
-    processFilesOpen = group.open;
-  };
-  group.appendChild(el("summary", "files-process-label", filesT("files.process", working.length)));
-  group.appendChild(fold);
-  list.appendChild(group);
+  // G-111: the project listing is grouped by session.
+  if (filesScope.value === "project") paintSessionGroups(list, arts, cardActions, filesView.value);
+  else paintCards(list, arts, "frame", cardActions, filesView.value);
 }
 
 /** ART-12: put a hidden file back in the list. */

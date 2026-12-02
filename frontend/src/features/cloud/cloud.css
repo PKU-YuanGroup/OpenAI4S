@@ -1,0 +1,29 @@
+/* G-84: the export's progress and result in the shared modal. */
+.cloud-export {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0;
+  min-width: 0;
+}
+.cloud-line {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.cloud-line.err {
+  color: var(--danger);
+}
+.cloud-progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cloud-actions a,
+.cloud-actions button {
+  cursor: pointer;
+  text-decoration: none;
+}

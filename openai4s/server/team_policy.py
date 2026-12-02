@@ -239,11 +239,17 @@ INSTANCE_CONFIG_PATHS = frozenset(
         #   `/memory/enabled` switches standing-context injection for every
         #     user's turns.
         "/network/status",
+        #   `/network/settings` switches the egress mode (and later the
+        #     proxy, mirrors and contact email) for every member's requests.
+        "/network/settings",
         "/share/settings",
         "/memory/enabled",
         #   `/notebook/settings` lets every member's sessions run arbitrary
         #     code from the Notebook panel.
         "/notebook/settings",
+        #   `/settings/model-defaults` sets every session's default reasoning
+        #     effort, sub-agent, review and title models (G-44, G-51, G-52).
+        "/settings/model-defaults",
         # First-run completion writes instance-global model settings.
         "/onboarding/complete",
         # Experimental judgment flags, disclosure ack, and TypeSafe key are
@@ -306,6 +312,8 @@ INSTANCE_MUTATION_PATHS = frozenset(
     {
         "/compute/remote",
         "/kernel/install",
+        # Building the managed Python/R environments every session may run in.
+        "/environments/provision",
         "/connectors",
         "/skills",
         "/skills/import",

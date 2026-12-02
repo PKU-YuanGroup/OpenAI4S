@@ -97,7 +97,7 @@ def _assert_status_shape(body: dict) -> None:
     egress = body["egress"]
     assert set(egress) == {"host", "mode", "domain_allowed", "remediation"}
     assert egress["host"] == "api.typesafe.ai"
-    assert egress["mode"] in ("off", "allowlist")
+    assert egress["mode"] in ("off", "ask", "allowlist")  # `ask`: G-87 default
     assert isinstance(egress["domain_allowed"], bool)
 
 

@@ -3,7 +3,9 @@ import { LANG, t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
 import { api, ApiError, apiErrorText } from "../../features/customize/api";
 import { isTeamMember } from "../../features/chrome/team-identity";
-import { refreshCustTab } from "../../features/customize/actions";
+import { closeCust, refreshCustTab } from "../../features/customize/actions";
+import { openKernelMonitor } from "../../features/compute";
+import { computeT } from "../../features/compute/copy";
 import { nestedEditor } from "../../features/customize/state";
 import {
   asList,
@@ -18,6 +20,7 @@ import type { StandardReadiness } from "../../features/customize/environment";
 import {
   installOutcome,
   readRuntimes,
+  rManagedBuild,
   rPackagesNote,
   runtimeSummary,
   runtimeT,
@@ -29,7 +32,13 @@ import { useAlive, useTimerLease } from "./use-timer-lease";
 import { useTabRead } from "./hooks";
 import { markCustomizeLoaded } from "../../features/customize/load";
 import { EnvironmentCard } from "../onboarding/ReadinessPanel";
+import { ProvisionPanel } from "../onboarding/ProvisionPanel";
+import { ot } from "../../features/onboarding/copy";
 import { ActionStatus, CustRow, Hdr, InfoRow, type ActionNote } from "./ui";
+import { CredentialsLink } from "./CredentialsTab";
+import { ProviderCredentials } from "./ProviderCredentials";
+import { ClusterProfilesForm } from "./ClusterProfilesForm";
+import { LearnMore } from "./NetworkSettings";
 
 /** The read-only check `POST /compute/remote` runs (gateway `_probe_remote_gpu`). */
 export function remoteProbeCommand(alias: string): string {
@@ -44,18 +53,27 @@ const computeCopy = copyLookup({
   zh: {
     "compute.memberNote":
       "远程算力、安装依赖包和后台作业由本服务器的管理员管理；这里显示的是本机环境的只读信息。",
-    // SCI-18: the generated copy offered "Modal/SSH remote compute"; Modal does
-    // not exist, and nothing hands back a CPU approximation for GPU work.
-    "compute.gpuNone":
-      "本机没有 NVIDIA GPU。需要 GPU 的技能在本机会失败；内置的结构预测与突变打分在没有远程 GPU 时直接报错，不会用近似结果代替。",
+    // SCI-18: the generated copy offered "Modal/SSH remote compute" before any
+    // Modal provider existed, and nothing hands back a CPU approximation for
+    // GPU work. G-81 adds `byoc:modal`, named under "Other remote compute".
+    // G-86: one sentence per section; the rest sits behind "Learn more".
+    "compute.gpuNone": "本机没有 NVIDIA GPU。",
+    "compute.gpuNoneMore":
+      "需要 GPU 的技能在本机会失败；内置的结构预测与突变打分在没有远程 GPU 时直接报错，不会用近似结果代替。",
     "compute.gpuNoneSetup": "可在下方添加带 GPU 的 SSH 主机，或使用 NVIDIA NIM。",
     "compute.otherTitle": "其他远程算力",
-    "compute.nim":
-      "NVIDIA NIM：智能体可以把作业发到 NVIDIA 托管的 NIM 服务，或本机 GPU 上的 NIM 容器。需要 Docker，以及守护进程环境里的 NVIDIA_API_KEY（托管）或 NGC_API_KEY（容器）；此页无需设置。",
-    "compute.slurm": "Slurm 集群：用 `openai4s cluster` 命令提交并跟踪批处理作业（submit、list、cancel、logs）。",
+    "compute.nim": "NVIDIA NIM：智能体可以把作业发到 NVIDIA 托管的 NIM 服务，或本机 GPU 上的 NIM 容器。",
+    "compute.nimMore":
+      "需要 Docker 和下面的密钥（托管用 NVIDIA_API_KEY，容器用 NGC_API_KEY）；密钥保存在凭据存储里，守护进程环境变量中已设置的优先。",
+    // G-81
+    "compute.modal": "Modal：智能体可以在你自己的 Modal 账号里用 Modal 沙箱运行作业，可带 GPU，也可不带。",
+    "compute.modalMore":
+      "需要在守护进程所用的 Python 环境里安装 `modal` 包，并在下面填入 Modal 令牌（ID 和密钥）；令牌保存在凭据存储里，守护进程环境变量中已设置的优先。这个提供方还没有在真实的 Modal 服务上测试过。",
+    "compute.slurm": "Slurm 集群：在下面编辑集群配置；用 `openai4s cluster` 命令提交并跟踪批处理作业（submit、list、cancel、logs）。",
     "compute.guide": "算力文档（docs/compute.md）",
     // SCI-19: what Add does before it is clicked.
-    "remote.desc": "把 ~/.ssh/config 里的主机用作远程 GPU 算力。在检查之前，OpenAI4S 并不知道哪台主机有 GPU。",
+    "remote.desc": "把 ~/.ssh/config 里的主机用作远程 GPU 算力。",
+    "remote.descMore": "在检查之前，OpenAI4S 并不知道哪台主机有 GPU。",
     "remote.addWhat": "「添加」只对主机做一次只读检查：{0}。不会安装任何东西。",
     "remote.addNeeds":
       "主机需要能免密码登录（密钥或 ssh-agent），并有带 nvidia-smi 的 NVIDIA GPU。检查失败的主机仍会列出，标为不可达。",
@@ -65,24 +83,31 @@ const computeCopy = copyLookup({
       "已添加 {0}，但检查没有拿到 GPU 列表（没有应答、需要输入密码，或没有 nvidia-smi）。它会标为不可达；如果它不是 GPU 主机，可以移除。",
     "remote.host": "<主机>",
     // M-27: where a job runs and where its output goes, which nothing said.
-    "jobs.desc":
-      "在本机以守护进程的用户身份、于 OpenAI4S 数据目录的 compute-jobs 文件夹中后台运行较长的 bash 命令或 Python 脚本，可查看输出、可取消。作业不属于任何项目或会话：输出（最后 200 KB）只显示在这里，不会存为项目文件，守护进程停止时也会丢失。要让结果随项目保存，请在会话里运行。",
+    "jobs.desc": "在本机后台运行较长的 bash 命令或 Python 脚本，可查看输出、可取消。",
+    "jobs.more":
+      "作业以守护进程的用户身份，在 OpenAI4S 数据目录的 compute-jobs 文件夹中运行。作业不属于任何项目或会话：输出（最后 200 KB）只显示在这里，不会存为项目文件，守护进程停止时也会丢失。要让结果随项目保存，请在会话里运行。",
   },
   en: {
     "compute.memberNote":
       "Remote compute, package installs and daemon jobs are managed by this server's administrator. This page shows the local environment, read-only.",
-    "compute.gpuNone":
-      "None on this machine. Skills that need an NVIDIA GPU fail here, and the built-in structure prediction and mutation scoring refuse without a remote GPU rather than return an approximation.",
+    "compute.gpuNone": "None on this machine.",
+    "compute.gpuNoneMore":
+      "Skills that need an NVIDIA GPU fail here, and the built-in structure prediction and mutation scoring refuse without a remote GPU rather than return an approximation.",
     "compute.gpuNoneSetup": "Add an SSH host with a GPU below, or use NVIDIA NIM.",
     "compute.otherTitle": "Other remote compute",
-    "compute.nim":
-      "NVIDIA NIM: the agent can send jobs to NVIDIA's hosted NIM service or to a NIM container on a local GPU. It needs Docker and, in the daemon's environment, NVIDIA_API_KEY (hosted) or NGC_API_KEY (container); there is nothing to set up on this page.",
+    "compute.nim": "NVIDIA NIM: the agent can send jobs to NVIDIA's hosted NIM service or to a NIM container on a local GPU.",
+    "compute.nimMore":
+      "It needs Docker and a key below (NVIDIA_API_KEY for hosted, NGC_API_KEY for containers); keys are kept in the credential store, and one set in the daemon's environment wins.",
+    // G-81
+    "compute.modal": "Modal: the agent can run jobs in Modal sandboxes on your own Modal account, with or without a GPU.",
+    "compute.modalMore":
+      "It needs the `modal` Python package installed in the Python environment the daemon runs, and a Modal token (ID and secret) below; the token is kept in the credential store, and one set in the daemon's environment wins. This provider has not yet been tested against the live Modal service.",
     "compute.slurm":
-      "Slurm clusters: submit and follow batch jobs with the `openai4s cluster` command (submit, list, cancel, logs).",
+      "Slurm clusters: edit the cluster profiles below; submit and follow batch jobs with the `openai4s cluster` command (submit, list, cancel, logs).",
     "compute.guide": "Compute guide (docs/compute.md)",
     // SCI-19: what Add does before it is clicked.
-    "remote.desc":
-      "Use a host from your ~/.ssh/config as remote GPU compute. OpenAI4S does not know which hosts have a GPU until it checks one.",
+    "remote.desc": "Use a host from your ~/.ssh/config as remote GPU compute.",
+    "remote.descMore": "OpenAI4S does not know which hosts have a GPU until it checks one.",
     "remote.addWhat": "Add checks the host once, read-only: {0}. Nothing is installed.",
     "remote.addNeeds":
       "The host needs a login that works without a password prompt (a key or ssh-agent) and an NVIDIA GPU with nvidia-smi. A host that fails the check is still listed, marked unreachable.",
@@ -92,8 +117,9 @@ const computeCopy = copyLookup({
       "Added {0}, but the check got no GPU list (no answer, a password prompt, or no nvidia-smi). It is listed as unreachable; remove it if it is not a GPU host.",
     "remote.host": "<host>",
     // M-27: where a job runs and where its output goes, which nothing said.
-    "jobs.desc":
-      "Run a long bash command or Python script in the background on this machine, as the daemon's user, in the compute-jobs folder of the OpenAI4S data directory; watch its output and cancel it. A job belongs to no project or session: its output (the last 200 KB) is shown here only, is not saved as a project file, and is lost if the daemon stops. To keep results with a project, run the work from a session.",
+    "jobs.desc": "Run a long bash command or Python script in the background on this machine; watch its output and cancel it.",
+    "jobs.more":
+      "It runs as the daemon's user, in the compute-jobs folder of the OpenAI4S data directory. A job belongs to no project or session: its output (the last 200 KB) is shown here only, is not saved as a project file, and is lost if the daemon stops. To keep results with a project, run the work from a session.",
   },
 });
 
@@ -335,9 +361,12 @@ export function ComputeTab() {
   return (
     <div>
       <Hdr title={t("cust.compute.title")} sub={t("cust.compute.desc")} />
+      <CredentialsLink />
       {readiness && readiness.enabled ? (
         <EnvironmentCard
           readiness={readiness}
+          canBuild={!member}
+          onBuilt={() => refreshCustTab("compute")}
           action={
             <button
               type="button"
@@ -360,21 +389,41 @@ export function ComputeTab() {
           host.disk_free_gb || "?",
         )}
       />
-      <InfoRow
-        name="GPU"
-        detail={
-          gpu.available
-            ? asString(gpu.gpu_name) || t("cust.compute.gpuAvailable")
-            : computeCopy("compute.gpuNone") +
-              (member ? "" : (LANG === "en" ? " " : "") + computeCopy("compute.gpuNoneSetup"))
-        }
-      />
+      {/* G-72: the live view of what each kernel uses, in the dock. */}
+      <CustRow name={computeT("compute.openName")} desc={computeT("compute.openDesc")}>
+        <button
+          type="button"
+          class="outline-btn small"
+          data-action="open-kernel-monitor"
+          onClick={() => {
+            closeCust();
+            openKernelMonitor();
+          }}
+        >
+          {computeT("compute.open")}
+        </button>
+      </CustRow>
+      {gpu.available ? (
+        <InfoRow name="GPU" detail={asString(gpu.gpu_name) || t("cust.compute.gpuAvailable")} />
+      ) : (
+        <CustRow
+          name="GPU"
+          desc={
+            <>
+              {computeCopy("compute.gpuNone") +
+                (member ? "" : (LANG === "en" ? " " : "") + computeCopy("compute.gpuNoneSetup"))}
+              <LearnMore>{computeCopy("compute.gpuNoneMore")}</LearnMore>
+            </>
+          }
+        />
+      )}
       {remote ? (
         <>
           <div class="cust-row">
             <div class="info">
               <div class="nm">{t("cust.remote.title")}</div>
               <div class="ds">{computeCopy("remote.desc")}</div>
+              <LearnMore>{computeCopy("remote.descMore")}</LearnMore>
             </div>
           </div>
           {hosts.map((h) => (
@@ -487,16 +536,18 @@ export function ComputeTab() {
                   {adding ? t("cust.remote.testing") : t("common.add")}
                 </button>
               </div>
-              <div class="ds remote-add-what" data-remote-add-what="">
-                <span class="rt-line">
-                  {computeCopy(
-                    "remote.addWhat",
-                    remoteProbeCommand(alias || computeCopy("remote.host")),
-                  )}
-                </span>
-                <span class="rt-line">{computeCopy("remote.addNeeds")}</span>
-                <span class="rt-line">{computeCopy("remote.addLater")}</span>
-              </div>
+              <LearnMore>
+                <div class="remote-add-what" data-remote-add-what="">
+                  <span class="rt-line">
+                    {computeCopy(
+                      "remote.addWhat",
+                      remoteProbeCommand(alias || computeCopy("remote.host")),
+                    )}
+                  </span>
+                  <span class="rt-line">{computeCopy("remote.addNeeds")}</span>
+                  <span class="rt-line">{computeCopy("remote.addLater")}</span>
+                </div>
+              </LearnMore>
               <ActionStatus note={remoteNote} />
             </div>
           </div>
@@ -508,7 +559,16 @@ export function ComputeTab() {
           desc={
             <>
               <span class="rt-line">{computeCopy("compute.nim")}</span>
+              <LearnMore>{computeCopy("compute.nimMore")}</LearnMore>
+              {/* G-82: the NIM keys, saved through the credentials broker. */}
+              <ProviderCredentials provider="nvidia" />
+              {/* G-81: Modal sandboxes; its token pair through the same broker. */}
+              <span class="rt-line">{computeCopy("compute.modal")}</span>
+              <LearnMore>{computeCopy("compute.modalMore")}</LearnMore>
+              <ProviderCredentials provider="modal" />
               <span class="rt-line">{computeCopy("compute.slurm")}</span>
+              {/* G-83: the profiles in cluster.toml, as a form. */}
+              <ClusterProfilesForm />
               <a class="rt-line" href={COMPUTE_GUIDE_URL} target="_blank" rel="noopener noreferrer">
                 {computeCopy("compute.guide")}
               </a>
@@ -535,6 +595,17 @@ export function ComputeTab() {
                 <span class="rt-line">{runtimeSummary("r", runtimes.r)}</span>
                 {rPackagesNote(runtimes.r) ? (
                   <span class="rt-line">{rPackagesNote(runtimes.r)}</span>
+                ) : null}
+                {/* G-25: where R is missing or lacks its key packages, the fix is here. */}
+                {rManagedBuild(runtimes.r).build ? (
+                  <ProvisionPanel
+                    environments={["r"]}
+                    repair={rManagedBuild(runtimes.r).repair}
+                    canBuild={!member}
+                    compact
+                    label={ot("onboarding.env.buildR")}
+                    onFinished={() => refreshCustTab("compute")}
+                  />
                 ) : null}
               </>
             }
@@ -649,6 +720,7 @@ export function ComputeTab() {
         </div>
       </div>
       <Hdr title={t("cust.jobs.title")} sub={computeCopy("jobs.desc")} />
+      <LearnMore>{computeCopy("jobs.more")}</LearnMore>
       <div class="cust-row">
         <div class="info">
           <div class="nm">{t("cust.jobs.submitName")}</div>

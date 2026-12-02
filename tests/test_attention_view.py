@@ -50,6 +50,7 @@ ITEM_KEYS = {
     "updated_at",
     "target",
     "action_hint",
+    "step",
 }
 URL_KEYS = {"url", "href", "uri", "link", "path"}
 P95_RUNS = 30

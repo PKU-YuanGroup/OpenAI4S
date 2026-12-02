@@ -75,7 +75,9 @@ _ALIASES: dict[str, frozenset[str]] = {
     "bash": frozenset(
         {"authorize_bash", "consume_bash_authorization", "record_bash_result"}
     ),
-    "env": frozenset({"env_list", "env_use", "env_setup", "env_create"}),
+    "env": frozenset(
+        {"env_list", "env_use", "env_setup", "env_create", "env_create_task"}
+    ),
     "skills": frozenset(
         {
             "search_skills",
@@ -201,7 +203,7 @@ _ALIASES: dict[str, frozenset[str]] = {
             "credentials_set",
         }
     ),
-    "memory": frozenset({"remember"}),
+    "memory": frozenset({"remember", "memory_search"}),
     "dynamic": frozenset(
         {
             "dynamic_tool_define",

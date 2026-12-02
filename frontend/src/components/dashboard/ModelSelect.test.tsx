@@ -13,7 +13,7 @@ import {
 } from "../../features/customize/models";
 import { currentId } from "../../stores/session";
 import { running } from "../../stores/stream";
-import { ModelKeyNotice, ModelSelect } from "./ModelSelect";
+import { ModelKeyNotice, ModelSelect, modelPickerState, pickComposerModel, pickerOpen } from "./ModelSelect";
 
 const openCustomize = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("../../features/customize", () => ({ openCustomize }));
@@ -22,11 +22,23 @@ type Node = { type?: unknown; props?: Record<string, unknown> & { children?: unk
 const fetchMock = vi.fn();
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
-function options(tree: Node): Node[] {
-  const kids = tree.props?.children;
-  return (Array.isArray(kids) ? kids : [kids]).filter(
-    (node): node is Node => !!node && typeof node === "object" && (node as Node).type === "option",
-  );
+/** The entries the model menu offers, as plain data (G-45 replaced the native select). */
+const entryIds = () => modelPickerState().entries.map((entry) => entry.id);
+const shown = () => modelPickerState().value;
+const choose = (value: string) => pickComposerModel(value);
+
+function find(node: unknown, test: (n: Node) => boolean): Node | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = find(child, test);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (!node || typeof node !== "object") return null;
+  const current = node as Node;
+  if (test(current)) return current;
+  return find(current.props?.children, test);
 }
 
 beforeEach(() => {
@@ -63,24 +75,21 @@ afterEach(() => {
 describe("#model-select", () => {
   it("renders one option per configured model, the default selected", async () => {
     await loadModels();
-    const tree = ModelSelect() as Node;
-    expect(tree.type).toBe("select");
-    expect(tree.props?.id).toBe("model-select");
-    expect(options(tree).map((node) => node.props?.value)).toEqual(["doubao-seed-2.0-pro", "mp-claude"]);
-    expect(tree.props?.value).toBe("doubao-seed-2.0-pro");
+    const button = find(ModelSelect(), (n) => n.props?.id === "model-select")!;
+    expect(button.type).toBe("button");
+    expect(button.props?.["aria-haspopup"]).toBe("menu");
+    expect(entryIds()).toEqual(["doubao-seed-2.0-pro", "mp-claude"]);
+    expect(shown()).toBe("doubao-seed-2.0-pro");
   });
 
   it("renders a single empty option before anything is configured", () => {
-    const tree = ModelSelect() as Node;
-    expect(options(tree)).toHaveLength(1);
-    expect(options(tree)[0]?.props?.value).toBe("");
+    expect(entryIds()).toEqual([]);
+    expect(shown()).toBe("");
   });
 
   it("choosing an entry sets it as the server default and names it by model", async () => {
     await loadModels();
-    const tree = ModelSelect() as Node;
-    const onChange = tree.props?.onChange as (event: unknown) => void;
-    onChange({ currentTarget: { value: "mp-claude" } });
+    choose("mp-claude");
     await vi.waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/v1/models/default",
@@ -89,14 +98,13 @@ describe("#model-select", () => {
     );
     expect(defaultModel.value).toBe("mp-claude");
     expect(defaultModelName.value).toBe("claude-sonnet-4-5");
-    expect((ModelSelect() as Node).props?.value).toBe("mp-claude");
+    expect(shown()).toBe("mp-claude");
   });
 
   it("a refused choice puts the previous selection back", async () => {
     await loadModels();
     fetchMock.mockImplementation(() => Promise.resolve(response({ error: "no" }, 409)));
-    const onChange = (ModelSelect() as Node).props?.onChange as (event: unknown) => void;
-    onChange({ currentTarget: { value: "mp-claude" } });
+    choose("mp-claude");
     await vi.waitFor(() => expect(defaultModel.value).toBe("doubao-seed-2.0-pro"));
     expect(defaultModelName.value).toBe("doubao-seed-2.0-pro");
     expect((models.value as unknown[]).length).toBe(2);
@@ -136,8 +144,6 @@ describe("#model-select with a session open", () => {
       }
       return Promise.resolve(response({}, 404));
     });
-  const choose = (value: string) =>
-    ((ModelSelect() as Node).props?.onChange as (event: unknown) => void)({ currentTarget: { value } });
 
   beforeEach(async () => {
     serverDefault = "doubao-seed-2.0-pro";
@@ -152,24 +158,23 @@ describe("#model-select with a session open", () => {
   it("shows the session's own pin, not the server default", () => {
     sessionModelPin.value = { frameId: "frame_1", profileId: "mp-claude", revision: 4 };
     expect(defaultModel.value).toBe("doubao-seed-2.0-pro");
-    expect((ModelSelect() as Node).props?.value).toBe("mp-claude");
+    expect(shown()).toBe("mp-claude");
   });
 
   it("shows the default for a session that is not pinned yet, or a pin for another session", () => {
     sessionModelPin.value = { frameId: "frame_1", profileId: "", revision: 0 };
-    expect((ModelSelect() as Node).props?.value).toBe("doubao-seed-2.0-pro");
+    expect(shown()).toBe("doubao-seed-2.0-pro");
     sessionModelPin.value = { frameId: "frame_other", profileId: "mp-claude", revision: 4 };
-    expect((ModelSelect() as Node).props?.value).toBe("doubao-seed-2.0-pro");
+    expect(shown()).toBe("doubao-seed-2.0-pro");
   });
 
   it("says so when the session is pinned to a model the list no longer offers", () => {
     sessionModelPin.value = { frameId: "frame_1", profileId: "mp-deleted", revision: 2 };
-    const tree = ModelSelect() as Node;
-    expect(tree.props?.value).toBe("");
-    const first = options(tree)[0];
-    expect(first?.props?.value).toBe("");
-    expect(first?.props?.disabled).toBe(true);
-    expect(options(tree).map((node) => node.props?.value)).toEqual(["", "doubao-seed-2.0-pro", "mp-claude"]);
+    expect(shown()).toBe("");
+    const first = modelPickerState().entries[0];
+    expect(first?.id).toBe("");
+    expect(first?.disabled).toBe(true);
+    expect(entryIds()).toEqual(["", "doubao-seed-2.0-pro", "mp-claude"]);
   });
 
   it("re-pins the open session first, then makes the choice the default", async () => {
@@ -182,7 +187,7 @@ describe("#model-select with a session open", () => {
       ["/api/v1/models/default", "PUT", JSON.stringify({ model_id: "mp-claude" })],
     ]);
     expect(sessionModelPin.value).toEqual({ frameId: "frame_1", profileId: "mp-claude", revision: 4 });
-    expect((ModelSelect() as Node).props?.value).toBe("mp-claude");
+    expect(shown()).toBe("mp-claude");
     expect(hint).toHaveBeenCalledWith(expect.stringContaining("Claude"), false);
     // Activating a profile rewrites the live entry, so the list is reloaded
     // after the default is set rather than left naming a model the next pick
@@ -224,7 +229,7 @@ describe("#model-select with a session open", () => {
     );
     expect(sessionModelPin.value).toEqual({ frameId: "frame_1", profileId: "doubao-seed-2.0-pro", revision: 1 });
     expect(defaultModel.value).toBe("doubao-seed-2.0-pro");
-    expect((ModelSelect() as Node).props?.value).toBe("doubao-seed-2.0-pro");
+    expect(shown()).toBe("doubao-seed-2.0-pro");
     expect(openCust).toHaveBeenCalledWith("models");
   });
 
@@ -238,7 +243,7 @@ describe("#model-select with a session open", () => {
     await vi.waitFor(() => expect(defaultModel.value).toBe("doubao-seed-2.0-pro"));
 
     expect(sessionModelPin.value?.profileId).toBe("mp-claude");
-    expect((ModelSelect() as Node).props?.value).toBe("mp-claude");
+    expect(shown()).toBe("mp-claude");
     expect(hint).not.toHaveBeenCalledWith(expect.anything(), true);
   });
 
@@ -277,14 +282,13 @@ describe("#model-select with a session open", () => {
       entry.id === "mp-claude" ? { ...entry, revision: 7 } : entry,
     );
     sessionModelPin.value = { frameId: "frame_1", profileId: "mp-claude", revision: 6 };
-    const tree = ModelSelect() as Node;
-    expect(tree.props?.value).toBe("");
-    expect(options(tree)[0]?.props?.disabled).toBe(true);
-    expect(String(options(tree)[0]?.props?.children)).toContain("Claude");
+    expect(shown()).toBe("");
+    expect(modelPickerState().entries[0]?.disabled).toBe(true);
+    expect(modelPickerState().entries[0]?.name).toContain("Claude");
 
     choose("mp-claude");
     await vi.waitFor(() => expect(sessionModelPin.value?.revision).toBe(7));
-    expect((ModelSelect() as Node).props?.value).toBe("mp-claude");
+    expect(shown()).toBe("mp-claude");
   });
 
   it("two quick choices go out in order, and only the latest finishes", async () => {
@@ -452,7 +456,7 @@ describe("#model-select keeps up with the session and the list", () => {
     const lists = () => fetchMock.mock.calls.filter(([url]) => url === "/api/v1/models").length;
     const before = lists();
     sessionModelPin.value = { frameId: "frame_1", profileId: "mp-claude", revision: 5 };
-    expect((ModelSelect() as Node).props?.value).toBe("mp-claude");
+    expect(shown()).toBe("mp-claude");
     currentId.value = "frame_2";
     noteAdmittedModelBinding("frame_2", { model_profile_id: "mp-claude", model_profile_revision: 5 }, composerChoiceMark());
     await vi.waitFor(() => expect(lists()).toBe(before + 1));
@@ -538,7 +542,7 @@ describe("#model-select with no session open", () => {
           : response({}, 404),
       ),
     );
-    ((ModelSelect() as Node).props?.onChange as (event: unknown) => void)({ currentTarget: { value: "mp-claude" } });
+    choose("mp-claude");
     await vi.waitFor(() => expect(hint).toHaveBeenCalledWith(modelT("model.default.adminOnly"), false));
     expect(defaultModel.value).toBe("doubao-seed-2.0-pro");
   });
@@ -566,6 +570,63 @@ describe("#model-select with no session open", () => {
     (notice.props?.onClick as () => void)();
     expect(openCustomize).toHaveBeenCalledWith("models");
     // The selector itself is unchanged: it still names the default model.
-    expect((ModelSelect() as Node).props?.value).toBe("doubao-seed-2.0-pro");
+    expect(shown()).toBe("doubao-seed-2.0-pro");
+  });
+});
+
+// G-45: the composer's model picker is an accessible custom menu.
+describe("model menu (G-45)", () => {
+  it("lists full names with their source and capability tags, and offers More models", async () => {
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve(
+        url === "/api/v1/models"
+          ? response({
+              models: {
+                default: [
+                  { id: "doubao-seed-evolving-environment-long-name", name: "doubao-seed-evolving-environment-long-name", source: "environment", reasoning: true },
+                  { id: "mp-claude", name: "Claude", model: "claude-sonnet-4-5", revision: 2, source: "profile", vision: true, reasoning: true },
+                ],
+              },
+              default_model_id: "mp-claude",
+            })
+          : response({}, 404),
+      ),
+    );
+    await loadModels();
+    const state = modelPickerState();
+    expect(state.label).toBe("Claude");
+    expect(state.entries.map((e) => [e.name, e.source, e.tags])).toEqual([
+      ["doubao-seed-evolving-environment-long-name", "environment", ["reasoning"]],
+      ["Claude", "profile", ["vision", "reasoning"]],
+    ]);
+
+    pickerOpen.value = false;
+    const closed = ModelSelect();
+    expect(find(closed, (n) => n.props?.id === "model-menu")).toBeNull();
+    const button = find(closed, (n) => n.props?.id === "model-select")!;
+    expect(button.props?.["aria-expanded"]).toBe("false");
+
+    pickerOpen.value = true;
+    const open = ModelSelect();
+    const menu = find(open, (n) => n.props?.id === "model-menu")!;
+    expect(menu.props?.role).toBe("menu");
+    const items: Node[] = [];
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach(walk);
+      if (!node || typeof node !== "object") return;
+      const current = node as Node;
+      if (typeof current.props?.role === "string" && String(current.props.role).startsWith("menuitem")) items.push(current);
+      walk(current.props?.children);
+    };
+    walk(menu);
+    expect(items.map((item) => item.props?.role)).toEqual(["menuitemradio", "menuitemradio", "menuitem"]);
+    expect(items.map((item) => item.props?.["aria-checked"])).toEqual(["false", "true", undefined]);
+    // The full name is in the menu, never cut by a native select's width.
+    expect(JSON.stringify(menu)).toContain("doubao-seed-evolving-environment-long-name");
+    expect(JSON.stringify(menu)).toContain("Saved model");
+
+    (items[2]!.props?.onClick as () => void)();
+    expect(openCustomize).toHaveBeenCalledWith("models");
+    expect(pickerOpen.value).toBe(false);
   });
 });

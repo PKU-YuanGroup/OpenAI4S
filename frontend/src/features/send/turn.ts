@@ -38,6 +38,7 @@ import { hint } from "../sessions/chrome";
 import { enableComposer, grow } from "../sessions/dom";
 import { finishTurnGroup } from "../messages/list";
 import { turnTextKey } from "../messages/turnGroup";
+import { finishLiveTurnProcess } from "../messages/turnProcess";
 import { callLane, setCancelHidden } from "./host";
 import { renderPlanCard, showPlanApproval } from "./plan";
 import { closeTurnTicket } from "./ticket";
@@ -150,6 +151,8 @@ export function turnDone(status: string, detail?: unknown): void {
     if (status === "failed" && detail && typeof detail === "object" && !st.wrap.querySelector(".msg-failure-meta")) {
       st.wrap.appendChild(failureMeta(detail));
     }
+    // G-54: a turn that ran to its answer folds its process under one row.
+    finishLiveTurnProcess(st.wrap, status);
   }
   const mm = $("#messages");
   if (mm) mm.querySelectorAll(".md.cursor").forEach((n) => n.classList.remove("cursor"));

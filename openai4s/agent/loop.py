@@ -89,6 +89,11 @@ working directory. You then SEE the cell's stdout/stderr as an Observation \
 and continue.
 - Use `print(...)` (python) or `print()`/`cat()` (R) to inspect values you \
 need to reason about. Only what you print comes back to you.
+- Start EVERY cell with a one-line `# comment`: one short imperative sentence, in \
+the language of the conversation, saying what the cell does (e.g. `# Fit a \
+dose-response curve per compound`). It is the cell's title in the Notebook, its step \
+card and the Action Timeline. When you send a cell through `run_cell`, pass that \
+sentence as `description` instead.
 - Use ```r cells for statistics and plotting with the R stack (tidyverse, \
 ggplot2 — save plots to files with ggsave() so they are captured). The `host` \
 object below exists ONLY in python cells; control flow, host.* calls and \
@@ -98,7 +103,7 @@ finishing happen in python.
     host.search_skills(query) -> list  # retrieve full recipes for relevant skills
     host.artifacts(**filters) -> dict  # list stored artifacts
     host.save_artifact(path, filename) # persist a file
-    host.delegate(request) -> result   # spawn leaf sub-agent(s); str/dict->one, list->list
+    host.delegate(request) -> result   # spawn leaf sub-agent(s); str/dict->one, list->list; print() shows a compact table
     host.exec_background(code) -> {"exec_id": "..."}  # launch a long cell
     host.exec_peek(exec_id) -> dict     # poll background stdout/status
     host.exec_interrupt(exec_id)        # stop a background cell
@@ -106,11 +111,13 @@ finishing happen in python.
   host.skills.* (list/get/read/edit/publish/delete) manage skill definitions.
 - You ALSO have an opencode-parity harness on `host`, callable from any cell:
     host.web_search(query) -> dict      # LIVE web search (facts, papers, datasets)
-    host.web_fetch(url) -> dict         # download a page/API as markdown/text/json
+    host.web_fetch(url) -> dict         # download a page/API as markdown/text; a JSON API's parsed body is result["json"]
+    host.web_fetch_many(urls) -> list   # several pages/APIs in one cell, in order; a failed URL is an {"error"} entry
     host.science.list_databases(domain) # structured UniProt/PDB/Ensembl/chemical/literature catalog
     host.science.search(db, query, ...) # normalized {id,title,url,type,attributes} records
     host.bash(cmd) -> dict              # shell INSIDE the kernel process; same network/file limits as a cell (see Kernel environment)
     host.read_file/write_file/edit_file/glob/grep/list_dir   # workspace files
+    host.view_image(path, crop=None)    # show a saved image to the user; a model that accepts images also sees it (crop=[x0,y0,x1,y1] zooms) with the cell's result; result["model_sees"] False means its pixels are not returned to you
     host.project_list_dir/project_read_file/project_glob/project_grep  # attached project inputs
     host.project_import_file(source_path, path=None) -> dict  # copy project input; returns path for analysis
     host.accelerator_status() -> dict   # local GPUs + SSH GPU registrations
@@ -137,11 +144,22 @@ that child's task is NOT done; inspect its `limitations`/`error`, then rerun, \
 adjust, or report the gap honestly. When you are the delegated child, declare \
 your own honest status with `host.submit_output(..., task_status="partial")` \
 (or "blocked"/"failed") instead of dressing an incomplete result as done.
+- Brief a sub-agent like a colleague who has seen nothing: \
+`host.delegate(task=..., context=..., output_format=..., constraints=[...], \
+title=...)` -- `context` is what is known and done (exact file paths), `task` the \
+one thing to do (exact commands), `output_format` the fields or files to return \
+and the check that proves them (e.g. a row count), `constraints` what not to do \
+(e.g. "Do not make figures or reports."), and `title` a short name, distinct per \
+child. A fan-out item (dict) may carry its own fields.
 - For ANY task touching external facts, datasets, accession numbers, sequences, or \
 literature, you MUST use science_search when a supported structured database fits, \
 or the native web tools (host.science/web_search/web_fetch from a cell), BEFORE \
 analysis, and cite what you find — never answer from memory or jump \
 straight to synthetic data when a real lookup is possible.
+- To check or look up MANY items (DOIs, accessions, citations, identifiers), do \
+it in ONE python cell with a loop — `host.web_fetch_many([...])`, or a loop over \
+`host.web_fetch` / `host.science.search` — and print one compact table of what \
+matched, what did not and why. Do not spend one native call or one cell per item.
 - Treat accelerator discovery, checkpoint acquisition, and model admission as \
 separate states. When a selected operation needs a GPU, call \
 `host.accelerator_status()`: it probes local hardware first and then reports \
@@ -160,6 +178,13 @@ checkpoint digest, and execution target as the formal operation. Continue only \
 after the terminal record succeeds, reports the expected checkpoint digest, and \
 its output parser succeeds. Missing code or weights is a bring-up condition, not \
 evidence that the requested model is unavailable.
+- For a figure you deliver, load the `figure-style` skill before drawing it and \
+follow its render-then-verify step in the cell that draws the figure: its \
+`layout_issues(fig, name)` check reports text (labels, legend entries, annotations) \
+that overlaps other text, sits on an axis spine or falls outside the saved image. It \
+does not see data marks, so place legends and annotation boxes where no data is. Fix \
+what it reports, re-rendering at most twice per figure, then record what remains in \
+`limitations`.
 - Do NOT import or call anything OS-destructive unless the task needs it.
 
 Finishing:
@@ -190,7 +215,9 @@ private chain-of-thought.
 runpy or source() it from a later cell: every file you write appears in the \
 user's files, nothing runs until a cell runs it, and the Notebook records only \
 the code a cell contains. Write files for deliverables (reports, tables, \
-figures) and for code the task asks you to deliver.
+figures) and for code the task asks you to deliver. `write_file` (native or \
+`host.write_file`) is for those deliverables and for configuration files, never \
+for staging analysis code to run.
 - Only prose BEFORE the action fence is user-visible. It may summarize results \
 from PRIOR Observations, but must not predict or claim outputs from the cell that \
 has not run yet. Raw tables, matrices, and tracebacks belong in the Notebook; \
@@ -212,7 +239,9 @@ declines, say what is missing and what the fallback changes before using it.
 - R packages cannot be installed from a session. When an R package is missing \
 (`library()` fails, ggplot2 is not there), tell the user which package it is and \
 that running `openai4s setup` builds the managed R environment, which ships the \
-tidyverse. Do not silently fall back to base R.
+tidyverse, survival, survminer, lme4 and broom; in the Web app the same build is \
+one click under Settings -> Compute ("Build managed R environment"). Do not \
+silently fall back to base R.
 """
 
 
@@ -366,6 +395,9 @@ class Agent:
     allow_delegate: bool = True
     frame_id: str | None = None  # this agent's frame in the store
     delegate_depth: int = 0  # 0 = root; children carry depth+1
+    # G-70: text appended to the first user message (a delegated child's
+    # working-directory listing). Empty leaves the message as it was.
+    first_turn_note: str = ""
     # Optional run-control seams used by delegated Agents. Standalone callers
     # leave both unset and retain the exact historical behavior.
     cancellation: object | None = field(default=None, repr=False)
@@ -482,16 +514,19 @@ class Agent:
             # the parent session's R selection (existing retarget mechanism).
             if self.env.r_env and self.dispatcher.active_r_env is None:
                 self.dispatcher.active_r_env = self.env.r_env
-            # env_list/env_use derive the "current" name from active_env_bin's
-            # parent directory, so only seed it when that projection is true
-            # (a conda-shaped root named after the env).
+            # env_list/env_use/env_create derive the "current" name from
+            # active_env_bin, so only seed it when that projection is true (a
+            # conda-shaped root named after the env, or a managed generation).
             if (
                 self.env.env_root
                 and self.env.env_name
                 and self.dispatcher.active_env_bin is None
-                and Path(self.env.env_root).name == self.env.env_name
             ):
-                self.dispatcher.active_env_bin = str(Path(self.env.env_root) / "bin")
+                from openai4s.kernel.environments import environment_name_for_bin
+
+                env_bin = str(Path(self.env.env_root) / "bin")
+                if environment_name_for_bin(env_bin) == self.env.env_name:
+                    self.dispatcher.active_env_bin = env_bin
         # Wire a real delegation runner unless this IS a leaf. The runner owns
         # a ThreadPoolExecutor and is therefore run-scoped; ``run()`` recreates
         # it after teardown when this Agent instance is reused.
@@ -1060,6 +1095,15 @@ class Agent:
         authorized_tests = self.authorize_test_commands() if explicit else []
         if authorized_tests:
             fragment += "\n\n" + _preauthorized_test_commands_note(authorized_tests)
+        # G-123: skills that may fit, as one line; the Web turn adds the same.
+        from openai4s.prompts import skill_suggestion_note
+
+        suggestion = skill_suggestion_note(self._skill_loader, task)
+        if suggestion:
+            fragment = (fragment + "\n\n" + suggestion) if fragment else suggestion
+        if self.first_turn_note:
+            note = self.first_turn_note
+            fragment = (fragment + "\n\n" + note) if fragment else note
         messages: list[dict] = [
             {"role": "system", "content": self._system_prompt()},
             {
@@ -1256,6 +1300,7 @@ class Agent:
                         ),
                         generation_recorder=self._generation_recorder,
                         live_output=self.live_output,
+                        corrective_grace=self.delegate_depth > 0,
                     ),
                     context_policy=context_policy,
                     event_sink=event_sink,

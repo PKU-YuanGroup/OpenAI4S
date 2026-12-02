@@ -45,6 +45,7 @@ from .ports import (
 from .progress_circuit import (
     NO_PROGRESS_STOP_REASON,
     ProgressCircuit,
+    attach_convergence_note,
     attach_progress_circuit,
     circuit_from_state,
 )
@@ -291,6 +292,7 @@ class AgentEngine:
         )
         state.last_action = action
         circuit.observe_routed_action(action, reply)
+        circuit.observe_model_call(reply.usage)
         self.event_sink.emit(ActionRouted(action, turn))
         # Stable join key for nested execution telemetry. This is metadata for
         # the runtime boundary, not an additional policy action.
@@ -331,6 +333,8 @@ class AgentEngine:
             # so the streak's turn is spent on whichever of them applies.
             or tool_only_streak_note(action, circuit.tool_only_streak),
         )
+        # G-135: the turn's soft budget, never a stop.
+        outcome = attach_convergence_note(circuit, outcome)
         # Counted from the results as noted, which is what the ledger records,
         # so a rebuilt circuit counts the same replies.
         circuit.observe_announced_cell(action, outcome.history_messages)
@@ -444,6 +448,16 @@ class AgentEngine:
             ),
             "is_error": not content,
         }
+        # G-98: the images the cell viewed (references, never bytes) answer
+        # the call with its text; each wire places them beside the result.
+        images = [
+            image
+            for message in history
+            if message.get("role") == "user" and isinstance(message.get("images"), list)
+            for image in message["images"]
+        ]
+        if images:
+            result["images"] = images
         rest = [message for message in history if message.get("role") != "user"]
         return replace(outcome, history_messages=(result, *rest))
 

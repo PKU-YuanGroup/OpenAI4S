@@ -1,14 +1,19 @@
 import { useEffect } from "preact/hooks";
+import { stripBase } from "../../base-path";
 import { HistoryLoadStatus } from "../../features/messages/components";
 import { finishArtifactsBoot } from "../../features/artifacts/boot";
 import { bindWorkbench } from "../../features/sessions/boot";
 import { routesToWorkspace } from "../../features/sessions/dom";
-import { projectFilesCopy } from "../../features/sessions/copy";
+import { projectFilesCopy, projectInstructionsCopy } from "../../features/sessions/copy";
 import { browseTypedProjectFolder } from "../../features/sessions/projects";
 import { callLane } from "../../features/send/host";
 import { TeamChip } from "../../features/chrome/team-chip";
+import { ComputeSummary } from "../../features/compute/Summary";
 import { a11yT, skipToContent } from "../../features/chrome/a11y-copy";
+import { cmdT } from "../../features/chrome/commands-copy";
+import { DOCS_URL } from "../../features/chrome/docs";
 import { DashHeroText } from "./DashHero";
+import { DashComputeCount } from "./DashCounts";
 import { ModelKeyNotice, ModelSelect } from "./ModelSelect";
 import "./dashboard.css";
 
@@ -53,7 +58,7 @@ export function Shell() {
   // agrees with it; but nothing below may bind a value the router writes:
   // `#conv-title` takes a `defaultValue`, or a repaint would reset the name.
   const pendingRoute =
-    typeof location !== "undefined" && routesToWorkspace(String(location.pathname || ""));
+    typeof location !== "undefined" && routesToWorkspace(stripBase(String(location.pathname || "")));
 
   return (
     <>
@@ -69,6 +74,9 @@ export function Shell() {
               <span class="wm-beta">Beta</span>
             </div>
             <span id="dash-running-count" class="running-count hidden" />
+            {/* G-35: sessions waiting on the person (sessions/dashboard.ts) and kernel memory. */}
+            <span id="dash-waiting-count" class="dash-count waiting hidden" />
+            <DashComputeCount />
           </div>
           <div class="dash-actions">
             <div class="lang-seg" role="group" aria-label="Language / 语言">
@@ -101,6 +109,8 @@ export function Shell() {
             <TeamChip placement="dash" />
           </div>
         </header>
+        {/* G-7: a newer release and the command that installs it (chrome/whats-new.ts). */}
+        <div id="update-banner" class="update-banner hidden" role="status" />
         {/* The attention stream (features/attention/boot.ts) mounts beside the
             headline, as the hero's second column. */}
         <section class="dash-hero">
@@ -201,6 +211,8 @@ export function Shell() {
               <span class="ic" data-icon="files" data-icon-size="16" />
               <span data-i18n="ws.nav.files">Files</span>
             </button>
+            {/* G-73: running kernels and their memory; opens the kernel monitor. */}
+            <ComputeSummary />
           </nav>
           <div id="session-list" class="session-list" />
           <div class="side-foot">
@@ -215,6 +227,18 @@ export function Shell() {
               type="button"
             />
             <TeamChip placement="side" />
+            {/* G-43: the documentation, in a new tab. */}
+            <a
+              id="ws-docs"
+              class="icon-ghost"
+              href={DOCS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={cmdT("cmd.docsTip")}
+              aria-label={cmdT("cmd.docs")}
+              data-icon="book"
+              data-icon-size="20"
+            />
             <div class="lang-seg" role="group" aria-label="Language / 语言">
               <button class="lang-btn" data-lang="zh" type="button">
                 中文
@@ -257,6 +281,9 @@ export function Shell() {
                 </div>
               </div>
               <div class="conv-head-actions">
+                {/* G-64: where the session's plan is ("Plan · step 3 of 5");
+                    opens it (send/planChip.ts). */}
+                <button id="plan-chip" class="plan-chip hidden" type="button" />
                 {/* The session's token use so far (send/progress.ts); opens the
                     usage breakdown. */}
                 <button id="session-usage" class="session-usage hidden" type="button" />
@@ -282,6 +309,8 @@ export function Shell() {
             </div>
             {readinessBanner()}
             <HistoryLoadStatus />
+            {/* G-38: "N new since you were here" (sessions/read-cursor.ts). */}
+            <div id="read-cursor" class="read-cursor hidden" role="status" aria-live="polite" />
             <div id="messages" class="messages" />
             <div class="composer-wrap">
               <button
@@ -404,6 +433,15 @@ export function Shell() {
                         data-icon="arrow-up"
                         data-icon-size="16"
                       />
+                      {/* G-46: "Plan first" and "Ask a side question"; Send
+                          itself is unchanged (send/sendMenu.ts). */}
+                      <button
+                        id="send-menu-btn"
+                        class="nb-send-more"
+                        type="button"
+                        data-icon="chevron-down"
+                        data-icon-size="14"
+                      />
                     </div>
                   </div>
                 </div>
@@ -439,6 +477,9 @@ export function Shell() {
             <div id="dock-notebook" class="dock-pane hidden" />
             <div id="dock-lab" class="dock-pane hidden" />
             <div id="dock-timeline" class="dock-pane hidden" aria-live="polite" />
+            {/* G-62: the approved plan as a document (send/planDoc.ts). */}
+            <div id="dock-plan" class="dock-pane hidden" />
+            <div id="dock-compute" class="dock-pane hidden" />
             <div id="dock-files" class="dock-pane hidden">
               <div class="files-head">
                 <span data-i18n="dock.files.heading">Files · Artifacts</span>
@@ -538,13 +579,14 @@ export function Shell() {
               data-i18n-ph="projModal.desc.placeholder"
               placeholder="Shown in the project list"
             />
-            <label data-i18n="projModal.ctx.label">Agent Context</label>
+            <label for="pm-ctx">{projectInstructionsCopy("label")}</label>
             <textarea
               id="pm-ctx"
               rows={3}
-              data-i18n-ph="projModal.ctx.placeholder"
-              placeholder="Included in every agent's prompt for this project"
+              placeholder={projectInstructionsCopy("placeholder")}
+              aria-describedby="pm-ctx-help"
             />
+            <p id="pm-ctx-help" class="project-folder-note">{projectInstructionsCopy("note")}</p>
             <p id="pm-error" class="project-folder-error hidden" role="alert" />
             <div class="form-actions">
               <button id="pm-delete" class="outline-btn danger hidden" data-i18n="common.delete" type="button">

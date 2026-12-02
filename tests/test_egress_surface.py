@@ -59,6 +59,16 @@ _EGRESS_MODULES = frozenset(
 #: and is out of scope (see the module docstring), and `server/gateway.py`
 #: mentions `import requests` only inside a prompt string shown to the model.
 _DECLARED: dict[str, str] = {
+    "openai4s/compute/credentials.py": (
+        "G-82: Settings -> Compute's Test connection for a BYOC provider's "
+        "saved key (NVIDIA: one GET of its model list). Pressed by the user, "
+        "after egress.check_url; the key is never echoed."
+    ),
+    "openai4s/server/object_storage.py": (
+        "G-84: Export to cloud storage -- one SigV4-signed PUT of a verified "
+        "Artifact version to the S3-compatible endpoint an operator set in "
+        "Settings -> Storage, after egress.check_url."
+    ),
     "openai4s/webtools.py": (
         "the agent's web fetch. Follows redirects manually so the SSRF guard "
         "applies to every hop, and consults the egress allowlist per hop."
@@ -139,6 +149,21 @@ _DECLARED: dict[str, str] = {
         "Gateway through one explicit 127.0.0.1 HTTP request in an isolated "
         "child/data directory; its browser and benchmark contracts reject "
         "external requests and record zero external network calls."
+    ),
+    "openai4s/kernel/micromamba.py": (
+        "G-18: downloads the official micromamba release binary for this "
+        "platform from one fixed GitHub release URL, only when an operator "
+        "starts an environment build and no conda-family tool exists (off "
+        "with OPENAI4S_NO_BOOTSTRAP=1). The bytes are SHA-256-checked against "
+        "a pinned table and size-capped before they are made executable."
+    ),
+    "openai4s/security/egress_proxy.py": (
+        "G-76: the loopback forward proxy that is a sandboxed Cell's only "
+        "network path. It serves only a kernel's own token, only ports 80 and "
+        "443, only hosts on the egress allowlist (enabled categories plus "
+        "request_network_access grants; never in off mode), resolves each "
+        "allowed host once, refuses any non-public answer, and dials an "
+        "address from that same answer. No redirect is followed."
     ),
 }
 
@@ -228,8 +253,27 @@ def test_the_surface_is_small_enough_to_review():
     resolves for a blank one, sends a credential only to that endpoint, with
     redirects and proxy environment variables disabled, and bounds the
     response size, model count and model-id length.
+
+    It grew from sixteen for `kernel/micromamba.py` (G-18): one fixed release
+    URL, fetched only when an operator starts an environment build on a
+    machine with no conda-family tool, and never executed before its SHA-256
+    matches a pinned table and its size the published one.
+
+    It grew from seventeen for two user-pressed Settings actions:
+    `compute/credentials.py` (G-82), one GET of a BYOC provider's model list
+    to test a saved key, and `server/object_storage.py` (G-84), one
+    SigV4-signed PUT of a verified Artifact version to the S3-compatible
+    endpoint an operator configured. Both run `egress.check_url` first and
+    never echo a credential.
+
+    It grew from nineteen for `security/egress_proxy.py` (G-76): the one path
+    through the kernel sandbox. It is unlike every other entry in that the
+    destination comes from a Cell, so it holds every destination to the egress
+    allowlist itself -- per kernel token, ports 80/443 only, one resolution
+    whose every answer must be public, the connection made to that answer,
+    no redirect followed -- and it is never handed to a kernel in off mode.
     """
-    assert len(_DECLARED) <= 16
+    assert len(_DECLARED) <= 20
 
 
 def test_the_scan_finds_a_planted_call():
@@ -462,6 +506,27 @@ _WEBUI_NAMED_HOSTS = {
     "key is created, opened only by the user's click; never fetched",
     "aistudio.google.com": "the first-run wizard's link to where a Gemini API "
     "key is created, opened only by the user's click; never fetched",
+    # G-26: placeholder text of the Network page's proxy and mirror fields.
+    # Reserved example names (RFC 2606 `example.org`, and an `example.edu.cn`
+    # label); the client renders them as input placeholders and never requests
+    # them. A saved value is sent to the daemon, which uses it for installs.
+    "proxy.example.org:3128": "placeholder of the Network page's proxy field; "
+    "rendered as an input hint only, never requested by the client",
+    "mirrors.example.edu.cn": "placeholder of the Network page's conda and PyPI "
+    "mirror fields; rendered as an input hint only, never requested by the client",
+    # G-43: the documentation entry in the sidebar footer and the palette.
+    "openai4s.org": "the project's published documentation (the same URL as "
+    "pyproject's Documentation), opened in a new tab only by the user's click; "
+    "never fetched by the client",
+    # G-95: placeholder of the Credentials page's library-proxy prefix field.
+    "login.ezproxy.example.edu": "placeholder of the literature-access proxy "
+    "prefix field (a reserved example name); rendered as an input hint only",
+    # G-84: placeholder of the object-storage endpoint field. A saved endpoint
+    # is sent to the daemon, which signs and makes the request after the egress
+    # check; the client never contacts object storage.
+    "s3.us-east-1.amazonaws.com": "placeholder of the object-storage endpoint "
+    "field in Settings; rendered as an input hint only, never requested by the "
+    "client",
 }
 
 #: Constructs that turn a URL into a request. An absolute URL on the same line

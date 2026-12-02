@@ -98,6 +98,17 @@
   color: var(--on-dark-soft, #a09d96);
 }
 
+/* G-34: "Stuck at: Fetch a web page: host · waiting 9m". One line on a wide
+   card; wraps rather than widening a narrow one. */
+.attn-card .attn-step {
+  margin-top: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--on-dark, #faf9f5);
+  overflow-wrap: anywhere;
+}
+
 /* The status word leads, as "● Pending approval · Example project". */
 .attn-card .attn-kind {
   order: -2;

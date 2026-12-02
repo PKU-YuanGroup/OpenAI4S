@@ -11,7 +11,22 @@
  * The page follows the saved theme and language (theme-bootstrap.js). */
 (function () {
   "use strict";
-  var API = "/api/v1";
+  // G-10: the path this daemon is served under ("" at the root), named by the
+  // <meta name="openai4s-base"> the gateway writes into this page. The same
+  // rule as frontend/src/base-path.ts: plain path segments, else the root.
+  var BASE = (function () {
+    var meta = document.querySelector('meta[name="openai4s-base"]');
+    var value = meta ? String(meta.getAttribute("content") || "").trim().replace(/\/+$/, "") : "";
+    return /^(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$/.test(value) ? value : "";
+  })();
+  var API = BASE + "/api/v1";
+
+  // The app path of an address-bar path: the base path comes off.
+  function appPath(pathname) {
+    if (!BASE) return pathname;
+    if (pathname === BASE) return "/";
+    return pathname.indexOf(BASE + "/") === 0 ? pathname.slice(BASE.length) : pathname;
+  }
 
   var COPY = {
     en: {
@@ -289,9 +304,10 @@
   }
 
   // Signed out (or the cookie expired): the login, then back to this page.
+  // `next` is an app path, as the server's own login redirect writes it.
   function toLogin() {
-    var here = location.pathname + location.search + location.hash;
-    location.replace("/login?next=" + encodeURIComponent(here));
+    var here = appPath(location.pathname) + location.search + location.hash;
+    location.replace(BASE + "/login?next=" + encodeURIComponent(here));
   }
 
   function showWho(me) {
@@ -303,7 +319,7 @@
     var out = node("button", null, t("signOut"));
     out.type = "button";
     out.onclick = function () {
-      var leave = function () { location.replace("/login"); };
+      var leave = function () { location.replace(BASE + "/login"); };
       fetch(API + "/auth/logout", { method: "POST" }).then(leave, leave);
     };
     box.appendChild(out);

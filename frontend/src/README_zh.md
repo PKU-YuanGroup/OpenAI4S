@@ -10,6 +10,9 @@
 | --- | --- |
 | [`app.test.ts`](app.test.ts) | 脚手架 Vitest：`@preact/signals` 能更新；语言变化时应用根节点会重绘。 |
 | [`app.tsx`](app.tsx) | 工作台 `App`。F-13 挂载仪表盘/工作台 `Shell`；它读取 `languageRevision`，切换语言时整棵 Shell 树都会重绘。 |
+| [`base-path.ts`](base-path.ts) | G-10：页面所在的基础路径，只从网关写入的 `<meta name="openai4s-base">` 读取一次（挂在根路径时没有这个 meta）。`withBase` / `stripBase` 和共用的 `API` 根是客户端构造 API、WebSocket、静态文件、Ketcher、预览和地址栏 URL 的唯一途径；未设置时都原样返回输入。 |
+| [`base-path.test.ts`](base-path.test.ts) | G-10 辅助函数单元测试：根路径、`/bio`、末尾斜杠、多级前缀、被拒绝的 meta 值，绝对 URL / 协议相对 URL / 片段保持不变，`stripBase` 能还原 `withBase`。 |
+| [`base-path.prefix.test.ts`](base-path.prefix.test.ts) | G-10 在 `/bio` 下经由真实模块验证：所有 API 根、WebSocket、绘制出的产物链接及其识别、Ketcher、预览、3Dmol、沙箱授权（检查不变）、地址栏链接、登录跳转和 `/health`。 |
 | [`canonical-html-build.test.ts`](canonical-html-build.test.ts) | 使用真实 Vite 构建验证 LF/CRLF HTML 输入的字节一致性及内联脚本拒绝；关闭测试服务器时保留已有产物字节。 |
 | [`lane-names.test.ts`](lane-names.test.ts) | 传给 `callLane` / `callWindow` / `hostFn` / `laneCall` / `runIsland` 的每个名字都必须在某处被赋值：这些查找遇到缺失的名字只会返回 undefined，结果就是一个点了没反应的控件。 |
 | [`main.tsx`](main.tsx) | `preact.render` 挂到 `#app`。F-05 在这里 import `compat/window-exports`。F-06 import `features/ws`（`bootWs`）。F-20 import `features/chrome`（`bootChrome`）。后续工作项可以再加一行模块 import。 |

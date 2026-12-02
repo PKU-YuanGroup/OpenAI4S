@@ -376,7 +376,7 @@ def test_every_plan_model_is_offered_run_cell_from_the_first_call(model):
 @pytest.mark.parametrize(
     "config",
     [
-        LLMConfig(provider="ark", api_key="k"),
+        LLMConfig(provider="deepseek", api_key="k"),
         LLMConfig(provider="claude", api_key="k"),
         LLMConfig(
             provider="stepfun",

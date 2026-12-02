@@ -25,13 +25,13 @@ const COPY: CopyTable = {
     "rt.r.none": "no R found",
     "rt.missing.python": "No Python environment is available.",
     "rt.missing.r":
-      "No R was found. Run `openai4s setup` to build the managed Python + R environments.",
+      "No R was found. “Build managed R environment” below builds the R that OpenAI4S manages (tidyverse included).",
     "rt.r.packages": "Key packages: {0}.",
     "rt.r.pkgOk": "{0} loads",
     "rt.r.pkgMissing": "{0} is not available",
     "rt.r.unchecked": "Could not check which R packages load.",
     "rt.r.managedHint":
-      "The managed R environment built by `openai4s setup` includes them; OpenAI4S does not install R packages itself.",
+      "The managed R environment includes them: build it with “Build managed R environment” below. OpenAI4S does not install R packages one by one.",
     "rt.packages.name": "Common Python packages in the built-in environment",
     "rt.packages.installing": "installing…",
     "rt.packages.detail": "{0} of {1} installed: {2}",
@@ -58,12 +58,12 @@ const COPY: CopyTable = {
     "rt.r.default": "默认",
     "rt.r.none": "未找到 R",
     "rt.missing.python": "没有可用的 Python 环境。",
-    "rt.missing.r": "没有找到 R。运行 `openai4s setup` 构建托管的 Python + R 环境。",
+    "rt.missing.r": "没有找到 R。用下方的「构建托管的 R 环境」构建 OpenAI4S 管理的 R（自带 tidyverse）。",
     "rt.r.packages": "关键包：{0}。",
     "rt.r.pkgOk": "{0} 可用",
     "rt.r.pkgMissing": "{0} 不可用",
     "rt.r.unchecked": "无法检测 R 包是否可用。",
-    "rt.r.managedHint": "`openai4s setup` 构建的托管 R 环境自带这些包；OpenAI4S 本身不安装 R 包。",
+    "rt.r.managedHint": "托管的 R 环境自带这些包：用下方的「构建托管的 R 环境」构建它。OpenAI4S 不会逐个安装 R 包。",
     "rt.packages.name": "内置环境里的常用 Python 包",
     "rt.packages.installing": "安装中…",
     "rt.packages.detail": "已安装 {0} / {1} 个：{2}",
@@ -153,6 +153,17 @@ export function rPackagesNote(row: RuntimeRow): string {
   );
   const missing = packages.some((p) => !p.available);
   return missing && row.kind !== "managed" ? note + " " + runtimeT("rt.r.managedHint") : note;
+}
+
+/**
+ * G-25: whether Settings offers "Build managed R environment" on the R row:
+ * when no R was found, or when the R in use lacks one of its key packages.
+ * A managed R that lacks them is rebuilt (`repair`).
+ */
+export function rManagedBuild(row: RuntimeRow): { build: boolean; repair: boolean } {
+  if (!row.available) return { build: true, repair: false };
+  const missing = !!row.checked && (row.packages || []).some((p) => !p.available);
+  return missing ? { build: true, repair: row.kind === "managed" } : { build: false, repair: false };
 }
 
 /** What "default" stands for in the runtime menu's R group. */

@@ -309,11 +309,12 @@ def test_the_agent_is_told_its_remembered_context_is_incomplete(tmp_path):
 
 
 def test_the_feature_off_means_not_one_character(tmp_path):
-    """`memory_enabled` defaults to "0". Off has to mean nothing at all in the
-    prompt — not a heading, not an empty section, not a note about what was
-    withheld."""
+    """Off has to mean nothing at all in the prompt — not a heading, not an
+    empty section, not a note about what was withheld. (G-125: memory is on
+    by default now, so this test switches it off itself.)"""
     runner = _runner(tmp_path)
     store = runner.store
+    store.set_setting("memory_enabled", "0")
     store.create_project(name="alpha", description="", context="")
     alpha = {p["name"]: p["project_id"] for p in store.list_projects()}["alpha"]
     store.add_memory(content="OFF-CANARY", block="general", project_id=alpha)
@@ -473,7 +474,9 @@ def test_a_turn_without_saved_memories_records_none(monkeypatch, tmp_path):
     store = runner.store
     store.create_project(name="alpha", description="", context="")
     alpha = {p["name"]: p["project_id"] for p in store.list_projects()}["alpha"]
-    # Saved, but the feature is off: nothing entered the prompt.
+    # Saved, but the feature is off (G-125: switched off here, since it is on
+    # by default now): nothing entered the prompt.
+    store.set_setting("memory_enabled", "0")
     store.add_memory(content="OFF-CANARY", block="general", project_id=alpha)
     frame_id = runner.create_session(alpha)
     try:

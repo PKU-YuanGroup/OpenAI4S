@@ -567,8 +567,11 @@ describe("NV-04 a reload part-way through the wizard", () => {
   // `can_configure: true` is what `sanitizeOnboardingStatus` answers for the
   // single-user install these cases are about (a team member never gets the
   // wizard, marker or not).
+  // No model detected (G-28): with the environment's key the wizard would
+  // test that model by itself before anyone saved a profile.
   const fresh = (overrides: Record<string, unknown> = {}) =>
     status({
+      has_api_key: false,
       complete: false,
       completed_explicitly: false,
       can_configure: true,

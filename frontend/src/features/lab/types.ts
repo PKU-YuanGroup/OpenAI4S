@@ -32,6 +32,8 @@ export interface LimsVial {
 
 export interface LabStatus {
   available: boolean;
+  /** Started or given a device at least once (G-132); the Lab tab follows this. */
+  prepared?: boolean;
   reason?: string;
   endpoints?: LabEndpoint[];
   lims?: LimsVial[];

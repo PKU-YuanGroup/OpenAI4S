@@ -305,9 +305,10 @@ than copying a template from elsewhere. Four things break by default:
 
 - **No R.** The R channel needs `Rscript` on `PATH`; the image does not install
   it. Add `RUN apt-get update && apt-get install -y --no-install-recommends r-base-core`
-  to your own layer, or build the conda `r` environment — but note that
-  `openai4s setup` creates conda environments under `$HOME`, i.e. in the
-  container layer, so they do not survive image replacement.
+  to your own layer, or build the conda `r` environment with a conda tool
+  added to your layer: `openai4s setup` builds it under the data directory
+  (the `/data` volume), so it survives image replacement; `setup --in-place`
+  would put it under `$HOME`, in the container layer, which does not.
 - **No OpenMHS lab out of the box.** The image bundles neither OpenMHS nor
   Git, so `openai4s lab setup` cannot fetch it there. Mount an OpenMHS checkout
   and set `OPENAI4S_OPENMHS` to its path inside the container; see the
@@ -613,8 +614,9 @@ startup 探针给了 120s：在空卷上首次启动会先跑完 schema 迁移�
 - **没有 R。** R 通道需要 `PATH` 上有 `Rscript`，镜像并不安装它。可以在你自己的层里
   加上
   `RUN apt-get update && apt-get install -y --no-install-recommends r-base-core`，
-  或者去构建 conda 的 `r` 环境——但要注意 `openai4s setup` 是把 conda 环境建在
-  `$HOME` 下的，也就是容器层里，换镜像就没了。
+  或者在你的层里加上 conda 工具后构建 `r` 环境：`openai4s setup` 把它建在数据目录
+  （`/data` 卷）下，换镜像也还在；`setup --in-place` 则会建在 `$HOME` 下，也就是
+  容器层里，换镜像就没了。
 - **默认没有 OpenMHS 实验室。** 镜像既不含 OpenMHS 也不含 Git，所以在容器里
   `openai4s lab setup` 取不到它。请挂载一份 OpenMHS 检出，并把
   `OPENAI4S_OPENMHS` 设为它在容器内的路径；见 [OpenMHS 指南](openmhs_zh.md)。

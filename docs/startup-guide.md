@@ -108,6 +108,12 @@ profile's id, and forgets them when you finish, skip, sign out, or the profile i
 gone. Another tab, or a browser that blocks site storage, opens the workbench as
 before; the remaining steps stay in **Settings**.
 
+When a model is already configured with its key, for example through
+`OPENAI4S_LLM_PROVIDER` and a key variable, the wizard saves it as a profile
+(the key stays in the environment), runs the connection test by itself (one or
+two tiny requests) and goes straight on to the environment step once the model
+answers. A failed test stays on **Test connection** and says why.
+
 **Recommended Volcengine flow**: install the official connector once with
 `npm i -g @volcengine/ark-cli@latest`, then open **Settings → Models** and click
 **Continue with Volcengine**. OpenAI4S opens the official Volcengine
@@ -195,7 +201,8 @@ Backup results never make the dedicated Doubao check claim success. See
 
 Neither install route ships R. Without an R interpreter the R channel reports
 itself unavailable rather than silently falling back to Python. The documented
-way to add one is a Conda environment built by `openai4s setup`, which needs a
+way to add one is the environment `openai4s setup` builds under the OpenAI4S
+data directory (your own conda environments are not touched), which needs a
 Conda-family manager (`micromamba`, `mamba` or `conda`).
 
 With a PyPI install, run the setup command from the same virtual environment:
@@ -298,6 +305,8 @@ openai4s serve
 
 OpenAI4S 启动时**不带任何 API Key**。全新的数据目录会打开**首次设置**向导，依次引导你选择模型、测试连接、检查环境与网络、创建第一个项目；点**暂时跳过**可以离开向导，界面上的 *「configure your API key」* 横幅会直接跳到对应页面。在向导里点「从端点获取模型」，会向接入点查询它提供的模型 id，供你直接选择而不必猜；你输入的 Key 只用于这一次请求，不会因此被保存。向导会在测试连接之前先保存你选的模型，所以保存之后刷新页面，同一个浏览器标签页会重新打开向导并回到**测试连接**（如果保存后还没来得及激活这个模型，则回到选择模型这一步，由你确认）。在你点击之前不会联系任何服务：这个标签页只记住该步骤和已保存配置的 id，完成、跳过、退出登录或该配置已不存在时就会忘掉。换一个标签页，或浏览器禁止网站存储时，会像以前一样直接进入工作台，剩下的步骤可以在**设置**里完成。
 
+如果模型已经连同 Key 配置好了（例如通过 `OPENAI4S_LLM_PROVIDER` 和 Key 环境变量），向导会把它保存为一个配置（Key 仍留在环境变量里），自己测试连接（1–2 条很小的请求），模型有回应后直接进入环境步骤；测试失败则停在**测试连接**并说明原因。
+
 **推荐的火山流程**：先用 `npm i -g @volcengine/ark-cli@latest` 一次性安装官方
 连接器，然后打开 **设置 → 模型**，点击 **使用火山引擎登录**。OpenAI4S 会在浏览器中打开
 火山官方授权页。完成授权后，复制页面显示的完整授权字符串（通常是一段包含 `code` 和 `state`
@@ -364,7 +373,7 @@ Ollama 网页工具见[配置](configuration.md)。
 
 ## 5.（可选）加装 R 内核
 
-两种安装方式都不带 R。没有 R 解释器时，R 通道会直接报告「解释器不可用」，而不会悄悄退回 Python。文档给出的加装方式是用 `openai4s setup` 构建一个 Conda 环境，这需要一个 Conda 家族管理器（`micromamba`、`mamba` 或 `conda`）。
+两种安装方式都不带 R。没有 R 解释器时，R 通道会直接报告「解释器不可用」，而不会悄悄退回 Python。文档给出的加装方式是用 `openai4s setup` 在 OpenAI4S 数据目录下构建环境（不会动你自己的 conda 环境），这需要一个 Conda 家族管理器（`micromamba`、`mamba` 或 `conda`）。
 
 如果是 PyPI 安装，在同一个虚拟环境里运行 setup：
 

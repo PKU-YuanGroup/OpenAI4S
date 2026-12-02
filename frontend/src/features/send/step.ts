@@ -16,8 +16,10 @@ import { mdHighlight } from "../md/highlight";
 import { renderMd } from "../md/render";
 import { declinedMeta, declinedReason, declinedStep } from "../messages/declined";
 import { el } from "../messages/dom";
+import { figureCheckNote } from "../messages/figureCheck";
 import { down } from "../messages/scroll";
 import { adoptIntoLiveStream, ensure, placeInLiveStream, type LiveStream } from "../messages/stream";
+import { refreshCardTurn } from "../messages/turnProcess";
 import { noteTurnActivity } from "../messages/turnStatus";
 import { shortRuntime } from "../notebook/kernel";
 import { publicText } from "../scrub/scrub";
@@ -26,6 +28,16 @@ import { hint } from "../sessions/chrome";
 import { publicList } from "../timeline/sanitize";
 import { appendSemanticSkillSearch } from "../judgment/chips";
 import { sendCopy } from "./copy";
+import { questionStepBody } from "./questionCard";
+import {
+  delegatedStepCount,
+  delegationRoster,
+  delegationSpecDetails,
+  delegationTitle,
+  nestInSubagent,
+  repaintSubagents,
+  roleBadge,
+} from "./delegationCard";
 import { icon, iconEl } from "./icon";
 import {
   blockedBody,
@@ -37,7 +49,12 @@ import {
   stepNetworkLabel,
   stepNetworkMeta,
 } from "./skill-network";
-import { reviewFailureText } from "./review-copy";
+import {
+  reviewFailureText,
+  reviewFirstRunText,
+  reviewOutcomeText,
+  reviewResolutionText,
+} from "./review-copy";
 import { stepSummaryFromParts, stepSummaryText, stepTitleText } from "./step-title";
 
 export type Step = {
@@ -78,6 +95,7 @@ const STEP_ICON: Record<string, string> = {
   files: "files",
   artifact: "download",
   delegate: "users",
+  question: "message-square",
   review: "eye-context",
   mcp: "link",
   fold: "box",
@@ -286,9 +304,10 @@ function delegateResultRow(view: Record<string, unknown>, compact: boolean): HTM
   const row = el("div", "dlg-child" + (compact ? " compact" : ""));
   const head = el("div", "dlg-head");
   head.appendChild(delegateTaskChip(view));
-  if (view.name || view.child_id) {
-    head.appendChild(el("span", "dlg-name", publicText(view.name || view.child_id, 120)));
-  }
+  // G-68: the child's title, its role a badge beside it.
+  const label = view.title || (view.name !== view.role ? view.name : "") || view.child_id;
+  if (label) head.appendChild(el("span", "dlg-name", publicText(label, 120)));
+  if (typeof view.role === "string" && view.role) head.appendChild(roleBadge(view.role));
   if (view.turns != null && view.max_turns) {
     head.appendChild(el("span", "dlg-pill", t("step.delegate.turns", view.turns, view.max_turns)));
   }
@@ -369,13 +388,20 @@ export function stepBody(step: Step): HTMLElement {
   const inp = rec(step.input);
   const out = rec(step.output);
   const box = el("div", "s-inner");
+  // G-61: a question card's answers, collapsed; changeable while the plan is a draft.
+  if (k === "question" && Array.isArray(out.answers)) {
+    box.appendChild(questionStepBody(step));
+    return box;
+  }
   if (
     k === "delegate" &&
     out &&
     ("task_status" in out || Array.isArray(out.children))
   ) {
-    if (inp.request) box.appendChild(clipPre(inp.request, "s-cmd"));
     box.appendChild(delegateStepBody(inp, out));
+    // G-67: the raw spec, pretty-printed, one click away -- never the title.
+    const spec = delegationSpecDetails(inp);
+    if (spec) box.appendChild(spec);
     return box;
   }
   const blocked = blockedView(step);
@@ -419,13 +445,19 @@ export function stepBody(step: Step): HTMLElement {
   if (k === "review") {
     const issues = Array.isArray(out.issues) ? out.issues : [];
     if (out.verdict === "pass") return box;
-    issues.forEach((raw) => {
+    // G-103: each finding handed back to the agent shows how it ended.
+    const resolved = Array.isArray(rec(out.resolution).items) ? (rec(out.resolution).items as unknown[]) : [];
+    issues.forEach((raw, index) => {
       const issue = rec(raw);
       const row = el("div", "review-issue " + (issue.severity || "medium"));
       const head = el("div", "review-issue-head");
       head.appendChild(el("span", "review-severity", String(issue.severity || "medium")));
       head.appendChild(el("strong", null, String(issue.title || sendCopy("reviewFinding"))));
+      const settled = resolved.map(rec).find((item) => item.finding === index + 1);
+      const outcome = settled ? reviewOutcomeText(settled.outcome) : "";
+      if (outcome) head.appendChild(el("span", "review-outcome " + String(settled!.outcome), outcome));
       row.appendChild(head);
+      if (settled && settled.note) row.appendChild(el("div", "review-outcome-note", String(settled.note)));
       if (issue.detail) row.appendChild(el("div", "review-detail", String(issue.detail)));
       if (issue.evidence) {
         row.appendChild(el("div", "review-evidence", String(issue.evidence)));
@@ -649,6 +681,16 @@ export function stepBody(step: Step): HTMLElement {
     }
     return box;
   }
+  if (k === "delegate" && Array.isArray(inp.children)) {
+    const roster = delegationRoster(step);
+    if (roster) box.appendChild(roster);
+    const spec = delegationSpecDetails(inp);
+    if (spec) box.appendChild(spec);
+    if (out.result != null) {
+      box.appendChild(clipPre(typeof out.result === "string" ? out.result : JSON.stringify(out.result, null, 2)));
+    }
+    return box;
+  }
   if (k === "delegate" || k === "mcp") {
     if (inp.request) box.appendChild(clipPre(inp.request, "s-cmd"));
     if (out.result != null) {
@@ -706,6 +748,8 @@ function figureThumb(a: Record<string, unknown>): HTMLElement {
     fig.appendChild(el("div", "s-note s-fig-note", filesT("files.version.unrecorded")));
   }
   if (a.filename) fig.appendChild(el("figcaption", "s-fig-cap", String(a.filename)));
+  const check = figureCheckNote(a.figure_check);
+  if (check) fig.appendChild(check);
   if (typeof a.size_bytes === "number") fig.title += " · " + bytes(a.size_bytes);
   fig.onclick = (event?: Event) => {
     // The strip sits outside the head: a thumbnail opens its figure, never toggles the card.
@@ -739,6 +783,52 @@ function paintFigureStrip(handle: StepHandle): void {
   strip.innerHTML = "";
   strip.dataset.figures = key;
   figures.forEach((a) => strip!.appendChild(figureThumb(a)));
+}
+
+/**
+ * G-102: the first automatic review carries a one-time notice (what it does,
+ * which model, where to turn it off), under the head so a collapsed passing
+ * card still shows it.
+ */
+function paintReviewNotice(handle: StepHandle): void {
+  const { card, step } = handle;
+  if (step.kind !== "review") return;
+  const inp = rec(step.input);
+  let note = ownChild(card, "review-first-run");
+  if (inp.first_run_notice !== true) {
+    note?.remove();
+    return;
+  }
+  if (!note) {
+    note = el("div", "s-note review-first-run");
+    note.setAttribute("role", "note");
+    card.insertBefore(note, handle.body);
+  }
+  note.textContent = reviewFirstRunText(inp.model);
+}
+
+/**
+ * G-103: findings at or above the threshold went back to the agent as one
+ * follow-up turn; the card says how that ended (Fixed, Not reproduced,
+ * Unresolved), under the head so a collapsed card still shows it.
+ */
+function paintReviewResolution(handle: StepHandle): void {
+  const { card, step } = handle;
+  if (step.kind !== "review") return;
+  const status = rec(rec(step.output).resolution).status;
+  const text = reviewResolutionText(status);
+  let chip = ownChild(card, "review-resolution");
+  if (!text) {
+    chip?.remove();
+    return;
+  }
+  if (!chip) {
+    chip = el("div", "review-resolution");
+    chip.setAttribute("role", "status");
+    card.insertBefore(chip, handle.body);
+  }
+  chip.className = "review-resolution " + String(status);
+  chip.textContent = text;
 }
 
 function paintStepBody(handle: StepHandle): void {
@@ -776,9 +866,14 @@ function stepSummaryWords(step: Step): string {
  * GENERAL", and only expanding them told them apart.
  */
 function delegateTitle(step: Step): string {
+  // G-67: by the children it started and how each ended.
+  const named = delegationTitle(step);
+  if (named) return named;
   const request = rec(step.input).request;
   if (step.kind !== "delegate" || typeof request !== "string" || !request.trim()) return "";
   const flat = request.replace(/\s+/g, " ").trim();
+  // A row stored before G-67 kept a fan-out's raw spec here: never a title.
+  if (/^[[{]/.test(flat)) return "";
   const end = flat.search(/[.!?。！？](?:\s|$)/);
   return sendCopy("subagentTask", publicText(end > 0 ? flat.slice(0, end + 1) : flat, 80));
 }
@@ -855,7 +950,12 @@ export function relabelStepCards(): void {
   for (const handle of Object.values(registry)) {
     if (!handle.card.isConnected) continue;
     paintStepWords(handle);
-    if (handle.step.kind === "delegate") paintChildCount(handle.card);
+    paintReviewNotice(handle);
+    paintReviewResolution(handle);
+    if (handle.step.kind === "delegate") {
+      paintChildCount(handle.card);
+      repaintSubagents(handle.card, handle.step);
+    }
     // An open body is redrawn now; a closed one when it is next opened.
     if (handle.card.classList.contains("open")) paintStepBody(handle);
     else handle.bodyStale = true;
@@ -896,12 +996,16 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   // I18N-1: the host words titles in English; an update can retitle a card.
   paintStepWords(handle);
   paintFigureStrip(handle);
+  paintReviewNotice(handle);
+  paintReviewResolution(handle);
   card.classList.toggle("s-net-limited", marksNetworkLimit(step));
   // A Saving step stays collapsed (M-50): its title and "N artifacts" say what
   // happened; the files, sizes and figures are one click away.
   if (step.kind === "plan" && status !== "running") {
     card.classList.add("open");
   }
+  // G-68: each child's sub-card says how that child is doing.
+  if (step.kind === "delegate") repaintSubagents(card, step);
   if (step.kind === "review") {
     const output = rec(step.output);
     const hasIssues = output.verdict === "issues";
@@ -914,6 +1018,9 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   // nobody had expanded.
   if (!paint.lazyBody || card.classList.contains("open")) paintStepBody(handle);
   else handle.bodyStale = true;
+  // G-54: the summaries of the group and the turn this card is in count its
+  // new state.
+  refreshCardTurn(card);
 }
 
 /**
@@ -937,7 +1044,8 @@ export function buildStepCard(step: Step, paint: StepPaint = {}): StepHandle {
   if (hasDlg && Object.keys(dlg).length) {
     // Which sub-agent: two of one kind ran side by side under one name.
     const id = dlg.delegation_child_id ? shortRuntime(dlg.delegation_child_id) : "";
-    const name = dlg.child_name ? publicText(dlg.child_name, 60) : "";
+    const named = dlg.child_title || dlg.child_name;
+    const name = named ? publicText(named, 60) : "";
     h.appendChild(el("span", "s-child-tag", name && id ? name + " · " + id : name || id));
   }
   // `applyStepState` below writes its words (`paintStepWords`).
@@ -976,9 +1084,18 @@ function delegationParent(step: Step): StepHandle | null {
   return parent && parent.step.kind === "delegate" ? parent : null;
 }
 
-/** Put a sub-agent's step inside its delegation card (shown when the card is open). */
-function nestUnderDelegation(parent: StepHandle, card: HTMLElement): void {
-  nestInStep(parent, card);
+/**
+ * Put a sub-agent's step inside its delegation card (shown when the card is
+ * open), in that child's own sub-card (G-68): three children's steps used to
+ * interleave in one list.
+ */
+function nestUnderDelegation(parent: StepHandle, card: HTMLElement, step: Step): void {
+  let box = ownChild(parent.card, "s-children");
+  if (!box) {
+    box = el("div", "s-children");
+    parent.card.appendChild(box);
+  }
+  nestInSubagent(box, parent.step, card, rec(rec(step.input).delegation));
   paintChildCount(parent.card);
 }
 
@@ -1038,7 +1155,7 @@ function paintChildCount(card: HTMLElement): void {
   const box = ownChild(card, "s-children");
   const head = ownChild(card, "s-head");
   if (!box || !head) return;
-  const count = (Array.from(box.children) as HTMLElement[]).filter((kid) => kid.classList.contains("step")).length;
+  const count = delegatedStepCount(box);
   let badge = ownChild(head, "s-child-count");
   if (!badge) {
     badge = el("span", "s-child-count");
@@ -1051,7 +1168,11 @@ function paintChildCount(card: HTMLElement): void {
 }
 
 function isNested(card: HTMLElement): boolean {
-  return !!card.parentElement && card.parentElement.classList.contains("s-children");
+  // Directly in a card's `.s-children`, or in a sub-agent's sub-card there.
+  for (let up = card.parentElement, hops = 0; up && hops < 3; up = up.parentElement, hops++) {
+    if (up.classList.contains("s-children")) return true;
+  }
+  return false;
 }
 
 function stepRegistry(): Record<string, StepHandle> {
@@ -1133,7 +1254,7 @@ export function addLiveStep(m: Record<string, unknown>): void {
   const handle = buildStepCard(step, LAZY_BODY);
   if (m.step_id) stepRegistry()[String(m.step_id)] = handle;
   if (delegation || download) {
-    if (delegation) nestUnderDelegation(delegation, handle.card);
+    if (delegation) nestUnderDelegation(delegation, handle.card, step);
     else if (download) nestInStep(download, handle.card);
     liveStream.value = st;
     down();
@@ -1197,7 +1318,7 @@ export function renderStoredStep(s: Step, target?: ParentNode | null): HTMLEleme
   if ((s.status || "running") !== "running") noteStepEnded(handle, serverMs(s.created_at));
   // As the stream nested it (SCI-22, SCI-11).
   if (delegation) {
-    nestUnderDelegation(delegation, handle.card);
+    nestUnderDelegation(delegation, handle.card, s);
     return handle.card;
   }
   if (download) {

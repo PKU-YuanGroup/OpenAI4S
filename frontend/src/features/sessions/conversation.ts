@@ -1,5 +1,6 @@
 /** openConversation, newSession, resumeWatch, routing. app.js:7087-7219, 2678-2706, 13231-13248. */
 
+import { stripBase } from "../../base-path";
 import { t } from "../../i18n";
 import { _msgEarlierLoading, _openGen, currentId, project } from "../../stores/session";
 import { apiErrorText } from "./api";
@@ -130,7 +131,8 @@ export { openConversation };
  * routed and pushed again, so Back could never leave a project deep link.
  */
 export async function routeInitialView(): Promise<void> {
-  const path = (typeof location !== "undefined" && location.pathname) || "/";
+  // G-10: the app path, without the base path the address carries.
+  const path = stripBase((typeof location !== "undefined" && location.pathname) || "/");
   const fm = path.match(FRAME_ROUTE);
   if (fm) {
     const pid = decodeURIComponent(fm[1] || "");

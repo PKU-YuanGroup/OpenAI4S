@@ -9,6 +9,8 @@
  * and same-origin are required.
  */
 
+import { withBase } from "../base-path";
+
 /** Empty sandbox: no scripts, no forms, no same-origin, no popups. */
 export const ARTIFACT_IFRAME_SANDBOX = "";
 export const INTERACTIVE_ARTIFACT_SANDBOX = "allow-scripts allow-same-origin";
@@ -56,8 +58,8 @@ export function applyPdfFrame(frame: SandboxTarget): void {
 
 /** First-party editor: always the app origin, never an artifact origin. */
 export function ketcherFrameSrc(artifactId?: string | null): string {
-  if (artifactId) return KETCHER_PATH + "?artifact_id=" + encodeURIComponent(artifactId);
-  return KETCHER_PATH;
+  if (artifactId) return withBase(KETCHER_PATH) + "?artifact_id=" + encodeURIComponent(artifactId);
+  return withBase(KETCHER_PATH);
 }
 
 /**
@@ -73,7 +75,7 @@ export function applyKetcherFrame(frame: FrameTarget, artifactId?: string | null
 
 /** The inert app-origin preview of an artifact id or a version id. */
 export function htmlPreviewSrc(ident: string): string {
-  return `/preview/${encodeURIComponent(ident)}`;
+  return withBase(`/preview/${encodeURIComponent(ident)}`);
 }
 
 type PreviewLocation = Pick<Location, "hostname" | "protocol" | "port">;
@@ -93,7 +95,11 @@ export function resolveSandboxOrigin(loc: PreviewLocation | null | undefined): s
   return url.origin;
 }
 
-/** Accept only the granted document, never a protocol-relative or API URL. */
+/**
+ * Accept only the granted document, never a protocol-relative or API URL.
+ * The checks run on the server's `path` exactly as before; only the accepted
+ * path gets the base path in front (G-10), which the daemon strips again.
+ */
 export function grantedHtmlPreviewSrc(
   origin: string,
   grant: unknown,
@@ -104,5 +110,5 @@ export function grantedHtmlPreviewSrc(
   if (grantedOrigin !== origin || typeof path !== "string") return "";
   const match = /^\/sandbox\/([A-Za-z0-9_.-]+)\/preview\/([^/?#]+)$/.exec(path);
   if (!match || match[2] !== encodeURIComponent(artifactId)) return "";
-  return origin + path;
+  return origin + withBase(path);
 }

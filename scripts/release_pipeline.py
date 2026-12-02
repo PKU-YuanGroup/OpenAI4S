@@ -1448,7 +1448,7 @@ class Pipeline:
 
         try:
             completed = subprocess.run(
-                [str(python), "-I", "-m", "openai4s", "url"],
+                [str(python), "-I", "-m", "openai4s", "url", "--token"],
                 cwd=str(root),
                 env=env,
                 capture_output=True,

@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from openai4s import execution_principal
-from openai4s.skills_loader import SkillLoader, SkillVersionService, frontmatter_edit
+from openai4s.skills_loader import (
+    SkillLoader,
+    SkillVersionService,
+    display_names,
+    frontmatter_edit,
+)
 from openai4s.skills_loader.capabilities import (
     NETWORK_MODES,
     InvalidSkillCapability,
@@ -481,6 +486,11 @@ class SkillCustomizationService:
             )
             readiness = item.get("readiness") if isinstance(item, dict) else None
             capabilities = item.get("capabilities") if isinstance(item, dict) else None
+            imported_from = (
+                str(item.get("imported_from") or "")
+                if isinstance(item, dict) and item_scope != "bundled"
+                else ""
+            )
             if not isinstance(readiness, dict):
                 # A loader that answers without a readiness block still gets
                 # one, from the same function the loader uses -- not a
@@ -517,10 +527,16 @@ class SkillCustomizationService:
             output.append(
                 {
                     "name": name,
-                    "displayName": (
-                        (item.get("displayName") or item.get("title") or name)
-                        if isinstance(item, dict)
-                        else name
+                    # G-122: the declared title, else a name made from the
+                    # id; the id itself stays `name`, the key and the row's
+                    # secondary text.
+                    "displayName": display_names.display_name(
+                        str(name or ""),
+                        (
+                            str(item.get("displayName") or item.get("title") or "")
+                            if isinstance(item, dict)
+                            else ""
+                        ),
                     ),
                     "description": (
                         (item.get("description") or "")
@@ -532,6 +548,14 @@ class SkillCustomizationService:
                         item.get("collection") if isinstance(item, dict) else None
                     ),
                     "scope": item_scope,
+                    # G-120: Featured (shipped with the product), Imported
+                    # (brought in from a paste or GitHub), Mine (written here).
+                    "group": (
+                        "featured"
+                        if item_scope == "bundled"
+                        else "imported" if imported_from else "mine"
+                    ),
+                    "importedFrom": imported_from or None,
                     "editable": editable.get(name, origin == "user"),
                     "enabled": name not in disabled_names,
                     # Beside `enabled`, never folded into it: a disabled Skill

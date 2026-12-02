@@ -6,6 +6,7 @@
  * POST so a terminal event that beats the 202 cannot be revived by the await.
  */
 
+import "./plan.css";
 import { LANG, t, tOptional } from "../../i18n/runtime";
 import { turnDone } from "./turn";
 import { _openGen, currentId } from "../../stores/session";
@@ -25,6 +26,7 @@ import { hint } from "../sessions/chrome";
 import { enableComposer } from "../sessions/dom";
 import { callLane, setCancelHidden } from "./host";
 import { icon, iconEl } from "./icon";
+import { notePlanTick, openPlan } from "./planChip";
 import {
   commitTurnTicket,
   openTurnTicket,
@@ -64,11 +66,15 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
     "plan.eyebrow.unconfirmed": "计划已结束，有步骤未确认完成",
     "plan.status.unconfirmed": "执行已结束（{0}/{1}），{2} 个步骤开始后未确认完成",
     "plan.step.unconfirmed": "已开始，未确认完成",
+    "plan.scope.title": "范围与风险",
+    "plan.parallel": "并行运行 · {0} 个智能体",
   },
   en: {
     "plan.eyebrow.unconfirmed": "PLAN ENDED — STEPS NOT CONFIRMED",
     "plan.status.unconfirmed": "Execution ended ({0}/{1}); {2} started step(s) not confirmed",
     "plan.step.unconfirmed": "Started, not confirmed",
+    "plan.scope.title": "Scope and risks",
+    "plan.parallel": "Runs in parallel · {0} agents",
   },
 };
 
@@ -152,11 +158,17 @@ type PlanStep = {
   detail?: string;
   status?: string;
   deliverables?: unknown[];
+  /** G-63: one line on what the step found, shown under it. */
+  result?: string;
+  /** G-65: steps sharing a group run side by side (a delegation annotation). */
+  parallel_group?: string;
 };
 
-type Plan = {
+export type Plan = {
   title?: string;
   confidence?: unknown;
+  /** G-66: what the plan covers and what limits its conclusions. */
+  scope_and_risks?: unknown;
   status?: string;
   steps?: PlanStep[];
   [key: string]: unknown;
@@ -183,10 +195,24 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
   }
   const card = el("div", "plan-card rich");
   card.id = "plan-card-live";
+  const labels = planCardLabels(p.steps || [], st);
+  card.appendChild(planHead(p, labels.eyebrow));
+  card.appendChild(planStepsList(p, st));
+  const scope = planScopeSection(p);
+  if (scope) card.appendChild(scope);
+  appendPlanControls(card, st, labels);
+  const host = $("#messages");
+  if (host) host.appendChild(card);
+  // G-64/G-62: the header chip and the plan's document tab follow the card.
+  notePlanTick();
+  down();
+}
+
+/** The plan's eyebrow, title and confidence badge (card and document tab). */
+export function planHead(p: Plan, eyebrow: string): HTMLElement {
   const head = el("div", "pc-head");
   const tt = el("div", "pc-title-wrap");
-  const labels = planCardLabels(p.steps || [], st);
-  tt.appendChild(el("div", "pc-eyebrow", labels.eyebrow));
+  tt.appendChild(el("div", "pc-eyebrow", eyebrow));
   tt.appendChild(el("div", "pc-title", p.title || t("plan.title.default")));
   head.appendChild(tt);
   if (p.confidence) {
@@ -206,8 +232,35 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
     );
     head.appendChild(badge);
   }
-  card.appendChild(head);
+  return head;
+}
+
+/** The plan's steps, live status and results included (card and document tab). */
+export function planStepsList(p: Plan, st: string): HTMLElement {
   const steps = el("div", "pc-steps");
+  // G-65: consecutive steps of one parallel group sit side by side in a box
+  // that says so; `.pc-step` rows keep their ids for live progress.
+  let group: { key: string; row: HTMLElement; head: HTMLElement; n: number } | null = null;
+  const place = (row: HTMLElement, key: string): void => {
+    if (!key) {
+      group = null;
+      steps.appendChild(row);
+      return;
+    }
+    if (!group || group.key !== key) {
+      const box = el("div", "pc-par");
+      box.dataset.parallelGroup = key;
+      const head = el("div", "pc-par-h");
+      const lane = el("div", "pc-par-row");
+      box.appendChild(head);
+      box.appendChild(lane);
+      steps.appendChild(box);
+      group = { key, row: lane, head, n: 0 };
+    }
+    group.row.appendChild(row);
+    group.n += 1;
+    group.head.textContent = planT("plan.parallel", group.n);
+  };
   (p.steps || []).forEach((s, i) => {
     const sid = s.id || "s" + (i + 1);
     const view = planStepView(s.status, st);
@@ -222,6 +275,7 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
       el("div", "pc-step-t", i + 1 + ". " + (s.title || s.content || t("plan.step.default"))),
     );
     if (s.detail) body.appendChild(el("div", "pc-step-d", s.detail));
+    if (typeof s.result === "string" && s.result) body.appendChild(el("div", "pc-step-r", s.result));
     if ((s.deliverables || []).length) {
       const chips = el("div", "pc-chips");
       (s.deliverables || []).forEach((d) => {
@@ -233,9 +287,16 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
       body.appendChild(chips);
     }
     row.appendChild(body);
-    steps.appendChild(row);
+    place(row, typeof s.parallel_group === "string" ? s.parallel_group : "");
   });
-  card.appendChild(steps);
+  return steps;
+}
+
+function appendPlanControls(
+  card: HTMLElement,
+  st: string,
+  labels: { status: string; statusCls: string },
+): void {
   if (st === "draft") {
     const rev = el("div", "pc-revise");
     const ta = el("textarea", "pc-revise-input") as HTMLTextAreaElement;
@@ -286,17 +347,21 @@ export function renderPlanCard(plan: unknown, status?: string | null): void {
       card.appendChild(pa);
     }
   }
-  const host = $("#messages");
-  if (host) host.appendChild(card);
-  down();
 }
 
 export function updatePlanProgress(m: Record<string, unknown>): void {
   const ready = planReady.value as Plan | null;
+  const result = typeof m.result === "string" && m.result ? m.result : "";
   if (ready) {
     const s = (ready.steps || []).find((x) => x.id === m.step_id);
-    if (s) s.status = String(m.status || s.status);
+    if (s) {
+      s.status = String(m.status || s.status);
+      if (result) s.result = result;
+    }
   }
+  // G-64/G-62: the header chip and the plan's document tab follow the tick,
+  // whether or not the inline card is on screen.
+  notePlanTick();
   const card = $("#plan-card-live");
   if (!card) return;
   let row: HTMLElement | null = null;
@@ -307,6 +372,7 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
     (row as HTMLElement).className = "pc-step " + (m.status || "pending");
     const chk = (row as HTMLElement).querySelector(".pc-check");
     if (chk) chk.innerHTML = icon(planStepIcon(m.status), 15);
+    if (result) showStepResult(row as HTMLElement, result);
   }
   const foot = card.querySelector(".pc-status.executing");
   if (foot && ready) {
@@ -315,6 +381,30 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
     foot.textContent = t("plan.status.executing", done, total);
   }
   down();
+}
+
+/** G-66: the plan's scope and risks, under its steps; null when it has none. */
+export function planScopeSection(plan: { scope_and_risks?: unknown }): HTMLElement | null {
+  const text = typeof plan.scope_and_risks === "string" ? plan.scope_and_risks.trim() : "";
+  if (!text) return null;
+  const box = el("div", "pc-scope");
+  box.appendChild(el("div", "pc-scope-h", planT("plan.scope.title")));
+  box.appendChild(el("div", "pc-scope-t", text));
+  return box;
+}
+
+/** G-63: the step's one-line result under its title and detail, live. */
+function showStepResult(row: HTMLElement, result: string): void {
+  const body = row.querySelector(".pc-step-body");
+  if (!body) return;
+  let line = body.querySelector(".pc-step-r") as HTMLElement | null;
+  if (!line) {
+    line = el("div", "pc-step-r");
+    const chips = body.querySelector(".pc-chips");
+    if (chips) body.insertBefore(line, chips);
+    else body.appendChild(line);
+  }
+  line.textContent = result;
 }
 
 async function dispatchPlanTurn(
@@ -357,6 +447,9 @@ export async function approvePlan(): Promise<void> {
     planMode.value = false;
     const pt = $("#plan-toggle");
     if (pt) pt.classList.remove("on");
+    // G-62: the approved plan opens as a document in the right panel and
+    // stays there while it runs; the card stays in the conversation.
+    openPlan({ approved: true });
   }
 }
 

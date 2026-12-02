@@ -8,9 +8,15 @@ from typing import Any
 
 from ..messages import _openai_messages
 from ..models import LLMError, TransportError, status_is_retryable
+from ..reasoning import apply_chat, chat_effort
 from ..resolve import keyless_endpoint
 from ..tooling import _apply_chat_tools, _assistant_message, _normalized_tool_call
-from ..transport import _BROWSER_UA, bind_call_context, streaming_refused
+from ..transport import (
+    _BROWSER_UA,
+    bind_call_context,
+    emit_reasoning,
+    streaming_refused,
+)
 from ..usage import RawUsage
 
 
@@ -29,6 +35,7 @@ def _chat_openai(
     tools=None,
     tool_choice=None,
     parallel_tool_calls=None,
+    on_reasoning=None,
 ) -> dict:
     url = f"{base.rstrip('/')}/chat/completions"
     payload: dict[str, Any] = {
@@ -38,7 +45,8 @@ def _chat_openai(
     limit = max_tokens or cfg.max_tokens
     # Resolve effort before sampling: GPT-5.1/5.2/5.4 default to `none`, which
     # accepts temperature even though their token limit uses the newer key.
-    effort = os.environ.get("OPENAI4S_LLM_REASONING_EFFORT")
+    # G-44: the session's or instance's choice, else the legacy environment.
+    effort = chat_effort(cfg)
     if _openai_reasoning_model(model):
         # OpenAI reasoning models reject `max_tokens`.
         payload["max_completion_tokens"] = limit
@@ -50,8 +58,7 @@ def _chat_openai(
         payload["stop"] = stop
     # Some OpenAI-compatible proxies (e.g. apiany.org, behind Cloudflare) reject
     # urllib's default UA and expose reasoning models — allow env overrides.
-    if effort:
-        payload["reasoning_effort"] = effort
+    apply_chat(payload, cfg, effort)
     if cfg.provider == "ollama":
         # Ollama accepts function schemas, but not OpenAI's tool-selection or
         # parallel-control fields. Do not silently promise forced selection.
@@ -86,6 +93,7 @@ def _chat_openai(
                 cfg,
                 on_delta,
                 post_sse=post_sse,
+                on_reasoning=on_reasoning,
             )
         except _StreamStartError:
             post_json = bind_call_context(post_json, max_attempts=1)
@@ -212,7 +220,9 @@ def _fragment_index(fragment: dict, calls: dict[int, dict]) -> int:
     return latest
 
 
-def _chat_openai_stream(url, payload, headers, cfg, on_delta, *, post_sse) -> dict:
+def _chat_openai_stream(
+    url, payload, headers, cfg, on_delta, *, post_sse, on_reasoning=None
+) -> dict:
     payload["stream"] = True
     # Ask for a usage row on the terminal chunk (ignored by proxies that don't
     # grok it; harmless when unsupported).
@@ -289,6 +299,8 @@ def _chat_openai_stream(url, payload, headers, cfg, on_delta, *, post_sse) -> di
         if rc:
             state["output_committed"] = True
             reasoning.append(rc)
+            # G-59: what the model is thinking, while it has no text yet.
+            emit_reasoning(on_reasoning, rc)
         for fragment in delta.get("tool_calls") or ():
             state["output_committed"] = True
             index = _fragment_index(fragment, state["tool_calls"])

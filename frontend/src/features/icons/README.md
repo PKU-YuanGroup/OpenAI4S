@@ -12,5 +12,5 @@ Entries are static markup injected as innerHTML, the way app.js did. Never build
 
 | File | Responsibility |
 | --- | --- |
-| [`paths.ts`](paths.ts) | `ICON_PATHS`, `iconSvg(name, size, cls)` and `paintIcon(node, name, size)`. An unknown name draws nothing. |
+| [`paths.ts`](paths.ts) | `ICON_PATHS`, `iconSvg(name, size, cls)` and `paintIcon(node, name, size)`. An unknown name draws nothing. G-37 adds `pin`. |
 | [`icons.coverage.test.ts`](icons.coverage.test.ts) | Every `data-icon="…"` / `setAttribute("data-icon", "…")` name in the source, `paintIcon(node, "…")`, plus the theme toggle's sun/moon, draws a shape through `paintIcons`; no source outside this directory sets `data-icon` without drawing it; the notebook's `iconEl` draws every name it is given; the sessions and chrome helpers draw the same picture for a name. |

@@ -37,6 +37,8 @@ import {
   type Step,
 } from "./step";
 import { renderAttachmentProblems, renderRefProblems } from "./problems";
+import { installPlanChip } from "./planChip";
+import { installPlanDoc } from "./planDoc";
 
 export {
   ADMISSION_GRACE_MS,
@@ -170,6 +172,8 @@ export function installSend(
   target: SendTarget = globalThis as unknown as SendTarget,
 ): void {
   registerSendHandlers();
+  installPlanChip();
+  installPlanDoc();
   setFrameUpdateTurnHandler(handleFrameUpdateTurn);
   setRenderStoredStepImpl((step, host) => renderStoredStep(step as Step, host));
   setRenderStoredPermissionImpl((stored, host) => renderStoredPermission(stored as StoredApproval, host));

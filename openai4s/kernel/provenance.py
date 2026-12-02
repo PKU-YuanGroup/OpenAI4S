@@ -683,6 +683,9 @@ def _mark_figure_saves(figure: type) -> None:
         to_file = isinstance(target, (str, bytes)) or hasattr(target, "__fspath__")
         try:
             mark(self, to_file or was_saved)
+            if to_file:
+                # G-99: the after-cell figure check names the file it judged.
+                self._openai4s_saved_path = os.fsdecode(os.fspath(target))
         except Exception:  # noqa: BLE001 - a mark must never fail a save
             pass
         return result

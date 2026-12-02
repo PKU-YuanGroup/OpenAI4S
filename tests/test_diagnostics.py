@@ -1077,3 +1077,15 @@ def test_the_resolved_posture_survives_the_archive_schema(cfg):
         "off",
         "invalid",
     }
+
+
+def test_the_default_ask_egress_mode_survives_the_archive_schema(cfg, monkeypatch):
+    """G-87 made `ask` the default egress mode. The archive schema still listed
+    only `allowlist` and `off`, so a shared diagnostics bundle dropped the mode
+    most installs actually run in."""
+    from openai4s.diagnostics import _POSTURE_MODES, passive_security_posture
+
+    monkeypatch.setenv("OPENAI4S_EGRESS", "ask")
+    resolved = passive_security_posture(cfg)["resolved"]
+    assert resolved["egress"] == {"mode": "ask"}
+    assert "ask" in _POSTURE_MODES

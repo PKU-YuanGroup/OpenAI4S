@@ -24,6 +24,7 @@ from openai4s.tools.artifacts import (
     RestoreArtifactVersionTool,
     SaveArtifactTool,
 )
+from openai4s.tools.ask_user import AskUserTool
 from openai4s.tools.background import (
     InterruptBackgroundExecTool,
     ListBackgroundExecsTool,
@@ -58,6 +59,7 @@ from openai4s.tools.dynamic_control import (
 )
 from openai4s.tools.edit import EditFileTool
 from openai4s.tools.env_create import EnvCreateTool
+from openai4s.tools.env_create_task import EnvCreateTaskTool
 from openai4s.tools.env_list import EnvListTool
 from openai4s.tools.env_use import EnvUseTool
 from openai4s.tools.glob_files import GlobFilesTool
@@ -71,6 +73,7 @@ from openai4s.tools.mcp import (
     ListMCPToolsTool,
     ReadMCPResourceTool,
 )
+from openai4s.tools.memory import MemorySearchTool
 from openai4s.tools.model_assets import StageModelAssetTool
 from openai4s.tools.network_access import RequestNetworkAccessTool
 from openai4s.tools.progress import (
@@ -143,6 +146,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     EnvListTool,
     EnvUseTool,
     EnvCreateTool,
+    EnvCreateTaskTool,
     WebSearchTool,
     WebDownloadTool,
     WebFetchTool,
@@ -157,6 +161,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     SkillStatusTool,
     SkillHistoryTool,
     RollbackSkillVersionTool,
+    MemorySearchTool,
     ListArtifactsTool,
     GetArtifactMetadataTool,
     ListArtifactVersionsTool,
@@ -172,6 +177,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     ReadPlanTool,
     ReviewStatusTool,
     UpdatePlanStepTool,
+    AskUserTool,
     SessionStatusTool,
     CreateCheckpointTool,
     ForkSessionTool,
@@ -769,6 +775,27 @@ def tool_validation_error(
 
 
 def execute_tool_call(
+    dispatcher: Any,
+    call: Any,
+    catalog: Any = None,
+) -> tuple[str, bool]:
+    """`_run_tool_call`, plus a `tool.error` event when it did not succeed.
+
+    G-4: the event log records which tool failed, how (a closed reason code)
+    and how long it took -- never the observation text.
+    """
+    import time
+
+    from openai4s.observability import tool_error_event
+
+    started = time.monotonic()
+    text, ok = _run_tool_call(dispatcher, call, catalog)
+    if not ok:
+        tool_error_event(call, text, started)
+    return text, ok
+
+
+def _run_tool_call(
     dispatcher: Any,
     call: Any,
     catalog: Any = None,

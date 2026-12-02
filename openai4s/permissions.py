@@ -802,6 +802,24 @@ class PermissionBroker:
             return False
         return run is None
 
+    def attended_channel(
+        self, *, store, frame_id: str | None
+    ) -> tuple[str, Callable[[dict], Any], Any] | None:
+        """``(root, emit, cancel_event)`` when a person can answer now (G-61).
+
+        The channel approvals use, for a question the agent puts to the user
+        (`host/questions.py`). None whenever :meth:`human_reachable` is
+        False: no UI attached, or an Auto Mode run owns the conversation.
+        """
+        if not self.human_reachable(store=store, frame_id=frame_id):
+            return None
+        root, _project = self._permission_scope(store, frame_id, None)
+        with self._lock:
+            chan = self._channels.get(root) if root is not None else None
+        if chan is None or not callable(chan.get("emit")):
+            return None
+        return str(root), chan["emit"], chan.get("cancel")
+
     def approval_reachable(
         self,
         *,
@@ -1374,6 +1392,12 @@ class PermissionBroker:
             pass
 
         deadline = time.time() + wait_seconds
+        # G-4: the wait's start and resolution go to the event log (ids, the
+        # host method and the outcome; never the target or the command).
+        from openai4s.observability import log_event
+
+        waiting_since = time.monotonic()
+        log_event("approval.wait.start", decision_id=did, frame_id=root, method=method)
         effective_allow = False
         actual_state = ""
         resolution_error: str | None = None
@@ -1515,6 +1539,14 @@ class PermissionBroker:
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            log_event(
+                "approval.wait.end",
+                decision_id=did,
+                frame_id=root,
+                method=method,
+                state=actual_state or "failed",
+                waited_ms=int((time.monotonic() - waiting_since) * 1000),
+            )
             with self._lock:
                 self._pending.pop(did, None)
                 pending_ids = self._by_root.get(root)

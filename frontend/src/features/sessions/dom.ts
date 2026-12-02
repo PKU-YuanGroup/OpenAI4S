@@ -1,6 +1,7 @@
 import { beginNavigation } from "./navigation";
 /** Tiny DOM helpers ported from app.js:3-4, 81, 2678-2706, 12918, 12927-12941. */
 
+import { withBase } from "../../base-path";
 import { t } from "../../i18n";
 import { _openGen, currentId } from "../../stores/session";
 import { ago as chromeAgo } from "../chrome/dom";
@@ -39,10 +40,15 @@ export function routesToWorkspace(pathname: string): boolean {
   return FRAME_ROUTE.test(pathname) || PROJECT_ROUTE.test(pathname);
 }
 
+/**
+ * Put the app path `path` in the address bar. G-10: the address carries the
+ * base path (`withBase`); routing reads it back through `stripBase`.
+ */
 export function navURL(path: string, replace?: boolean): void {
   try {
-    if (typeof location !== "undefined" && path === location.pathname) return;
-    history[replace ? "replaceState" : "pushState"]({ path }, "", path);
+    const url = withBase(path);
+    if (typeof location !== "undefined" && url === location.pathname) return;
+    history[replace ? "replaceState" : "pushState"]({ path }, "", url);
   } catch {
     /* history API unavailable */
   }

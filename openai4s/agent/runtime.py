@@ -26,6 +26,9 @@ from openai4s.execution.attempts import (
     attempt_state_for_result,
 )
 from openai4s.llm.client import request_capabilities
+from openai4s.llm.images import drop_old_images
+from openai4s.llm.images import materialize as materialize_viewed_images
+from openai4s.llm.images import take_viewed_images
 from openai4s.llm.models import LLMDeadlineExceeded
 from openai4s.llm.transport import CallState, bind_call_context
 from openai4s.observability import carry_context
@@ -416,12 +419,17 @@ def _sendable_messages(
     model. ``chat`` refuses image parts there, so every later turn failed; the
     model reads that an image was left out instead. The history itself keeps
     the image for a model that can see it.
+
+    G-98: images the model viewed with ``host.view_image`` are kept in the
+    history as references; this is where they become image parts (or, for a
+    text-only model, a note), from the reference alone.
     """
-    copied = [dict(message) for message in messages]
     try:
-        if request_capabilities(cfg).vision:
-            return copied
+        vision = bool(request_capabilities(cfg).vision)
     except Exception:  # noqa: BLE001 - an unknown model is refused by ``chat``
+        return materialize_viewed_images(messages, vision=False)
+    copied = materialize_viewed_images(messages, vision=vision)
+    if vision:
         return copied
     for message in copied:
         parts = message.get("content")
@@ -895,6 +903,25 @@ class CompactionPolicy:
             context_budget=context_budget, calibrated_total=calibrated_total
         ):
             return messages, before
+        # G-98: viewed images go first -- they cost the most and age the
+        # fastest -- before any summary call is spent. Only the newest
+        # image-bearing message keeps its images; the history keeps a
+        # reference to each dropped one, so the ledger is unchanged.
+        lightened, dropped = drop_old_images(messages)
+        if dropped:
+            light = estimate_context(lightened, tool_schemas)
+            self.log(
+                f"[context images dropped] {dropped} older viewed image(s); "
+                f"tokens {before.total}->{light.total}"
+            )
+            state.metadata["context_images_dropped"] = dropped
+            state.metadata["context_estimate"] = light.as_dict()
+            messages, before = lightened, light
+            if not self._should_trigger(
+                context_budget=context_budget,
+                calibrated_total=light.total * calibration,
+            ):
+                return messages, light
         if self.circuit_open:
             # The breaker prevents *repeated futile* compaction, not compaction
             # forever: once the context has grown materially past the size at
@@ -1355,6 +1382,9 @@ class LocalActionExecutor:
     # A running cell's stdout as it arrives (`LiveCellOutput`), set by
     # `openai4s run`. None executes cells exactly as before.
     live_output: LiveCellOutput | None = None
+    # G-70: a delegated child's circuit owes one corrective note before the
+    # error and malformed rules stop it. False keeps a root run unchanged.
+    corrective_grace: bool = False
 
     def policy_tools(self, messages: Sequence[Mapping[str, Any]]) -> tuple[Any, ...]:
         """Expose this executor's current native declarations to RL samplers."""
@@ -1382,16 +1412,17 @@ class LocalActionExecutor:
         store = getattr(ledger, "store", None) if ledger is not None else None
         root = getattr(ledger, "root_frame_id", None) if ledger is not None else None
         if store is None or not str(root or "").strip():
-            attach_progress_circuit(state, ProgressCircuit())
-            return
-        try:
-            circuit = restore_progress_circuit(
-                store,
-                str(root),
-                branch_id=getattr(ledger, "branch_id", None),
-            )
-        except Exception:  # noqa: BLE001 — missing ledger APIs must not break a run
             circuit = ProgressCircuit()
+        else:
+            try:
+                circuit = restore_progress_circuit(
+                    store,
+                    str(root),
+                    branch_id=getattr(ledger, "branch_id", None),
+                )
+            except Exception:  # noqa: BLE001 — missing ledger APIs must not break a run
+                circuit = ProgressCircuit()
+        circuit.corrective_grace = bool(self.corrective_grace)
         attach_progress_circuit(state, circuit)
 
     def execute(
@@ -1563,6 +1594,8 @@ class LocalActionExecutor:
             return self._user_observation(refusal)
         attempt = self._allocate_code_attempt()
         hooks = self.cell_hooks
+        # G-98: what an earlier, failed Cell viewed is not this Cell's.
+        take_viewed_images(self.dispatcher)
         try:
             token = hooks.before(action) if hooks is not None else None
         except BaseException:
@@ -1719,7 +1752,11 @@ class LocalActionExecutor:
                 + str(post_capture_error)
             )
         completion = getattr(self.dispatcher, "last_output", None)
-        return self._user_observation(observation, completion=completion)
+        return self._user_observation(
+            observation,
+            completion=completion,
+            images=take_viewed_images(self.dispatcher),
+        )
 
     def _allocate_code_attempt(self) -> tuple[Any, str, str] | None:
         """Allocate a durable CLI Cell attempt before its worker can run."""
@@ -1865,10 +1902,17 @@ class LocalActionExecutor:
 
     @staticmethod
     def _user_observation(
-        observation: str, *, completion: Any = None
+        observation: str,
+        *,
+        completion: Any = None,
+        images: Sequence[Mapping[str, Any]] = (),
     ) -> ExecutionOutcome:
+        message: dict[str, Any] = {"role": "user", "content": observation}
+        if images:
+            # G-98: references only; ``_sendable_messages`` reads the pixels.
+            message["images"] = [dict(ref) for ref in images]
         return ExecutionOutcome(
-            ({"role": "user", "content": observation},),
+            (message,),
             observation=observation,
             completion=completion,
         )

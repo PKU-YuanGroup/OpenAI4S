@@ -7,6 +7,9 @@
 name: r
 channels:
   - conda-forge
+  # Never the Anaconda `defaults` channel a user's .condarc may add: its
+  # terms of service stop a non-interactive solve, and it is not conda-forge.
+  - nodefaults
 dependencies:
   - r-base=4.5.3
   - r-tidyverse=2.0.0
@@ -15,5 +18,12 @@ dependencies:
   - r-rmarkdown
   - r-knitr
   - r-jsonlite
+  # Common analyses a session cannot install for itself (there is no R
+  # package installer in a session): survival curves and Cox models, mixed
+  # models, and tidy model output.
+  - r-survival
+  - r-survminer
+  - r-lme4
+  - r-broom
   # rmarkdown needs a real renderer, not just the R package.
   - pandoc=3.10

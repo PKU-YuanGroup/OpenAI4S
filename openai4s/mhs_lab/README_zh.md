@@ -12,7 +12,7 @@
 | --- | --- |
 | [`__init__.py`](__init__.py) | 包说明、`INSTRUMENTS_DIR`、`lab_dir()`（`OPENAI4S_MHS_LAB_DIR`，否则 `<数据目录>/mhs-lab`）。 |
 | [`openmhs.py`](openmhs.py) | 查找 OpenMHS 检出（`$OPENAI4S_OPENMHS`、`third_party/OpenMHS` 子模块、`<数据目录>/openmhs`），把源码加入 `sys.path`/`PYTHONPATH`，在操作员没有自己的设置时选用实验室的 `mhs.json`，并按需下载这个固定提交。 |
-| [`supervisor.py`](supervisor.py) | 启停端点（`--state-dir`），安装/卸载市场设备（`devices.json`），写两份设置文档（原生工具用的 `mhs.json`、连接器行用的 `mhs-connectors.json`），启用连接器行，preserves normal host permissions，并生成设备卡。 |
+| [`supervisor.py`](supervisor.py) | 启停端点（`--state-dir`），安装/卸载市场设备（`devices.json`），写两份设置文档（原生工具用的 `mhs.json`、连接器行用的 `mhs-connectors.json`），启用连接器行，preserves normal host permissions，并生成设备卡。 `prepared()` 判断操作员是否启动过实验室或添加过设备（`lab.json`、`lab-up`、`devices.json`）；工作台据此显示实验室标签。 |
 | [`cli.py`](cli.py) | `openai4s lab add\|remove\|search\|show\|list\|status\|up\|down\|reset\|setup\|card`。 |
 | [`sim.py`](sim.py) | 检查 `--backend sim`（模拟器记录、`mhs sim` 命令、容器运行时、已构建的环境），记录能找到该运行时的连接器环境，并在实验室停止时结束模拟器容器。 |
 | [`labcard.py`](labcard.py) | 设备卡：从在线连接器与设备清单读取的确切工具/能力名、参数、单位与限值（包括已安装的市场设备）；operator reference only; live metadata is not project instructions。 |

@@ -450,6 +450,7 @@ class HostDataService:
         restore_artifact: ArtifactRestorer | None = None,
         materialise_artifact: ArtifactMaterialiser | None = None,
         artifact_writer: ArtifactWriter | None = None,
+        agent_cell: Callable[[], bool] | None = None,
     ) -> None:
         self._store_source = store
         self._config_source = config
@@ -458,6 +459,12 @@ class HostDataService:
         self._restore_artifact = restore_artifact
         self._materialise_artifact = materialise_artifact
         self._artifact_writer = artifact_writer
+        # G-98: whether the Host call being served comes from an Agent Cell
+        # running in the foreground. Only such a Cell's ``view_image`` reaches
+        # the model, with that Cell's result; None (a bare service) never does.
+        self._agent_cell = agent_cell
+        self._viewed_lock = threading.Lock()
+        self._viewed_images: list[dict[str, Any]] = []
         self._restore_manager: tuple[int, str, Any] | None = None
         self._restore_lock = threading.RLock()
         self._artifact_stage_lock = threading.RLock()
@@ -1540,11 +1547,99 @@ class HostDataService:
         priority = int(spec.get("priority", 0))
         if priority:
             store.set_priority(record["artifact_id"], priority)
+        if spec.get("description"):
+            # G-105: one line on what the file holds, kept with its version.
+            from openai4s.server.artifact_notes import write_note
+
+            write_note(store, record["version_id"], description=spec["description"])
         response = dict(record)
         response["path"] = bound_snapshot or str(destination)
         return response
 
     def view_image(self, spec: dict) -> dict:
+        """Show an image to the user and, when it can, to the model (G-98).
+
+        ``crop=[x0, y0, x1, y1]`` (fractions, or pixels of the saved file)
+        narrows what the model is shown; the user's card shows the whole
+        image. ``model_sees`` says whether the pixels reach the model with
+        this Cell's result, and ``note`` why not.
+        """
+        from openai4s.llm.images import normalize_crop
+
+        crop = normalize_crop(spec.get("crop"))
+        response = self._render_image(spec)
+        name = Path(str(spec.get("path") or response["path"])).name
+        version_id = spec.get("version_id") if not spec.get("path") else None
+        if version_id:
+            try:
+                meta = self._store().version_meta(str(version_id)) or {}
+                name = str(meta.get("filename") or name)
+            except Exception:  # noqa: BLE001 - the name is only a label
+                pass
+        response.update(
+            self._offer_to_model(
+                response["path"], crop=crop, name=name, version_id=version_id
+            )
+        )
+        return response
+
+    def _offer_to_model(
+        self,
+        path: str,
+        *,
+        crop: tuple[list[float], str] | None,
+        name: str,
+        version_id: Any,
+    ) -> dict[str, Any]:
+        from openai4s.llm.images import images_per_turn, make_ref
+
+        def unseen(note: str) -> dict[str, Any]:
+            return {"model_sees": False, "note": note}
+
+        try:
+            from openai4s.llm import supports_vision_for
+
+            vision = bool(supports_vision_for(self._config().llm))
+        except Exception:  # noqa: BLE001 - an unknown model is not a vision one
+            vision = False
+        if not vision:
+            return unseen(
+                "This model does not accept images: the image is shown to the "
+                "user only, and its pixels are not returned to you."
+            )
+        if self._agent_cell is None or not self._agent_cell():
+            return unseen(
+                "Only an image viewed from an agent cell reaches the model; this "
+                "one is shown to the user only."
+            )
+        ref, problem = make_ref(
+            path, crop=crop, name=name, version_id=str(version_id or "") or None
+        )
+        if ref is None:
+            return unseen(f"Shown to the user only: {problem}.")
+        limit = images_per_turn()
+        with self._viewed_lock:
+            if len(self._viewed_images) >= limit:
+                return unseen(
+                    f"At most {limit} images per cell reach the model; this one "
+                    "is shown to the user only."
+                )
+            self._viewed_images.append(ref)
+        return {
+            "model_sees": True,
+            "note": (
+                "Attached to this cell's result: you will see it when the cell "
+                "finishes."
+            ),
+        }
+
+    def take_viewed_images(self) -> list[dict[str, Any]]:
+        """The images the last Agent Cell viewed for the model, then none."""
+        with self._viewed_lock:
+            taken, self._viewed_images = self._viewed_images, []
+        return taken
+
+    def _render_image(self, spec: dict) -> dict:
         version_id = spec.get("version_id")
         path = spec.get("path")
         if version_id and not path:

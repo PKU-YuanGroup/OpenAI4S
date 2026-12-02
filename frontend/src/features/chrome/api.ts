@@ -3,7 +3,10 @@
  * Lives in this lane so upload / notes / palette do not wait on a shared client.
  */
 
-export const API = "/api/v1";
+// G-10: the one base-aware API root (base-path.ts).
+import { API } from "../../base-path";
+
+export { API };
 
 export class ApiError extends Error {
   code: string;

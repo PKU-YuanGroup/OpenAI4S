@@ -1,7 +1,7 @@
-@font-face{font-family:"Anthropic Sans";src:url("/static/vendor/fonts/AnthropicSans-Roman-Variable-CFxw3nG7.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
-@font-face{font-family:"Anthropic Sans";src:url("/static/vendor/fonts/AnthropicSans-Italic-Variable-BI1hrwN4.woff2") format("woff2");font-weight:100 900;font-style:italic;font-display:swap}
-@font-face{font-family:"Anthropic Serif";src:url("/static/vendor/fonts/AnthropicSerif-Roman-Variable-C-BHYa_K.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
-@font-face{font-family:"Anthropic Mono";src:url("/static/vendor/fonts/AnthropicMono-Roman-Web-B88FVziN.woff2") format("woff2");font-weight:400 700;font-style:normal;font-display:swap}
+@font-face{font-family:"Anthropic Sans";src:url("vendor/fonts/AnthropicSans-Roman-Variable-CFxw3nG7.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"Anthropic Sans";src:url("vendor/fonts/AnthropicSans-Italic-Variable-BI1hrwN4.woff2") format("woff2");font-weight:100 900;font-style:italic;font-display:swap}
+@font-face{font-family:"Anthropic Serif";src:url("vendor/fonts/AnthropicSerif-Roman-Variable-C-BHYa_K.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"Anthropic Mono";src:url("vendor/fonts/AnthropicMono-Roman-Web-B88FVziN.woff2") format("woff2");font-weight:400 700;font-style:normal;font-display:swap}
 
 :root{
   /* Claude design system: a warm cream floor, a serif for headlines only, a

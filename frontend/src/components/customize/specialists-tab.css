@@ -1,0 +1,27 @@
+/* Settings -> Specialists: feature-local rules for SpecialistsTab.tsx. */
+
+/* G-127: a built-in role's id and tool description, behind a disclosure. */
+#cust .spec-more {
+  margin-top: 4px;
+}
+#cust .spec-more > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-300);
+}
+#cust .spec-more > summary:hover {
+  color: var(--text-000);
+}
+#cust .spec-more > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+#cust .spec-more .ds {
+  overflow-wrap: anywhere;
+}
+#cust .spec-more code {
+  font-family: var(--mono);
+  font-size: 12px;
+}

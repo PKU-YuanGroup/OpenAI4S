@@ -47,6 +47,15 @@ const COPY: CopyTable = {
     "nb.runtime.failed": "恢复失败",
     "nb.readonly.hint": "这是只读的执行记录：显示智能体运行过的代码和输出。要自己运行代码，请在 设置 → 通用 中开启「Notebook 手动单元」。",
     "nb.readonly.openSettings": "打开设置",
+    // G-74: the notice turns the switch on itself when this user may.
+    "nb.readonly.record": "这是只读的执行记录：显示智能体运行过的代码和输出。",
+    "nb.readonly.turnOn": "开启手动单元",
+    "nb.readonly.turnOnTitle": "开启 设置 → 通用 中的「Notebook 手动单元」（对所有会话生效）；之后可以在这里用智能体的内核运行 Python/R。",
+    "nb.readonly.turningOn": "正在开启…",
+    "nb.readonly.turnedOn": "已开启 Notebook 手动单元",
+    "nb.readonly.failed": "无法开启 Notebook 手动单元：{0}",
+    "nb.readonly.adminOnly": "只有管理员可以开启手动单元。",
+    "nb.readonly.showSetting": "查看设置",
     "nb.env.menuItem": "运行环境（Python / R）",
     "nb.env.group": "{0} · 当前：{1}",
     "nb.env.builtin": "内置",
@@ -81,8 +90,11 @@ const COPY: CopyTable = {
     "nb.missing.plain": "当前环境没有安装“{0}”包。",
     "nb.missing.python": "可以在 设置 → 计算 里安装；让智能体安装时，它会先询问你。",
     "nb.missing.open": "打开 设置 → 计算",
+    // G-20 / G-25: whether the managed R environment has it, and how to build that.
     "nb.missing.r":
-      "当前 R 环境没有“{0}”包。会话里不能安装 R 包：运行 openai4s setup 构建托管的 R 环境，或在本机 R 里装好后，在会话选项的「运行环境」里选用那个 R。",
+      "当前 R 环境没有“{0}”包。托管的 R 环境自带它：在 设置 → 计算 里点「构建托管的 R 环境」（会话里不安装 R 包）。",
+    "nb.missing.rOther":
+      "当前 R 环境没有“{0}”包，托管的 R 环境里也没有它。会话里不安装 R 包：在本机 R 里装好后，在会话选项的「运行环境」里选用那个 R。",
     // SYNC-15: code pasted into the chat composer (pasted.ts).
     "nb.composerRun.label": "在 Notebook 中运行 · {0}",
     "nb.composerRun.title": "把消息里的这段 {0} 代码作为手动单元在 Notebook 中运行，并从消息中移除",
@@ -140,6 +152,14 @@ const COPY: CopyTable = {
     "nb.runtime.failed": "Recovery failed",
     "nb.readonly.hint": "This is a read-only record of the code the agent ran and its output. To run code yourself, turn on “Notebook manual cells” in Settings → General.",
     "nb.readonly.openSettings": "Open Settings",
+    "nb.readonly.record": "This is a read-only record of the code the agent ran and its output.",
+    "nb.readonly.turnOn": "Turn on manual cells",
+    "nb.readonly.turnOnTitle": "Turns on “Notebook manual cells” in Settings → General, for every session; you can then run Python/R here in the agent's kernel.",
+    "nb.readonly.turningOn": "Turning on…",
+    "nb.readonly.turnedOn": "Notebook manual cells turned on",
+    "nb.readonly.failed": "Could not turn on Notebook manual cells: {0}",
+    "nb.readonly.adminOnly": "Only an admin can turn on manual cells.",
+    "nb.readonly.showSetting": "Show the setting",
     "nb.env.menuItem": "Runtime environment (Python / R)",
     "nb.env.group": "{0} · in use: {1}",
     "nb.env.builtin": "Built-in",
@@ -174,8 +194,11 @@ const COPY: CopyTable = {
     "nb.missing.plain": "This environment does not have the “{0}” package.",
     "nb.missing.python": "You can install it in Settings → Compute; the agent asks before it installs anything.",
     "nb.missing.open": "Open Settings → Compute",
+    // G-20 / G-25: whether the managed R environment has it, and how to build that.
     "nb.missing.r":
-      "This R environment does not have the “{0}” package. R packages cannot be installed from a session: run openai4s setup to build the managed R environment, or install it in your own R and pick that R under Runtime environment in the session options.",
+      "This R environment does not have the “{0}” package. The managed R environment includes it: use “Build managed R environment” in Settings → Compute (R packages are not installed from a session).",
+    "nb.missing.rOther":
+      "This R environment does not have the “{0}” package, and the managed R environment does not include it either. R packages are not installed from a session: install it in your own R and pick that R under Runtime environment in the session options.",
     "nb.composerRun.label": "Run in Notebook · {0}",
     "nb.composerRun.title": "Run this {0} code from your message as a manual Notebook cell, and take it out of the message",
     "nb.io.readAndWritten": "This cell both read and wrote this file",

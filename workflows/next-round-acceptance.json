@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "pack_id": "openai4s-next-round",
-  "pack_version": "2026-08-16.2",
+  "pack_version": "2026-11-30.1",
   "title": "OpenAI4S next-round field and safety baseline",
   "field_paths": [
     {
@@ -93,8 +93,8 @@
       "expected": {
         "operator": "contains",
         "value": {
-          "status": "not_implemented",
-          "catalog_contains_clinvar": false
+          "status": "available",
+          "catalog_contains_clinvar": true
         }
       }
     }

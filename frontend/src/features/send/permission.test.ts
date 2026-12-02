@@ -488,8 +488,10 @@ describe("what a card says before the user decides", () => {
         interpreter: "/envs/lab_env/bin/python",
       },
     });
-    expect(ctx.lines[0]).toBe("安装到：lab_env (/envs/lab_env/bin/python)");
+    // G-27 / G-92: the environment by name in the body, its interpreter path in details.
+    expect(ctx.lines[0]).toBe("安装到：lab_env");
     expect(ctx.lines[1]).toContain("保持原版本");
+    expect(ctx.details[0]).toBe("解释器：/envs/lab_env/bin/python");
   });
 
   it("warns that a switch targets one of the user's own environments", async () => {
@@ -592,6 +594,7 @@ describe("what a card says before the user decides", () => {
   it("says where a shell command runs and whether the sandbox holds", async () => {
     const { permContext } = await import("./permission");
     setLang("en");
+    // G-92: these are details, collapsed; the card body keeps none of them.
     const enforced = permContext({
       tool: "bash",
       input: {
@@ -601,8 +604,9 @@ describe("what a card says before the user decides", () => {
         python: "/envs/lab_env/bin/python",
         sandbox: { backend: "seatbelt", enforced: true, network: "blocked" },
       },
-    }).lines;
-    expect(enforced).toEqual([
+    });
+    expect(enforced.lines).toEqual([]);
+    expect(enforced.details).toEqual([
       "Runs in the lab_env environment (python → /envs/lab_env/bin/python)",
       "Working directory: /ws/f-1",
       "Kernel sandbox: on (seatbelt); network blocked",
@@ -612,5 +616,468 @@ describe("what a card says before the user decides", () => {
       input: { command: "ls", sandbox: { backend: "none", enforced: false } },
     }).lines;
     expect(open[0]).toContain("not enforced");
+  });
+});
+
+describe("G-90: a remembered command is proposed so it comes back answered", () => {
+  it("a two-word command starts from the program, not from command + ` *`", async () => {
+    const { defaultRememberPattern } = await import("./permission");
+    const command = "/opt/R/bin/Rscript analysis_R.R";
+    expect(
+      defaultRememberPattern({
+        tool: "bash",
+        target: command,
+        suggested_patterns: [command, command + " *", "/opt/R/bin/Rscript *", "*"],
+      }),
+    ).toBe("/opt/R/bin/Rscript *");
+    expect(
+      defaultRememberPattern({
+        tool: "bash",
+        target: "which python3",
+        suggested_patterns: ["which python3", "which python3 *", "which *", "*"],
+      }),
+    ).toBe("which *");
+  });
+
+  it("a longer command keeps its most specific prefix", async () => {
+    const { defaultRememberPattern } = await import("./permission");
+    expect(
+      defaultRememberPattern({
+        tool: "bash",
+        target: 'python3 -c "print(1)"',
+        suggested_patterns: ['python3 -c "print(1)"', "python3 -c *", "python3 *", "*"],
+      }),
+    ).toBe("python3 -c *");
+  });
+
+  it("a two-word command with no program prefix offered never widens to `*`", async () => {
+    const { defaultRememberPattern } = await import("./permission");
+    // A wrapper (`bash x.sh`) gets no prefix from the server.
+    expect(
+      defaultRememberPattern({ tool: "bash", target: "bash x.sh", suggested_patterns: ["bash x.sh", "*"] }),
+    ).toBe("bash x.sh");
+    // A non-shell tool is unaffected.
+    expect(
+      defaultRememberPattern({ tool: "web_fetch", target: "a b", suggested_patterns: ["a b", "a *", "*"] }),
+    ).toBe("a b");
+  });
+});
+
+describe("G-91: each scope says what it means, and the card previews the rule", () => {
+  const command = "/opt/R/bin/Rscript analysis_R.R";
+  const rscriptCard = {
+    decision_id: "d-g91",
+    frame_id: "f-1",
+    tool: "bash",
+    target: command,
+    input: { command },
+    suggested_patterns: [command, command + " *", "/opt/R/bin/Rscript *", "*"],
+  };
+
+  function scopeRow(node: El): El {
+    return node.querySelectorAll(".perm-scope").find((row) => !row.classes.has("perm-choices"))!;
+  }
+
+  function scopeSeg(node: El, scope: string): El {
+    return scopeRow(node)
+      .querySelectorAll(".perm-seg")
+      .find((b) => b.dataset.scope === scope)!;
+  }
+
+  it("every scope option carries one line on how long it lasts", () => {
+    renderPermissionCard(rscriptCard);
+    const descs = scopeRow(card().card).querySelectorAll(".perm-seg-desc").map((d) => d.textContent);
+    expect(descs).toEqual([
+      "Only this call. Nothing is saved.",
+      "Until this conversation ends.",
+      "Remembered for this project, in all its conversations.",
+      "Remembered across all projects.",
+    ]);
+    // The option's own label is unchanged (the browser gates find it by text).
+    expect(scopeSeg(card().card, "project").textContent).toBe(t("perm.scope.project"));
+  });
+
+  it("previews the rule a widened scope saves, and nothing for once", () => {
+    renderPermissionCard({ ...rscriptCard, decision_id: "d-g91b" });
+    const node = card().card;
+    expect(node.querySelector(".perm-preview")!.textContent).toBe("");
+    scopeSeg(node, "project").onclick!();
+    const text = node.querySelector(".perm-preview")!.textContent;
+    expect(text).toContain("bash · /opt/R/bin/Rscript * · for this project");
+    expect(text).toContain("Settings → Permissions");
+    // Editing the rule repaints the preview with what will be sent.
+    const input = node.querySelector(".perm-in")!;
+    input.value = command;
+    (input as unknown as { oninput: () => void }).oninput();
+    expect(node.querySelector(".perm-preview")!.textContent).toContain(`bash · ${command} · for this project`);
+    scopeSeg(node, "once").onclick!();
+    expect(node.querySelector(".perm-preview")!.textContent).toBe("");
+  });
+
+  it("says it in Chinese after a language switch", async () => {
+    renderPermissionCard({ ...rscriptCard, decision_id: "d-g91c" });
+    const node = card().card;
+    scopeSeg(node, "global").onclick!();
+    await setLang("zh");
+    const { relabelPermissionCards } = await import("./permission");
+    relabelPermissionCards();
+    expect(scopeRow(node).querySelectorAll(".perm-seg-desc")[3]!.textContent).toBe("在所有项目中记住。");
+    expect(node.querySelector(".perm-preview")!.textContent).toContain("适用于所有项目");
+    expect(node.querySelector(".perm-preview")!.textContent).toContain("设置 → 权限");
+  });
+
+  it("a pick-one card previews the chosen option", () => {
+    renderPermissionCard({
+      decision_id: "d-g91d",
+      frame_id: "f-1",
+      tool: "web_search_fallback",
+      input: { query: "crispr" },
+      choices: [
+        { id: "you", label: "You.com" },
+        { id: "builtin", label: "DuckDuckGo / Bing / Mojeek" },
+      ],
+    });
+    const node = card().card;
+    scopeSeg(node, "conversation").onclick!();
+    node.querySelector(".perm-choices")!.querySelectorAll(".perm-seg")[1]!.onclick!();
+    expect(node.querySelector(".perm-preview")!.textContent).toContain(
+      "web_search_fallback · DuckDuckGo / Bing / Mojeek · for this conversation",
+    );
+  });
+});
+
+describe("G-92: the card body is the command and one plain sentence", () => {
+  const longCwd = "/workspace/" + "nested/".repeat(20) + "f-1";
+  const shell = {
+    decision_id: "d-g92",
+    frame_id: "f-1",
+    tool: "bash",
+    target: "Rscript -e 'library(DESeq2)'",
+    input: {
+      command: "Rscript -e 'library(DESeq2)'",
+      cwd: longCwd,
+      environment: "base",
+      python: "/app/.venv/bin/python",
+      sandbox: { backend: "seatbelt", enforced: true, network: "blocked" },
+    },
+  };
+
+  it("moves the interpreter path, working directory and sandbox line into a closed details block", () => {
+    renderPermissionCard(shell);
+    const node = card().card;
+    // Body: the command bar and the one approval sentence, no paths.
+    expect(node.querySelector(".perm-detail")!.textContent).toBe("Rscript -e 'library(DESeq2)'");
+    const body = node.children.filter((c) => c.classes.has("perm-ctx")).map((c) => c.textContent);
+    expect(body).toEqual([]);
+    const more = node.querySelector(".perm-more")!;
+    expect(more.tagName).toBe("DETAILS");
+    expect((more as unknown as { open?: boolean }).open).toBeFalsy();
+    expect(more.querySelector(".perm-more-sum")!.textContent).toBe("Details");
+    const hidden = more.querySelectorAll(".perm-ctx").map((c) => c.textContent);
+    expect(hidden).toEqual([
+      "Runs in the base environment (python → /app/.venv/bin/python)",
+      `Working directory: ${longCwd}`,
+      "Kernel sandbox: on (seatbelt); network blocked",
+    ]);
+  });
+
+  it("an unenforced sandbox is a risk, so it stays in the body", () => {
+    renderPermissionCard({
+      ...shell,
+      decision_id: "d-g92b",
+      input: { ...shell.input, sandbox: { backend: "none", enforced: false } },
+    });
+    const node = card().card;
+    const body = node.children.filter((c) => c.classes.has("perm-ctx")).map((c) => c.textContent);
+    expect(body).toHaveLength(1);
+    expect(body[0]).toContain("not enforced");
+    expect(node.querySelector(".perm-more")!.textContent).not.toContain("not enforced");
+  });
+
+  it("a card with nothing to hide has no details block", () => {
+    renderPermissionCard({ decision_id: "d-g92c", frame_id: "f-1", tool: "bash", input: { command: "ls" } });
+    expect(card().card.querySelectorAll(".perm-more")).toHaveLength(0);
+  });
+});
+
+describe("G-89: the domain card shows the agent's reason, marked as the agent's", () => {
+  const networkCard = {
+    decision_id: "d-g89",
+    frame_id: "f-1",
+    tool: "request_network_access",
+    title: "Requesting network access to eutils.ncbi.nlm.nih.gov",
+    target: "eutils.ncbi.nlm.nih.gov",
+    input: {
+      domain: "eutils.ncbi.nlm.nih.gov",
+      reason: "Fetch the GEO series   metadata\nfor GSE12345.",
+    },
+  };
+
+  it("renders the reason quoted, then who supplied it", () => {
+    renderPermissionCard(networkCard);
+    const node = card().card;
+    expect(node.querySelector(".perm-detail")!.textContent).toBe("eutils.ncbi.nlm.nih.gov");
+    const lines = node.querySelectorAll(".perm-ctx").map((l) => l.textContent);
+    expect(lines).toEqual([
+      "“Fetch the GEO series metadata for GSE12345.”",
+      "Reason supplied by the agent, not checked by OpenAI4S.",
+    ]);
+  });
+
+  it("says it in Chinese, and bounds a long reason", async () => {
+    const { permContext } = await import("./permission");
+    await setLang("zh");
+    const long = "x".repeat(2000);
+    const lines = permContext({ ...networkCard, input: { domain: "a.org", reason: long } }).lines;
+    expect(lines[0]!.length).toBeLessThan(700);
+    expect(lines[0]!.endsWith("…”")).toBe(true);
+    expect(lines[1]).toBe("以上理由由智能体提供，OpenAI4S 未核实。");
+  });
+
+  it("no reason, no attribution line", async () => {
+    const { permContext } = await import("./permission");
+    expect(permContext({ ...networkCard, input: { domain: "a.org", reason: "   " } }).lines).toEqual([]);
+    expect(permContext({ ...networkCard, input: { domain: "a.org" } }).lines).toEqual([]);
+  });
+});
+
+describe("G-27: the install card says what it touches and how to undo it", () => {
+  const install = {
+    decision_id: "d-g27",
+    frame_id: "f-1",
+    tool: "env_setup",
+    target: "lifelines numpy==2.0.1",
+    input: {
+      packages: ["lifelines", "numpy==2.0.1", "scikit-learn[alldeps]>=1.4"],
+      environment: "base",
+      interpreter: "/app/.venv/bin/python",
+      target_is_app_env: true,
+      affects_all_sessions: true,
+    },
+    scopes: ["once"],
+  };
+
+  it("names the app's own environment, the shared reach and the undo path", async () => {
+    const { permContext } = await import("./permission");
+    const ctx = permContext(install);
+    expect(ctx.lines).toEqual([
+      "Installs into: base",
+      "This is the environment OpenAI4S itself runs in: the packages go next to the app's own.",
+      "Every session that uses base sees these packages, not only this one.",
+      "Packages already in this environment keep their versions; an install that would change one is refused.",
+      "Every install asks; this approval is not remembered.",
+      "To undo, uninstall them from that environment; Settings → Compute shows what each environment has.",
+    ]);
+    expect(ctx.details).toEqual([
+      "Interpreter: /app/.venv/bin/python",
+      "Undo with: /app/.venv/bin/python -m pip uninstall lifelines numpy scikit-learn",
+    ]);
+  });
+
+  it("a private environment says only this session changes", async () => {
+    const { permContext } = await import("./permission");
+    const lines = permContext({
+      ...install,
+      input: { ...install.input, environment: "lab_env", target_is_app_env: false, affects_all_sessions: false },
+    }).lines;
+    expect(lines).toContain("Only this session's environment changes.");
+    expect(lines.join("\n")).not.toContain("OpenAI4S itself runs in");
+  });
+
+  it("without the new payload fields it claims neither", async () => {
+    const { permContext } = await import("./permission");
+    const lines = permContext({ tool: "env_setup", input: { packages: ["x"], environment: "base" } }).lines;
+    expect(lines.join("\n")).not.toContain("OpenAI4S itself runs in");
+    expect(lines.join("\n")).not.toContain("Every session that uses");
+    expect(lines.join("\n")).not.toContain("Only this session");
+    expect(lines.join("\n")).toContain("To undo");
+  });
+
+  it("still offers only once, with the details block closed", () => {
+    renderPermissionCard(install);
+    const node = card().card;
+    expect(node.querySelectorAll(".perm-scope")).toHaveLength(0);
+    expect(node.querySelector(".perm-more")!.querySelectorAll(".perm-ctx")).toHaveLength(2);
+    const body = node.children.filter((c) => c.classes.has("perm-ctx")).map((c) => c.textContent);
+    expect(body.join("\n")).not.toContain("/app/.venv");
+  });
+});
+
+describe("G-87: the domain card a fetch outside the categories raises", () => {
+  it("shows the whole address and why it asks, without an agent-reason label", () => {
+    renderPermissionCard({
+      decision_id: "d-g87",
+      frame_id: "f-1",
+      tool: "request_network_access",
+      kind: "fetch",
+      title: "Reading example.org",
+      target: "example.org",
+      input: { url: "https://example.org/data.json" },
+      scopes: ["once", "conversation", "project", "global"],
+      suggested_patterns: ["example.org", "*"],
+    });
+    const node = card().card;
+    expect(node.querySelector(".perm-detail")!.textContent).toBe("https://example.org/data.json");
+    const lines = node.children.filter((c) => c.classes.has("perm-ctx")).map((c) => c.textContent);
+    expect(lines).toEqual([
+      "example.org is outside the allowlist categories switched on in Settings → Network. Allowing it here does not switch a category on; a wider scope remembers this host only.",
+    ]);
+    expect(lines.join("\n")).not.toContain("supplied by the agent");
+  });
+});
+
+// G-93: Auto Mode's state as the session options menu last read it. Hoisted by
+// Vitest above the imports, like every `vi.mock`.
+const autoMode = vi.hoisted(() => ({ status: { phase: "idle" } as Record<string, unknown> }));
+vi.mock("../automode/status", () => ({ autoModeStatus: () => autoMode.status }));
+
+describe("G-93: the first card of a session points at Auto Mode", () => {
+  const ask = (id: string, frame = "f-g93") => ({
+    decision_id: id,
+    frame_id: frame,
+    tool: "bash",
+    target: "Rscript -e 'library(DESeq2)'",
+    input: { command: "Rscript -e 'library(DESeq2)'" },
+  });
+  const ready = (preset: string, approvals: string) => ({
+    phase: "ready",
+    frameId: "f-g93",
+    view: { selection: { preset, approvals_reviewer: approvals } },
+  });
+  const pointerOf = (id: string) =>
+    messages.querySelectorAll(".perm-card").find((c) => c.dataset.decisionId === id)!.querySelector(".perm-automode");
+
+  beforeEach(async () => {
+    const { resetAutoModePointer } = await import("./permission");
+    resetAutoModePointer();
+    autoMode.status = { phase: "idle" };
+  });
+
+  it("shows once per session, with a button that opens the setting and enables nothing", async () => {
+    const clicked: string[] = [];
+    const optionsButton = { click: () => clicked.push("session-options") };
+    const doc = document as unknown as { getElementById: (id: string) => unknown };
+    const original = doc.getElementById;
+    doc.getElementById = (id: string) => (id === "session-options-btn" ? optionsButton : original(id));
+    const writes: unknown[] = [];
+    vi.stubGlobal("fetch", (...args: unknown[]) => {
+      writes.push(args);
+      return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("{}") });
+    });
+    renderPermissionCard(ask("d-g93a"));
+    const pointer = pointerOf("d-g93a")!;
+    expect(pointer.querySelector(".perm-automode-text")!.textContent).toBe(
+      "Approving routine steps one by one? Auto Mode can review approvals for you.",
+    );
+    const button = pointer.querySelector(".perm-automode-btn")!;
+    expect(button.textContent).toBe("Open Auto Mode settings");
+    button.onclick!();
+    expect(clicked).toEqual(["session-options"]);
+    expect(writes).toEqual([]);
+    // The second card of the same session does not repeat it; another session's first does.
+    renderPermissionCard(ask("d-g93b"));
+    expect(pointerOf("d-g93b")).toBeNull();
+    renderPermissionCard(ask("d-g93c", "f-other"));
+    expect(pointerOf("d-g93c")).not.toBeNull();
+  });
+
+  it.each([
+    ["the autonomous preset", ready("autonomous", "auto_review")],
+    ["auto review of approvals", ready("off", "auto_review")],
+  ])("is not shown when Auto Mode is on (%s)", (_why, status) => {
+    autoMode.status = status;
+    renderPermissionCard(ask("d-g93d"));
+    expect(pointerOf("d-g93d")).toBeNull();
+  });
+
+  it("is shown when Auto Mode is read as off", () => {
+    autoMode.status = ready("off", "user");
+    renderPermissionCard(ask("d-g93e"));
+    expect(pointerOf("d-g93e")).not.toBeNull();
+  });
+
+  it("follows a language switch", async () => {
+    renderPermissionCard(ask("d-g93f"));
+    await setLang("zh");
+    const { relabelPermissionCards } = await import("./permission");
+    relabelPermissionCards();
+    expect(pointerOf("d-g93f")!.querySelector(".perm-automode-btn")!.textContent).toBe("打开自动模式设置");
+  });
+});
+
+// G-21: `env_create_task` (lane VB) asked with the generic card: the server's
+// English title and the bare target. It is built like the install card now.
+describe("G-21: the task-environment card says what is built and where", () => {
+  const create = {
+    decision_id: "d-g21",
+    frame_id: "f-1",
+    tool: "env_create_task",
+    kind: "env",
+    title: "Creating environment task-ml-regression with scikit-learn>=1.5, pandas",
+    target: "task-ml-regression: python=3.11 scikit-learn>=1.5 pandas",
+    input: {
+      environment: "task-ml-regression",
+      target_env_name: "task-ml-regression",
+      packages: ["scikit-learn>=1.5", "pandas"],
+      python: "3.11",
+      channel: "conda-forge",
+      location: "OpenAI4S data folder",
+      target_is_app_env: false,
+      affects_all_sessions: false,
+      reason: "sklearn is not in any existing environment.",
+    },
+    scopes: ["once", "conversation", "project", "global"],
+  };
+
+  afterEach(async () => {
+    await setLang("en");
+  });
+
+  it("names the packages, the environment, Python, channel, place and the agent's reason", async () => {
+    const { permActionLine, permContext, permTitle } = await import("./permission");
+    expect(permTitle(create)).toBe("Create the task-ml-regression environment for this task");
+    expect(permActionLine(create)).toEqual({ mono: true, text: "scikit-learn>=1.5 pandas" });
+    expect(permContext(create).lines).toEqual([
+      "New environment: task-ml-regression",
+      "Python version: 3.11",
+      "Packages come only from the conda-forge channel.",
+      "Built in the OpenAI4S data folder; no existing environment changes.",
+      "Once it is built, this session's Python kernel switches to it from the next cell. The build can take minutes.",
+      "The agent's reason: sklearn is not in any existing environment.",
+      "Reason supplied by the agent, not checked by OpenAI4S.",
+      "Every new environment asks; this approval is not remembered.",
+    ]);
+  });
+
+  it("offers only once, even when an older request carries every scope", () => {
+    renderPermissionCard(create);
+    const node = messages.querySelectorAll(".perm-card").find((c) => c.dataset.decisionId === "d-g21")!;
+    expect(node.querySelectorAll(".perm-scope")).toHaveLength(0);
+    expect(node.querySelector(".perm-title")!.textContent).toBe("Create the task-ml-regression environment for this task");
+  });
+
+  it("claims only the fields it carries", async () => {
+    const { permContext, permTitle } = await import("./permission");
+    const bare = { decision_id: "d-g21b", frame_id: "f-1", tool: "env_create_task", input: { packages: "not-a-list" } };
+    expect(permTitle(bare)).toBe("Create a new environment for this task");
+    const lines = permContext(bare).lines;
+    expect(lines.join("\n")).not.toContain("New environment:");
+    expect(lines.join("\n")).not.toContain("Python version");
+    expect(lines.join("\n")).not.toContain("channel");
+    expect(lines.join("\n")).not.toContain("data folder");
+    expect(lines.join("\n")).not.toContain("agent's reason");
+    expect(lines[lines.length - 1]).toBe("Every new environment asks; this approval is not remembered.");
+    expect(() => renderPermissionCard(bare)).not.toThrow();
+    expect(() => renderPermissionCard({ decision_id: "d-g21c", frame_id: "f-1", tool: "env_create_task" })).not.toThrow();
+  });
+
+  it("says why a request it could not read is refused, and speaks Chinese", async () => {
+    const { permContext, permTitle } = await import("./permission");
+    const broken = { tool: "env_create_task", input: { error: "`python` must look like '3.11'" } };
+    expect(permContext(broken).lines[0]).toBe("The request is not valid: `python` must look like '3.11'");
+    expect(permContext(broken).lines.join("\n")).not.toContain("switches to it");
+    await setLang("zh");
+    expect(permTitle(create)).toBe("为这个任务新建环境 task-ml-regression");
+    expect(permContext(create).lines[3]).toBe("建在 OpenAI4S 数据目录里；不改动任何已有环境。");
   });
 });

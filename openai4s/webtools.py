@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import collections
 import contextlib
+import contextvars
 import errno
 import hashlib
 import html as _html
@@ -425,9 +426,80 @@ def _open_http_response(
 ) -> Iterator[tuple[Any, str, str]]:
     """Open one guarded response and keep it live for the caller to consume.
 
+    G-96: a scholarly API that asks for a contact address (NCBI E-utilities,
+    Crossref, OpenAlex, Europe PMC) gets the one saved on Settings -> Network,
+    added on the wire only. The final URL handed back and a failure's message
+    never carry it, since both reach the transcript and the model provider.
+    """
+    from openai4s import network_prefs
+
+    contact = network_prefs.contact_email()
+    try:
+        with _open_guarded_response(
+            url,
+            timeout=timeout,
+            headers=headers,
+            method=method,
+            _max_redirects=_max_redirects,
+            _contact=contact,
+        ) as opened:
+            yield opened
+    except Exception as exc:
+        network_prefs.scrub_exception(exc, contact)
+        raise
+
+
+#: G-94: headers the daemon adds to a request only while it is addressed to
+#: one exact HTTPS host (a saved API key for that host's API). Set around a
+#: call with `bound_headers`; never part of what a fetch returns.
+_BOUND_HEADERS: contextvars.ContextVar[dict[str, dict[str, str]] | None] = (
+    contextvars.ContextVar("openai4s_bound_headers", default=None)
+)
+
+
+@contextlib.contextmanager
+def bound_headers(table: dict[str, dict[str, str]] | None) -> Iterator[None]:
+    """Add ``table[host]`` to every hop of a guarded request to exactly ``host``.
+
+    A redirect to any other host (or to plain http) goes without them, so a
+    key is only ever sent where it was saved for.
+    """
+    token = _BOUND_HEADERS.set(
+        {str(h).lower(): dict(v) for h, v in (table or {}).items()} or None
+    )
+    try:
+        yield
+    finally:
+        _BOUND_HEADERS.reset(token)
+
+
+def _hop_headers(base: dict, url: str) -> dict:
+    table = _BOUND_HEADERS.get()
+    if not table:
+        return base
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() != "https":
+        return base
+    extra = table.get((parts.hostname or "").lower())
+    return {**base, **extra} if extra else base
+
+
+@contextlib.contextmanager
+def _open_guarded_response(
+    url: str,
+    *,
+    timeout: float = 30.0,
+    headers: dict | None = None,
+    method: str = "GET",
+    _max_redirects: int = 5,
+    _contact: str = "",
+) -> Iterator[tuple[Any, str, str]]:
+    """Open one guarded response and keep it live for the caller to consume.
+
     Redirects are followed manually so the SSRF and egress guards apply to every
     hop. The response is always closed when the caller finishes or raises.
     """
+    from openai4s.network_prefs import strip_contact, with_contact
 
     _require_network()
     method = str(method or "GET").upper()
@@ -456,8 +528,8 @@ def _open_http_response(
         if requests is not None:
             response = requests.request(
                 method,
-                cur,
-                headers=hdrs,
+                with_contact(cur, _contact),
+                headers=_hop_headers(hdrs, cur),
                 timeout=timeout,
                 allow_redirects=False,
                 stream=True,
@@ -478,13 +550,15 @@ def _open_http_response(
                     raise RuntimeError(f"HTTP request failed with status {status_code}")
                 yield (
                     response.raw,
-                    response.url,
+                    strip_contact(response.url, _contact),
                     response.headers.get("Content-Type", ""),
                 )
                 return
             finally:
                 response.close()
-        req = urllib.request.Request(cur, headers=hdrs, method=method)
+        req = urllib.request.Request(
+            with_contact(cur, _contact), headers=_hop_headers(hdrs, cur), method=method
+        )
         try:
             # NOT `urlopen`. The stdlib opener follows redirects internally, so
             # every hop would not pass through the guards above.
@@ -513,7 +587,7 @@ def _open_http_response(
         with response:
             yield (
                 response,
-                response.geturl(),
+                strip_contact(response.geturl(), _contact),
                 response.headers.get("Content-Type", ""),
             )
             return
@@ -725,6 +799,39 @@ def content_window(content: str, *, offset: int = 0, max_chars: int = 20000) -> 
     return window
 
 
+#: G-77: the largest JSON body ``web_fetch`` parses and returns whole under
+#: ``json``. Bytes, not characters, because the parsed value crosses the
+#: kernel's host_response frame, whose cap is bytes; at 6 bytes per escaped
+#: character in the worst case this stays well inside it.
+MAX_JSON_BYTES = 2_000_000
+
+
+def _json_view(body: bytes, raw: str) -> dict:
+    """``{"json": value}`` for a JSON body that parses, else ``{"json_error"}``.
+
+    Over ``MAX_JSON_BYTES`` the body is not parsed, and the error says how to
+    get it instead: the text view in pages, or a download parsed in a cell.
+    """
+
+    if len(body) > MAX_JSON_BYTES:
+        return {
+            "json_error": (
+                f"the JSON body is {len(body):,} bytes, over the "
+                f"{MAX_JSON_BYTES:,}-byte limit for a parsed `json` value. Read "
+                "the text in pages with offset=<next_offset>, or save it with "
+                "host.web_download(url, path) and json.load() it in a cell."
+            )
+        }
+    try:
+        return {"json": json.loads(raw)}
+    except ValueError as error:
+        return {
+            "json_error": (
+                f"the body is not valid JSON ({error}); `content` holds it as text."
+            )
+        }
+
+
 def web_fetch(
     url: str,
     fmt: str = "markdown",
@@ -747,6 +854,11 @@ def web_fetch(
     ``content`` is at most ``max_chars`` characters starting at ``offset`` in
     the converted document (``content_window``); a cut one carries
     ``next_offset`` and a one-line ``note`` saying how to read on.
+
+    A JSON response (``fmt="json"`` or a JSON content type) is also returned
+    parsed, whole, under ``json`` when it is at most ``MAX_JSON_BYTES``;
+    otherwise ``json_error`` says why not and how to get it. Its ``content``
+    is the body as sent, never re-indented.
     """
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
@@ -770,21 +882,32 @@ def web_fetch(
     )
     raw = body.decode("utf-8", errors="replace")
     is_html = ("html" in ctype.lower()) or bool(re.search(r"(?i)<html", raw[:2000]))
+    parsed = _json_view(body, raw) if fmt == "json" or "json" in ctype.lower() else {}
     if fmt == "html":
         content = raw
     elif fmt == "json" or "json" in ctype.lower():
-        try:
-            content = json.dumps(json.loads(raw), ensure_ascii=False, indent=2)
-        except Exception:  # noqa: BLE001
-            content = raw
+        # G-77: the body as it was sent. It used to be loaded, pretty-printed
+        # with indent=2 and only then cut at max_chars, so a mid-size API
+        # answer came back as the first 20,000 characters of a document that
+        # no longer parsed (JSONDecodeError) and whose structure the model had
+        # to guess (KeyError) -- two wasted cells. The parsed value is now
+        # under `json`; this is the text view, paged with `offset`.
+        content = raw
     elif is_html:
         content = _html_to_markdown(raw) if fmt == "markdown" else _strip_tags(raw)
     else:
         content = raw
+    window = content_window(content, offset=offset, max_chars=max_chars)
+    if "json" in parsed and window.get("truncated"):
+        window["note"] = (
+            f"{window['note']}; the whole body is already parsed under `json` "
+            "-- use that rather than json.loads() on this text"
+        )
     return {
         "url": final_url,
         "content_type": ctype,
-        **content_window(content, offset=offset, max_chars=max_chars),
+        **window,
+        **parsed,
         # The response exactly as it came off the wire, before decoding and
         # before any reformatting. `content` above has been through
         # `decode(errors="replace")` — which maps every invalid byte sequence

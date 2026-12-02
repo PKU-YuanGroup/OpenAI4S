@@ -1,0 +1,69 @@
+"""G-97: Settings -> Licensing.
+
+``GET /licensing`` -> ``{use_intent, restricted_skills:[{name, note, license,
+confirmed}], third_party:[{name, kind, license, version, source?, used_for}]}``.
+``PUT /licensing`` takes ``{"use_intent": "non_commercial"|"commercial"|""}``
+or ``{"confirm": {"name": <skill>, "confirmed": bool}}`` (an instance
+setting: ``403 admin_only`` for a team member) and answers like the GET.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from openai4s import licensing
+from openai4s.server import contract, team_policy
+from openai4s.server.errors import GatewayError
+
+_GET = contract.RouteSpec("licensing.get", "GET", r"/licensing", mutates=False)
+_PUT = contract.RouteSpec("licensing.put", "PUT", r"/licensing", mutates=True)
+ROUTES = contract.validate_routes((_GET, _PUT))
+
+
+def _skill_roots(cfg: Any) -> list[Path]:
+    roots: list[Path] = []
+    for base in (getattr(cfg, "skills_dir", None), Path(cfg.data_dir) / "user-skills"):
+        if base and Path(base).is_dir():
+            roots.extend(p for p in Path(base).iterdir() if (p / "SKILL.md").is_file())
+    return roots
+
+
+def payload(store: Any, cfg: Any) -> dict[str, Any]:
+    confirmed = set(licensing.confirmed_skills(store))
+    return {
+        "use_intent": licensing.use_intent(store),
+        "restricted_skills": [
+            {**row, "confirmed": row["name"] in confirmed}
+            for row in licensing.restricted_skills(_skill_roots(cfg))
+        ],
+        "third_party": licensing.third_party(getattr(cfg, "skills_dir", None)),
+    }
+
+
+def handle(self: Any, method: str, sub: str, *, store: Any, cfg: Any) -> bool:
+    path = sub.split("?")[0]
+    if _PUT.match(method, path):
+        if not team_policy.may_change_instance_config(self):
+            self._json({"error": "admin only", "code": "admin_only"}, 403)
+            return True
+        body = self._body() or {}
+        try:
+            if "use_intent" in body:
+                licensing.set_use_intent(store, body.get("use_intent"))
+            if "confirm" in body:
+                confirm = body.get("confirm") or {}
+                if not isinstance(confirm, dict):
+                    raise ValueError("confirm must be an object")
+                licensing.set_confirmed(
+                    store, confirm.get("name"), confirm.get("confirmed")
+                )
+        except ValueError as error:
+            raise GatewayError(400, str(error), "bad_request") from error
+    elif not _GET.match(method, path):
+        return False
+    self._json(payload(store, cfg))
+    return True
+
+
+__all__ = ["ROUTES", "handle", "payload"]

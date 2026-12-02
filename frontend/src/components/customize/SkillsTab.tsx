@@ -7,7 +7,11 @@ import { renderMd } from "../../features/md/render";
 import { api, apiErrorText } from "../../features/customize/api";
 import { closeCust, custTab, refreshCustTab } from "../../features/customize/actions";
 import { nestedEditor } from "../../features/customize/state";
-import { skillReadinessNote, skillReadinessT } from "../../features/customize/environment";
+import {
+  skillReadinessNote,
+  skillReadinessParts,
+  skillReadinessT,
+} from "../../features/customize/environment";
 import {
   asList,
   asString,
@@ -19,6 +23,8 @@ import {
 import { useOptimisticToggle, useTabRead } from "./hooks";
 import { Icon } from "./icons";
 import { ActionStatus, Empty, Hdr, IconGhost, Pill, Toggle, type ActionNote } from "./ui";
+import "./skills-tab.css";
+import { SkillGitHubImport, ghT } from "./SkillGitHubImport";
 
 type Skill = Record<string, unknown>;
 
@@ -46,6 +52,12 @@ const st = copyLookup({
     "skills.doc": "SKILL.md 全文",
     "skills.docLoading": "正在读取 SKILL.md…",
     "skills.docFailed": "无法读取 SKILL.md：{0}",
+    "skills.group.featured": "精选 · {0}",
+    "skills.group.imported": "导入 · {0}",
+    "skills.group.mine": "我的 · {0}",
+    "skills.importedFrom": "导入自：{0}",
+    "skills.group.unrunnable": "本机暂时用不了 · {0}",
+    "skills.group.unrunnableWhy": "这些技能仍保留在列表里，但按本机目前的条件，智能体无法在这里运行它们：",
   },
   en: {
     "skills.search": "Search skills: name, a word from the description, or a Chinese keyword",
@@ -69,6 +81,13 @@ const st = copyLookup({
     "skills.doc": "SKILL.md",
     "skills.docLoading": "Reading SKILL.md…",
     "skills.docFailed": "Could not read SKILL.md: {0}",
+    "skills.group.featured": "Featured · {0}",
+    "skills.group.imported": "Imported · {0}",
+    "skills.group.mine": "Mine · {0}",
+    "skills.importedFrom": "Imported from: {0}",
+    "skills.group.unrunnable": "Not usable on this machine yet · {0}",
+    "skills.group.unrunnableWhy":
+      "These skills stay in the list, but as this machine is set up the agent cannot run them here:",
   },
 });
 
@@ -170,6 +189,127 @@ function SkillDetail({ s, scope, children }: { s: Skill; scope: string; children
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * G-122: the name a row shows and the id beside it. The server's
+ * `displayName` is the declared title or a name made from the id; the id stays
+ * the key (enable switch, `/` mention, routes) and is shown as secondary text
+ * whenever it reads differently.
+ */
+export function skillRowNames(s: Skill): { shown: string; id: string | null } {
+  const id = asString(s.name);
+  const shown = asString(s.displayName) || id;
+  return { shown, id: id && id !== shown ? id : null };
+}
+
+/**
+ * G-119: a Skill this machine cannot run as it is set up -- a requirement
+ * checked and missing (an NVIDIA GPU) or a load the agent is refused. A
+ * requirement nobody can check here ("unknown") is not enough: it may run.
+ */
+export function cannotRunHere(s: Skill): boolean {
+  const rd = s.readiness && typeof s.readiness === "object" ? (s.readiness as Skill) : null;
+  return !!rd && rd.state === "needs_setup" && skillReadinessParts(s) !== null;
+}
+
+/** The reasons a group of unrunnable Skills share, each said once (G-119). */
+export function unrunnableReasons(skills: Skill[]): { lines: string[]; compute: boolean } {
+  const lines: string[] = [];
+  let compute = false;
+  skills.forEach((s) => {
+    const parts = skillReadinessParts(s);
+    if (!parts) return;
+    compute = compute || parts.compute;
+    parts.lines.forEach((line) => {
+      if (!lines.includes(line)) lines.push(line);
+    });
+  });
+  return { lines, compute };
+}
+
+export type SkillGroupId = "featured" | "imported" | "mine";
+
+const GROUP_ORDER: SkillGroupId[] = ["featured", "imported", "mine"];
+
+/**
+ * G-120: which group a row belongs to. The daemon says (`group`); an older
+ * one does not, and then shipped Skills are Featured and the rest are Mine.
+ */
+export function skillGroup(s: Skill): SkillGroupId {
+  if (s.group === "featured" || s.group === "imported" || s.group === "mine") return s.group;
+  return s.scope === "bundled" ? "featured" : "mine";
+}
+
+export type SkillGroup = {
+  id: SkillGroupId;
+  /** Skills in the group, collection members included. */
+  count: number;
+  singles: Skill[];
+  /** A collection stays one row (its members listed when shown). */
+  collections: Array<{ cid: string; members: Skill[] }>;
+};
+
+/**
+ * G-119 / G-120: the catalog as the tab draws it -- Featured, Imported and
+ * Mine, each with its count and empty groups left out, and the Skills this
+ * machine cannot run set apart. A collection is one row in its group.
+ */
+export function groupSkills(skills: Skill[]): { groups: SkillGroup[]; unrunnable: Skill[] } {
+  const unrunnable: Skill[] = [];
+  const byGroup = new Map<SkillGroupId, { singles: Skill[]; collections: Map<string, Skill[]> }>();
+  GROUP_ORDER.forEach((id) => byGroup.set(id, { singles: [], collections: new Map() }));
+  skills.forEach((s) => {
+    const slot = byGroup.get(skillGroup(s))!;
+    const cid = asString(s.collection);
+    if (cid) {
+      slot.collections.set(cid, [...(slot.collections.get(cid) || []), s]);
+    } else if (cannotRunHere(s)) {
+      unrunnable.push(s);
+    } else {
+      slot.singles.push(s);
+    }
+  });
+  const groups = GROUP_ORDER.map((id) => {
+    const slot = byGroup.get(id)!;
+    const collections = [...slot.collections.keys()]
+      .sort()
+      .map((cid) => ({ cid, members: slot.collections.get(cid) || [] }));
+    const count = slot.singles.length + collections.reduce((n, c) => n + c.members.length, 0);
+    return { id, count, singles: slot.singles, collections };
+  }).filter((group) => group.count > 0);
+  return { groups, unrunnable };
+}
+
+/**
+ * G-119: the Skills this machine cannot run, folded into one closed group
+ * whose explanation is said once, above the rows, instead of in red under
+ * every one of them.
+ */
+function UnrunnableGroup({ skills, pid }: { skills: Skill[]; pid: string | null }) {
+  if (!skills.length) return null;
+  const why = unrunnableReasons(skills);
+  return (
+    <details class="skill-group skill-group-unrunnable" data-skill-group="unrunnable">
+      <summary class="skill-group-head">{st("skills.group.unrunnable", skills.length)}</summary>
+      <div class="ds skill-group-why">
+        <div>{st("skills.group.unrunnableWhy")}</div>
+        <ul>
+          {why.lines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+        {why.compute ? (
+          <button type="button" class="outline-btn small skill-ready-go" onClick={() => custTab("compute")}>
+            {skillReadinessT("ready.openCompute")}
+          </button>
+        ) : null}
+      </div>
+      {skills.map((s) => (
+        <SkillRow key={asString(s.name) + asString(s.scope)} s={s} pid={pid} quiet />
+      ))}
+    </details>
   );
 }
 
@@ -292,10 +432,11 @@ function CollectionRows({
   );
 }
 
-export function SkillRow({ s, pid }: { s: Skill; pid: string | null }) {
+export function SkillRow({ s, pid, quiet = false }: { s: Skill; pid: string | null; quiet?: boolean }) {
   const scope = skillScope(s);
-  const name = asString(s.displayName || s.name);
-  const note = skillReadinessNote(s);
+  const { shown: name, id: shownId } = skillRowNames(s);
+  // `quiet`: inside the unrunnable group, which says why once (G-119).
+  const note = quiet ? null : skillReadinessNote(s);
   const domains = skillNetworkDomains(s);
   const network = domains ? skillNetworkCopy(domains) : null;
   const enabled = useOptimisticToggle(s.enabled !== false, (on) =>
@@ -311,8 +452,12 @@ export function SkillRow({ s, pid }: { s: Skill; pid: string | null }) {
   const toggleOpen = () => setOpen(!open);
   // Why it cannot run here and what loading it does to the network: right
   // under the description, open or not, never below a long SKILL.md.
+  const importedFrom = asString(s.importedFrom);
   const limits = (
     <>
+      {importedFrom ? (
+        <div class="ds skill-source">{st("skills.importedFrom", importedFrom)}</div>
+      ) : null}
       {note ? (
         <div class="ds prof-warn skill-ready">
           <span>{note.text}</span>
@@ -346,6 +491,11 @@ export function SkillRow({ s, pid }: { s: Skill; pid: string | null }) {
             <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
             <span>{name}</span>
           </button>{" "}
+          {shownId ? (
+            <>
+              <code class="skill-id">{shownId}</code>{" "}
+            </>
+          ) : null}
           <Pill>{t(`skill.scope.${scope}`)}</Pill>
         </div>
         {open ? (
@@ -428,6 +578,8 @@ export function SkillsTab() {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [openCollections, setOpenCollections] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
+  // G-121: the GitHub import panel, opened from the "Your skills" row.
+  const [showGitHub, setShowGitHub] = useState(false);
   const pid = customizeProject.value;
 
   useTabRead(
@@ -495,18 +647,7 @@ export function SkillsTab() {
     );
   }
 
-  const singles: Skill[] = [];
-  const collections = new Map<string, Skill[]>();
-  skills.forEach((s) => {
-    const cid = asString(s.collection);
-    if (!cid) {
-      singles.push(s);
-      return;
-    }
-    const members = collections.get(cid) || [];
-    members.push(s);
-    collections.set(cid, members);
-  });
+  const { groups, unrunnable } = groupSkills(skills);
 
   return (
     <div>
@@ -534,22 +675,37 @@ export function SkillsTab() {
             >
               {t("cust.skills.importBtn")}
             </button>
+            <button
+              type="button"
+              class="outline-btn small"
+              aria-expanded={showGitHub ? "true" : "false"}
+              onClick={() => setShowGitHub(!showGitHub)}
+            >
+              {ghT("gh.open")}
+            </button>
           </div>
         </div>
       </div>
-      {singles.map((s) => (
-        <SkillRow key={asString(s.name) + asString(s.scope)} s={s} pid={pid} />
+      {showGitHub ? <SkillGitHubImport /> : null}
+      {groups.map((group) => (
+        <section class="skill-group" data-skill-group={group.id} key={group.id}>
+          <h3 class="skill-group-head">{st(`skills.group.${group.id}`, group.count)}</h3>
+          {group.singles.map((s) => (
+            <SkillRow key={asString(s.name) + asString(s.scope)} s={s} pid={pid} />
+          ))}
+          {group.collections.map(({ cid, members }) => (
+            <CollectionRows
+              key={cid}
+              cid={cid}
+              members={members}
+              open={!!openCollections[cid]}
+              onToggle={() => toggleCollection(cid)}
+              pid={pid}
+            />
+          ))}
+        </section>
       ))}
-      {[...collections.keys()].sort().map((cid) => (
-        <CollectionRows
-          key={cid}
-          cid={cid}
-          members={collections.get(cid) || []}
-          open={!!openCollections[cid]}
-          onToggle={() => toggleCollection(cid)}
-          pid={pid}
-        />
-      ))}
+      <UnrunnableGroup skills={unrunnable} pid={pid} />
       {!skills.length ? <Empty>{t("cust.skills.desc", 0)}</Empty> : null}
     </div>
   );

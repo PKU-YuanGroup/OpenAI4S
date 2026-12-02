@@ -333,7 +333,9 @@ describe("what the Compute tab says about remote compute", () => {
   it("names what exists: SSH hosts below, NVIDIA NIM, and `openai4s cluster` for Slurm, with the guide", async () => {
     const tree = await load();
     const shown = text(tree);
-    expect(shown).not.toContain("Modal");
+    // The false "Modal/SSH" offer stays gone; G-81's real Modal row is pinned
+    // at the end of this file.
+    expect(shown).not.toContain("Modal/SSH");
     expect(shown).not.toContain("cust.compute.gpuUnavailable");
     expect(shown).toContain("None on this machine.");
     expect(shown).toContain("Add an SSH host with a GPU below, or use NVIDIA NIM.");
@@ -748,5 +750,197 @@ describe("Compute job list when a read fails", () => {
     expect(listed()).toContain("done");
     expect(banner()).toBeNull();
     expect(pendingTimerCount()).toBe(0);
+  });
+});
+
+// G-25: "ggplot2 is not available · dplyr is not available", and no way to
+// fix it from the page. The R row now carries the build action itself.
+describe("the R row offers Build managed R environment", () => {
+  const rRow = (r: Record<string, unknown>) => ({
+    environments: [{ name: "base", language: "python", builtin: true, is_conda: false }],
+    current: "base",
+    current_r: null,
+    runtimes: {
+      python: { available: true, environment: "base", kind: "builtin", version: "3.13.1" },
+      r,
+    },
+  });
+  const LACKING = {
+    available: true,
+    selected: false,
+    environment: "",
+    kind: "local",
+    version: "4.4.1",
+    checked: true,
+    packages: [
+      { name: "ggplot2", available: false },
+      { name: "dplyr", available: false },
+      { name: "jsonlite", available: true },
+    ],
+  };
+
+  async function loadWith(listing: unknown) {
+    mocks.fetch.mockImplementation((url: string) =>
+      reply(url === "/api/v1/environments" ? listing : url === "/api/v1/compute/jobs" ? { jobs: [] } : {}),
+    );
+    render();
+    effects.splice(0).forEach((effect) => effect());
+    await flush();
+    // The panel sits in a row's `desc` prop, not in `children`.
+    const deep = (node: unknown): Node | null => {
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const found = deep(child);
+          if (found) return found;
+        }
+        return null;
+      }
+      if (!node || typeof node !== "object") return null;
+      const props = (node as Node).props as Record<string, unknown> | undefined;
+      if (!props) return null;
+      if (Array.isArray(props.environments) && props.compact === true) return node as Node;
+      return deep(props.children) || deep(props.desc);
+    };
+    return deep(render());
+  }
+
+  it("for an R that lacks its key packages", async () => {
+    const panel = await loadWith(rRow(LACKING));
+    expect(panel).not.toBeNull();
+    expect(panel!.props!.environments).toEqual(["r"]);
+    expect(panel!.props!.label).toBe("Build managed R environment");
+    expect(panel!.props!.repair).toBe(false);
+    expect(panel!.props!.canBuild).toBe(true);
+  });
+
+  it("for no R at all, and not when every key package loads", async () => {
+    expect(
+      await loadWith(rRow({ available: false, environment: "", kind: "", version: "", checked: false, packages: [] })),
+    ).not.toBeNull();
+    hookState.length = 0;
+    const complete = { ...LACKING, packages: LACKING.packages.map((p) => ({ ...p, available: true })) };
+    expect(await loadWith(rRow(complete))).toBeNull();
+  });
+
+  it("is an administrator's action in team mode", async () => {
+    teamUser.value = { username: "bob", role: "member", kind: "user" };
+    const panel = await loadWith(rRow(LACKING));
+    expect(panel!.props!.canBuild).toBe(false);
+  });
+});
+
+// G-86: every Compute section was three to six lines of explanation. Each now
+// says one sentence; the rest is behind "Learn more".
+describe("G-86: one sentence per Compute section, the rest behind Learn more", () => {
+  function strip(node: unknown): unknown {
+    if (Array.isArray(node)) return node.map(strip);
+    if (!node || typeof node !== "object") return node;
+    const vnode = node as Node;
+    if (vnode.type === "details") return null;
+    return { ...vnode, props: { ...vnode.props, children: strip(vnode.props?.children) } };
+  }
+  function disclosures(node: unknown, out: Node[] = []): Node[] {
+    if (Array.isArray(node)) node.forEach((child) => disclosures(child, out));
+    else if (node && typeof node === "object") {
+      const vnode = node as Node;
+      if (vnode.type === "details") out.push(vnode);
+      else disclosures(vnode.props?.children, out);
+    }
+    return out;
+  }
+
+  it("keeps the details out of the page body and inside a disclosure", async () => {
+    mocks.fetch.mockImplementation((url: string) =>
+      reply(
+        url === "/api/v1/compute/remote"
+          ? { hosts: [], available_aliases: ["gpu-box"] }
+          : url === "/api/v1/compute/jobs"
+            ? { jobs: [] }
+            : {},
+      ),
+    );
+    await setLang("en");
+    render();
+    effects.splice(0).forEach((effect) => effect());
+    await flush();
+    const tree = expanded(render());
+    const visible = text(strip(tree));
+    const hidden = disclosures(tree).map(text).join("\n");
+    for (const detail of [
+      "Skills that need an NVIDIA GPU fail here",
+      "does not know which hosts have a GPU",
+      "Add checks the host once",
+      "It needs Docker and a key below",
+      "in the compute-jobs folder of the OpenAI4S data directory",
+    ]) {
+      expect(hidden).toContain(detail);
+      expect(visible).not.toContain(detail);
+    }
+    expect(visible).toContain("None on this machine.");
+    expect(visible).toContain("Use a host from your ~/.ssh/config as remote GPU compute.");
+    expect(visible).toContain(
+      "Run a long bash command or Python script in the background on this machine; watch its output and cancel it.",
+    );
+  });
+});
+
+// G-81: Modal is a bundled byoc provider now. "Other remote compute" names it
+// in one sentence, says behind "Learn more" what it needs and that it has not
+// been tested against the live service, and saves its token pair through the
+// same credentials component as NVIDIA's keys.
+describe("G-81: the Modal row", () => {
+  /** Every node, following `desc` props too: `CustRow` carries its body there. */
+  function walk(node: unknown, visit: (node: Node) => void): void {
+    if (Array.isArray(node)) node.forEach((child) => walk(child, visit));
+    else if (node && typeof node === "object") {
+      const vnode = node as Node;
+      visit(vnode);
+      walk(vnode.props?.children, visit);
+      walk(vnode.props?.desc, visit);
+    }
+  }
+  function disclosed(node: unknown): string {
+    const out: string[] = [];
+    walk(node, (vnode) => {
+      if (vnode.type === "details") out.push(text(vnode));
+    });
+    return out.join("\n");
+  }
+  async function load(lang: "en" | "zh" = "en") {
+    await setLang(lang);
+    render();
+    effects.splice(0).forEach((effect) => effect());
+    await flush();
+    return render();
+  }
+
+  it("names Modal, keeps its details in a disclosure and offers its credentials", async () => {
+    const { ProviderCredentials } = await import("./ProviderCredentials");
+    const tree = await load();
+    const full = expanded(tree);
+    expect(text(full)).toContain(
+      "Modal: the agent can run jobs in Modal sandboxes on your own Modal account, with or without a GPU.",
+    );
+    const hidden = disclosed(full);
+    expect(hidden).toContain("the `modal` Python package");
+    expect(hidden).toContain("This provider has not yet been tested against the live Modal service.");
+    const providers: unknown[] = [];
+    walk(tree, (vnode) => {
+      if (vnode.type === ProviderCredentials) providers.push(vnode.props?.provider);
+    });
+    expect(providers).toEqual(["nvidia", "modal"]);
+  });
+
+  it("says the same in Chinese", async () => {
+    const full = expanded(await load("zh"));
+    expect(text(full)).toContain("Modal：智能体可以在你自己的 Modal 账号里用 Modal 沙箱运行作业");
+    expect(disclosed(full)).toContain("这个提供方还没有在真实的 Modal 服务上测试过。");
+    await setLang("en");
+  });
+
+  it("is not shown to a team member", async () => {
+    teamUser.value = { username: "bob", role: "member", kind: "user" };
+    const tree = await load();
+    expect(text(expanded(tree))).not.toContain("Modal");
   });
 });

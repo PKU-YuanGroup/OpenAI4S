@@ -18,6 +18,7 @@ import { $ } from "./dom";
 import { hostFn } from "./host";
 import { applyLayout, readStoredLayout, setLayout } from "./layout";
 import { bindMic, micDictate } from "./mic";
+import { bootWhatsNew, paintUpdateBanner } from "./whats-new";
 import {
   addModalEscapeBlocker,
   bindModalDismiss,
@@ -140,7 +141,16 @@ export function bootChrome(): void {
   bootStep("team", bootTeam);
   // The Lab tab is hidden until the lab is set up, unless the person chose.
   bootStep("lab tab", bootLabTab);
+  // G-7: what's new after an upgrade (once the first view has settled), and
+  // a newer release with the command that installs it.
+  bootStep("what's new", () => {
+    void bootWhatsNew(undefined, WHATS_NEW_DELAY_MS);
+    void paintUpdateBanner();
+  });
 }
+
+/** The what's-new sheet waits for the first view rather than competing with it. */
+const WHATS_NEW_DELAY_MS = 1500;
 
 function bindDockChrome(): void {
   const tray = document.querySelector(".nb-tray");

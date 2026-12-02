@@ -39,17 +39,25 @@ import { teamUser } from "../chrome/team-identity";
 import { historyT } from "./copy";
 import { renderSentAttachments } from "./attachments";
 import { renderMemoriesMark } from "./memories";
+import { reviewFollowupLabel } from "../send/review-copy";
+import { skillSuggestionChip } from "./skillSuggestion";
 import { el, messagesHost } from "./dom";
 import { continueMarker, failureMeta, isContinuePrompt } from "./failure";
 import { EXAMPLE_PROJECT, mountExampleCard } from "./example";
+import { rankByProfile, researchProfile, type Ranked } from "../onboarding/profile";
+import { fieldStarters } from "../examples/copy";
+import { mountDisciplineCard } from "../examples/disciplines";
 import { embedArtifactFigures } from "./figures";
 import { rememberCandidateIdentity, setMessageReviewBadge } from "./identity";
 import { cancelFrame, scheduleFrame } from "./raf";
-import { planModeRequestText, planSeed, planSeedMarker } from "./planPrompt";
-import { resayProgress } from "./progress";
+import { isPlanModeRequest, planModeRequestText, planSeed, planSeedMarker } from "./planPrompt";
+import { isProgressLine, resayProgress } from "./progress";
 import { cancelledIdentity, stoppedMarker } from "./stopped";
 import { cellCardOnScreen, chatCells, renderStoredCell, type StoredCell } from "./cellCard";
+import { foldCellNote } from "./cellNote";
+import { noteProse } from "./stepGroup";
 import { dropEmptyProse, openTurnGroup, placeCardInTurn, turnTextKey, type TurnGroup } from "./turnGroup";
+import { finishTurnProcess } from "./turnProcess";
 
 export const INITIAL_RENDER_BATCH = 40;
 
@@ -73,6 +81,10 @@ export type StoredMessage = {
   attachments?: unknown;
   /** The saved memories that turn's prompt carried (M-81). */
   memories?: unknown;
+  /** G-103: this turn handed review findings back to the agent. */
+  review_followup?: unknown;
+  /** G-107: this answer's work looks reusable; offer "Save as a skill". */
+  skill_suggestion?: unknown;
   failure?: { request_id?: unknown; code?: unknown; output_committed?: unknown } | null;
   cancelled?: { request_id?: unknown; execution_id?: unknown; reason?: unknown } | null;
   review_status?: unknown;
@@ -456,6 +468,14 @@ export function renderStored(
     // version (ART-16). Rows stored before SYNC-5 also hide the product's
     // annotation instructions. The stored row is unchanged.
     b.textContent = stripProjectRefSyntax(stripRefVersions(userBubbleText(planModeRequestText(text))));
+    const followup = m.review_followup;
+    if (followup && typeof followup === "object") {
+      // G-103: the platform's hand-back of review findings, not the user's words.
+      w.classList.add("review-followup");
+      w.appendChild(
+        el("div", "review-followup-label", reviewFollowupLabel((followup as { findings?: unknown }).findings)),
+      );
+    }
     w.appendChild(b);
     renderMessageRefChips(w, m.artifact_refs);
     renderProjectRefChips(w, text);
@@ -472,6 +492,8 @@ export function renderStored(
     md.innerHTML = renderMd(resayProgress(text));
     embedArtifactFigures(md);
     w.appendChild(md);
+    const suggestion = skillSuggestionChip(m.skill_suggestion);
+    if (suggestion) w.appendChild(suggestion);
     if (m.failure && m.failure.request_id) w.appendChild(failureMeta(m.failure));
     const review = m.review_status || (m.metadata && m.metadata.review_status);
     const reviewStatus = reviewStatusOf(m);
@@ -630,15 +652,29 @@ export function historyTurns(): HistoryTurns {
   let group: TurnGroup | null = null;
   /** Narration rows since the last card: one prose block, as live shows them. */
   let run: string[] = [];
+  let runRaw: string[] = [];
   let prose: string[] = [];
   let failure: StoredMessage["failure"] = null;
   let review: { status: string; truth: unknown } | null = null;
+  /** G-107: the turn's answer looked reusable; the chip closes the turn. */
+  let suggestion: unknown = null;
+  /** G-54: when the turn's question was asked (0: on an earlier page) and its latest row. */
+  let askedAt = 0;
+  let lastAt = 0;
+  /** G-54: a plan-mode question's turn ends on a plan to review; a stopped one is open too. */
+  let planTurn = false;
+  let stoppedTurn = false;
 
   const flush = (): void => {
     if (!group || !run.length) return;
     group.md.innerHTML = renderMd(run.join("\n\n"));
     embedArtifactFigures(group.md);
+    // G-54: marked row by row, as stored (the shown words may differ from
+    // the server's: 产物), as the live stream marks it chunk by chunk.
+    const md = group.md;
+    runRaw.forEach((row) => noteProse(md, row));
     run = [];
+    runRaw = [];
   };
   /** The turn in progress, handed to `target` when its first card or prose arrives. */
   const turn = (target: ParentNode, ts: number): TurnGroup => {
@@ -658,14 +694,25 @@ export function historyTurns(): HistoryTurns {
       setMessageReviewBadge(wrap, review.status, review.truth);
       if (review.status !== "candidate") wrap.dataset.candidateResolved = "true";
     }
+    const chip = open ? null : skillSuggestionChip(suggestion);
+    if (chip) wrap.appendChild(chip);
     // A running turn's stored cards wait for its replay, which takes each one
     // into the live turn (`adoptIntoLiveStream`); it has no action row yet.
     if (open) dropEmptyProse(wrap);
-    else finishTurnGroup(wrap, prose.join("\n\n"));
+    else {
+      finishTurnGroup(wrap, prose.join("\n\n"));
+      // G-54: a turn that ran to its answer is drawn with its process closed.
+      finishTurnProcess(wrap, {
+        closable: !(failure && failure.request_id) && !stoppedTurn && !planTurn,
+        ms: askedAt > 0 && lastAt >= askedAt ? lastAt - askedAt : null,
+      });
+    }
     group = null;
     prose = [];
     failure = null;
     review = null;
+    suggestion = null;
+    stoppedTurn = false;
   };
   /** A card renderer appends to its target: here, at the turn's current position. */
   const cardSink = (target: ParentNode, ts: number): ParentNode =>
@@ -682,13 +729,20 @@ export function historyTurns(): HistoryTurns {
     }) as unknown as ParentNode;
 
   const add = (item: HistoryItem, target: ParentNode): void => {
+    const latest = (): void => {
+      if (group && Number.isFinite(item.t) && item.t > lastAt) lastAt = item.t;
+    };
     if (item.kind === "cell") {
       renderStoredCell(item.v as StoredCell, cardSink(target, item.t));
+      latest();
       return;
     }
     if (item.kind !== "msg") {
       const render = item.kind === "perm" ? renderStoredPermissionImpl : renderStoredStepImpl;
       if (render) render(item.v, cardSink(target, item.t));
+      // A review follows the answer, minutes later when it is run on demand:
+      // its time is not part of how long the turn's work took.
+      if (!(item.kind === "step" && (item.v as { kind?: unknown } | null)?.kind === "review")) latest();
       // As live: a step after a Cell's card makes that card its quieter head
       // (`send/step.ts` `demoteToolCard`).
       if (item.kind === "step" && group) {
@@ -703,9 +757,14 @@ export function historyTurns(): HistoryTurns {
     if (m.role === "user") {
       end();
       renderStored(m, target);
+      askedAt = Number.isFinite(item.t) ? item.t : 0;
+      lastAt = 0;
+      planTurn = isPlanModeRequest(text);
       return;
     }
     const g = turn(target, item.t);
+    latest();
+    if (m.skill_suggestion) suggestion = m.skill_suggestion;
     const stopped = cancelledIdentity(m.cancelled);
     if (stopped) {
       // As the live stream ends a stopped turn: the marker closes its container.
@@ -713,6 +772,7 @@ export function historyTurns(): HistoryTurns {
       g.wrap.classList.add("turn-stopped");
       g.wrap.dataset.turnStatus = "cancelled";
       g.wrap.appendChild(stoppedMarker(stopped));
+      stoppedTurn = true;
       end();
       return;
     }
@@ -729,9 +789,23 @@ export function historyTurns(): HistoryTurns {
       review = { status: String(status), truth };
     }
     if (m.failure && m.failure.request_id) failure = m.failure;
+    // G-57: a finished cell's note right after its card goes on the card, as
+    // the live stream folds it; Copy and the rating still read the row.
+    if (!run.length && foldCellNote(g.wrap, text)) {
+      prose.push(text);
+      return;
+    }
+    // G-54: the model's words after rows of the server's progress lines start
+    // a block of their own, as the live stream starts one.
+    if (run.length && runRaw.every(isProgressLine) && !isProgressLine(text)) {
+      flush();
+      g.md = el("div", "md");
+      g.wrap.appendChild(g.md);
+    }
     // Decision 30: shown in the UI language; the rating key and Copy read the
     // stored row, so they do not change with the language.
     run.push(resayProgress(text));
+    runRaw.push(text);
     prose.push(text);
   };
   return { add, end };
@@ -915,6 +989,31 @@ export function cancelFramedRender(): void {
   if (onCancel) onCancel();
 }
 
+/**
+ * The empty session's starter prompts, tagged with the fields and data they
+ * suit (G-30) so `rankByProfile` can put the researcher's first.
+ */
+export function starterPrompts(): Array<{ title: string; prompt: string } & Ranked> {
+  return [
+    ...generalStarters(),
+    // G-29: one per field, behind the general ones until a profile says otherwise.
+    ...fieldStarters(),
+  ];
+}
+
+/** How many starter chips the empty session shows. */
+export const STARTERS_SHOWN = 6;
+
+function generalStarters(): Array<{ title: string; prompt: string } & Ranked> {
+  return [
+    // SET-4: worded without the internal tool name (messages/copy.ts).
+    { title: t("starter.litReview.title"), prompt: historyT("starter.litReview.prompt"), data: ["text"] },
+    { title: t("starter.dataAnalysis.title"), prompt: t("starter.dataAnalysis.prompt"), data: ["tables", "survey", "time_series"] },
+    { title: t("starter.proteinModel.title"), prompt: t("starter.proteinModel.prompt"), fields: ["biology"], data: ["structures", "sequences"] },
+    { title: t("starter.phylo.title"), prompt: t("starter.phylo.prompt"), fields: ["biology"], data: ["sequences"] },
+  ];
+}
+
 /** app.js:7226-7232. Starter chips use existing i18n keys (no new keys). */
 export function renderEmptySession(host: ParentNode | null = messagesHost()): void {
   if (!host) return;
@@ -935,15 +1034,15 @@ export function renderEmptySession(host: ParentNode | null = messagesHost()): vo
     const slot = el("div", "es-example-slot");
     wrap.appendChild(slot);
     mountExampleCard(slot);
+    // G-29: the examples from other fields.
+    const fields = el("div", "es-example-slot");
+    wrap.appendChild(fields);
+    mountDisciplineCard(fields);
   }
   const chips = el("div", "es-chips");
-  const starters = [
-    // SET-4: worded without the internal tool name (messages/copy.ts).
-    { title: t("starter.litReview.title"), prompt: historyT("starter.litReview.prompt") },
-    { title: t("starter.dataAnalysis.title"), prompt: t("starter.dataAnalysis.prompt") },
-    { title: t("starter.proteinModel.title"), prompt: t("starter.proteinModel.prompt") },
-    { title: t("starter.phylo.title"), prompt: t("starter.phylo.prompt") },
-  ];
+  // G-30: the ones for the researcher's field and data first; G-29: six of
+  // the general and per-field starters.
+  const starters = rankByProfile(starterPrompts(), researchProfile.value).slice(0, STARTERS_SHOWN);
   for (const s of starters) {
     const chip = el("button", "es-chip");
     (chip as HTMLButtonElement).type = "button";
@@ -1075,6 +1174,7 @@ export function showLiveUserMessage(
         fork_checkpoint_id: fork,
         artifact_refs: m.artifact_refs,
         annotations: m.annotations,
+        review_followup: m.review_followup,
       },
       host,
     );
@@ -1112,6 +1212,7 @@ export function showLiveUserMessage(
       annotations: m.annotations,
       attachments: m.attachments,
       memories: m.memories,
+      review_followup: m.review_followup,
     },
     host,
   );

@@ -16,6 +16,7 @@ from openai4s import review as review_mod
 from openai4s.config import Config, LLMConfig
 from openai4s.llm.usage import measured_total
 from openai4s.server import gateway as gateway_mod
+from openai4s.server.reviews import REVIEW_TIMEOUT_S
 from openai4s.store import get_store
 
 
@@ -252,6 +253,11 @@ def test_review_evidence_is_one_bounded_call_with_usage_and_model(monkeypatch):
     assert packet["host_note"] == "[host truncated the evidence packet]"
     assert packet["changed_artifacts"][0]["artifact_id"] == "artifact-1"
     assert len(messages[1]["content"]) < 61_000
+    # G-102: the request is streamed (a delta callback that drops the chunks),
+    # so a reasoning model that thinks for minutes is not timed out waiting
+    # for a header: a real automatic review read "Review unavailable" twice.
+    on_delta = kwargs.pop("on_delta")
+    assert callable(on_delta) and on_delta("chunk") is None
     assert kwargs == {"max_tokens": 1800, "temperature": 0.1}
     assert result["verdict"] == "issues"
     assert result["usage"] == {"input_tokens": 101, "output_tokens": 29}
@@ -779,7 +785,7 @@ def test_review_model_agent_sentinel_ignores_global_override(tmp_path):
 
     assert cfg.provider == "deepseek"
     assert cfg.model == "worker-model"
-    assert cfg.timeout_s <= 45
+    assert cfg.timeout_s <= REVIEW_TIMEOUT_S
 
     store.set_model_profiles(
         [
@@ -868,6 +874,8 @@ def test_review_settings_route_inherits_then_persists_frame_overrides(tmp_path):
             "reviewer_model": "global-reviewer",
             "delegation_enabled": True,
             "inherits_auto_review": True,
+            # G-103: findings go back to the agent unless switched off.
+            "review_followup": True,
         },
     )
 
@@ -884,6 +892,7 @@ def test_review_settings_route_inherits_then_persists_frame_overrides(tmp_path):
             "reviewer_model": "frame-reviewer",
             "delegation_enabled": False,
             "inherits_auto_review": False,
+            "review_followup": True,
         },
     )
     assert store.get_setting(f"review:auto:{fid}") == "0"

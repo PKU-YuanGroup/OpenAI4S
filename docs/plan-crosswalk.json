@@ -231,7 +231,7 @@
       "tests": "tests/test_retrieval_source.py,tests/test_retrieval_provenance.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "6381786fe20e6d1a8fda4c479c5feba21eb56aa3e3f79fd11462c86d3788a260"
+      "evidence_digest": "33dce28183b05b20d7e4b372c17e6a960c5161f9a85392d6bceb44b33be8a35d"
     },
     {
       "source": "R3",
@@ -241,11 +241,11 @@
       "integrated": "P0-1",
       "plan_conclusion": "纳入",
       "status": "closed",
-      "status_note": "local auth required on loopback, and on every bind with no opt-out since 0.3.0 (the loopback-only OPENAI4S_REQUIRE_TOKEN=0 hatch granted for one minor release by D1 is removed, and a daemon started with it is driven over the wire and still refuses an anonymous caller); the DNS-rebinding Host allowlist verified on the wire against a real server, ahead of both the Origin guard and the token gate. The exit matrix itself was added later: an unauthenticated WebSocket upgrade, a sweep of every routable path from contract.http_routes(), and a cookie replayed against a handler that did not issue it -- three legs this row previously claimed without evidence.",
-      "tests": "tests/test_auth_exit_matrix.py,tests/test_gateway_host_allowlist.py,tests/test_token_query_bootstrap.py",
+      "status_note": "local auth required on loopback, and on every bind with no opt-out since 0.3.0 (the loopback-only OPENAI4S_REQUIRE_TOKEN=0 hatch granted for one minor release by D1 is removed, and a daemon started with it is driven over the wire and still refuses an anonymous caller); the DNS-rebinding Host allowlist verified on the wire against a real server, ahead of both the Origin guard and the token gate. The exit matrix itself was added later: an unauthenticated WebSocket upgrade, a sweep of every routable path from contract.http_routes(), and a cookie replayed against a handler that did not issue it -- three legs this row previously claimed without evidence. G-8 adds `/signin` to the exempt set: it authenticates itself with a single-use, three-minute code that only a token holder can mint (POST /api/v1/auth/signin-code sits behind the gate), GET never spends it, and replay, prefetch, brute force, cross-origin and minting without the token are each refused in tests/test_signin_codes.py.",
+      "tests": "tests/test_auth_exit_matrix.py,tests/test_gateway_host_allowlist.py,tests/test_token_query_bootstrap.py,tests/test_signin_codes.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "964c105e95dee176dd282152f1b0f3c47f050b3b157316c3c2529c5b392733e3"
+      "evidence_digest": "b3950f842abad7882b3072cf27fc0a467b02bcb12a9a7ae6c12ff7b2b80784c7"
     },
     {
       "source": "R3",

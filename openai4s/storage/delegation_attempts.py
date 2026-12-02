@@ -28,6 +28,10 @@ _DIGEST_KEYS = (
     "task",
     "name",
     "context_summary",
+    # G-69: the structured brief is part of what was asked.
+    "context",
+    "output_format",
+    "constraints",
     "output_schema",
     "model",
     "provider",

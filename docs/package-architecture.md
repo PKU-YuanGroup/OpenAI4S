@@ -53,7 +53,10 @@ string:
 - **`byoc:<id>`** — a bring-your-own-compute provider discovered from
   `skills/remote-compute-<id>/` (`provider.json` + `provider.py`). The bundled
   example is [`remote-compute-nvidia`](../skills/remote-compute-nvidia) (NVIDIA
-  NIM over the `docker` CLI, no SDK).
+  NIM over the `docker` CLI, no SDK). G-81 added a second bundled `byoc:` provider,
+  [`remote-compute-modal`](../skills/remote-compute-modal) (Modal Sandboxes
+  through the Modal SDK, imported only in its `provider.py`); it has not been
+  exercised against the live Modal service.
 
 ### Not implemented — future ComputeProvider kinds
 
@@ -66,7 +69,8 @@ There is:
   `ssh:` family by SSHing to a login node and calling `sbatch`/`squeue`
   yourself inside `command=` — that is a usage pattern of the SSH transport,
   not a distinct `slurm:` provider kind.
-- **No Modal provider.**
+- **No first-class Modal provider kind.** Modal is reachable today only as the
+  `byoc:modal` provider above, on the existing BYOC contract.
 - **No Kubernetes provider.**
 
 Do not add these as skills. When they are built, they belong under the future

@@ -3,9 +3,19 @@ import { t, LANG, langPreference, setLang, type LangPreference } from "../../i18
 import { getTheme, setTheme, type ThemeMode } from "../../features/theme/theme";
 import { getLayout, setLayout, type LayoutName } from "../../features/customize/layout";
 import { markCustomizeLoaded } from "../../features/customize/load";
+import { ModelDefaultsSection } from "./ModelDefaultsSection";
 import { NotebookReplSetting } from "./NotebookReplSetting";
 import { CustRow, Hdr, Seg, Subhead, Toggle } from "./ui";
 import { labCopy, labTabHidden, setLabTabHidden } from "../../features/lab";
+import {
+  desktopPermission,
+  desktopSupported,
+  notifyT,
+  prefs as notifyPrefs,
+  setBadge,
+  setDesktop,
+  setSound,
+} from "../../features/sessions/notify";
 
 /**
  * NAV-6: the Lab tab can be hidden from its own panel; this is where it comes
@@ -24,6 +34,59 @@ export function LabTabSetting() {
         }}
       />
     </CustRow>
+  );
+}
+
+/**
+ * G-42: three switches for when the open session finishes, needs an approval
+ * or asks a question while this tab is hidden. Desktop asks the browser for
+ * permission only from its own click; each is kept in this browser.
+ */
+export function NotificationSettings() {
+  const [state, setState] = useState(() => ({ ...notifyPrefs(), denied: false }));
+  const supported = desktopSupported();
+  const desktopDesc = !supported
+    ? notifyT("notify.desktopUnsupported")
+    : state.denied || (!state.desktop && desktopPermission() === "denied")
+      ? notifyT("notify.desktopDenied")
+      : notifyT("notify.desktopDesc");
+  return (
+    <div data-notification-settings="">
+      <Subhead>{notifyT("notify.head")}</Subhead>
+      <div class="cust-sub">{notifyT("notify.desc")}</div>
+      <CustRow name={notifyT("notify.desktop")} desc={desktopDesc}>
+        <Toggle
+          on={state.desktop}
+          disabled={!supported}
+          label={notifyT("notify.desktop")}
+          onClick={() => {
+            void setDesktop(!state.desktop).then((result) =>
+              setState((prev) => ({ ...prev, desktop: result.on, denied: result.denied })),
+            );
+          }}
+        />
+      </CustRow>
+      <CustRow name={notifyT("notify.sound")} desc={notifyT("notify.soundDesc")}>
+        <Toggle
+          on={state.sound}
+          label={notifyT("notify.sound")}
+          onClick={() => {
+            setSound(!state.sound);
+            setState((prev) => ({ ...prev, sound: !prev.sound }));
+          }}
+        />
+      </CustRow>
+      <CustRow name={notifyT("notify.badge")} desc={notifyT("notify.badgeDesc")}>
+        <Toggle
+          on={state.badge}
+          label={notifyT("notify.badge")}
+          onClick={() => {
+            setBadge(!state.badge);
+            setState((prev) => ({ ...prev, badge: !prev.badge }));
+          }}
+        />
+      </CustRow>
+    </div>
   );
 }
 
@@ -111,12 +174,15 @@ export function GeneralTab() {
         />
       </CustRow>
       <LabTabSetting />
+      <NotificationSettings />
       {/* SYNC-27: the switch below is the daemon's, under a page that says
           "saved in this browser". */}
       <div data-server-settings="">
         <Subhead>{(LANG === "zh" ? COPY.zh : COPY.en).serverHead}</Subhead>
         <div class="cust-sub">{(LANG === "zh" ? COPY.zh : COPY.en).serverDesc}</div>
         <NotebookReplSetting />
+        {/* G-52: the model defaults together. */}
+        <ModelDefaultsSection />
       </div>
     </div>
   );

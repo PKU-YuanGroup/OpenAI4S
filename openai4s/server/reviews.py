@@ -8,6 +8,7 @@ concrete ``MessageJob`` / ``GatewayError`` types.
 from __future__ import annotations
 
 import dataclasses
+import os
 import threading
 import time
 import uuid
@@ -17,9 +18,20 @@ from typing import Any, Callable, Mapping, MutableMapping, Protocol
 
 from openai4s.endpoint_identity import normalize_endpoint
 
+#: How long one Reviewer request may wait for the provider, never more than the
+#: session's own limit. It was 45 s while a review was something a person asked
+#: for. G-102 made the review automatic, and a real turn on a reasoning model
+#: showed what 45 s means there: the request is not streamed, so the response
+#: headers arrive only after the model has finished thinking about the whole
+#: packet, the wait hit 45.4 s, and the card read "Review unavailable" on a
+#: turn whose own model calls had taken up to 54 s without complaint.
+REVIEW_TIMEOUT_S = 120.0
+
 
 class ReviewStore(Protocol):
     def get_setting(self, key: str, default: str | None = None) -> str | None: ...
+
+    def set_setting(self, key: str, value: str) -> None: ...
 
     def list_model_profiles(self) -> list[dict]: ...
 
@@ -92,6 +104,33 @@ ReviewStoreProvider = Callable[[], ReviewStore]
 
 
 _LEGACY_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"0", "false", "no", "off"})
+
+#: G-102: what auto-review does when neither the session nor the instance
+#: setting says: on, unless this variable says off. Stored settings always
+#: win; the offline test suite pins it off so a completed turn there makes no
+#: reviewer call.
+AUTO_REVIEW_DEFAULT_ENV = "OPENAI4S_AUTO_REVIEW_DEFAULT"
+#: G-102: set once the first automatic review has carried its notice.
+AUTO_REVIEW_NOTICE_SETTING = "auto_review_notice_shown"
+
+
+def auto_review_default() -> bool:
+    """Auto-review's built-in default: on (G-102), unless the env says off."""
+
+    raw = os.environ.get(AUTO_REVIEW_DEFAULT_ENV, "")
+    return str(raw).strip().lower() not in _FALSE
+
+
+def auto_review_setting(store: Any, root_frame_id: str) -> bool:
+    """The effective switch: the session's, else the instance's, else on."""
+
+    value = store.get_setting(f"review:auto:{root_frame_id}")
+    if value is None:
+        value = store.get_setting("auto_review_enabled")
+    if value is None:
+        return auto_review_default()
+    return str(value or "").strip().lower() in _LEGACY_TRUE
 
 
 def _destination(config: Any) -> tuple[str, str]:
@@ -238,10 +277,34 @@ class ReviewService:
         return (self.ports.now or time.time)()
 
     def auto_enabled(self, root_frame_id: str) -> bool:
-        value = self.store.get_setting(f"review:auto:{root_frame_id}")
-        if value is None:
-            value = self.store.get_setting("auto_review_enabled", "0")
-        return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+        # G-102: on unless the session or the instance setting says off.
+        return auto_review_setting(self.store, root_frame_id)
+
+    def _on_by_default(self, root_frame_id: str) -> bool:
+        """Whether auto-review runs only because of the default: nobody set
+        it for this session or the instance. Someone who switched it on
+        knows what it does; the notice is for everyone else."""
+
+        try:
+            return (
+                self.store.get_setting(f"review:auto:{root_frame_id}") is None
+                and self.store.get_setting("auto_review_enabled") is None
+                and auto_review_default()
+            )
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _claim_first_run_notice(self) -> bool:
+        """G-102: True exactly once per data directory, for the first
+        automatic review, so its card says what it is and where to stop it."""
+
+        try:
+            if self.store.get_setting(AUTO_REVIEW_NOTICE_SETTING):
+                return False
+            self.store.set_setting(AUTO_REVIEW_NOTICE_SETTING, "1")
+        except Exception:  # noqa: BLE001 - a notice never blocks a review
+            return False
+        return True
 
     def llm_config(self, state: ReviewState):
         """Resolve the Reviewer model while retaining the agent-model sentinel."""
@@ -253,7 +316,7 @@ class ReviewService:
             model = local_model
         if local_model is None and not model:
             model = self.store.get_setting("reviewer_model")
-        overrides: dict = {"timeout_s": min(float(config.timeout_s), 45.0)}
+        overrides: dict = {"timeout_s": min(float(config.timeout_s), REVIEW_TIMEOUT_S)}
         model = (model or "").strip()
         profile: Mapping[str, Any] | None = None
         if model:
@@ -359,12 +422,19 @@ class ReviewService:
         step_id = f"review-{uuid.uuid4().hex[:12]}"
         config_provider = self.ports.review_config_for or self.llm_config
         config = config_provider(state)
+        step_input: dict[str, Any] = {"mode": mode, "model": config.model or None}
+        if (
+            mode == "auto"
+            and self._on_by_default(root_frame_id)
+            and self._claim_first_run_notice()
+        ):
+            step_input["first_run_notice"] = True
         self.store.add_step(
             step_id=step_id,
             frame_id=root_frame_id,
             kind="review",
             title="Reviewer",
-            input={"mode": mode, "model": config.model or None},
+            input=step_input,
             status="running",
         )
         emit(
@@ -374,7 +444,7 @@ class ReviewService:
                 "step_id": step_id,
                 "kind": "review",
                 "title": "Reviewer",
-                "input": {"mode": mode, "model": config.model or None},
+                "input": dict(step_input),
                 "status": "running",
             }
         )
@@ -614,6 +684,13 @@ class ReviewService:
             result["reviewed_artifacts"] = [
                 artifact["artifact_id"] for artifact in changed
             ]
+            # G-109: the exact version of each file the review looked at, so
+            # Provenance -> Review can show these findings on that version.
+            result["reviewed_versions"] = {
+                artifact["artifact_id"]: artifact["latest_version_id"]
+                for artifact in changed
+                if artifact.get("latest_version_id")
+            }
             summary = result.get("summary") or "No issues found"
             self.store.update_step(
                 step_id,
@@ -631,7 +708,8 @@ class ReviewService:
                     "summary": summary,
                 }
             )
-            return result
+            # G-103: the caller can settle this card after a follow-up turn.
+            return {**result, "step_id": step_id}
         except Exception as error:  # noqa: BLE001 - review never fails main work
             output = {
                 "error": str(error)[:500],
@@ -843,4 +921,12 @@ class ReviewService:
         return job
 
 
-__all__ = ["ReviewPorts", "ReviewService", "legacy_auto_mode_selection"]
+__all__ = [
+    "AUTO_REVIEW_DEFAULT_ENV",
+    "AUTO_REVIEW_NOTICE_SETTING",
+    "ReviewPorts",
+    "ReviewService",
+    "auto_review_default",
+    "auto_review_setting",
+    "legacy_auto_mode_selection",
+]

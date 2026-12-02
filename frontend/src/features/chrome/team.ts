@@ -7,6 +7,7 @@
  * `classList.remove("hidden")`.
  */
 
+import { stripBase, withBase } from "../../base-path";
 import { LANG } from "../../i18n/runtime";
 import type { MenuItem } from "../sessions/chrome";
 import { displayProjectName } from "../sessions/copy";
@@ -79,11 +80,13 @@ function pageLocation(): { pathname: string; search?: string; replace: (url: str
  * The login page, carrying this page as `?next=` so a session that expires
  * under an open workbench comes back to where it was (TEAM-9). The login
  * page decides whether `next` is a safe same-origin path before it goes there.
+ * G-10: `next` is an app path, as the server's own login redirect writes it;
+ * the login page puts the base path back in front.
  */
 export function loginUrl(): string {
   const loc = pageLocation();
-  const here = (loc.pathname || "/") + (loc.search || "");
-  return here === "/" ? "/login" : "/login?next=" + encodeURIComponent(here);
+  const here = stripBase(loc.pathname || "/") + (loc.search || "");
+  return withBase(here === "/" ? "/login" : "/login?next=" + encodeURIComponent(here));
 }
 
 /**
@@ -222,7 +225,7 @@ export function teamUserName(user: TeamUser): string {
 
 /** Ends the login session, then shows the login page whatever the server said. */
 export function signOut(): void {
-  const leave = () => pageLocation().replace("/login");
+  const leave = () => pageLocation().replace(withBase("/login"));
   // The first-run wizard's resume marker belongs to this sign-in (NV-04).
   clearResumeMarker();
   fetch(API + "/auth/logout", { method: "POST" }).then(leave, leave);
@@ -267,7 +270,7 @@ export function openUserMenu(anchor: HTMLElement): void {
 function applyGovernance(me: AuthMe | null): void {
   if (!me || me.team_mode !== true || !me.user) return;
   if (me.user.role === "guest") {
-    if (pageLocation().pathname === "/") pageLocation().replace("/replay");
+    if (stripBase(pageLocation().pathname) === "/") pageLocation().replace(withBase("/replay"));
   }
 }
 

@@ -335,6 +335,9 @@ export function queueMetadata(raw: unknown): QueueMetadata {
     request_id: publicText(m.request_id, 96),
     model_profile_id: publicText(m.model_profile_id, 96),
     model_profile_revision: Number.isFinite(rev) && rev > 0 ? rev : null,
+    // G-48: absent (an older server) reads as steerable; only `false` refuses.
+    steerable: m.steerable !== false,
+    steer: m.steer === true,
   };
 }
 
@@ -848,6 +851,7 @@ export function sanitizeSecurity(payload: unknown): SecurityState {
       enforced: !!sandbox.enforced,
       self_test_passed: sandbox.self_test_passed === true,
       network_policy: publicText(sandbox.network_policy, 64),
+      egress_proxy: publicText(sandbox.egress_proxy, 32),
       detail: publicText(sandbox.detail || sandbox.warning, 500),
       generation_ended: !!sandbox.generation_ended,
       runtimes: (Array.isArray(sandbox.runtimes) ? sandbox.runtimes : [])

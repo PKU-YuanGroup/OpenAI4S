@@ -19,7 +19,7 @@
 | [`PORTING_NOTES.md`](PORTING_NOTES.md) | 逐项把旧 `app.js` 行号映射到新模块。F-03 没有领域内核；F-04 对照 `_serve_index` / package-data / `_WHEEL_REQUIRED`。 |
 | [`tsconfig.json`](tsconfig.json) | `src/` 的 strict TypeScript（`strict`、`noUncheckedIndexedAccess`、Preact `jsxImportSource`）。 |
 | [`tsconfig.node.json`](tsconfig.node.json) | `vite.config.ts` 的 strict TypeScript。 |
-| [`vite.config.ts`](vite.config.ts) | `base: '/static/dist/'`、禁用 `@vitejs/plugin-legacy`、`modulePreload.polyfill: false`、`assetsInlineLimit: 0`、outDir 为 `openai4s/server/webui/dist/`、`npm run dev` 把 `/static` 代理给字体和 `style.css`，以及拒绝内联 `<script>` 的构建后守卫。 |
+| [`vite.config.ts`](vite.config.ts) | `base: '/static/dist/'`、禁用 `@vitejs/plugin-legacy`、`modulePreload.polyfill: false`、`assetsInlineLimit: 0`、outDir 为 `openai4s/server/webui/dist/`、`npm run dev` 把 `/static` 代理给字体和 `style.css`，以及拒绝内联 `<script>` 的构建后守卫（它检查的是本次构建实际写入的目录，所以 `vite build --outDir <临时目录>` 不会碰到提交进仓库的产物）。G-10：`renderBuiltUrl` 让外壳里的 `/static/dist/...` 保持根路径绝对地址（设置了基础路径时由网关加上前缀），而包内所有分块、样式表和字体的 URL 都改为相对地址，同一份构建既能挂在根路径，也能挂在任意子路径下。 |
 
 `package.json` 还提供 `extract-i18n` / `extract-i18n:check`（F-07；实现在 `src/i18n/extract-i18n.mjs`）。
 

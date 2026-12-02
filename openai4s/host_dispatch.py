@@ -181,15 +181,12 @@ def _with_install_target(
     "Installing lifelines into lab_env" with the interpreter path before
     approving, instead of the caller's label.
     """
-    from openai4s.tools.env_create import install_target
+    from openai4s.tools.env_create import install_target_details
 
     kind, title, data = view
-    interpreter, environment = install_target(active_env_bin)
-    return (
-        kind,
-        f"{title} into {environment}",
-        {**data, "environment": environment, "interpreter": interpreter or ""},
-    )
+    # G-22: also `target_env_name`, `target_is_app_env`, `affects_all_sessions`.
+    details = install_target_details(active_env_bin)
+    return (kind, f"{title} into {details['environment']}", {**data, **details})
 
 
 def _with_shell_context(
@@ -417,6 +414,11 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
             "Installing " + ", ".join(packages) if packages else "Installing packages",
             {"label": a.get("name"), "packages": packages},
         )
+    if method == "env_create_task":
+        # G-21: the card lists the packages and the environment they go into.
+        from openai4s.tools.env_create_task import approval_view
+
+        return approval_view(a)
     if method == "save_artifact":
         fn = a.get("filename") or Path(a.get("path", "")).name
         return ("artifact", f"Saving {fn}", {"filename": fn})
@@ -453,13 +455,23 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
                 "version_id": a.get("version_id"),
             },
         )
-    if method == "delegate":
-        name = a.get("specialist") or a.get("name") or "sub-agent"
+    if method == "ask_user":
+        from openai4s.tools.ask_user import normalize_questions
+
+        questions = normalize_questions(a)
+        plural = "s" if len(questions) != 1 else ""
+        # G-61: the card the question is answered on; its end holds the answers.
         return (
-            "delegate",
-            f"Delegating to {name}",
-            {"specialist": name, "request": _short(a.get("request"), 400)},
+            "question",
+            f"Asking you {len(questions)} question{plural}",
+            {"questions": questions},
         )
+    if method == "delegate":
+        from openai4s.host.delegation_view import step_input
+
+        name = a.get("specialist") or a.get("name") or "sub-agent"
+        # G-67: the card is titled by its children, never the raw spec.
+        return ("delegate", f"Delegating to {name}", step_input(a, short=_short))
     if method == "remote_gpu_status":
         return ("compute", "Inspecting remote GPU setup", {})
     if method == "accelerator_status":
@@ -905,6 +917,7 @@ _DELEGATE_STEP_PROSE_KEYS = frozenset(
         "message",
         "text",
         "name",
+        "title",
     }
 )
 
@@ -1002,6 +1015,8 @@ def _delegate_child_view(result: dict) -> dict:
     artifacts = result.get("artifacts")
     view: dict = {
         "name": result.get("name"),
+        "title": result.get("title"),
+        "role": result.get("role"),
         "child_id": result.get("child_id"),
         "frame_id": result.get("frame_id"),
         "task_status": result.get("task_status"),
@@ -1154,6 +1169,11 @@ def _step_end_view(
         # card must keep the structure rather than collapse to the error.
         output, summary, _status = _delegate_step_projection(result, ok)
         return (output, summary, _delegate_summary_parts(result, ok))
+    if kind == "question" and ok and isinstance(result, dict) and "answers" in result:
+        from openai4s.host.questions import question_step_end
+
+        # G-61: the card keeps the answers, shown collapsed and editable.
+        return question_step_end(result)
     err = _declared_failure_reason(result)
     if not ok or err is not None:
         # Carry the reason onto the card. This used to collapse every failure
@@ -1578,6 +1598,7 @@ class HostDispatcher:
             frame_id=lambda: self.frame_id,
             resolve_path=lambda path, **kwargs: self._resolve(path, **kwargs),
             restore_artifact=self._restore_artifact_from_foreground,
+            agent_cell=self._serving_agent_cell,
         )
         # Steering hooks wired by the delegation layer.
         self.steer_fns: dict[str, Callable[..., Any]] = {}
@@ -1713,6 +1734,7 @@ class HostDispatcher:
             dispatch_host=lambda method, args: self(method, args, _record=False),
             search_web=self._search_web,
             fetch_web=self._fetch_web,
+            bound_headers_for=self._bound_headers_for,
             get_download_cancelled=self._current_download_cancellation,
             get_project_files=self._project_files,
         )
@@ -2204,6 +2226,22 @@ class HostDispatcher:
             else:
                 self._artifact_receipt_local.receipts = previous
 
+    def _serving_agent_cell(self) -> bool:
+        """G-98: a foreground Agent Cell is making the Host call being served.
+
+        The receipt scope is bound only around a foreground Cell's single
+        protocol reader, so a background kernel never qualifies; a Notebook
+        Cell the user ran carries its own origin and is not the model's.
+        """
+        foreground = isinstance(
+            getattr(self._artifact_receipt_local, "receipts", None), list
+        )
+        return foreground and self._current_cell_origin() in (None, "agent")
+
+    def take_viewed_images(self) -> list[dict[str, Any]]:
+        """Image references the last Agent Cell's ``view_image`` queued (G-98)."""
+        return self._data_service.take_viewed_images()
+
     def _artifact_capture_bound(self) -> bool:
         return callable(getattr(self._native_artifact_local, "commit", None)) or (
             isinstance(getattr(self._artifact_receipt_local, "receipts", None), list)
@@ -2579,9 +2617,24 @@ class HostDispatcher:
                 engines=fallback_engines,
             )
 
-    def _fetch_web(self, url: str, **options: Any) -> dict[str, Any]:
-        from openai4s import webtools
+    def _bound_headers_for(self, url: str) -> dict[str, dict[str, str]] | None:
+        """G-95: the key saved for exactly this API host, for a download.
 
+        `_fetch_web` binds it for a read. A publisher API that answers with a
+        PDF (Wiley's) is fetched as a download, and went without the key."""
+        from openai4s import credentials_inventory
+
+        return credentials_inventory.headers_for_fetch(self.store, url)
+
+    def _fetch_web(self, url: str, **options: Any) -> dict[str, Any]:
+        from openai4s import credentials_inventory, webtools
+
+        # G-94: a key saved on the Credentials page for exactly this API host
+        # is added by the daemon, never handed to the kernel or the model.
+        bound = credentials_inventory.headers_for_fetch(self.store, url)
+        if bound:
+            with webtools.bound_headers(bound):
+                return webtools.web_fetch(url, **options)
         if (
             self._ollama_web_service.configured()
             and options.get("fmt", "markdown") in ("markdown", "text")
@@ -2995,6 +3048,31 @@ class HostDispatcher:
                     if not alias_gate.get("allow", False):
                         result = {
                             "error": f"Permission denied: {alias_gate.get('message') or 'denied by user'}"
+                        }
+                        ok = False
+                        return result
+                # G-87: under egress mode `ask`, a page or download outside the
+                # enabled allowlist categories raises the domain card first.
+                from openai4s import egress as _egress
+
+                ask_host = _egress.ask_host_for_call(method, args)
+                if ask_host:
+                    network_gate = permission_broker.gate(
+                        **{
+                            **gate_arguments,
+                            "method": "request_network_access",
+                            "target": ask_host,
+                        }
+                    )
+                    permission_decision_id = (
+                        network_gate.get("decision_id")
+                        or network_gate.get("continuation_decision_id")
+                        or permission_decision_id
+                    )
+                    if not network_gate.get("allow", False):
+                        result = {
+                            "error": "Permission denied: "
+                            + _egress.ask_refusal(ask_host, network_gate.get("message"))
                         }
                         ok = False
                         return result
@@ -3615,6 +3693,13 @@ class HostDispatcher:
         """The policy refusal a gated call would get, asked before the gate."""
 
         spec = args[0] if args and isinstance(args[0], dict) else {}
+        if method == "env_create_task":
+            # G-21: refused outright when nobody can answer the card.
+            from openai4s.tools.env_create_task import unattended_refusal
+
+            refusal = unattended_refusal(self.store, self.frame_id)
+            if refusal is not None:
+                return refusal
         try:
             if method == "authorize_bash":
                 return self._bash_authorization.policy_refusal(spec)
@@ -3921,7 +4006,10 @@ class HostDispatcher:
             pass
         try:
             rec = self.store.add_memory(
-                content=content, block=spec.get("block") or "general", project_id=pid
+                content=content,
+                block=spec.get("block") or "general",
+                project_id=pid,
+                source="agent",  # G-125: labelled as the agent's
             )
         except MemoryLimitError as error:
             # Soft-fail, so the cell gets a RuntimeError it can act on. Letting
@@ -3929,6 +4017,15 @@ class HostDispatcher:
             # losing the analysis the agent was in the middle of.
             return {"error": f"remember: {error}"}
         return {"ok": True, "memory_id": rec["memory_id"]}
+
+    def _m_memory_search(self, spec: dict) -> dict:
+        """G-126: the session's memories matching a topic (``host/memory.py``)."""
+        from openai4s.host import memory as memory_service
+
+        spec = spec if isinstance(spec, dict) else {}
+        return memory_service.search(
+            self.store, self.frame_id, spec.get("query", ""), spec.get("limit")
+        )
 
     def _compute_available(self) -> bool:
         """True when at least one remote-compute provider is discoverable —
@@ -4106,6 +4203,20 @@ class HostDispatcher:
 
     def _m_prov_record(self, spec: dict) -> dict:
         return self._data_service.provenance_record(spec)
+
+    # --- questions to the user (G-61) ----------------------------
+    def _m_ask_user(self, spec: dict) -> Any:
+        from openai4s.host.questions import QuestionService
+        from openai4s.permissions import broker
+
+        return QuestionService(
+            channel=lambda: broker().attended_channel(
+                store=self.store, frame_id=self.frame_id
+            ),
+            delegated=lambda: self._child_execution_policy is not None,
+            # Bound only around a kernel worker's Host call (kernel/manager).
+            in_cell=lambda: hasattr(self._bash_generation_local, "generation"),
+        ).ask(spec)
 
     # --- delegation + steering -----------------------------------
     def _m_delegate(self, spec: dict) -> Any:

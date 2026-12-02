@@ -466,6 +466,24 @@ class WebExecutionCoordinator:
     def held_ids(self, session_id: str) -> frozenset[str]:
         return self._coordinator.held_ids(session_id)
 
+    def annotate_queued(
+        self,
+        session_id: str,
+        *,
+        execution_id: str,
+        owner: ExecutionOwner | str,
+        owner_id: str | None = None,
+        metadata: dict[str, Any],
+    ) -> bool:
+        """Merge metadata into one exact queued ticket (G-48 steering mark)."""
+
+        return self._coordinator.annotate_queued(
+            session_id=session_id,
+            execution_id=execution_id,
+            owner=self._owner(owner, owner_id),
+            metadata=metadata,
+        )
+
     def drain_queued(self, session_id: str, *, reason: str) -> list[str]:
         """Cancel every still-queued ticket for one session; return their ids.
 

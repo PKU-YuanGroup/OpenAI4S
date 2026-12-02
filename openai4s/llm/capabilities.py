@@ -294,6 +294,16 @@ _BUILTIN_PROVIDERS: dict[str, ProviderCapabilities] = {
         reasoning=True,
         streaming=True,
         usage_mapping=_OPENAI_USAGE,
+        # `cell_tool` (G-133): the same behaviour that earned StepFun the
+        # standing offer, measured on `doubao-seed-evolving` in two real Web
+        # runs of one data-analysis task. Each reply said it would now run
+        # code and sent a native tool instead: eight file-paging calls and
+        # 136k input tokens before the first cell in one run; in the other,
+        # seven identical `write_todos` calls until the no-progress circuit
+        # ended the turn with no cell run at all. The on-demand offer needs
+        # two consecutive replies that draw the announced-cell note, and the
+        # model's wording ("现在用代码…", or no text) broke the streak.
+        cell_tool=True,
     ),
     # StepFun's Step Plan (subscription) channel. The pay-as-you-go channel is
     # the same host under `/v1` and bills a separate quota: a plan key sent

@@ -1,0 +1,12 @@
+/* Settings -> Memory: feature-local rules for MemoryTab.tsx. */
+
+/* G-125: the search box takes the row's width; the clear-all confirmation
+   sits under it, in the page rather than in a dialog. */
+#cust .mem-tools .cust-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+#cust .mem-clear-ask {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}

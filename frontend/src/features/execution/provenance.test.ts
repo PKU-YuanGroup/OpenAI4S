@@ -370,8 +370,9 @@ describe("the drawer's tabs speak the UI language (I18N-1)", () => {
     });
     open({ id: "a" }, "environment");
     await setLang("zh");
-    expect(tabs()).toEqual(["代码", "执行日志", "消息", "环境", "来源"]);
+    // G-109 added the Review tab after Origin.
+    expect(tabs()).toEqual(["代码", "执行日志", "消息", "环境", "来源", "审阅"]);
     await setLang("en");
-    expect(tabs()).toEqual(["Code", "Execution Log", "Messages", "Environment", "Origin"]);
+    expect(tabs()).toEqual(["Code", "Execution Log", "Messages", "Environment", "Origin", "Review"]);
   });
 });

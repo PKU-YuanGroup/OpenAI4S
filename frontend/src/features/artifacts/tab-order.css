@@ -1,0 +1,12 @@
+/* G-113: a file tab being dragged, and where it would land. */
+.dock-tab.dragging {
+  opacity: 0.5;
+}
+
+.dock-tab.drop-before {
+  box-shadow: inset 2px 0 0 var(--accent-fill, #cc785c);
+}
+
+.dock-tab.drop-after {
+  box-shadow: inset -2px 0 0 var(--accent-fill, #cc785c);
+}

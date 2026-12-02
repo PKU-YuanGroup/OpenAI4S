@@ -1,0 +1,53 @@
+/* G-16: the managed-environment build inside the environment card. */
+.env-provision {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  min-width: 0;
+}
+.env-provision-start {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.env-provision-what,
+.env-provision-label {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-300);
+}
+.env-provision-state {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-200);
+}
+.env-provision-state.error {
+  color: var(--danger);
+}
+.env-provision-results {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--text-200);
+}
+.env-provision-tail pre,
+.env-provision-log pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-100);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.env-provision-log > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-300);
+}

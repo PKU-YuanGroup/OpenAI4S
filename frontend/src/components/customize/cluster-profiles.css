@@ -1,0 +1,56 @@
+/* G-83: the cluster profiles form on Settings -> Compute. Fields wrap into
+   as many columns as fit, so nothing widens the page at phone width. */
+.cl-form {
+  margin-top: 8px;
+}
+.cl-form > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+}
+.cl-form > summary:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
+}
+.cl-warn {
+  color: var(--warn-text);
+}
+.cl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px 10px;
+  margin-top: 6px;
+}
+.cl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-200);
+}
+.cl-field .cust-input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.cl-profile {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.cl-profile .outline-btn {
+  margin-top: 6px;
+  cursor: pointer;
+}
+.cl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.cl-actions button {
+  cursor: pointer;
+}

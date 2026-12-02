@@ -14,7 +14,19 @@ export type AcItem = {
   sub: string;
   /** An `@` file row's version, kept beside the text when it is picked (ART-16). */
   mention?: ComposerMention;
+  /** G-41: the heading a `#` row is listed under ("This project" / "Other projects"). */
+  group?: string;
+  /** G-49: which part of the `@` picker the row belongs to. */
+  section?: FileSection;
+  /** G-50: a `/` row for a skill that cannot run on this machine. */
+  dimmed?: boolean;
+  /** G-50: a `/` row that is not a skill: a command, or "Show all". */
+  kind?: "command" | "show-all";
 };
+
+/** G-49: the `@` picker's sections, in the order they are shown. */
+export type FileSection = "open" | "session" | "project" | "folder";
+export const FILE_SECTIONS: readonly FileSection[] = ["open", "session", "project", "folder"];
 
 export const AC_LIMIT = 8;
 export const EDITOR_SCAN_CAP = 200000;
@@ -26,6 +38,26 @@ export type ArtifactLike = {
   version_id?: string | null;
   root_frame_id?: string | null;
   content_type?: string | null;
+  size_bytes?: number | null;
+};
+
+/** "850 B", "12.3 KB", "1.2 MB". */
+export function fileSize(bytes: number | null | undefined): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / 1048576).toFixed(1) + " MB";
+}
+
+export type FileRowContext = {
+  /** The artifact open in the side panel, if any. */
+  openArtifactId?: string | null;
+  /** A session's name by its root frame id ("" when unknown). */
+  sessionName?: (rootFrameId: string) => string;
+  /** "from “{0}”" in the UI language. */
+  fromSession?: (name: string) => string;
+  /** Whether an artifact is one of this conversation's own files. */
+  inSession?: (artifactId: string) => boolean;
 };
 
 /**
@@ -53,18 +85,30 @@ export function artifactToAcItem(
   a: ArtifactLike,
   currentId: string | null,
   fromOtherSession: string,
+  context: FileRowContext = {},
 ): AcItem {
   const name = a.filename || "artifact";
   const version = a.version_id || "";
   const elsewhere = !!(a.root_frame_id && currentId && a.root_frame_id !== currentId);
+  const id = String(a.artifact_id || a.id || "");
+  // G-49: where it was made and how big it is, not a hash prefix.
+  const producer = elsewhere && context.sessionName ? context.sessionName(String(a.root_frame_id)) : "";
+  const where = elsewhere
+    ? producer && context.fromSession
+      ? context.fromSession(producer)
+      : fromOtherSession
+    : "";
+  const mine =
+    !elsewhere &&
+    (!!(a.root_frame_id && currentId && a.root_frame_id === currentId) || (!!id && !!context.inSession?.(id)));
+  const section: FileSection =
+    id && context.openArtifactId && id === context.openArtifactId ? "open" : mine ? "session" : "project";
   return {
     label: name,
     // The text gets the name only; the version is pinned through `mention`.
     insert: name,
-    sub:
-      (elsewhere ? fromOtherSession + " · " : "") +
-      (version ? String(version).slice(2, 8) + " · " : "") +
-      (a.content_type || ""),
+    sub: [where, fileSize(a.size_bytes), a.content_type || ""].filter(Boolean).join(" · "),
+    section,
     ...(version
       ? {
           mention: {
@@ -91,6 +135,8 @@ export function skillToAcItem(s: {
   name?: string | null;
   description?: string | null;
   collection?: unknown;
+  group?: unknown;
+  readiness?: unknown;
 }): AcItem {
   const item: AcItem = {
     label: s.displayName || s.name || "",
@@ -98,12 +144,83 @@ export function skillToAcItem(s: {
     sub: s.description || "",
   };
   const collection = typeof s.collection === "string" ? s.collection : "";
-  skillFacts.set(item, { curated: !s.collection, collection });
+  const readiness = (s.readiness && typeof s.readiness === "object" ? s.readiness : {}) as {
+    state?: unknown;
+    missing?: unknown;
+  };
+  skillFacts.set(item, {
+    curated: !s.collection,
+    collection,
+    // G-50: a curated skill or one written or imported here -- anything but
+    // a member of a large collection, which waits behind "Show all".
+    featured: !s.collection,
+    // Only a requirement this machine was seen to lack makes a skill
+    // unrunnable; one nobody can check locally is not held against it.
+    missing:
+      readiness.state === "needs_setup" && Array.isArray(readiness.missing)
+        ? readiness.missing.map(String)
+        : [],
+  });
   return item;
 }
 
 /** Collection membership per skill row, kept off the shared `AcItem` shape. */
-const skillFacts = new WeakMap<AcItem, { curated: boolean; collection: string }>();
+const skillFacts = new WeakMap<
+  AcItem,
+  { curated: boolean; collection: string; featured?: boolean; missing?: string[] }
+>();
+
+/** G-50: what a skill needs that this machine lacks ([] when it can run). */
+export function skillMissing(item: AcItem): string[] {
+  return skillFacts.get(item)?.missing || [];
+}
+
+export type SkillArrangement = {
+  /** The rows to show: recent, then curated (or the ranked matches), runnable first. */
+  rows: AcItem[];
+  /** Skills left behind "Show all": the rest of the catalog, unrunnable ones included. */
+  hidden: number;
+};
+
+/**
+ * G-50: the `/` picker's order. With nothing typed it offers the skills used
+ * here recently and the curated ones; with a query, the runnable matches with
+ * recent ones first. A skill this machine cannot run (a GPU skill without a
+ * GPU) is kept behind "Show all" and, once shown, dimmed with its reason
+ * (`reason(missing)` becomes the start of its line).
+ */
+export function arrangeSkillPicker(
+  items: AcItem[],
+  query: string,
+  recent: readonly string[],
+  showAll: boolean,
+  reason: (missing: string[]) => string,
+): SkillArrangement {
+  const ranked = rankSkillItems(items, query, { byCollection: true });
+  const recentRank = new Map(recent.map((name, index) => [name, index]));
+  const runnable = ranked.filter((item) => !skillMissing(item).length);
+  const unrunnable = ranked.filter((item) => skillMissing(item).length);
+  const isRecent = (item: AcItem) => recentRank.has(item.insert);
+  const recentFirst = [...runnable.filter(isRecent)].sort(
+    (a, b) => (recentRank.get(a.insert) ?? 0) - (recentRank.get(b.insert) ?? 0),
+  );
+  const rest = runnable.filter((item) => !isRecent(item));
+  const primary = (query || "").trim()
+    ? [...recentFirst, ...rest]
+    : [...recentFirst, ...rest.filter((item) => skillFacts.get(item)?.featured !== false)];
+  const others = rest.filter((item) => !primary.includes(item));
+  if (!showAll) return { rows: primary, hidden: others.length + unrunnable.length };
+  const dimmed = unrunnable.map((item) => ({
+    ...item,
+    dimmed: true,
+    sub: [reason(skillMissing(item)), item.sub].filter(Boolean).join(" · "),
+  }));
+  dimmed.forEach((row, index) => {
+    const facts = skillFacts.get(unrunnable[index]!);
+    if (facts) skillFacts.set(row, facts);
+  });
+  return { rows: [...primary, ...others, ...dimmed], hidden: 0 };
+}
 
 /**
  * K2 leftover: `/bioskills` named a collection, but a member's name and
@@ -270,6 +387,21 @@ export function rankSkillItems(
         Number(b.curated) - Number(a.curated) ||
         a.index - b.index,
     )
+    .map((row) => row.item);
+}
+
+/**
+ * G-49: rows grouped by section (open in the panel, this conversation, other
+ * project files, the project folder), each keeping its own order.
+ */
+export function bySection(items: AcItem[]): AcItem[] {
+  const rank = (item: AcItem) => {
+    const at = FILE_SECTIONS.indexOf(item.section || "project");
+    return at < 0 ? FILE_SECTIONS.length : at;
+  };
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => rank(a.item) - rank(b.item) || a.index - b.index)
     .map((row) => row.item);
 }
 

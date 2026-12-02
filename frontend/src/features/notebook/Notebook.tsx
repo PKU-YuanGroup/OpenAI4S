@@ -22,6 +22,7 @@ import { running } from "../../stores/stream";
 import { executionQueue } from "../../stores/timeline";
 import { activeTab, dock } from "../../stores/ui";
 import { publicText } from "../scrub/scrub";
+import { cellOwnTitle } from "../timeline/model";
 import { cellOutput, markNotebookSeen, nbCellKey, nbFindCell, notebookViewEntries, paintStreamedText, unseenNotebookCells } from "./cells";
 import {
   notebookArtifactState,
@@ -87,6 +88,16 @@ import type { KernelEnvRow, KernelStatus, NotebookCell, NotebookOutputArtifact, 
 import { nbLabelT, nbT } from "./copy";
 import { ReplHistory, caretOnFirstLine, caretOnLastLine, indent, type EditorState } from "./editor";
 import { envLanguage, envSelectable, envSourceLabel } from "./envmenu";
+import { managedRProvides } from "./managedR";
+import { computeT } from "../compute/copy";
+import { formatBytes } from "../compute/monitor";
+import {
+  manualCellsBusy,
+  manualCellsSwitch,
+  requestManualCellsSwitch,
+  showManualCellsSetting,
+  turnOnManualCells,
+} from "./manual-cells";
 import "./notebook.css";
 
 function notebookCellState(cell: NotebookCell): {
@@ -333,11 +344,27 @@ export function missingPackage(error: string): { language: "python" | "r"; modul
   return r ? { language: "r", module: r[1] || "", pkg: r[1] || "" } : null;
 }
 
-/** The next step under that failure: where to install a Python package; why R has none here. */
+/**
+ * The next step under that failure: where to install a Python package; for R
+ * (G-25), the Settings action that builds the managed R environment.
+ */
 function MissingPackageHint({ error }: { error: string }) {
   const miss = missingPackage(error);
   if (!miss) return null;
-  if (miss.language === "r") return <div class="nbc-missing">{nbT("nb.missing.r", miss.pkg)}</div>;
+  if (miss.language === "r") {
+    // G-20: say whether the managed R environment would have it.
+    if (!managedRProvides(miss.pkg)) {
+      return <div class="nbc-missing">{nbT("nb.missing.rOther", miss.pkg)}</div>;
+    }
+    return (
+      <div class="nbc-missing">
+        {nbT("nb.missing.r", miss.pkg)}{" "}
+        <button type="button" class="nbc-action" onClick={() => void openCustomize("compute")}>
+          {nbT("nb.missing.open")}
+        </button>
+      </div>
+    );
+  }
   return (
     <div class="nbc-missing">
       {miss.pkg !== miss.module ? nbT("nb.missing.renamed", miss.module, miss.pkg) : nbT("nb.missing.plain", miss.pkg)}{" "}
@@ -449,6 +476,23 @@ export function CellIo({ cell }: { cell: NotebookCell }) {
           <span>{f}</span>
         </span>
       ))}
+    </div>
+  );
+}
+
+/**
+ * G-72: what the kernel had used by the end of this Cell. `peak_rss_kb` is
+ * the process's high-water mark (VmHWM / ru_maxrss), recorded per Cell and
+ * shown nowhere; it is labelled as the kernel's, not the Cell's own share.
+ */
+export function CellUsage({ cell }: { cell: NotebookCell }) {
+  const peak = typeof cell.peak_rss_kb === "number" && cell.peak_rss_kb > 0 ? cell.peak_rss_kb : null;
+  const cpu = typeof cell.cpu_seconds === "number" && cell.cpu_seconds >= 0 ? cell.cpu_seconds : null;
+  if (peak == null && cpu == null) return null;
+  return (
+    <div class="nbc-usage" title={computeT("compute.cellUsageTitle")}>
+      {peak != null ? <span>{computeT("compute.cellUsage", formatBytes(peak * 1024))}</span> : null}
+      {cpu != null ? <span>{computeT("compute.cellCpu", cpu.toFixed(cpu < 10 ? 2 : 1))}</span> : null}
     </div>
   );
 }
@@ -647,6 +691,7 @@ function CellView({ cell }: { cell: NotebookCell }) {
         <TableMount key={f} fname={f} cell={cell} />
       ))}
       {live ? null : <CellIo cell={cell} />}
+      {live ? null : <CellUsage cell={cell} />}
       {live && cell.origin === "user" && !cell.draft && replInterruptible.value ? <InterruptButton inCell /> : null}
       {live || cell.draft ? null : <CellActions cell={cell} />}
     </CellShell>
@@ -920,11 +965,64 @@ export function StatusStrip() {
       {/* NB-2: "send a message to continue" is the idle line; under "running"
           it told the reader to do what the agent was still doing. */}
       <div class="nb-status-hint">{st && st.turn_running ? nbT("nb.status.runningHint") : t("nb.status.hint")}</div>
+      {readOnlyNotice(st)}
+    </div>
+  );
+}
+
+/**
+ * G-74: what the read-only Notebook is, and the switch itself rather than
+ * directions to it: turned on here when this user may, otherwise Settings
+ * opens on it. A quarantined copy cannot run code whatever the switch says.
+ */
+function readOnlyNotice(st: KernelStatus | null) {
+  void requestManualCellsSwitch();
+  if (st && st.view_only && st.trust_state === "quarantined") {
+    return <div class="nb-status-hint nb-readonly-hint">{nbT("nb.readonly.record")}</div>;
+  }
+  const sw = manualCellsSwitch.value;
+  const busy = manualCellsBusy.value;
+  const show = (
+    <button
+      type="button"
+      class={sw ? "outline-btn small" : "nbc-action"}
+      data-action="open-notebook-settings"
+      onClick={() => void showManualCellsSetting()}
+    >
+      {nbT(sw ? "nb.readonly.showSetting" : "nb.readonly.openSettings")}
+    </button>
+  );
+  if (!sw) {
+    return (
       <div class="nb-status-hint nb-readonly-hint">
-        {nbT("nb.readonly.hint")}{" "}
-        <button type="button" class="nbc-action" data-action="open-notebook-settings" onClick={() => void openCustomize("general")}>
-          {nbT("nb.readonly.openSettings")}
+        {nbT("nb.readonly.hint")} {show}
+      </div>
+    );
+  }
+  if (!sw.can_change) {
+    return (
+      <div class="nb-status-hint nb-readonly-hint">
+        {nbT("nb.readonly.record")} {nbT("nb.readonly.adminOnly")}
+        <div class="nb-readonly-actions">{show}</div>
+      </div>
+    );
+  }
+  return (
+    <div class="nb-status-hint nb-readonly-hint">
+      {nbT("nb.readonly.record")}
+      <div class="nb-readonly-actions">
+        <button
+          type="button"
+          class="solid-btn small"
+          data-action="turn-on-manual-cells"
+          title={nbT("nb.readonly.turnOnTitle")}
+          disabled={busy}
+          aria-busy={busy ? "true" : undefined}
+          onClick={() => void turnOnManualCells()}
+        >
+          {nbT(busy ? "nb.readonly.turningOn" : "nb.readonly.turnOn")}
         </button>
+        {show}
       </div>
     </div>
   );
@@ -1324,6 +1422,14 @@ export function cellNode(e: NotebookCell): HTMLElement {
   const lg = el("span", "oc-lang");
   lg.appendChild(el("span", null, kernelLabel(e.language || k) + " [" + idx + "]"));
   head.appendChild(lg);
+  // G-55: the Cell's own title (the model's description), unless the code
+  // below already opens with it as a comment.
+  const ownTitle = cellOwnTitle(e.title, e.source);
+  if (ownTitle) {
+    const titleEl = el("span", "oc-title", ownTitle);
+    titleEl.title = ownTitle;
+    head.appendChild(titleEl);
+  }
   const right = el("div", "oc-right");
   right.appendChild(el("span", "nbc-status " + st, cellStatusLabel(String(st))));
   head.appendChild(right);

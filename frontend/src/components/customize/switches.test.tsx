@@ -63,7 +63,8 @@ vi.mock("../../features/notebook", () => ({ notebookOnTurnDone: mocks.notebookRe
 import { teamUser } from "../../features/chrome/team-identity";
 import { ConnectorRow } from "./ConnectorsTab";
 import { MemoryTab } from "./MemoryTab";
-import { NetworkTab, egressRestartCommand } from "./NetworkTab";
+import { NetworkTab } from "./NetworkTab";
+import { EgressModeSetting } from "./NetworkSettings";
 import { NotebookReplSetting } from "./NotebookReplSetting";
 import { SkillRow } from "./SkillsTab";
 import { BuiltinRow } from "./SpecialistsTab";
@@ -296,9 +297,10 @@ describe("server-wide switches for a team member", () => {
   });
 });
 
-// M-26 (lead decision: no runtime switch): the page names the egress state and
-// hands over the exact restart command; a team member gets the admin wording.
-describe("egress allowlist restart command", () => {
+// G-88 (replaces M-26's restart command): the egress mode is a setting the page
+// switches while the server runs; OPENAI4S_EGRESS, when set, still wins and the
+// page says so; a team member reads it locked.
+describe("egress mode switched at runtime", () => {
   afterEach(() => {
     teamUser.value = null;
   });
@@ -311,23 +313,69 @@ describe("egress allowlist restart command", () => {
     return text(current.props?.children);
   };
   const groups = [{ name: "Web search", domains: ["example.org"] }];
-
-  it("names the command that switches to the other mode", () => {
-    expect(egressRestartCommand("off")).toBe("openai4s stop && OPENAI4S_EGRESS=allowlist openai4s serve");
-    expect(egressRestartCommand("allowlist")).toBe("openai4s stop && OPENAI4S_EGRESS=off openai4s serve");
+  const settingsBody = (mode: string, source = "setting", env_value: string | null = null) => ({
+    egress: { mode, source, env_value, modes: ["off", "allowlist"], default: "off" },
   });
 
-  it("offers the command with a copy button, and only the reason to a member", async () => {
-    routes({ "GET /preferences/builtin-allowlist": ok({ enabled: true, groups, egress_mode: "off" }) });
+  /** The mode control as the page renders it now: NetworkTab, then the section. */
+  function egressSection(): Node {
+    const tree = render(NetworkTab);
+    const section = find(tree, (node) => node.type === EgressModeSetting)!;
+    return EgressModeSetting(section.props as Parameters<typeof EgressModeSetting>[0]) as Node;
+  }
+  const modeButton = (tree: Node, label: string) =>
+    find(tree, (node) => node.type === "button" && text(node.props?.children) === label)!;
+
+  it("switches the mode with a PUT and shows the answer", async () => {
+    routes({
+      "GET /preferences/builtin-allowlist": ok({ enabled: true, groups, egress_mode: "off" }),
+      "GET /network/settings": ok(settingsBody("off", "default")),
+      "PUT /network/settings": ok(settingsBody("allowlist")),
+    });
     render(NetworkTab);
     await settle();
-    let page = text(render(NetworkTab));
-    expect(page).toContain("OPENAI4S_EGRESS=allowlist openai4s serve");
-    expect(page).toContain("Copy start command");
+    let section = egressSection();
+    expect(text(section)).toContain("Off: app networking is not limited");
+    expect(text(section)).not.toContain("restart");
+    const allowlist = modeButton(section, "Allowlist only");
+    expect(allowlist.props!.disabled).toBe(false);
+    allowlist.props!.onClick!();
+    await settle();
+    expect(writes()).toEqual([["/api/v1/network/settings", JSON.stringify({ egress_mode: "allowlist" })]]);
+    section = egressSection();
+    expect(modeButton(section, "Allowlist only").props!["aria-pressed"]).toBe("true");
+    expect(mocks.hint).toHaveBeenCalledWith("Outbound allowlist: Allowlist only");
+  });
+
+  it("is locked, with the reason, when OPENAI4S_EGRESS decides", async () => {
+    routes({
+      "GET /preferences/builtin-allowlist": ok({ enabled: true, groups, egress_mode: "allowlist" }),
+      "GET /network/settings": ok(settingsBody("allowlist", "env", "allowlist")),
+    });
+    render(NetworkTab);
+    await settle();
+    const section = egressSection();
+    expect(text(section)).toContain("Set by OPENAI4S_EGRESS=allowlist on this server");
+    const off = modeButton(section, "Off");
+    expect(off.props!.disabled).toBe(true);
+    off.props!.onClick!();
+    await settle();
+    expect(writes()).toEqual([]);
+  });
+
+  it("is read-only for a team member", async () => {
     teamUser.value = { username: "bob", role: "member" };
-    page = text(render(NetworkTab));
-    expect(page).not.toContain("openai4s serve");
-    expect(page).toContain("only an administrator");
+    routes({
+      "GET /preferences/builtin-allowlist": ok({ enabled: true, groups, egress_mode: "off" }),
+      "GET /network/settings": ok(settingsBody("off", "default")),
+    });
+    render(NetworkTab);
+    await settle();
+    const section = egressSection();
+    expect(text(section)).toContain("Only an administrator");
+    modeButton(section, "Allowlist only").props!.onClick!();
+    await settle();
+    expect(writes()).toEqual([]);
   });
 });
 

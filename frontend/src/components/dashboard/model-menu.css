@@ -1,0 +1,17 @@
+/* G-45: the composer's model menu (ModelSelect.tsx). */
+.model-picker{position:relative;display:inline-flex;align-items:center;min-width:0}
+.model-picker-btn{display:inline-flex;align-items:center;min-width:0;max-width:220px;height:28px;padding:0;border:0;background:transparent;color:inherit;font:inherit;font-size:14px;font-weight:500;cursor:pointer}
+.model-picker-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius)}
+.model-picker-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.model-menu{position:absolute;right:0;bottom:calc(100% + 8px);z-index:40;width:min(340px,calc(100vw - 32px));max-height:min(420px,55vh);overflow-y:auto;padding:4px;border:.5px solid var(--border-btn);border-radius:var(--radius-card);background:var(--bg-000);box-shadow:var(--shadow-pop);box-sizing:border-box}
+.model-menu-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:7px 10px;border:0;border-radius:var(--radius);background:transparent;color:var(--text-000);font:inherit;text-align:left;cursor:pointer}
+.model-menu-item:hover:not(:disabled),.model-menu-item:focus-visible{background:var(--bg-100);outline:0}
+.model-menu-item:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+.model-menu-item[aria-checked="true"] .model-menu-name::before{content:"✓ ";color:var(--accent)}
+.model-menu-item:disabled{color:var(--text-400);cursor:default}
+.model-menu-name{font-size:13px;font-weight:500;overflow-wrap:anywhere}
+.model-menu-meta{display:flex;flex-wrap:wrap;gap:4px;font-size:11px;color:var(--text-400)}
+.model-menu-tag{padding:0 6px;border:.5px solid var(--border-btn);border-radius:999px}
+.model-menu-sep{height:.5px;margin:4px 6px;background:var(--border)}
+/* On a phone the menu spans the screen above the composer, never past an edge. */
+@media (max-width:480px){.model-picker-btn{max-width:120px;font-size:15px}.model-menu{position:fixed;left:16px;right:16px;bottom:120px;width:auto}}

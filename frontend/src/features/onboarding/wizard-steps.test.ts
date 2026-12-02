@@ -157,7 +157,8 @@ describe("first-run wizard steps (M-5)", () => {
     expect(key({ key: "a", keyCode: 65 })).not.toHaveBeenCalled();
     expect(onCreate).not.toHaveBeenCalled();
     expect(key({})).toHaveBeenCalled();
-    expect(onCreate).toHaveBeenCalledWith("Lab A");
+    // G-31: the folded description and instructions travel with the name.
+    expect(onCreate).toHaveBeenCalledWith("Lab A", "", "");
   });
 
   it("lists the seeded example project in the UI language (I18N-2)", async () => {

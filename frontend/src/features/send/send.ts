@@ -110,6 +110,8 @@ import {
 } from "./ticket";
 import { turnDone } from "./turn";
 import { sendCopy } from "./copy";
+import { bindSendMenu } from "./sendMenu";
+import { askSideQuestion, sideQuestionText } from "./sideQuestion";
 
 type Annotation = {
   id?: string;
@@ -224,7 +226,7 @@ export function newRequestId(): string {
 /** How long an unanswered POST /message keeps its optimistic bubble protected. */
 export const SUBMISSION_GRACE_MS = 5000;
 
-export async function send(text?: string | null, opts?: { execute?: boolean }): Promise<void> {
+export async function send(text?: string | null, opts?: { execute?: boolean; plan?: boolean }): Promise<void> {
   text = (text || "").trim();
   opts = opts || {};
   if (composerModelChoicePending()) {
@@ -241,6 +243,15 @@ export async function send(text?: string | null, opts?: { execute?: boolean }): 
   if (!text && !anns.length) return;
   const composerAtStart = $("#composer") as HTMLTextAreaElement | null;
   const composerDraft = composerAtStart ? composerAtStart.value : "";
+  // G-47: `/btw <question>` is a side question, never a message to the session.
+  const side = sideQuestionText(text);
+  if (side !== null) {
+    if ((await askSideQuestion(side)) && composerAtStart && composerDraft.trim() === text) {
+      composerAtStart.value = "";
+      grow();
+    }
+    return;
+  }
   // The `@` pins this draft carries, read with the draft (ART-16). Only the
   // composer's own text takes them: a programmatic send has its own words.
   const sentMentions = composerDraft.trim() === text ? composerMentions(text) : [];
@@ -268,7 +279,9 @@ export async function send(text?: string | null, opts?: { execute?: boolean }): 
   };
   sendPreparing = preparation;
   const sendProjectId = sourceProjectId;
-  const planNow = planMode.value && !opts.execute;
+  // G-46: the Send menu's "Plan first" plans this one message without
+  // switching plan mode on for the ones after it.
+  const planNow = (planMode.value || !!opts.plan) && !opts.execute;
   const exploreNow = exploreMode.value && !planNow && !opts.execute;
   let skillDirective = "";
   const skillCandidates: string[] = [];
@@ -1023,6 +1036,8 @@ export function bindComposer(dispatch: ComposerDispatch = send): void {
     effect(label);
     onLanguageChange(label);
   }
+  // G-46: the menu beside Send ("Plan first", "Ask a side question").
+  bindSendMenu((text) => send(text, { plan: true }));
   // The turn clock beside Stop and the session's token chip.
   bindTurnProgress();
   // What the running turn is doing, in the conversation itself.

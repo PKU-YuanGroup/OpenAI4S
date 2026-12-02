@@ -98,6 +98,10 @@ export type QueueMetadata = {
   request_id: string;
   model_profile_id: string;
   model_profile_revision: number | null;
+  /** G-48: false when the message must run as its own turn (files, pins, plan or task mode). */
+  steerable: boolean;
+  /** G-48: marked "Insert at next step"; the running turn takes it at its next step. */
+  steer: boolean;
 };
 
 export type ExecutionTicket = {
@@ -276,6 +280,8 @@ export type SecurityState = {
     enforced: boolean;
     self_test_passed: boolean;
     network_policy: string;
+    /** G-76: "on" when Cells reach allowlisted hosts through the egress proxy. */
+    egress_proxy: string;
     detail: string;
     generation_ended: boolean;
     runtimes: Array<{

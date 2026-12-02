@@ -12,5 +12,5 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [`paths.ts`](paths.ts) | `ICON_PATHS`、`iconSvg(name, size, cls)` 与 `paintIcon(node, name, size)`。未知名称不画任何图形。 |
+| [`paths.ts`](paths.ts) | `ICON_PATHS`、`iconSvg(name, size, cls)` 与 `paintIcon(node, name, size)`。未知名称不画任何图形。 G-37 新增 `pin`。 |
 | [`icons.coverage.test.ts`](icons.coverage.test.ts) | 源码中每个 `data-icon="…"` / `setAttribute("data-icon", "…")` 名称，`paintIcon(node, "…")` 名称，加上主题切换用的 sun/moon，经 `paintIcons` 都能画出图形；本目录之外的源码不会只设置 `data-icon` 而不画图；notebook 的 `iconEl` 对传入的每个名称都能画出图形；sessions 与 chrome 两个辅助函数对同一名称画出相同的图。 |

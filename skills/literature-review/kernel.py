@@ -122,6 +122,110 @@ def quote_doi_path(doi: str) -> str:
     )
 
 
+#: G-95: publisher text-and-data-mining APIs, by DOI prefix. The user saves a
+#: key on Settings -> Credentials; OpenAI4S adds it to the request itself, so
+#: this code never sees it.
+_PUBLISHER_TDM = (
+    (
+        "elsevier",
+        ("10.1016/",),
+        "https://api.elsevier.com/content/article/doi/{doi}?httpAccept=text/plain",
+    ),
+    (
+        "wiley",
+        ("10.1002/", "10.1111/"),
+        "https://api.wiley.com/onlinelibrary/tdm/v1/articles/{doi}",
+    ),
+)
+#: What each API answers with. Elsevier honours ``httpAccept=text/plain``;
+#: Wiley's TDM API sends the article PDF, which is not text and is saved to
+#: the workspace instead of being decoded into a string of replacement marks.
+_PUBLISHER_ANSWERS_PDF = frozenset({"wiley"})
+
+
+def publisher_fulltext_url(doi: str) -> tuple[str, str] | None:
+    """(publisher, TDM API URL) for a DOI an Elsevier or Wiley key can read, else None."""
+    clean = doi.strip().removeprefix("https://doi.org/").lower()
+    for publisher, prefixes, template in _PUBLISHER_TDM:
+        if clean.startswith(prefixes):
+            return publisher, template.format(doi=quote_doi_path(clean))
+    return None
+
+
+def fetch_publisher_fulltext(doi: str, timeout: float = 30) -> dict:
+    """Full text through the publisher's TDM API, when the user saved its key.
+
+    Elsevier answers in text: ``{"ok": True, "publisher", "text"}``. Wiley
+    answers with the article PDF, saved in the workspace: ``{"ok": True,
+    "publisher", "path", "format": "pdf", "bytes"}`` (read it with the PDF
+    helpers). Otherwise ``{"ok": False, "publisher", "reason"}``. A refusal
+    (no key saved, or the key does not cover the article) is reported as
+    such; never a guessed text, and never a PDF decoded as if it were text."""
+    target = publisher_fulltext_url(doi)
+    if target is None:
+        return {
+            "ok": False,
+            "publisher": None,
+            "reason": "no publisher API for this DOI",
+        }
+    publisher, url = target
+    if publisher in _PUBLISHER_ANSWERS_PDF:
+        clean = doi.strip().removeprefix("https://doi.org/").lower()
+        name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in clean)
+        try:
+            saved = lr_sdk().web_download(
+                url, f"fulltext/{publisher}-{name}.pdf", timeout=max(timeout, 60)
+            )
+        except Exception as exc:  # the Host's soft errors arrive as RuntimeError
+            return {
+                "ok": False,
+                "publisher": publisher,
+                "reason": f"{type(exc).__name__}: {exc}",
+            }
+        if saved.get("error") or not saved.get("path"):
+            return {
+                "ok": False,
+                "publisher": publisher,
+                "reason": str(saved.get("error") or "the publisher returned no file"),
+            }
+        return {
+            "ok": True,
+            "publisher": publisher,
+            "path": str(saved["path"]),
+            "format": "pdf",
+            "bytes": saved.get("bytes") or saved.get("size_bytes"),
+        }
+    try:
+        response = lr_sdk().web_fetch(
+            url, format="text", timeout=timeout, max_chars=LITREV_MAX_CHARS
+        )
+    except Exception as exc:  # the Host's soft errors arrive as RuntimeError
+        return {
+            "ok": False,
+            "publisher": publisher,
+            "reason": f"{type(exc).__name__}: {exc}",
+        }
+    if response.get("error"):
+        return {"ok": False, "publisher": publisher, "reason": str(response["error"])}
+    text = str(response.get("content") or "")
+    if (
+        "pdf" in str(response.get("content_type") or "").lower()
+        or text.lstrip()[:5] == "%PDF-"
+    ):
+        return {
+            "ok": False,
+            "publisher": publisher,
+            "reason": "the publisher answered with a PDF, not text",
+        }
+    if not text.strip():
+        return {
+            "ok": False,
+            "publisher": publisher,
+            "reason": "the publisher returned no text",
+        }
+    return {"ok": True, "publisher": publisher, "text": text}
+
+
 def crossref_year(m: dict) -> int | None:
     """Safely extract the publication year from a CrossRef `message` record."""
     dp = (m.get("published") or {}).get("date-parts") or [[None]]

@@ -93,6 +93,12 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # alternative was `host/endpoints.py` reaching for `_guard_url`
             # across a package boundary, which this test refused.
             "guard_url",
+            # G-94: the Host adds a key saved on Settings -> Credentials to a
+            # fetch addressed to exactly that key's API host, per redirect hop,
+            # inside `_open_guarded_response`. The context manager is how the
+            # dispatcher says which keys apply without the key ever being a
+            # `web_fetch` argument a cell could see or pass.
+            "bound_headers",
             "network_allowed",
             # Shared transfer preflight and cancellation are consumed by both
             # the URL downloader and the exact dataset importer.
@@ -129,12 +135,20 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
     "openai4s.egress": frozenset(
         {
             "EGRESS_BOUNDARY_UNAVAILABLE",
+            "EGRESS_CATEGORY_IDS",
             "EGRESS_GROUPS",
+            "EGRESS_MODES",
             "EgressBlocked",
             "EgressBoundaryUnavailable",
+            # G-87: the domain card for a host outside the enabled categories.
+            "ask_host_for_call",
+            "ask_refusal",
+            # G-88: the Network page's runtime settings.
+            "attach_settings_store",
             "blocked_error",
             "blocked_message",
             "boundary_refusal_decision",
+            "category_state",
             "cell_admission_refusal",
             "check_url",
             "command_domains",
@@ -142,10 +156,16 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "domain_in_allowlist",
             "domain_of",
             "egress_mode",
+            "egress_mode_state",
+            "env_egress_mode",
             "grant_domain",
             "granted_domains",
             "is_boundary_refusal",
+            "parse_egress_mode",
             "scan_command",
+            "set_category_enabled",
+            "set_stored_egress_mode",
+            "settings_store",
         }
     ),
     # `--auto`'s two composition entry points, and the `--allow-test-command`

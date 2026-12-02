@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from openai4s.sdk import delegation as _delegation
 from openai4s.sdk.bash import BashExecutor
 from openai4s.sdk.compute import (
     SessionConcurrencyFull,
@@ -853,8 +854,12 @@ class _Host:
         producing_cell_id: str | None = None,
         priority: int = 0,
         source: Any = None,
+        description: str | None = None,
     ) -> dict:
         """Register a workspace file as a versioned artifact. Returns {version_id,...}.
+
+        `description` is one line on what the file holds (G-105), shown beside
+        it in the answer and in Files.
 
         `input_version_ids` records data lineage edges from those inputs to
         this output.
@@ -878,15 +883,42 @@ class _Host:
                     "producing_cell_id": producing_cell_id,
                     "priority": priority,
                     "source": source,
+                    **({"description": description} if description else {}),
                 }
             ],
         )
 
     def view_image(
-        self, version_id: str | None = None, *, path: str | None = None
+        self,
+        version_id: str | None = None,
+        *,
+        path: str | None = None,
+        crop: Any = None,
     ) -> dict:
-        """Render an image artifact in the host UI."""
-        return self._call("view_image", [{"version_id": version_id, "path": path}])
+        """Show an image (an artifact version or a workspace file).
+
+        It renders a card in the host UI. When the session's model accepts
+        images, the image is also attached to this cell's result, so the model
+        sees it when the cell finishes; ``crop=[x0, y0, x1, y1]`` narrows that
+        to one region (fractions of the width and height when all four are at
+        most 1, else pixels of the saved file -- what ``panel_crops`` returns).
+        The result's ``model_sees`` says whether the pixels go to the model,
+        and ``note`` why not (a text-only model, a per-cell cap).
+
+        A positional file name is taken as ``path``.
+        """
+        if (
+            path is None
+            and isinstance(version_id, str)
+            and ("/" in version_id or "." in version_id)
+        ):
+            # Version ids are bare hex/UUID strings; a dot or slash is a file.
+            path, version_id = version_id, None
+        if isinstance(crop, tuple):
+            crop = list(crop)
+        return self._call(
+            "view_image", [{"version_id": version_id, "path": path, "crop": crop}]
+        )
 
     def artifact_marker(self, version_id: str) -> str:
         """Build a `{{artifact:VID}}` marker literal for a version id.
@@ -968,10 +1000,14 @@ class _Host:
     # --- delegation (fan-out) --------------------------------------------
     def delegate(
         self,
-        request: Any,
+        request: Any = None,
         *,
         task: str | None = None,
         name: str | None = None,
+        title: str | None = None,
+        context: str | None = None,
+        output_format: str | None = None,
+        constraints: list[str] | str | None = None,
         context_summary: str | None = None,
         output_schema: dict | None = None,
         steps: int | None = None,
@@ -986,6 +1022,14 @@ class _Host:
     ) -> Any:
         """Spawn sub-agent(s). str/dict -> single; list -> list of results.
 
+        Brief a child in four parts (G-69): `context` (what is known and
+        done, exact file paths), `task` (the one thing to do, exact
+        commands), `output_format` (fields/files to return and the checks
+        that prove them) and `constraints` (what not to do). They reach the
+        child under fixed headings; a free-text `request` still works, and a
+        fan-out item (dict) may carry its own fields. `title` names the
+        child for the user.
+
         wait=True (default) blocks for the result(s); wait=False returns child
         handle(s) immediately for later host.collect. output_schema, when
         given, forces each child to submit_output matching that schema.
@@ -994,27 +1038,37 @@ class _Host:
         task_status to at most partial. retries (0-2, clamped; wait=True only)
         re-runs a partial/blocked/failed child with its previous limitations
         appended to the request.
+
+        The answer is the result dict (a list of them for a fan-out), and
+        printing it shows one compact row per child (G-71); read fields by
+        key, and `.raw` is the full structure.
         """
-        return self._call(
-            "delegate",
-            [
-                {
-                    "request": request,
-                    "task": task,
-                    "name": name,
-                    "context_summary": context_summary,
-                    "output_schema": output_schema,
-                    "steps": steps,
-                    "max_steps": max_steps,
-                    "max_turns": max_turns,
-                    "permissions": permissions,
-                    "capabilities": capabilities,
-                    "unrestricted": unrestricted,
-                    "require_artifacts": require_artifacts,
-                    "retries": retries,
-                    "wait": wait,
-                }
-            ],
+        return _delegation.wrap(
+            self._call(
+                "delegate",
+                [
+                    {
+                        "request": request,
+                        "task": task,
+                        "name": name,
+                        "title": title,
+                        "context": context,
+                        "output_format": output_format,
+                        "constraints": constraints,
+                        "context_summary": context_summary,
+                        "output_schema": output_schema,
+                        "steps": steps,
+                        "max_steps": max_steps,
+                        "max_turns": max_turns,
+                        "permissions": permissions,
+                        "capabilities": capabilities,
+                        "unrestricted": unrestricted,
+                        "require_artifacts": require_artifacts,
+                        "retries": retries,
+                        "wait": wait,
+                    }
+                ],
+            )
         )
 
     def children(self) -> list[dict]:
@@ -1033,7 +1087,9 @@ class _Host:
         """
         if isinstance(child_ids, str):
             child_ids = [child_ids]
-        return self._call("collect", [{"child_ids": child_ids, "timeout": timeout}])
+        return _delegation.wrap(
+            self._call("collect", [{"child_ids": child_ids, "timeout": timeout}])
+        )
 
     def stop_child(self, child_id: str) -> dict:
         """Signal a running child to stop."""
@@ -1264,6 +1320,10 @@ class _Host:
         A result cut at ``max_chars`` has ``truncated: True``, ``total_chars``,
         ``next_offset`` and a ``note``; pass ``offset=result["next_offset"]``
         to read on.
+
+        A JSON response comes back parsed, whole, under ``result["json"]``
+        (up to 2 MB of body); otherwise ``result["json_error"]`` says why not.
+        ``content`` is then the body as sent, never re-indented.
         """
         return self._call(
             "web_fetch",
@@ -1280,6 +1340,54 @@ class _Host:
                 }
             ],
         )
+
+    #: The most URLs one ``web_fetch_many`` call takes.
+    WEB_FETCH_MANY_MAX = 50
+
+    def web_fetch_many(
+        self,
+        urls: list[str],
+        *,
+        format: str = "markdown",
+        timeout: float = 30,
+        max_chars: int = 20000,
+        user_agent: str | None = None,
+    ) -> list[dict]:
+        """Fetch several URLs in one cell, in order (G-134).
+
+        Each URL is one ordinary ``host.web_fetch`` call, so each gets the
+        same permission, egress and SSRF checks and its own activity card.
+        A URL that fails does not stop the rest: its entry is
+        ``{"requested_url": url, "error": "..."}``. Every entry carries
+        ``requested_url``. At most ``WEB_FETCH_MANY_MAX`` URLs per call.
+        """
+        targets = [urls] if isinstance(urls, str) else list(urls)
+        if len(targets) > self.WEB_FETCH_MANY_MAX:
+            raise ValueError(
+                f"web_fetch_many takes at most {self.WEB_FETCH_MANY_MAX} URLs per "
+                f"call; got {len(targets)}. Call it again for the rest."
+            )
+        results: list[dict] = []
+        for url in targets:
+            try:
+                result = self.web_fetch(
+                    url,
+                    format=format,
+                    timeout=timeout,
+                    max_chars=max_chars,
+                    user_agent=user_agent,
+                )
+            except RuntimeError as error:
+                # A lost host channel ends the cell; anything else is this
+                # URL's answer. An interrupt is not an Exception and stops it.
+                if "host channel closed" in str(error):
+                    raise
+                results.append({"requested_url": url, "error": str(error)})
+                continue
+            entry = dict(result) if isinstance(result, dict) else {"result": result}
+            entry["requested_url"] = url
+            results.append(entry)
+        return results
 
     def web_download(
         self,
@@ -1496,14 +1604,24 @@ class _Host:
         """Read the current session task list."""
         return self._call("todo_read", [])
 
-    def plan_update(self, step_id: str, status: str, note: str | None = None) -> dict:
+    def plan_update(
+        self,
+        step_id: str,
+        status: str,
+        note: str | None = None,
+        *,
+        result: str | None = None,
+    ) -> dict:
         """Tick a step of the APPROVED plan on the review card, live. Call this
         during auto-execution: `host.plan_update("s1", "in_progress")` when you
-        start a step and `host.plan_update("s1", "completed")` once its
-        deliverables exist. status ∈ pending|in_progress|completed|failed|skipped.
+        start a step and `host.plan_update("s1", "completed", result="...")`
+        once its deliverables exist, with a one-line result (the key numbers
+        or finding) shown under the step.
+        status ∈ pending|in_progress|completed|failed|skipped.
         """
         return self._call(
-            "plan_update", [{"step_id": step_id, "status": status, "note": note}]
+            "plan_update",
+            [{"step_id": step_id, "status": status, "note": note, "result": result}],
         )
 
     def plan_read(self) -> dict:

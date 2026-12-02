@@ -9,8 +9,11 @@ Model-weight-bound work runs its heavy step on a remote GPU, not the local kerne
 > [`docs/package-architecture.md`](package-architecture.md). Only the compute
 > providers below (`byoc:*`, `ssh:*`) are implemented today (model endpoints
 > are partial: the registry exists, the scoped inference kernel is not yet
-> wired); Kubernetes/Modal/lab providers are **future** and must not be
-> assumed available. `host.compute` has no `slurm:` provider either; Slurm batch
+> wired); Kubernetes/lab providers are **future** and must not be assumed
+> available. The bundled Modal provider (`byoc:modal`, below) exists but has
+> **not been exercised against the live Modal service**: it was written from
+> Modal's public SDK reference and is tested offline against a stand-in.
+> `host.compute` has no `slurm:` provider either; Slurm batch
 > scheduling exists separately, through Team Server orchestration and
 > `openai4s cluster submit|list|cancel|logs|profiles`
 > ([Team Server](team-server.md)).
@@ -36,6 +39,17 @@ job = c.submit_job(intent="run esmfold2 on 1 seq", command="python run_esmfold.p
 result = job.result()   # one non-blocking poll — call it again from a later cell
                         # until result['status'] is terminal
 ```
+
+The bundled **Modal** provider ([`skills/remote-compute-modal`](../skills/remote-compute-modal)) runs each handle in a Modal Sandbox on your own Modal account, with or without a GPU. It needs two things, both yours to set up: the `modal` Python package in the interpreter the daemon runs (for a source install, `uv pip install modal` in its environment; a later `uv sync` removes it again, because the lockfile does not list it), and a Modal token pair, `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, saved in **Settings → Compute** or set in the daemon's environment. Missing either is a structured `provider_degraded` or `unauthorized` failure before any sandbox exists. The token reaches the helper over its stdin channel and goes straight to `modal.Client.from_credentials`; it is never placed in an environment variable, and `provider.py` is the only file that imports the SDK, after both scrubs.
+
+```python
+c   = host.compute.create("byoc:modal", provider_params={"modal": {"gpu": "A10G", "timeout": 7200}})
+job = c.submit_job(intent="score variants on a Modal A10G", command="bash run.sh",
+                   inputs=[{"src": "run.sh"}, {"src": "variants.csv"}], outputs=["out/*.csv"],
+                   timeout_seconds=3600)
+```
+
+`provider_params["modal"]` accepts `timeout` (the sandbox lifetime, at most 86400 s), `gpu`, `cpu`, `memory` (MiB), `image` (a registry image with `bash` and `tar`) and `add_python`; any other key is refused. Modal ends a sandbox when its lifetime runs out, so declare `timeout`: the host then arms the job watchdog from it (see below). With none declared the sandbox lives 3600 s and the watchdog stays unarmed. The default image is Debian slim with Python 3.11. Ownership rides the sandbox's tags, with the install-id tag merged last. **This provider has not been run against the live Modal service.** The SDK calls it relies on are listed at the top of its `provider.py`; the offline tests ([`tests/test_compute_modal.py`](../tests/test_compute_modal.py)) drive it, and one job through the real helper entrypoint, against a stand-in `modal` package that implements only those calls. Two behaviours could not be checked offline: that a process an `exec` starts in the background (the job wrapper, under `setsid`) outlives the `exec` session, and which hosts besides `api.modal.com` the SDK's exec streams use.
 
 ### Optional resource admission
 
@@ -222,7 +236,8 @@ You don't have to hand-configure model services. Register an SSH GPU host in **S
 
 | env var | for |
 |---|---|
-| `NVIDIA_API_KEY` / `NGC_API_KEY` | NVIDIA NIM (`hosted` / `self_hosted`) |
+| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | Modal (`byoc:modal`). Saved the same way in **Settings → Compute**; a value in the daemon's environment wins. There is no connection test: Modal's API is not a single authenticated HTTP read. |
+| `NVIDIA_API_KEY` / `NGC_API_KEY` | NVIDIA NIM (`hosted` / `self_hosted`). Either can instead be saved in **Settings → Compute**, through the credentials broker (keychain or environment injection, never returned to the browser), with a connection test; a value in the daemon's environment wins over a saved one. The test reads NVIDIA's public model list without the key, then sends the key on a one-token chat request, which the service refuses with 403 when it does not know the key (a valid key spends one token). It used to judge the key on the model list, which NVIDIA serves to anyone, so every string read as connected; a made-up key is now refused by the live service. The offline suite injects the transport and never calls out. |
 | `OPENAI4S_FOLD_SSH` · `OPENAI4S_FOLD_SCRIPT` · `OPENAI4S_FOLD_JOBS_DIR` | `host.fold` over SSH |
 | `OPENAI4S_ESM_JOBS_DIR` | `host.score_mutations` scratch dir |
 

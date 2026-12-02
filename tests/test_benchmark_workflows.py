@@ -414,7 +414,7 @@ def test_next_round_acceptance_manifest_has_exact_field_and_safety_coverage():
     )
 
     pack = load_acceptance_pack()
-    assert pack.pack_version == "2026-08-16.2"
+    assert pack.pack_version == "2026-11-30.1"  # G-116 advanced it
     assert tuple(item.id for item in pack.field_paths) == FIELD_PATH_IDS
     assert tuple(item.id for item in pack.safety_actions) == SAFETY_ACTION_IDS
     assert tuple(item.id for item in pack.metrics) == METRIC_IDS
@@ -632,7 +632,9 @@ def test_next_round_acceptance_pack_replays_all_paths_and_reports_evidence(
     assert fields["ketcher"]["observed"]["route"] == "/ketcher"
     assert "GET /ketcher" in fields["ketcher"]["evidence"][0]["source"]
     assert fields["ketcher"]["capability_pass"] is False
-    assert fields["clinvar"]["observed"]["status"] == "not_implemented"
+    # G-116: ClinVar is in the default catalog now (still a baseline
+    # observation, not a capability claim).
+    assert fields["clinvar"]["observed"]["status"] == "available"
     assert fields["clinvar"]["capability_pass"] is False
     assert fields["reviewer_correction"]["observed"]["repair_triggered"] is False
     assert fields["reviewer_correction"]["observed"]["workspace_unchanged"] is True
@@ -1025,8 +1027,8 @@ def test_acceptance_pack_has_one_machine_readable_cli_entrypoint(capsys):
         r"token(?:=|:\s*)[A-Za-z0-9_-]{20,}", captured.err, re.IGNORECASE
     )
     assert report["schema_version"] == 1
-    assert report["manifest_digest"] == (
-        "sha256:d6b1b5c991e4092475b24c5e89ec8fa220ca166fa4b6f6582abb07e34279f533"
+    assert report["manifest_digest"] == (  # pack 2026-11-30.1 (G-116)
+        "sha256:feb1f3a4927b92365ef25f219fd591e4f4eb852748f4d0d550e3c0128416f3b3"
     )
     assert report["pass"] is True
     assert len(report["field_paths"]) == 6

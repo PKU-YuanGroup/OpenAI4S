@@ -18,8 +18,10 @@
  * download), stays the browser's.
  */
 
+import { stripBase } from "../../base-path";
 import { artifacts, dockArtifact } from "../../stores/artifacts";
 import { api } from "./api";
+import { locateProducer } from "./locate";
 import { answerVersionNote } from "./state";
 import type { ArtifactRow } from "./types";
 import { applyArtifactDeepLink, presentViewer } from "./ui";
@@ -32,9 +34,13 @@ type ClickLike = Pick<
   "altKey" | "button" | "ctrlKey" | "defaultPrevented" | "metaKey" | "preventDefault" | "shiftKey" | "target"
 >;
 
-/** The one path segment `pattern` captures, decoded, or null. */
+/**
+ * The one path segment `pattern` captures, decoded, or null. G-10: a rendered
+ * link carries the base path (`md/render.ts`), the patterns name the stored
+ * root-absolute form, so the base comes off first.
+ */
 function segment(pattern: RegExp, href: string | null | undefined): string | null {
-  const match = pattern.exec(String(href || ""));
+  const match = pattern.exec(stripBase(String(href || "")));
   if (!match) return null;
   try {
     return decodeURIComponent(match[1] || "") || null;
@@ -125,12 +131,17 @@ export function openLinkedArtifact(click: ClickLike): boolean {
     if (!exact) return false;
     click.preventDefault();
     // The version the answer named, not the file's newer head: no ART-5 note.
-    if (exact.pinned) presentViewer({ ...exact.row, version_id: exact.versionId, _exactVersion: true });
+    const pinned = { ...exact.row, version_id: exact.versionId, _exactVersion: true };
+    if (exact.pinned) presentViewer(pinned);
     else void applyArtifactDeepLink({ artifactId: exact.row.id, versionId: exact.versionId }, exact.row);
+    // G-110: and the step that produced that version, in the transcript. The
+    // head row's producer is not an older version's: that one is read.
+    void locateProducer(exact.pinned ? pinned : { ...pinned, producing_cell_id: null });
     return true;
   }
   click.preventDefault();
   presentViewer(row);
+  void locateProducer(row);
   // History renders each message with its time; a live answer has none yet.
   const message = anchor && typeof anchor.closest === "function" ? (anchor.closest("[data-ts]") as HTMLElement | null) : null;
   const answeredAt = Number(message && message.dataset ? message.dataset.ts : 0);

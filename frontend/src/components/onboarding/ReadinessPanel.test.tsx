@@ -38,7 +38,8 @@ vi.mock("../../features/customize/host", async (importOriginal) => ({
 import { copyFailedText } from "../../features/chrome/clipboard";
 import type { StandardReadiness } from "../../features/customize/environment";
 import type { OnboardingStatus } from "../../features/onboarding/status";
-import { CopyCommand, EnvironmentCard, ReadinessPanel } from "./ReadinessPanel";
+import { CopyCommand, EnvironmentCard, ReadinessPanel, environmentsToBuild } from "./ReadinessPanel";
+import { ProvisionPanel } from "./ProvisionPanel";
 
 type Node = { type?: unknown; props?: Record<string, unknown> & { children?: unknown } };
 
@@ -343,5 +344,69 @@ describe("network card", () => {
     const card = networkCard(status);
     expect(card).toContain("onboarding.readiness.appNetworkOn");
     expect(card).toContain("onboarding.readiness.egressOn");
+  });
+});
+
+// G-16: the card that said "Environments not created yet" now offers to
+// build them, for the environments that have a gap, as a repair when they
+// exist but lack packages, and not to a team member.
+describe("one-click environment build", () => {
+  function panelOf(readiness: StandardReadiness, props: Record<string, unknown> = {}) {
+    const card = EnvironmentCard({ readiness, ...props }) as Node;
+    return find(card, (node) => node.type === ProvisionPanel)!;
+  }
+  const missing = {
+    enabled: true,
+    ready: false,
+    state: "needs_setup",
+    missing_environments: ["r"],
+    missing_packages: {},
+    remediation: null,
+  } as unknown as StandardReadiness;
+
+  it("offers to build only what is missing", () => {
+    const panel = panelOf(missing);
+    expect(panel).not.toBeNull();
+    expect(panel.props!.environments).toEqual(["r"]);
+    expect(panel.props!.repair).toBe(false);
+    expect(panel.props!.offerStart).toBe(true);
+    expect(panel.props!.canBuild).toBe(true);
+    expect(
+      environmentsToBuild({ ...missing, missing_environments: [] } as StandardReadiness),
+    ).toEqual(["python", "r"]);
+  });
+
+  it("rebuilds an environment that lacks packages, and stays quiet when ready", () => {
+    const repair = panelOf({
+      ...missing,
+      state: "needs_repair",
+      missing_environments: [],
+      missing_packages: { python: ["plotly"] },
+    } as unknown as StandardReadiness);
+    expect(repair.props!.environments).toEqual(["python"]);
+    expect(repair.props!.repair).toBe(true);
+    const ready = panelOf({
+      ...missing,
+      ready: true,
+      state: "ready",
+      missing_environments: [],
+    } as unknown as StandardReadiness);
+    expect(ready.props!.offerStart).toBe(false);
+  });
+
+  it("passes the host's permission and refresh through", () => {
+    const onBuilt = vi.fn();
+    const panel = panelOf(missing, { canBuild: false, onBuilt });
+    expect(panel.props!.canBuild).toBe(false);
+    (panel.props!.onFinished as () => void)();
+    expect(onBuilt).toHaveBeenCalledTimes(1);
+  });
+
+  it("first-run setup lets the wizard's reader build and re-reads afterwards", () => {
+    const onRefresh = vi.fn();
+    const panel = ReadinessPanel({ status: ONBOARDING, onRefresh }) as Node;
+    const card = find(panel, (node) => node.type === EnvironmentCard)!;
+    expect(card.props!.canBuild).toBe(ONBOARDING.can_configure);
+    expect(card.props!.onBuilt).toBe(onRefresh);
   });
 });
