@@ -17,6 +17,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     llm_deadline_exceeded: "The model call reached its total time limit. Completed work is preserved. Continue with a narrower next step.",
     llm_response_too_large: "The model response exceeded its size limit. Completed work is preserved. Continue with smaller output or tool arguments.",
     no_progress: "Stopped repeating actions. Continue with the recorded results and ask the model to choose a different approach.",
+    kernel_execution_failed: "The kernel process kept exiting while cells ran. Recorded results are kept. Continue in a fresh kernel without redoing finished steps.",
     llm_no_credential: "No API key is configured for the model. Add one in Settings → Models, then send again.",
     llm_auth_rejected: "The model provider rejected the API key. Check it in Settings → Models.",
     llm_quota_exhausted: "The model account is out of quota. Top up with the provider, or pick another model in Settings → Models.",
@@ -43,6 +44,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     llm_deadline_exceeded: "模型调用已达到总时限。已完成的工作已保留，可缩小范围后继续。",
     llm_response_too_large: "模型响应超过大小限制。已完成的工作已保留，可缩小输出或工具参数后继续。",
     no_progress: "已停止重复动作。继续时将携带已有结果，并要求模型换一种方法。",
+    kernel_execution_failed: "运行单元时内核进程反复退出。已记录的结果都已保留，可在新的内核里继续，已完成的步骤不会重做。",
     llm_no_credential: "还没有配置模型的 API Key。请在 设置 → 模型 填写后再发送。",
     llm_auth_rejected: "模型服务拒绝了这个 API Key。请在 设置 → 模型 检查。",
     llm_quota_exhausted: "模型账户的额度已用完。请到服务商处充值，或在 设置 → 模型 换一个模型。",
@@ -89,12 +91,14 @@ export function canContinueFailure(code: unknown): boolean {
   // The two local-limit codes sit here for the same reason as the upstream
   // ones: the turn stopped part-way with its completed work recorded, and
   // `recovery_message` emits the matching "do not replay" note for them.
+  // H-2: so does a turn that kernel deaths ended; its Cells' results stand.
   return [
     "llm_stream_timeout",
     "llm_stream_interrupted",
     "llm_deadline_exceeded",
     "llm_response_too_large",
     "no_progress",
+    "kernel_execution_failed",
   ].includes(String(code || ""));
 }
 

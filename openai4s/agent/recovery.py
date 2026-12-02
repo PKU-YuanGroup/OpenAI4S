@@ -79,6 +79,19 @@ def recovery_message(
             "Do not replay completed actions, resubmit jobs, or recreate existing "
             "artifacts merely because the previous reply was cut off."
         )
+    elif reason == "kernel_execution_failed":
+        # H-2: the kernel process died several Cells in a row. Unlike a cut-off
+        # reply, the Cells did run: what they recorded stands, but the kernel's
+        # state did not survive, and repeating the crashing step crashes again.
+        detail = (
+            "The previous turn stopped because the kernel process exited "
+            "repeatedly while cells ran (a SIGKILL usually means it ran out of "
+            "memory). Variables and imports from before are gone; files in the "
+            "workspace and the recorded cell results remain in this history. "
+            "On continuation, inspect those results, re-run only the imports and "
+            "loading the next step needs, and do the step that crashed in smaller "
+            "pieces. Do not redo finished steps or recreate existing artifacts."
+        )
     else:
         return None
     return {"role": "system", "content": "[Stopped turn recovery]\n" + detail}
