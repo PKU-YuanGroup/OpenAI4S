@@ -1,0 +1,323 @@
+"""R1-REV-9..14: the fact that decides a step survives the Reviewer's copy of it.
+
+A real-model Reviewer raised high-severity false alarms because the decisive
+fact existed and the copy of the evidence it was handed did not carry it
+(R1-RUN-5, R2-6). The Reviewer reads each recorded step through
+``_bounded_packet``: its ``input`` to 800 characters, its ``summary`` to 400
+and its stored ``output`` to 1,600, as JSON. Each case builds a realistic,
+large result for one kind of step, records it the way the dispatcher does
+(``step_view`` for the begin; ``_step_end_view`` plus ``summary_parts`` and
+the end status for the end), bounds it the way a review does, and checks that
+what a reader needs to judge that step is still there: that it failed and
+why, that it returned nothing, that it was cut and at what size, how many
+rows or files, which file or URL. A fact the step's own input already lists
+(a DOI asked for, an option offered) is looked for in the summary and output
+only, since the input says what was asked, not what came back.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from openai4s.host_dispatch import (
+    _declared_failure_reason,
+    _delegate_step_projection,
+    _step_end_view,
+    step_view,
+)
+from openai4s.review import _bounded_packet
+
+LONG_TITLE = (
+    "Single-cell transcriptomic atlas of the developing human cortex reveals "
+    "lineage-specific regulatory programs across gestational weeks 8 to 26 "
+) * 2
+PARAGRAPH = (
+    "Cells were dissociated, captured on the 10x Chromium platform and sequenced "
+    "to a median depth of 42,000 reads per cell; doublets were removed with "
+    "scrublet and clusters were annotated against reference markers. "
+)
+EVERYWHERE = ("title", "status", "summary", "input", "output")
+RETURNED = ("status", "summary", "output")
+
+
+def _reviewed(method: str, args: dict, result, *, ok: bool = True) -> dict[str, str]:
+    """The step as the Reviewer reads it: each field as bounded text."""
+
+    kind, title, step_input = step_view(method, [args])
+    output, summary, parts = _step_end_view(method, kind, result, ok)
+    output = {**output, "summary_parts": parts}
+    if kind == "delegate":
+        status = _delegate_step_projection(result, ok)[2]
+    else:
+        status = "done" if ok and _declared_failure_reason(result) is None else "error"
+    packet = json.loads(
+        _bounded_packet(
+            {
+                "user_request": "Analyse the cortex atlas.",
+                "final_answer": "Done.",
+                "tool_evidence": [
+                    {
+                        "kind": kind,
+                        "title": title,
+                        "status": status,
+                        "summary": summary,
+                        "input": step_input,
+                        "output": output,
+                    }
+                ],
+            }
+        )
+    )
+    (step,) = packet["tool_evidence"]
+    # The packet's own cut marker is not a fact about the step.
+    return {key: str(step[key]).replace("[truncated]", "") for key in EVERYWHERE}
+
+
+def _missing(step: dict[str, str], *facts: str, where=EVERYWHERE) -> list[str]:
+    """The facts not in ``where`` (digits compared without separators)."""
+
+    text = " ".join(step[key] for key in where)
+    plain = re.sub(r"(?<=\d)[,  ](?=\d{3})", "", text).lower()
+    return [fact for fact in facts if fact.lower() not in plain]
+
+
+# --- controls: kinds whose decisive fact already survived -------------------
+def test_fetch_a_download_names_its_size_and_url():
+    url = "https://datasets.cellxgene.cziscience.com/7c1a2f0e.h5ad"
+    result = {
+        "url": url,
+        "path": "data/cortex.h5ad",
+        "bytes": 734_003_200,
+        "content_type": "application/octet-stream",
+        "sha256": "a" * 64,
+    }
+    step = _reviewed("web_download", {"url": url, "path": "data/cortex.h5ad"}, result)
+    assert not _missing(step, url, "734003200")
+
+
+def test_search_that_found_nothing_says_so():
+    step = _reviewed(
+        "web_search",
+        {"query": "SCN9A gain of function cortex"},
+        {"results": [], "source": "you.com"},
+    )
+    assert not _missing(step, "0 results", where=RETURNED)
+
+
+def test_search_with_many_results_says_how_many():
+    results = [
+        {"title": LONG_TITLE, "url": f"https://example.org/p/{i}", "snippet": PARAGRAPH}
+        for i in range(10)
+    ]
+    step = _reviewed(
+        "web_search", {"query": "cortex atlas"}, {"results": results, "source": "you"}
+    )
+    assert not _missing(step, "10 results", where=RETURNED)
+
+
+def test_read_a_long_table_says_which_lines_of_how_many():
+    header = "cell_id,cluster,n_genes,n_counts,percent_mito,sample,age_gw\n"
+    content = header + "".join(
+        f"AAACCTG{i:07d},c{i % 31},{2000 + i},{9000 + i},2.{i % 9},s{i % 12},"
+        f"{8 + i % 18}\n"
+        for i in range(1999)
+    )
+    result = {
+        "path": "results/cells.csv",
+        "total_lines": 120_001,
+        "offset": 0,
+        "content": content.rstrip("\n"),
+        "truncated": True,
+    }
+    step = _reviewed("read_file", {"path": "results/cells.csv"}, result)
+    assert not _missing(step, "results/cells.csv", "lines 1–2000 of 120001")
+
+
+def test_write_names_the_file_and_its_size():
+    result = {"path": "report/summary.md", "bytes": 48_213}
+    step = _reviewed(
+        "write_file", {"path": "report/summary.md", "content": PARAGRAPH * 300}, result
+    )
+    assert not _missing(step, "report/summary.md", "48213")
+
+
+def test_a_loaded_skill_is_named_and_a_failed_load_says_why():
+    result = {
+        "name": "single-cell-rna-analysis",
+        "description": PARAGRAPH,
+        "content": PARAGRAPH * 200,
+    }
+    step = _reviewed("load_skill", {"name": "single-cell-rna-analysis"}, result)
+    assert not _missing(step, "single-cell-rna-analysis", "loaded")
+    step = _reviewed(
+        "load_skill",
+        {"name": "cortex-atlas"},
+        {"error": "no such skill: cortex-atlas"},
+        ok=False,
+    )
+    assert not _missing(step, "error", "no such skill: cortex-atlas", where=RETURNED)
+
+
+def test_a_plan_says_how_many_steps():
+    todos = [
+        {"content": f"Step {i}: " + PARAGRAPH, "status": "pending"} for i in range(20)
+    ]
+    step = _reviewed("todo_write", {"todos": todos}, {"todos": todos})
+    assert not _missing(step, "20 steps", where=RETURNED)
+
+
+def test_a_saved_artifact_is_named_and_a_failed_save_says_why():
+    saved = _reviewed(
+        "save_artifact",
+        {"filename": "figures/umap.png"},
+        {"filename": "figures/umap.png", "version_id": "v-0a1b2c3d"},
+    )
+    assert not _missing(saved, "figures/umap.png", "v-0a1b2c3d", "saved")
+    failed = _reviewed(
+        "save_artifact",
+        {"filename": "figures/umap.png"},
+        {"error": "no such file: figures/umap.png"},
+        ok=False,
+    )
+    assert not _missing(failed, "error", "no such file: figures/umap.png")
+
+
+def test_an_environment_listing_and_a_failed_install_keep_their_facts():
+    envs = [
+        {
+            "name": f"env-{i}",
+            "path": f"/opt/conda/envs/env-{i}",
+            "python": "3.11",
+            "packages": [f"package-{j}" for j in range(120)],
+        }
+        for i in range(4)
+    ]
+    listed = _reviewed(
+        "env_list",
+        {},
+        {"environments": envs, "missing": ["scanpy", "scvi-tools", "anndata"]},
+    )
+    assert not _missing(listed, "4 envs", "3 missing", where=RETURNED)
+    failed = _reviewed(
+        "env_setup",
+        {"packages": ["scvi-tools"]},
+        {
+            "ok": False,
+            "failed": ["scvi-tools"],
+            "log_tail": "ERROR: No matching distribution found for scvi-tools",
+        },
+    )
+    assert not _missing(failed, "error", "scvi-tools", where=RETURNED)
+
+
+# --- R1-REV-9: fetch ---------------------------------------------------------
+PMC = "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC9876543/"
+
+
+def test_fetch_a_cut_page_says_where_it_was_cut():
+    result = {
+        "url": PMC,
+        "content_type": "text/html; charset=utf-8",
+        "truncated": True,
+        "content": "# " + LONG_TITLE + "\n\n" + PARAGRAPH * 200,
+        "total_chars": 154_321,
+        "next_offset": 20_000,
+        "note": (
+            "truncated at 20000 of 154321 chars; call web_fetch again with "
+            "offset=20000 for the rest"
+        ),
+        "raw_sha256": "f" * 64,
+        "raw_bytes": 412_000,
+    }
+    step = _reviewed("web_fetch", {"url": PMC}, result)
+    assert not _missing(step, PMC)
+    assert not _missing(step, "truncated at 20000 of 154321", where=RETURNED)
+
+
+def _paper(index: int, level: str) -> dict:
+    row = {
+        "doi": f"10.1038/s41586-023-{index:05d}-x",
+        "title": LONG_TITLE,
+        "year": "2023",
+        "journal": "Nature",
+        "open_access": level != "none",
+        "text_level": level,
+    }
+    if level == "full_text":
+        row.update(
+            source="europepmc",
+            chars=96_000 + index,
+            sections=["Introduction", "Results", "Methods", "Discussion"] * 3,
+        )
+    elif level == "abstract":
+        row.update(source="europepmc", chars=1_900, abstract=PARAGRAPH * 4)
+    else:
+        row["tried"] = [
+            f"europepmc PMC{index}: HTTP 404",
+            "not in Europe PMC (no open-access copy found)",
+        ]
+    return row
+
+
+def test_fetch_a_batch_of_full_texts_says_what_each_reached():
+    from openai4s.host import fulltext
+
+    rows = (
+        [_paper(i, "full_text") for i in range(12)]
+        + [_paper(i, "abstract") for i in range(12, 16)]
+        + [_paper(i, "none") for i in range(16, 20)]
+    )
+    rows[3].update(truncated=True, total_chars=180_000, returned_chars=20_000)
+    result = fulltext.summarize(rows, [])
+    step = _reviewed("web_fetch_many", {"dois": [r["doi"] for r in rows]}, result)
+    # How many documents, how far each got, which were cut and which got none:
+    # from what came back, not from the DOIs the call asked for.
+    assert not _missing(
+        step,
+        "20 documents",
+        "12 full text",
+        "4 abstract only",
+        "4 with no text",
+        "1 cut",
+        rows[16]["doi"],
+        rows[19]["doi"],
+        where=RETURNED,
+    )
+    assert "0 chars" not in step["summary"]
+
+
+def test_fetch_an_imported_dataset_names_the_file_its_size_and_the_check():
+    args = {
+        "record_id": "zenodo:7654321",
+        "file_key": "counts_matrix.h5",
+        "path": "data/counts_matrix.h5",
+        "expected_size": 52_428_800,
+        "expected_checksum": "md5:" + "b" * 32,
+        "max_bytes": 104_857_600,
+    }
+    result = {
+        "url": "https://zenodo.org/api/records/7654321/files/counts_matrix.h5/content",
+        "path": "data/counts_matrix.h5",
+        "bytes": 52_428_800,
+        "content_type": "application/x-hdf5",
+        "sha256": "c" * 64,
+        "source": {
+            "dataset": {
+                "title": LONG_TITLE,
+                "description": PARAGRAPH * 10,
+                "file_verification": "size_and_source_checksum_verified",
+                "local_sha256": "c" * 64,
+                "downloaded_bytes": 52_428_800,
+            }
+        },
+    }
+    step = _reviewed("science_import_dataset", args, result)
+    assert not _missing(
+        step,
+        "data/counts_matrix.h5",
+        "52428800",
+        "size_and_source_checksum_verified",
+        where=RETURNED,
+    )
+    assert "0 chars" not in step["summary"]

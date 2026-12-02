@@ -1,0 +1,101 @@
+"""What a recorded step says first, so a bounded copy of it still says it.
+
+The Reviewer reads each step of a turn through ``review._bounded_packet``,
+which keeps the first 1,600 characters of the step's stored output as JSON.
+A real-model Reviewer raised false alarms because the fact that decided a
+step (a cut, a count, which item failed) sat after a long list, or was never
+stored at all (R1-RUN-5, R2-6). The projections here put that fact first, in
+the stored output itself, rather than raising the Reviewer's budgets: the
+step card, the reopened Timeline and the Reviewer then read the same thing.
+
+Stdlib only; ``host_dispatch._step_end_view`` calls these per step kind.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+#: How many items a note names before it says "and N more".
+NAMED = 8
+
+
+def _count(n: int, unit: str) -> dict[str, Any]:
+    """One structured summary part (``host_dispatch._count_part``'s shape)."""
+    return {"key": "count", "unit": unit, "n": int(n)}
+
+
+def _named(items: list[str]) -> str:
+    shown = ", ".join(items[:NAMED])
+    return shown + (f" and {len(items) - NAMED} more" if len(items) > NAMED else "")
+
+
+def fetch_many_view(result: Mapping[str, Any]) -> tuple[dict, str, list[dict]]:
+    """R1-REV-9: a ``web_fetch_many`` batch: how far each document got.
+
+    The batch returns rows, not a page, so the generic fetch projection
+    stored ``{"content": "", "url": null}`` and "0 chars" for twenty papers.
+    """
+    rows = [row for row in result.get("results") or [] if isinstance(row, Mapping)]
+    levels = {
+        level: sum(1 for row in rows if row.get("text_level") == level)
+        for level in ("full_text", "abstract", "page", "none")
+    }
+    cut = sum(1 for row in rows if row.get("truncated"))
+    note = (
+        f"{len(rows)} documents: {levels['full_text']} full text, "
+        f"{levels['abstract']} abstract only, {levels['page']} web pages, "
+        f"{levels['none']} with no text" + (f"; {cut} cut" if cut else "")
+    )
+    nothing = [
+        str(row.get("doi") or row.get("url") or "?")
+        for row in rows
+        if row.get("text_level") == "none"
+    ]
+    if nothing:
+        note += "; no text: " + _named(nothing)
+    documents = []
+    for row in rows[:40]:
+        item: dict[str, Any] = {
+            "document": row.get("doi") or row.get("url"),
+            "text_level": row.get("text_level"),
+        }
+        for key in ("chars", "truncated", "total_chars", "returned_chars"):
+            if row.get(key) not in (None, False, ""):
+                item[key] = row[key]
+        reason = row.get("error") or "; ".join(str(t) for t in row.get("tried") or [])
+        if reason:
+            item["why"] = str(reason)[:200]
+        item["title"] = str(row.get("title") or "")[:120]
+        documents.append(item)
+    summary = f"{len(rows)} result" + ("" if len(rows) == 1 else "s")
+    return (
+        {"note": note, "documents": documents},
+        summary,
+        [_count(len(rows), "result")],
+    )
+
+
+def dataset_import_view(result: Mapping[str, Any]) -> tuple[dict, str, list[dict]]:
+    """R1-REV-9: a ``science_import_dataset`` file: which, how large, checked how.
+
+    It returns no text either, and was stored as "0 chars".
+    """
+    source = result.get("source") if isinstance(result.get("source"), Mapping) else {}
+    dataset = (
+        source.get("dataset") if isinstance(source.get("dataset"), Mapping) else {}
+    )
+    size = int(result.get("bytes") or 0)
+    return (
+        {
+            "path": result.get("path"),
+            "bytes": result.get("bytes"),
+            "file_verification": dataset.get("file_verification"),
+            "sha256": result.get("sha256"),
+            "url": result.get("url"),
+        },
+        f"{size:,} bytes",
+        [_count(size, "byte")],
+    )
+
+
+__all__ = ["NAMED", "dataset_import_view", "fetch_many_view"]

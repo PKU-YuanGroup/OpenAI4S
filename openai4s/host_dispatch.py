@@ -1276,10 +1276,18 @@ def _step_end_view(
             f"{size:,} bytes",
             [_count_part(size, "byte")],
         )
+    if method in ("web_fetch_many", "science_import_dataset"):
+        # R1-REV-9: neither returns a page; each read "0 chars" here.
+        from openai4s.host import step_evidence
+
+        if method == "web_fetch_many":
+            return step_evidence.fetch_many_view(r)
+        return step_evidence.dataset_import_view(r)
     if kind == "fetch":
         text = r.get("content") or r.get("text") or r.get("markdown") or ""
         return (
-            {"content": text[:8000], "url": r.get("url")},
+            # R1-REV-9: where a cut page was cut, first (R2-6's rule).
+            {"note": r.get("note"), "url": r.get("url"), "content": text[:8000]},
             f"{len(text):,} chars",
             [_count_part(len(text), "char")],
         )
