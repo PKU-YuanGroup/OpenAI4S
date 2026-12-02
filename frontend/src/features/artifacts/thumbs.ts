@@ -1,5 +1,6 @@
 import { delimiterFor, parseDelimited, parseTable, tableShape } from "../csv/csv";
-import { columnType, tableSummary, type ColumnType } from "../messages/answerFiles";
+import { columnType, excerpt, tableSummary, type ColumnType } from "../messages/answerFiles";
+import { renderMd } from "../md/render";
 import { historyT } from "../messages/copy";
 import { _thumbCache } from "../../stores/artifacts";
 import { artifactCacheKey, artUrl } from "./cache";
@@ -34,7 +35,7 @@ export const THUMB_CACHE_LIMIT = 64;
  */
 export { THUMB_READ_CONCURRENCY, THUMB_READ_MAX_BYTES };
 
-type ThumbKind = "text" | "data" | "mol" | "image";
+type ThumbKind = "text" | "data" | "mol" | "image" | "md" | "html";
 
 /**
  * One in-flight or queued tile read. Every tile DOM element showing the same
@@ -432,6 +433,98 @@ function fillTextPreview(d: HTMLElement, a: ArtifactRow): void {
     });
 }
 
+/** H-91: what a Markdown card renders: its opening lines, links and pictures left out. */
+export function markdownExcerpt(text: string): string {
+  return excerpt(text, 24, 1200)
+    // A picture would be a read per card (and its link points at the file's
+    // own folder); its alt text stands in for it.
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<img\b[^>]*>/gi, "");
+}
+
+const HTML_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", plusmn: "\u00b1", times: "\u00d7",
+  middot: "\u00b7", hellip: "\u2026", mdash: "\u2014", ndash: "\u2013", deg: "\u00b0", micro: "\u00b5",
+  copy: "\u00a9", reg: "\u00ae", laquo: "\u00ab", raquo: "\u00bb", lsquo: "\u2018", rsquo: "\u2019",
+  ldquo: "\u201c", rdquo: "\u201d", le: "\u2264", ge: "\u2265", alpha: "\u03b1", beta: "\u03b2",
+};
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
+    if (code[0] === "#") {
+      const n = code[1] === "x" || code[1] === "X" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+      return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole;
+    }
+    return HTML_ENTITIES[code.toLowerCase()] ?? whole;
+  });
+}
+
+function oneLine(text: string): string {
+  return decodeEntities(text.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+/**
+ * H-91: an HTML document's title and the opening of its visible text, read
+ * from its source without running or loading anything in it (no parser, no
+ * frame): scripts, styles, comments and the head are dropped, every tag is
+ * stripped, entities decoded. The title falls back to the first heading.
+ */
+export function htmlSummary(source: string): { title: string; text: string } {
+  const src = String(source || "");
+  const titleTag = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(src);
+  const heading = /<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]\s*>/i.exec(src);
+  const title = oneLine((titleTag && titleTag[1]) || (heading && heading[1]) || "").slice(0, 160);
+  const body = src
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+    .replace(/<(script|style|noscript|template|svg|head)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, " ")
+    .replace(/<\/?(?:p|div|h[1-6]|li|tr|br|section|article|header|footer|table|ul|ol|pre|blockquote)\b[^>]*>/gi, "\n")
+    .replace(/<[^>]*>/g, " ");
+  let text = decodeEntities(body)
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
+  // The page's own heading usually repeats its title.
+  if (title && text.startsWith(title)) text = text.slice(title.length).replace(/^\s+/, "");
+  return { title, text: text.slice(0, 600) };
+}
+
+function fillMarkdownPreview(d: HTMLElement, a: ArtifactRow): void {
+  thumbRead("md", a, (read) => (looksBinary(read.text) ? null : markdownExcerpt(read.text)), d)
+    .then((source) => {
+      if (d.isConnected === false) return;
+      if (source === null || !source.trim()) return thumbFallback(d, "file-text");
+      d.className = "md-thumb";
+      d.innerHTML = renderMd(source);
+      // A picture of the report: nothing in it takes a click or focus.
+      if (typeof d.querySelectorAll === "function") {
+        for (const link of Array.from(d.querySelectorAll("a"))) link.removeAttribute("href");
+      }
+    })
+    .catch((error: unknown) => {
+      if (d.isConnected === false || isArtifactReadAborted(error)) return;
+      thumbFallback(d, "file-text");
+      d.title = readFailureText(error);
+    });
+}
+
+function fillHtmlPreview(d: HTMLElement, a: ArtifactRow): void {
+  thumbRead("html", a, (read) => (looksBinary(read.text) ? null : htmlSummary(read.text)), d)
+    .then((summary) => {
+      if (d.isConnected === false) return;
+      if (!summary || (!summary.title && !summary.text)) return thumbFallback(d, "file-text");
+      d.className = "html-thumb";
+      d.innerHTML = "";
+      if (summary.title) d.appendChild(el("div", "html-thumb-title", summary.title));
+      if (summary.text) d.appendChild(el("div", "html-thumb-text", summary.text));
+    })
+    .catch((error: unknown) => {
+      if (d.isConnected === false || isArtifactReadAborted(error)) return;
+      thumbFallback(d, "file-text");
+      d.title = readFailureText(error);
+    });
+}
+
 function fillMolPreview(d: HTMLElement, a: ArtifactRow): void {
   thumbRead(
     "mol",
@@ -625,6 +718,16 @@ export function tileThumb(a: ArtifactRow): HTMLElement {
     d.appendChild(el("div", "rc", "…"));
     t.appendChild(d);
     fillDataPreview(d, a);
+  } else if (/\.(md|markdown)$/i.test(nm) || ct.startsWith("text/markdown")) {
+    // H-91: rendered, not its source.
+    const d = el("div", "md-thumb");
+    t.appendChild(d);
+    fillMarkdownPreview(d, a);
+  } else if (/\.html?$/i.test(nm) || ct.startsWith("text/html")) {
+    // H-91: the page's title and text, not "<!doctype html>…".
+    const d = el("div", "html-thumb");
+    t.appendChild(d);
+    fillHtmlPreview(d, a);
   } else if (TEXT_EXT.test(nm) || ct.startsWith("text/")) {
     const d = el("div", "txt");
     t.appendChild(d);
