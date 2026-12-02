@@ -940,7 +940,7 @@
           "type": "integer"
         },
         "query": {
-          "description": "Words to look for; every word must match.",
+          "description": "A few topic words, English or Chinese; entries matching more of them, and rarer ones, come first.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string"

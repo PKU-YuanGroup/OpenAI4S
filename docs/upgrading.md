@@ -22,7 +22,7 @@ tested on one upgrade path before it is published; "How a release tests the
 upgrade" at the end of this page says which data and which channel that covers
 and how to roll back.
 
-## Upgrading to the release after 1.0.2 (schema 45 → 50)
+## Upgrading to the release after 1.0.2 (schema 45 → 51)
 
 Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
 whole data directory while nothing is running, including any
@@ -35,8 +35,8 @@ cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2
 Where the data directory is, and what to back up for a container, is the same
 as in "Upgrading to 1.0.1" below.
 
-The first command that opens the database migrates it from schema 45 to 50.
-Each of the five migrations adds tables, columns or an index and records
+The first command that opens the database migrates it from schema 45 to 51.
+Each of the six migrations adds tables, columns or an index and records
 itself in `schema_migrations`. New tables start empty, nothing is backfilled,
 and no row that 1.0.2 stored is rewritten or removed:
 
@@ -47,11 +47,12 @@ and no row that 1.0.2 stored is rewritten or removed:
 | 48 | `session_seen_marks`: when each person last opened each session, and a nullable `frames.ended_at`. A session whose turn ended before the upgrade has no `ended_at`, so it is never listed as unread |
 | 49 | `usage_purpose`: `llm_usage_calls` and `llm_turn_purposes`, which record what each metered model call was for. An agent call made before the upgrade reads as `unattributed` |
 | 50 | `execution_log_egress_blocked`: a nullable `execution_log.egress_blocked`, how many of a Cell's requests the network policy refused. A Cell recorded before the upgrade keeps NULL |
+| 51 | `memory_replaces`: a nullable `memories.replaces`, the memory a proposed correction would take the place of. Only a proposal that automatic capture makes from a correction carries it; every memory stored before the upgrade keeps NULL |
 
 As in every upgrade, the migration first copies the database to a file named
 for the schema it is leaving (`openai4s.db.v45.bak` for a 1.0.2 database) and
 deletes that copy once it succeeds, so it is not a way back. Downgrade is
-unsupported: 1.0.2 refuses a schema 50 database with `future_schema` before it
+unsupported: 1.0.2 refuses a schema 51 database with `future_schema` before it
 writes anything. To go back to 1.0.2, stop the new daemon, move the upgraded
 directory aside (keep it: it is the only copy of anything created after the
 upgrade) and restore the copy you made:
