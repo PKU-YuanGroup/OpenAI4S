@@ -113,6 +113,12 @@ const COPY: CopyTable = {
     "onboarding.env.building": "正在构建 {0} 环境…",
     "onboarding.env.buildStarting": "正在开始构建…",
     "onboarding.env.buildDone": "已构建好：{0}。新会话会在这些环境里运行。",
+    // H-53: an opt-in environment is not where new sessions run.
+    "onboarding.env.buildDoneOptional": "已构建好：{0}。在 Notebook 的环境选择器里选中它，会话就在其中运行。",
+    "onboarding.env.dl.title": "深度学习（可选）",
+    "onboarding.env.dl.what":
+      "一个单独的环境，包含 CPU 版 PyTorch、xgboost、lightgbm、pysam 和 PyMuPDF。点「加装」之前不会下载任何东西；它需要下载几 GB。构建好之后，在 Notebook 的环境选择器里选中「deep-learning」即可使用。",
+    "onboarding.env.dl.add": "加装深度学习环境",
     "onboarding.env.buildFailed": "构建失败：{0}",
     "onboarding.env.buildInterrupted": "OpenAI4S 停止时构建被中断了，没完成的环境保持原样。再次开始即可继续。",
     "onboarding.env.buildNoTool": "没有找到 conda、mamba 或 micromamba，无法构建。",
@@ -258,6 +264,13 @@ const COPY: CopyTable = {
     "onboarding.env.building": "Building the {0} environment…",
     "onboarding.env.buildStarting": "Starting the build…",
     "onboarding.env.buildDone": "Built: {0}. New sessions run in these environments.",
+    // H-53: an opt-in environment is not where new sessions run.
+    "onboarding.env.buildDoneOptional":
+      "Built: {0}. Pick it in the Notebook's environment picker to run a session in it.",
+    "onboarding.env.dl.title": "Deep learning (optional)",
+    "onboarding.env.dl.what":
+      "A separate environment with CPU PyTorch, xgboost, lightgbm, pysam and PyMuPDF. Nothing downloads until you click Add; it downloads several gigabytes. Once built, pick “deep-learning” in the Notebook's environment picker to use it.",
+    "onboarding.env.dl.add": "Add deep learning",
     "onboarding.env.buildFailed": "The build failed: {0}",
     "onboarding.env.buildInterrupted":
       "The build stopped when OpenAI4S stopped; environments that had not finished are unchanged. Start it again to finish.",

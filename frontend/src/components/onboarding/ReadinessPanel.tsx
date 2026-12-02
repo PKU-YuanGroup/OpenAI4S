@@ -6,6 +6,7 @@ import { localClock } from "../../features/chrome/dom";
 import type { StandardReadiness } from "../../features/customize/environment";
 import { hint } from "../../features/customize/host";
 import { ot } from "../../features/onboarding/copy";
+import { OPTIONAL_ENVIRONMENTS } from "../../features/onboarding/provision";
 import type { OnboardingNetwork, OnboardingStatus } from "../../features/onboarding/status";
 import { ProvisionPanel } from "./ProvisionPanel";
 
@@ -150,6 +151,19 @@ export function EnvironmentCard({
         canBuild={canBuild}
         onFinished={onBuilt ? () => onBuilt() : undefined}
       />
+      {/* H-53: opt-in, once Python and R are ready; nothing downloads until Add. */}
+      {readiness.ready ? (
+        <div class="standard-readiness-gap" data-optional-environment="deep-learning">
+          <div class="standard-readiness-label">{ot("onboarding.env.dl.title")}</div>
+          <div class="standard-readiness-explicit">{ot("onboarding.env.dl.what")}</div>
+          <ProvisionPanel
+            environments={[...OPTIONAL_ENVIRONMENTS]}
+            label={ot("onboarding.env.dl.add")}
+            canBuild={canBuild}
+            compact
+          />
+        </div>
+      ) : null}
       {readiness.ready ? null : (
         // The terminal step stays as the alternative to the button above.
         // FR-3: one instruction wherever environments are missing -- the CLI

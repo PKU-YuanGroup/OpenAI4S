@@ -3043,11 +3043,16 @@ def cmd_jupyter_install(args) -> int:
 # default kernel env). Names must match the `name:` in each envs/<name>.yml.
 _DEFAULT_ENVS = ["python", "phylo", "r", "struct"]
 
+# H-53: specs nothing builds unless named (`--profile deep-learning`,
+# `--only deep-learning`, `env apply deep-learning`); not part of `full`.
+_OPTIONAL_ENVS = ["deep-learning"]
+
 # Named setup profiles. The standard profile is the broad, everyday Python/R
 # stack used by setup.sh; full preserves the historical four-env setup.
 _ENV_PROFILES = {
     "standard": ["python", "r"],
     "full": list(_DEFAULT_ENVS),
+    "deep-learning": list(_OPTIONAL_ENVS),
 }
 
 # Conda-family tools we know how to drive, fastest first.
@@ -3202,12 +3207,12 @@ def cmd_setup(args) -> int:
         return 1
 
     if args.only:
-        if args.only not in _DEFAULT_ENVS:
+        if args.only not in _DEFAULT_ENVS + _OPTIONAL_ENVS:
             print(
                 say(
                     "setup.unknown_env",
                     name=args.only,
-                    choices=", ".join(_DEFAULT_ENVS),
+                    choices=", ".join(_DEFAULT_ENVS + _OPTIONAL_ENVS),
                 ),
                 file=sys.stderr,
             )
@@ -3336,7 +3341,9 @@ def _unknown_env_names(names) -> str | None:
     unknown = [name for name in names if not _env_spec(name).is_file()]
     if not unknown:
         return None
-    known = [name for name in _DEFAULT_ENVS if _env_spec(name).is_file()]
+    known = [
+        name for name in _DEFAULT_ENVS + _OPTIONAL_ENVS if _env_spec(name).is_file()
+    ]
     return (
         f"error: no environment named {', '.join(repr(n) for n in unknown)}; "
         f"choose from: {', '.join(known)} (the specs in {_envs_dir()})"
@@ -4885,13 +4892,16 @@ def build_parser() -> argparse.ArgumentParser:
     setup_selection.add_argument(
         "--only",
         metavar="NAME",
-        choices=_DEFAULT_ENVS,
+        choices=_DEFAULT_ENVS + _OPTIONAL_ENVS,
         help="create just one env (%(choices)s)",
     )
     setup_selection.add_argument(
         "--profile",
         choices=tuple(_ENV_PROFILES),
-        help="environment profile: standard=python+r, full=all four",
+        help=(
+            "environment profile: standard=python+r, full=all four, "
+            "deep-learning=the opt-in CPU PyTorch env (built only when named)"
+        ),
     )
     pu.add_argument(
         "--dry-run",

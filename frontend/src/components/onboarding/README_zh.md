@@ -14,6 +14,7 @@ M-01 首次运行向导视图。四个决策步骤、skip，以及三态能力 b
 | [`onboarding.css`](onboarding.css) | 车道本地遮罩；≤900px 时触控目标 ≥40px。G-31：项目步骤里折叠的描述 / 项目指令区块。 |
 | [`ProvisionPanel.tsx`](ProvisionPanel.tsx) | G-16 / G-25：一键构建托管环境——珊瑚色按钮（失败后变为「重试」）、它做什么和装在哪里、每个环境的构建状态、失败命令的最后几行以及日志尾部。任务属于守护进程（`/environments/provision`），刷新页面后状态不变；团队成员看到的是「只有管理员可以构建」。出现在环境卡片里（首次设置和「设置 → 计算」），R 那一行只针对 `r`。 |
 | [`provision.css`](provision.css) | 环境卡片里「构建托管环境」区域的样式：日志和失败尾部会自动换行，不会把页面撑宽。 |
+| [`ReadinessPanel.h53.test.tsx`](ReadinessPanel.h53.test.tsx) | H-53：Python 和 R 就绪后，环境卡片提供「加装深度学习环境」，只构建 `deep-learning`；任务状态保留这个名字，成功提示说明要在 Notebook 里选中它；加装失败不会让 Python 和 R 那一栏提供重建。 |
 | [`ReadinessPanel.test.tsx`](ReadinessPanel.test.tsx) | 就绪卡片的复制在纯 http 下通过选区复制完成，没复制成功时如实提示；卡片头部带上宿主传入的操作按钮。 缺失的环境只列一次，不列其清单；缺少的软件包写明所属环境；联网卡片区分应用联网与内核联网，并说明域名限制是否开启；缺少环境时唯一给出的命令是 `openai4s setup`。 |
 | [`ReadinessPanel.tsx`](ReadinessPanel.tsx) | 来自 GET `/onboarding` 的 standard-profile + 网络姿态。`EnvironmentCard` / `CopyCommand` 与「设置 → 计算」共用；复制走 `copyText`。 尚未创建的环境只列一次并说明它是什么，不再把它的整份清单列成缺少的软件包；卡片说明这些环境是可选的、什么时候才会阻止运行代码，缺少环境时只给一条指引（`openai4s setup`；单个软件包在 设置 → 计算 里安装），并说明终端找不到 `openai4s` 时怎么运行；不再显示守护进程给出的 `env plan`/`env apply` 两条命令。联网卡片区分应用联网（智能体的网页搜索、读取网页、科学数据库；不影响模型服务）和内核联网（单元里的代码，默认被沙盒阻止）。 每张卡先给出状态；环境的说明和终端命令收在「显示终端命令」后面，位于一键构建（`ProvisionPanel`，G-16）下方，网络卡的域名限制和内核联网说明收在「联网的更多说明」后面（M-5）。 |
 | [`ResearchProfileCard.tsx`](ResearchProfileCard.tsx) | G-30：向导最后一步上可选的三个「关于你的研究」问题（研究领域、常用数据、回答语言），每个都是带标签、从「不填」开始的 `<select>`。向导在创建或打开项目之前保存这些回答。 |
