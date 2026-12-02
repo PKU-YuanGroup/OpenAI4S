@@ -39,7 +39,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
   en: {
     thinking: "Waiting for the model",
     reasoning: "The model is thinking",
-    generating: "The model is writing",
+    generating: "Writing the answer",
     retrying: "Retrying (attempt {0})",
     retryingOf: "Retrying (attempt {0} of {1})",
     reviewing: "Reviewing the answer",
@@ -54,6 +54,8 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     tool: "Waiting for the tool",
     approval: "Waiting for your approval",
     question: "Waiting for your answer",
+    reasonShow: "Show reasoning",
+    reasonHide: "Hide reasoning",
     line: "{0} line so far",
     lines: "{0} lines so far",
     seconds: "{0} s",
@@ -62,7 +64,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
   zh: {
     thinking: "等待模型响应",
     reasoning: "模型正在思考",
-    generating: "正在生成",
+    generating: "正在写回答",
     retrying: "正在重试（第 {0} 次）",
     retryingOf: "正在重试（第 {0} 次，共 {1} 次）",
     reviewing: "正在审阅回答",
@@ -77,6 +79,8 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     tool: "等待工具返回",
     approval: "等待你的审批",
     question: "等待你的回答",
+    reasonShow: "查看思考过程",
+    reasonHide: "收起思考过程",
     line: "已 {0} 行",
     lines: "已 {0} 行",
     seconds: "已 {0} 秒",
@@ -140,6 +144,10 @@ let note: HTMLElement | null = null;
 let shownNote = "";
 let summary: HTMLElement | null = null;
 let shownSummary = "";
+/** H-32: the button that shows the reasoning line, and whether the reader opened it. */
+let reasonToggle: HTMLElement | null = null;
+let shownToggle = "";
+let reasonOpen = false;
 let shown: TurnPhase | null = null;
 let shownWords = "";
 let since = 0;
@@ -354,13 +362,27 @@ function build(): void {
   // polite region reads it once.
   note = el("span", "ts-note");
   // G-59: the model's latest reasoning line. It changes every second or so,
-  // so it is kept out of the polite region's announcements.
+  // so it is kept out of the polite region's announcements. H-32: it is
+  // behind a button, closed by default: streamed into the row it read as
+  // fragments of the model's English reasoning in a Chinese session.
   summary = el("span", "ts-summary");
+  summary.id = "turn-status-reasoning";
   summary.setAttribute("aria-live", "off");
+  summary.hidden = true;
+  reasonToggle = el("button", "ts-reason");
+  reasonToggle.setAttribute("type", "button");
+  reasonToggle.setAttribute("aria-controls", summary.id);
+  reasonToggle.setAttribute("aria-expanded", "false");
+  reasonToggle.hidden = true;
+  reasonToggle.onclick = () => {
+    reasonOpen = !reasonOpen;
+    syncTurnStatus();
+  };
   row.appendChild(dot);
   row.appendChild(label);
   row.appendChild(detail);
   row.appendChild(note);
+  row.appendChild(reasonToggle);
   row.appendChild(summary);
 }
 
@@ -379,6 +401,23 @@ function stop(): void {
   if (timer) clearInterval(timer);
   timer = null;
   row?.remove();
+  // H-33: the row is reused by the next turn, and its parts are written only
+  // when their text changes. Forgetting what was written without clearing it
+  // left "request sent, no reply yet" beside the next turn's streaming answer.
+  for (const part of [label, detail, note, summary]) {
+    if (part) part.textContent = "";
+  }
+  if (summary) {
+    summary.title = "";
+    summary.hidden = true;
+  }
+  if (reasonToggle) {
+    reasonToggle.textContent = "";
+    reasonToggle.hidden = true;
+    reasonToggle.setAttribute("aria-expanded", "false");
+  }
+  shownToggle = "";
+  reasonOpen = false;
   shown = null;
   shownWords = "";
   shownNote = "";
@@ -444,6 +483,18 @@ export function syncTurnStatus(now: number = Date.now()): void {
       summary.title = line;
       shownSummary = line;
     }
+    // H-32: the status word and the time are the row; the reasoning line is
+    // there only for a reader who asks for it.
+    summary.hidden = !(line && reasonOpen);
+    if (reasonToggle) {
+      reasonToggle.hidden = !line;
+      const words = line ? copy(reasonOpen ? "reasonHide" : "reasonShow") : "";
+      if (words !== shownToggle) {
+        reasonToggle.textContent = words;
+        shownToggle = words;
+      }
+      reasonToggle.setAttribute("aria-expanded", reasonOpen && line ? "true" : "false");
+    }
   }
   place();
   if (appeared) down();
@@ -498,4 +549,7 @@ export function resetTurnStatus(): void {
   detail = null;
   note = null;
   summary = null;
+  reasonToggle = null;
+  shownToggle = "";
+  reasonOpen = false;
 }

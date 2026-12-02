@@ -279,10 +279,10 @@ def outcome_narration(
                 if zh
                 else f"This cell failed: `{error}`. {missing}"
             )
+        # H-29: the fact only. Whether the agent tries again is for the
+        # narration after it to say; an intended error is not retried.
         return (
-            f"这个单元运行出错：`{error}`。智能体会根据这条报错修正后重试。"
-            if zh
-            else f"This cell failed: `{error}`. The agent will correct it from this error and try again."
+            f"这个单元运行出错：`{error}`。" if zh else f"This cell failed: `{error}`."
         )
     if getattr(outcome, "completion", None) is not None:
         return ""

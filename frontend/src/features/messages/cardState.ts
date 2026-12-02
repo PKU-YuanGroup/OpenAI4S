@@ -20,6 +20,7 @@ import { LANG, t } from "../../i18n/runtime";
 import { paintIcon } from "../icons/paths";
 import { nbT } from "../notebook/copy";
 import type { WsMessage } from "../ws/types";
+import { digestCard, streamedOutput } from "./cellDigest";
 import { declinedCell, declinedMeta, type Declined } from "./declined";
 import { messagesHost } from "./dom";
 import { refreshCardTurn } from "./turnProcess";
@@ -288,6 +289,9 @@ export function settleLiveCellCard(event: WsMessage | null | undefined): void {
     null;
   if (!card) return;
   applyCellOutcome(card, String(event.status || (event.error ? "error" : "ok")), event.error);
+  // H-30: the head ends with what the cell printed, or its exception.
+  const stdout = typeof event.stdout === "string" ? event.stdout : streamedOutput(card);
+  digestCard(card, { stdout, error: event.error });
   markEgressBlocked(card, event.egress_blocked);
 }
 
@@ -362,6 +366,7 @@ export function settleStoredCellCard(
     producing_cell_id?: unknown;
     cell_index?: unknown;
     status?: unknown;
+    stdout?: unknown;
     error?: unknown;
     started_at?: unknown;
     finished_at?: unknown;
@@ -381,6 +386,8 @@ export function settleStoredCellCard(
   applyCellOutcome(card, String(cell.status || (cell.error ? "error" : "ok")), cell.error);
   // A record whose outcome none of the above names claims nothing.
   if (!cardSettled(card)) markCardEnded(card);
+  // H-30: as the live card ended up, from the record's own output.
+  digestCard(card, cell);
 }
 
 /** Terminal fallback: no card on screen outlives its turn as "running". */
