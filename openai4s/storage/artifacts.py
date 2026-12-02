@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import uuid
 import zlib
 from pathlib import Path
@@ -186,7 +187,16 @@ def pdf_is_figure(path: str | Path) -> bool | None:
     content stream (inflated where it is Flate-compressed) shows text."""
 
     try:
-        with open(path, "rb") as handle:
+        # R1-ART-11: a version without a snapshot is read at its workspace
+        # path, where a Cell can leave a FIFO; a plain open() waits forever
+        # for a writer. Non-blocking, then only a regular file is read.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
             head = handle.read(_PDF_SNIFF_BYTES)
     except OSError:
         return None

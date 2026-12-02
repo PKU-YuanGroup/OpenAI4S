@@ -5162,6 +5162,78 @@ def _staging_folder(workspace: Path, parts: tuple[str, ...]) -> int | None:
     return descriptor
 
 
+def write_workspace_file(workspace: Path, relative: str, data: bytes) -> Path:
+    """Write ``workspace/<relative>`` without following a link a Cell left.
+
+    R1-ART-13: the daemon writes into a workspace the kernel owns. The
+    folder is opened as R1-ART-1 opens a staging folder (no link below the
+    workspace is followed), the bytes go to a new file in it (O_EXCL and
+    O_NOFOLLOW), and a rename within that folder then replaces whatever held
+    the name -- a link included -- instead of writing through it.
+    """
+
+    parts = PurePosixPath(str(relative).replace("\\", "/")).parts
+    if not parts or any(part in ("", ".", "..", "/") for part in parts):
+        raise OSError(f"not a workspace file name: {relative!r}")
+    folder = _staging_folder(workspace, tuple(parts[:-1]))
+    if folder is None:
+        raise OSError(f"cannot open the folder of {relative!r} in the workspace")
+    name = parts[-1]
+    temporary = f".{name}.{uuid.uuid4().hex[:12]}.tmp"
+    created = False
+    try:
+        descriptor = os.open(
+            temporary,
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0),
+            0o666,
+            dir_fd=folder,
+        )
+        created = True
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(descriptor, view) :]
+        finally:
+            os.close(descriptor)
+        os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        if created:
+            try:
+                os.unlink(temporary, dir_fd=folder)
+            except OSError:
+                pass
+        raise
+    finally:
+        os.close(folder)
+    return Path(workspace, *parts)
+
+
+def open_workspace_file(workspace: Path, parts: tuple[str, ...], flags: int) -> int:
+    """Open ``workspace/<parts>`` with ``flags`` without following a link below it.
+
+    R1-ART-14: the reading side of ``write_workspace_file``. The folders are
+    opened and held as R1-ART-1 opens a staging folder, and the file is opened
+    in the last one with O_NOFOLLOW added, so the descriptor is of the file
+    that was inside the workspace when it was opened, whatever a Cell renames
+    afterwards. Raises ``OSError`` when a component is a link, is missing or
+    is not a folder.
+    """
+
+    if not parts or any(part in ("", ".", "..") or "/" in part for part in parts):
+        raise OSError(f"not a workspace file name: {'/'.join(parts)!r}")
+    folder = _staging_folder(workspace, tuple(parts[:-1]))
+    if folder is None:
+        raise OSError(f"cannot open the folder of {parts[-1]!r} without a link")
+    try:
+        return os.open(parts[-1], flags | getattr(os, "O_NOFOLLOW", 0), dir_fd=folder)
+    finally:
+        os.close(folder)
+
+
 def _consume_staged(folder: int, name: str) -> None:
     """Remove the staged entry ``name`` of ``folder`` and close ``folder``."""
 

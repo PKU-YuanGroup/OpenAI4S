@@ -1038,13 +1038,14 @@ def _document_html(title: str, body: str, truncated: bool) -> str:
     )
 
 
-def _central_entries(handle: Any) -> int:
+def central_entries(handle: Any) -> int:
     """An upper bound on the zip's central directory entries, before parsing.
 
     R1-ART-4: ``zipfile.ZipFile`` builds one ``ZipInfo`` per entry before
     ``MAX_MEMBERS`` can be checked, and an entry is 47 bytes: a file under
     the size cap listed 1.4 million (550 MB, 2 s). Every entry starts with
     the uncompressed signature counted here, so the count bounds them.
+    R1-ART-8: the spreadsheet preview counts with it too.
     """
 
     handle.seek(0)
@@ -1081,7 +1082,7 @@ def convert_docx(
             )
         if not magic.startswith(_ZIP_MAGIC):
             raise _invalid("the file is not a readable .docx (zip) archive")
-        if _central_entries(handle) > MAX_MEMBERS:
+        if central_entries(handle) > MAX_MEMBERS:
             raise _too_large("the zip archive has too many members to inspect")
         handle.seek(0)
         try:
@@ -1162,6 +1163,7 @@ __all__ = [
     "MAX_DOCX_BYTES",
     "MAX_IMAGE_BYTES",
     "MAX_INFLATED_BYTES",
+    "central_entries",
     "convert_docx",
     "count_words",
 ]

@@ -579,6 +579,27 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _read_regular(path: Path, limit: int) -> bytes | None:
+    """At most ``limit + 1`` bytes of ``path`` if it is a regular file.
+
+    R1-ART-11: a version without a snapshot is read at its workspace path,
+    where a Cell can leave a FIFO (``read_bytes`` waited forever for a
+    writer) or a link to a device that never ends.
+    """
+
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read(limit + 1)
+    except OSError:
+        return None
+
+
 def _fsync_directory(path: Path) -> None:
     descriptor = os.open(
         path,
@@ -2115,10 +2136,7 @@ class SessionPackageService:
                 record["filename"] = filename
                 data: bytes | None = None
                 if candidate:
-                    try:
-                        data = Path(str(candidate)).read_bytes()
-                    except OSError:
-                        data = None
+                    data = _read_regular(Path(str(candidate)), MAX_ENTRY_BYTES)
                 if (
                     data is None
                     or len(data) > MAX_ENTRY_BYTES

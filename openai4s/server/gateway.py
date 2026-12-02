@@ -29,6 +29,7 @@ import mimetypes
 import os
 import queue
 import re
+import stat
 import struct
 import sys
 import tempfile
@@ -822,6 +823,29 @@ _COMPRESSED_CTYPES = {
     "bzip2": "application/x-bzip2",
     "xz": "application/x-xz",
 }
+_GENOMICS_TEXT_SUFFIXES = (
+    ".vcf",
+    ".bed",
+    ".bedgraph",
+    ".gff",
+    ".gff3",
+    ".gtf",
+    ".sam",
+    ".fastq",
+    ".fq",
+    ".faa",
+    ".fna",
+)
+_BINARY_DATA_SUFFIXES = (
+    ".bam",
+    ".bai",
+    ".cram",
+    ".h5ad",
+    ".rds",
+    ".rdata",
+    ".rda",
+    ".parquet",
+)
 
 
 def _guess_ctype(name: str) -> str:
@@ -846,6 +870,14 @@ def _guess_ctype(name: str) -> str:
         (".fasta", ".fa", ".nwk", ".treefile", ".log", ".r", ".rmd", ".jl")
     ):
         return "text/plain; charset=utf-8"
+    # R1-ART-10: genomics text formats are text. mimetypes typed `.vcf` as a
+    # vCard and the host's mime.types `.bed` as a RealVNC file; `.sam`, `.gff`
+    # and `.fastq` were octet-stream. Binary data formats stay bytes whatever
+    # a host's mime.types maps them to.
+    if low.endswith(_GENOMICS_TEXT_SUFFIXES):
+        return "text/plain; charset=utf-8"
+    if low.endswith(_BINARY_DATA_SUFFIXES):
+        return "application/octet-stream"
     ctype, encoding = mimetypes.guess_type(name)
     if encoding:
         # ART-11: `x.csv.gz` guesses ("text/csv", "gzip"). The bytes are the
@@ -857,6 +889,41 @@ def _guess_ctype(name: str) -> str:
     if low.endswith((".md", ".markdown", ".txt", ".tsv")):
         return "text/plain; charset=utf-8"
     return "application/octet-stream"
+
+
+#: R1-ART-12: one ``bytes`` range, first and last inclusive, either side open.
+#: Digits are capped so a hostile header cannot make ``int`` refuse or crawl.
+_BYTE_RANGE = re.compile(r"bytes\s*=\s*(\d{0,19})\s*-\s*(\d{0,19})", re.I | re.A)
+#: A ``Range`` the body cannot satisfy: answered 416, never read.
+_UNSATISFIABLE = (-1, -1)
+
+
+def _byte_range(headers: Any, size: int) -> tuple[int, int] | None:
+    """The one byte range a request asks of a ``size``-byte body (R1-ART-12).
+
+    None serves the whole body: no ``Range``, an ``If-Range`` (no validator
+    here can confirm it), several ranges, another unit, a malformed one.
+    ``_UNSATISFIABLE`` is a range wholly past the end.
+    """
+
+    header = (headers.get("Range") if headers is not None else None) or ""
+    if not header or headers.get("If-Range"):
+        return None
+    match = _BYTE_RANGE.fullmatch(header.strip())
+    if match is None or match.group(1) == match.group(2) == "":
+        return None
+    if match.group(1) == "":
+        suffix = int(match.group(2))
+        if suffix == 0 or size == 0:
+            return _UNSATISFIABLE
+        return (max(0, size - suffix), size - 1)
+    first = int(match.group(1))
+    if match.group(2) and int(match.group(2)) < first:
+        return None  # not a valid range: the whole body
+    if first >= size:
+        return _UNSATISFIABLE
+    last = int(match.group(2)) if match.group(2) else size - 1
+    return (first, min(last, size - 1))
 
 
 def _declare_text_charset(ctype: str) -> str:
@@ -3197,8 +3264,8 @@ class SessionRunner:
                     *args, **kwargs
                 ),
                 review_config_for=lambda state: self._review_llm_cfg(state),
-                artifact_excerpt=lambda artifact: self._review_artifact_excerpt(
-                    artifact
+                artifact_excerpt=lambda artifact, **kw: self._review_artifact_excerpt(
+                    artifact, **kw
                 ),
                 profile_credential=lambda profile: self._profile_credential(
                     dict(profile)
@@ -10815,8 +10882,10 @@ class SessionRunner:
             return None
 
     @staticmethod
-    def _review_artifact_excerpt(artifact: dict) -> str | None:
-        return ReviewService.artifact_excerpt(artifact)
+    def _review_artifact_excerpt(
+        artifact: dict, *, workspace: Path | str | None = None
+    ) -> str | None:
+        return ReviewService.artifact_excerpt(artifact, workspace=workspace)
 
     def _run_reviewer(
         self,
@@ -17844,15 +17913,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             ctype: str,
             extra: dict,
             security: dict[str, str] | None,
+            status: int = 200,
         ) -> None:
-            """Write a 200 of exactly ``size`` bytes from ``source``, then close it."""
+            """Write a ``status`` (200, or 206 for one range) of exactly
+            ``size`` bytes from ``source``, then close it."""
             profile = security if security is not None else _default_security()
             cache_control = extra.pop(
                 "Cache-Control", profile.get("Cache-Control", "no-cache")
             )
             with source:
-                self._last_status = 200
-                self.send_response(200)
+                self._last_status = status
+                self.send_response(status)
                 self.send_header("Content-Type", _sanitize_header_value(ctype))
                 self.send_header("Content-Length", str(size))
                 self.send_header("Cache-Control", _sanitize_header_value(cache_control))
@@ -17892,6 +17963,51 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # The file shrank under a path stream: the client was
                     # promised more bytes, so this connection cannot be reused.
                     self.close_connection = True
+
+        def _send_ranged(
+            self,
+            ctype: str,
+            extra: dict,
+            security: dict[str, str],
+            *,
+            size: int,
+            body: bytes | None = None,
+            source: Any = None,
+        ) -> None:
+            """Artifact bytes, whole or one ``Range`` of them (R1-ART-12).
+
+            ``body`` is held in memory, else ``source`` is a seekable handle
+            of ``size`` bytes (closed here). The caller has already run the
+            team and byte guards; only the requested window is read.
+            """
+            extra = {**extra, "Accept-Ranges": "bytes"}
+            window = _byte_range(getattr(self, "headers", None), size)
+            if window == _UNSATISFIABLE:
+                if source is not None:
+                    source.close()
+                self._send(
+                    416,
+                    json.dumps(
+                        {
+                            "error": "requested range not satisfiable",
+                            "code": "range_not_satisfiable",
+                        }
+                    ).encode("utf-8"),
+                    "application/json",
+                    {"Content-Range": f"bytes */{size}"},
+                )
+                return
+            status, first, length = 200, 0, size
+            if window is not None:
+                first, last = window
+                status, length = 206, last - first + 1
+                extra["Content-Range"] = f"bytes {first}-{last}/{size}"
+            if source is None:
+                data = body or b""
+                self._send(status, data[first : first + length], ctype, extra, security)
+                return
+            source.seek(first)
+            self._stream_body(source, length, ctype, extra, security, status)
 
         # ---- artifact bytes --------------------------------------------
         def _serve_sandbox_grant(self, path: str) -> None:
@@ -18123,23 +18239,15 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             meta.get("filename") or decoded_ident
                         )
                     }
-                    if snapshot.stream is None:
-                        self._send(
-                            200,
-                            snapshot.body or b"",
-                            ctype,
-                            disposition,
-                            security=artifact_security_headers(),
-                        )
-                    else:
-                        self._stream_file(
-                            None,
-                            ctype,
-                            disposition,
-                            security=artifact_security_headers(),
-                            source=snapshot.stream,
-                            size=snapshot.size,
-                        )
+                    # R1-ART-12: one Range is answered from the verified copy.
+                    self._send_ranged(
+                        ctype,
+                        disposition,
+                        artifact_security_headers(),
+                        size=snapshot.size,
+                        body=snapshot.body,
+                        source=snapshot.stream,
+                    )
                 return
             path = store.resolve_artifact_path(decoded_ident)
             meta = None
@@ -18190,14 +18298,38 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 ctype = "text/html; charset=utf-8"
             # Named after the Artifact, not the URL's last segment: the path
             # here may be a content-addressed snapshot.
+            disposition = {
+                "Content-Disposition": artifact_content_disposition(
+                    (meta or {}).get("filename") or Path(path).name
+                )
+            }
+            if (getattr(self, "headers", None) or {}).get("Range"):
+                # R1-ART-12: open once, then read only the requested window.
+                try:
+                    descriptor = os.open(
+                        path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                    )
+                except OSError:
+                    self._json({"error": "artifact not found"}, 404)
+                    return
+                handle = os.fdopen(descriptor, "rb")
+                info = os.fstat(descriptor)
+                if not stat.S_ISREG(info.st_mode):
+                    handle.close()
+                    self._json({"error": "artifact not found"}, 404)
+                    return
+                self._send_ranged(
+                    ctype,
+                    disposition,
+                    artifact_security_headers(),
+                    size=info.st_size,
+                    source=handle,
+                )
+                return
             self._serve_file(
                 Path(path),
                 ctype,
-                extra={
-                    "Content-Disposition": artifact_content_disposition(
-                        (meta or {}).get("filename") or Path(path).name
-                    )
-                },
+                extra={**disposition, "Accept-Ranges": "bytes"},
                 security=artifact_security_headers(),
             )
 
