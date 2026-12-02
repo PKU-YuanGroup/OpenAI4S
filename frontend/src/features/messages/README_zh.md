@@ -78,9 +78,10 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | [`progress.test.ts`](progress.test.ts) | 每个整行模板中英互换后一致；参数（步骤数、语言、报错文本、缺失的包、拒绝原因）保留；能识别 SCI-35 之前的写法和 "Cell" 写法；实时片段保留前后空白；不指定语言时跟随界面语言；记账语句保留数字、版本号和文件名；单元结束语句的输出块原样保留；模型自己的文字（模板前后另有内容、中英混排）不被改动。 |
 | [`raf.ts`](raf.ts) | 共用 `requestAnimationFrame` / setTimeout 回退。 |
 | [`reviewCard.ts`](reviewCard.ts) | 审阅卡上的发现（`reviewIssuesBody`，由 `send/step.ts` 调用）：每条发现一行，写明严重程度、标题、说明、证据，交回智能体后还写明处理结果（G-103）。H-12：`kind` 为 `unverified` 的发现带「未能核实」标记；只有 `wrong` 的发现才会交回。H-11：没有交回的低级别发现折成一行可展开的「另有 3 条次要建议」。H-17：发现的 `refs` 显示为链接（`reviewRefs.ts`），原始 `evidence` 收在「查看证据」/ "View evidence" 里。 |
-| [`reviewCard.css`](reviewCard.css) | `reviewCard.ts` 的样式：「未能核实」标记，未核实发现弱化的严重程度，折叠起来的次要建议那一行（H-11），以及引用链接和「查看证据」展开项（H-17）。 |
+| [`reviewCard.css`](reviewCard.css) | `reviewCard.ts` 的样式：「未能核实」标记，未核实发现弱化的严重程度，折叠起来的次要建议那一行（H-11），以及引用链接和「查看证据」展开项（H-17）。R1-UIA-5：发现标题行里的「未能核实」和处理结果标记保持一行，由标题换行。 |
 | [`reviewCard.h11.test.ts`](reviewCard.h11.test.ts) | H-11：没有交回的低级别发现折成一行（「另有 3 条次要建议」/ "3 more minor suggestions"；没有其他发现时为「3 条次要建议」，一条时用单数）；已交回的低级别发现仍单独成行；没有低级别发现就不折叠。 |
 | [`reviewCard.h12.test.ts`](reviewCard.h12.test.ts) | H-12：只有未能核实的发现带「Could not verify」/「未能核实」；没有 `kind` 的旧记录照旧显示。 |
+| [`reviewCard.r1.test.ts`](reviewCard.r1.test.ts) | R1-UIA-5：固定让发现标题行里的未核实标记和处理结果标记不收缩、不换行、由标题换行的样式规则（假 DOM 没有布局，浏览器里的测量写在提交说明里）。 |
 | [`reviewFollowup.ts`](reviewFollowup.ts) | H-10：审核跟进回合在对话里留下的那一行（`followupView`、`reviewFollowupMarker`，`list.ts` 对带 `review_followup` 标签的存储或实时用户行调用）：一行弱化文字「审核发现 · 待核实 2 条」，展开后列出交回的发现（严重程度、标题、说明）。跟进提示及其中的协议词从不显示；H-10 之前存的行只显示这一行。 |
 | [`reviewFollowup.css`](reviewFollowup.css) | `reviewFollowup.ts` 的样式：弱化的那一行、可展开的发现列表及其严重程度配色。 |
 | [`reviewFollowup.h10.test.ts`](reviewFollowup.h10.test.ts) | H-10：跟进行无论是存储的还是实时的（替换排队预览），都以两种语言显示标签和可展开的发现，没有协议词，也没有气泡；旧行只显示标签；普通用户消息仍是气泡。 |
