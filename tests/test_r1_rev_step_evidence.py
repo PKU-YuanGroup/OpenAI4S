@@ -362,3 +362,33 @@ def test_a_search_with_no_further_page_does_not_claim_more():
     }
     step = _reviewed("science_search", {"database": "geo", "query": "q"}, result)
     assert _missing(step, "more_results") == ["more_results"]
+
+
+# --- R1-REV-11: read -----------------------------------------------------------
+def test_read_a_binary_file_says_it_is_binary_not_empty():
+    result = {
+        "path": "models/scvi_model.pt",
+        "binary": True,
+        "size_bytes": 10_485_760,
+        "content": "",
+    }
+    step = _reviewed("read_file", {"path": "models/scvi_model.pt"}, result)
+    assert not _missing(step, "binary", "10485760", where=RETURNED)
+
+
+def test_read_cut_by_its_size_budget_says_how_much_was_scanned():
+    result = {
+        "path": "data/expression_matrix.tsv",
+        "total_lines": 812,
+        "offset": 0,
+        "content": ("GENE\t" + "0.0\t" * 60 + "\n") * 812,
+        "truncated": True,
+        "budget_truncated": True,
+        "seen_chars": 4_000_000,
+        "retained_chars": 200_000,
+        "dropped_chars": 3_800_000,
+        "scanned_bytes": 4_000_000,
+        "size_bytes": 524_288_000,
+    }
+    step = _reviewed("read_file", {"path": "data/expression_matrix.tsv"}, result)
+    assert not _missing(step, "4000000", "524288000", where=RETURNED)

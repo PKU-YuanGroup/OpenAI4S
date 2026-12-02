@@ -98,4 +98,24 @@ def dataset_import_view(result: Mapping[str, Any]) -> tuple[dict, str, list[dict
     )
 
 
-__all__ = ["NAMED", "dataset_import_view", "fetch_many_view"]
+def read_note(result: Mapping[str, Any]) -> str | None:
+    """R1-REV-11: what a ``read_file`` answer is that its lines do not say.
+
+    A binary file came back as empty content and "0 lines", the way an empty
+    file does; a read stopped by its size budget kept a ``total_lines`` that
+    counts only what was scanned, and the counters saying so were dropped.
+    """
+    if result.get("binary"):
+        size = int(result.get("size_bytes") or 0)
+        return f"binary file, {size:,} bytes; no text shown"
+    if result.get("budget_truncated"):
+        scanned = int(result.get("scanned_bytes") or 0)
+        size = int(result.get("size_bytes") or 0)
+        return (
+            f"read stopped at its size budget: scanned {scanned:,} of {size:,} "
+            "bytes, so total_lines counts only the part scanned"
+        )
+    return None
+
+
+__all__ = ["NAMED", "dataset_import_view", "fetch_many_view", "read_note"]

@@ -1319,8 +1319,12 @@ def _step_end_view(
             [_count_part(size, "byte")],
         )
     if kind == "read":
+        from openai4s.host.step_evidence import read_note
+
+        note = read_note(r)  # R1-REV-11: binary, or cut by the size budget
         return (
             {
+                **({"note": note} if note else {}),
                 "path": r.get("path"),
                 "total_lines": r.get("total_lines"),
                 "content": (r.get("content") or "")[:6000],
