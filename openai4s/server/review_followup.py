@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 from typing import Any, Callable, Mapping
 
@@ -199,18 +200,59 @@ def message_label(meta: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+#: H-10: the first sentence of each language's follow-up prompt (`_COPY`'s
+#: ``lead``; tests/test_h10_review_followup_views.py pins them together).
+_OPENINGS = {
+    "en": "Review findings on your last answer.",
+    "zh": "关于你上一个回答的审核发现。",
+}
+_FINDING_HEAD = re.compile(r"^(?:Finding (\d+) \(|发现 (\d+)（)", re.MULTILINE)
+
+
+def _opening_language(text: Any) -> str | None:
+    """The language whose follow-up prompt ``text`` opens with, or None."""
+
+    value = str(text or "").lstrip()
+    for language, opening in _OPENINGS.items():
+        if value.startswith(opening):
+            return language
+    return None
+
+
+def _unlabelled_followup(message: Mapping[str, Any]) -> dict[str, Any] | None:
+    """H-10: the label a follow-up prompt stored without one reads back as.
+
+    A share snapshot exported before H-10 dropped every message's metadata,
+    so its imported follow-up row is the prompt alone. It is known by the
+    prompt's own opening plus a protocol field no person types, and shows the
+    label line alone: its count, never the prompt.
+    """
+
+    if str(message.get("role") or "user") != "user":
+        return None
+    text = str(message.get("content") or "")
+    if _opening_language(text) is None or "review_outcomes" not in text:
+        return None
+    numbers = {a or b for a, b in _FINDING_HEAD.findall(text)}
+    return {"review_step_id": "", "findings": min(len(numbers), 99), "items": []}
+
+
 def stored_label(message: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The label a stored message carries, re-typed for the REST projection."""
+    """The label a stored message carries, re-typed for the REST projection.
+
+    H-10: a follow-up prompt stored without its label (an old share snapshot,
+    imported) reads back as the label line alone rather than as the prompt.
+    """
 
     metadata = message.get("metadata")
     if isinstance(metadata, str):
         try:
             metadata = json.loads(metadata or "{}")
         except (TypeError, ValueError):
-            return None
+            metadata = None
     raw = metadata.get("review_followup") if isinstance(metadata, Mapping) else None
     if not isinstance(raw, Mapping):
-        return None
+        return _unlabelled_followup(message)
     count = raw.get("findings")
     return {
         "review_step_id": _clip(raw.get("review_step_id"), 64),
@@ -218,6 +260,70 @@ def stored_label(message: Mapping[str, Any]) -> dict[str, Any] | None:
         # Rows stored before H-10 carry no items: the label alone.
         "items": _label_items(raw.get("items")),
     }
+
+
+#: H-10: a review follow-up row as a reader of a conversation sees it, outside
+#: the workbench. The label line is the workbench's ("review.followup.label"
+#: in frontend/src/features/send/review-copy.ts; a test pins the two).
+_READER_COPY = {
+    "en": {
+        "label": "Review findings · {0} to check",
+        "bare": "Review findings",
+        "finding": "Finding {id} ({severity}): {title}",
+    },
+    "zh": {
+        "label": "审核发现 · 待核实 {0} 条",
+        "bare": "审核发现",
+        "finding": "发现 {id}（{severity}）：{title}",
+    },
+}
+
+
+def reader_label(message: Mapping[str, Any]) -> dict[str, Any] | None:
+    """H-10: the follow-up label a reader is shown in place of this row's
+    text, or None for any row that is not a review follow-up."""
+
+    if str(message.get("role") or "user") != "user":
+        return None
+    return stored_label(message)
+
+
+def label_text(label: Mapping[str, Any], language: str = "en") -> str:
+    """H-10: the label line, then one line per handed-back finding.
+
+    Number, severity, title and detail: what the workbench's row lists. The
+    follow-up prompt and its protocol words are never part of it.
+    """
+
+    copy_ = _READER_COPY.get(language, _READER_COPY["en"])
+    items = _label_items(label.get("items"))
+    count = label.get("findings")
+    count = count if isinstance(count, int) and 0 < count < 100 else len(items)
+    head = copy_["label"].format(count) if count else copy_["bare"]
+    rows = [
+        "- "
+        + copy_["finding"].format(**item)
+        + (f" — {item['detail']}" if item["detail"] else "")
+        for item in items
+    ]
+    return head + ("\n\n" + "\n".join(rows) if rows else "")
+
+
+def reader_text(message: Mapping[str, Any], language: str | None = None) -> str:
+    """H-10: the text a reader of a conversation is shown for a message row.
+
+    A review follow-up shows ``label_text`` in ``language`` (by default the
+    language its prompt was written in); every other row, its content as
+    stored. The stored row and what the model was sent are unchanged.
+    """
+
+    content = str(message.get("content") or "")
+    label = reader_label(message)
+    if label is None:
+        return content
+    if language not in _READER_COPY:
+        language = _opening_language(content) or "en"
+    return label_text(label, language)
 
 
 def _outcomes(completion: Any) -> dict[int, dict[str, str]]:
@@ -412,9 +518,12 @@ __all__ = [
     "ReviewFollowups",
     "followup_enabled",
     "followup_text",
+    "label_text",
     "message_label",
     "min_severity",
     "qualifying_findings",
+    "reader_label",
+    "reader_text",
     "recheck_request",
     "resolution",
     "session_switch_key",
