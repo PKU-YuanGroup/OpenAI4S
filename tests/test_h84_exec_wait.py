@@ -126,6 +126,55 @@ def test_exec_wait_rejects_an_out_of_range_timeout(tmp_path):
         dispatcher._bg_executor.shutdown(timeout_per_job=1.0)
 
 
+class _Hub:
+    def emitter(self, root_frame_id):
+        return lambda event: None
+
+    def broadcast(self, root_frame_id, event):
+        pass
+
+    def has_subscriber(self, root_frame_id):
+        return False
+
+
+def test_a_web_session_dispatcher_ends_exec_wait_on_stop(tmp_path):
+    """The Web session's own dispatcher carries the hook (R1-RUN-11).
+
+    The reasons below are read from the method directly, so dropping the
+    line that installs it on the session dispatcher left them green. This
+    goes through ``_ensure_runtime``, the dispatcher a Web turn uses.
+    """
+    from openai4s.config import LLMConfig
+
+    runner = SessionRunner(
+        Config(
+            data_dir=tmp_path / "data",
+            llm=LLMConfig(provider="deepseek", api_key="test-key"),
+        ),
+        _Hub(),
+        start_idle_sweeper=False,
+    )
+    frame_id = runner.store.new_frame(kind="turn", project_id="default", status="ready")
+    state = runner._state(frame_id, "default")
+    dispatcher = runner._ensure_runtime(state)
+    kernel = _GatedKernel()
+    dispatcher._bg_executor = BackgroundExecutor(lambda: kernel, dispatcher=None)
+    exec_id = dispatcher._bg_executor.launch("train()")["exec_id"]
+    stop = threading.Timer(0.3, state.cancel.set)
+    try:
+        stop.start()
+        began = time.monotonic()
+        report = dispatcher("exec_wait", [{"exec_id": exec_id, "timeout_s": 20}])
+        waited = time.monotonic() - began
+    finally:
+        stop.cancel()
+        dispatcher._bg_executor.shutdown(timeout_per_job=1.0)
+        runner.close()
+
+    assert report["ended_by"] == "stopped"
+    assert waited < 10
+
+
 def test_web_wait_interrupt_reasons():
     queue: list[dict] = []
     runner = SimpleNamespace(
