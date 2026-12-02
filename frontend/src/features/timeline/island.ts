@@ -20,6 +20,7 @@ import {
   switchedText,
   type KernelOutcome,
 } from "../execution/branch";
+import { isNoCheckpointText } from "../execution/conflict";
 import { branchT, provenanceT } from "../execution/copy";
 import { publicText } from "../scrub/scrub";
 import { pendingReplIdentity } from "../../stores/notebook";
@@ -3381,9 +3382,17 @@ export function renderBranchPanel(): HTMLElement {
     panel.appendChild(
       el("div", "branch-current-summary", t("branch.currentSummary", currentBranchName(state))),
     );
+  // R1-UIA-12: a fork refused for want of a cursor checkpoint (409 by design)
+  // says why, not "failed: <the server's English>".
   if (S.workbenchErrors.branchAction)
     panel.appendChild(
-      el("div", "timeline-error", t("branch.actionFailed", S.workbenchErrors.branchAction)),
+      el(
+        "div",
+        "timeline-error",
+        isNoCheckpointText(S.workbenchErrors.branchAction)
+          ? branchT("branch.noCheckpoint")
+          : t("branch.actionFailed", S.workbenchErrors.branchAction),
+      ),
     );
   if (!state || !(state.branches || []).length) {
     panel.appendChild(el("div", "workbench-empty", t("timeline.noBranch")));

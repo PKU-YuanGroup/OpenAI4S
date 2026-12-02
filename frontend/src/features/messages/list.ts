@@ -26,6 +26,7 @@ import {
   setMessageForkRefresh,
   type ForkResult,
 } from "../execution/branch";
+import { branchT } from "../execution/copy";
 import { scheduleWorkbenchRefresh } from "../notebook/kernel";
 import { paintIcon } from "../icons/paths";
 import { renderMd } from "../md/render";
@@ -374,9 +375,10 @@ function settleForkButton(
   }
   if (busyHintOwner === owner) busyHintOwner = "";
   if (result && result.ok === false && result.presentation.noCheckpoint) {
-    const reason = result.presentation.message || historyT("history.forkMessage.failed");
-    button.textContent = reason;
-    button.title = reason;
+    // R1-UIA-12: said in the UI language; the server's English stays on the
+    // Timeline's stored branch error, not on the button.
+    button.textContent = branchT("branch.noCheckpointShort");
+    button.title = branchT("branch.noCheckpoint");
     button.removeAttribute("aria-busy");
     return;
   }

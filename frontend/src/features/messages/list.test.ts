@@ -11,6 +11,7 @@ import { branchState } from "../../stores/timeline";
 import { loadEarlierMessages } from "../sessions/messages";
 import { historyT } from "./copy";
 import { FORK_NO_CHECKPOINT_MESSAGE } from "../execution/conflict";
+import { branchT } from "../execution/copy";
 import { hint } from "../sessions/chrome";
 
 vi.mock("preact/hooks", async (original) => ({
@@ -850,12 +851,33 @@ describe("stored rows, first page and older page alike", () => {
     expect(button.getAttribute("aria-disabled")).toBe("true");
     expect(button.getAttribute("aria-busy")).toBeNull();
     expect(button.disabled).toBe(false);
-    expect(button.textContent).toBe(FORK_NO_CHECKPOINT_MESSAGE);
+    // R1-UIA-12: why, in the UI language; the server's English is not the label.
+    expect(button.textContent).toBe(branchT("branch.noCheckpointShort"));
+    expect(button.title).toBe(branchT("branch.noCheckpoint"));
     expect(button.getAttribute("aria-label")).toBeNull();
     expect(doc.hint.getAttribute("aria-live")).toBe("polite");
-    expect(doc.hint.textContent).toContain(FORK_NO_CHECKPOINT_MESSAGE);
+    expect(doc.hint.textContent).toContain(branchT("branch.noCheckpoint"));
     await button.onclick!();
     expect(posts).toHaveLength(1);
+  });
+
+  it("a no-checkpoint 409 says why in Chinese, with no server English on the button (R1-UIA-12)", async () => {
+    await setLang("zh");
+    branchState.value = { capabilities: { fork_from_message: true } };
+    currentId.value = "frame-1";
+    vi.stubGlobal("hint", hint);
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(
+      JSON.stringify({ error: FORK_NO_CHECKPOINT_MESSAGE, code: "conflict", status: 409 }),
+      { status: 409 },
+    )));
+    const row = renderFirstPage(forkable) as unknown as RowEl;
+    const button = forkButton(row)!;
+    await button.onclick!();
+    expect(button.textContent).toBe("这里没有检查点，无法分支");
+    expect(button.title).toContain("没有自己的检查点");
+    expect(doc.hint.textContent).toContain("没有自己的检查点");
+    expect(doc.hint.textContent).not.toContain("cursor checkpoint");
+    expect(doc.hint.textContent).not.toContain("失败");
   });
 
   it("leaving the session drops the busy announcement and does not invite another fork", async () => {

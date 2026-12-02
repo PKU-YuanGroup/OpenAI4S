@@ -96,6 +96,11 @@ export function forkErrorDisplay(presentation: ForkPresentation): string {
   return presentation.message;
 }
 
+/** R1-UIA-12: whether a stored refusal is the daemon's no-cursor-checkpoint sentence. */
+export function isNoCheckpointText(text: unknown): boolean {
+  return NO_CHECKPOINT_RE.test(String(text || ""));
+}
+
 export type ForkAttempt<T = unknown> =
   | { ok: true; result: T; attempts: 1 }
   | { ok: false; presentation: ForkPresentation; attempts: 1 };

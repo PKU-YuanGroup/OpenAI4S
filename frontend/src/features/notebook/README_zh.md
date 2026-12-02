@@ -33,4 +33,4 @@ F-14 Notebook 面板。Cell 合并与 live 协议从 `app.js`（9765-9910）移�
 | [`manual-cells.ts`](manual-cells.ts) | G-74：只读提示直接操作「Notebook 手动单元」开关。每个页面读一次 `GET /notebook/settings`；`can_change` 为真时，提示里的按钮直接开启开关（`PUT`，然后像设置页一样刷新 Notebook 并通知其他窗口）；否则打开 设置 → 通用 并把该开关滚动到可见处（可用时聚焦）。开关本身仍在设置里，默认关闭，团队模式下仅管理员可改。 |
 | [`manual-cells.test.ts`](manual-cells.test.ts) | 开关只读一次；没有该接口的守护进程保留原来的路径；开启后刷新 Notebook 并通知其他窗口；无权更改的用户不会请求守护进程；被拒绝时提示错误且开关保持关闭；「查看设置」打开「通用」并让开关可见。 |
 | [`index.ts`](index.ts) | 对外再导出。 |
-| [`notebook.test.ts`](notebook.test.ts) | 合并、重放去重、invalidate 时机、滚动门控、traceback XSS、被省略后重新出现的流式 `<pre>` 完整重绘、已完成的记录按原文完整显示、阅读时保持已绘制的列表（滚动其他面板不算）、未变化时复用投影与记录对象、kernel 读取按会话隔离并在 invalidate 后重读、Notebook 隐藏时不读取 kernel、REPL 提交与 fork 请求同一时间各只有一个、复制只在确认写入后才报成功。 已构建的导出按钮在切换语言后会重新标注。 |
+| [`notebook.test.ts`](notebook.test.ts) | 合并、重放去重、invalidate 时机、滚动门控、traceback XSS、被省略后重新出现的流式 `<pre>` 完整重绘、已完成的记录按原文完整显示、阅读时保持已绘制的列表（滚动其他面板不算）、未变化时复用投影与记录对象、kernel 读取按会话隔离并在 invalidate 后重读、Notebook 隐藏时不读取 kernel、REPL 提交与 fork 请求同一时间各只有一个、复制只在确认写入后才报成功。 已构建的导出按钮在切换语言后会重新标注。 因没有检查点而被拒绝的分支显示原因，而不是“失败”（R1-UIA-12）。 |

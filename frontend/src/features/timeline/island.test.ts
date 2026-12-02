@@ -1934,6 +1934,34 @@ describe("kernel recovery card words", () => {
   });
 });
 
+// R1-UIA-12: a fork the daemon refuses for want of a cursor checkpoint (409 by
+// design) read "Branch action failed: historical source has no exact cursor
+// checkpoint" in the branch panel.
+describe("the branch panel says why a fork was refused (R1-UIA-12)", () => {
+  afterEach(async () => {
+    delete S.workbenchErrors.branchAction;
+    await setLang("en");
+  });
+  function banner(stored: string): string {
+    mountDocument();
+    S.currentId = "frame-f";
+    S.branchState = sanitizeBranches({ root_frame_id: "frame-f", branch_id: "frame-f", branches: [] });
+    S.workbenchErrors.branchAction = stored;
+    return renderBranchPanel().querySelector(".timeline-error")!.textContent || "";
+  }
+  it("the 409's reason, in the UI language and without 'failed'", async () => {
+    await setLang("zh");
+    const zh = banner("historical source has no exact cursor checkpoint");
+    expect(zh).toBe(branchT("branch.noCheckpoint"));
+    expect(zh).not.toMatch(/失败|cursor/);
+    await setLang("en");
+    expect(banner("historical source has no exact cursor checkpoint")).toBe(branchT("branch.noCheckpoint"));
+  });
+  it("another refusal (a 404, a 500) still reads as a failed action", () => {
+    expect(banner("checkpoint not found")).toBe(t("branch.actionFailed", "checkpoint not found"));
+  });
+});
+
 // G-76: a kernel whose Cells reach allowlisted hosts through the egress proxy
 // must not read "Blocked: cannot go online"; one without it still does.
 describe("kernel networking through the egress proxy", () => {
