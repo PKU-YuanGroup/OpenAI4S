@@ -39,6 +39,7 @@ from typing import Any, BinaryIO
 from xml.etree import ElementTree
 
 from openai4s.server.artifact_workbench import WorkbenchError
+from openai4s.server.docx_preview import central_entries
 from openai4s.server.text_decoding import GB18030, UTF8, UTF16BE, UTF16LE, decode_text
 
 #: Data rows a preview returns.
@@ -962,6 +963,10 @@ def _preview_xlsx(
         raise _too_large(
             f"workbooks larger than {MAX_XLSX_BYTES} bytes are not opened for preview"
         )
+    # R1-ART-8: ``zipfile`` builds every directory entry before the member
+    # cap below can be checked; count them first, as the Word preview does.
+    if central_entries(handle) > MAX_XLSX_MEMBERS:
+        raise _too_large("the zip archive has too many members to inspect")
     handle.seek(0)
     try:
         archive = zipfile.ZipFile(handle)
