@@ -19,7 +19,13 @@ import { running, stepEls } from "../../stores/stream";
 import { revealInTranscript } from "../artifacts/locate";
 import { applyArtifactDeepLink, dockOpen } from "../artifacts/ui";
 import { publicText } from "../scrub/scrub";
-import { childUsagePill, delegationChildren, delegationCopy, roleBadge } from "../send/delegationCard";
+import {
+  childBackgroundStopped,
+  childUsagePill,
+  delegationChildren,
+  delegationCopy,
+  roleBadge,
+} from "../send/delegationCard";
 import { API } from "./api";
 import { binds } from "./binds";
 import { $, el, enableComposer, setTitle } from "./dom";
@@ -226,7 +232,10 @@ export function buildSubagentPage(page: SubagentPage): HTMLElement {
     outcomeSec.appendChild(el("div", "subagent-meta", subagentT("subagentPage.limitations")));
     limits.slice(0, 8).forEach((item) => outcomeSec.appendChild(el("div", "dlg-limit", "· " + publicText(item, 300))));
   }
-  if (!summary && !result.error && !limits.length) {
+  // R1-UIC-14: the background cells stopped when this sub-agent ended.
+  const stopped = childBackgroundStopped(result);
+  if (stopped) outcomeSec.appendChild(el("div", "subagent-meta subagent-bg-stopped", stopped));
+  if (!summary && !result.error && !limits.length && !stopped) {
     outcomeSec.appendChild(el("div", "subagent-empty", subagentT("subagentPage.noResult")));
   }
   view.appendChild(outcomeSec);

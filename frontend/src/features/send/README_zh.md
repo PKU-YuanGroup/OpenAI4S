@@ -19,7 +19,7 @@ F-11 发送全链与现场卡片。作曲框 `send()`、turn ticket、步骤 / �
 | [`delegationCard.h76.test.ts`](delegationCard.h76.test.ts) | H-76：子智能体卡片在已登记的产物旁列出它自己的内核写下的文件（`files_written`），每个只列一次，在父级 Cell 捕获把它们登记为它的产物之前就会显示。 |
 | [`delegationCard.h77.test.ts`](delegationCard.h77.test.ts) | H-77：委派卡片说明所有子智能体是否都用了附带输入文件记录下的字节且未改动，以及谁申报了偏离、谁没说；每个子智能体的详情列出输入文件和偏离，中英文都有。 |
 | [`delegationCard.h78.test.ts`](delegationCard.h78.test.ts) | H-78：子智能体那一行显示一个标签，写着运行时长和 token（提示里分输入和输出），中英文都有；H-78 之前存下的行不显示。 |
-| [`delegationCard.ts`](delegationCard.ts) | G-67/G-68：委派卡片以其子智能体命名（“子智能体 · 独立 ✓ · 正相关 ✓ · 负相关 ✗”），不再用委派规格的原文开头作标题；规格本身格式化后收在“委派规格”开关里。每个子智能体有自己可折叠的子卡片（标题是可用键盘操作的按钮，显示子智能体名称、作为次要徽标的角色、运行状态和步骤数），只装这个子智能体转发来的步骤；以前三个子智能体的步骤交错在同一个列表里。名称由服务端给出（`host/delegation_view.py`）。H-75：“显示详情”是每个子智能体一张键值表（状态、结论、限制、文件、用时、Token），原始数据只在“复制原始数据”里。自带中英文文案表。 |
+| [`delegationCard.ts`](delegationCard.ts) | G-67/G-68：委派卡片以其子智能体命名（“子智能体 · 独立 ✓ · 正相关 ✓ · 负相关 ✗”），不再用委派规格的原文开头作标题；规格本身格式化后收在“委派规格”开关里。每个子智能体有自己可折叠的子卡片（标题是可用键盘操作的按钮，显示子智能体名称、作为次要徽标的角色、运行状态和步骤数），只装这个子智能体转发来的步骤；以前三个子智能体的步骤交错在同一个列表里。名称由服务端给出（`host/delegation_view.py`）。H-75：“显示详情”是每个子智能体一张键值表（状态、结论、限制、文件、用时、Token），原始数据只在“复制原始数据”里。自带中英文文案表。 R1-UIC-14：`childBackgroundStopped` 用停止提示的说法描述子结果的 `background_stopped`；详情表为此加了“后台任务”一行。 |
 | [`delegationCard.h75.test.ts`](delegationCard.h75.test.ts) | H-75：委派卡片不显示原始 JSON 和轮数计数；详情是中英文的键值表，“复制原始数据”把原始结果放进剪贴板。 |
 | [`delegation.css`](delegation.css) | 委派名单和每个子智能体子卡片的样式；宽度低于 480 px 时隐藏角色徽标，子卡片标题不会撑出横向滚动。 |
 | [`candidate.ts`](candidate.ts) | Review 门控三态时序：`markCandidateReady` → `applyCandidateResolution` → `applyFinalReviewStatus`。 |
