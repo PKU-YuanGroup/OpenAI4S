@@ -37,6 +37,9 @@ class _Runtime:
                 # Crossref answered and holds none of the DOIs asked about.
                 return {"url": url, "json": {"message": {"items": []}}}
             raise RuntimeError("HTTP Error 503: Service Unavailable")
+        if url.startswith("https://api.datacite.org/dois/"):
+            # R1-LIT-21: DataCite does not hold a Crossref DOI.
+            return {"error": "HTTP Error 404: Not Found"}
         raise AssertionError(f"unexpected request {url}")
 
 

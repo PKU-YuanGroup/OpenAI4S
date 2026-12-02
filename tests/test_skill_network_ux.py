@@ -72,6 +72,7 @@ def test_literature_review_declares_the_services_its_recipe_sends_the_model_to()
         "clinicaltrials.gov",
         "www.clinicaltrials.gov",
         "api.crossref.org",
+        "api.datacite.org",
         "api.openalex.org",
     ):
         assert domain_in_declared(host, declared), host

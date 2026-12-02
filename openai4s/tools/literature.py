@@ -12,8 +12,8 @@ from openai4s.tools.taxonomy import resource_key
 def _fixed_host_fetch(runtime: Any) -> Any:
     """The Host's guarded fetch, refusing a fixed host the user switched off.
 
-    These tools choose their own destinations (Crossref, doi.org, Europe
-    PMC, bioRxiv), so they never raise the domain approval card. Under egress
+    These tools choose their own destinations (Crossref, DataCite, doi.org,
+    Europe PMC, bioRxiv), so they never raise the domain approval card. Under egress
     mode ``ask`` a host outside the enabled categories is therefore refused
     here, naming the setting, instead of being reached unasked.
     """
@@ -54,7 +54,8 @@ class VerifyDoisTool(Tool):
     host_method = "verify_dois"
     description = (
         "Check up to 100 DOIs in one call against their registration records "
-        "(Crossref, then doi.org): per DOI whether it is registered, its title, "
+        "(Crossref, then DataCite, then doi.org): per DOI whether it is "
+        "registered, its title, "
         "year, journal and type, and whether it was retracted, corrected or "
         "has an expression of concern. When you check a reference someone "
         "cited, pass it as {doi, title, first_author, year} instead of the bare "
@@ -99,9 +100,9 @@ class VerifyDoisTool(Tool):
     }
     needs_network = True
     screen_untrusted_output = True
-    # Fixed destinations (Crossref's REST API and the doi.org resolver), read
-    # only, like `science_search`; every request still passes the egress
-    # allowlist and the SSRF guard in the Host's fetch.
+    # Fixed destinations (Crossref's and DataCite's REST APIs and the doi.org
+    # resolver), read only, like `science_search`; every request still passes
+    # the egress allowlist and the SSRF guard in the Host's fetch.
     requires_approval = False
     output_limit = 30_000
     permission_target_default = "api.crossref.org"
@@ -109,6 +110,7 @@ class VerifyDoisTool(Tool):
     def resource_keys(self, arguments: Any) -> tuple[str, ...]:
         return (
             resource_key("network", "api.crossref.org"),
+            resource_key("network", "api.datacite.org"),
             resource_key("network", "doi.org"),
         )
 

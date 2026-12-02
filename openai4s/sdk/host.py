@@ -1364,8 +1364,10 @@ class _Host:
     def verify_dois(self, dois: list[str | dict], *, timeout: float = 30) -> dict:
         """Check many DOIs in one call against their registration records.
 
-        Crossref first (up to twenty DOIs per request), doi.org (one HEAD,
-        redirects not followed) for the DOIs Crossref does not hold. Returns
+        Crossref first (up to twenty DOIs per request), then DataCite (one
+        request per DOI; title, creators and year, no retraction status) and
+        doi.org (one HEAD, redirects not followed) for the DOIs Crossref does
+        not hold. Returns
         ``{"results": [...], "count", "registered", "not_registered",
         "unverified", "retracted", ...}`` with one row per DOI, in order:
         ``registered`` (True / False / None = could not be checked),

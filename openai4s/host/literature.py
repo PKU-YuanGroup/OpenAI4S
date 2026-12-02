@@ -6,10 +6,11 @@ by following doi.org redirects the egress proxy refuses, and never looked at
 retractions. ``verify_dois`` asks Crossref for up to twenty DOIs per request,
 reads each registered record's title, year, journal, type and its
 retraction / correction updates (``updated-by``, which Crossref fills from
-publishers and the Retraction Watch database), and asks doi.org (one HEAD,
-redirects not followed) only about the DOIs Crossref does not hold. Every DOI
-gets its own row; one that cannot be checked says why and never fails the
-batch.
+publishers and the Retraction Watch database), asks DataCite (one GET per
+DOI) for the title, creators and year of a DOI Crossref does not hold, and
+asks doi.org (one HEAD, redirects not followed) only about the DOIs neither
+holds. Every DOI gets its own row; one that cannot be checked says why and
+never fails the batch.
 
 Requests go out through the Host's guarded fetch (``fetch_web``), so the
 egress allowlist and the SSRF guard apply to every hop. Standard library only.
@@ -28,6 +29,8 @@ MAX_DOIS = 100
 #: DOIs per Crossref filter request (the filter is OR-ed, one URL).
 CROSSREF_BATCH = 20
 CROSSREF_WORKS = "https://api.crossref.org/works"
+#: R1-LIT-21: one DOI's DataCite record (Zenodo, Dryad, figshare, arXiv ...).
+DATACITE_DOIS = "https://api.datacite.org/dois/"
 DOI_RESOLVER = "https://doi.org/"
 _SELECT = (
     "DOI,title,type,issued,published,container-title,update-to,updated-by,"
@@ -447,6 +450,82 @@ def _crossref_single(
     return (message if isinstance(message, dict) else None), None
 
 
+def _datacite_record(
+    fetch: Fetch, doi: str, timeout: float
+) -> tuple[dict | None, str | None]:
+    """DataCite's record for one DOI, and why it could not be read (R1-LIT-21).
+
+    ``(None, None)`` when DataCite does not hold the DOI (HTTP 404).
+    """
+
+    document, error = _json(fetch, DATACITE_DOIS + quote_doi(doi), timeout)
+    if error is not None:
+        return None, None if "404" in error else error
+    data = document.get("data") if isinstance(document, dict) else None
+    record = data.get("attributes") if isinstance(data, dict) else None
+    if not isinstance(record, dict) or (
+        str(record.get("doi") or "").lower() != doi.lower()
+    ):
+        return None, "DataCite answered without a record for this DOI"
+    return record, None
+
+
+def _datacite_first_author(creators: list[dict]) -> str:
+    """The first creator's family name, or ``""`` when it cannot be told.
+
+    An organisation is named whole. A person without ``familyName`` is
+    written "Family, Given"; a name with no comma and no type ("John
+    Smith", or an organisation) is left out rather than guessed, so it is
+    never a false mismatch.
+    """
+
+    first = creators[0] if creators else {}
+    name = " ".join(str(first.get("name") or "").split())
+    if first.get("familyName"):
+        return " ".join(str(first["familyName"]).split())
+    if first.get("nameType") == "Organizational":
+        return name
+    return name.split(",")[0].strip() if "," in name else ""
+
+
+def _row_from_datacite(doi: str, record: dict) -> dict:
+    """A row from a DataCite record (R1-LIT-21).
+
+    DataCite keeps no retraction or correction status, so ``retraction``
+    stays ``unknown``. ``journal`` is the container's title, else the
+    publisher (for a dataset, the repository that holds it).
+    """
+
+    titles = [t for t in record.get("titles") or [] if isinstance(t, dict)]
+    # The main title has no titleType (the others are a Subtitle, an
+    # AlternativeTitle, a TranslatedTitle ...).
+    main = next((t for t in titles if not t.get("titleType")), {})
+    creators = [c for c in record.get("creators") or [] if isinstance(c, dict)]
+    year = str(record.get("publicationYear") or "").strip()
+    container = record.get("container")
+    container = container if isinstance(container, dict) else {}
+    publisher = record.get("publisher")
+    if isinstance(publisher, dict):
+        publisher = publisher.get("name")
+    types = record.get("types")
+    types = types if isinstance(types, dict) else {}
+    return {
+        "doi": doi,
+        "registered": True,
+        "registry": "datacite",
+        "verified_by": "datacite",
+        "title": " ".join(str(main.get("title") or "").split()),
+        "year": int(year) if len(year) == 4 and year.isdigit() else None,
+        "journal": str(container.get("title") or publisher or ""),
+        "type": str(types.get("resourceTypeGeneral") or ""),
+        "publisher": str(publisher or ""),
+        "first_author": _datacite_first_author(creators),
+        "authors": len(creators),
+        "retraction": "unknown",
+        "updates": [],
+    }
+
+
 def resolver_answer(fetch: Fetch, doi: str, timeout: float) -> dict:
     """doi.org's own answer for one DOI: one HEAD, redirects not followed.
 
@@ -522,7 +601,12 @@ def _with_card_line(row: dict) -> dict:
     return {**row, "url": link, "snippet": " · ".join(bit for bit in bits if bit)}
 
 
-def _row_from_resolver(doi: str, answer: dict, crossref_error: str | None) -> dict:
+def _row_from_resolver(
+    doi: str,
+    answer: dict,
+    crossref_error: str | None,
+    datacite_error: str | None = None,
+) -> dict:
     status = answer.get("status") or 0
     row: dict[str, Any] = {"doi": doi, "retraction": "unknown", "updates": []}
     if 300 <= status < 400 or 200 <= status < 300:
@@ -532,11 +616,21 @@ def _row_from_resolver(doi: str, answer: dict, crossref_error: str | None) -> di
             verified_by="doi.org",
             target=answer.get("location") or "",
             note=(
-                "registered (doi.org answers with a redirect) but not with "
-                "Crossref, so no title or retraction record was read here; "
-                "DataCite, mEDRA and others hold such DOIs"
+                "registered (doi.org answers with a redirect) but held by "
+                "neither Crossref nor DataCite, so no title or retraction "
+                "record was read here; mEDRA, JaLC and others hold such DOIs"
             ),
         )
+        if datacite_error:
+            # R1-LIT-21: DataCite was not asked successfully; it may hold it.
+            # The registry stays "other": Crossref did answer, without it.
+            row.update(
+                note=(
+                    "registered (doi.org answers with a redirect) but not with "
+                    f"Crossref; its DataCite record could not be read "
+                    f"({datacite_error}), so its title was not checked"
+                ),
+            )
         if crossref_error:
             # Crossref was not asked successfully: it may well hold the DOI.
             row.update(
@@ -565,6 +659,8 @@ def _row_from_resolver(doi: str, answer: dict, crossref_error: str | None) -> di
         )
     if crossref_error:
         row["crossref_error"] = crossref_error
+    if datacite_error:
+        row["datacite_error"] = datacite_error
     return row
 
 
@@ -572,10 +668,13 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
     """Check DOIs against their registration records, in input order.
 
     Each row: ``doi``, ``registered`` (True / False / None = could not be
-    checked), ``verified_by`` (``crossref`` / ``doi.org`` / None), and for a
-    Crossref record ``title``, ``year``, ``journal``, ``type``, ``publisher``,
-    ``first_author``, ``authors``, ``retraction`` and ``updates``. A DOI that
-    is not a DOI, or cannot be checked, has an ``error``.
+    checked), ``verified_by`` (``crossref`` / ``datacite`` / ``doi.org`` /
+    None), and for a Crossref record ``title``, ``year``, ``journal``,
+    ``type``, ``publisher``, ``first_author``, ``authors``, ``retraction`` and
+    ``updates``. A DOI Crossref does not hold is asked of DataCite, whose
+    record has the same fields but no retraction status (``unknown``); one
+    neither holds is asked of doi.org. A DOI that is not a DOI, or cannot be
+    checked, has an ``error``.
 
     An item may instead be a reference, ``{"doi", "title", "first_author",
     "year"}`` (any of the last three): its row then also has ``citation``
@@ -644,9 +743,18 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
         if record is not None:
             row = _row_from_crossref(doi, record)
         else:
-            row = _row_from_resolver(
-                doi, resolver_answer(fetch, doi, timeout), errors.get(doi)
-            )
+            # R1-LIT-21: DataCite holds most DOIs Crossref does not
+            # (datasets, software, arXiv); its record has a title to compare.
+            found, datacite_error = _datacite_record(fetch, doi, timeout)
+            if found is not None:
+                row = _row_from_datacite(doi, found)
+            else:
+                row = _row_from_resolver(
+                    doi,
+                    resolver_answer(fetch, doi, timeout),
+                    errors.get(doi),
+                    datacite_error,
+                )
         for index in indexes:
             rows[index] = dict(row)
     for index, fields in cited.items():
@@ -673,7 +781,8 @@ def verify_dois(dois: list[Any], *, fetch: Fetch, timeout: float = 30.0) -> dict
         # Records that are themselves notices (a retraction, a correction)
         # for another DOI, not the work a reference means (R1-LIT-12).
         "notices": sum(1 for r in results if r.get("notice_for")),
-        "source": "api.crossref.org, then doi.org for DOIs Crossref does not hold",
+        "source": "api.crossref.org, then api.datacite.org and doi.org for "
+        "DOIs Crossref does not hold",
     }
     if cited:
         summary["mismatched"] = sum(
@@ -796,6 +905,8 @@ def status_cell(row: dict) -> str:
             return ""
         if row.get("crossref_error"):
             return "not checked (Crossref could not be read)"
+        if row.get("verified_by") == "datacite":
+            return "not checked (DataCite keeps no retraction status)"
         return "not checked (not a Crossref record)"
     if status == "none":
         return "none"

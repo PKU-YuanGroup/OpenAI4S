@@ -287,8 +287,10 @@ def litrev_head(url: str, timeout: float = 10) -> int | None:
 
 
 def verify_dois(dois: list[str] | list[dict]) -> dict[str, dict]:
-    """Resolve each DOI against CrossRef, with a doi.org HEAD fallback for
-    DataCite/mEDRA/arXiv DOIs. Returns {doi: {ok, title?, year?, journal?,
+    """Resolve each DOI against CrossRef, then DataCite (Zenodo, Dryad,
+    figshare, arXiv: title, year and publisher, no retraction status), with a
+    doi.org HEAD fallback for mEDRA and the rest. Returns {doi: {ok, title?,
+    year?, journal?,
     retracted?, retraction?, updates?, registry?, error?}} where:
     ok=True — resolves (CrossRef hit, or doi.org 2xx/3xx);
     ok=False — does NOT resolve (doi.org 404; likely fabricated or typo);
@@ -345,9 +347,11 @@ def verify_dois(dois: list[str] | list[dict]) -> dict[str, dict]:
                 status = row.get("retraction")
                 entry = {
                     "ok": registered,
-                    "registry": {"crossref": "crossref", "other": "non-crossref"}.get(
-                        row.get("registry") or ""
-                    ),
+                    "registry": {
+                        "crossref": "crossref",
+                        "datacite": "non-crossref",
+                        "other": "non-crossref",
+                    }.get(row.get("registry") or ""),
                     "retracted": (
                         status in ("retracted", "withdrawn")
                         if row.get("registry") == "crossref"

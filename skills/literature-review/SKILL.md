@@ -8,6 +8,8 @@ capabilities:
     mode: host_only
     domains:
       - api.crossref.org
+      # DataCite: verify_dois reads a DOI Crossref does not hold here.
+      - api.datacite.org
       - api.openalex.org
       - doi.org
       - pubmed.ncbi.nlm.nih.gov
