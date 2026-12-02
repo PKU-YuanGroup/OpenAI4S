@@ -341,6 +341,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_r1_art_staging_link.py`](test_r1_art_staging_link.py) | R1-ART-1：Cell 把 `.openai4s` 或图的暂存目录换成指向工作区外的链接后，守护进程在附加矢量副本或 PDF 页面预览时不会删除或复制那里的文件；真实的暂存目录照常工作 |
 | [`test_r1_art_pdf_classifier_linear.py`](test_r1_art_pdf_classifier_linear.py) | R1-ART-2：区分单页 PDF 是图还是文档（H-28）的耗时是线性且有上限的：stream、文本对象或 Producer 只开不合的恶意 PDF，或上千个膨胀很大的 Flate stream，几毫秒内判定完，不再占住 GIL 数秒到数小时；普通 PDF 的判定不变 |
 | [`test_r1_art_docx_word_count_memory.py`](test_r1_art_docx_word_count_memory.py) | R1-ART-3：Word 预览统计段落字数、截取摘录时不再为每个词建一个列表，所以很小的 `.docx` 里一个超长段落只占约两倍文本的内存，而不是几十倍；字数和摘录不变 |
+| [`test_r1_art_docx_member_count_first.py`](test_r1_art_docx_member_count_first.py) | R1-ART-4：zip 目录列出超过 10 000 个条目的 `.docx` 在 `zipfile` 解析目录之前就被拒绝（`413 too_large_to_inspect`），只用几 MB 内存而不是几百 MB；恰好在成员上限的文档照常打开 |
 | [`test_h89_unread_finished_sessions.py`](test_h89_unread_finished_sessions.py) | H-89：在查看者的已读标记之后跑完的会话是一张 `finished` 卡（状态 `done`、低严重度、`conversation` 停靠位、提示 `open`），直到 `POST /frames/{id}/seen`；它和待决定的卡并列，按 keyset 的最新在前排序；会话包导入写 `done` 但不写 `ended_at`，所以导入的会话不算未读。 |
 | [`test_h29_failed_cell_sentence.py`](test_h29_failed_cell_sentence.py) | H-29：Python 或 R 单元出错后，服务器写的那一行中英文都只说明报错本身，不再许诺“智能体会修正后重试”。 |
 | [`test_g135_turn_soft_budget.py`](test_g135_turn_soft_budget.py) | G-135：一轮中模型调用超过 `OPENAI4S_TURN_SOFT_BUDGET_CALLS`（默认 60）或输入 token 超过 `OPENAI4S_TURN_SOFT_BUDGET_INPUT_TOKENS`（默认 120 万）时，Engine 附上一条提示，请模型核对请求是否已满足、并基于已有证据收尾；到两倍阈值时再提示一次，不会更多，也从不终止这一轮；提示挂在模型下一步读到的观察上，从账本重建的熔断器会计入本轮的调用数和 token，不会重复发送提示。 |

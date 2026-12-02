@@ -69,6 +69,7 @@ MAX_COLUMN_SPAN = 64
 
 _CHUNK = 64 * 1024
 _ZIP_MAGIC = b"PK\x03\x04"
+_CENTRAL_ENTRY = b"PK\x01\x02"
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _FORBIDDEN_XML = re.compile(rb"<!(?:DOCTYPE|ENTITY)")
 _XML_ENCODING = re.compile(
@@ -1037,6 +1038,27 @@ def _document_html(title: str, body: str, truncated: bool) -> str:
     )
 
 
+def _central_entries(handle: Any) -> int:
+    """An upper bound on the zip's central directory entries, before parsing.
+
+    R1-ART-4: ``zipfile.ZipFile`` builds one ``ZipInfo`` per entry before
+    ``MAX_MEMBERS`` can be checked, and an entry is 47 bytes: a file under
+    the size cap listed 1.4 million (550 MB, 2 s). Every entry starts with
+    the uncompressed signature counted here, so the count bounds them.
+    """
+
+    handle.seek(0)
+    count = 0
+    tail = b""
+    while True:
+        chunk = handle.read(1 << 20)
+        if not chunk:
+            return count
+        window = tail + chunk
+        count += window.count(_CENTRAL_ENTRY)
+        tail = window[-(len(_CENTRAL_ENTRY) - 1) :]
+
+
 def convert_docx(
     path: Path | str, *, filename: str = "", include_html: bool = True
 ) -> dict[str, Any]:
@@ -1059,6 +1081,8 @@ def convert_docx(
             )
         if not magic.startswith(_ZIP_MAGIC):
             raise _invalid("the file is not a readable .docx (zip) archive")
+        if _central_entries(handle) > MAX_MEMBERS:
+            raise _too_large("the zip archive has too many members to inspect")
         handle.seek(0)
         try:
             archive = zipfile.ZipFile(handle)
