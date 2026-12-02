@@ -54,6 +54,7 @@ import {
   reviewFirstRunText,
   reviewOutcomeText,
   reviewResolutionText,
+  reviewerText,
 } from "./review-copy";
 import { stepSummaryFromParts, stepSummaryText, stepTitleText } from "./step-title";
 
@@ -808,6 +809,27 @@ function paintReviewNotice(handle: StepHandle): void {
 }
 
 /**
+ * H-13: who reviewed the answer -- the reviewer model, or that the model which
+ * wrote the answer reviewed it too -- under the head, so a collapsed card says it.
+ */
+function paintReviewer(handle: StepHandle): void {
+  const { card, step } = handle;
+  if (step.kind !== "review") return;
+  const stored = rec(rec(step.output).reviewer);
+  const text = reviewerText(Object.keys(stored).length ? stored : rec(step.input).reviewer);
+  let label = ownChild(card, "review-by");
+  if (!text) {
+    label?.remove();
+    return;
+  }
+  if (!label) {
+    label = el("div", "s-note review-by");
+    card.insertBefore(label, handle.body);
+  }
+  label.textContent = text;
+}
+
+/**
  * G-103: findings at or above the threshold went back to the agent as one
  * follow-up turn; the card says how that ended (Fixed, Not reproduced,
  * Unresolved), under the head so a collapsed card still shows it.
@@ -951,6 +973,7 @@ export function relabelStepCards(): void {
     if (!handle.card.isConnected) continue;
     paintStepWords(handle);
     paintReviewNotice(handle);
+    paintReviewer(handle);
     paintReviewResolution(handle);
     if (handle.step.kind === "delegate") {
       paintChildCount(handle.card);
@@ -997,6 +1020,7 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   paintStepWords(handle);
   paintFigureStrip(handle);
   paintReviewNotice(handle);
+  paintReviewer(handle);
   paintReviewResolution(handle);
   card.classList.toggle("s-net-limited", marksNetworkLimit(step));
   // A Saving step stays collapsed (M-50): its title and "N artifacts" say what

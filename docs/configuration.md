@@ -207,7 +207,8 @@ the default model (chosen on the Models page, linked from there), the default
 reasoning effort (`default_reasoning_effort`, above), the sub-agent model
 (`subagent_model`: the model a delegated sub-agent uses when its task names
 none; empty means the main model), the review model (`reviewer_model`; empty
-means the agent's model) and the title model (`title_model`). A session can
+means automatic: H-13, the first saved model with a usable key that is not the
+agent's, else the agent's model) and the title model (`title_model`). A session can
 override its reasoning effort, sub-agent model and review model from its
 options menu.
 
@@ -216,7 +217,7 @@ and key, used only to write session titles. `OPENAI4S_TITLE_MODEL` sets it
 from the environment; a value saved in Settings wins over the variable, and
 with neither the session's own model writes the title.
 
-设置 → 通用 → **模型** 集中显示实例的模型默认值（`GET`/`PUT /settings/model-defaults`；团队模式下仅管理员可写）：默认模型（在「模型」页选择，此处提供链接）、默认推理强度（`default_reasoning_effort`，见上节）、子智能体模型（`subagent_model`：委派的子智能体在任务未指定模型时使用；留空即主模型）、审阅模型（`reviewer_model`；留空即智能体的模型）和标题模型（`title_model`）。会话可以在会话选项菜单里覆盖自己的推理强度、子智能体模型和审阅模型。
+设置 → 通用 → **模型** 集中显示实例的模型默认值（`GET`/`PUT /settings/model-defaults`；团队模式下仅管理员可写）：默认模型（在「模型」页选择，此处提供链接）、默认推理强度（`default_reasoning_effort`，见上节）、子智能体模型（`subagent_model`：委派的子智能体在任务未指定模型时使用；留空即主模型）、审阅模型（`reviewer_model`；留空即自动：H-13，取「模型」页里第一个密钥可用、且不是智能体所用模型的已保存模型，没有则用智能体的模型）和标题模型（`title_model`）。会话可以在会话选项菜单里覆盖自己的推理强度、子智能体模型和审阅模型。
 
 标题模型是在每个会话自己的服务商、端点和密钥上运行、只用于生成会话标题的更便宜的模型。`OPENAI4S_TITLE_MODEL` 从环境变量设置它；在设置中保存的值优先于该变量，两者都没有时由会话自己的模型生成标题。
 
@@ -484,7 +485,9 @@ for what the gate stands in front of.
 
 `OPENAI4S_EGRESS` (unset: `ask`) — `ask`, the default, asks on the domain approval card before the agent's `web_fetch` / `web_download` reaches a host outside the allowlist categories switched on in Settings → Network (package indexes, literature, web search, NCBI / NIH, genomics, proteomics and structures, clinical and pharmacology, professional datasets); an unattended run is refused, naming the host and the setting. Loopback is never asked about, nothing is hard-blocked and Cells are unaffected. `off` checks nothing. `allowlist` applies the host domain allowlist to `web_fetch`, `web_search`, and authorized `host.bash`. In that mode a new Python or R Cell is also admitted only when the kernel sandbox is enforced, its self-test passed, and `network_policy` is `blocked`. Anything else, including a remote kernel, is refused before the Cell runs with `egress_boundary_unavailable`. `off` leaves Cell execution unchanged. Without the variable the mode follows Settings → Network (the `egress_mode` setting, switched while the server runs and read at every request); with it set, that switch is locked and the page says so. See [Security](security.md).
 
-`OPENAI4S_AUTO_REVIEW_DEFAULT` (unset: `on`) — G-102: what the Web Reviewer does after a completed answer when neither the session (session menu → Review → Auto-review) nor the instance (`auto_review_enabled`) has a setting. Unset or `on`, each such answer gets one more model call that checks it against the recorded code, outputs and files, counted in the session's usage; `off` restores the old default. A stored setting always wins. The reviewer uses the session's reviewer model when one is chosen, else the instance's `reviewer_model`, else the session's own model.
+`OPENAI4S_AUTO_REVIEW_DEFAULT` (unset: `on`) — G-102: what the Web Reviewer does after a completed answer when neither the session (session menu → Review → Auto-review) nor the instance (`auto_review_enabled`) has a setting. Unset or `on`, each such answer gets one more model call that checks it against the recorded code, outputs and files, counted in the session's usage; `off` restores the old default. A stored setting always wins. The reviewer uses the session's reviewer model when one is chosen, else the instance's `reviewer_model`, else (H-13) the first saved model in Settings → Models that has a usable key and is not the session's own model, else the session's own model. The review card names the reviewer, and says so when the model that wrote the answer reviewed it.
+
+`OPENAI4S_REVIEW_MAX_STEPS` (unset: `4`) / `OPENAI4S_REVIEW_DEADLINE_S` (unset: `180`) — H-7: the Web Reviewer has read-only tools (read any Cell's full source, stdout or stderr by index; list and read this session's text Artifacts and workspace files, with offset and limit; nothing writes, executes or reaches the network). It may use them for at most this many model steps (`0` turns them off: one tool-less call, as before; at most 16) and until this many seconds have passed since it started (at most 1800); then one more call, with tools forbidden, must give the verdict. Every call is streamed and counted in the session's usage.
 
 `SSL_CERT_FILE` / `SSL_CERT_DIR` (unset) — the CA bundle Host-side HTTPS verifies against, read by OpenSSL itself. Unset, the interpreter's default bundle is used; on macOS the roots Apple ships with the system are trusted in addition, because a uv-installed CPython's bundle lags the system store. Setting either variable pins the trust store to exactly that bundle (a corporate proxy's root, for instance) and the macOS addition is skipped. Verification is never relaxed. Code running in a Python or R Cell is not affected.
 

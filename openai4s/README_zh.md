@@ -50,7 +50,7 @@ OpenAI4S 有两个嵌套循环。[`agent/`](./agent/) 里的外层循环在每�
 | [`process_instance.py`](./process_instance.py) | 这一次 daemon 进程的唯一身份。内核的后台收据和 server 的会话恢复归属导入的是同一个对象，同一次运行不会留下两个身份。 |
 | [`prompts.py`](./prompts.py) | 核心自己要发的那批小型单用途 prompt：压缩、审查 gate、溯源、Skill 检索、抽取、编辑和安全。 |
 | [`replay.py`](./replay.py) | 把成功的 `host.*` 结果记进离线回放 tape（溯源、凭据读取这类内部管道调用刻意不入 tape）；导出的 notebook 回放这盘 tape 时，它负责发现调用顺序的漂移。 |
-| [`review.py`](./review.py) | 对已完成回合的证据做一次有界、无工具的审查，并把 JSON verdict 标准化。审查者动不了工作区。 |
+| [`review.py`](./review.py) | 对已完成回合的证据做一次有界的审查，并把 JSON verdict 标准化。审查者动不了工作区。H-5/H-6：证据包按预算覆盖整个会话的每个单元：每个单元一行索引（回合、状态、输出的首行和末行），回答引用的单元（`cited_cell_indexes`）最先给出完整详情，然后是最新的单元，每处裁剪都写明确切的字符区间。H-7：拿到只读读取器（`server/review_reader.py`）时，审阅者可以在至多 `max_steps` 个流式步骤或 `deadline_s` 秒内读取证据包裁掉的内容，之后禁用工具给出结论。 |
 | [`scientific_reviewer.py`](./scientific_reviewer.py) | Stage 3 Scientific Reviewer V2：只读冻结 Evidence Snapshot、严格 `pass`/`issues`/`incomplete` schema，以及冻结的 provider/base_url/model 指纹。省略 Artifact 不能判 pass。 |
 | [`search_settings.py`](./search_settings.py) | 豆包之后的备用网页搜索引擎及其顺序：Tavily、You.com、内置免 key 引擎，以及需手动开启的 Parallel 和 SpecStream，每个都可开关，并始终保留至少一个可用引擎。也负责这些引擎的 key（经 broker 存储，并同步到 `webtools` 读取的环境变量），以及首次设置和 `openai4s init` 里那一个搜索选项。 |
 | [`specialists.py`](./specialists.py) | 内置 specialist 档案——gateway 提供的目录清单与委派解析器实际应用的 persona/capability 策略共用这一个事实来源。可从 host 层导入；绝不导入 server。同名的 agents 表存储行覆盖内置档案。 |

@@ -358,8 +358,12 @@ def test_run_reviewer_pass_persists_evidence_step_and_usage(monkeypatch, tmp_pat
     assert evidence["changed_artifacts"][0]["excerpt"] == "# Evidence-backed report"
     assert evidence["changed_artifact_count"] == 1
     assert evidence["omitted_artifact_count"] == 0
-    assert [cell["cell_index"] for cell in evidence["execution"]] == [2]
-    assert evidence["execution"][0]["files_written"] == ["report.md"]
+    # H-5: the earlier turn's Cell is in the record too, marked as such.
+    assert [(cell["cell_index"], cell["turn"]) for cell in evidence["execution"]] == [
+        (1, "earlier"),
+        (2, "this"),
+    ]
+    assert evidence["execution"][1]["files_written"] == ["report.md"]
     assert evidence["tool_evidence"] == [
         {
             "kind": "search",
@@ -380,7 +384,17 @@ def test_run_reviewer_pass_persists_evidence_step_and_usage(monkeypatch, tmp_pat
 
     step = next(step for step in store.list_steps(fid) if step["kind"] == "review")
     assert step["kind"] == "review"
-    assert step["input"] == {"mode": "auto", "model": "reviewer-model"}
+    # H-13: the record names who reviewed and whether it answered too.
+    assert step["input"] == {
+        "mode": "auto",
+        "model": "reviewer-model",
+        "reviewer": {
+            "model": "reviewer-model",
+            "provider": "deepseek",
+            "choice": "session",
+            "same_model_as_agent": False,
+        },
+    }
     assert step["status"] == "done"
     assert step["summary"] == "No issues found"
     assert step["output"]["reviewed_artifacts"] == [new["artifact_id"]]
