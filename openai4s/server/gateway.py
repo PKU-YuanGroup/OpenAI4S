@@ -118,6 +118,8 @@ from openai4s.server import (
     compute_tasks,
     connector_catalog,
     connector_routes,
+    continuation,
+    continuation_routes,
     contract,
     credentials_routes,
     diagnostics_routes,
@@ -11916,6 +11918,13 @@ class SessionRunner:
             )
             if kernel_note:
                 resolved = (resolved + "\n\n" + kernel_note).strip()
+            # H-79: a session continued from another carries that session's
+            # summary and file references into its first turn's model copy.
+            carried = continuation.first_turn_context(
+                self.store, root_frame_id, st.messages
+            )
+            if carried:
+                resolved = (carried + "\n\n" + resolved).strip()
             if message_refs:
                 # Stamped after the row exists, not passed at INSERT: resolving
                 # can materialise a sibling session's file into this workspace,
@@ -19686,6 +19695,12 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 if _followup_stored(mm)
                                 else {}
                             ),
+                            # H-79: a continued session's link back.
+                            **(
+                                {"continuation": continuation.stored(mm)}
+                                if continuation.stored(mm)
+                                else {}
+                            ),
                             **_message_candidate_identity(mm),
                         }
                         for mm in msgs
@@ -21058,6 +21073,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             # G-47: a side question, answered without touching the session.
             if side_question_routes.handle(
+                self, method, sub, runner, store, lambda *a, **k: chat(*a, **k)
+            ):
+                return
+            # H-79: continue this session's work in a new session.
+            if continuation_routes.handle(
                 self, method, sub, runner, store, lambda *a, **k: chat(*a, **k)
             ):
                 return

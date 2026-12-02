@@ -54,6 +54,7 @@ import { isPlanModeRequest, planModeRequestText, planSeed, planSeedMarker } from
 import { isProgressLine, resayProgress } from "./progress";
 import { cancelledIdentity, stoppedMarker } from "./stopped";
 import { backgroundExecRecord, backgroundNoteRow } from "./backgroundNote";
+import { continuationNoteRow, continuationRecord } from "./continuationNote";
 import { cellCardOnScreen, chatCells, renderStoredCell, type StoredCell } from "./cellCard";
 import { foldCellNote } from "./cellNote";
 import { noteProse } from "./stepGroup";
@@ -90,6 +91,8 @@ export type StoredMessage = {
   cancelled?: { request_id?: unknown; execution_id?: unknown; reason?: unknown } | null;
   /** H-86: this row records a background job's end (`backgroundNote.ts`). */
   background_exec?: unknown;
+  /** H-79: this session continues another (`continuationNote.ts`). */
+  continuation?: unknown;
   review_status?: unknown;
   metadata?: { review_status?: unknown };
   [key: string]: unknown;
@@ -440,6 +443,13 @@ export function renderStored(
     (target || messagesHost())?.appendChild(row);
     return row;
   }
+  const carried = m.role !== "user" ? continuationRecord(m.continuation) : null;
+  if (carried) {
+    const row = continuationNoteRow(carried);
+    row.dataset.ts = String(new Date(String(m.created_at || "")).getTime() || 0);
+    (target || messagesHost())?.appendChild(row);
+    return row;
+  }
   const stopped = m.role !== "user" ? cancelledIdentity(m.cancelled) : null;
   if (stopped) {
     // The stopped marker row renders as the marker the live stream showed.
@@ -776,6 +786,13 @@ export function historyTurns(): HistoryTurns {
       (group ? group.wrap : target).appendChild(backgroundNoteRow(ended));
       return;
     }
+    // H-79: a continued session's link back is a note, not an answer.
+    const carried = m.role !== "user" ? continuationRecord(m.continuation) : null;
+    if (carried) {
+      flush();
+      (group ? group.wrap : target).appendChild(continuationNoteRow(carried));
+      return;
+    }
     if (m.role === "user") {
       end();
       renderStored(m, target);
@@ -847,6 +864,7 @@ export function lastStoredTurnKey(rows: StoredMessage[]): string | null {
     if (!text.trim()) continue;
     if (m.role === "user") return turnTextKey(prose.join("\n\n"));
     if (backgroundExecRecord(m.background_exec)) continue;
+    if (continuationRecord(m.continuation)) continue;
     // A stopped marker ends its turn: rows after it are a turn of their own.
     if (cancelledIdentity(m.cancelled)) {
       if (prose.length) return turnTextKey(prose.join("\n\n"));

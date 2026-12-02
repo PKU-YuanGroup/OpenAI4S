@@ -11,6 +11,9 @@ F-10 消息流。分帧历史绘制（每 rAF 40 条 + 一次 fragment）、流�
 | [`failure.ts`](failure.ts) | 实时与重开会话共用的失败提示；流式中断或重复动作停止后提供显式继续入口；要到 设置 → 模型 里解决的失败提供直达按钮（NV-05 新增 `llm_authentication_failed`、`llm_access_denied`、`llm_model_unavailable`、`llm_request_target_not_found` 和 `llm_endpoint_unreachable`；按第一版错误码保存的记录保留原来的说明和同一个按钮）。“继续”发送的固定文本也在这里：这一行在实时和重开时都显示成一条弱化的平台提示，而不是用户气泡。 |
 | [`failure.test.ts`](failure.test.ts) | 五种要到 设置 → 模型 里解决的失败（未配置 Key、Key 被拒、额度用完、模型不存在、连不上）各有中英文提示；失败行提供打开 设置 → 模型 的按钮且不重复原因；其他失败没有这个按钮。NV-05：五个新错误码各有自己的中英文说明和同一个「打开模型设置」按钮；第一版错误码保留原说明。 |
 | [`backgroundNote.ts`](backgroundNote.ts) | H-86：代理启动的后台任务结束后，对话里的一行说明：“已完成”“失败”“已被你停止”（回合的停止或任务条上的停止）或“已被中断”（代理自己停的），运行了多久，以及最后一行输出，按界面语言显示（功能内文案）。重开时这一行带着服务端的 `background_exec` 记录（`list.ts` 把它放在发生的位置，不算进该回合的正文和用时）；实时的 `background_exec_finished` 事件每个任务只追加一次（`send/background.ts`）。这一行不是 `.msg`，所以不会让已停止回合的“继续”按钮消失。 |
+| [`continuationNote.ts`](continuationNote.ts) | H-79“在新会话里继续”：发送菜单里的这一项把草稿发到 `/frames/{id}/continuation`，并打开返回的新会话（只有消息发出后才清空输入框）；以及接续会话开头的说明行：来自哪个会话并附返回链接、可带入几个文件，带过来的摘要收在展开项里。文案只在这个文件里（中英文）。 |
+| [`continuationNote.css`](continuationNote.css) | H-79：接续说明行的灰色文字、链接和展开项。 |
+| [`continuationNote.h79.test.ts`](continuationNote.h79.test.ts) | H-79：发送菜单提供“在新会话里继续”，草稿为空时拒绝；有草稿时发出请求、打开新会话并清空输入框，新会话没收下消息时保留草稿并提示；存储的接续行显示为指回原会话的说明，不算任何回合的正文。 |
 | [`backgroundNote.h86.test.ts`](backgroundNote.h86.test.ts) | H-86：说明用中英文写明状态、是谁停的、运行了多久；只接受封闭词表；显示最后一行输出；重放的事件不会为同一任务再画一行。 |
 | [`cellCard.h03.test.ts`](cellCard.h03.test.ts) | H-3：重开会话时，若某张卡片的单元与同语言上一张卡片的内核代际不同，就标为“内核已重启”（中间夹着 Notebook 单元也照样标出）；卡片标题行上的标记只出现一次，并使用界面语言。 |
 | [`failure.h02.test.ts`](failure.h02.test.ts) | H-2：内核反复退出导致结束的一轮（`kernel_execution_failed`）在中英文界面都提供“继续”，Support ID 旁不重复原因，并有各自语言的简短说明。 |

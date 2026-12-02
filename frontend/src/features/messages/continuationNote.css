@@ -1,0 +1,8 @@
+/* H-79: the note a continued session opens with, linking back to its origin. */
+.continuation-note{width:100%;max-width:var(--col);margin:8px auto 2px;color:var(--text-400);font-size:13px}
+.continuation-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.continuation-open{color:var(--text-200);text-decoration:underline}
+.continuation-files{margin-top:2px}
+.continuation-summary{margin-top:4px}
+.continuation-summary summary{cursor:pointer}
+.continuation-text{margin:6px 0 2px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;color:var(--text-300)}
