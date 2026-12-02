@@ -723,6 +723,9 @@ _TEAM_SCOPE_PROJECT = re.compile(r"/projects/([^/]+)(?:/.*)?")
 #: addressed by its own id, so the frame matcher above never saw it and
 #: `GET /shares` listed -- and `DELETE /shares/{id}` revoked -- every user's.
 _TEAM_SCOPE_SHARE = re.compile(r"/shares/([^/]+)")
+#: R1-NET-2: version-addressed byte routes whose handlers resolve the version's
+#: session themselves (not a route, so compiled here for the same reason).
+_VERSION_BYTE_SUBROUTE = re.compile(r"versions/[^/]+/(?:vector|page-preview)")
 
 #: The guest gate's copy of the replay matcher (M2-3/D3). The *route* itself
 #: is dispatched with the inline scannable form in `_api` (which is what the
@@ -16792,6 +16795,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             artifact_tail.startswith("versions/")
                             and "/" not in artifact_tail[len("versions/") :]
                         )
+                        # R1-NET-2: a version's vector twin / page preview;
+                        # each handler runs _team_guard_served_artifact.
+                        or bool(_VERSION_BYTE_SUBROUTE.fullmatch(artifact_tail))
                     )
                     if direct_byte_get:
                         return
