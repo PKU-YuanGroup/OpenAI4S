@@ -299,6 +299,30 @@ describe("what the capture proposed: Keep and Dismiss", () => {
     expect(part(kept!, "mem-note-what")?.textContent).toBe("Kept");
   });
 
+  it("a proposal a later capture reworded shows the wording Keep would keep", async () => {
+    const wrap = finishedTurn();
+    noteLiveProposedMemories(proposal);
+    const [first, second] = rows(wrap);
+    // The person kept the first before the later event arrived.
+    first!.children.find((n) => n.textContent === "Keep")!.onclick!();
+    await settle();
+    const later = {
+      type: "memory_proposed",
+      frame_id: "f-1",
+      memories: [
+        { memory_id: "mem_a_7", project_id: "global", block: "preference", content: "Wants British English labels.", status: "pending" },
+        { memory_id: "mem_a_8", project_id: "proj_q", block: "fact", content: "The cycler is the cold-room CFX96.", status: "pending" },
+      ],
+    };
+    expect(noteLiveProposedMemories(later)).toBe(0);
+    expect(rows(wrap)).toHaveLength(2);
+    // Decided: left as the person kept it. Undecided: the stored wording.
+    expect(part(first!, "mem-note-text")?.textContent).toBe("Wants English labels. (every project)");
+    expect(part(second!, "mem-note-text")?.textContent).toBe("The cycler is the cold-room CFX96.");
+    expect(part(second!, "mem-note-text")?.title).toBe("The cycler is the cold-room CFX96.");
+    expect(buttons(second!)).toEqual(["Keep", "Dismiss"]);
+  });
+
   it("a proposal decided elsewhere says so instead of failing", async () => {
     const wrap = finishedTurn();
     noteLiveProposedMemories(proposal);

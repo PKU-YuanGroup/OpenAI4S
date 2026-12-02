@@ -379,9 +379,28 @@ function decide(memory: ProposedMemory, verb: "confirm" | "dismiss"): Promise<un
   return api(path, { method: "POST" });
 }
 
+function proposalText(memory: ProposedMemory): string {
+  return memory.content + (memory.project_id === "global" ? " " + memoryNoteT("memNote.everywhere") : "");
+}
+
+/**
+ * A proposal already on the page takes the wording a later event brings: a
+ * later turn's capture may refine a proposal nobody has decided (H-41), and
+ * the row has to say what Keep would keep. A row that was decided, or whose
+ * request is in flight, is left as it is.
+ */
+function refreshProposal(row: HTMLElement, memory: ProposedMemory): void {
+  if (row.dataset.state !== "pending" || row.dataset.busy === "1") return;
+  const body = kids(row).find((node) => has(node, "mem-note-text"));
+  if (!body) return;
+  const text = proposalText(memory);
+  if (body.title === text) return;
+  body.textContent = publicText(text, 200);
+  body.title = text;
+}
+
 function proposedRow(key: string, memory: ProposedMemory): HTMLElement {
-  const text = memory.content + (memory.project_id === "global" ? " " + memoryNoteT("memNote.everywhere") : "");
-  const row = rowShell(key, memoryNoteT("memNote.pending"), text);
+  const row = rowShell(key, memoryNoteT("memNote.pending"), proposalText(memory));
   row.dataset.action = "pending";
   row.dataset.memoryId = memory.memory_id;
   row.dataset.state = "pending";
@@ -464,7 +483,11 @@ export function noteProposedMemories(wrap: HTMLElement, memories: ProposedMemory
   let added = 0;
   for (const memory of memories) {
     const key = "pending:" + memory.memory_id;
-    if (findRow(key)) continue;
+    const shown = findRow(key);
+    if (shown) {
+      refreshProposal(shown, memory);
+      continue;
+    }
     place(wrap, key, () => proposedRow(key, memory));
     added += 1;
   }
