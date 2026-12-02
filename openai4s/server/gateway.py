@@ -100,7 +100,6 @@ from openai4s.observability import (
     reset_correlation_id,
     set_correlation_id,
 )
-from openai4s.prompts import skill_suggestion_note
 from openai4s.review import review_evidence
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.server import (
@@ -314,6 +313,7 @@ from openai4s.server.session_runtime import SessionRuntime
 from openai4s.server.share_projection import ShareProjectionBuilder
 from openai4s.server.share_router import ShareRouter
 from openai4s.server.share_service import ShareConflict, ShareService
+from openai4s.server.skill_match_step import SkillMatchStep
 from openai4s.server.skill_sidecars import GenerationSidecarRecorder
 from openai4s.server.skill_suggestion import decide as decide_skill_suggestion
 from openai4s.server.skill_suggestion import stored as _skill_suggestion_stored
@@ -11737,10 +11737,16 @@ class SessionRunner:
                 if manifest:
                     resolved = (resolved + "\n\n" + manifest).strip()
             # G-123: up to three skills that may fit the request, as one line
-            # of model-only context; nothing is loaded.
-            suggestion = skill_suggestion_note(self._skills_for(st), title_text)
-            if suggestion:
-                resolved = (resolved + "\n\n" + suggestion).strip()
+            # of model-only context; nothing is loaded. H-67: the suggestion is
+            # also a step the page shows, closed with what the turn loaded.
+            skill_match = SkillMatchStep.begin(
+                self._skills_for(st),
+                title_text,
+                session_id=root_frame_id,
+                sink=getattr(st.dispatcher, "on_step", None),
+            )
+            if skill_match.note:
+                resolved = (resolved + "\n\n" + skill_match.note).strip()
             # G-75: Notebook cells the user ran in the shared kernel since the
             # previous turn, and the variables they changed.
             kernel_note = user_kernel_note(
@@ -12032,6 +12038,7 @@ class SessionRunner:
                     loop_reason = self._loop(st, turn_emit, assistant_visible)
                 finally:
                     st.active_action_ledger = None
+                    skill_match.finish()
                 action_ledger.append_terminal(
                     loop_reason or "unknown",
                     completion=(

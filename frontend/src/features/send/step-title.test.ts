@@ -31,6 +31,14 @@ describe("step titles and summaries in the UI language (I18N-1)", () => {
     expect(stepTitleText("Checking 14 DOIs")).toBe("核对 14 个 DOI");
     // H-72: the batch read of papers or pages.
     expect(stepTitleText("Reading 12 documents")).toBe("读取 12 篇文档");
+    // H-67: the turn's skill suggestion and what it loaded.
+    expect(stepTitleText("Suggested skills: literature-review, figure-style")).toBe(
+      "建议技能：literature-review, figure-style",
+    );
+    expect(stepSummaryText("loaded literature-review · not loaded figure-style")).toBe(
+      "已加载 literature-review · 未加载 figure-style",
+    );
+    expect(stepSummaryText("not loaded literature-review")).toBe("未加载 literature-review");
   });
 
   it("says which lines a paged read returned, and names a spill file plainly (TURN-3)", async () => {
