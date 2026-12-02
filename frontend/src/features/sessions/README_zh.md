@@ -54,9 +54,10 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`messages.ts`](messages.ts) | `fetchRecentMessages` / `fetchOlderMessages` / `fetchAllMessages` / 更早消息条。 |
 | [`package.ts`](package.ts) | 会话包导入对话框（文件、校验、校验结果、导入，然后打开会话或给出导入器拒绝的原因；TEAM-20），以及会话包 / 产物 zip 的导出：先取回字节，被拒绝时显示原因，完成时说明保存了什么（TEAM-13）。`flash` 是会自动消失的状态行。 |
 | [`package.test.ts`](package.test.ts) | 导入被拒绝时在对话框里显示（而不只写进隐藏的输入框提示），校验失败不会导入，校验通过则打开会话；导出会话包报告大小，409 会被报告而不是被下载。 |
-| [`markdown-export.ts`](markdown-export.ts) | “导出为 Markdown”（TEAM-12）：每个回合一节，按执行顺序附上每个单元的源码和截断后的输出，图片产物以 data URI 内嵌在产生它的单元下，站内链接只保留文字。H-10：审核跟进行（REST 的 `review_followup`）导出为“自动审核”一节，只有标签行和发现，从不导出提示原文。 |
+| [`markdown-export.ts`](markdown-export.ts) | “导出为 Markdown”（TEAM-12）：每个回合一节，按执行顺序附上每个单元的源码和截断后的输出，图片产物以 data URI 内嵌在产生它的单元下，站内链接只保留文字。H-10：审核跟进行（REST 的 `review_followup`）导出为“自动审核”一节，只有标签行和发现，从不导出提示原文。 R1-UIC-7：发现说明的后续各行缩进在它的列表项下，行首的 Markdown 标记（`#`、`-`、`1.`、`---`、代码围栏、`>` 等）被转义，保持为文字（以前一个代码围栏会吞掉导出的剩余部分）；标题合为一行；严重程度用“溯源 → 审核”里的词（高/中/低，英文 High/Medium/Low），不认识的值原样保留。 |
 | [`markdown-export.test.ts`](markdown-export.test.ts) | 每个回合一个标题、代码与输出按顺序且不含完成调用、图片内嵌在其单元下且不留 `/api/` 链接、长输出被截断、只在预算内内嵌图片。 |
 | [`markdown-export.h10.test.ts`](markdown-export.h10.test.ts) | H-10：审核跟进行在两种界面语言下都导出为自动审核一节（标签行，以及带严重程度、标题和说明的发现），没有协议词，也没有用户标题；H-10 之前存的行只显示标签行；看起来相似的用户消息仍是用户自己的。 |
+| [`markdown-export.r1.test.ts`](markdown-export.r1.test.ts) | R1-UIC-7：多行的发现（空行、标题、列表项、有序项、分隔线、代码围栏、引用）留在自己的列表项里，导出只有它自己的标题；两种语言下严重程度都是审核卡片上的词；不认识的严重程度原样保留。 |
 | [`paging.test.ts`](paging.test.ts) | 分页常量、会话排序、走页/去重、仪表盘过滤。 |
 | [`picker.ts`](picker.ts) | G-41：输入框 `#` 选择器的条目：先列本项目的会话（侧栏列表），再列其他项目的会话（一次 `/frames?limit=50` 读取，缓存一分钟；`otherProjectSessions` 最多等 1.5 秒），每条带项目名、最近活动时间和状态（`sessionStateLabel`）。 |
 | [`picker.test.ts`](picker.test.ts) | 按项目分组并带项目、时间和状态；一分钟最多读一次；读取失败或太慢时不列其他项目；分组标题不影响高亮行。 |

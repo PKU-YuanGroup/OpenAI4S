@@ -65,8 +65,8 @@ describe("H-10: a review follow-up in the Markdown export", () => {
     for (const word of PROTOCOL) expect(md).not.toContain(word);
     expect(md).toContain(
       "## 🔎 Automatic review\n\nReview findings · 2 to check\n\n" +
-        "- Finding 1 (high): Reported IC50 does not match the table — The report says 3.2 uM; ic50.csv row 4 has 32 uM.\n" +
-        "- Finding 3 (medium): n is not stated\n\n" +
+        "- Finding 1 (High): Reported IC50 does not match the table — The report says 3.2 uM; ic50.csv row 4 has 32 uM.\n" +
+        "- Finding 3 (Medium): n is not stated\n\n" +
         "## 🤖 Assistant\n\nFinding 1 was real; IC50 is 32 uM.",
     );
     // The person's own turn is the only user section.
@@ -77,7 +77,7 @@ describe("H-10: a review follow-up in the Markdown export", () => {
     await setLang("zh");
     const md = build([followup]);
     expect(md).toContain("## 🔎 自动审核\n\n审核发现 · 待核实 2 条\n\n");
-    expect(md).toContain("- 发现 1（high）：Reported IC50 does not match the table — The report says");
+    expect(md).toContain("- 发现 1（高）：Reported IC50 does not match the table — The report says");
     for (const word of PROTOCOL) expect(md).not.toContain(word);
   });
 
