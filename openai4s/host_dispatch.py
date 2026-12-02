@@ -56,7 +56,6 @@ from openai4s.llm import chat
 from openai4s.observability import reset_delegate_step, set_delegate_step
 from openai4s.rl.host_events import HostCallLifecycle
 from openai4s.rl.models import Episode, ExecutionEvent, Segment
-from openai4s.storage.memories import MemoryLimitError
 from openai4s.storage.metadata import DERIVABLE_HOST_CALLS
 from openai4s.store import SECRET_ARG_HOST_CALLS, get_store
 from openai4s.tools.catalog import SessionToolCatalog
@@ -4011,28 +4010,48 @@ class HostDispatcher:
     def _m_remember(self, spec: dict) -> dict:
         """Persist a durable memory the daemon injects into future sessions
         (only when memory is enabled in Settings → Memory)."""
-        content = (spec.get("content") or "").strip()
-        if not content:
-            return {"error": "remember: empty content"}
-        pid = "default"
-        try:
-            fr = self.store.get_frame(self.frame_id) if self.frame_id else None
-            pid = (fr or {}).get("project_id") or "default"
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            rec = self.store.add_memory(
-                content=content,
-                block=spec.get("block") or "general",
-                project_id=pid,
-                source="agent",  # G-125: labelled as the agent's
-            )
-        except MemoryLimitError as error:
-            # Soft-fail, so the cell gets a RuntimeError it can act on. Letting
-            # this escape would kill the cell over a refused *side effect*,
-            # losing the analysis the agent was in the middle of.
-            return {"error": f"remember: {error}"}
-        return {"ok": True, "memory_id": rec["memory_id"]}
+        # H-45: in `host/memory.py` -- confirmed, source "agent", not saved
+        # twice, and recorded as an undoable `memory` step. A refused write is
+        # a soft-fail, so the cell gets a RuntimeError it can act on instead
+        # of dying over a refused *side effect*.
+        from openai4s.host import memory as memory_service
+
+        return memory_service.remember(
+            self.store,
+            self.frame_id,
+            spec.get("content"),
+            spec.get("block"),
+            root_frame_id=self._memory_root_frame_id(),
+            on_step=self.on_step,
+        )
+
+    def _memory_root_frame_id(self) -> str | None:
+        scope = self.store.resolve_frame_scope(self.frame_id)
+        return str(scope.get("root_frame_id") or self.frame_id or "") or None
+
+    def _m_memory_update(self, spec: dict) -> dict:
+        """H-45: the agent corrects a memory (``memory_update`` tool)."""
+        from openai4s.host import memory as memory_service
+
+        return memory_service.update(
+            self.store,
+            self.frame_id,
+            spec,
+            team_mode=bool(self.cfg.team_mode),
+            on_step=self.on_step,
+        )
+
+    def _m_memory_forget(self, spec: dict) -> dict:
+        """H-45: the agent forgets a memory, undoably (``memory_forget`` tool)."""
+        from openai4s.host import memory as memory_service
+
+        return memory_service.forget(
+            self.store,
+            self.frame_id,
+            spec,
+            team_mode=bool(self.cfg.team_mode),
+            on_step=self.on_step,
+        )
 
     def _m_memory_search(self, spec: dict) -> dict:
         """G-126: the session's memories matching a topic (``host/memory.py``)."""

@@ -303,7 +303,9 @@ def test_the_agent_is_told_its_remembered_context_is_incomplete(tmp_path):
     system = str(
         next(m for m in state.messages if m.get("role") == "system")["content"]
     )
-    assert "not included here" in system
+    # H-44: past a tier's count the rest are not loaded, and the model is told
+    # how many and that `memory_search` reads them.
+    assert "48 more saved memories were not loaded" in system
     # ...and the Context panel can say so too.
     assert state.context_omissions["memory"]
 

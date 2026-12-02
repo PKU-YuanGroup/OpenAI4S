@@ -174,6 +174,30 @@ class PipelineWrapup:
         except (OSError, ValueError):
             return False
 
+    def _turn_cells(self) -> list[Mapping[str, Any]]:
+        return list(self.store.list_cells(self.root_frame_id))[self.cells_before :]
+
+    @staticmethod
+    def _analysed(cells: Iterable[Mapping[str, Any]]) -> bool:
+        return any(
+            str(cell.get("language") or "python") in {"python", "r"}
+            and str(cell.get("status") or "").lower() not in _FAILED
+            and not is_completion_only_cell(
+                CodeCell(
+                    str(cell.get("language") or "python"), str(cell.get("code") or "")
+                )
+            )
+            for cell in cells
+        )
+
+    def analysis_delivered(self) -> bool:
+        """This turn ran an analysis cell and produced a deliverable.
+
+        The turn this wrap-up holds; H-46's project-facts step holds the same.
+        """
+
+        return self.applies and self._analysed(self._turn_cells()) and self._delivered()
+
     def check(
         self, payload: Mapping[str, Any], metadata: MutableMapping[str, Any]
     ) -> str | None:
@@ -187,18 +211,8 @@ class PipelineWrapup:
         output = _output_of(payload)
         if status in _NOT_DONE or output.get("task_status") in _NOT_DONE:
             return None
-        cells = list(self.store.list_cells(self.root_frame_id))[self.cells_before :]
-        analysed = any(
-            str(cell.get("language") or "python") in {"python", "r"}
-            and str(cell.get("status") or "").lower() not in _FAILED
-            and not is_completion_only_cell(
-                CodeCell(
-                    str(cell.get("language") or "python"), str(cell.get("code") or "")
-                )
-            )
-            for cell in cells
-        )
-        if not analysed or not self._delivered():
+        cells = self._turn_cells()
+        if not self._analysed(cells) or not self._delivered():
             return None
         script = declared_script(output)
         if script is None:

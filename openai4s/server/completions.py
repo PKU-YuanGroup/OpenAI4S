@@ -21,6 +21,7 @@ from openai4s.agent.actions import (
 )
 from openai4s.artifact_paths import artifact_role
 from openai4s.server.pipeline_wrapup import PIPELINE_KEY, declared_script
+from openai4s.server.project_facts import FACTS_KEY
 from openai4s.server.urls import artifact_version_url, completion_artifact_url
 from openai4s.storage.artifacts import ARTIFACT_KINDS
 
@@ -52,6 +53,8 @@ _STRUCTURED_KEYS = set(
         *_LIMITATION_KEYS,
         _MAIN_TABLE_KEY,
         PIPELINE_KEY,
+        # H-46: saved as memories and shown as `memory` steps, not here.
+        FACTS_KEY,
     )
 )
 _ERROR_SECTION = re.compile(

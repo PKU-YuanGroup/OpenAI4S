@@ -75,7 +75,11 @@ from openai4s.tools.mcp import (
     ListMCPToolsTool,
     ReadMCPResourceTool,
 )
-from openai4s.tools.memory import MemorySearchTool
+from openai4s.tools.memory import (
+    MemoryForgetTool,
+    MemorySearchTool,
+    MemoryUpdateTool,
+)
 from openai4s.tools.model_assets import StageModelAssetTool
 from openai4s.tools.network_access import RequestNetworkAccessTool
 from openai4s.tools.progress import (
@@ -166,6 +170,8 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     SkillHistoryTool,
     RollbackSkillVersionTool,
     MemorySearchTool,
+    MemoryUpdateTool,
+    MemoryForgetTool,
     ListArtifactsTool,
     GetArtifactMetadataTool,
     ListArtifactVersionsTool,
