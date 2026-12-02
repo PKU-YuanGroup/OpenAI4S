@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from openai4s.server.action_timeline import ActionTimelineService
+from openai4s.server.errors import GatewayError
 from openai4s.server.execution_sources import ExecutionSourcesService
 from openai4s.server.notebook_export import NotebookExportService
 from openai4s.server.recovery_control import RecoveryControlService
@@ -414,7 +415,12 @@ class SessionDomainService:
         if frame is None:
             raise KeyError(f"unknown session {root_frame_id!r}")
         if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
-            raise ValueError("branch operations require a root frame")
+            # R1-RUN-6: a sub-agent's page asks too; that is a 404, not a 500.
+            raise GatewayError(
+                404,
+                "branches belong to a Session, not to one of its sub-frames",
+                "not_a_session_root",
+            )
         current_branch_id = self.store.active_session_branch(root_frame_id)
         projection = self.branching.projection(root_frame_id)
         branches = projection.get("branches") or []

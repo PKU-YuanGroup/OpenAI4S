@@ -1698,6 +1698,8 @@ class DelegationRunner:
         token = _ACTIVE_DELEGATION.set((self._tree, child.child_id))
         agent: Any | None = None
         step_forwarder: _ChildStepForwarder | None = None
+        # R1-RUN-9: the background jobs the child left running, stopped at its end.
+        background_stopped: list[str] = []
         scratch = None
         child_workspace = self.workspace
         if self.private_scratch and self.workspace:
@@ -1795,6 +1797,7 @@ class DelegationRunner:
                 return child.stopped_result()
             result = agent.run(_spec_to_task(spec))
         except BaseException as error:  # noqa: BLE001 - child failure is a result
+            background_stopped = _stop_child_background(agent)
             if trajectory_recorder is not None:
                 try:
                     if child.stop_event.is_set():
@@ -1828,6 +1831,7 @@ class DelegationRunner:
                 **self._child_usage(child, child_frame_id),
                 **_input_report(spec, child_workspace, None),
                 **files_written_field(write_collector),
+                **_background_stopped_field(background_stopped),
             }
             self._attach_artifact_evidence(failed, child_frame_id)
             child.finish_failed(detail, failed)
@@ -1836,6 +1840,7 @@ class DelegationRunner:
             return failed
         finally:
             if agent is not None:
+                background_stopped += _stop_child_background(agent)
                 child.detach_agent(agent)
             if step_forwarder is not None:
                 step_forwarder.flush()
@@ -1882,6 +1887,7 @@ class DelegationRunner:
             **self._child_usage(child, child_frame_id),
             **_input_report(spec, child_workspace, submitted.get("output")),
             **files_written_field(write_collector),
+            **_background_stopped_field(background_stopped),
         }
         self._attach_artifact_evidence(out, child_frame_id)
         schema = spec.get("output_schema")
@@ -3234,6 +3240,53 @@ def _with_inputs_check(results: list[Any]) -> list[Any]:
         )
         for result in results
     ]
+
+
+#: R1-RUN-9: how long a sub-agent's end waits for each background job it
+#: stops: the Stop's SIGINT, then its exact kill at 5 s, plus a margin.
+_CHILD_BACKGROUND_STOP_WAIT_S = 7.0
+
+
+def _stop_child_background(agent: Any) -> list[str]:
+    """R1-RUN-9: stop the background jobs a sub-agent leaves running; their ids.
+
+    The child's dispatcher holds them, and it ends with the child: nothing
+    could wait for, read or stop them afterwards, and they ran on to their
+    end. Each gets the Stop a person's Stop gives (``stop_requested``,
+    SIGINT, then the exact kill), and the child's end waits for them,
+    bounded, so its result is not published while they still run. Only this
+    child's own executor is touched; the parent's jobs are in another.
+    """
+    dispatcher = getattr(agent, "dispatcher", None)
+    executor = getattr(dispatcher, "_bg_executor", None)
+    if executor is None:
+        return []
+    try:
+        running = [
+            str(job["exec_id"])
+            for job in executor.list_jobs()
+            if job.get("status") == "running"
+        ]
+    except Exception:  # noqa: BLE001 - the child's result still stands
+        return []
+    stopped: list[str] = []
+    for exec_id in running:
+        try:
+            if executor.stop(exec_id).get("ok"):
+                stopped.append(exec_id)
+        except Exception:  # noqa: BLE001 - one job never blocks the others
+            pass
+    for exec_id in stopped:
+        try:
+            executor.wait(exec_id, _CHILD_BACKGROUND_STOP_WAIT_S)
+        except Exception:  # noqa: BLE001 - the stop is already under way
+            pass
+    return stopped
+
+
+def _background_stopped_field(stopped: list[str]) -> dict[str, Any]:
+    """The child result's ``background_stopped`` -- the cancel route's word."""
+    return {"background_stopped": list(stopped)} if stopped else {}
 
 
 def _spec_to_task(spec: dict[str, Any]) -> str:

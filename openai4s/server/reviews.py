@@ -198,6 +198,165 @@ def _position(cells: list[dict], cell: Mapping[str, Any]) -> int:
     return next((i for i, item in enumerate(cells) if item is cell), len(cells))
 
 
+#: R1-RUN-5: how the Reviewer is told an execution record is a background job.
+#: Its row looks like a Cell's (same table, source, output, ``wall_s``), and a
+#: real-model Reviewer read a 25 s job as a Cell that slept for 25 s.
+BACKGROUND_RAN_IN = "a background worker of its own; no Cell waited on it"
+_BACKGROUND_STATES = {"ok": "completed", "error": "failed", "interrupted": "stopped"}
+#: The calls that name a job: how the agent waited for or looked at it.
+_BACKGROUND_CALLS = ("exec_wait", "exec_peek", "exec_interrupt")
+#: At most this many background jobs go into ``tool_evidence``, newest kept.
+MAX_REVIEW_JOBS = 8
+
+
+def background_job_of(cell: Mapping[str, Any]) -> dict[str, str] | None:
+    """The background job an execution record is, or None for a Cell (R1-RUN-5).
+
+    ``record_background_cell`` files a finished job under the job's id and the
+    background Notebook segment; a Cell has a ``c-`` id and its kernel's.
+    """
+    from openai4s.server.artifacts import BACKGROUND_KERNEL_ID
+
+    job_id = str(cell.get("producing_cell_id") or "")
+    if not job_id.startswith("exec-") or cell.get("kernel_id") != BACKGROUND_KERNEL_ID:
+        return None
+    status = "interrupted" if cell.get("interrupted") else str(cell.get("status") or "")
+    return {
+        "job_id": job_id,
+        "state": _BACKGROUND_STATES.get(status, status or "unknown"),
+        "ran_in": BACKGROUND_RAN_IN,
+    }
+
+
+def _last_line(*texts: Any) -> str:
+    for text in texts:
+        lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+        if lines:
+            return lines[-1][:200]
+    return ""
+
+
+def _job_calls(store: Any, root_frame_id: str) -> list[dict]:
+    """The session's audited ``exec_wait``/``exec_peek``/``exec_interrupt`` calls.
+
+    Neither the native tools nor ``host.exec_*`` from a Cell record a step,
+    so ``tool_evidence`` (built from steps) never showed them; the Host call
+    audit log has both.
+    """
+    lister = getattr(store, "list_session_host_calls", None)
+    if not callable(lister):
+        return []
+    try:
+        rows = lister(root_frame_id, limit=2_000)
+    except Exception:  # noqa: BLE001 - missing evidence is not a failed review
+        return []
+    return [row for row in rows if row.get("method") in _BACKGROUND_CALLS]
+
+
+def _running_jobs(state: Any) -> list[dict]:
+    """Jobs still running when the review starts (they have no record yet)."""
+    executor = getattr(getattr(state, "dispatcher", None), "_bg_executor", None)
+    summaries = getattr(executor, "summaries", None)
+    if not callable(summaries):
+        return []
+    try:
+        return [job for job in summaries() if job.get("status") == "running"]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def background_job_evidence(
+    store: Any,
+    root_frame_id: str,
+    cells: list[dict],
+    this_turn: Callable[[Mapping[str, Any]], bool],
+    running: list[dict],
+) -> list[dict[str, Any]]:
+    """One ``tool_evidence`` entry per background job of this turn (R1-RUN-5).
+
+    Each says the job ran in its own worker, how it was started, the calls
+    that waited for or read it, how it ended, how long it ran and its last
+    output line. Jobs still running are listed as such. Newest
+    ``MAX_REVIEW_JOBS`` only.
+    """
+    calls = _job_calls(store, root_frame_id)
+
+    def waits(job_id: str) -> dict[str, int]:
+        counted: dict[str, int] = {}
+        for row in calls:
+            if job_id in str(row.get("args_preview") or ""):
+                method = str(row.get("method"))
+                counted[method] = counted.get(method, 0) + 1
+        return counted
+
+    def waited_words(counted: dict[str, int]) -> str:
+        if not counted:
+            return "never waited for or read"
+        return "waited for or read with " + ", ".join(
+            f"{method} x{count}" for method, count in sorted(counted.items())
+        )
+
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for cell in cells:
+        job = background_job_of(cell)
+        if job is None or not this_turn(cell):
+            continue
+        job_id = job["job_id"]
+        seen.add(job_id)
+        wall = cell.get("wall_s")
+        duration = (
+            round(float(wall), 2)
+            if isinstance(wall, (int, float)) and not isinstance(wall, bool)
+            else None
+        )
+        started_by = "the user" if cell.get("origin") == "user" else "exec_background"
+        counted = waits(job_id)
+        last = _last_line(cell.get("error"), cell.get("stdout"))
+        entries.append(
+            {
+                "kind": "background_job",
+                "title": f"Background job {job_id}",
+                "status": job["state"],
+                "summary": (
+                    f"started with {started_by}; ran"
+                    + (f" {duration} s" if duration is not None else "")
+                    + f" in {BACKGROUND_RAN_IN}; {waited_words(counted)}; "
+                    + f"ended {job['state']}"
+                    + (f"; last output line: {last}" if last else "")
+                ),
+                "input": {"job_id": job_id, "started_by": started_by, "calls": counted},
+                "output": {
+                    "state": job["state"],
+                    "duration_s": duration,
+                    "last_line": last,
+                    "record": cell.get("cell_index"),
+                },
+            }
+        )
+    for job in running:
+        job_id = str(job.get("exec_id") or "")
+        if not job_id or job_id in seen:
+            continue
+        counted = waits(job_id)
+        last = str(job.get("output_tail") or "")[:200]
+        entries.append(
+            {
+                "kind": "background_job",
+                "title": f"Background job {job_id}",
+                "status": "running",
+                "summary": (
+                    f"still running in {BACKGROUND_RAN_IN} when this review "
+                    f"began; {waited_words(counted)}"
+                    + (f"; last output line so far: {last}" if last else "")
+                ),
+                "input": {"job_id": job_id, "calls": counted},
+                "output": {"state": "running", "last_line": last},
+            }
+        )
+    return entries[-MAX_REVIEW_JOBS:]
+
+
 def _destination(config: Any) -> tuple[str, str]:
     """`(provider, endpoint)`: where a request under `config` is sent.
 
@@ -714,21 +873,24 @@ class ReviewService:
             )
             execution = []
             for cell in cells:
-                execution.append(
-                    {
-                        "cell_index": cell.get("cell_index"),
-                        "turn": "this" if this_turn(cell) else "earlier",
-                        # H-8: the measured duration, seconds (None if unknown).
-                        "wall_s": cell.get("wall_s"),
-                        "source": str(cell.get("code") or ""),
-                        "stdout": str(cell.get("stdout") or ""),
-                        "stderr": str(cell.get("stderr") or ""),
-                        "error": str(cell.get("error") or ""),
-                        "status": cell.get("status"),
-                        "files_written": cell.get("files_written") or [],
-                        "files_read": cell.get("files_read") or [],
-                    }
-                )
+                entry = {
+                    "cell_index": cell.get("cell_index"),
+                    "turn": "this" if this_turn(cell) else "earlier",
+                    # H-8: the measured duration, seconds (None if unknown).
+                    "wall_s": cell.get("wall_s"),
+                    "source": str(cell.get("code") or ""),
+                    "stdout": str(cell.get("stdout") or ""),
+                    "stderr": str(cell.get("stderr") or ""),
+                    "error": str(cell.get("error") or ""),
+                    "status": cell.get("status"),
+                    "files_written": cell.get("files_written") or [],
+                    "files_read": cell.get("files_read") or [],
+                }
+                # R1-RUN-5: a background job's record, marked as one.
+                job = background_job_of(cell)
+                if job is not None:
+                    entry["background_job"] = job
+                execution.append(entry)
 
             tool_evidence = []
             tool_start = max(
@@ -752,6 +914,12 @@ class ReviewService:
                         "output": step.get("output"),
                     }
                 )
+            # R1-RUN-5: background jobs record no step; list this turn's here.
+            tool_evidence.extend(
+                background_job_evidence(
+                    self.store, root_frame_id, cells, this_turn, _running_jobs(state)
+                )
+            )
 
             evidence = {
                 "user_request": user_text[:16_000],

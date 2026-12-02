@@ -5630,6 +5630,14 @@ class SessionRunner:
     ) -> dict[str, Any]:
         """Serialize an HTTP package read with all session workspace writers."""
 
+        frame = self.store.get_frame(root_frame_id) or {}
+        if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
+            # R1-RUN-6: a sub-agent's page asks too; `_state` would 500.
+            raise GatewayError(
+                404,
+                "only a Session can be exported, not one of its sub-frames",
+                "not_a_session_root",
+            )
         st = self._state(root_frame_id, project_id, allow_quarantined=True)
         # What only the daemon knows: the model configuration this session
         # resolves to (the same `_llm_cfg` a turn dispatches under) and its

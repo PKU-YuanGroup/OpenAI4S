@@ -163,6 +163,33 @@ def test_a_killed_kernel_is_a_failed_cell_and_the_turn_runs_the_next_cell(
 
 
 @pytest.mark.stubbed_backend
+def test_a_cell_that_finishes_between_deaths_resets_the_count(tmp_path, monkeypatch):
+    """Two deaths, a Cell that finishes, two more deaths: never three in a row.
+
+    R1-RUN-11: the limit test below stays green when the reset after a
+    finished Cell is deleted; this one fails then (the fourth Cell's death
+    is counted as the third and ends the turn).
+    """
+    alive = "```python\nprint('alive')\n```"
+    runner, frame_id, seen = _runner(
+        tmp_path,
+        monkeypatch,
+        [KILL_CELL, KILL_CELL, alive, KILL_CELL, KILL_CELL, _finalize_reply()],
+        max_turns=8,
+    )
+    try:
+        result = runner.run_message(frame_id, "default", "keep going")
+        cells = _agent_cells(runner, frame_id)
+    finally:
+        runner.close()
+
+    assert result["status"] == "completed", result
+    assert len(cells) == 5
+    assert len(seen) == 6
+    assert any("alive" in (cell.get("stdout") or "") for cell in cells)
+
+
+@pytest.mark.stubbed_backend
 def test_three_consecutive_kernel_deaths_end_the_turn(tmp_path, monkeypatch):
     runner, frame_id, seen = _runner(
         tmp_path, monkeypatch, [KILL_CELL, KILL_CELL, KILL_CELL, "never reached"]

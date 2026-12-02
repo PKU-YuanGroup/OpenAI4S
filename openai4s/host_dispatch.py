@@ -3271,6 +3271,17 @@ class HostDispatcher:
                         # card either.
                         step_ok = ok and _declared_failure_reason(step_result) is None
                         step_status = "done" if step_ok else "error"
+                    if (
+                        view[0] == "question"
+                        and isinstance(step_result, dict)
+                        and step_result.get("status") == "cancelled"
+                    ):
+                        # R1-RUN-7: Stop ended the wait; nobody decided.
+                        from openai4s.host.questions import stopped_step_end
+
+                        output, summary, step_status = stopped_step_end(
+                            self.store, self.frame_id
+                        )
                     self.on_step(
                         {
                             "phase": "end",

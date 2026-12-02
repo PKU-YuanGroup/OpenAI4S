@@ -16,6 +16,21 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from openai4s.process_instance import PROCESS_INSTANCE_ID
 
+#: R1-RUN-8: what a turn the daemon died under says, and each step of it that
+#: was still running. Nothing resumes either: the process that ran them is gone.
+RESTART_TURN_TEXT = {
+    "en": "The app restarted while this turn was running, so it did not finish.",
+    "zh": "本轮运行期间应用重启了，所以本轮没有完成。",
+}
+RESTART_STEP_TEXT = {
+    "en": "The app restarted while this was running; it did not finish.",
+    "zh": "运行期间应用重启了；这一步没有完成。",
+}
+RESTART_STEP_SUMMARY = {
+    "en": "Not finished: the app restarted",
+    "zh": "未完成：应用已重启",
+}
+
 
 def kernel_idle_ttl(
     environ: Mapping[str, str] | None = None,
@@ -176,6 +191,16 @@ class SessionRecoveryService:
         Only sessions still marked as working or waiting are read; a session
         that was waiting on its user is marked ``cancelled``, which is what a
         graceful stop leaves.
+
+        R1-RUN-8: and a session still marked working whose newest turn never
+        ended in its Action Ledger had a turn the dead process was running.
+        It ends ``failed``, as a crashed turn does --
+        never ``done`` -- with a closing line saying the app restarted; its
+        sub-agents' frames end ``stopped`` (the delegation record's own word
+        for a restart); every step still running in any of them is closed
+        with the same reason. A paused plan, an approval a person can still
+        decide, and the kernel's own recovery state are not touched: each of
+        those resumes through its own control.
         """
 
         from openai4s.host.contact_ask import session_language
@@ -196,23 +221,98 @@ class SessionRecoveryService:
                 for frame in frames:
                     frame_id = str(frame["frame_id"])
                     language = session_language(self.store, frame_id)
-                    start = 0
-                    while True:
-                        steps = self.store.list_steps(frame_id, start=start)
-                        for step in steps:
-                            if step.get("kind") == "review":
-                                settled += settle_review(self.store, step, language)
-                            elif step.get("kind") == "question":
-                                settled += settle_question(self.store, step, language)
-                        if len(steps) < 800:
-                            break
-                        start += len(steps)
+                    lang = "zh" if language == "zh" else "en"
+                    branch = (
+                        self._open_turn_branch(frame_id)
+                        if status == "processing"
+                        else None
+                    )
+                    turn_left = branch is not None
+                    members = [frame_id]
+                    if turn_left:
+                        members += [
+                            str(row["frame_id"])
+                            for row in self.store.list_session_frames(frame_id)
+                            if row["frame_id"] != frame_id
+                            and row.get("status") == "processing"
+                        ]
+                    ended = turn_left or status == AWAITING_USER_RESPONSE
+                    for member in members:
+                        start = 0
+                        while True:
+                            steps = self.store.list_steps(member, start=start)
+                            for step in steps:
+                                if step.get("kind") == "review":
+                                    settled += settle_review(self.store, step, language)
+                                elif step.get("kind") == "question":
+                                    settled += settle_question(
+                                        self.store, step, language
+                                    )
+                                elif ended and step.get("status") == "running":
+                                    self.store.update_step(
+                                        str(step["step_id"]),
+                                        status="cancelled",
+                                        output={
+                                            "error": RESTART_STEP_TEXT[lang],
+                                            "reason": "daemon_restart",
+                                        },
+                                        summary=RESTART_STEP_SUMMARY[lang],
+                                    )
+                                    settled += 1
+                            if len(steps) < 800:
+                                break
+                            start += len(steps)
                     if status == AWAITING_USER_RESPONSE:
                         self.store.update_frame(frame_id, status="cancelled")
+                    elif turn_left:
+                        for child in members[1:]:
+                            self.store.update_frame(child, status="stopped")
+                        self.store.add_message(
+                            root_frame_id=frame_id,
+                            branch_id=branch,
+                            role="assistant",
+                            content=RESTART_TURN_TEXT[lang],
+                            frame_id=frame_id,
+                        )
+                        self.store.update_frame(frame_id, status="failed")
                 if len(frames) < 200:
                     break
                 before = (int(frames[-1]["created_at"] or 0), frames[-1]["frame_id"])
         return settled
+
+    def _open_turn_branch(self, root_frame_id: str) -> str | None:
+        """R1-RUN-8: the active branch, when its newest turn never ended.
+
+        Every turn's Action Ledger ends with a ``terminal`` group (completed,
+        failed or cancelled); the turn a killed daemon was running has none.
+        A frame marked ``processing`` without that evidence -- ``new_frame``'s
+        default status, a ledger-less import -- is not taken for one.
+        """
+
+        branch = self.store.active_session_branch(root_frame_id) or root_frame_id
+        ordinal = self.store.latest_action_group_ordinal(
+            root_frame_id, branch_id=branch
+        )
+        if ordinal is None:
+            return None
+        newest = self.store.list_action_groups(
+            root_frame_id,
+            branch_id=branch,
+            after_ordinal=ordinal - 1,
+            limit=1,
+            include_events=False,
+        )
+        if not newest or not newest[0].get("turn_id"):
+            return None
+        ended = self.store.list_action_groups(
+            root_frame_id,
+            branch_id=branch,
+            turn_id=str(newest[0]["turn_id"]),
+            kind="terminal",
+            limit=1,
+            include_events=False,
+        )
+        return None if ended else branch
 
     def start(self) -> bool:
         """Start one explicit sweeper thread when TTL release is enabled."""
