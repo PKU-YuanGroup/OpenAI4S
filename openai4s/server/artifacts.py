@@ -926,7 +926,12 @@ def _md_fence(body: str) -> str:
 
 
 def _write_confined_text(workspace: Path, relative: Path, content: str) -> Path:
-    """Write under ``workspace`` without following a final-component symlink."""
+    """Write under ``workspace`` without following a symlink.
+
+    R1-ART-25: the text goes to a new file in the held folder, renamed over
+    the name, so a name a Cell made a hard link to another file is replaced
+    rather than truncated and written through.
+    """
     root = workspace.expanduser().resolve()
     directory = root / relative.parent
     directory.mkdir(parents=True, exist_ok=True)
@@ -938,29 +943,12 @@ def _write_confined_text(workspace: Path, relative: Path, content: str) -> Path:
     if target.is_symlink():
         raise OSError("artifact target must not be a symlink")
     target.resolve(strict=False).relative_to(root)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    directory_descriptor: int | None = None
-    try:
-        if os.open in os.supports_dir_fd:
-            directory_flags = (
-                os.O_RDONLY
-                | getattr(os, "O_DIRECTORY", 0)
-                | getattr(os, "O_NOFOLLOW", 0)
-            )
-            directory_descriptor = os.open(resolved_directory, directory_flags)
-            descriptor = os.open(
-                relative.name,
-                flags,
-                0o600,
-                dir_fd=directory_descriptor,
-            )
-        else:  # pragma: no cover - native Windows kernels are unsupported
-            descriptor = os.open(target, flags, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(content)
-    finally:
-        if directory_descriptor is not None:
-            os.close(directory_descriptor)
+    write_file_nofollow(
+        root,
+        (*resolved_directory.relative_to(root).parts, relative.name),
+        content.encode("utf-8"),
+        mode=0o600,
+    )
     if target.is_symlink() or not target.resolve(strict=True).is_relative_to(root):
         raise OSError("artifact target escaped its workspace")
     return target
