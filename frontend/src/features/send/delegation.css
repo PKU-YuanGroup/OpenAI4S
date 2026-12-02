@@ -34,3 +34,8 @@
 /* H-77: did every child run the attached inputs' recorded bytes */
 .dlg-inputs{font-size:12px;padding:4px 8px;border-radius:var(--radius);border:1px solid var(--border);color:var(--text-200);overflow-wrap:anywhere}
 .dlg-inputs.differ{border-color:var(--warn);color:var(--warn-text);background:var(--warn-bg)}
+
+/* H-74: the frame id on a child's card is a link to its own page */
+a.dlg-frame-ref{color:inherit;text-decoration:none;cursor:pointer}
+a.dlg-frame-ref:hover{text-decoration:underline}
+a.dlg-frame-ref:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

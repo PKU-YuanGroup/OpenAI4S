@@ -15,6 +15,7 @@ F-11 发送全链与现场卡片。作曲框 `send()`、turn ticket、步骤 / �
 | [`bind.test.ts`](bind.test.ts) | `bindComposer` 只绑一次；`installSend` 不碰 DOM；Enter 和点击 `#send-btn` 都派发文本；两者合计同一时刻只有一个 dispatch 在途。 |
 | [`copy.ts`](copy.ts) | `sendCopy`：不进生成词典的文案——发送按钮的提示（以及回合运行中的「加入队列」）、排在运行中回合之后的气泡下方的「排队中 · 尚未发送」标记（仅在该行带 `.queued` 时显示）、审阅进行中（"正在审阅"）、无标题的审阅发现，计划模式/自主探索的说明，保存步骤的「技术细节」开关，以及委派步骤的「子代理 · 任务」标题。`summaryCopy` / `summaryCount`：步骤结构化摘要的文案（CHAT-6）。 `composerT`（`composer2.*` 键）：输入框新增操作的中英文文案（「现在收尾」、发送菜单、旁路提问）。 |
 | [`composer.css`](composer.css) | 输入框新增控件的样式：G-60 黄色 token 芯片旁的「现在收尾」（宽度不足 480 px 时与芯片一起隐藏）。 G-47：顺带一问的卡片。G-46：发送按钮旁的菜单按钮。 |
+| [`delegationCard.h74.test.ts`](delegationCard.h74.test.ts) | H-74：子智能体卡片上的帧号是指向该子智能体自己页面的链接（它帧的地址）；普通点击在当前页打开，带修饰键的点击交给浏览器处理。 |
 | [`delegationCard.h76.test.ts`](delegationCard.h76.test.ts) | H-76：子智能体卡片在已登记的产物旁列出它自己的内核写下的文件（`files_written`），每个只列一次，在父级 Cell 捕获把它们登记为它的产物之前就会显示。 |
 | [`delegationCard.h77.test.ts`](delegationCard.h77.test.ts) | H-77：委派卡片说明所有子智能体是否都用了附带输入文件记录下的字节且未改动，以及谁申报了偏离、谁没说；每个子智能体的详情列出输入文件和偏离，中英文都有。 |
 | [`delegationCard.h78.test.ts`](delegationCard.h78.test.ts) | H-78：子智能体那一行显示一个标签，写着运行时长和 token（提示里分输入和输出），中英文都有；H-78 之前存下的行不显示。 |

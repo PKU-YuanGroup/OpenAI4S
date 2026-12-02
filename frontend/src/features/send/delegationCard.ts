@@ -15,10 +15,14 @@
  */
 
 import "./delegation.css";
+import { withBase } from "../../base-path";
 import { LANG } from "../../i18n/runtime";
+import { project } from "../../stores/session";
 import { copyFailedText, copyText } from "../chrome/clipboard";
 import { el } from "../messages/dom";
 import { publicText } from "../scrub/scrub";
+import { binds } from "../sessions/binds";
+import { framePath } from "../sessions/dom";
 import { formatElapsedLong, formatTokens } from "./progress";
 
 type Rec = Record<string, unknown>;
@@ -70,6 +74,7 @@ const COPY = {
     inputsDeviated: "{0} declared a deviation",
     inputsSilent: "{0} did not say whether it deviated",
     inputsClean: "no deviations declared",
+    openChild: "Open this sub-agent's page: its brief, steps and files ({0})",
   },
   zh: {
     one: "子智能体 · {0}",
@@ -115,6 +120,7 @@ const COPY = {
     inputsDeviated: "{0} 个申报了偏离",
     inputsSilent: "{0} 个没有说明是否偏离",
     inputsClean: "均申报无偏离",
+    openChild: "打开这个子智能体的页面：任务书、步骤和文件（{0}）",
   },
 } as const;
 
@@ -130,6 +136,25 @@ export function delegationCopy(key: CopyKey, ...args: string[]): string {
 
 function rec(value: unknown): Rec {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Rec) : {};
+}
+
+/**
+ * H-74: the frame id on a child's card is a link to that child's own page
+ * (read-only: its brief, steps and files; `sessions/subagent.ts`). A plain
+ * click opens it in place; a modified click keeps the browser's own handling.
+ */
+export function frameRefLink(frameId: string, label: string): HTMLElement {
+  const link = el("a", "dlg-pill dlg-frame-ref", label) as HTMLAnchorElement;
+  const href = withBase(framePath(frameId, project.value));
+  link.href = href;
+  link.title = delegationCopy("openChild", publicText(frameId, 96));
+  link.onclick = (event?: MouseEvent) => {
+    if (event && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1)) return;
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    void binds.openConversation(frameId, project.value);
+  };
+  return link;
 }
 
 /** The children a delegation step names, outcome first, then the begin input. */

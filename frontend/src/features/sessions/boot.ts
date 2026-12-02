@@ -18,6 +18,7 @@ import {
 } from "./actions";
 import { hint, watchActivateKeys, watchDisconnect } from "./chrome";
 import { watchImportedSession } from "./imported";
+import { watchSubagentPage } from "./subagent";
 import { watchSessionBranches } from "./branches";
 import { bindReadCursor } from "./read-cursor";
 import { loadPins } from "./pins";
@@ -204,6 +205,8 @@ export function bindWorkbench(): Promise<void> {
   watchActivateKeys(document);
   watchDisconnect();
   watchImportedSession();
+  // H-74: a sub-agent's frame opens its own read-only page.
+  watchSubagentPage();
   watchSessionBranches();
   // G-38: "N new since you were here" and the per-session read cursor.
   bindReadCursor();

@@ -37,6 +37,7 @@ import {
   delegationRoster,
   delegationSpecDetails,
   delegationTitle,
+  frameRefLink,
   inputsVerdict,
   nestInSubagent,
   repaintSubagents,
@@ -319,10 +320,9 @@ function delegateResultRow(view: Record<string, unknown>, compact: boolean): HTM
   const environment = rec(view.environment);
   const envName = environment.env_name || environment.python;
   if (envName) head.appendChild(el("span", "dlg-pill", publicText(envName, 80)));
-  if (view.frame_id) {
-    const ref = el("span", "dlg-pill dlg-frame-ref", shortRuntime(view.frame_id));
-    ref.title = publicText(view.frame_id, 96);
-    head.appendChild(ref);
+  // H-74: the frame id opens that sub-agent's own page.
+  if (typeof view.frame_id === "string" && view.frame_id) {
+    head.appendChild(frameRefLink(view.frame_id, shortRuntime(view.frame_id)));
   }
   row.appendChild(head);
   if (view.summary) row.appendChild(el("div", "dlg-summary", publicText(view.summary, 600)));
