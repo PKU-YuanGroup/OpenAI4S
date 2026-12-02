@@ -299,6 +299,7 @@ from openai4s.server.review_followup import followup_enabled as review_followup_
 from openai4s.server.review_followup import followup_text as _followup_text
 from openai4s.server.review_followup import message_label as _followup_label
 from openai4s.server.review_followup import stored_label as _followup_stored
+from openai4s.server.review_policy import turn_did_work
 from openai4s.server.reviews import ReviewPorts, ReviewService
 from openai4s.server.scientific_review import ScientificReviewService
 from openai4s.server.security_headers import (
@@ -12920,6 +12921,12 @@ class SessionRunner:
                 and not gate_armed
                 # G-103: one follow-up round per user turn; it is not reviewed.
                 and not review_followup
+                # H-14: a turn that ran nothing and changed no file is not.
+                and turn_did_work(
+                    getattr(st, "last_execution_evidence", None),
+                    self.store.cell_count(root_frame_id) - cell_count_before,
+                    bool(produced_artifacts),
+                )
             ):
                 assistant_text = "\n\n".join(
                     str(blk.get("text") or "") for blk in assistant_visible
