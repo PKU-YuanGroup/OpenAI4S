@@ -338,6 +338,18 @@ _NEGATIONS = frozenset(
 )
 
 
+#: R1-MEM-15: phrases that retract what a memory said without a negation word
+#: or a number ("Seurat instead of Scanpy", "turned out to be wrong",
+#: "switched to Nextflow", 改用, 有误). Not "now", "replaced" or 错误: a
+#: restatement says those as often as a correction does.
+_RETRACTS = re.compile(
+    r"(?i)(?<![a-z])(?:instead of|rather than|in place of|any ?more|turned out|"
+    r"wrong|incorrect|mistaken|outdated|out of date|obsolete|deprecated|"
+    r"superseded|(?:switch|chang|mov)(?:e|ed|es|ing)? (?:from|to|over))(?![a-z])"
+    r"|改用|改为|改成|换成|换用|而是|有误|错了|是错的|过时|弃用|废弃|取代"
+)
+
+
 def _words(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", _CJK_CHAR.sub(r" \1 ", str(text or "").casefold()))
 
@@ -375,10 +387,15 @@ def corrects(new: str, old: str) -> bool:
     "0.01" for "0.05", "96" for "384"), adds or drops a negation, or --
     between two lines alike enough to be one memory -- swaps one content
     word for another ("Chinese" for "English", 中 for 英).
+
+    R1-MEM-15: or ``new`` retracts something in words the old line does not
+    use ("Seurat instead of Scanpy", "turned out to be wrong", 改用).
     """
 
     left, right = _words(old), _words(new)
     if bool(_NEGATIONS & set(left)) != bool(_NEGATIONS & set(right)):
+        return True
+    if _RETRACTS.search(new or "") and not _RETRACTS.search(old or ""):
         return True
     before, after = _values(left), _values(right)
     if before - after and after - before:
