@@ -370,6 +370,16 @@ class EgressAsks:
         card.outcome = outcome
         card.done.set()
 
+    def cell_approvals(self) -> list[tuple[str, str, str]]:
+        """``(session, host, cell)`` for each approval given once (R1-NET-5)."""
+
+        with self._lock:
+            return [
+                (key[0], key[1], key[2])
+                for key, outcome in self._answers.items()
+                if len(key) == 3 and outcome.allowed
+            ]
+
     def close(self) -> None:
         """Withdraw every open card (the proxy is stopping)."""
 

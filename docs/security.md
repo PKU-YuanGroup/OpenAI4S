@@ -480,7 +480,13 @@ percent-escape, `@` or non-ASCII look-alike is refused before matching), and it
 must match the allowlist by the catalog's rule (suffix with the boundary dot,
 exact for the managed exact entries); an IP literal passes only an exact grant.
 Mode, categories and grants are read per request, so a switch on the Network
-page or an approval applies at the next request. Anything refused gets a 403
+page or an approval applies at the next request. Every grant in effect is
+listed by the route the Network page reads (`GET /network/settings`,
+`grants`): process-wide `request_network_access` grants with the session they
+came from, saved allow rules for that tool, and a running Cell's "once"
+approvals, each with its scope. A process-wide grant is revoked with
+`DELETE /network/grants/{host}` (an administrator's in team mode), and the next
+request, from the Host tools or this proxy, asks again (R1-NET-5). Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
 failed tunnel) and body say why and, where asking can help, to call
 `request_network_access`. In `allowlist` mode a host outside the lists is

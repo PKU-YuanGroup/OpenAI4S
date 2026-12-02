@@ -151,6 +151,9 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "check_redirect_hop",
             "hop_access",
             "redirect_hops_decided_by",
+            # R1-NET-5: the Network page lists and revokes process-wide grants.
+            "grant_records",
+            "revoke_domain",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

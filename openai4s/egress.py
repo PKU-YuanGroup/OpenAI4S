@@ -43,6 +43,7 @@ import contextvars
 import os
 import re
 import threading
+import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
@@ -241,6 +242,9 @@ class EgressBlocked(RuntimeError):
 # a re-request after a daemon restart re-grants without re-prompting. Guarded by a
 # lock because host.bash / host.web_fetch can run on background cell threads.
 _RUNTIME_GRANTS: set[str] = set()
+#: R1-NET-5: where each runtime grant came from (session, time), for the list
+#: Settings -> Network shows beside the revoke route.
+_GRANT_ORIGINS: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
 
 
@@ -517,26 +521,49 @@ def domain_in_allowlist(host_or_url: str) -> bool:
     return any(_host_matches(host, item) for item in allowed)
 
 
-def grant_domain(domain: str) -> str:
+def grant_domain(domain: str, *, origin: Mapping[str, Any] | None = None) -> str:
     """Widen the allowlist with `domain` (called AFTER the permission broker
-    approves a request_network_access). Returns the normalized domain stored."""
+    approves a request_network_access). Returns the normalized domain stored.
+
+    ``origin`` (R1-NET-5) says where the grant came from (``source``, the
+    session's ``frame_id`` / ``root_frame_id``); the first one is kept."""
     d = domain_of(domain) or _norm(domain)
     if d:
         with _LOCK:
             _RUNTIME_GRANTS.add(d)
+            if d not in _GRANT_ORIGINS:
+                _GRANT_ORIGINS[d] = {
+                    **{str(k): v for k, v in (origin or {}).items()},
+                    "granted_at": time.time(),
+                }
     return d
 
 
-def revoke_domain(domain: str) -> None:
+def revoke_domain(domain: str) -> bool:
+    """Take a runtime grant back; the next request to it is decided afresh.
+
+    Returns whether ``domain`` was granted (R1-NET-5)."""
     d = domain_of(domain) or _norm(domain)
     with _LOCK:
+        present = d in _RUNTIME_GRANTS
         _RUNTIME_GRANTS.discard(d)
+        _GRANT_ORIGINS.pop(d, None)
+    return present
+
+
+def grant_records() -> list[dict[str, Any]]:
+    """Each runtime grant with its origin, sorted by host (R1-NET-5)."""
+    with _LOCK:
+        return [
+            {"host": d, **_GRANT_ORIGINS.get(d, {})} for d in sorted(_RUNTIME_GRANTS)
+        ]
 
 
 def reset_grants() -> None:
     """Clear all runtime grants (test hook / a full network-lockdown reset)."""
     with _LOCK:
         _RUNTIME_GRANTS.clear()
+        _GRANT_ORIGINS.clear()
 
 
 def domain_allowed(host_or_url: str) -> bool:

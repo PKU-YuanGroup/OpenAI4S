@@ -3870,7 +3870,19 @@ class HostDispatcher:
                 "error": "request_network_access: a 'domain' (e.g. "
                 "'example.org') is required"
             }
-        egress.grant_domain(domain)
+        try:
+            root = self.store.resolve_frame_scope(self.frame_id).get("root_frame_id")
+        except Exception:  # noqa: BLE001 - the origin is a label, never a gate
+            root = None
+        # R1-NET-5: where the grant came from, for Settings -> Network.
+        egress.grant_domain(
+            domain,
+            origin={
+                "source": "request_network_access",
+                "frame_id": self.frame_id,
+                "root_frame_id": root or self.frame_id,
+            },
+        )
         return {
             "ok": True,
             "domain": domain,

@@ -32,9 +32,10 @@ instance-wide, so in team mode they are an administrator's
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import unquote
 
 from openai4s import egress, network_prefs
-from openai4s.server import contract
+from openai4s.server import contract, team_policy
 from openai4s.server.errors import GatewayError
 
 _GET = contract.RouteSpec(
@@ -43,13 +44,103 @@ _GET = contract.RouteSpec(
 _PUT = contract.RouteSpec(
     "network.settings.put", "PUT", r"/network/settings", mutates=True
 )
+#: R1-NET-5: take back a process-wide grant (an approved request_network_access).
+_REVOKE = contract.RouteSpec(
+    "network.grants.revoke", "DELETE", r"/network/grants/([^/]+)", mutates=True
+)
 
-ROUTES = contract.validate_routes((_GET, _PUT))
+ROUTES = contract.validate_routes((_GET, _PUT, _REVOKE))
 
 _PATH = "/network/settings"
+_GRANTS_PREFIX = "/network/grants/"
+
+#: R1-NET-5: a saved request_network_access allow rule's scope, as listed.
+_RULE_SCOPES = {
+    "conversation": "session",
+    "project": "saved_rule",
+    "global": "saved_rule",
+}
 
 
-def settings_body(store: Any) -> dict[str, Any]:
+def _visible(store: Any, identity: Any, rule_scope: str, scope_id: str) -> bool:
+    """Whether a team member may see a grant that belongs to this scope."""
+
+    if identity is None or getattr(identity, "is_admin", False):
+        return True
+    if rule_scope == "conversation":
+        return team_policy.may_use_session(store, identity, scope_id)
+    if rule_scope == "project":
+        return team_policy.may_read_project(store, identity, scope_id)
+    return rule_scope == "global"
+
+
+def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
+    """R1-NET-5: every network grant in effect, its scope and where it came from.
+
+    ``process``: an approved ``request_network_access``, for every session
+    until the daemon stops or it is revoked here. ``session`` / ``saved_rule``:
+    a saved allow rule for ``request_network_access`` (conversation; project
+    or global), removed through ``DELETE /permissions/{rule_id}``. ``once``:
+    an approval given once on a running Cell's egress card, which ends with
+    that Cell. In team mode a member sees the grants of sessions and projects
+    they may read, and a process-wide grant's host without its session.
+    """
+
+    grants: list[dict[str, Any]] = []
+    for record in egress.grant_records():
+        host = str(record["host"])
+        entry: dict[str, Any] = {
+            "host": host,
+            "scope": "process",
+            "source": str(record.get("source") or "request_network_access"),
+            "granted_at": record.get("granted_at"),
+            "revoke": {"method": "DELETE", "path": _GRANTS_PREFIX + host},
+        }
+        root = record.get("root_frame_id")
+        if root and _visible(store, identity, "conversation", str(root)):
+            entry["root_frame_id"] = str(root)
+        grants.append(entry)
+    try:
+        rules = store.get_permission_rules_for_tool("request_network_access")
+    except Exception:  # noqa: BLE001 - an unreadable table lists no rules
+        rules = []
+    for rule in rules:
+        rule_scope = str(rule.get("scope") or "")
+        scope_id = str(rule.get("scope_id") or "")
+        if rule.get("decision") != "allow" or rule_scope not in _RULE_SCOPES:
+            continue
+        if not _visible(store, identity, rule_scope, scope_id):
+            continue
+        entry = {
+            "host": str(rule.get("pattern") or ""),
+            "scope": _RULE_SCOPES[rule_scope],
+            "rule_scope": rule_scope,
+            "source": "permission rule",
+            "rule_id": str(rule.get("rule_id") or ""),
+            "revoke": {"method": "DELETE", "path": f"/permissions/{rule['rule_id']}"},
+        }
+        if rule_scope == "conversation":
+            entry["root_frame_id"] = scope_id
+        elif rule_scope == "project":
+            entry["project_id"] = scope_id
+        grants.append(entry)
+    from openai4s.security import egress_proxy
+
+    for approval in egress_proxy.cell_approvals_in_effect():
+        if not _visible(store, identity, "conversation", approval["root_frame_id"]):
+            continue
+        grants.append(
+            {
+                **approval,
+                "scope": "once",
+                "source": "approval card (a Cell's egress request)",
+                "revoke": None,
+            }
+        )
+    return grants
+
+
+def settings_body(store: Any, identity: Any = None) -> dict[str, Any]:
     """The GET body: every network setting the page shows."""
 
     return {
@@ -57,6 +148,7 @@ def settings_body(store: Any) -> dict[str, Any]:
         "categories": egress.category_state(),
         "install": network_prefs.state(store),
         "contact": network_prefs.contact_state(store),
+        "grants": grants_in_effect(store, identity),
     }
 
 
@@ -126,17 +218,27 @@ def handle(self: Any, method: str, sub: str, store: Any) -> bool:
     """Answer a network-settings route, or report that this group does not own it."""
 
     path = sub.split("?")[0]
+    identity = getattr(self, "_team_identity", None)
+    revoke = _REVOKE.match(method, path)
+    if revoke:
+        host = egress.domain_of(unquote(revoke.group(1)))
+        if not host or not egress.revoke_domain(host):
+            raise GatewayError(
+                404, f"{host or revoke.group(1)!r} is not granted", "grant_not_found"
+            )
+        self._json(settings_body(store, identity))
+        return True
     if path != _PATH:
         return False
     if _GET.match(method, path):
-        self._json(settings_body(store))
+        self._json(settings_body(store, identity))
         return True
     if _PUT.match(method, path):
         body = self._body()
         if not isinstance(body, dict):
             raise GatewayError(400, "body must be a JSON object", "bad_request")
         _apply(store, body)
-        self._json(settings_body(store))
+        self._json(settings_body(store, identity))
         return True
     return False
 
