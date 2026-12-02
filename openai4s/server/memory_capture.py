@@ -67,8 +67,9 @@ are not put to the person yet (H-42), so they are not in it.
 Bounds, all of them enforced before the call is made:
 
 * memory on and the person's capture switch on (``memory_prefs``);
-* a message long enough to say anything (``MIN_MESSAGE_CHARS``), or findings
-  from the task (H-49);
+* a message long enough to say anything (``MIN_MESSAGE_CHARS``) and not one
+  that only asks (R1-MEM-25: a one-line question, ``only_asks``),
+  or findings from the task (H-49);
 * the daily allowance (``memory_prefs.DAILY_CALL_CAP`` calls).
 
 The call is metered like a title call (non-enforcing overhead row on the
@@ -185,6 +186,57 @@ _COMMON = frozenset(
     "my we our you your use uses using used usually often always prefer "
     "prefers works work s t d ll re ve m".split()
 )
+
+#: R1-MEM-25: a message that only asks states nothing to keep: one short line
+#: that asks for information.
+MAX_ASKING_CHARS = 200
+#: A sentence end inside the message (not the dot of 0.05 or counts.tsv).
+_SENTENCE_END = re.compile(r"[.!?;](?=\s)|[。！？；]")
+#: A request put as a question is an instruction, and an instruction can carry
+#: a standing preference ("in Chinese as usual"): it is read as before.
+_REQUEST = re.compile(
+    r"(?i)^(?:please|kindly|can you|could you|would you|will you|can we|"
+    r"could we|would you mind)\b|\bplease\b"
+    r"|^(?:请|麻烦|帮我|帮忙|能不能|能否|可不可以|可否|可以|能)"
+    r"|(?:可以|好|行)吗[？?]?$"
+)
+#: What makes an asking line state something after all: a standing rule, a
+#: reason given as fact, or the person saying who they are or what they use.
+_STATES = re.compile(
+    r"(?i)\b(?:always|never|from now on|going forward|in (?:the )?future|"
+    r"by default|every time|each time|whenever|as usual|as always|as before|"
+    r"prefer\w*|remember|rather than|instead|stop using|keep using|call me|"
+    r"don'?t|do not|given|since|because|considering)\b"
+    r"|(?:^|[,:;]\s*|\b(?:and|but|so|as)\s+)(?:i|we)(?:['’](?:m|re)\b|\s+(?:am|are|"
+    r"work|study|use|usually|mostly|only|have|tend|run)\b)"
+    r"|(?:^|[,:;]\s*)(?:my|our)\s+(?:lab|group|team|field|research|work)\b"
+    r"|以后|今后|往后|从现在|从今|总是|一直|始终|永远|每次|默认|统一|不要|别再|"
+    r"记住|改用|偏好|习惯|照旧|照常|老样子|既然|因为|由于|鉴于|考虑到"
+    r"|我们?(?:是|在|做|研究|用|一般|通常|主要|实验室|组|课题组)|我的实验室"
+)
+
+
+def only_asks(text: str) -> bool:
+    """R1-MEM-25: is ``text`` one short line that only asks for information?
+
+    A question ("Which normalisation does this use?", "用的是哪种标准化？").
+    Not an instruction, nor a request put as a question ("Can you ...?",
+    "请……", "……好吗？"), nor a question that says something as well: a
+    standing rule ("always", "以后"), a reason given as fact ("since",
+    "因为"), who the person is or what they use ("I work on", "我们实验室"),
+    or a second sentence. The capture reads those as before.
+    """
+
+    raw = str(text or "").strip()
+    if not raw or "\n" in raw or len(raw) > MAX_ASKING_CHARS:
+        return False
+    body = raw.rstrip(".!?。！？ ")
+    if not body or _SENTENCE_END.search(body):
+        return False
+    if _REQUEST.search(raw) or _STATES.search(raw):
+        return False
+    return raw[-1] in "?？" or body.endswith(("吗", "呢"))
+
 
 _SYSTEM = (
     "You maintain a research assistant's long-term memory about its user. "
@@ -773,7 +825,8 @@ class MemoryAutoCapture:
         if not memory_prefs.session_memory_enabled(store, root_frame_id):
             return []
         source = re.sub(r"\s+", " ", user_text or "").strip()[:MAX_SOURCE_CHARS]
-        if len(source) < MIN_MESSAGE_CHARS:
+        # R1-MEM-25: nor a message that only asks for information.
+        if len(source) < MIN_MESSAGE_CHARS or only_asks(user_text):
             source = ""
         findings = str(findings or "").strip()[:MAX_FINDINGS_CHARS]
         # H-49: what the task found is worth a call even when the person said
@@ -1010,6 +1063,7 @@ __all__ = [
     "DURABLE",
     "FACT",
     "LIFETIMES",
+    "MAX_ASKING_CHARS",
     "MAX_EXISTING",
     "MAX_ITEMS",
     "MAX_ITEM_CHARS",
@@ -1031,6 +1085,7 @@ __all__ = [
     "contradicts",
     "corrects",
     "extractor_input",
+    "only_asks",
     "parse_candidates",
     "probe_only",
     "refusal",
