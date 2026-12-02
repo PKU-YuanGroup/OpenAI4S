@@ -128,16 +128,43 @@ function isSpace(ch: string | undefined): boolean {
   return ch === undefined || /\s/.test(ch);
 }
 
+/** TeX's own characters, or a leading subscript: what a formula has and `$HOME/$USER` has not. */
+const TEX_MARK = /[\\^{]|^_/;
+
+/** An ordinal written straight onto a formula: "the $i$th row". */
+const ORDINAL = /^(?:th|st|nd|rd)(?![A-Za-z])/;
+
+/**
+ * R's accessor (`df$col`, `fit1$coef`, `summary(m)$r2`): a `$` a name runs
+ * into and a name follows. `H$_2$O` and `37$^\circ$C` are not that.
+ */
+function isAccessor(before: string, after: string): boolean {
+  return /[A-Za-z0-9_)\]]/.test(before) && /[A-Za-z]/.test(after);
+}
+
+/**
+ * Whether the `$` that ends `tex` closes it, by what comes `after`. Never
+ * before a digit (Pandoc). Before an ASCII letter only when `tex` is plainly
+ * TeX or the letters are an ordinal: a unit or an element set straight after
+ * a formula is how a scientist writes, two shell variables in a row are not.
+ */
+function closesMath(tex: string, after: string): boolean {
+  if (/^[0-9]/.test(after)) return false;
+  if (!/^[A-Za-z]/.test(after)) return true;
+  return TEX_MARK.test(tex) || ORDINAL.test(after);
+}
+
 /**
  * Tokenize TeX math out of one inline run, before any escaping or emphasis can
  * touch its `_`, `*`, `<` or `&`. Pandoc's rule decides a single `$`: the
  * opener is followed by a non-space, the closer is preceded by a non-space and
- * not followed by a digit, so "$5 and $10" stays text. Two more keep prose
- * dollars out of formulas (R1-UIA-1): the closer is not followed by an ASCII
- * letter either (`$HOME/$USER`, R's `df$p and df$q`), and the first `$` the
- * scan meets that cannot close ends it, so a price never pairs with a dollar
- * further on. `\$` is a literal dollar. A delimiter with no partner is left
- * exactly as written.
+ * not followed by a digit, so "$5 and $10" stays text. Three more keep prose
+ * dollars out of formulas (R1-UIA-1): R's accessor never opens (`isAccessor`),
+ * a closer an ASCII letter follows needs TeX in front of it (`closesMath`:
+ * `$\mu$M` and `H$_2$O` render, `$HOME/$USER` does not), and the first `$`
+ * the scan meets that cannot close ends it, so a price never pairs with a
+ * dollar further on. `\$` is a literal dollar. A delimiter with no partner is
+ * left exactly as written.
  */
 function tokenizeMath(t: string, out: MdMath[]): string {
   let result = "";
@@ -183,7 +210,7 @@ function tokenizeMath(t: string, out: MdMath[]): string {
       i += 2;
       continue;
     }
-    if (ch === "$" && !isSpace(next)) {
+    if (ch === "$" && !isSpace(next) && !isAccessor(t.charAt(i - 1), next)) {
       const limit = Math.min(t.length, i + 1 + INLINE_MATH_WINDOW);
       let close = -1;
       for (let j = i + 1; j < limit; j++) {
@@ -193,7 +220,7 @@ function tokenizeMath(t: string, out: MdMath[]): string {
           continue;
         }
         if (c === "$") {
-          if (!isSpace(t.charAt(j - 1)) && !/[0-9A-Za-z]/.test(t.charAt(j + 1))) close = j;
+          if (!isSpace(t.charAt(j - 1)) && closesMath(t.slice(i + 1, j), t.slice(j + 1, j + 4))) close = j;
           break;
         }
       }

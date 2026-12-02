@@ -36,4 +36,37 @@ describe("dollars in conversation prose (R1-UIA-1)", () => {
       expect(renderMd(text), text).toContain('<span class="md-math" data-display="0">' + tex + "</span>");
     }
   });
+
+  // The first cut of this fix refused every `$` a letter follows, which also
+  // refused the notation a scientist writes most: a unit, an element or an
+  // ordinal set straight after a formula.
+  it("still renders a formula that a unit, an element or an ordinal follows", () => {
+    for (const [text, formulas] of [
+      ["Add 10 $\\mu$M inhibitor.", ["\\mu"]],
+      ["Incubate at 37$^\\circ$C overnight.", ["^\\circ"]],
+      ["H$_2$O and CO$_2$ levels", ["_2", "_2"]],
+      ["IC$_{50}$ values, and $\\Delta$Ct per gene", ["_{50}", "\\Delta"]],
+      ["the $i$th row and the $j$th column", ["i", "j"]],
+      ["R$^2$ = 0.98", ["^2"]],
+    ] as const) {
+      const html = renderMd(text);
+      const found = [...html.matchAll(/<span class="md-math" data-display="0">(.*?)<\/span>/g)].map((m) => m[1]);
+      expect(found, text).toEqual([...formulas]);
+    }
+  });
+
+  it("keeps R's accessor and shell concatenation as text even beside TeX's own characters", () => {
+    for (const text of [
+      "sqrt(df$x^2 + df$y^2)",
+      "paste0(df1$a, df2$b)",
+      "summary(fit)$r.squared and summary(fit)$adj.r.squared",
+      "x[[1]]$name and x[[2]]$name",
+      "echo $a$b",
+      "the $n$thing is not an ordinal: $n$th is",
+    ]) {
+      const html = renderMd(text);
+      const wanted = text.includes("$n$th is") ? 1 : 0;
+      expect((html.match(/md-math/g) || []).length, text).toBe(wanted);
+    }
+  });
 });
