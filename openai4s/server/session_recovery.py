@@ -119,6 +119,8 @@ class SessionRecoveryService:
         self.settled_recoveries: list[dict[str, Any]] = []
         # R1-RUN-15: old workers whose pid still answered, listed, not stopped.
         self.leftover_workers: list[dict[str, Any]] = []
+        # R1-RUN-18: the Cells the restart killed, now in the execution log.
+        self.restart_logged_cells: list[str] = []
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -152,6 +154,10 @@ class SessionRecoveryService:
                 owner_instance_id=self.owner_instance_id,
                 finished_at=now,
             )
+        try:
+            self.restart_logged_cells = self._log_restart_killed_cells()
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.restart_logged_cells = []
         # Same reasoning as the kernel generations above: a turn cannot outlive
         # the daemon that started it, so anything still `executing` here was
         # left behind by a previous process and nothing is going to finish it.
@@ -310,6 +316,52 @@ class SessionRecoveryService:
                 }
             )
         return settled
+
+    def _log_restart_killed_cells(self) -> list[str]:
+        """R1-RUN-18: log each Cell the dead daemon was still running.
+
+        A Cell gets its execution-log row only when its kernel returns, so one
+        still running at the kill -- a long computation, or one blocked on an
+        approval card -- had none, and the conversation, the Notebook and the
+        execution log, all drawn from that log, showed nothing of it; only the
+        Action Ledger kept its code. Each is logged ``interrupted`` at the
+        revision it reserved, with R1-RUN-8's words in the session's language.
+        """
+
+        from openai4s.host.contact_ask import session_language
+
+        restart_cells = getattr(self.store, "restart_abandoned_cells", None)
+        if not callable(restart_cells):
+            return []
+        logged: list[str] = []
+        for cell in restart_cells(owner_instance_id=self.owner_instance_id):
+            root = cell["root_frame_id"]
+            frame = self.store.get_frame(root) or {}
+            lang = "zh" if session_language(self.store, root) == "zh" else "en"
+            revision = cell["state_revision"]
+            try:
+                self.store.log_cell(
+                    frame_id=root,
+                    root_frame_id=root,
+                    code=cell["code"],
+                    result={
+                        "id": cell["producing_cell_id"],
+                        "error": RESTART_STEP_TEXT[lang],
+                        "interrupted": True,
+                    },
+                    origin=cell["origin"],
+                    cell_seq=revision,
+                    cell_index=revision,
+                    state_revision=revision,
+                    project_id=str(frame.get("project_id") or "default"),
+                    kernel_id=cell["language"],
+                    language=cell["language"],
+                    generation_id=cell["generation_id"],
+                )
+            except Exception:  # noqa: BLE001 — one bad row must not stop the rest
+                continue
+            logged.append(cell["producing_cell_id"])
+        return logged
 
     def _settle_interrupted_waits(self) -> int:
         """Settle the review and question cards of turns no process runs now.
