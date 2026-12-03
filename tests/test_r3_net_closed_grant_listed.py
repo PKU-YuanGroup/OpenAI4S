@@ -100,6 +100,12 @@ def test_a_project_rule_reads_its_project_and_the_global_rules(daemon):
     )
     _deny(store, HOST, scope="project", scope_id="another-project")
     assert "closed_by_deny" not in _row(handler)
+    # A deny in the rule's own project closes it ...
+    own = _deny(store, "granted.exampl?", scope="project", scope_id="default")
+    assert _row(handler)["closed_by_deny"] is True
+    store.delete_permission_rule(own)
+    assert "closed_by_deny" not in _row(handler)
+    # ... and so does a global one.
     _deny(store, "granted.*")
     assert _row(handler)["closed_by_deny"] is True
 
