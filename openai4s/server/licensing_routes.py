@@ -15,6 +15,7 @@ from typing import Any
 from openai4s import licensing
 from openai4s.server import contract, team_policy
 from openai4s.server.errors import GatewayError
+from openai4s.skills_loader.loader import COLLECTION_MARKER
 
 _GET = contract.RouteSpec("licensing.get", "GET", r"/licensing", mutates=False)
 _PUT = contract.RouteSpec("licensing.put", "PUT", r"/licensing", mutates=True)
@@ -22,10 +23,28 @@ ROUTES = contract.validate_routes((_GET, _PUT))
 
 
 def _skill_roots(cfg: Any) -> list[Path]:
+    """Every directory the loader reads a Skill from.
+
+    R6-LEAD-2: the bundled directory, each collection in it (a directory
+    holding ``COLLECTION.json``, with its members one level lower), and the
+    user's. The members were left out, so a restricted one was refused by
+    the gate and had no row here to confirm.
+    """
+    bases: list[Path] = []
+    bundled = getattr(cfg, "skills_dir", None)
+    if bundled and Path(bundled).is_dir():
+        bases.append(Path(bundled))
+        bases.extend(
+            child
+            for child in sorted(Path(bundled).iterdir())
+            if (child / COLLECTION_MARKER).is_file()
+        )
+    user = Path(cfg.data_dir) / "user-skills"
+    if user.is_dir():
+        bases.append(user)
     roots: list[Path] = []
-    for base in (getattr(cfg, "skills_dir", None), Path(cfg.data_dir) / "user-skills"):
-        if base and Path(base).is_dir():
-            roots.extend(p for p in Path(base).iterdir() if (p / "SKILL.md").is_file())
+    for base in bases:
+        roots.extend(p for p in base.iterdir() if (p / "SKILL.md").is_file())
     return roots
 
 

@@ -117,11 +117,23 @@ def skill_restriction(
 
 
 def restricted_skills(skill_roots: Iterable[Path]) -> list[dict[str, str]]:
+    """Each restricted Skill among ``skill_roots``, under the loader's name for it.
+
+    R6-LEAD-2: a row was named after the Skill's directory. The gate asks
+    about the name the loader gives the Skill -- the ``name`` it declares, or
+    its directory's when it declares none -- so for a Skill whose two names
+    differ, the confirmation recorded from the row was never the one the gate
+    asked for: Settings read "confirmed" and every load was still refused.
+    """
     rows = []
     for root in skill_roots:
-        restriction = skill_restriction(root)
+        text, _unreadable = document_text(Path(root) / "SKILL.md")
+        restriction = skill_restriction(root, text)
         if restriction:
-            rows.append({"name": Path(root).name, **restriction})
+            # The loader's expression, on the loader's reading of the block.
+            meta, _body = _parse_frontmatter(text)
+            name = str(meta.get("name") or Path(root).name)
+            rows.append({"name": name, **restriction})
     return sorted(rows, key=lambda row: row["name"])
 
 
