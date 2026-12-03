@@ -213,3 +213,40 @@ def test_it_can_still_be_deleted(tree, reason):
     assert "error" not in removed, removed
     assert not root.exists()
     assert "odd" not in _within(SkillLoader(cfg=config).discover)
+
+
+@_needs_fifo
+def test_a_document_that_turns_odd_after_discovery_does_not_hold_the_load(
+    tmp_path, monkeypatch
+):
+    """The window between discovery and the read: the loader's copy answers."""
+
+    root = tmp_path / "data" / "user-skills" / "late"
+    root.mkdir(parents=True)
+    document = root / "SKILL.md"
+    document.write_text(
+        "---\nname: late\ndescription: turns odd later\n---\nBody of late.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "skills").mkdir()
+    config = Config(
+        data_dir=tmp_path / "data",
+        skills_dir=tmp_path / "skills",
+        llm=LLMConfig(provider="deepseek", api_key="test-key"),
+    )
+    config.ensure_dirs()
+    skills = SkillService(config)
+    skills.loader.discover()
+    assert skills.loader.get("late").document_error == ""
+
+    # Discovery has run and will not run again; then the file is swapped.
+    monkeypatch.setattr(skills.loader, "discover", lambda: None)
+    document.unlink()
+    os.mkfifo(document)
+    try:
+        loaded = _within(lambda: skills.load("late"))
+    finally:
+        _release(document)
+
+    assert "error" not in loaded, loaded
+    assert loaded["content"].strip() == "Body of late."
