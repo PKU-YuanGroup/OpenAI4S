@@ -410,18 +410,22 @@ _FULLWIDTH_ASCII = {
 #: points, without the letters that only print blank (the Hangul fillers).
 #: Written out so that a rule reads the same on every interpreter:
 #: ``unicodedata`` knows only the Unicode version its Python was built with.
+#: R7-REV-5: the Khmer inherent vowels and the reserved U+FFF0..U+FFF8 are
+#: among them and were left out of the table.
 _UNSEEN = dict.fromkeys(
     code
     for first, last in (
         (0x00AD, 0x00AD),
         (0x034F, 0x034F),
         (0x061C, 0x061C),
+        (0x17B4, 0x17B5),
         (0x180B, 0x180F),
         (0x200B, 0x200F),
         (0x202A, 0x202E),
         (0x2060, 0x206F),
         (0xFE00, 0xFE0F),
         (0xFEFF, 0xFEFF),
+        (0xFFF0, 0xFFF8),
         (0x1BCA0, 0x1BCA3),
         (0x1D173, 0x1D17A),
         (0xE0000, 0xE0FFF),

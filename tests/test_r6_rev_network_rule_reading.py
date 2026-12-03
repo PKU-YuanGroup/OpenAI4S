@@ -411,6 +411,15 @@ def test_what_is_dropped_is_what_a_screen_shows_nothing_for():
     for unseen in (chr(0xE0041), chr(0x2065), chr(0x180F)):
         assert egress.rule_pattern("*.blocked" + unseen + ".example") == "*." + HOST
         assert egress.rule_pattern(ADDRESS + unseen) == ADDRESS
+    # R7-REV-5: a rule pasted with a Khmer inherent vowel in it is the name
+    # on the screen. It was stored as the name the IDNA codec spells with the
+    # vowel in it (an ``xn--`` label), which no one typed and no one sees.
+    for unseen in (chr(0x17B4), chr(0x17B5)):
+        assert egress.rule_pattern("blo" + unseen + "cked.example") == HOST
+        assert egress.rule_pattern("*.blocked" + unseen + ".example") == "*." + HOST
+        assert egress.rule_pattern(ADDRESS + unseen) == ADDRESS
+        # A request that really names the other host is still that host.
+        assert egress.domain_of("blo" + unseen + "cked.example").startswith("xn--")
 
 
 #: The runs of code points ``egress._UNSEEN`` is written as.
@@ -418,12 +427,16 @@ UNSEEN_RUNS = [
     (0x00AD, 0x00AD),
     (0x034F, 0x034F),
     (0x061C, 0x061C),
+    # R7-REV-5: the Khmer inherent vowels, which print nothing.
+    (0x17B4, 0x17B5),
     (0x180B, 0x180F),
     (0x200B, 0x200F),
     (0x202A, 0x202E),
     (0x2060, 0x206F),
     (0xFE00, 0xFE0F),
     (0xFEFF, 0xFEFF),
+    # R7-REV-5: reserved, and default-ignorable until they are assigned.
+    (0xFFF0, 0xFFF8),
     (0x1BCA0, 0x1BCA3),
     (0x1D173, 0x1D17A),
     (0xE0000, 0xE0FFF),
