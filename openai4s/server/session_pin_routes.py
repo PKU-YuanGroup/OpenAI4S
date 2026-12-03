@@ -23,6 +23,7 @@ from typing import Any
 
 from openai4s.server import contract, team_policy
 from openai4s.server.errors import GatewayError
+from openai4s.server.session_recovery import interruption_reason
 
 _LIST = contract.RouteSpec("session_pins.list", "GET", r"/session-pins", mutates=False)
 _PIN = contract.RouteSpec(
@@ -77,8 +78,8 @@ def _is_root(frame: dict) -> bool:
     return not frame.get("parent_id") and (frame.get("root_frame_id") or fid) == fid
 
 
-def _row(frame: dict) -> dict[str, Any]:
-    return {
+def _row(frame: dict, store: Any) -> dict[str, Any]:
+    row = {
         "id": frame["frame_id"],
         "project_id": frame.get("project_id"),
         "name": frame.get("name"),
@@ -86,6 +87,13 @@ def _row(frame: dict) -> dict[str, Any]:
         "status": frame.get("status"),
         "updated_at": _iso(frame.get("updated_at")),
     }
+    if row["status"] == "failed":
+        # R3-RUN-2: a pinned session of another project is drawn from this
+        # row; it says "Interrupted" where its `GET /frames` row does (R2-21).
+        reason = interruption_reason(store, frame["frame_id"])
+        if reason:
+            row["status_reason"] = reason
+    return row
 
 
 def pinned_rows(store: Any, identity: Any) -> list[dict[str, Any]]:
@@ -97,7 +105,7 @@ def pinned_rows(store: Any, identity: Any) -> list[dict[str, Any]]:
             continue
         if not team_policy.may_use_session(store, identity, fid):
             continue
-        rows.append(_row(frame))
+        rows.append(_row(frame, store))
     return rows
 
 
