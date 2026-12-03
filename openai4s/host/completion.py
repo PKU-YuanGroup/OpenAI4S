@@ -202,6 +202,9 @@ _PREFIXED_NON_PAST = frozenset({"present", "relent", "upshot"})
 #: opening quote, bracket or Markdown mark, and the punctuation that follows a
 #: verb in "Merged, deduplicated and sorted" or "**Computed** the score".
 _WORD_EDGE = "\"'`*_()[]{}.,;:!?"
+#: R3-CMP-3: the hyphen (U+2010) and non-breaking hyphen (U+2011) some models
+#: write in "Re‑ran", read as the ASCII hyphen the rules below know.
+_HYPHENS = str.maketrans({"‐": "-", "‑": "-"})
 _CJK_START = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
 #: The machine-readable completion vocabulary shared by ``host.submit_output``,
@@ -220,7 +223,7 @@ def first_english_word(bullet: Any) -> str | None:
     """
     if not isinstance(bullet, str) or not bullet.strip():
         return None
-    first = re.split(r"\s+", bullet.strip())[0].lower()
+    first = re.split(r"\s+", bullet.strip())[0].lower().translate(_HYPHENS)
     if _CJK_START.match(first):
         return None
     # "Merged," and "**Computed**" are the words "merged" and "computed": a
