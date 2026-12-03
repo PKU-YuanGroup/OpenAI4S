@@ -73,8 +73,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`partial.ts`](partial.ts) | F3 `partial` 约定集中于此：`partialNotice`（持续可见的 `role="status"` 提示，`data-state="partial"`）、`downloadLink` 与 `previewDownload`（确切版本下载），由各渲染器、notebook、科学检索视图与旧版表格回退共用。 |
 | [`preview.ts`](preview.ts) | 精确版本的 scoped grant 升级（按版本缓存 grant、改写说明文字），以及 grant 被拒后回退到惰性的 `/preview/<id-or-version>`。 |
 | [`preview.test.ts`](preview.test.ts) | 生产渲染器 grant 生命周期、grant 复用与过期、源与路径拒绝、精确版本回退、非回环源保持惰性及已移除 iframe 回归测试。 |
-| [`repro-panel.ts`](repro-panel.ts) | G-108：溯源 → 代码里的「独立运行的复现脚本」卡片，位于生成该版本的单元原始代码之上（原始代码带「实际运行的代码」标签）。读取 `GET /artifacts/{id}/reproduction?version=`（不调用模型）以得知会用到的单元和该确切版本已缓存的脚本；只有点击「生成脚本」才发出那一次计量的 `POST`（运行期间显示已有的 `prov.code.generating` 文案）。脚本标明为模型生成——模型、单元、时间、「使用前请核对」——并提供复制、下载和重新生成。没有模型或没有 Python/R 单元时按钮禁用并说明原因。读取失败提供重试，生成失败说明原因。状态按确切版本在重绘之间保留。 |
+| [`repro-panel.ts`](repro-panel.ts) | G-108：溯源 → 代码里的「独立运行的复现脚本」卡片，位于生成该版本的单元原始代码之上（原始代码带「实际运行的代码」标签）。读取 `GET /artifacts/{id}/reproduction?version=`（不调用模型）以得知会用到的单元和该确切版本已缓存的脚本；只有点击「生成脚本」才发出那一次计量的 `POST`（运行期间显示已有的 `prov.code.generating` 文案）。脚本标明为模型生成——模型、单元、时间、「使用前请核对」——并提供复制、下载和重新生成。没有模型或没有 Python/R 单元时按钮禁用并说明原因。读取失败提供重试，生成失败说明原因。状态按确切版本在重绘之间保留。R1-UIB-21：原始代码的标题把后台任务的脚本标为该任务的脚本；子智能体写出的文件则说明所示单元只是委派了这项工作（依据与“来源”卡片相同的血缘读取）；普通单元的标题不变。 |
 | [`repro-panel.css`](repro-panel.css) | 复现卡片、标记、说明、操作按钮，以及原始代码的标签。 |
+| [`repro-panel.r1.test.ts`](repro-panel.r1.test.ts) | R1-UIB-21：代码页标题的中英文：后台任务的脚本、子智能体所写文件的委派单元，以及普通单元或属于其他文件的血缘读取时保持不变。 |
 | [`repro-panel.test.ts`](repro-panel.test.ts) | 卡片位于带标签的原始代码之上、点击前只读取不调用模型、生成中的状态、带复制/下载/重新生成的已标注脚本、无模型时禁用、模型错误说明、读取失败后重试，以及返回内容校验。 |
 | [`review-tab.ts`](review-tab.ts) | G-109：溯源的「审阅」页签（`checks`，在「来源」之后）。读取当前显示的确切版本的 `GET /artifacts/{id}/review?version=` 并重新校验类型（格式不对视为读取失败并提供重试），逐条画出看过这个版本的审阅——类型、结论、时间、G-103 的处理结果——先列提到此文件的发现（严重程度、标题、说明、证据、结果和备注），同一次审阅的其他发现折叠；对较早版本的审阅各一行。审阅文字一律以纯文本显示。页签已切走时迟到的结果会被丢弃。 |
 | [`review-tab.css`](review-tab.css) | 审阅页签的卡片、发现行、严重程度和结果的颜色；并让溯源的六个页签在手机宽度下换行。 |
