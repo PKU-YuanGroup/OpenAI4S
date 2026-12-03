@@ -90,11 +90,15 @@ def _summary(child: dict) -> str:
     if isinstance(output, str):
         return _one_line(output, _OUTPUT_WIDTH)
     try:
-        return _one_line(
-            json.dumps(output, ensure_ascii=False, default=str), _OUTPUT_WIDTH
-        )
-    except (TypeError, ValueError):
-        return _one_line(output, _OUTPUT_WIDTH)
+        try:
+            text = json.dumps(output, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            text = str(output)
+    except RecursionError:
+        # R4-LEAD-5: nested deeper than the interpreter recurses. This is a
+        # repr: raising here made `print(result)` raise.
+        return "(nested too deep to show on one line)"
+    return _one_line(text, _OUTPUT_WIDTH)
 
 
 def _keys(mapping: dict, shown: int, inner: bool) -> str:
