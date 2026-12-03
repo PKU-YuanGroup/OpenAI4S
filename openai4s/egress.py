@@ -642,15 +642,30 @@ def rule_matches_nothing(pattern: str) -> bool:
     a URL, ``example.org:443``); and, in a rule written for every tool, text
     that names something else (``data/out.csv``). Listed as in effect, the
     first was a row with no name and the others a "host" that opened nothing.
-    A glob is not judged here, and an empty pattern is the matcher's ``*``.
+    So is a name kept as typed because it is no host at all (``。``, ``:``).
+    An empty pattern is the matcher's ``*``.
+
+    R5-REV-7: a glob is judged where it is certain. A request names a host
+    in lower case, with no ``/`` and no input method's stop in it and no dot
+    at its end, so a glob that asks for one of those literally matches none:
+    a path glob in a rule for every tool (``data/*.csv``), a glob saved with
+    a capital letter or a stop before those were read (``*.Example.ORG``,
+    ``*.example.org。``), ``*.``. With a character class in it (``[``) only
+    its last character is judged: what stands in a class is not literal.
+    Any other glob is taken to match something.
     """
 
     text = str(pattern or "")
     if not text.strip():
         return bool(text)
-    if not rule_names_host(text):
+    if rule_names_host(text):
+        return "/" in text or rule_pattern(text) != text or domain_of(text) != text
+    if text[-1] in ".。．｡":
+        return True
+    if "[" in text:
         return False
-    return "/" in text or rule_pattern(text) != text
+    literal = text.translate(_IDEOGRAPHIC_STOPS).lower()
+    return "/" in text or literal != text
 
 
 def rule_pattern(pattern: str) -> str:

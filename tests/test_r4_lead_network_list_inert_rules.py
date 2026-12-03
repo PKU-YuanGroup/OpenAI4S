@@ -98,10 +98,14 @@ def test_a_spelling_saved_before_rules_were_stored_by_host_is_not_listed(
     assert (names, "grant") in {(g["host"], g["effect"]) for g in _rows(handler)}
 
 
-@pytest.mark.parametrize("glob", ["*.example.org/data", "*/8", "data-??.example.org"])
+@pytest.mark.parametrize(
+    "glob", ["*.example.org", "data-??.example.org", "[a-z]*.example.org"]
+)
 def test_a_glob_is_still_listed_as_a_rule_that_answers_the_card(daemon, glob):
     # A glob names no host and was never a "grant" row; it stays the
-    # auto_approve row R2-16 made it, whatever it can or cannot match.
+    # auto_approve row R2-16 made it. One that can match no host
+    # ("*.example.org/data", "*/8") is not a row since R5-REV-7; before
+    # that this test listed those two "whatever it can or cannot match".
     _config, store, handler = daemon
     _allow(store, glob)
     assert (glob, "auto_approve") in {(g["host"], g["effect"]) for g in _rows(handler)}

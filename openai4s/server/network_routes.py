@@ -120,8 +120,12 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
     ``egress.rule_matches_nothing``: a pattern of only spaces; a path with no
     scheme such as ``10.0.0.0/8``; a spelling saved before R3-NET-6 and never
     written again; in a rule for every tool, text that names something other
-    than a host) is in effect for nothing here and is not a row. Settings ->
-    Permissions still shows and removes it.
+    than a host) is in effect for nothing here and is not a row. Nor is a
+    glob that can match no host (R5-REV-7): one with a ``/``, a capital
+    letter or an input method's stop in it, or a dot at its end -- judged
+    only where that is certain, so one with a character class is a row
+    unless it ends in a dot. Settings -> Permissions still shows and removes
+    every rule.
     """
 
     grants: list[dict[str, Any]] = []

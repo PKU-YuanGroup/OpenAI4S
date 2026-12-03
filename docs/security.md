@@ -543,7 +543,14 @@ request can match -- a pattern of only spaces, a path with no scheme such as
 `10.0.0.0/8`, a spelling saved before R3-NET-6 and never written again, or in
 a rule for every tool a file path -- is in effect for nothing here and is not
 a row of the list (R4-LEAD-2); Settings -> Permissions still shows and
-removes it. An IPv6
+removes it. A glob is judged the same way where it is certain (R5-REV-7): one
+with a `/`, a capital letter or an input method's stop in it, or with a dot at
+its end, matches no host a request names (`data/*.csv` and
+`/Users/me/project/*` in a rule for every tool, `*.Example.ORG` saved before
+R3-NET-6, `*.`) and is not a row. One with a character class (`[`) is judged
+only by its last character, and any other glob is listed as a rule that
+answers the card; before that every glob was listed, whatever it could match.
+An IPv6
 address is one host, with or without its brackets (R3-NET-5): it was cut at its
 first `:`, so the Host tools read every address in `2001::/16` as the host
 `2001`, and one beginning with `::` as no host at all. Anything refused gets a 403
