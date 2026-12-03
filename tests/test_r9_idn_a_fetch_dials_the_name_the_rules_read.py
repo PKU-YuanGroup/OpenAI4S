@@ -406,6 +406,10 @@ class _Scene:
 
     def __init__(self, port: int) -> None:
         self.port = port
+        #: The ports a stand-in of this scene listens on. No other is dialled.
+        self.ports = {port}
+        #: ``path -> the bytes of the Location`` it answers a 302 with.
+        self.redirects: dict[str, bytes] = {}
         self.asked: list[str] = []
         self.dialled: list[tuple] = []
         self.hits: list[tuple] = []
@@ -428,6 +432,16 @@ def scene(monkeypatch):
     class Handler(http.server.BaseHTTPRequestHandler):
         def _answer(self, body: bytes) -> None:
             state.hits.append((self.command, self.path, self.headers.get("Host")))
+            if self.path in state.redirects:
+                self.send_response(302)
+                # Header bytes as a server sends them: put on the wire as
+                # they are, whatever they spell.
+                self.send_header(
+                    "Location", state.redirects[self.path].decode("latin-1")
+                )
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(PAGE)))
@@ -480,7 +494,11 @@ def scene(monkeypatch):
 
     def connect(sock, address):
         state.dialled.append(tuple(address[:2]))
-        if address[0] == _PUBLIC and sock.family == socket.AF_INET:
+        if (
+            address[0] == _PUBLIC
+            and address[1] in state.ports
+            and sock.family == socket.AF_INET
+        ):
             return _REAL_CONNECT(sock, ("127.0.0.1", address[1]))
         raise ConnectionRefusedError("test: never dial off the stand-in")
 
@@ -730,6 +748,7 @@ def https_stand_in(scene, tmp_path, monkeypatch):
 
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         served = _Served(httpd.server_address[1])
+        scene.ports.add(served.port)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(pki["cert"], pki["key"])
         context.sni_callback = lambda _sock, name, _context: served.greeted.append(name)
