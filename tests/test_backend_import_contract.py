@@ -156,6 +156,10 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "revoke_domain",
             # R1-NET-13: the proxy asks about an address for the session it serves.
             "address_granted",
+            # R2-16: the Network page tells a rule that names a host from a glob.
+            "rule_names_host",
+            # R2-17: a deleted session takes its grants with it.
+            "forget_session",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",
