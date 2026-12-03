@@ -641,6 +641,33 @@ function revokeRefusal(error: unknown): string {
   return netT(refusal.code === "owner_only" ? "grants.ownerOnly" : "grants.forbidden");
 }
 
+/** What `refocusAfterRevoke` reads of the list: the page's element, or a stand-in. */
+export type RevokeList = {
+  querySelectorAll(selector: string): ArrayLike<unknown>;
+  querySelector(selector: string): unknown;
+  contains(node: unknown): boolean;
+};
+
+/**
+ * R4-LEAD-3: where the keyboard goes once a Revoke has answered. The pressed
+ * button is disabled while the request runs and its row is then removed, so
+ * focus fell to the page's body and the next Tab started from the top of the
+ * page. `place` is the pressed row's place among the Revoke buttons: after a
+ * revoke that is the row that moved up into it (the last row when there is no
+ * such row), after a refusal the same row. With no button left, the line that
+ * says nothing is allowed, or the list's name. Focus the person has moved
+ * somewhere else meanwhile is left where they put it.
+ */
+export function refocusAfterRevoke(list: RevokeList | null, place: number, active: unknown, body: unknown): void {
+  if (!list || place < 0) return;
+  if (active && active !== body && !list.contains(active)) return;
+  const buttons = list.querySelectorAll("button[data-grant-revoke]");
+  const target = buttons.length
+    ? buttons[Math.min(place, buttons.length - 1)]
+    : (list.querySelector("[data-network-grants-empty]") ?? list.querySelector("[data-network-grants-name]"));
+  (target as { focus(): void } | null)?.focus();
+}
+
 /**
  * R1-UIC-15: the network grants in effect, by scope. Revoke sends the row's
  * own `revoke` route once (a second press while it runs does nothing), then
@@ -656,10 +683,16 @@ export function NetworkGrants({
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<ActionNote>(null);
   const running = useRef(false);
+  const list = useRef<HTMLDivElement | null>(null);
   if (!grants) return null;
   const revoke = async (row: GrantRow): Promise<void> => {
     if (!row.revoke || running.current) return;
     running.current = true;
+    // R4-LEAD-3: this row's place among the Revoke buttons, in the order drawn.
+    const place = groupGrants(grants)
+      .flatMap(([, rows]) => rows)
+      .filter((item) => item.revoke)
+      .findIndex((item) => item.key === row.key);
     setBusy(row.key);
     setNote(null);
     try {
@@ -676,11 +709,18 @@ export function NetworkGrants({
     }
     running.current = false;
     setBusy(null);
+    // The list is drawn again before a timer runs.
+    setTimeout(() => {
+      const drawn = list.current;
+      if (drawn) refocusAfterRevoke(drawn, place, drawn.ownerDocument.activeElement, drawn.ownerDocument.body);
+    }, 0);
   };
   return (
-    <div class="cust-row net-grants" data-network-grants="">
+    <div class="cust-row net-grants" data-network-grants="" ref={list}>
       <div class="info">
-        <div class="nm">{netT("grants.name")}</div>
+        <div class="nm" data-network-grants-name="" tabIndex={-1}>
+          {netT("grants.name")}
+        </div>
         <div class="ds">{netT("grants.desc")}</div>
         {grants.length ? (
           groupGrants(grants).map(([scope, rows]) => (
@@ -704,8 +744,13 @@ export function NetworkGrants({
                         <button
                           type="button"
                           class="outline-btn small"
+                          data-grant-revoke=""
                           disabled={busy !== null}
                           onClick={() => void revoke(row)}
+                          // A held key is one revoke: focus now lands on the next row's button.
+                          onKeyDown={(event) => {
+                            if (event.repeat) event.preventDefault();
+                          }}
                         >
                           {netT(busy === row.key ? "grants.revoking" : "grants.revoke")}
                         </button>
@@ -719,7 +764,7 @@ export function NetworkGrants({
             </div>
           ))
         ) : (
-          <div class="ds" data-network-grants-empty="">
+          <div class="ds" data-network-grants-empty="" tabIndex={-1}>
             {netT("grants.empty")}
           </div>
         )}
