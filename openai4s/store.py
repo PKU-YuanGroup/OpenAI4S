@@ -3860,6 +3860,11 @@ class Store:
             finished_at=finished_at,
         )
 
+    def restart_abandoned_cells(self, *, owner_instance_id: str) -> list:
+        return self._actions.restart_abandoned_cells(
+            owner_instance_id=owner_instance_id
+        )
+
     def mark_execution_attempt_response(
         self, attempt_id: str, *, response_at: int | None = None
     ) -> dict:
