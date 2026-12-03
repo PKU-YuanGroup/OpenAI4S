@@ -353,7 +353,13 @@ What changes with no route to show it:
   emptied them. A Skill directory the daemon may not enter is listed the
   same way, with the system's reason. On Python 3.13 and earlier one such
   directory used to fail every Skill list, search and load, and
-  `GET /licensing`; on 3.14 it was left out without a word.
+  `GET /licensing`; on 3.14 it was left out without a word. A Skill whose
+  `SKILL.md` cannot be read is not ready in the catalogue
+  (`GET /skills/catalog`, `host.skills.list()`): `readiness.blocked_on`
+  holds `document_unreadable`, and Settings → Skills lists it with the
+  Skills this machine cannot run. It used to be listed as ready, with an
+  empty description; why it would not load was said only by the Skill's
+  own answers (`GET /skills/{name}`, `load_skill`).
 - A directory whose name starts with a dot is not a Skill. A save and a
   delete stage their own copies beside a Skill under such names
   (`.<name>.stage-<id>`, `.<name>.backup-<id>`, `.<name>.delete-<id>`), and

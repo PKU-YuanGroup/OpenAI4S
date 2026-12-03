@@ -79,6 +79,28 @@ describe("a Skill's readiness in words", () => {
     expect(skillReadinessNote(row({ state: "needs_setup" }, ["gpu"]))!.text).toContain("Needs an NVIDIA GPU");
   });
 
+  // R7-LEAD-1: a Skill whose SKILL.md cannot be read was listed as ready.
+  it("a document that cannot be read is said in words, not as a code", async () => {
+    const unread = row({
+      state: "needs_setup",
+      missing: [],
+      unverifiable: [],
+      blocked_on: ["document_unreadable"],
+    });
+    await setLang("en");
+    const note = skillReadinessNote(unread)!;
+    expect(note.text).toBe(
+      "Its SKILL.md cannot be read, so the agent cannot load this Skill. Open the row to see why.",
+    );
+    expect(note.text).not.toContain("document_unreadable");
+    // Nothing in Compute fixes a file that cannot be read.
+    expect(note.compute).toBe(false);
+    await setLang("zh");
+    expect(skillReadinessNote(unread)!.text).toBe(
+      "它的 SKILL.md 读不出来，智能体无法加载这个技能。展开这一行可以看到原因。",
+    );
+  });
+
   it("speaks Chinese in the Chinese UI", async () => {
     await setLang("zh");
     const note = skillReadinessNote(

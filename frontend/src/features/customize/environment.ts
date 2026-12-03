@@ -27,6 +27,7 @@ const readyT = copyLookup({
       "智能体在本机无法加载这个技能：它的联网限制要靠内核沙箱执行，而本机没有启用沙箱（OPENAI4S_KERNEL_SANDBOX）。",
     "ready.rawAllowed":
       "设置了 OPENAI4S_KERNEL_ALLOW_RAW_NETWORK 时智能体无法加载这个技能：内核可以绕过它的联网限制。",
+    "ready.document": "它的 SKILL.md 读不出来，智能体无法加载这个技能。展开这一行可以看到原因。",
     "ready.blocked": "智能体在本机无法加载这个技能（{0}）。",
     "ready.openCompute": "打开「计算」",
   },
@@ -44,6 +45,8 @@ const readyT = copyLookup({
       "The agent cannot load this Skill on this machine: its network limit is enforced by the kernel sandbox, which is not on here (OPENAI4S_KERNEL_SANDBOX).",
     "ready.rawAllowed":
       "The agent cannot load this Skill while OPENAI4S_KERNEL_ALLOW_RAW_NETWORK is set: the kernel could bypass its network limit.",
+    "ready.document":
+      "Its SKILL.md cannot be read, so the agent cannot load this Skill. Open the row to see why.",
     "ready.blocked": "The agent cannot load this Skill on this machine ({0}).",
     "ready.openCompute": "Open Compute",
   },
@@ -112,6 +115,8 @@ export function skillReadinessParts(s: unknown): { lines: string[]; compute: boo
   for (const reason of blocked) {
     if (reason === "raw_network") lines.push(readyT("ready.raw"));
     else if (reason === "raw_network_allowed") lines.push(readyT("ready.rawAllowed"));
+    // R7-LEAD-1: the daemon lists such a Skill and refuses to load it (R5-ROB-1).
+    else if (reason === "document_unreadable") lines.push(readyT("ready.document"));
     else if (SANDBOX_BLOCKS.has(reason)) {
       if (!sandbox) lines.push(readyT("ready.sandbox"));
       sandbox = true;

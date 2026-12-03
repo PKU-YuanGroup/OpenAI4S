@@ -2081,7 +2081,9 @@ class SkillLoader:
         """Lightweight listing (name/description/origin) — no full docs."""
         rows = []
         for s in self.skills(include_disabled=include_disabled).values():
-            readiness = compose_readiness(s.requirements, s.network)
+            readiness = compose_readiness(
+                s.requirements, s.network, document_error=s.document_error
+            )
             rows.append(
                 {
                     "name": s.name,

@@ -54,6 +54,26 @@ describe("skills this machine cannot run (G-119)", () => {
     ]);
     expect(why.compute).toBe(true);
   });
+
+  // R7-LEAD-1: the catalogue says a Skill whose SKILL.md cannot be read is not ready.
+  it("include a Skill whose document cannot be read, with that reason", async () => {
+    await setLang("en");
+    const unread = {
+      name: "locked-skill",
+      scope: "personal",
+      group: "mine",
+      description: "",
+      readiness: { state: "needs_setup", missing: [], unverifiable: [], blocked_on: ["document_unreadable"] },
+    };
+    expect(cannotRunHere(unread)).toBe(true);
+    const { groups, unrunnable } = groupSkills([unread, { ...READY_SKILL, scope: "personal", group: "mine" }]);
+    expect(unrunnable.map((s) => s.name)).toEqual(["locked-skill"]);
+    expect(groups.map((g) => [g.id, g.singles.map((s) => s.name)])).toEqual([["mine", ["audit-dataset"]]]);
+    expect(unrunnableReasons(unrunnable)).toEqual({
+      lines: ["Its SKILL.md cannot be read, so the agent cannot load this Skill. Open the row to see why."],
+      compute: false,
+    });
+  });
 });
 
 describe("skills grouped by where they came from (G-120)", () => {
