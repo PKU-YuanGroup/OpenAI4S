@@ -28,3 +28,4 @@ M-02 仪表盘「需要处理」卡片流。数据来自 `GET /api/v1/attention`
 | [`askedByApp.r1.test.ts`](askedByApp.r1.test.ts) | R1-UIC-5：看板上应用自己的问题卡，经过与 `api.ts` 相同的两次解析后带「由应用询问」/「OpenAI4S asks」标记；标题相同的模型问题有同样的「卡在」一行，但没有标记；只有问题上的布尔 `true` 才算标记。 |
 | [`types.ts`](types.ts) | B-05 item/target 类型，以及闭集 `SOURCE_KINDS` / `SURFACES` / `DOCKS`。 H-88/H-89：`failed` 和 `finished` 类型、`conversation` 停靠位（打开会话，不切换面板）和 `isUnreadEnding`（只报告回合怎么结束的卡，页头的等待计数不算它们）。 |
 | [`unread.h88.test.ts`](unread.h88.test.ts) | H-88：已结束会话的卡用中英文说出回合怎么结束的，按钮是「打开」，留在看板上，打开对话且不切换面板；打开的和离开的会话都会写已读标记，标记在看板下一次读取之前落定，被拒绝的标记不影响别的。 |
+| [`interrupted.r3.test.ts`](interrupted.r3.test.ts) | R3-RUN-3：`state` 为 `interrupted` 的 `failed` 卡（被服务重启打断的一轮）显示「已中断（未读）」/ "Interrupted, not seen yet"，仍是一张用「打开」处理的未读结束卡；没有对应文案的状态照旧按失败措辞。 |
