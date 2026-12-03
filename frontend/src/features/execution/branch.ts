@@ -17,7 +17,7 @@ import { LANG } from "../../i18n/runtime";
 import { askConfirm } from "../chrome/dialog";
 import { historyT } from "../messages/copy";
 import { publicText } from "../scrub/scrub";
-import { timelineT } from "../timeline/copy";
+import { actionErrorText, timelineT } from "../timeline/copy";
 import { api, ApiError } from "./api";
 import { branchT } from "./copy";
 import {
@@ -386,7 +386,7 @@ export async function restoreBranchKernel(frameId: string, branchId: string): Pr
   } catch (error) {
     const body = error instanceof ApiError ? record(error.body) : {};
     if (typeof body.status === "string") return kernelOutcome(body);
-    return { status: "failed", missing: [], message: publicText((error as Error).message, 240) };
+    return { status: "failed", missing: [], message: actionErrorText(error) };
   }
 }
 

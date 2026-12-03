@@ -732,3 +732,24 @@
     transition: none;
   }
 }
+
+/*
+ * R1-UIA-18: a step row's status kept the space the title left over, so at
+ * 375px "已停止：运行期间应用重启了" was cut to "已停止：运行期间应…" beside a
+ * short title. The title gives way first (it ellipsizes, style.css); the
+ * status keeps its width up to four fifths of the row, and the chevron stays
+ * at the right edge.
+ */
+.step > .s-head > .s-lbl {
+  flex: 0 1 auto;
+  min-width: 2em;
+}
+
+.step > .s-head > .s-meta {
+  flex: 0 0 auto;
+  max-width: 80%;
+}
+
+.step > .s-head > .s-chev {
+  margin-left: auto;
+}

@@ -22,6 +22,8 @@ import type { ArtifactRow } from "../artifacts/types";
 import { renderMd } from "../md/render";
 import { resayProgress } from "../messages/progress";
 import { backgroundJob, backgroundJobProducedBy } from "../notebook/backgroundJob";
+import { nbT } from "../notebook/copy";
+import { kernelLabel } from "../notebook/labels";
 import { iconEl, notebookExportLink } from "../notebook/chrome";
 import { cellNode, renderNotebook } from "../notebook/Notebook";
 import type { NotebookCell } from "../notebook/types";
@@ -637,6 +639,39 @@ function recordedCodeLink(a: ArtifactRow, producer: Record<string, unknown> | nu
   });
 }
 
+/**
+ * R1-UIA-19: the producer's record in words. "turn frame · f-…" and
+ * "delegate frame · f-…" printed the server's frame kind; a turn frame is the
+ * session, a delegate frame a sub-agent (R1-UIA-17). Another kind keeps it.
+ */
+function producerFrameText(kind: unknown, frameId: unknown): string {
+  const id = publicText(frameId, 96);
+  const name = publicText(kind || "unknown", 32);
+  if (name === "delegate") return provenanceT("delegateFrame", id);
+  if (name === "turn") return provenanceT("sessionFrame", id);
+  return t("prov.review.producerFrame", name, id);
+}
+
+const CELL_STATUSES = ["ok", "error", "running", "interrupted", "cancelled"];
+
+/**
+ * R1-UIA-19: the producing Cell's runtime and outcome, "Python · 完成", not
+ * "python · ok · python" (the kernel id repeated the language). A conda
+ * env's kernel is still named; a background job's ("python — background")
+ * is not, as the heading already names the job.
+ */
+function cellMetaText(
+  cell: { language?: unknown; kernel_id?: unknown; exit_status?: unknown; status?: unknown },
+  isJob: boolean,
+): string {
+  const language = String(cell.language || "python");
+  const status = String(cell.exit_status || cell.status || "ok");
+  const word = CELL_STATUSES.includes(status) ? nbT("nb.cell.status." + status) : publicText(status, 32);
+  const kernel = String(cell.kernel_id || "");
+  const extra = !kernel || isJob || kernel.toLowerCase() === language.toLowerCase() ? "" : " · " + kernelLabel(kernel);
+  return kernelLabel(language) + " · " + word + extra;
+}
+
 export function renderProvReview(
   body: HTMLElement,
   a: ArtifactRow,
@@ -674,23 +709,22 @@ export function renderProvReview(
       producing_cell_id: producer?.producing_cell_id,
       status: cell.exit_status || cell.status,
     });
+    // R1-UIA-17: R2-8 binds a sub-agent's file to the Cell that delegated it;
+    // "produced by cell 1" read as if that Cell's own code wrote it.
+    const delegated = producer?.frame_kind === "delegate" && !!producer.frame_id;
+    const index = cell.cell_index != null ? cell.cell_index : "?";
     card.appendChild(
       el(
         "div",
         "prov-h",
-        job ? backgroundJobProducedBy(job) : t("prov.review.producedBy", cell.cell_index != null ? cell.cell_index : "?"),
+        job
+          ? backgroundJobProducedBy(job)
+          : delegated
+            ? provenanceT("delegatedBy", index)
+            : t("prov.review.producedBy", index),
       ),
     );
-    card.appendChild(
-      el(
-        "div",
-        "prov-meta",
-        (cell.language || "python") +
-          " · " +
-          (cell.exit_status || cell.status || "ok") +
-          (cell.kernel_id ? " · " + cell.kernel_id : ""),
-      ),
-    );
+    card.appendChild(el("div", "prov-meta", cellMetaText(cell, !!job)));
     const wrote = Array.isArray(cell.files_written) ? cell.files_written.map((f) => publicText(f, 160)).filter(Boolean) : [];
     // R1-UIA-11: the row's label in the UI language (it was the bare word "wrote").
     if (wrote.length) card.appendChild(provRow(t("prov.review.wrote"), wrote));
@@ -706,7 +740,8 @@ export function renderProvReview(
     } else if (cellInputs.length) card.appendChild(provRow(provenanceT("inputs"), cellInputs));
     const link = recordedCodeLink(a, producer);
     if (link) card.appendChild(link);
-    if (producer?.frame_id) card.appendChild(el("div", "prov-meta", t("prov.review.producerFrame", producer.frame_kind || "unknown", producer.frame_id)));
+    if (producer?.frame_id)
+      card.appendChild(el("div", "prov-meta", producerFrameText(producer.frame_kind, producer.frame_id)));
 
   } else if (inputs.length) card.appendChild(provRow(provenanceT("inputs"), inputs));
   if (cell || inputs.length) body.appendChild(card);
@@ -728,14 +763,7 @@ export function renderProvReview(
       capture.capture_kind === "head_checksum_reused"
         ? t("prov.review.sameBytesCapture")
         : t("prov.review.versionCapture");
-    const frameMeta = capture.frame_id
-      ? " · " +
-        t(
-          "prov.review.producerFrame",
-          publicText(capture.frame_kind || "unknown", 32),
-          publicText(capture.frame_id, 96),
-        )
-      : "";
+    const frameMeta = capture.frame_id ? " · " + producerFrameText(capture.frame_kind, capture.frame_id) : "";
     captureCard.appendChild(el("div", "prov-meta", captureKind + " · " + identity + frameMeta));
     if (Array.isArray(capture.inputs) && capture.inputs.length)
       captureCard.appendChild(
@@ -756,15 +784,7 @@ export function renderProvReview(
     producerCard.appendChild(el("div", "prov-h", producerHeading));
     if (producer.frame_id)
       producerCard.appendChild(
-        el(
-          "div",
-          "prov-meta",
-          t(
-            "prov.review.producerFrame",
-            publicText(producer.frame_kind || "unknown", 32),
-            publicText(producer.frame_id, 96),
-          ),
-        ),
+        el("div", "prov-meta", producerFrameText(producer.frame_kind, producer.frame_id)),
       );
     body.appendChild(producerCard);
   }

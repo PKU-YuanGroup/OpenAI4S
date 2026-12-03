@@ -40,7 +40,7 @@ import {
   renderSecurityPanel,
 } from "./island";
 import { timelineLocalClock, timelineOverviewExactTime } from "./model";
-import { queueT, timelineT, workbenchT } from "./copy";
+import { actionErrorText, queueT, timelineT, workbenchT } from "./copy";
 import { noteQueuedTurnStarted, noteSteeringDelivered, queuedFollowUpCount, renderQueueStrip } from "./queue";
 import { installTimeline } from "./index";
 import { S } from "./s";
@@ -52,6 +52,7 @@ import {
   sanitizeSecurity,
 } from "./sanitize";
 import { branchT, provenanceT } from "../execution/copy";
+import { restoreBranchKernel } from "../execution/branch";
 import { LANG, setLang, t } from "../../i18n/runtime";
 
 type Listener = (event: FakeEvent) => void;
@@ -1959,6 +1960,99 @@ describe("the branch panel says why a fork was refused (R1-UIA-12)", () => {
   });
   it("another refusal (a 404, a 500) still reads as a failed action", () => {
     expect(banner("checkpoint not found")).toBe(t("branch.actionFailed", "checkpoint not found"));
+  });
+});
+
+// R1-UIA-16: a branch action the daemon refused put the route's English
+// ("branch not found", "internal server error") after the zh lead-in
+// "分支操作失败：", and so did the recovery card.
+describe("a branch or recovery action's failure is said by its code (R1-UIA-16)", () => {
+  afterEach(async () => {
+    delete S.workbenchErrors.branchAction;
+    await setLang("en");
+  });
+  /** The activate POST answers `status` + `body`; every other call is a 404. */
+  function refuse(status: number, body: Record<string, unknown>): void {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: { method?: string }) => {
+        const post = (init?.method || "GET") === "POST";
+        return {
+          ok: false,
+          status: post ? status : 404,
+          text: async () => JSON.stringify(post ? body : { error: "missing" }),
+        };
+      }),
+    );
+  }
+  async function activateRefused(status: number, body: Record<string, unknown>): Promise<string> {
+    mountDocument();
+    S.currentId = "frame-b";
+    S.branchState = sanitizeBranches({
+      root_frame_id: "frame-b",
+      branch_id: "frame-b",
+      current_branch_id: "frame-b",
+      capabilities: { activate: { enabled: true } },
+      branches: [{ branch_id: "frame-b", activatable: true, checkpoints: [] }],
+    });
+    vi.stubGlobal("hint", () => undefined);
+    refuse(status, body);
+    expect(await activateSessionBranch("br-gone", { confirmed: true, name: "QC" })).toBe(false);
+    return String(S.workbenchErrors.branchAction);
+  }
+
+  it("a branch that is gone reads in the page's language, without the route's English", async () => {
+    await setLang("zh");
+    const stored = await activateRefused(404, { error: "branch not found", code: "branch_not_found" });
+    expect(stored).toBe(timelineT("actionError.branch_not_found"));
+    const banner = renderBranchPanel().querySelector(".timeline-error")!.textContent;
+    expect(banner).toBe(timelineT("branch.actionFailed", timelineT("actionError.branch_not_found")));
+    expect(banner).not.toMatch(/[a-z]{3}/);
+  });
+
+  it("a busy session, a sub-agent frame, a 404 and a 500 each have their own words", async () => {
+    await setLang("zh");
+    const cases: Array<[number, Record<string, unknown>, string]> = [
+      [409, { error: "session has an active turn", code: "session_busy" }, "session_busy"],
+      [404, { error: "not a session root", code: "not_a_session_root" }, "not_a_session_root"],
+      [404, { error: "checkpoint not found", code: "not_found" }, "not_found"],
+      [500, { error: "internal server error", code: "internal_error" }, "internal"],
+    ];
+    for (const [status, body, key] of cases) {
+      expect(await activateRefused(status, body)).toBe(timelineT("actionError." + key));
+      delete S.workbenchErrors.branchAction;
+    }
+  });
+
+  it("a code the UI does not word keeps the server's sentence after the lead-in", async () => {
+    await setLang("zh");
+    expect(await activateRefused(409, { error: "branch is not ready", code: "conflict" })).toBe("branch is not ready");
+    // The no-checkpoint 409 still reaches R1-UIA-12's own wording.
+    delete S.workbenchErrors.branchAction;
+    const stored = await activateRefused(409, {
+      error: "historical source has no exact cursor checkpoint",
+      code: "conflict",
+    });
+    expect(renderBranchPanel().querySelector(".timeline-error")!.textContent).toBe(branchT("branch.noCheckpoint"));
+    expect(stored).toContain("cursor");
+  });
+
+  it("the recovery card's errors go through the same reader", () => {
+    expect(actionErrorText({ code: "", status: 503, message: "kernel unavailable" })).toBe(
+      timelineT("actionError.internal"),
+    );
+    expect(actionErrorText({ code: "conflict", status: 409, message: "checkpoint is stale" })).toBe(
+      "checkpoint is stale",
+    );
+    expect(actionErrorText(new Error("offline"))).toBe("offline");
+  });
+
+  it("a kernel restore after a switch that the daemon could not run is worded too", async () => {
+    await setLang("zh");
+    refuse(500, { error: "internal server error", code: "internal_error" });
+    const outcome = await restoreBranchKernel("frame-b", "br-x");
+    expect(outcome.status).toBe("failed");
+    expect(outcome.message).toBe(timelineT("actionError.internal"));
   });
 });
 

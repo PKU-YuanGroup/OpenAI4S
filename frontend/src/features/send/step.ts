@@ -6,6 +6,7 @@
  * code blocks use F-08 `mdHighlight` (documented F-08 visible change).
  */
 
+import { copyLookup, type CopyTable } from "../../i18n/copy";
 import { t } from "../../i18n/runtime";
 import { stepEls, stream as liveStream } from "../../stores/stream";
 import { bytes, looksBinary } from "../artifacts/api";
@@ -261,6 +262,32 @@ export function outputBlock(
   box.appendChild(out);
 }
 
+/** R1-UIA-15: the shell card's own words (feature-local, bilingual). */
+const SHELL_COPY: CopyTable = {
+  en: {
+    "shell.cut": "{0}: showing {1} of {2} characters",
+    "shell.exit": "Exit code {0}",
+  },
+  zh: {
+    "shell.cut": "{0}：共 {2} 个字符，这里显示 {1} 个",
+    "shell.exit": "退出码 {0}",
+  },
+};
+const shellT = copyLookup(SHELL_COPY);
+
+/**
+ * One stream of a shell step: the text to show and how long the stream was.
+ * `host/bash.py` stores `{preview, chars, seen_chars, retained_chars, …}`;
+ * an older record (or a live event) may carry the plain string.
+ */
+function shellStream(value: unknown): { text: string; total: number } {
+  if (typeof value === "string") return { text: value, total: value.length };
+  const stream = rec(value);
+  const text = typeof stream.preview === "string" ? stream.preview : "";
+  const total = Math.max(Number(stream.seen_chars) || 0, Number(stream.chars) || 0, text.length);
+  return { text, total };
+}
+
 /**
  * Rebuild the scheme from a literal so untrusted result data can only reach
  * the URL suffix. Preserves mixed-case HTTP(S) inputs without allowing
@@ -383,6 +410,13 @@ export function stepBody(step: Step): HTMLElement {
   // R1-UIC-12: cut short by a restart -- the page's words, never the daemon's.
   const restarted = restartedStep(step);
   if (restarted) {
+    // R1-UIA-14: any other step says what it was doing, then why it stopped.
+    if (restarted === "step") {
+      if (inp.command) {
+        box.appendChild(codeBlock(String(inp.command), { term: true, lang: "bash", langLabel: "shell" }));
+      } else if (inp.query) box.appendChild(el("div", "s-q", "“" + String(inp.query) + "”"));
+      else if (inp.url) box.appendChild(el("div", "s-q", String(inp.url)));
+    }
     box.appendChild(restartedBody(step, restarted));
     return box;
   }
@@ -538,8 +572,24 @@ export function stepBody(step: Step): HTMLElement {
     if (inp.command) {
       box.appendChild(codeBlock(String(inp.command), { term: true, lang: "bash", langLabel: "shell" }));
     }
-    const o = (String(out.stdout || "") + (out.stderr ? "\n" + String(out.stderr) : "")).trim();
-    if (o) outputBlock(box, o, { err: !!out.stderr && !out.stdout });
+    // R1-UIA-15: the host stores each stream as `{preview, chars, seen_chars,
+    // …}`; the card read "[object Object]". The previews as text, the host's
+    // one-line note when it sent one, how much was not shown, the exit code.
+    if (typeof out.note === "string" && out.note.trim()) {
+      box.appendChild(el("div", "s-note", publicText(out.note, 600)));
+    }
+    const stdout = shellStream(out.stdout);
+    const stderr = shellStream(out.stderr);
+    const o = (stdout.text + (stderr.text ? "\n" + stderr.text : "")).trim();
+    if (o) outputBlock(box, o, { err: !!stderr.text && !stdout.text });
+    for (const [name, stream] of [["stdout", stdout], ["stderr", stderr]] as const) {
+      if (stream.total > stream.text.length) {
+        box.appendChild(
+          el("div", "s-note", shellT("shell.cut", name, stream.text.length.toLocaleString("en-US"), stream.total.toLocaleString("en-US"))),
+        );
+      }
+    }
+    if (typeof out.exit_code === "number") box.appendChild(el("div", "s-note", shellT("shell.exit", out.exit_code)));
     return box;
   }
   if (k === "edit") {
@@ -974,9 +1024,11 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
   // there) is amber, not the red of a failed turn: the sub-agent carried on,
   // and its delegation card says how it ended.
   const childSlip = status === "error" && !blocked && !declined && card.classList.contains("step-child");
+  // R1-UIA-13: a question the person's Stop ended is neither amber nor red.
+  const stopped = restarted === "stopped";
   card.classList.toggle("running", status === "running");
   card.classList.toggle("err", status === "error" && !blocked && !declined && !childSlip && !restarted);
-  card.classList.toggle("warn", status === "warning" || blocked || childSlip || !!restarted);
+  card.classList.toggle("warn", status === "warning" || blocked || childSlip || (!!restarted && !stopped));
   card.classList.toggle("declined", !!declined);
   if (status === "running") {
     ic.innerHTML = icon("loader", 14, "spin");
@@ -985,7 +1037,9 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
       blocked
         ? "lock"
         : restarted
-          ? "alert-triangle"
+          ? stopped
+            ? "stop"
+            : "alert-triangle"
           : declined
             ? declined.kind === "stopped"
               ? "stop"
