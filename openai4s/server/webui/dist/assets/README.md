@@ -8,7 +8,7 @@ Committed output of `frontend/` (`npm run build`). The gateway serves this tree 
 
 | File | Responsibility |
 | --- | --- |
-| `CapabilityBadges-DRuJLVPg.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `CapabilityBadges-C7y1W_Nb.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `CapabilityBadges-DYvqrr9A.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `KaTeX_AMS-Regular-BQhdFMY1.woff2` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `KaTeX_AMS-Regular-DMm9YOAa.woff` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
@@ -73,11 +73,11 @@ Committed output of `frontend/` (`npm run build`). The gateway serves this tree 
 | `en-BRK109D2.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `igv-entry-PxpWMeYu.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `index-BUqotLMN.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `index-COctHIYg.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `index-BkW2DohL.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `katex-DkY1ss7a.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `katex-IejJBL89.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `mount-CIUoxESI.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `mount-JLuO7x6N.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `mount-5rjwGPfr.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `mount-CBEnku4K.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `mount-Uc3euWQ1.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `mount-jU_0AdZ1.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `zh-CbWSriuu.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
