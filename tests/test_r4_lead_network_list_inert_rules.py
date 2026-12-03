@@ -107,6 +107,33 @@ def test_a_glob_is_still_listed_as_a_rule_that_answers_the_card(daemon, glob):
     assert (glob, "auto_approve") in {(g["host"], g["effect"]) for g in _rows(handler)}
 
 
+def test_a_rule_for_every_tool_is_listed_only_when_it_can_answer_a_host(daemon):
+    # Written for every tool, it answers this tool's card too (R3-NET-2) --
+    # when its text is a host. A file path or a capitalised name is not one.
+    _config, store, handler = daemon
+    _allow(store, "data/out.csv", tool="*")
+    _allow(store, "Report.PDF", tool="*")
+    _allow(store, "example.org", tool="*")
+
+    rows = {(g["host"], g["effect"], g["tool"]) for g in _rows(handler)}
+    assert ("example.org", "auto_approve", "*") in rows
+    assert not {row for row in rows if row[0] in ("data/out.csv", "Report.PDF")}
+
+
+def test_an_empty_pattern_is_the_wildcard_the_matcher_reads_it_as(daemon):
+    from openai4s import egress
+    from openai4s.storage.permissions import perm_match
+
+    _config, store, handler = daemon
+    _legacy(store, "")
+
+    assert perm_match("any.example", "") is True
+    assert egress.rule_matches_nothing("") is False
+    rows = _rows(handler)
+    assert ("*", "auto_approve") in {(g["host"], g["effect"]) for g in rows}
+    assert [g for g in rows if not str(g["host"]).strip()] == []
+
+
 def test_rules_that_do_something_are_still_listed(daemon):
     config, store, handler = daemon
     _a, _b, frame_a, _frame_b = _sessions(config, store)
