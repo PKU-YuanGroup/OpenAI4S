@@ -51,6 +51,46 @@ const fixT = copyLookup({
   },
 });
 
+/**
+ * R1-UIC-18: what automatic capture refused today (`refused_today` of
+ * `GET /memory/auto`, R1-MEM-22), a count per reason. The reasons are
+ * `memory_capture.refusal`'s; an unknown one is shown by its stored name.
+ */
+const refusedT = copyLookup({
+  en: {
+    "memory.refused.line": "Not saved today: {0}.",
+    "memory.refused.sep": "; ",
+    "memory.refused.multi_line": "{0} ran over several lines",
+    "memory.refused.too_long": "{0} too long",
+    "memory.refused.code": "{0} contained code",
+    "memory.refused.credential": "{0} looked like a password or key",
+    "memory.refused.empty": "{0} empty",
+    "memory.refused.other": "{1}: {0}",
+  },
+  zh: {
+    "memory.refused.line": "今天没有保存：{0}。",
+    "memory.refused.sep": "；",
+    "memory.refused.multi_line": "{0} 条跨了多行",
+    "memory.refused.too_long": "{0} 条太长",
+    "memory.refused.code": "{0} 条含有代码",
+    "memory.refused.credential": "{0} 条像是密码或密钥",
+    "memory.refused.empty": "{0} 条为空",
+    "memory.refused.other": "{1}：{0} 条",
+  },
+});
+
+/** Today's refusals in words, or "" when there were none. */
+export function refusedTodayText(raw: unknown): string {
+  const parts = Object.entries(asRecord(raw))
+    .filter(([, count]) => typeof count === "number" && Number.isFinite(count) && count > 0)
+    .map(([reason, count]) => {
+      const key = "memory.refused." + reason;
+      const known = reason !== "line" && reason !== "sep" && reason !== "other" && refusedT(key, count) !== key;
+      return known ? refusedT(key, count) : refusedT("memory.refused.other", count, reason);
+    });
+  return parts.length ? refusedT("memory.refused.line", parts.join(refusedT("memory.refused.sep"))) : "";
+}
+
 /** The text of the memory a proposal would replace, or "". */
 function replacesText(row: MemoryRow): string {
   return asString(asRecord(row.replaces).content);
@@ -362,6 +402,11 @@ export function MemoryTab() {
               {memoryPageT("memory.auto.desc", Number(auto.daily_cap) || 0)}
               {auto.server_off ? " " + memoryPageT("memory.auto.serverOff") : ""}
             </div>
+            {refusedTodayText(auto.refused_today) ? (
+              <div class="ds" data-memory-refused="">
+                {refusedTodayText(auto.refused_today)}
+              </div>
+            ) : null}
           </div>
           <Toggle
             on={autoSwitch.on && memory.on && !auto.server_off}
