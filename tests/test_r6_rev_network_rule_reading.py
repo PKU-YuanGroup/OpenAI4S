@@ -676,7 +676,9 @@ def test_a_url_whose_brackets_hold_no_address_names_no_host(typed):
 
 
 def test_a_url_whose_brackets_hold_an_address_is_that_address():
-    assert egress.rule_pattern("http://[FE80::1%25Eth0]:8080/x") == "fe80::1%25eth0"
+    # R7-REV-1: "%25" is how a URL writes the "%" before a zone id
+    # (RFC 6874), and a client dials the address with the zone "eth0".
+    assert egress.rule_pattern("http://[FE80::1%25Eth0]:8080/x") == "fe80::1%eth0"
     assert egress.rule_pattern("https://user@[2001:DB8::1]/") == ADDRESS
     assert egress.rule_pattern("http://[::1]") == "::1"
 

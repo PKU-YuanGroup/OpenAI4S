@@ -537,8 +537,79 @@ def _norm(host: str) -> str:
     return h
 
 
+#: Characters no host a client dials is written with. A request's host
+#: never holds one (:func:`rule_matches_nothing` counts on it).
+_NO_HOST_HAS = "/]@#?["
+
+
+def _checked_as(host: str) -> str:
+    """The name a host already cut out of its URL is checked as (R7-REV-1).
+
+    :func:`_norm` without its reading of a port or of brackets. A client
+    has taken those, so a colon left in the text is part of an address or
+    of a name nothing resolves, never the start of a port.
+    """
+
+    h = (host or "").strip().lower()
+    address = _asked_address(h)
+    if address:
+        return address
+    if ":" in h or h.startswith("["):
+        return h
+    return _norm(h)
+
+
+def _decoded_text(authority: str) -> str:
+    """The text a client takes for the host in a URL's authority, or "".
+
+    R7-REV-1: a client decodes the authority's percent-escapes and only
+    then looks for the port, after the last colon outside a bracket
+    (``urllib.request`` and ``http.client``; ``requests`` and curl decode a
+    host's letters and digits too). ``""`` where what follows that colon is
+    no number, or the host holds a space or a control character.
+    """
+
+    text = urllib.parse.unquote(authority.rpartition("@")[2])
+    colon = text.rfind(":")
+    if colon > text.rfind("]"):
+        port = text[colon + 1 :]
+        if port and not (port.isascii() and port.isdigit()):
+            return ""
+        text = text[:colon]
+    if text[:1] == "[" and text[-1:] == "]":
+        text = text[1:-1]
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return ""
+    return text
+
+
+def _decoded_host(authority: str) -> str:
+    """The host a request to a URL with this authority is checked as, or "".
+
+    :func:`_decoded_text`, read as a request's host is. ``""`` where that is
+    no host: it holds a character none is written with, or a colon that is
+    not an address's.
+    """
+
+    host = _checked_as(_decoded_text(authority))
+    if any(ch in host for ch in _NO_HOST_HAS + "\\"):
+        return ""
+    if ":" in host and not _asked_address(host):
+        return ""
+    return host
+
+
 def domain_of(target: str) -> str:
-    """Extract the hostname from a URL, bare domain, or ``host:port`` string."""
+    """Extract the hostname from a URL, bare domain, or ``host:port`` string.
+
+    R7-REV-1: a URL's host is read with its percent-escapes decoded, as the
+    client that dials it reads it. Left in, ``http://gr%61nted.example/``
+    was checked as ``gr%61nted.example`` and fetched from
+    ``granted.example``: a deny rule for that host did not apply to it, and
+    an approval card named a host nobody dials. Text with no scheme is a
+    host's name, where a ``%`` is a character of the name or the start of
+    an address's zone id.
+    """
     t = (target or "").strip()
     if not t:
         return ""
@@ -546,13 +617,36 @@ def domain_of(target: str) -> str:
         # R3-NET-5: ``urlsplit`` reads a bare address's first group as the
         # host and the rest as a port.
         return _norm(t)
-    if "://" not in t:
+    is_url = "://" in t
+    if not is_url:
         t = "//" + t  # let urlsplit read it as a netloc rather than a path
     try:
-        host = urllib.parse.urlsplit(t).hostname or ""
+        parts = urllib.parse.urlsplit(t)
+        host = parts.hostname or ""
     except ValueError:
         return ""
+    if is_url and "%" in parts.netloc:
+        # Where the decoded text is no host, the reading is the one with
+        # the escapes in it: no rule for a host matches that, and the
+        # address check refuses a URL read two ways (:func:`reads_as`).
+        return _decoded_host(parts.netloc) or _norm(host)
     return _norm(host)
+
+
+def reads_as(url: str, host: str) -> bool:
+    """Whether a request to ``url`` is checked as ``host``, the host it dials.
+
+    ``host`` is a client's own answer for ``url`` (``webtools._dialled_host``).
+    False is a URL the rules read as one host and the client would send to
+    another: one with a ``user@`` urllib takes for part of the name, an
+    escape that decodes to a character no host has, or a form one of the two
+    parsers reads and the other refuses. False too where the rules read no
+    host at all: :func:`check_url` asks nothing about such a URL, so it is
+    not one to send.
+    """
+
+    read = domain_of(url)
+    return bool(read) and read == _checked_as(host)
 
 
 def _host_matches(host: str, allowed: str) -> bool:
@@ -951,6 +1045,13 @@ def _named_host(text: str) -> str:
         named, _port = parts.hostname or "", parts.port
     except ValueError:
         return ""
+    if separator and "%" in parts.netloc and _decoded_host(parts.netloc):
+        # R7-REV-1: a URL typed for a rule is read as a request for it is,
+        # its host's escapes decoded. Kept, the rule named a host no request
+        # is checked as, and a deny pasted from an address bar denied nothing.
+        # The text, not the request's reading of it: a rule is held to more
+        # (an address whose zone id is no interface's name is no host to it).
+        named = _decoded_text(parts.netloc).lower()
     if ":" in named:
         # Between a URL's brackets: an address, or no host. Cut at its first
         # colon, ``http://[fe80::1%25a+b]/`` was the name ``fe80``.

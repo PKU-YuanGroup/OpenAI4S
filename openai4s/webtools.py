@@ -224,14 +224,15 @@ def _guard_url(url: str) -> tuple[str, ...] | None:
     which case the connection checks it again when it dials.
     """
     _require_http(url)
-    if os.environ.get("OPENAI4S_ALLOW_PRIVATE_FETCH", "") in ("1", "true", "yes"):
-        return None  # explicit opt-in (e.g. fetching a local model endpoint)
     # The host the client dials (`_dialled_host`). Guarding any other reading
     # guards a host nobody dials -- `http://169%2e254%2e169%2e254/` read
     # without its escapes decoded, or `http://127.0.0.1%3A8760/` read with
     # the port cut off first, yields a `gaierror` here (fail-open) and the
     # metadata or loopback address in the client.
     host = _dialled_host(url)
+    _require_one_reading(url, host)
+    if os.environ.get("OPENAI4S_ALLOW_PRIVATE_FETCH", "") in ("1", "true", "yes"):
+        return None  # explicit opt-in (e.g. fetching a local model endpoint)
     private, addresses = _resolve_checked(host)
     if private:
         raise _ssrf_refusal(host)
@@ -258,6 +259,37 @@ def _dialled_host(url: str) -> str:
         return str(http.client.HTTPConnection(authority).host or "")
     except (ValueError, http.client.InvalidURL):
         return ""
+
+
+def _require_one_reading(url: str, host: str) -> None:
+    """Refuse ``url`` unless the network rules checked it as ``host``.
+
+    R7-REV-1: ``host`` is what the client dials (`_dialled_host`). The egress
+    check, the approval card and a saved rule read the URL with
+    ``egress.domain_of``, and where the two differ the rules were asked about
+    a host the request does not go to. Such a URL is not requested: one with
+    a ``user@`` (urllib takes it for part of the name), an escape that
+    decodes to a character no host has, or a form one parser reads and the
+    other refuses. Nor is one the client has no host for, or the rules read
+    no host in: the egress check asks nothing about a URL it reads no host in.
+
+    Neither message repeats the text before an ``@``: it may be a password.
+    """
+    if not host:
+        raise UnsupportedURL(
+            "this URL names no host and port a request can be sent to (a user "
+            "name and password before '@' are not supported: send them in a "
+            "header)"
+        )
+    from openai4s import egress
+
+    if not egress.reads_as(url, host):
+        raise SSRFBlocked(
+            "refusing a URL whose host reads two ways: the network rules read "
+            f"{egress.domain_of(url)!r}, and the client that sends the request "
+            "reads another host (a user name before '@', or an escaped "
+            "character, is part of the name to it)"
+        )
 
 
 #: R1-NET-4: (host name, checked addresses) for one guarded hop.

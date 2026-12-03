@@ -190,6 +190,15 @@ dialled as 127.0.0.1. With no proxy in between, a checked connection dials
 the checked host and no other. A
 guarded hop therefore always takes the standard-library transport, and the
 optional `requests` one only carries a request the guard does not check.
+The network rules read that same host (R7-REV-1): a URL host's
+percent-escapes are decoded before the allowlist, a deny rule or the approval
+card sees it, so `http://gr%61nted.example/` is checked as `granted.example`,
+the host it is fetched from, and a URL pasted as a rule is stored the same
+way. A URL the rules and the client still read differently is not requested
+at all, and nothing is resolved for it: one with a user name before the host,
+one whose escapes decode to a `/`, an `@` or a space in the host, one the
+client has no host for, one the rules read no host in. That refusal comes
+before the override below.
 `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
 override (useful for testing a service on `127.0.0.1`); it does not weaken the
 kernel OS sandbox or authorize arbitrary worker networking.

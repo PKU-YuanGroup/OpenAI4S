@@ -422,6 +422,21 @@ What changes with no route to show it:
   the host (`http://a@host/`) was checked as `host` while urllib resolved
   `a@host`. A checked request now connects to the checked host only; a
   proxy set in the environment is dialled as before.
+- A host written with percent-escapes is checked as the host it is.
+  `http://gr%61nted.example/` used to be checked as `gr%61nted.example`
+  and fetched from `granted.example`: a deny rule for that host did not
+  apply to it where a wider rule allowed it, and the approval card named a
+  host nobody dials. 0.2.0, 0.3.0 and 1.0.2 read the host the same way. A
+  URL saved as a rule is read like a request for it, so a rule pasted with
+  an escape in its host now names that host, and `%25` before an IPv6 zone
+  id is the `%` it stands for (`http://[fe80::1%25eth0]/` is
+  `fe80::1%eth0`); a rule saved earlier under the escaped spelling keeps
+  it and matches nothing. A URL the rules and the client still read
+  differently is not requested: one with a user name before the host
+  (`http://user@host/`, `http://user:password@host/`; send credentials
+  in a header), one whose escapes decode to a `/`, an `@` or a space in
+  the host, one with no host. That holds with
+  `OPENAI4S_ALLOW_PRIVATE_FETCH=1` too.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
