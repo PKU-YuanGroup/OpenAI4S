@@ -159,7 +159,8 @@ What an API client sees change:
 - Artifact rows say more again. `GET /frames/{fid}/artifacts` rows carry
   `version_created_at`, when the row's current version was saved.
   `GET /projects/{pid}/artifact-index` carries `total`, the files the
-  filter matches across all pages. A version row carries
+  filter matches across all pages, on its first page (the one requested
+  without `cursor`); a later page leaves it out. A version row carries
   `vector_twin_omitted` (`reason`, `count`, `limit`) when a figure was too
   dense for its vector copy to be kept.
 - `GET /frames/{fid}/execution-log` binds a sub-agent's files to Cells. The
