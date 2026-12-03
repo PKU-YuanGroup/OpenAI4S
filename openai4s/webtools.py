@@ -143,7 +143,18 @@ def _fake_ip_host_allowed(host: str) -> bool:
 
 def _public_addresses(host: str, infos: Sequence[Any]) -> tuple[str, ...] | None:
     """The addresses in ``infos`` (a ``getaddrinfo`` answer for ``host``), or
-    ``None`` when any of them is one an agent-controlled URL must not reach."""
+    ``None`` when any of them is one an agent-controlled URL must not reach.
+
+    R8-REV-5: that is the six flags below and whatever the kernel's proxy
+    refuses (``address_is_public``). The flags alone are not the public
+    internet: ``ipaddress`` sets none of them for 100.64.0.0/10, the shared
+    address space where a carrier-grade NAT, one cloud's metadata service
+    (100.100.100.200) and the peers of a mesh VPN live, so the Host fetched
+    there what the proxy refused a cell. The proxy is asked with no host
+    name, so its own Fake-IP exception never opens here; the one below does.
+    """
+    from openai4s.security.egress_proxy import address_is_public
+
     fake_ip_host: bool | None = None
     addresses: list[str] = []
     for info in infos:
@@ -159,6 +170,7 @@ def _public_addresses(host: str, infos: Sequence[Any]) -> tuple[str, ...] | None
             or addr.is_reserved
             or addr.is_multicast
             or addr.is_unspecified
+            or not address_is_public(raw)
         ):
             if addr.version == 4 and addr in _FAKE_IP_NETWORK:
                 if fake_ip_host is None:

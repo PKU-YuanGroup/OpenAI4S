@@ -177,7 +177,15 @@ team mode (where only an administrator changes the Network page) skip without
 asking, and the answer never passes through the model.
 
 `web_fetch` rejects loopback and private-network targets by default to reduce
-SSRF risk. The check resolves each hop's host once and the request dials the
+SSRF risk. An address is such a target when `ipaddress` calls it private,
+loopback, link-local, reserved, multicast or unspecified, or when the kernel's
+egress proxy would refuse it as not globally routable (R8-REV-5), so the
+Host's tools are never laxer than the proxy. None of the six flags is set for
+100.64.0.0/10, the shared address space where a carrier-grade NAT, one
+cloud's metadata service (100.100.100.200) and the peers of a mesh VPN live;
+every release from 0.1.0 to 1.0.2 asked the flags alone and fetched from it.
+`openai4s share import` makes the same two checks. The check resolves each hop's host once
+and the request dials the
 addresses it checked (R1-NET-4), so a resolver whose second answer is
 loopback gets no second lookup; HTTPS still verifies the certificate against
 the host name, a name that did not resolve at check time is checked again

@@ -44,6 +44,10 @@ def _validate_url(url: str, *, allow_insecure: bool) -> tuple[str, str, int, str
 
 
 def _reject_private(host: str) -> None:
+    # R8-REV-5: the six flags below are not the public internet (none is set
+    # for 100.64.0.0/10), so the kernel proxy's question is asked as well.
+    from openai4s.security.egress_proxy import address_is_public
+
     try:
         infos = socket.getaddrinfo(host, None)
     except OSError as error:
@@ -61,6 +65,7 @@ def _reject_private(host: str) -> None:
             or ip.is_reserved
             or ip.is_multicast
             or ip.is_unspecified
+            or not address_is_public(addr)
         ):
             raise BundleFetchError(f"refusing to fetch a private address ({addr})")
 

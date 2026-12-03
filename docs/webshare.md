@@ -158,7 +158,8 @@ then continue or fork. Imported package code is never replayed.
   out-of-band with the sharer.
 - **URL import is SSRF-hardened**: HTTPS-only off loopback, no URL credentials,
   every redirect hop re-validated, private/loopback/link-local addresses
-  refused, and a hard 128 MiB streamed cap.
+  refused (the shared address space 100.64.0.0/10 included, as the kernel's
+  egress proxy refuses it), and a hard 128 MiB streamed cap.
 - **Imported content is untrusted.** Static injection markers in messages/cells
   are flagged and banner-annotated (a hint, not a guarantee); quarantine remains
   the boundary.

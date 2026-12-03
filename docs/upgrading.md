@@ -489,6 +489,20 @@ What changes with no route to show it:
   `OPENAI4S_ALLOW_PRIVATE_FETCH=1` too, and the kernel's egress proxy
   answers a request for one as a malformed host. Write the address in
   dotted form; a name with digits in it (`3com.example`) is read as before.
+- The address check of the web tools refuses 100.64.0.0/10, the shared
+  address space of RFC 6598: what a carrier-grade NAT hands out, where one
+  cloud keeps its metadata service (100.100.100.200) and where the peers
+  of a mesh VPN such as Tailscale live. The check asked six `ipaddress`
+  flags and none of them is set for that range, so a URL that named such
+  an address, resolved to one or redirected to one was fetched and its
+  body returned to the model; every release from 0.1.0 to 1.0.2 answers
+  that way (all seven were tried), while the kernel's egress proxy
+  already refused the same address to a cell. The check now also asks the proxy's question, so `web_fetch`, the
+  endpoint probe, an HTTP MCP connector and the search tools that share
+  the check refuse whatever the proxy refuses, and so does `openai4s share
+  import`. To reach an address there on purpose, an endpoint or an MCP
+  server on a mesh VPN for one, set `OPENAI4S_ALLOW_PRIVATE_FETCH=1`, as
+  for any other private address; `share import` has no such switch.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with
