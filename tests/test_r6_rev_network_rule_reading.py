@@ -635,7 +635,10 @@ def test_sweep_a_text_spelled_from_a_globs_pieces_matches_the_glob():
         # An address followed by a stop is the address, as a name is the name.
         (ADDRESS + ".", ADDRESS),
         (ADDRESS + IDEOGRAPHIC_STOP, ADDRESS),
-        ("::ffff:1.2.3.4..", "::ffff:1.2.3.4"),
+        # R8-REV-1: in its one spelling; a mapped address is the IPv4 one.
+        ("::ffff:1.2.3.4..", "1.2.3.4"),
+        ("64:ff9b::1.2.3.4..", "64:ff9b::102:304"),
+        ("2001:DB8:0::1.", "2001:db8::1"),
     ],
 )
 def test_a_request_names_an_address_without_the_dots_after_it(asked, host):
@@ -911,15 +914,23 @@ def test_sweep_every_address_a_request_names_is_one_a_rule_can_name():
         IDEOGRAPHIC_STOP,
         "A",
         "*",
+        "::ffff:1.2.3.4",
+        "fe80::2%en0",
     ]
-    addresses = zoned = 0
+    addresses = zoned = mapped = 0
     wrong = []
     for _ in range(20000):
         asked = _draw(rng, pieces, most=8)
         host = egress.domain_of(asked)
-        if _is_address(asked.strip()) and ":" not in host:
-            # What a client may dial as an address is checked as one.
-            wrong.append((ascii(asked), ascii(host)))
+        if _is_address(asked.strip()):
+            # What a client may dial as an address is checked as one: that
+            # address, or the IPv4 one a mapped address is dialled as
+            # (R8-REV-1).
+            typed = ipaddress.IPv6Address(asked.strip().partition("%")[0])
+            dialled = typed.ipv4_mapped or typed
+            mapped += typed.ipv4_mapped is not None
+            if ipaddress.ip_address(host.partition("%")[0]) != dialled:
+                wrong.append((ascii(asked), ascii(host)))
         if ":" not in host:
             continue  # a name: the text before the first colon
         addresses += 1
@@ -928,8 +939,8 @@ def test_sweep_every_address_a_request_names_is_one_a_rule_can_name():
             wrong.append((ascii(asked), ascii(host)))
 
     assert wrong[:5] == [] and len(wrong) == 0
-    # The sweep did name addresses, and addresses with a zone id.
-    assert addresses > 300 and zoned > 15, (addresses, zoned)
+    # The sweep did name addresses, with a zone id and mapped ones.
+    assert addresses > 300 and zoned > 15 and mapped > 15, (addresses, zoned, mapped)
 
 
 def test_sweep_a_request_names_a_host_the_way_the_list_takes_it_to():

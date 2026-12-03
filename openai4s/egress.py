@@ -468,6 +468,38 @@ def _bare_ipv6(text: str) -> bool:
     return _ipv6(text)
 
 
+def _one_spelling(text: str) -> str:
+    """The one spelling of the IPv6 address ``text`` is (R8-REV-1).
+
+    ``text`` is what :func:`_ipv6` takes for an address, with a zone id or
+    none. An address has many spellings -- leading zeros, ``::`` for any run
+    of zero groups, the last 32 bits in dotted form -- and a resolver hands
+    the client one address for all of them. Read as typed, each was a host
+    of its own: a deny for ``2606:4700:4700::1111`` said nothing about
+    ``[2606:4700:4700:0::1111]``, and a grant of one did not answer the
+    other.
+
+    An IPv4-mapped address is the IPv4 address the system dials for it, so
+    a rule for ``1.1.1.1`` is the rule for ``::ffff:1.1.1.1``. Any other is
+    its compressed form (RFC 5952). A zone id stays where it names a link,
+    on a link-local or multicast address; elsewhere it is not part of the
+    host. NAT64 and 6to4 addresses are IPv6 destinations and stay so.
+    """
+    import ipaddress
+
+    bare, _zoned, zone = text.partition("%")
+    address = ipaddress.IPv6Address(bare)
+    mapped = address.ipv4_mapped
+    if mapped is not None:
+        # The IPv4 address, not what ``compressed`` writes for a mapped one
+        # (``::ffff:1.1.1.1``): the rule for it is the rule for ``1.1.1.1``.
+        return str(mapped)
+    spelled = address.compressed
+    if zone and (address.is_link_local or address.is_multicast):
+        return f"{spelled}%{zone}"
+    return spelled
+
+
 def _address(text: str) -> str:
     """The IPv6 address ``text`` is, without the dots after it, or "" (R6-REV-8).
 
@@ -479,7 +511,7 @@ def _address(text: str) -> str:
     """
 
     address = text.translate(_IDEOGRAPHIC_STOPS).rstrip(".")
-    return address if _bare_ipv6(address) else ""
+    return _one_spelling(address) if _bare_ipv6(address) else ""
 
 
 def _asked_address(text: str) -> str:
@@ -497,7 +529,7 @@ def _asked_address(text: str) -> str:
     if address:
         return address
     bare, zoned, _zone = text.partition("%")
-    return bare if zoned and _ipv6(text) else ""
+    return _one_spelling(bare) if zoned and _ipv6(text) else ""
 
 
 #: Characters no host a client dials is written with. A request's host
@@ -1039,7 +1071,7 @@ def rule_pattern(pattern: str) -> str:
             address = address.translate(_IDEOGRAPHIC_STOPS).rstrip(".")
             after = after.translate(_IDEOGRAPHIC_STOPS).rstrip(".")
             if _bare_ipv6(address) and (not after or _is_port(after)):
-                return address.lower()
+                return _one_spelling(address).lower()
             return _glob_pattern("[[]" + text[1:])
     if "://" in text:
         # R5-REV-2: a URL names its host whatever its path or query holds;

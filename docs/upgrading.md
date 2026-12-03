@@ -503,6 +503,24 @@ What changes with no route to show it:
   import`. To reach an address there on purpose, an endpoint or an MCP
   server on a mesh VPN for one, set `OPENAI4S_ALLOW_PRIVATE_FETCH=1`, as
   for any other private address; `share import` has no such switch.
+- An IPv6 address is one host in every spelling. `2606:4700:4700::1111`,
+  `2606:4700:4700:0::1111`, the address with every zero written out and
+  the one with its last 32 bits in dotted form are one address to a
+  resolver, and the network rules read each as a host of its own: with a
+  rule allowing every host, a deny for one spelling let a request for
+  another through, to the denied address. An IPv4-mapped address
+  (`[::ffff:1.1.1.1]`), which the system dials as the IPv4 address, was
+  not covered by a deny for `1.1.1.1` either. (0.2.0, 0.3.0 and 1.0.2
+  read no IPv6 address at all: each was the text before its first colon.)
+  A request, a rule, a grant and the kernel's egress proxy now read an
+  address in one spelling, the compressed lower-case form, and a mapped
+  one as its IPv4 address; a zone id stays only on a link-local or
+  multicast address. A rule typed in any spelling is stored in that one.
+  A rule saved earlier in another spelling keeps its text: as a deny it
+  still denies, and as an allow it answers nothing and is left out of
+  Settings -> Network until it is saved again. NAT64 (`64:ff9b::/96`) and
+  6to4 (`2002::/16`) addresses stay IPv6 destinations: a rule for the
+  IPv4 address inside one does not apply to it.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

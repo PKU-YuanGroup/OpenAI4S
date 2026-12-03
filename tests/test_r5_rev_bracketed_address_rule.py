@@ -57,7 +57,9 @@ def test_a_stop_after_the_bracket_is_not_part_of_the_address(stop):
     assert egress.rule_pattern("[::1]" + stop) == "::1"
     assert egress.rule_pattern("[2001:DB8::1]" + stop) == "2001:db8::1"
     assert egress.rule_pattern(" [::1]" + stop + " ") == "::1"
-    assert egress.rule_pattern("[::ffff:1.2.3.4]" + stop) == "::ffff:1.2.3.4"
+    # R8-REV-1: a mapped address is stored as the IPv4 address it is dialled as.
+    assert egress.rule_pattern("[::ffff:1.2.3.4]" + stop) == "1.2.3.4"
+    assert egress.rule_pattern("[64:ff9b::1.2.3.4]" + stop) == "64:ff9b::102:304"
 
 
 @pytest.mark.parametrize("after", NO_PORT)

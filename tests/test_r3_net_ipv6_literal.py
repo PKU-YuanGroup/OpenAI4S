@@ -61,15 +61,23 @@ def test_an_ipv6_address_is_read_whole(spelling):
 
 
 MAPPED = "::ffff:5db8:d822"  # an IPv4 address (93.184.216.34) as IPv6
+LEADING = "::2:5db8:d822"
 
 
-def test_an_address_beginning_with_two_colons_is_still_a_host(monkeypatch):
+@pytest.mark.parametrize(
+    "address, read",
+    # R8-REV-1: a mapped address is the IPv4 address it is dialled as.
+    [(MAPPED, "93.184.216.34"), (LEADING, LEADING)],
+)
+def test_an_address_beginning_with_two_colons_is_still_a_host(
+    monkeypatch, address, read
+):
     # It was cut to "", which every check reads as "no host here": the Host
     # tools asked nothing in `ask` mode and refused nothing in `allowlist`.
-    url = f"https://[{MAPPED}]/"
-    assert egress.domain_of(url) == MAPPED
+    url = f"https://[{address}]/"
+    assert egress.domain_of(url) == read
     monkeypatch.setenv("OPENAI4S_EGRESS", "ask")
-    assert egress.ask_host(url) == MAPPED
+    assert egress.ask_host(url) == read
     monkeypatch.setenv("OPENAI4S_EGRESS", "allowlist")
     assert not egress.domain_allowed(url)
     with pytest.raises(egress.EgressBlocked):

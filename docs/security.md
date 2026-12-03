@@ -662,7 +662,16 @@ glob was listed, whatever it could match.
 An IPv6
 address is one host, with or without its brackets (R3-NET-5): it was cut at its
 first `:`, so the Host tools read every address in `2001::/16` as the host
-`2001`, and one beginning with `::` as no host at all. Anything refused gets a 403
+`2001`, and one beginning with `::` as no host at all. It is read in one
+spelling however it is written (R8-REV-1): the compressed lower-case form of
+RFC 5952, and for an IPv4-mapped address (`::ffff:1.1.1.1`) the IPv4 address
+the system dials for it. A request, a saved rule, a grant and the proxy all
+read it that way, so a deny for `2606:4700:4700::1111` applies to
+`[2606:4700:4700:0::1111]`, and one for `1.1.1.1` to `[::ffff:1.1.1.1]`; read
+as typed, each spelling was a host of its own and a wider allow let it
+through. A zone id stays only on a link-local or multicast address. A NAT64
+or 6to4 address is an IPv6 destination to the rules, not the IPv4 address
+inside it. Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
 failed tunnel) and body say why and, where asking can help, to call
 `request_network_access`. In `allowlist` mode a host outside the lists is

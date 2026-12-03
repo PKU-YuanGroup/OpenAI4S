@@ -332,13 +332,25 @@ def egress_refusal_note(refusals: Iterable[Mapping[str, Any]] | None) -> str:
 
 
 def normalize_host(raw: str) -> str:
-    """Lowercase a host, strip one trailing dot and IPv6 brackets."""
+    """Lowercase a host, strip one trailing dot and IPv6 brackets.
+
+    R8-REV-1: an IPv6 address is returned in the one spelling the network
+    rules read it in (``egress.domain_of``): compressed, and the IPv4
+    address for a mapped one. The card, the rules, a grant and the dial all
+    take the host from here, so a Cell that writes a denied address another
+    way (``[2606:4700:4700:0::1111]``, ``[::ffff:1.1.1.1]``) asks about the
+    address the deny names.
+    """
 
     host = str(raw or "").strip().lower()
     if host.startswith("[") and host.endswith("]"):
         host = host[1:-1]
     if host.endswith(".") and not host.endswith(".."):
         host = host[:-1]
+    if ":" in host and _ip_literal(host) is not None:
+        from openai4s import egress
+
+        host = egress.domain_of(host)
     return host
 
 
