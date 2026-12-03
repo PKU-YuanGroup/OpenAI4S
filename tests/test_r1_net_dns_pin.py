@@ -154,6 +154,10 @@ def test_https_keeps_the_original_name_for_sni_and_verification(monkeypatch):
     seen: dict = {}
 
     class _Context:
+        # `HTTPSConnection.__init__` reads these two up to Python 3.11.
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+
         def wrap_socket(self, sock, server_hostname=None, **_kwargs):
             seen["server_hostname"] = server_hostname
             seen["peer"] = sock.getpeername()[0]

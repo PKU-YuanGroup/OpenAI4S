@@ -66,15 +66,20 @@ def _model_request(url: str) -> BaseException:
     return caught.value
 
 
-def _first_lines(proxy) -> list[bytes]:
-    return [seen.split(b"\r\n", 1)[0] for seen in proxy.seen]
+def _asked_for(proxy) -> list[bytes]:
+    """What each request asked the proxy for: the method and the target.
+
+    Not the whole request line. The interpreter writes the tunnel request,
+    as `HTTP/1.0` up to Python 3.11 and `HTTP/1.1` from 3.12.
+    """
+    return [seen.split(b"\r\n", 1)[0].rsplit(b" HTTP/", 1)[0] for seen in proxy.seen]
 
 
 def test_the_model_client_uses_https_proxy_and_no_proxy(model):
     monkeypatch, proxy, looked_up = model
     monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy.port}")
     _model_request(f"https://{MODEL}/v1/chat/completions")
-    assert _first_lines(proxy) == [f"CONNECT {MODEL}:443 HTTP/1.1".encode()]
+    assert _asked_for(proxy) == [f"CONNECT {MODEL}:443".encode()]
     assert looked_up == []
     monkeypatch.setenv("NO_PROXY", MODEL)
     _model_request(f"https://{MODEL}/v1/chat/completions")
@@ -88,7 +93,7 @@ def test_all_proxy_is_ignored_by_the_model_client_and_used_by_the_fetch(model):
     assert proxy.seen == [] and looked_up == [MODEL]  # direct, proxy unused
     with pytest.raises(Exception):
         webtools.web_fetch("https://public.example/x", timeout=5)
-    assert _first_lines(proxy) == [b"CONNECT public.example:443 HTTP/1.1"]
+    assert _asked_for(proxy) == [b"CONNECT public.example:443"]
 
 
 def test_a_socks_proxy_is_mis_spoken_by_the_model_client_and_refused_by_the_fetch(
@@ -98,7 +103,7 @@ def test_a_socks_proxy_is_mis_spoken_by_the_model_client_and_refused_by_the_fetc
     monkeypatch.setenv("HTTPS_PROXY", f"socks5://127.0.0.1:{proxy.port}")
     _model_request(f"https://{MODEL}/v1/chat/completions")
     # An HTTP CONNECT sent to a SOCKS port: not refused, not understood.
-    assert _first_lines(proxy) == [f"CONNECT {MODEL}:443 HTTP/1.1".encode()]
+    assert _asked_for(proxy) == [f"CONNECT {MODEL}:443".encode()]
     with pytest.raises(webtools.ProxyUnsupported) as refused:
         webtools.web_fetch("https://public.example/x", timeout=5)
     assert str(refused.value).startswith("HTTPS_PROXY names a socks5:// proxy")

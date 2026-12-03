@@ -105,18 +105,23 @@ def _fetch(url: str) -> BaseException:
 
 
 @pytest.mark.parametrize(
-    "url, request_line",
+    "url, asked_for",
     [
-        ("http://public.example/x", b"GET http://public.example/x HTTP/1.1"),
-        ("https://public.example/x", b"CONNECT public.example:443 HTTP/1.1"),
+        # The method and the target, without the protocol version: the
+        # interpreter writes the tunnel request, as HTTP/1.0 up to Python
+        # 3.11 and HTTP/1.1 from 3.12.
+        ("http://public.example/x", b"GET http://public.example/x"),
+        ("https://public.example/x", b"CONNECT public.example:443"),
     ],
 )
-def test_all_proxy_carries_a_scheme_without_its_own_proxy(world, url, request_line):
+def test_all_proxy_carries_a_scheme_without_its_own_proxy(world, url, asked_for):
     monkeypatch, proxy, direct = world
     monkeypatch.setenv("ALL_PROXY", f"http://127.0.0.1:{proxy.port}")
     _fetch(url)  # the listener answers nothing, so the fetch itself fails
     assert direct == [], "the request went out directly"
-    assert [seen.split(b"\r\n", 1)[0] for seen in proxy.seen] == [request_line]
+    assert [
+        seen.split(b"\r\n", 1)[0].rsplit(b" HTTP/", 1)[0] for seen in proxy.seen
+    ] == [asked_for]
 
 
 def test_a_scheme_proxy_still_wins_over_all_proxy(world):
