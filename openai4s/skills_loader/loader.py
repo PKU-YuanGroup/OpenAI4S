@@ -522,9 +522,15 @@ class Skill:
         """
         if not self.has_kernel:
             return []
+        path = self.root / "kernel.py"
         try:
-            # Bytes, as `sidecar_gate` reads them (R3-CMP-7).
-            tree = ast.parse((self.root / "kernel.py").read_bytes())
+            # Bytes, as `sidecar_gate` reads them (R3-CMP-7), and compiled
+            # before they are parsed (R3-CMP-8): a source too deep to compile
+            # is refused there on every interpreter, where `ast.parse` has no
+            # depth limit on Python 3.10 and takes the process down on one.
+            payload = path.read_bytes()
+            compile(payload, str(path), "exec")
+            tree = ast.parse(payload)
         except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
             # `sidecar_gate` is what reports a sidecar that is broken. R3-CMP-6:
             # one too deep to read is not listed, and the Skill still loads.

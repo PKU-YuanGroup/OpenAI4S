@@ -79,7 +79,10 @@ def test_the_skill_still_loads_and_the_other_helpers_are_listed(tmp_path, where)
 
 
 def test_a_sidecar_too_deep_to_read_lists_nothing_and_still_loads(tmp_path):
-    sidecar = "def total(x=" + "+".join(["1"] * 20000) + "):\n    return x\n"
+    # R3-CMP-8: 200,000 terms, which no supported interpreter compiles. Twenty
+    # thousand are too deep for 3.11 to 3.13 only; 3.10 and 3.14 read them and
+    # list `total(...)`, so the case failed on two of the four CI rows.
+    sidecar = "def total(x=" + "+".join(["1"] * 200_000) + "):\n    return x\n"
     skill = _skill(tmp_path, sidecar)
 
     result = _service(skill).load("demo-skill")
