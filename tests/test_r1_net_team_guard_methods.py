@@ -30,9 +30,11 @@ the owner's only team-mode refusals are role (``admin_only``) and deployment
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 import socket
 import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -382,6 +384,12 @@ _NOT_OWNERSHIP = {
 }
 
 
+# R2-22: this walk refuses every process start and off-loopback connection
+# (`no_spawn_no_egress`), so a handler that would probe an interpreter, run the
+# sandbox self-test or start a kernel answers down its failure path instead.
+# Those answers are this test's, not the routes': the recorder is paused so
+# none of them is frozen into docs/response-schemas.json as a contract.
+@pytest.mark.stubbed_backend
 def test_the_owner_is_not_refused_by_the_guard_alone(no_spawn_no_egress, world):
     """Every method, by the owner: a 403 or 404 a single-user daemon on the
     same data does not give is the team guard's alone -- a defect unless it
@@ -432,3 +440,25 @@ def test_the_owner_is_not_refused_by_the_guard_alone(no_spawn_no_egress, world):
         "\n".join(guard_refusals)
     )
     assert not_ownership_seen == set(_NOT_OWNERSHIP)
+
+
+def test_a_walk_that_refuses_process_starts_publishes_no_response_shape():
+    """R2-22: every test here that takes `no_spawn_no_egress` pauses the recorder.
+
+    Without the marker the owner walk's answers -- given with every process
+    start refused -- were recorded as the routes' own (twelve refused starts
+    on the machine that found this: interpreter probes, the sandbox self-test,
+    a kernel).
+    """
+
+    refusing = [
+        fn
+        for name, fn in vars(sys.modules[__name__]).items()
+        if name.startswith("test_")
+        and callable(fn)
+        and "no_spawn_no_egress" in inspect.signature(fn).parameters
+    ]
+    assert refusing, "the fixture is unused: retire this check with it"
+    for fn in refusing:
+        marks = {mark.name for mark in getattr(fn, "pytestmark", [])}
+        assert "stubbed_backend" in marks, fn.__name__
