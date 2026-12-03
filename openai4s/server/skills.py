@@ -28,7 +28,11 @@ from openai4s.skills_loader.capabilities import (
     unknown_capability,
     validate_network_frontmatter_strict,
 )
-from openai4s.skills_loader.loader import _requirements, skill_readiness
+from openai4s.skills_loader.loader import (
+    _requirements,
+    document_text,
+    skill_readiness,
+)
 
 #: Every domain failure this service can report, as a stable machine-readable
 #: code and the HTTP status the gateway turns it into.
@@ -57,6 +61,11 @@ SKILL_FAILURE_STATUS: dict[str, int] = {
     # The version store is a dependency that is absent, not a bad request.
     "skill_version_storage_unavailable": 503,
     "skill_write_failed": 500,
+    # R5-LEAD-1: the Skill is there and its SKILL.md cannot be read (not a
+    # regular file, not UTF-8). 409, not 500: the file on disk is in a state
+    # that refuses the request, and the message says which. Nothing is
+    # written over it; deleting the Skill still works.
+    "skill_document_unreadable": 409,
     # Closed-set capability on the import path. 400: the document is
     # well-formed enough to parse, but the declared mode is not in
     # NETWORK_MODES. The tolerant reader still degrades this to "unknown"
@@ -297,10 +306,15 @@ class SkillCustomizationService:
                 body=body or "",
             )
         else:
-            try:
-                previous = document.read_text("utf-8") if document.exists() else ""
-            except OSError:
-                previous = ""
+            # R5-LEAD-1: read as discovery reads it (a FIFO here held the
+            # save forever). A document that cannot be read is not rewritten:
+            # the rewrite keeps the frontmatter this form does not own, and
+            # from an unread document it would keep none of it.
+            previous, unreadable = (
+                document_text(document) if document.exists() else ("", "")
+            )
+            if unreadable:
+                return _fail("skill_document_unreadable", unreadable)
             content = frontmatter_edit.rewrite(
                 previous,
                 name=document_name,
@@ -378,9 +392,13 @@ class SkillCustomizationService:
     def get(self, name: str) -> dict:
         skill = self._find_skill(name)
         if skill is not None:
-            metadata, body = self.parse_document(
-                (skill.root / "SKILL.md").read_text("utf-8")
-            )
+            # R5-LEAD-1: read as discovery reads it. A FIFO held this request
+            # forever; a directory or bytes that are not UTF-8 raised out of
+            # it. The reason is the one the Skill's gate already reports.
+            text, unreadable = document_text(skill.root / "SKILL.md")
+            if unreadable:
+                return _fail("skill_document_unreadable", unreadable)
+            metadata, body = self.parse_document(text)
             # SCI-06: `description` is the catalog line, cut at 200 characters,
             # and the cut-off half is usually the "use this skill when" part.
             # The editor keeps reading `description`; the Skills tab's detail
@@ -693,10 +711,7 @@ class SkillCustomizationService:
         restored_skill = self._find_skill(name)
         if restored_skill is not None:
             document = restored_skill.root / "SKILL.md"
-            try:
-                restored = document.read_text("utf-8") if document.exists() else ""
-            except OSError:
-                restored = ""
+            restored = document_text(document)[0] if document.exists() else ""
             if restored:
                 result = {**result, "review": self._review_from_document(restored)}
         return result

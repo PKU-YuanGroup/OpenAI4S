@@ -652,12 +652,16 @@ def _regular_file_bytes(path: Path, limit: int = -1) -> bytes:
         return handle.read(limit)
 
 
-def _document_text(path: Path) -> tuple[str, str]:
+def document_text(path: Path) -> tuple[str, str]:
     """A SKILL.md as ``read_text`` decodes it, and why not when it cannot be.
 
     Returns ``(text, "")`` or ``("", reason)``; the reason is what the Skill's
     gate reports (R5-ROB-1). Newlines are translated as ``read_text`` does,
     so a document's digest, and the manifest built from it, do not move.
+
+    R5-LEAD-1: every reader of a SKILL.md goes through here, not only
+    discovery. A Skill discovery lists can be asked for, and a reader that
+    opened the file the ordinary way waited on the FIFO discovery refused.
     """
 
     try:
@@ -1539,7 +1543,7 @@ class SkillLoader:
                     )
                 # R5-ROB-1: a document that cannot be read costs this Skill
                 # only; it stays listed, and its gate says why.
-                raw, document_error = _document_text(md)
+                raw, document_error = document_text(md)
                 meta, body = _parse_frontmatter(raw)
                 origin = (meta.get("origin") or "unknown").lower()
                 if is_writable:

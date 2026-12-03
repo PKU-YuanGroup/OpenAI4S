@@ -1069,6 +1069,7 @@ from the message:
 | `skill_no_version_history` | `404` | version history requested for a skill with none |
 | `skill_version_storage_unavailable` | `503` | the version store is absent — a missing dependency, not a bad request |
 | `skill_write_failed` | `500` | the write itself failed (`OSError`, permissions) |
+| `skill_document_unreadable` | `409` | the skill exists and its `SKILL.md` cannot be read: it is not a regular file (a FIFO, a directory) or not UTF-8 text. `GET` and `PUT|PATCH` answer it with the reason and write nothing — a save rewrites the document it read, so one that cannot be read is not replaced; `DELETE` still removes the skill. Not `500`: the file on disk refuses the request, the server did not fail |
 | `skill_capability_invalid` | `400` | import only: `capabilities.network.mode` is outside the closed set. The document parsed, the declared mode is unusable, nothing was written. The strictness is the import boundary's — the tolerant reader still degrades an already-stored Skill's unknown mode to `unknown` |
 
 Why it mattered beyond tidiness: `api()` in the web client throws only on a

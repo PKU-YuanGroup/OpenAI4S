@@ -16,6 +16,7 @@ from openai4s import execution_principal
 from openai4s.config import Config
 from openai4s.host import resource_allowlist
 from openai4s.skills_loader import SkillLoader, SkillVersionService
+from openai4s.skills_loader.loader import document_text
 
 
 class SkillService:
@@ -150,6 +151,13 @@ class SkillService:
             # refusal would confirm the skill is there, which is most of what
             # an enumerator wants from a name it guessed.
             return {"error": f"no such skill: {name!r}"}
+        # R5-LEAD-1: discovery lists a Skill whose SKILL.md cannot be read and
+        # keeps the reason (R5-ROB-1), so it can be asked for. Answer with
+        # that reason: the read below waited forever on a FIFO, and for a
+        # directory handed back an empty recipe with no word of why.
+        unreadable = getattr(skill, "document_error", "")
+        if isinstance(unreadable, str) and unreadable:
+            return {"error": f"cannot load skill {skill.name!r}: {unreadable}"}
         # G-97: a skill whose model or data licence restricts commercial use
         # carries a notice, and is refused under a commercial use intent until
         # someone confirms a licence for it (Settings -> Licensing).
@@ -157,7 +165,9 @@ class SkillService:
         if licence and "error" in licence:
             return {"error": licence["error"]}
         try:
-            content = (skill.root / "SKILL.md").read_text("utf-8")
+            content, unreadable = document_text(skill.root / "SKILL.md")
+            if unreadable:  # it was readable when discovery ran, a moment ago
+                raise OSError(unreadable)
         except Exception:  # noqa: BLE001 - loader doc is the compatibility fallback
             content = getattr(skill, "doc", "") or ""
         network = getattr(skill, "network", None)

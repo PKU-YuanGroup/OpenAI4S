@@ -25,6 +25,8 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
+from openai4s.skills_loader.loader import document_text
+
 INTENT_SETTING = "use_intent"
 CONFIRMED_SETTING = "licensing_confirmed_skills"
 INTENTS = ("non_commercial", "commercial")
@@ -82,11 +84,17 @@ def _frontmatter(text: str) -> dict[str, str]:
 
 
 def skill_restriction(skill_root: Path) -> dict[str, str] | None:
-    """The skill's declared commercial-use restriction, or None."""
-    try:
-        meta = _frontmatter((Path(skill_root) / "SKILL.md").read_text("utf-8"))
-    except OSError:
+    """The skill's declared commercial-use restriction, or None.
+
+    R5-LEAD-1: read as discovery reads it. This runs for every Skill behind
+    ``GET /licensing`` and for each ``host.load_skill``; a FIFO named
+    SKILL.md held both forever and bytes that are not UTF-8 raised out of
+    both. What cannot be read declares nothing, and is not loaded either.
+    """
+    text, unreadable = document_text(Path(skill_root) / "SKILL.md")
+    if unreadable:
         return None
+    meta = _frontmatter(text)
     if meta.get("commercial_use", "").lower() != "restricted":
         return None
     return {
