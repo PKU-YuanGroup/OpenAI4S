@@ -18,7 +18,8 @@ as an allow it was stored once as ``https://[...]:443``, which no request
 matches, and as the address when that was stored again.
 
 Now the stop goes from the end of a URL before it is given up as one, as it
-does from a name. The fifth independent review found both.
+does from a name, and from before it as well. The fifth independent review
+found both.
 
 Offline: nothing here is fetched.
 """
@@ -107,8 +108,37 @@ def test_the_same_url_without_the_stop_is_stored_the_same(typed, stored):
     assert egress.rule_pattern(bare) == stored
 
 
+#: ``(typed, stored)``: a stop before the URL as well, or only there. A stop
+#: goes from before a name as it does from after it (R5-REV-1), and a URL
+#: with neither a bracket nor a wildcard in it was read that way already.
+A_STOP_BEFORE_IT = [
+    (f".https://[{ADDRESS}]:443.", ADDRESS),
+    (f".https://[{ADDRESS}]:443", ADDRESS),
+    (f"..https://[{ADDRESS}]:443..", ADDRESS),
+    (f".https://[{ADDRESS}].", ADDRESS),
+    (f".https://[{ADDRESS}]", ADDRESS),
+    (IDEOGRAPHIC + f"https://[{ADDRESS}]:443" + IDEOGRAPHIC, ADDRESS),
+    (FULLWIDTH + f"https://[{ADDRESS}]:443", ADDRESS),
+    (".https://*@example.org:443.", "example.org"),
+    (".https://*@example.org:443", "example.org"),
+]
+
+
+@pytest.mark.parametrize(
+    "typed, stored",
+    A_STOP_BEFORE_IT,
+    ids=[ascii(typed) for typed, _stored in A_STOP_BEFORE_IT],
+)
+def test_a_url_with_a_stop_before_it_is_stored_as_its_host(typed, stored):
+    assert egress.rule_pattern(typed) == stored
+    assert egress.deny_rule_pattern(typed) == stored
+    assert egress.rule_pattern(stored) == stored
+
+
 #: Read as before: each of these was stored this way without the change.
 AS_BEFORE = [
+    (".https://example.org:443.", "example.org"),
+    (".https://example.org", "example.org"),
     (f"https://[{ADDRESS}]:443", ADDRESS),
     (f"[{ADDRESS}]:443.", ADDRESS),
     (f"[{ADDRESS}].", ADDRESS),
@@ -180,6 +210,8 @@ def _stored(store) -> set[tuple[str, str]]:
         f"https://[{ADDRESS}]:443" + IDEOGRAPHIC,
         f"https://[{ADDRESS}].",
         f"https://[{ADDRESS}]" + IDEOGRAPHIC,
+        f".https://[{ADDRESS}]:443.",
+        f".https://[{ADDRESS}]",
     ],
     ids=ascii,
 )
