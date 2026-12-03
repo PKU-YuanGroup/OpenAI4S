@@ -32,7 +32,9 @@ which is how a rule reads it. 1.0.2 with ``requests`` dialled the name IDNA
 
 Offline: names are answered by a patched ``getaddrinfo``; a patched
 ``socket.connect`` lands the one stand-in address on a loopback server and
-refuses any other.
+refuses any other. The HTTPS cases present a certificate signed by a
+throwaway CA minted with the openssl CLI, as
+``tests/test_r1_net_ca_bundle_vars.py`` does.
 """
 
 from __future__ import annotations
@@ -41,7 +43,9 @@ import http.client
 import http.server
 import ipaddress
 import re
+import shutil
 import socket
+import ssl
 import sys
 import threading
 import unicodedata
@@ -50,7 +54,8 @@ import urllib.parse
 
 import pytest
 
-from openai4s import egress, webtools
+from openai4s import egress, tls_trust, webtools
+from tests import test_r1_net_ca_bundle_vars as _ca
 from tests import test_r7_lead_requests_reads_no_other_host as _lead5
 from tests import (
     test_r9_linux_a_host_is_read_the_same_whatever_the_codec_lowers as _linux,
@@ -673,3 +678,124 @@ def test_requests_is_not_handed_a_url_left_as_typed(opted_out):
         webtools._http_get(url, timeout=5)
 
     assert handed == []
+
+
+# -- TLS -----------------------------------------------------------------------
+
+_needs_openssl = pytest.mark.skipif(
+    shutil.which("openssl") is None,
+    reason="mints its throwaway CA with the openssl CLI",
+)
+
+
+class _Served:
+    """What one HTTPS stand-in was greeted as, and what it was asked for."""
+
+    def __init__(self, port: int) -> None:
+        self.port = port
+        self.greeted: list[str | None] = []
+        self.hits: list[tuple] = []
+
+
+@pytest.fixture
+def https_stand_in(scene, tmp_path, monkeypatch):
+    """``serve(names)``: an HTTPS server on loopback, reached like `scene`'s,
+    whose certificate names ``names`` and is signed by a CA the fetch trusts.
+    """
+
+    servers = []
+
+    def serve(names: list[str]) -> _Served:
+        leaf = _ca._LEAF_CNF.replace("CN = public.example", f"CN = {names[0]}")
+        leaf = leaf.replace(
+            "subjectAltName = DNS:public.example",
+            "subjectAltName = " + ", ".join(f"DNS:{name}" for name in names),
+        )
+        assert "public.example" not in leaf and names[-1] in leaf
+        monkeypatch.setattr(_ca, "_LEAF_CNF", leaf)
+        pki = _ca._mint(tmp_path)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - stdlib name
+                served.hits.append((self.path, self.headers.get("Host")))
+                body = b"verified-ok"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                return
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        served = _Served(httpd.server_address[1])
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(pki["cert"], pki["key"])
+        context.sni_callback = lambda _sock, name, _context: served.greeted.append(name)
+        httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+        thread = threading.Thread(
+            target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
+        thread.start()
+        servers.append((httpd, thread))
+        # The throwaway CA is the whole trust store of this fetch.
+        for name in ("SSL_CERT_DIR", *tls_trust.BUNDLE_VARIABLES):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("SSL_CERT_FILE", str(pki["ca"]))
+        monkeypatch.setattr(tls_trust, "_apple_roots", "")
+        return served
+
+    try:
+        yield serve
+    finally:
+        for httpd, thread in servers:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(5)
+
+
+@_needs_openssl
+@pytest.mark.parametrize(
+    "typed, name",
+    [REACHED[case] for case in ("chinese", "latin_1", "a_sharp_s")],
+    ids=["chinese", "latin_1", "a_sharp_s"],
+)
+def test_tls_greets_and_verifies_the_name_that_was_checked(
+    scene, https_stand_in, typed, name
+):
+    """The name in the handshake, the name the certificate is verified for
+    and the name in ``Host`` are the one the resolver was asked for."""
+
+    served = https_stand_in(
+        ["xn--fsqu00a.example", "xn--bcher-kva.example", "strasse.example"]
+    )
+
+    result = webtools.web_fetch(
+        f"https://{typed}:{served.port}/x", fmt="text", timeout=10
+    )
+
+    assert result["content"] == "verified-ok"
+    assert result["url"] == f"https://{name}:{served.port}/x"
+    assert served.greeted == [name]
+    assert served.hits == [("/x", f"{name}:{served.port}")]
+    assert scene.names_asked() == [name]
+    assert scene.dialled == [(_PUBLIC, served.port)]
+
+
+@_needs_openssl
+def test_a_certificate_that_names_another_host_is_refused(scene, https_stand_in):
+    """Verification is for the name that was written, and it is not relaxed:
+    a server reached at the checked address with a trusted certificate for
+    some other name is turned away."""
+
+    served = https_stand_in(["other.example"])
+
+    with pytest.raises(Exception) as refusal:  # noqa: PT011 - any TLS failure
+        webtools.web_fetch(
+            f"https://{LIZI}.example:{served.port}/x", fmt="text", timeout=10
+        )
+
+    assert tls_trust.certificate_failure(refusal.value) is not None, refusal.value
+    assert served.greeted == ["xn--fsqu00a.example"]
+    assert served.hits == []
