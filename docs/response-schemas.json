@@ -6446,6 +6446,157 @@
         "type": "object"
       }
     },
+    "DELETE /network/grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /network/grants/([^/]+) [ok]": {
+      "schema": {
+        "properties": {
+          "categories": {
+            "items": {
+              "properties": {
+                "domains": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "domains",
+                "enabled",
+                "id",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "contact": {
+            "properties": {
+              "email": {
+                "type": "string"
+              },
+              "recipients": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "email",
+              "recipients"
+            ],
+            "type": "object"
+          },
+          "egress": {
+            "properties": {
+              "default": {
+                "type": "string"
+              },
+              "env_value": {
+                "type": [
+                  "null",
+                  "string"
+                ]
+              },
+              "mode": {
+                "type": "string"
+              },
+              "modes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "source": {
+                "type": "string"
+              },
+              "stored": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "default",
+              "env_value",
+              "mode",
+              "modes",
+              "source",
+              "stored"
+            ],
+            "type": "object"
+          },
+          "grants": {
+            "type": "array"
+          },
+          "install": {
+            "properties": {
+              "conda_channel_alias": {
+                "type": "string"
+              },
+              "env_overrides": {
+                "properties": {},
+                "required": [],
+                "type": "object"
+              },
+              "proxy_url": {
+                "type": "string"
+              },
+              "pypi_index_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "conda_channel_alias",
+              "env_overrides",
+              "proxy_url",
+              "pypi_index_url"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "categories",
+          "contact",
+          "egress",
+          "grants",
+          "install"
+        ],
+        "type": "object"
+      }
+    },
     "DELETE /network/settings [error]": {
       "schema": {
         "properties": {
@@ -7156,6 +7307,12 @@
               "lineage_edges": {
                 "type": "integer"
               },
+              "llm_turn_purposes": {
+                "type": "integer"
+              },
+              "llm_usage_calls": {
+                "type": "integer"
+              },
               "memories": {
                 "type": "integer"
               },
@@ -7211,6 +7368,9 @@
                 "type": "integer"
               },
               "session_owners": {
+                "type": "integer"
+              },
+              "session_seen_marks": {
                 "type": "integer"
               },
               "settings": {
@@ -10751,6 +10911,59 @@
         "type": "object"
       }
     },
+    "GET /artifacts/([^/]+)/reproduction [ok]": {
+      "schema": {
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "cells": {
+            "type": "array"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "in_progress": {
+            "type": "boolean"
+          },
+          "input_files": {
+            "type": "array"
+          },
+          "language": {
+            "type": "null"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "script": {
+            "type": "null"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "version_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "available",
+          "cells",
+          "filename",
+          "in_progress",
+          "input_files",
+          "language",
+          "reason",
+          "script",
+          "truncated",
+          "version_id"
+        ],
+        "type": "object"
+      }
+    },
     "GET /artifacts/([^/]+)/review [error]": {
       "schema": {
         "properties": {
@@ -10772,6 +10985,39 @@
           "error",
           "request_id",
           "status"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /artifacts/([^/]+)/review [ok]": {
+      "schema": {
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "earlier": {
+            "type": "array"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "ordinal": {
+            "type": "integer"
+          },
+          "reviews": {
+            "type": "array"
+          },
+          "version_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "earlier",
+          "filename",
+          "ordinal",
+          "reviews",
+          "version_id"
         ],
         "type": "object"
       }
@@ -11247,6 +11493,25 @@
                     "null",
                     "object"
                   ]
+                },
+                "vector_twin_omitted": {
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "limit": {
+                      "type": "integer"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "limit",
+                    "reason"
+                  ],
+                  "type": "object"
                 },
                 "version_id": {
                   "type": "string"
@@ -11828,7 +12093,10 @@
             "items": {
               "properties": {
                 "name": {
-                  "type": "null"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "session_id": {
                   "type": "string"
@@ -12856,6 +13124,31 @@
         "type": "object"
       }
     },
+    "GET /credentials [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "GET /credentials [ok]": {
       "schema": {
         "properties": {
@@ -12939,8 +13232,6 @@
         "required": [
           "code",
           "error",
-          "method",
-          "path",
           "request_id",
           "status"
         ],
@@ -12972,8 +13263,6 @@
         "required": [
           "code",
           "error",
-          "method",
-          "path",
           "request_id",
           "status"
         ],
@@ -14658,6 +14947,9 @@
                 "status": {
                   "type": "string"
                 },
+                "status_reason": {
+                  "type": "string"
+                },
                 "task_summary": {
                   "type": [
                     "null",
@@ -14833,6 +15125,9 @@
           "status": {
             "type": "string"
           },
+          "status_reason": {
+            "type": "string"
+          },
           "task_summary": {
             "type": [
               "null",
@@ -14874,6 +15169,12 @@
           "error": {
             "type": "string"
           },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
           "request_id": {
             "type": "string"
           },
@@ -14895,6 +15196,12 @@
         "properties": {
           "active_count": {
             "type": "integer"
+          },
+          "branch_id": {
+            "type": "string"
+          },
+          "checkpoints": {
+            "type": "array"
           },
           "close_reason": {
             "type": "null"
@@ -15126,14 +15433,7 @@
           }
         },
         "required": [
-          "active_count",
-          "close_reason",
-          "closed",
-          "owner",
-          "queue",
-          "queued_count",
-          "root_frame_id",
-          "session_id"
+          "root_frame_id"
         ],
         "type": "object"
       }
@@ -15699,7 +15999,10 @@
             "type": "integer"
           },
           "first_ordinal": {
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "groups": {
             "items": {
@@ -15861,7 +16164,10 @@
             "type": "boolean"
           },
           "last_ordinal": {
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "root_frame_id": {
             "type": "string"
@@ -16153,6 +16459,9 @@
             "version_count": {
               "type": "integer"
             },
+            "version_created_at": {
+              "type": "string"
+            },
             "version_id": {
               "type": "string"
             },
@@ -16175,6 +16484,7 @@
             "root_frame_id",
             "size_bytes",
             "version_count",
+            "version_created_at",
             "version_id",
             "version_number"
           ],
@@ -17637,7 +17947,10 @@
                   "type": "integer"
                 },
                 "head_checkpoint_id": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "name": {
                   "type": [
@@ -17839,6 +18152,12 @@
           "error": {
             "type": "string"
           },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
           "request_id": {
             "type": "string"
           },
@@ -17862,6 +18181,12 @@
             "type": "string"
           },
           "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
             "type": "string"
           },
           "request_id": {
@@ -19000,7 +19325,10 @@
               "started_at",
               "status"
             ],
-            "type": "object"
+            "type": [
+              "null",
+              "object"
+            ]
           },
           "queue": {
             "items": {
@@ -19509,7 +19837,10 @@
               "started_at",
               "status"
             ],
-            "type": "object"
+            "type": [
+              "null",
+              "object"
+            ]
           },
           "queue": {
             "items": {
@@ -20959,6 +21290,94 @@
         "type": "object"
       }
     },
+    "GET /frames/([^/]+)/model-options [ok]": {
+      "schema": {
+        "properties": {
+          "default_reasoning_effort": {
+            "type": "string"
+          },
+          "default_subagent_model": {
+            "type": "string"
+          },
+          "effective_reasoning_effort": {
+            "type": "string"
+          },
+          "effective_subagent_model": {
+            "type": "string"
+          },
+          "efforts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "frame_id": {
+            "type": "string"
+          },
+          "model": {
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "model",
+              "provider"
+            ],
+            "type": "object"
+          },
+          "reasoning_effort": {
+            "type": "string"
+          },
+          "reasoning_effort_source": {
+            "type": "string"
+          },
+          "reasoning_effort_support": {
+            "properties": {
+              "parameter": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "supported": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "parameter",
+              "reason",
+              "supported"
+            ],
+            "type": "object"
+          },
+          "subagent_model": {
+            "type": "string"
+          },
+          "subagent_model_source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "default_reasoning_effort",
+          "default_subagent_model",
+          "effective_reasoning_effort",
+          "effective_subagent_model",
+          "efforts",
+          "frame_id",
+          "model",
+          "reasoning_effort",
+          "reasoning_effort_source",
+          "reasoning_effort_support",
+          "subagent_model",
+          "subagent_model_source"
+        ],
+        "type": "object"
+      }
+    },
     "GET /frames/([^/]+)/notebook/export [error]": {
       "schema": {
         "properties": {
@@ -21067,13 +21486,100 @@
             "type": "string"
           },
           "plan": {
-            "type": "null"
+            "properties": {
+              "artifact_id": {
+                "type": "null"
+              },
+              "confidence": {
+                "type": "string"
+              },
+              "decisions": {
+                "type": "array"
+              },
+              "plan_id": {
+                "type": "string"
+              },
+              "rationale": {
+                "type": "string"
+              },
+              "risks": {
+                "type": "array"
+              },
+              "scope_and_risks": {
+                "type": "null"
+              },
+              "status": {
+                "type": "string"
+              },
+              "steps": {
+                "items": {
+                  "properties": {
+                    "deliverables": {
+                      "type": "array"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "deliverables",
+                    "detail",
+                    "id",
+                    "status",
+                    "title"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "unmarked_steps": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "artifact_id",
+              "confidence",
+              "decisions",
+              "plan_id",
+              "rationale",
+              "risks",
+              "scope_and_risks",
+              "status",
+              "steps",
+              "title",
+              "unmarked_steps"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
           },
           "plan_id": {
-            "type": "null"
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "status": {
-            "type": "null"
+            "type": [
+              "null",
+              "string"
+            ]
           }
         },
         "required": [
@@ -21386,6 +21892,12 @@
             "type": "string"
           },
           "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
             "type": "string"
           },
           "request_id": {
@@ -22301,6 +22813,12 @@
           "error": {
             "type": "string"
           },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
           "request_id": {
             "type": "string"
           },
@@ -22326,6 +22844,12 @@
           "error": {
             "type": "string"
           },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
           "request_id": {
             "type": "string"
           },
@@ -22346,6 +22870,71 @@
       "schema": {
         "properties": {
           "shares": {
+            "items": {
+              "properties": {
+                "bundle_sha256": {
+                  "type": "null"
+                },
+                "counts": {
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "created_at": {
+                  "type": "integer"
+                },
+                "expires_at": {
+                  "type": "null"
+                },
+                "projection_id": {
+                  "type": "null"
+                },
+                "revoked_at": {
+                  "type": "null"
+                },
+                "root_frame_id": {
+                  "type": "string"
+                },
+                "share_id": {
+                  "type": "string"
+                },
+                "size_bytes": {
+                  "type": "null"
+                },
+                "snapshot_id": {
+                  "type": "null"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "integer"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "bundle_sha256",
+                "counts",
+                "created_at",
+                "expires_at",
+                "projection_id",
+                "revoked_at",
+                "root_frame_id",
+                "share_id",
+                "size_bytes",
+                "snapshot_id",
+                "status",
+                "title",
+                "updated_at",
+                "url"
+              ],
+              "type": "object"
+            },
             "type": "array"
           }
         },
@@ -23167,6 +23756,18 @@
           "enabled": {
             "type": "boolean"
           },
+          "refused_today": {
+            "properties": {
+              "credential": {
+                "type": "integer"
+              },
+              "too_long": {
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
           "server_off": {
             "type": "boolean"
           },
@@ -23178,6 +23779,7 @@
           "calls_today",
           "daily_cap",
           "enabled",
+          "refused_today",
           "server_off",
           "switch"
         ],
@@ -23343,6 +23945,49 @@
       "schema": {
         "properties": {
           "held": {
+            "items": {
+              "properties": {
+                "block": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "integer"
+                },
+                "memory_id": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": "string"
+                },
+                "sessions": {
+                  "type": "integer"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "block",
+                "content",
+                "created_at",
+                "memory_id",
+                "project_id",
+                "sessions",
+                "source",
+                "status",
+                "updated_at"
+              ],
+              "type": "object"
+            },
             "type": "array"
           },
           "pending": {
@@ -23362,6 +24007,21 @@
                 },
                 "project_id": {
                   "type": "string"
+                },
+                "replaces": {
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "memory_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "content",
+                    "memory_id"
+                  ],
+                  "type": "object"
                 },
                 "sessions": {
                   "type": "integer"
@@ -24231,6 +24891,39 @@
         "type": "object"
       }
     },
+    "GET /network/grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "GET /network/settings [ok]": {
       "schema": {
         "properties": {
@@ -24318,6 +25011,66 @@
             ],
             "type": "object"
           },
+          "grants": {
+            "items": {
+              "properties": {
+                "cell_id": {
+                  "type": "string"
+                },
+                "effect": {
+                  "type": "string"
+                },
+                "granted_at": {
+                  "type": "number"
+                },
+                "host": {
+                  "type": "string"
+                },
+                "revoke": {
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "path"
+                  ],
+                  "type": [
+                    "null",
+                    "object"
+                  ]
+                },
+                "root_frame_id": {
+                  "type": "string"
+                },
+                "rule_id": {
+                  "type": "string"
+                },
+                "rule_scope": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "effect",
+                "host",
+                "revoke",
+                "scope",
+                "source"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "install": {
             "properties": {
               "conda_channel_alias": {
@@ -24348,6 +25101,7 @@
           "categories",
           "contact",
           "egress",
+          "grants",
           "install"
         ],
         "type": "object"
@@ -26022,6 +26776,9 @@
               "null",
               "string"
             ]
+          },
+          "total": {
+            "type": "integer"
           }
         },
         "required": [
@@ -27313,6 +28070,41 @@
       "schema": {
         "properties": {
           "artifacts": {
+            "items": {
+              "properties": {
+                "content_type": {
+                  "type": "string"
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": "string"
+                },
+                "root_frame_id": {
+                  "type": "string"
+                },
+                "session_name": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "content_type",
+                "filename",
+                "id",
+                "project_id",
+                "root_frame_id",
+                "session_name",
+                "updated_at"
+              ],
+              "type": "object"
+            },
             "type": "array"
           },
           "datapro": {
@@ -27885,7 +28677,10 @@
             "items": {
               "properties": {
                 "bundle_sha256": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "counts": {
                   "properties": {},
@@ -27899,7 +28694,10 @@
                   "type": "null"
                 },
                 "projection_id": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "revoked_at": {
                   "type": "null"
@@ -27911,10 +28709,16 @@
                   "type": "string"
                 },
                 "size_bytes": {
-                  "type": "integer"
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
                 },
                 "snapshot_id": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "status": {
                   "type": "string"
@@ -37902,6 +38706,39 @@
         "type": "object"
       }
     },
+    "PATCH /network/grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PATCH /network/settings [error]": {
       "schema": {
         "properties": {
@@ -45595,11 +46432,19 @@
                       },
                       "count": {
                         "type": "integer"
+                      },
+                      "left_as_is": {
+                        "type": "integer"
+                      },
+                      "undone": {
+                        "type": "integer"
                       }
                     },
                     "required": [
                       "applied",
-                      "count"
+                      "count",
+                      "left_as_is",
+                      "undone"
                     ],
                     "type": "object"
                   },
@@ -46713,11 +47558,19 @@
                       },
                       "count": {
                         "type": "integer"
+                      },
+                      "left_as_is": {
+                        "type": "integer"
+                      },
+                      "undone": {
+                        "type": "integer"
                       }
                     },
                     "required": [
                       "applied",
-                      "count"
+                      "count",
+                      "left_as_is",
+                      "undone"
                     ],
                     "type": "object"
                   },
@@ -50872,11 +51725,19 @@
                       },
                       "count": {
                         "type": "integer"
+                      },
+                      "left_as_is": {
+                        "type": "integer"
+                      },
+                      "undone": {
+                        "type": "integer"
                       }
                     },
                     "required": [
                       "applied",
-                      "count"
+                      "count",
+                      "left_as_is",
+                      "undone"
                     ],
                     "type": "object"
                   },
@@ -52347,6 +53208,21 @@
           "project_id": {
             "type": "string"
           },
+          "replaced": {
+            "properties": {
+              "content": {
+                "type": "string"
+              },
+              "memory_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "content",
+              "memory_id"
+            ],
+            "type": "object"
+          },
           "source": {
             "type": "string"
           },
@@ -53617,6 +54493,39 @@
         },
         "required": [
           "default_model_id"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /network/grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
         ],
         "type": "object"
       }
@@ -64543,6 +65452,11 @@
           "enabled": {
             "type": "boolean"
           },
+          "refused_today": {
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
           "server_off": {
             "type": "boolean"
           },
@@ -64554,6 +65468,7 @@
           "calls_today",
           "daily_cap",
           "enabled",
+          "refused_today",
           "server_off",
           "switch"
         ],
@@ -65316,6 +66231,39 @@
         "type": "object"
       }
     },
+    "PUT /network/grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PUT /network/settings [ok]": {
       "schema": {
         "properties": {
@@ -65406,6 +66354,9 @@
             ],
             "type": "object"
           },
+          "grants": {
+            "type": "array"
+          },
           "install": {
             "properties": {
               "conda_channel_alias": {
@@ -65436,6 +66387,7 @@
           "categories",
           "contact",
           "egress",
+          "grants",
           "install"
         ],
         "type": "object"
