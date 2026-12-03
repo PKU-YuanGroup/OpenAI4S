@@ -651,6 +651,51 @@ def _granted_to(root: str) -> frozenset[str]:
         return frozenset(_RUNTIME_GRANTS | _SESSION_GRANTS.get(root, set()))
 
 
+def _denied_by_rule(host: str, root: str, project: str | None) -> bool:
+    """Whether a saved deny rule for ``request_network_access`` matches ``host``.
+
+    Read for the session rooted at ``root`` (the global rules alone for a
+    caller that names none). An unreadable rule cannot be shown not to deny.
+    """
+
+    store = settings_store()
+    if store is None:
+        return False
+    try:
+        decision = store.resolve_permission(
+            root_frame_id=root or None,
+            project_id=(project or "default") if root else None,
+            tool=_NETWORK_TOOL,
+            pattern_input=host,
+        )
+    except Exception:  # noqa: BLE001 - fail closed, as `_approved_by_rule` does
+        return True
+    return decision == "deny"
+
+
+def _grant_answers(host: str, root: str, project: str | None) -> bool:
+    """Whether a runtime grant answers ``host`` for this session (R3-NET-1).
+
+    A grant covers its name and every name below it, as before. A saved deny
+    rule matching the host, or a name between it and the granted one, still
+    wins -- the veto :func:`_approved_by_rule` applies to a rule. Without it a
+    host approved "once" stayed open after the person denied it, and a glob
+    deny (``*.example.org``) did not stop the grant of ``example.org`` its card
+    allowed from opening the names the deny covers.
+    """
+
+    grants = _granted_to(root) - exact_builtin_domains()
+    if not any(_host_matches(host, item) for item in grants):
+        return False
+    labels = host.split(".")
+    for candidate in (".".join(labels[i:]) for i in range(len(labels))):
+        if _denied_by_rule(candidate, root, project):
+            return False
+        if candidate in grants:
+            return True
+    return False
+
+
 def granted_domains(*, frame_id: str | None = None) -> frozenset[str]:
     """Hosts granted at runtime that answer this session.
 
@@ -666,7 +711,9 @@ def address_granted(host: str, *, frame_id: str | None = None) -> bool:
     """An IP literal granted exactly, at runtime or by a saved rule, for this session."""
 
     root, project = _session_of(_current_frame() if frame_id is None else frame_id)
-    return host in _granted_to(root) or _approved_by_rule(host, root, project)
+    if host in _granted_to(root) and not _denied_by_rule(host, root, project):
+        return True
+    return _approved_by_rule(host, root, project)
 
 
 def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> bool:
@@ -693,7 +740,7 @@ def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> boo
     if any(_host_matches(host, item) for item in builtin_domains() - exact):
         return True
     root, project = _session_of(_current_frame() if frame_id is None else frame_id)
-    if any(_host_matches(host, item) for item in _granted_to(root) - exact):
+    if _grant_answers(host, root, project):
         return True
     return _approved_by_rule(host, root, project)
 
