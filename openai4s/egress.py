@@ -425,7 +425,11 @@ def _norm(host: str) -> str:
     h = h.split(":", 1)[0].rstrip(".")
     if not h.isascii():
         try:
-            h = h.encode("idna").decode("ascii")
+            # R4-LEAD-1: the codec reads "。" "．" "｡" as label separators, so
+            # a name typed with one at its end (an input method's full stop)
+            # came back with a trailing dot and equalled no host: a deny rule
+            # typed that way denied nothing.
+            h = h.encode("idna").decode("ascii").rstrip(".")
         except UnicodeError:
             pass
     return h
