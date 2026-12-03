@@ -152,8 +152,16 @@ def test_another_member_gets_the_plain_gets_404_for_every_range(world):
             )
             assert status == 404, (route, spec)
             assert "content-range" not in headers, (route, spec)
-            assert _BODY[1:3] not in body and b"30" not in body, (route, spec)
-            assert json.loads(body)["error"] == json.loads(plain[2])["error"]
+            # The size (30) must not leak. The body's random `request_id` may
+            # spell "30" by chance, so it is left out of that check.
+            said = json.loads(body)
+            request_id = said.pop("request_id", None)
+            assert request_id, body
+            assert _BODY[1:3] not in body and "30" not in json.dumps(said), (
+                route,
+                spec,
+            )
+            assert said["error"] == json.loads(plain[2])["error"]
 
 
 def test_a_guest_and_an_anonymous_caller_are_refused_before_a_range(world):
