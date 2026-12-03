@@ -101,9 +101,10 @@ def test_the_settings_route_lists_an_approved_grant_with_its_session(
     ]
     assert granted[0]["source"] == "request_network_access"
     assert granted[0]["root_frame_id"] == "frame-grants"
+    # R3-NET-3: a session's grant is revoked for that session alone.
     assert granted[0]["revoke"] == {
         "method": "DELETE",
-        "path": "/network/grants/granted.example",
+        "path": "/frames/frame-grants/network-grants/granted.example",
     }
 
 

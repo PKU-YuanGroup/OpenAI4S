@@ -160,6 +160,8 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "rule_names_host",
             # R2-17: a deleted session takes its grants with it.
             "forget_session",
+            # R3-NET-3: one session's grant is revoked for that session alone.
+            "revoke_session_grant",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

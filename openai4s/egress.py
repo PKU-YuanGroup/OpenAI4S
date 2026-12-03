@@ -796,6 +796,28 @@ def revoke_domain(domain: str) -> bool:
     return present
 
 
+def revoke_session_grant(root_frame_id: str, domain: str) -> bool:
+    """Take back one session's grant of ``domain``; other sessions keep theirs.
+
+    Returns whether that session had it (R3-NET-3). :func:`revoke_domain`
+    takes a host back from every session at once.
+    """
+
+    root = str(root_frame_id or "")
+    d = domain_of(domain) or _norm(domain)
+    if not root or not d:
+        return False
+    with _LOCK:
+        hosts = _SESSION_GRANTS.get(root)
+        present = hosts is not None and d in hosts
+        if hosts is not None:
+            hosts.discard(d)
+            if not hosts:
+                del _SESSION_GRANTS[root]
+        _GRANT_ORIGINS.pop((root, d), None)
+    return present
+
+
 def forget_session(root_frame_id: str) -> None:
     """Drop the grants bound to a session that was deleted (R2-17).
 
