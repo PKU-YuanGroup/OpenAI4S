@@ -162,6 +162,8 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "forget_session",
             # R3-NET-3: one session's grant is revoked for that session alone.
             "revoke_session_grant",
+            # R3-NET-6: a network rule is stored under the host it names.
+            "rule_pattern",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

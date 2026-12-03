@@ -616,6 +616,34 @@ def rule_names_host(pattern: str) -> bool:
     return bool(named) and not any(ch in named for ch in "*?[")
 
 
+def rule_pattern(pattern: str) -> str:
+    """How a saved ``request_network_access`` rule's pattern is stored (R3-NET-6).
+
+    The card and the Host tools ask about a host as a client dials it
+    (R1-NET-12) and a rule is matched against that ask as written, so a
+    pattern typed in the card's box or on Settings -> Permissions
+    (``Example.ORG``, ``example.org:443``, a URL, a raw international name)
+    matched nothing: listed as a grant, it opened nothing; as a deny, it
+    denied nothing. A pattern naming a host is stored as that host (a
+    leading dot, "this name and below", is the name, which covers the names
+    below it already); a bracketed IPv6 address as the address; a glob in
+    lower case. A pattern with a path and no scheme (``10.0.0.0/8``) names
+    no host and is kept as written.
+    """
+
+    text = str(pattern or "").strip()
+    if not text or text == "*":
+        return text or "*"
+    bracketed = text.startswith("[") and "]" in text
+    if bracketed and _bare_ipv6(text[1 : text.index("]")]):
+        return domain_of(text)
+    if not rule_names_host(text):
+        return text.lower()
+    if "/" in text and "://" not in text:
+        return text
+    return domain_of(text.lstrip(".")) or text
+
+
 def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
     """Whether a saved allow rule for ``request_network_access`` names ``host``.
 

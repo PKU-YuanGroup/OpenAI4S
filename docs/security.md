@@ -517,7 +517,11 @@ grant of `com` opens `com` alone), and an address only whole. A grant and
 a saved rule are kept under the host as a client dials it: lower case, without
 a trailing dot or port, and an international name in its ASCII (IDNA) form, so
 `Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one
-grant, listed once and revoked by any of those spellings (R1-NET-12). An IPv6
+grant, listed once and revoked by any of those spellings (R1-NET-12). A rule
+typed by hand -- in the card's pattern box or on Settings -> Permissions -- is
+stored the same way (R3-NET-6); as typed, `Example.ORG` or a URL matched no
+request, so an allow listed as a host opened nothing and a deny denied nothing.
+A rule saved before this keeps its spelling until it is written again. An IPv6
 address is one host, with or without its brackets (R3-NET-5): it was cut at its
 first `:`, so the Host tools read every address in `2001::/16` as the host
 `2001`, and one beginning with `::` as no host at all. Anything refused gets a 403
