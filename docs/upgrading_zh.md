@@ -49,12 +49,13 @@ API 客户端能看到的变化：
 - `GET /frames/{fid}/execution-log` 的每个条目带上 `egress_blocked`：该单元有多少请求被网络策略拒绝；升级前记录的单元为 null。
 - `GET /usage` 带上 `purposes`：同一批调用和 token，按每次模型调用的用途拆分。
 - `GET /environments/status` 的每一行带上 `environment` 和 `source`：新会话的内核所运行的环境（该行现在列出的是它的包），以及这份清单是从哪里读到的。
-- 联网批准可以列出，也可以收回。`GET /network/settings` 带上 `grants`：当前生效的每一项批准一行，含 `host`、`scope`、`source`、`effect` 和 `revoke`（这一行自己的撤销路由）。`scope` 为 `session` 表示只对提出申请的会话生效的批准（该行用 `root_frame_id` 指明是哪个会话），`process` 表示不属于任何会话的授权，`saved_rule` 表示项目级或全局的已保存规则，`once` 表示某个正在运行的单元得到的一次性批准。`effect` 为 `grant` 表示这个主机确实可以访问；为 `auto_approve` 表示这是一条模式为通配写法的已保存规则：它会不经询问就批准申请，但本身不放行任何主机。`DELETE /network/grants/{host}` 把一项授权从所有会话收回（团队模式下是管理员路由）。`GET /preferences/builtin-allowlist` 的 `granted` 只列出不属于任何会话的授权。
+- 联网批准可以列出，也可以收回。`GET /network/settings` 带上 `grants`：当前生效的每一项批准一行，含 `host`、`scope`、`source`、`effect` 和 `revoke`（这一行自己的撤销路由）。`scope` 为 `session` 表示只对提出申请的会话生效的批准（该行用 `root_frame_id` 指明是哪个会话），`process` 表示不属于任何会话的授权，`saved_rule` 表示项目级或全局的已保存规则，`once` 表示某个正在运行的单元得到的一次性批准。`effect` 为 `grant` 表示这个主机确实可以访问；为 `auto_approve` 表示这是一条模式为通配写法的已保存规则：它会不经询问就批准申请，但本身不放行任何主机。规则对应的行会写明它的 `tool`；为所有工具写的允许规则也会列出，同样是 `auto_approve`。列为 `grant`、但主机已被一条已保存的拒绝规则关掉的行带上 `closed_by_deny`。只属于某个会话的行用 `DELETE /frames/{fid}/network-grants/{host}` 收回：有权控制这个会话的人都可以用，只影响这一个会话；这个会话没有这项授权时回答 404 `grant_not_found`。`DELETE /network/grants/{host}` 把一项授权从所有会话收回（团队模式下是管理员路由）。`GET /preferences/builtin-allowlist` 的 `granted` 只列出不属于任何会话的授权。
 - Artifact 的字节可以只读一部分，也可以只问不取。`GET /artifacts/{id}` 和 `GET /artifacts/versions/{version_id}` 会发送 `Accept-Ranges: bytes`。请求单个范围时回答 206 并带 `Content-Range`，无法满足的范围回答 416 `range_not_satisfiable`。读取确切版本时带 `ETag`，`If-None-Match` 匹配时回答 304。这两条路由和两条 `/preview/` 路由对 `HEAD` 回答与 `GET` 相同的响应头，不带正文。
 - Artifact 行的信息又多了一些。`GET /frames/{fid}/artifacts` 的行带上 `version_created_at`，即该行当前版本保存的时间。`GET /projects/{pid}/artifact-index` 的第一页（不带 `cursor` 的那一页）带上 `total`，即筛选条件在所有分页里匹配到的文件数；后面的分页不带这个字段。图太密、没有保留矢量副本时，版本行带上 `vector_twin_omitted`（`reason`、`count`、`limit`）。
 - `GET /frames/{fid}/execution-log` 把子代理写出的文件对应到单元。发起委派的单元，其条目在 `output_artifacts` 里列出它的子代理写出的文件。子代理自己那一帧的条目带上 `files_written`、`output_artifacts` 和 `files_read`，这几项以前在那里是空的。
 - 子代理结束时如果它启动的后台任务还在运行，这些任务会随它一起停止，它的结果带上 `background_stopped` 列出它们。
-- 步骤会说明自己是怎么结束的。被用户按“停止”结束的提问存为 `cancelled`，并带 `reason: "turn_stopped"`；以前存为 `agent_decides`。被重启打断的步骤存为 `cancelled`，并带 `reason: "daemon_restart"`；守护进程被杀时停在 `processing` 的会话，重启后读作 `failed`；它的会话行（`GET /frames`、`GET /frames/{fid}`）在下一轮开始之前带 `status_reason: "daemon_restart"`，列表据此可以写“已中断”而不是“失败”，真正失败的一轮不带这个字段。应用自己提出的问题，其 `question_request` 事件和 `GET /attention` 里的提问卡片带上 `asked_by_app`。
+- 步骤会说明自己是怎么结束的。被用户按“停止”结束的提问存为 `cancelled`，并带 `reason: "turn_stopped"`；以前存为 `agent_decides`。被重启打断的步骤存为 `cancelled`，并带 `reason: "daemon_restart"`；守护进程被杀时停在 `processing` 的会话，重启后读作 `failed`；它的会话行（`GET /frames`、`GET /frames/{fid}`，置顶时还有 `GET /session-pins` 里的那一行）在下一轮开始之前带 `status_reason: "daemon_restart"`，列表据此可以写“已中断”而不是“失败”，真正失败的一轮不带这个字段。它在 `GET /attention` 里的卡片是 `state: "interrupted"`、`severity: "medium"`，而真正失败的一轮是 `failed` 和 `high`。应用自己提出的问题，其 `question_request` 事件和 `GET /attention` 里的提问卡片带上 `asked_by_app`。
+- 针对整个会话的路由收到子代理的帧 id 时回答 404 `not_a_session_root`。`DELETE /frames/{fid}`，以及 `POST` 路由 `/frames/{fid}/message`、`/checkpoints`、`/branches/checkpoints`、`/branches/{branch}/activate`、`/plan/revise`、`/kernel/install`、`/compute/tasks/{job}/refresh` 和 `/recovery/actions/{action}`，以前对这样的 id 回答 500。
 - 存下的步骤输出在读者需要知道、而各行本身没有说明的地方带上 `note`：页面被截断、文件没有读完、一次 DOI 核查的总体结果。搜索步骤的输出以 `note` 和 `source` 开头，并带上 `more_results`。`GET /frames/{fid}/plan` 和 `plan_ready` 事件在 `plan` 里带上 `unmarked_steps`。
 - `GET /memory/auto` 带上 `refused_today`：今天被拒绝的记忆条目，按原因计数。`GET /memory/pending` 的行和 `memory_proposed` 事件带上 `replaces`；保留下来的记忆替换了另一条时，`POST /memory/{id}/confirm` 回答 `replaced`。`GET /memory/search` 匹配查询里的任意一个词并对结果排序，以前要求每个词都匹配。
 - 工具。`verify_dois` 接收 `references`，不再要求必须给 `dois`；每一行可能带 `verified_by`、`registry` 和 `datacite_error`，结果带上 `note`。`load_skill` 回答 `helpers`，Skill 的 sidecar 里每个公开函数一行。PubMed 搜索接受 `year_from` 和 `year_to`。
@@ -65,10 +66,13 @@ API 客户端能看到的变化：
 - 代理和证书变量对守护进程发出的所有请求生效。`web_fetch`、`web_download`、`web_search` 以及 Host 其他受保护的请求会使用 `ALL_PROXY`。任何代理变量里写了 SOCKS 代理，这些请求会失败并指出是哪个变量；以前是忽略它直接连接。`REQUESTS_CA_BUNDLE` 和 `CURL_CA_BUNDLE` 决定 Host 所有 HTTPS 请求（包括模型客户端）的信任库。这两个变量、或 `SSL_CERT_FILE`、`SSL_CERT_DIR` 里的路径读不到时，每个 HTTPS 请求都会失败并指出是哪个变量；以前是一声不响地跳过。在使用代理的机器上，升级前请先检查守护进程环境里的这几个变量。
 - 在 `ask` 联网模式下，重定向到名单之外的主机会先询问，没有人能回答时拒绝；以前会直接跟随。
 - `verify_dois` 会就 Crossref 没有收录的每个 DOI 询问 `api.datacite.org`，联网名单的文献类别增加了 `datacite.org`。
-- 授权和已保存的联网规则按客户端实际拨号的主机名保存：小写、不带端口，国际化域名用它的 ASCII 形式。卡片上显示的也是这种形式。
+- 授权和已保存的联网规则按客户端实际拨号的主机名保存：小写、不带端口，国际化域名用它的 ASCII 形式。卡片上显示的也是这种形式。手写的 `request_network_access` 规则（在卡片上填写，或通过 `POST /permissions` 写入）从现在起也按这种形式保存，URL 或带端口的写法存为其中的主机。升级前保存的规则保留原来的写法；写法不是拨号形式的，和以前一样什么也不匹配。IPv6 地址是一个完整的主机，以前会在第一个冒号处被截断。
+- 已保存的 `request_network_access` 拒绝规则会关掉此前已经批准的主机。以前这项批准对 Host 工具和内核里的代码一直有效，直到守护进程停止。批准一个不带点的名字只放行这个名字本身，以前会放行它下面的所有名字；批准其他名字时，仍然覆盖它下面的名字。
 - 守护进程死掉后，Python 工作进程会结束自己和它启动的 shell 命令，不再在没有人读取输出的情况下继续运行。子代理结束时，它的后台任务随之停止。
-- 完成结果被退回的情况多了两种，各退回一次：内联 `main_table` 里有一行与列数对不上；引用了本轮没有核查过的 DOI。另外，要求把流程脚本整体运行一遍的提醒，在本轮自己用过后台任务时，会要求以后台任务的方式运行，而不是放进一个一直阻塞到结束的单元。
+- 内联 `main_table` 里只要有一行与列数对不上，完成结果就会被拒绝；引用了本轮没有核查过的 DOI 时，完成结果被退回一次。这类收尾提醒（流程脚本、项目事实、未核查的 DOI）一轮运行总共只给一次，而不是每种各一次。另外，要求把流程脚本整体运行一遍的提醒，在本轮自己用过后台任务时，会要求以后台任务的方式运行，而不是放进一个一直阻塞到结束的单元；仅仅启动一个后台任务不算运行过流程脚本。
 - 单元提升的文件每次都以 0600 权限写入。散点或网格单元超过 10,000 个、或折线超过 200,000 个顶点的图不保留矢量副本；以前的界限是任何类型共 200,000 个绘制点。
+- Skill 的 `kernel.py` 按内核导入它的方式检查。带 UTF-8 字节序标记或编码声明行的文件可以通过；无法编译的文件（不是 UTF-8 的字节、嵌套过深的表达式）只把这一个 Skill 标为损坏。以前这样的文件会让所有会话的 Python 内核都启动不了，凡是命中它的 Skill 搜索也会失败，直到删掉这个文件为止。
+- 嵌套过深、解释器读不出来的单元由内核拒绝，作为这个单元自己的错误返回，回合继续。以前在 Web 路径上，这样一个单元会让整轮以“internal error”结束。
 
 ## 升级到 1.0.2（schema 43 → 45）
 

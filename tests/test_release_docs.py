@@ -897,7 +897,7 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
     import json
 
     from openai4s import egress
-    from openai4s.server import session_recovery
+    from openai4s.server import attention, session_recovery
 
     english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
     chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
@@ -922,9 +922,37 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
         "GET /frames/{fid}/plan": r"/frames/([^/]+)/plan",
         "GET /memory/auto": r"/memory/auto",
         "GET /memory/search": r"/memory/search",
+        # Round 3: a session's own grant, a pinned row, a hand-written rule.
+        "DELETE /frames/{fid}/network-grants/{host}": (
+            r"/frames/([^/]+)/network-grants/([^/]+)"
+        ),
+        "GET /session-pins": r"/session-pins",
+        "GET /attention": r"/attention",
+        "POST /permissions": r"/permissions",
     }.items():
         assert pattern in contract, pattern
         named(spelled)
+    # The routes that answer a sub-agent's frame id with 404 (R3-RUN-4), each
+    # as the notes abbreviate it and as the contract routes it.
+    for spelled, pattern in {
+        "/frames/{fid}/message": r"/frames/([^/]+)/message",
+        "/checkpoints": r"/frames/([^/]+)/(?:checkpoints|branches/checkpoints)",
+        "/branches/checkpoints": (
+            r"/frames/([^/]+)/(?:checkpoints|branches/checkpoints)"
+        ),
+        "/branches/{branch}/activate": r"/frames/([^/]+)/branches/([^/]+)/activate",
+        "/plan/revise": r"/frames/([^/]+)/plan/(approve|resume|revise|discard)",
+        "/kernel/install": r"/frames/([^/]+)/kernel/install",
+        "/compute/tasks/{job}/refresh": (
+            r"/frames/([^/]+)/compute/tasks/([^/]+)/refresh"
+        ),
+        "/recovery/actions/{action}": (
+            r"/frames/([^/]+)/recovery/actions/(restore|retry|restart_fresh)"
+        ),
+    }.items():
+        assert pattern in contract, pattern
+        named(spelled)
+    named("DELETE /frames/{fid}")
 
     for route, path, fields in (
         (
@@ -962,7 +990,12 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
         "once": server / "network_routes.py",
         "grant": server / "network_routes.py",
         "auto_approve": server / "network_routes.py",
+        "tool": server / "network_routes.py",
+        "closed_by_deny": server / "network_routes.py",
+        "grant_not_found": server / "network_routes.py",
         "granted": server / "gateway.py",
+        # A route for a whole session, asked with a sub-agent's frame id.
+        "not_a_session_root": server / "errors.py",
         # Partial reads of an artifact's bytes.
         "range_not_satisfiable": server / "gateway.py",
         "Content-Range": server / "gateway.py",
@@ -1018,6 +1051,18 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
     assert not egress.rule_names_host("*.example.org")
     assert egress.DEFAULT_EGRESS_MODE == "ask"
     named("ask")
+    # A rule typed by hand is kept as a client dials it, and an IPv6 address
+    # is one host (R3-NET-5, R3-NET-6).
+    assert egress.rule_pattern("Example.ORG:443") == "example.org"
+    assert egress.rule_pattern("https://Example.org/path") == "example.org"
+    assert egress.domain_of("[2001:db8::1]:443") == "2001:db8::1"
+    # An interrupted turn's card, as the attention module spells it (R3-RUN-3).
+    assert "interrupted" in _string_literals(server / "attention.py")
+    assert {"high", "medium"} <= attention.SEVERITIES
+    for text in (english, chinese):
+        assert '`state: "interrupted"`' in text
+        assert '`severity: "medium"`' in text
+    named("failed", "high")
 
 
 # -- what each platform can actually download ----------------------------------

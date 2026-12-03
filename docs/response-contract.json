@@ -1730,6 +1730,17 @@
         404
       ]
     },
+    "/frames/([^/]+)/network-grants/([^/]+)": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        404
+      ]
+    },
     "/frames/([^/]+)/notebook/export": {
       "content_types": [
         "application/json",

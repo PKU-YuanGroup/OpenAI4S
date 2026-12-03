@@ -144,7 +144,13 @@ What an API client sees change:
   a running Cell's approval. `effect` is `grant` for a host that is
   reachable, and `auto_approve` for a saved rule whose pattern is a glob:
   such a rule approves a request without asking and opens no host by
-  itself. `DELETE /network/grants/{host}` takes a grant back from every
+  itself. A rule's row names its `tool`, and an allow rule written for
+  every tool is listed too, as `auto_approve`. A `grant` row whose host a
+  saved deny rule closes carries `closed_by_deny`. A row bound to a session
+  is taken back with `DELETE /frames/{fid}/network-grants/{host}`, by
+  whoever controls that session and for that session alone; it answers 404
+  `grant_not_found` when the session holds no such grant.
+  `DELETE /network/grants/{host}` takes a grant back from every
   session (an administrator's route in team mode).
   `GET /preferences/builtin-allowlist` lists under `granted` only the
   grants made with no session.
@@ -176,11 +182,20 @@ What an API client sees change:
   `agent_decides`. A step that a restart cut short is stored `cancelled`
   with `reason: "daemon_restart"`, and a session that a killed daemon left
   `processing` reads `failed` after the restart. Its row (`GET /frames`,
-  `GET /frames/{fid}`) then carries `status_reason: "daemon_restart"` until
-  its next turn, so a list can say "interrupted" rather than "failed"; a
-  turn that really failed carries no such field. The `question_request`
-  event and the question card of `GET /attention` carry `asked_by_app` when
-  the app itself is asking.
+  `GET /frames/{fid}`, and its row in `GET /session-pins` when it is
+  pinned) then carries `status_reason: "daemon_restart"` until its next
+  turn, so a list can say "interrupted" rather than "failed"; a turn that
+  really failed carries no such field. Its card in `GET /attention` has
+  `state: "interrupted"` and `severity: "medium"`, where a failed turn's
+  has `failed` and `high`. The `question_request` event and the question
+  card of `GET /attention` carry `asked_by_app` when the app itself is
+  asking.
+- A route that acts on a whole session answers a sub-agent's frame id with
+  404 `not_a_session_root`. `DELETE /frames/{fid}` and the `POST` routes
+  `/frames/{fid}/message`, `/checkpoints`, `/branches/checkpoints`,
+  `/branches/{branch}/activate`, `/plan/revise`, `/kernel/install`,
+  `/compute/tasks/{job}/refresh` and `/recovery/actions/{action}` answered
+  500 for one.
 - Stored step outputs carry `note` where a reader should know something
   the rows do not say: a page that was cut, a file that was not read whole,
   how a DOI check came out. A search step's output starts with `note` and
@@ -225,19 +240,42 @@ What changes with no route to show it:
   `datacite.org`.
 - A grant and a saved network rule are kept under the host as a client
   dials it: lower case, no port, an international name in its ASCII form.
-  A card names such a host in that form.
+  A card names such a host in that form. A rule for
+  `request_network_access` typed by hand, on the card or through
+  `POST /permissions`, is stored in that form from now on, and a URL or a
+  name with a port as its host. A rule saved before the upgrade keeps its
+  spelling, and one whose spelling is not the dialled form matches nothing,
+  as it did. An IPv6 address is one host; it used to be cut at its first
+  colon.
+- A saved deny rule for `request_network_access` closes a host that was
+  already approved. The approval used to stay in effect, for the Host tools
+  and for code in the kernel, until the daemon stopped. An approval of a
+  name with no dot in it opens that name alone; it used to open every name
+  under it. An approval of any other name still covers the names below it.
 - A Python worker whose daemon has died stops itself and the shell
   commands it started, instead of running on with nothing to read its
   output. A sub-agent's background jobs stop when the sub-agent ends.
-- A completion is sent back in two more cases, once each: when its inline
-  `main_table` has a row that does not fit its columns, and when it cites a
-  DOI that nothing in the turn checked. The reminder to run the pipeline
-  script once as a whole asks for that run as a background job when the
-  turn itself used one, instead of a Cell that blocks until it ends.
+- A completion is refused while its inline `main_table` has a row that
+  does not fit its columns, and is sent back once when it cites a DOI that
+  nothing in the turn checked. A run gets one such closing reminder in all
+  (the pipeline script, the project's facts, an unchecked DOI), not one for
+  each. The reminder to run the pipeline script once as a whole asks for
+  that run as a background job when the turn itself used one, instead of a
+  Cell that blocks until it ends; starting a background job is not that
+  run.
 - A file that a Cell promotes is written with mode 0600 every time. A
   figure with more than 10,000 scatter marks or mesh cells, or a line of
   more than 200,000 vertices, is kept without a vector copy; the limit was
   200,000 plotted points of any kind.
+- A Skill's `kernel.py` is checked the way the kernel imports it. One with
+  a UTF-8 byte-order mark or a coding line passes. One that does not
+  compile -- bytes that are not UTF-8, an expression too deep -- is reported
+  as broken for that Skill alone; it used to stop every session's Python
+  kernel from starting, and every Skill search that ranked it, until the
+  file was removed.
+- A Cell nested too deep for the interpreter to read is refused by the
+  kernel as that Cell's error, and the turn goes on. On the Web path it
+  used to end the turn with "internal error".
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
