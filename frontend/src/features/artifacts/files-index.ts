@@ -433,6 +433,9 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
   filesIndexLoading.value = true;
   let cursor = loadMore ? filesNextCursor.value : null;
   const rows = loadMore ? [...filesIndexItems.value] : [];
+  // R1-UIB-22: only a first page (no cursor) carries `total`; a later page
+  // keeps the count the first one gave.
+  let total = loadMore ? filesIndexTotal.value : null;
   let page: ArtifactIndexPage;
   try {
     // A refresh walks the previously loaded capacity through the same index;
@@ -442,6 +445,7 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
       if (!owns()) return;
       page = await fetchArtifactIndex(pid, filter, cursor, Math.min(limit, Math.max(1, capacity - rows.length)));
       if (!owns()) return;
+      if (page.total != null) total = page.total;
       const previousLength = rows.length;
       for (const row of page.artifacts) {
         const index = rows.findIndex((previous) => previous.id === row.id);
@@ -453,9 +457,9 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
       if (cursor && seenCursors.has(cursor)) throw new Error(filesT("files.index.unavailable"));
       if (cursor) seenCursors.add(cursor);
     } while (refresh && page.has_more && cursor && rows.length < capacity);
-    // R1-UIB-12: the newest page's count of every matching row, set before
-    // the rows so the repaint they trigger counts with it.
-    filesIndexTotal.value = page.total;
+    // R1-UIB-12: the count of every matching row, set before the rows so the
+    // repaint they trigger counts with it.
+    filesIndexTotal.value = total;
     filesIndexItems.value = rows;
     filesLoadedLimit.value = capacity;
     filesNextCursor.value = cursor;
