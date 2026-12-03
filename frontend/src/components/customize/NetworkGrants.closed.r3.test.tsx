@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // R3-NET-8: a row listed as a grant whose host a saved deny rule closes
 // (`closed_by_deny: true` in GET /network/settings) says the host cannot be
 // reached, instead of reading as one more host in effect.
-// Rendered without a DOM, as NetworkGrants.r1.test.
+// R3-NET-9: a 403 on a session's row comes from session control
+// (`owner_only`), so the note names the session's owner, not only an
+// administrator. Rendered without a DOM, as NetworkGrants.r1.test.
 
 const hookState: unknown[] = [];
 let hookCursor = 0;
@@ -63,6 +65,13 @@ function text(node: unknown): string {
   return text(current.props?.children);
 }
 
+const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 const EGRESS = { mode: "ask", source: "default", env_value: null, modes: ["off", "ask", "allowlist"] };
 // As GET /network/settings lists them: one session's approval a deny rule
 // closes, and the same session's approval of a host nothing closes.
@@ -89,6 +98,8 @@ function render(grants: unknown): Node[] {
 }
 
 const rowOf = (tree: Node[], host: string) => tree.find((node) => node.props?.["data-grant-host"] === host);
+const buttonOf = (row: Node | undefined) => (row ? walk(row.props?.children).find((node) => node.type === "button") : undefined);
+const status = (tree: Node[]) => tree.find((node) => node.props?.role === "status");
 
 beforeEach(() => {
   hookState.length = 0;
@@ -116,5 +127,30 @@ describe("R3-NET-8: a grant a deny rule closes says it cannot be reached", () =>
   it("reads only a true flag: an older daemon's row is not marked", () => {
     const state = readNetworkSettings({ egress: EGRESS, grants: [{ ...CLOSED, closed_by_deny: "yes" }, OPEN] })!;
     expect(state.grants!.map((row) => row.closedByDeny)).toEqual([false, false]);
+  });
+});
+
+describe("R3-NET-9: a refused revoke names who can do it", () => {
+  async function refusedWith(code: string): Promise<string> {
+    mocks.fetch
+      .mockImplementationOnce(() => Promise.resolve(response({ error: "refused", code, status: 403 }, 403)))
+      .mockImplementationOnce(() => Promise.resolve(response({ egress: EGRESS, grants: [OPEN] })));
+    const tree = render([OPEN]);
+    (buttonOf(rowOf(tree, "open.example"))!.props!.onClick as () => void)();
+    await settle();
+    expect(String(mocks.fetch.mock.calls[0]![0])).toMatch(/\/frames\/f-a\/network-grants\/open\.example$/);
+    const note = status(render([OPEN]))!;
+    expect(String(note.props!.class)).toContain("err");
+    return text(note);
+  }
+
+  it("a session's row refused by session control names the session's owner", async () => {
+    expect(await refusedWith("owner_only")).toBe(
+      "Only this session's owner or an administrator can revoke this grant.",
+    );
+  });
+
+  it("an instance-wide refusal still names an administrator", async () => {
+    expect(await refusedWith("admin_only")).toBe("You may not revoke this grant. Ask an administrator.");
   });
 });

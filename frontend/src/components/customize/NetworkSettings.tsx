@@ -72,6 +72,7 @@ export const netT = copyLookup({
     "grants.revoked": "已撤销 {0}",
     "grants.failed": "没有撤销：{0}",
     "grants.forbidden": "你没有权限撤销这项放行，请联系管理员。",
+    "grants.ownerOnly": "只有这个会话的所有者或管理员可以撤销这项放行。",
   },
   en: {
     "egress.name": "Outbound allowlist",
@@ -136,6 +137,7 @@ export const netT = copyLookup({
     "grants.revoked": "{0} revoked",
     "grants.failed": "Not revoked: {0}",
     "grants.forbidden": "You may not revoke this grant. Ask an administrator.",
+    "grants.ownerOnly": "Only this session's owner or an administrator can revoke this grant.",
   },
 });
 
@@ -632,8 +634,11 @@ function groupGrants(grants: GrantRow[]): Array<[string, GrantRow[]]> {
 }
 
 function revokeRefusal(error: unknown): string {
-  const status = error && typeof error === "object" ? (error as { status?: unknown }).status : null;
-  return status === 403 ? netT("grants.forbidden") : netT("grants.failed", apiErrorText(error));
+  const refusal = error && typeof error === "object" ? (error as { status?: unknown; code?: unknown }) : null;
+  if (refusal?.status !== 403) return netT("grants.failed", apiErrorText(error));
+  // A session's grant or rule is its owner's to take back (`owner_only`);
+  // an instance-wide one is an administrator's.
+  return netT(refusal.code === "owner_only" ? "grants.ownerOnly" : "grants.forbidden");
 }
 
 /**

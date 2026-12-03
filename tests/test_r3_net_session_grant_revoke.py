@@ -163,3 +163,29 @@ def test_a_member_revokes_their_own_sessions_approval(team):
     # Bob's own approval of the same host is his, and stays.
     assert HOST in egress.granted_domains(frame_id=theirs)
     assert [g["root_frame_id"] for g in _grants(team, bob)] == [theirs]
+
+
+def test_a_member_who_may_only_read_the_session_is_told_whose_it_is(team):
+    """R3-NET-9: the refusal the page words as "only this session's owner"."""
+
+    alice = _login(team, "alice", "fake-pw-a")
+    bob = _login(team, "bob", "fake-pw-b")
+    project = team.store.create_project(name="shared", description="", context="")
+    pid = str(project["project_id"] if isinstance(project, dict) else project)
+    for name in ("alice", "bob"):
+        team.store.governance.set_member(pid, team.users[name]["id"])
+    status, raw = _post(team.port, "/api/v1/frames", {"project_id": pid}, cookie=alice)
+    assert status == 200, raw[-300:]
+    made = json.loads(raw.split(b"\r\n\r\n", 1)[1])
+    shared = str(made.get("frame_id") or made.get("id"))
+    _bind(shared)
+
+    # Bob may read the session, so he sees its row ...
+    (row,) = _grants(team, bob)
+    assert row["root_frame_id"] == shared
+    # ... and its revoke is refused by session control, not by role.
+    method, route = row["revoke"]["method"], row["revoke"]["path"]
+    status, raw = _send(team.port, method, "/api/v1" + route, cookie=bob)
+    assert status == 403, raw[:300]
+    assert json.loads(raw)["code"] == "owner_only"
+    assert HOST in egress.granted_domains(frame_id=shared)
