@@ -54,6 +54,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`specialists-tab.css`](specialists-tab.css) | 专家页的功能内样式（VM 车道）：内置角色的“详情”折叠块（G-127），可用键盘访问，带可见焦点框。 |
 | [`NetworkSettings.test.tsx`](NetworkSettings.test.tsx) | G-26：三个输入框及其已存值、标签和优先的服务器变量；一次 PUT 发送去掉首尾空白的值；带凭据的地址得到“凭据该放哪里”的提示；团队成员只读；响应里没有 `install` 时按空值处理。G-96：联系邮箱输入框旁写明发送范围，保存去掉首尾空白的地址，团队成员只读。G-87：读取分类及其主机；一个开关只写自己的分类；团队成员锁定；`ask` 模式有名称和说明。G-86：每种模式只说一句话，其余放在默认折叠的 `LearnMore` 里。 |
 | [`NetworkGrants.r1.test.tsx`](NetworkGrants.r1.test.tsx) | R1-UIC-15：当前生效的放行按范围分组并用平实的话显示；撤销只发送一次该行自己的路由（再按一次不会重发），显示进行中的标签，然后重新读取设置；403 显示为一句话；`once` 行没有撤销；列表为空时如实说明，旧版守护进程则什么也不显示。 |
+| [`NetworkGrants.r2.test.tsx`](NetworkGrants.r2.test.tsx) | R2-14：给某个会话的批准如果没有保存规则（范围 `session`，没有 `rule_scope`），列在“为一个会话批准，服务器停止前有效”下面，而不是“为一个会话保存的规则”；每一行保留自己的撤销路由；没有这类批准时不显示这一组。 |
 | [`NotificationSettings.test.tsx`](NotificationSettings.test.tsx) | G-42：设置 -> 通用里有三个带标签的通知开关，点击时各自调用对应的设置函数。 |
 | [`PermissionsTab.tsx`](PermissionsTab.tsx) | 按作用域的审批规则。没有打开会话时读取 `GET /permissions`，只列出全局规则。每条规则写明工具的用途，标题下的摘要从全局规则读出。规则的决定是乐观更新，服务端拒绝时回到原值。团队成员看到全局规则被锁定、「恢复默认」不可用，并各自写明原因。PERM-3：每个作用域的规则按类别（读文件、写文件、联网、装包与环境……）分成可折叠的组，组标题写明这些规则的实际效果（全部允许 / 需要批准 / 全部拒绝 / 混合），工具名和模式在组内。PERM-1：装包规则不能设为允许，添加规则的表单会说明原因。 |
 | [`SearchEngines.tsx`](SearchEngines.tsx) | 「网络」页的搜索引擎顺序：豆包固定置顶，备用引擎可拖动或用箭头排序、可开关，并可保存或移除 Tavily / You.com / SpecStream key（与关闭开关一样，移除不能让可用引擎归零）；`readOnly` 时只显示列表，没有 key 输入框，也不能修改。 |

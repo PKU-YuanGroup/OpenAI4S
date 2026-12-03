@@ -56,6 +56,7 @@ export const netT = copyLookup({
     "grants.desc": "在上面的设置之外，经审批或已保存的规则放行的域名。",
     "grants.empty": "除了上面保存的设置，目前没有额外放行任何域名。",
     "grants.scope.process": "服务器停止前对所有会话放行",
+    "grants.scope.session_grant": "为一个会话批准，服务器停止前有效",
     "grants.scope.session": "为一个会话保存的规则",
     "grants.scope.saved_rule": "为项目或所有会话保存的规则",
     "grants.scope.once": "仅此一次，用于正在运行的单元",
@@ -114,6 +115,7 @@ export const netT = copyLookup({
     "grants.desc": "Hosts let through by an approval or a saved rule, on top of the setting above.",
     "grants.empty": "Nothing is allowed beyond the saved setting above.",
     "grants.scope.process": "Allowed for every session until the server stops",
+    "grants.scope.session_grant": "Approved for one session, until the server stops",
     "grants.scope.session": "Saved rules for one session",
     "grants.scope.saved_rule": "Saved rules for a project or every session",
     "grants.scope.once": "Allowed once, for a running Cell",
@@ -568,7 +570,18 @@ export function CategoryToggle({
   );
 }
 
-const GRANT_SCOPES = ["process", "session", "saved_rule", "once"];
+const GRANT_SCOPES = ["process", "session_grant", "session", "saved_rule", "once"];
+
+/**
+ * R2-14: the group a row is listed under. The server's scope "session" is two
+ * things since R1-NET-13: a saved rule for one session (it names its rule's
+ * scope), and an approval given to one session with no rule saved, which
+ * lasts until the server stops. The second was listed under "Saved rules for
+ * one session", although nothing was saved and a restart ends it.
+ */
+function grantGroup(row: GrantRow): string {
+  return row.scope === "session" && !row.ruleScope ? "session_grant" : row.scope;
+}
 
 /** A known scope in plain words; an unknown one under its stored name. */
 function grantScopeLabel(scope: string): string {
@@ -587,9 +600,10 @@ function groupGrants(grants: GrantRow[]): Array<[string, GrantRow[]]> {
   const groups = new Map<string, GrantRow[]>();
   for (const scope of GRANT_SCOPES) groups.set(scope, []);
   for (const row of grants) {
-    const rows = groups.get(row.scope) || [];
+    const group = grantGroup(row);
+    const rows = groups.get(group) || [];
     rows.push(row);
-    groups.set(row.scope, rows);
+    groups.set(group, rows);
   }
   return [...groups].filter(([, rows]) => rows.length > 0);
 }

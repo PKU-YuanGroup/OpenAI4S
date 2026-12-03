@@ -43,6 +43,11 @@ class El {
     this.children.push(child);
     return child;
   }
+  // The Wrote row repaints itself with this since R1-UIB-13 ("+N more").
+  replaceChildren(...nodes: El[]): void {
+    this.children = [];
+    nodes.forEach((child) => this.appendChild(child));
+  }
   insertBefore(child: El): El {
     this.inserted = child;
     return child;
