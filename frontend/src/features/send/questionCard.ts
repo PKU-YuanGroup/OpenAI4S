@@ -32,6 +32,9 @@ import { ensure, placeInLiveStream } from "../messages/stream";
 import { api, apiErrorText } from "../sessions/api";
 import { hint } from "../sessions/chrome";
 import { publicText } from "../scrub/scrub";
+// R1-UIC-19: a Stop's live receipt in the reopened card's words. restarted.ts
+// reads `readQuestions` from here; both sides use the other only in calls.
+import { restartedMeta } from "./restarted";
 
 export type QuestionOption = {
   label: string;
@@ -443,14 +446,25 @@ export function remindQuestion(m: Record<string, unknown>): void {
   wrap.classList.add("reminded");
 }
 
-/** `question_resolved` (or our own send): the card becomes a one-line receipt. */
+/**
+ * `question_resolved` (or our own send): the card becomes a one-line receipt.
+ * R1-UIC-19: `cancelled` is the broker's outcome when the turn's Stop ended
+ * the wait (`openai4s/questions.py`); the step is then stored as
+ * `reason: "turn_stopped"`, and the receipt says what the reopened card says.
+ */
 export function settleQuestion(questionId: string, outcome?: string): void {
   const wrap = liveCards.get(questionId);
   if (!wrap) return;
   liveCards.delete(questionId);
   wrap.innerHTML = "";
   wrap.classList.add("settled");
-  wrap.appendChild(el("div", "q-settled", questionCopy(outcome === "answered" ? "sent" : "settled")));
+  const words =
+    outcome === "answered"
+      ? questionCopy("sent")
+      : outcome === "cancelled"
+        ? restartedMeta("stopped")
+        : questionCopy("settled");
+  wrap.appendChild(el("div", "q-settled", words));
   syncPendingApproval();
 }
 
