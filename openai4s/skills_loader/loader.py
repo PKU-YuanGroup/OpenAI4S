@@ -523,7 +523,8 @@ class Skill:
         if not self.has_kernel:
             return []
         try:
-            tree = ast.parse((self.root / "kernel.py").read_text("utf-8"))
+            # Bytes, as `sidecar_gate` reads them (R3-CMP-7).
+            tree = ast.parse((self.root / "kernel.py").read_bytes())
         except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
             # `sidecar_gate` is what reports a sidecar that is broken. R3-CMP-6:
             # one too deep to read is not listed, and the Skill still loads.
@@ -539,15 +540,22 @@ class Skill:
         Returns {"ok": bool, "error": str|None}. A skill with no sidecar is
         trivially ok. This catches syntax errors BEFORE the agent tries to
         import the sidecar mid-task.
+
+        R3-CMP-7: the file's bytes are compiled, as the kernel's sidecar
+        loader compiles them, so a byte-order mark or a coding line is read
+        the way ``import`` reads it. Read as UTF-8 text, a sidecar in another
+        encoding raised here instead of being reported -- and this runs for
+        every Skill when a kernel's bootstrap is built, so one such file
+        stopped every session's kernel. A source too deep to compile is
+        reported the same way.
         """
         if not self.has_kernel:
             return {"ok": True, "error": None}
         path = self.root / "kernel.py"
         try:
-            src = path.read_text("utf-8")
-            compile(src, str(path), "exec")
+            compile(path.read_bytes(), str(path), "exec")
             return {"ok": True, "error": None}
-        except SyntaxError as e:
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
             return {"ok": False, "error": f"{e.__class__.__name__}: {e}"}
         except OSError as e:
             return {"ok": False, "error": f"cannot read sidecar: {e}"}
