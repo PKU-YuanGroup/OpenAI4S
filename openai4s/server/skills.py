@@ -62,9 +62,11 @@ SKILL_FAILURE_STATUS: dict[str, int] = {
     "skill_version_storage_unavailable": 503,
     "skill_write_failed": 500,
     # R5-LEAD-1: the Skill is there and its SKILL.md cannot be read (not a
-    # regular file, not UTF-8). 409, not 500: the file on disk is in a state
-    # that refuses the request, and the message says which. Nothing is
-    # written over it; deleting the Skill still works.
+    # regular file, not to be opened, not UTF-8). 409, not 500: the file on
+    # disk is in a state that refuses the request, and the message says
+    # which. A request that answers this wrote nothing over it; deleting the
+    # Skill still works. R5-REV-6: an import of a whole document does not
+    # read the one on disk, and does not answer this.
     "skill_document_unreadable": 409,
     # Closed-set capability on the import path. 400: the document is
     # well-formed enough to parse, but the declared mode is not in
@@ -710,11 +712,10 @@ class SkillCustomizationService:
         self.loader.discover()
         restored_skill = self._find_skill(name)
         if restored_skill is not None:
-            document = restored_skill.root / "SKILL.md"
-            try:
-                restored = document.read_text("utf-8") if document.exists() else ""
-            except OSError:
-                restored = ""
+            # R5-REV-5: read as discovery reads it. The version is activated
+            # by now; a document swapped for a FIFO since then held this
+            # request forever, and bytes that are not UTF-8 raised out of it.
+            restored, _unreadable = document_text(restored_skill.root / "SKILL.md")
             if restored:
                 result = {**result, "review": self._review_from_document(restored)}
         return result

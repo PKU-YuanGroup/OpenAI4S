@@ -1107,6 +1107,12 @@ def test_the_next_section_names_the_skill_and_depth_changes_as_the_code_does():
     assert SKILL_FAILURE_STATUS["skill_document_unreadable"] == 409
     for text in (english, chinese):
         assert "409 `skill_document_unreadable`" in text
+    # The two that rewrite what they read when they name a Skill that is
+    # there, and the import that reads nothing (R5-REV-6).
+    assert "/skills" in contract and "/skills/import" in contract
+    assert "skill_write_failed" in SKILL_FAILURE_STATUS
+    named("POST /skills", "POST /skills/import", "skill_write_failed")
+    named("{name, description, body}", "content")
 
     # A rule the list leaves out, the one it lists as `*`, and the host a
     # rule typed with an ideographic full stop is kept under.

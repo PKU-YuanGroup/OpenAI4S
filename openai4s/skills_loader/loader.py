@@ -659,9 +659,18 @@ def document_text(path: Path) -> tuple[str, str]:
     gate reports (R5-ROB-1). Newlines are translated as ``read_text`` does,
     so a document's digest, and the manifest built from it, do not move.
 
-    R5-LEAD-1: every reader of a SKILL.md goes through here, not only
-    discovery. A Skill discovery lists can be asked for, and a reader that
-    opened the file the ordinary way waited on the FIFO discovery refused.
+    R5-LEAD-1: whatever reads a SKILL.md as the Skill's document goes through
+    here, not only discovery: the licence reader, ``host.load_skill``, and
+    Settings -> Skills (its read, the save that rewrites what it read, and
+    the review after a rollback, R5-REV-5). A Skill discovery lists can be
+    asked for, and a reader that opened the file the ordinary way waited on
+    the FIFO discovery refused.
+
+    Two readers take it as one file of the Skill's directory and do not come
+    here. ``SkillLoader.read`` (``host.skills.read``, any file by path)
+    refuses what is not a regular file the same way and raises the codec's
+    own error for bytes that are not UTF-8. ``SkillVersionService.
+    read_package`` reads bytes, and refuses an entry that is not a file.
     """
 
     try:

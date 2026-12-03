@@ -225,9 +225,14 @@ What an API client sees change:
   switch does.
 - `GET /skills/{name}` and `PUT|PATCH /skills/{name}` answer 409
   `skill_document_unreadable`, with the reason, for a Skill whose
-  `SKILL.md` cannot be read: it is not a regular file, or it is not UTF-8
-  text. The save writes nothing over it. `DELETE /skills/{name}` still
-  removes the Skill.
+  `SKILL.md` cannot be read: it is not a regular file, the daemon may not
+  open it, or it is not UTF-8 text. So do `POST /skills` and
+  `POST /skills/import` given `{name, description, body}` when they name
+  such a Skill. Each of these rewrites the document it read, and writes
+  nothing over one it could not read. `POST /skills/import` given a whole
+  document in `content` reads nothing from disk: it replaces a `SKILL.md`
+  that is not UTF-8, and answers `skill_write_failed` where the entry is
+  not a file. `DELETE /skills/{name}` still removes the Skill.
 
 What changes with no route to show it:
 

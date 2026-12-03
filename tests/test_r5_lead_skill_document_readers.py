@@ -6,15 +6,18 @@ where one such file used to hold every discovery forever. A listed Skill can
 be asked for, and the readers behind those requests still opened the file the
 ordinary way:
 
-* ``licensing.skill_restriction`` -- behind ``GET /licensing`` (every Skill)
-  and the licence gate of every ``host.load_skill``;
+* ``licensing.skill_restriction`` -- the licence gate of every
+  ``host.load_skill``, and the reader behind ``GET /licensing``;
 * ``SkillService.load`` -- ``host.load_skill`` itself;
 * ``SkillCustomizationService.get`` and the save that reads the document it
   is about to rewrite -- Settings -> Skills.
 
-An ordinary ``open`` of a FIFO waits for a writer, so each of them waited
-forever; bytes that are not UTF-8 raised out of them; a directory made
-``host.load_skill`` answer an empty recipe with no word of why.
+An ordinary ``open`` of a FIFO waits for a writer, so ``host.load_skill`` and
+the Settings read and save waited forever; bytes that are not UTF-8 raised
+out of all four; a directory made ``host.load_skill`` answer an empty recipe
+with no word of why. ``GET /licensing`` hands its reader only a ``SKILL.md``
+that is a file, so of these it met the bytes that are not UTF-8 and neither
+the FIFO nor the directory (R5-REV-4; this note used to say a FIFO held it).
 
 Offline: nothing here is loaded into a kernel or dials out.
 """
@@ -54,9 +57,13 @@ NOT_UTF8 = "cannot read SKILL.md: SKILL.md is not UTF-8 text (byte 0xff at offse
 WAIT_S = 10.0
 
 _needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
+#: A directory is "not a regular file" where it can be opened and looked at.
+#: Windows refuses the open itself, and the reason is then the system's own
+#: ("Permission denied"): R5-REV-10.
+DIRECTORY = NOT_REGULAR if os.name != "nt" else "cannot read SKILL.md: "
 ODD = [
     pytest.param("fifo", NOT_REGULAR, marks=_needs_fifo),
-    ("directory", NOT_REGULAR),
+    ("directory", DIRECTORY),
     ("not_utf8", NOT_UTF8),
 ]
 
@@ -141,7 +148,8 @@ def test_the_licence_reader_answers_and_still_lists_the_readable_skill(tree, rea
 
     # Unknown, not restricted: what cannot be read declares nothing.
     assert _within(lambda: licensing.skill_restriction(root)) is None
-    # GET /licensing reads every Skill: the readable one is still listed.
+    # GET /licensing reads each Skill it is handed (those whose SKILL.md is a
+    # file, R5-REV-4): the readable one is still listed.
     assert _within(lambda: licensing.restricted_skills([root, good])) == [
         {
             "name": "good",
