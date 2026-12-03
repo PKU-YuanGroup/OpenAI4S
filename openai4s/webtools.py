@@ -327,6 +327,53 @@ def _require_one_reading(url: str, host: str) -> None:
         )
 
 
+#: R9-IDN-3: where urllib's client ends an authority (`_splithost`).
+_TYPED_AUTHORITY = re.compile(r"https?://([^/?#]*)", re.I)
+
+
+def _require_ascii_host(url: str) -> None:
+    """Refuse a hop the client would name in characters that are not ASCII.
+
+    R9-IDN-3: `_ascii_url` writes a host that is not ASCII as the network
+    rules read it, where the host is a plain name and a port. Any other such
+    authority was handed on as it was typed, and what became of it was
+    decided further down, after the rules and the resolver had been asked
+    about it. Most were refused by the guard for reading two ways, or failed
+    where the ``Host`` header is put together (``http.client`` writes it in
+    Latin-1). The rest, all within Latin-1, were dialled and named to the
+    server in raw bytes no server is called by: a name with an escape, a
+    no-break space or a character like ``!`` in it, and a name in ASCII with
+    a no-break space beside its port, which ``int`` reads past.
+
+    So such a hop is refused here, before anything is asked or resolved.
+    What is judged is the authority the client puts in ``Host``: the host it
+    dials, with a user name before it and the port after it, its escapes
+    decoded (`urllib.request.Request.host`). ``Request`` refuses some of
+    these URLs outright (a bracket around a name, a full-width solidus), so
+    the authority is read off the URL as well, where the client would cut
+    it, and those are refused here like the rest.
+
+    The message repeats nothing of the URL: the text before an ``@`` may be
+    a password.
+    """
+    typed = _TYPED_AUTHORITY.match(url)
+    named = urllib.parse.unquote(typed.group(1)) if typed else ""
+    try:
+        named += urllib.request.Request(url).host or ""
+    except ValueError:
+        pass  # the client reads no host out of it; what was typed is judged
+    if named.isascii():
+        return
+    raise UnsupportedURL(
+        "this URL's host and port are not written in ASCII, and are not a "
+        "plain name and port that could be written as the ASCII name the "
+        "network rules read. Nothing was asked or sent. Write the host in "
+        "ASCII (an international name in its xn-- form) and the port in "
+        "ASCII digits, and send a user name or password in a header, not "
+        "before '@'"
+    )
+
+
 #: R7-LEAD-5: an authority every client splits the same way: a name or a
 #: bracketed address in ASCII, with a port in digits or none.
 _PLAIN_AUTHORITY = re.compile(
@@ -909,10 +956,8 @@ def _ascii_authority(url: str, authority: str) -> str:
     the name a resolver is asked for. A ``user@``, an escape that is not a
     byte of such a character (`_escapes_as_text`), a bracket, a port that is
     not ASCII digits, a space, or more dots at the end than one fail one of
-    the two, and the authority is left as it was written. The guard refuses
-    most of those and ``http.client`` cannot send a character outside
-    Latin-1; what is left within Latin-1 goes out named in raw bytes, as
-    every such host did before.
+    the two, and the authority is left as it was written. A hop whose host
+    is left so is not requested (`_require_ascii_host`, R9-IDN-3).
     """
     text = _escapes_as_text(authority)
     if text.isascii():
@@ -1111,6 +1156,8 @@ def _open_guarded_response(
     while hops <= _max_redirects:
         # R7-LEAD-2: before anything is asked, resolved or opened for the hop.
         _require_http(cur)
+        # R9-IDN-3: nor a host that could not be written in ASCII.
+        _require_ascii_host(cur)
         if redirected:
             # Asked here, after the redirect's own response is closed.
             egress.check_redirect_hop(cur, decided)
@@ -1559,6 +1606,7 @@ def web_probe(
     # R9-IDN-1: written for the request first, so what is checked and
     # pinned is the URL that is sent.
     target = _ascii_url(url)
+    _require_ascii_host(target)  # R9-IDN-3
     egress.check_url(target)
     pin = _pin_for(target, _guard_url(target))
 

@@ -223,10 +223,27 @@ and only where the name comes out as a plain one and is what a resolver is
 asked for the host in lower case. A host in the percent-escapes of its
 UTF-8 bytes is read as that text first, and a redirect's `Location` is
 written the same way (R9-IDN-2), so a later hop is checked, resolved and
-greeted under one name as the first is. Any other authority is left as it
-was written: the guard refuses most of those, `http.client` cannot send a
-character outside Latin-1, and what is left within Latin-1 goes out with its
-`Host` header in raw bytes, as before.
+greeted under one name as the first is. A hop that is still not in ASCII
+after that is not requested (R9-IDN-3): it is refused before the rules are
+asked or anything is resolved, and the refusal says to write the host in
+ASCII. What is judged is what the client would put in `Host`: the host, a
+user name before it and the port after it, with the escapes decoded. Handed
+on as they were written, most of these were refused further down or failed
+where `Host` is put together, after the rules and the resolver had been
+asked about them, and the rest were sent with `Host` in raw bytes: a name
+within Latin-1 with an escape, a no-break space or a character like `!`
+beside it (`bücher%65.example`, which the client reads as
+`büchere.example`), and a name in ASCII with a no-break space beside its
+port, which `int` reads past. Of 2,956 authorities, every character of
+Latin-1 typed and in escapes in five places, 134 were sent that way and 282
+ended in a `UnicodeEncodeError`; 1.0.2 sent 770 of them that way without
+`requests`, and none with it. Now 1,457 are refused first and none is sent
+under a `Host` that is not ASCII. The host is rewritten,
+and refused, where `web_fetch`, `web_download` and `web_probe` open a URL
+and where the web tools make their other requests by GET. An endpoint's
+readiness probe and an HTTP MCP connector check a URL with the same guard,
+`share import` checks one with its own, and each hands the URL to its client
+as it was configured: none of them rewrites the host.
 The network rules read that same host (R7-REV-1): a URL host's
 percent-escapes are decoded before the allowlist, a deny rule or the approval
 card sees it, so `http://gr%61nted.example/` is checked as `granted.example`,

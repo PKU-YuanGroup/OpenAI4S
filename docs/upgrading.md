@@ -638,6 +638,27 @@ What changes with no route to show it:
   a `Location`, and only without `requests`, with the `Host` header in
   raw bytes; the others failed, with `requests` or without it (measured
   for `例子.example` and `bücher.example`).
+- A URL whose host and port are not in ASCII, and cannot be written as
+  the ASCII name above, is not requested. `web_fetch`, `web_download` and
+  `web_probe` refuse it before the network rules are asked or anything is
+  resolved, so no approval card comes up for it, and the refusal says to
+  write the host in ASCII, an international name in its `xn--` form. A
+  redirect to such a host is refused where it would have been followed.
+  This is a host that is not a plain name: one with an escape beside the
+  name (`https://bücher%65.example/`, which the client reads as
+  `büchere.example`), with a no-break space or a character like `!` in
+  it, written in escapes that are not UTF-8 (`https://b%FCcher.example/`),
+  with a user name before it; and a port written in digits that are not
+  ASCII or with a no-break space beside them. Until now such a URL was
+  handed on as it was typed. Most were refused or failed further down
+  (`UnicodeEncodeError`), after the rules and the resolver had been asked
+  about them, and some within Latin-1 were sent with the `Host` header in
+  raw bytes. Of 2,956 such authorities tried, every character of Latin-1
+  typed and in escapes in five places, 134 were sent that way; 1.0.2 sent
+  770 of them that way without `requests`. 1.0.2 with `requests` sent
+  none that way: it requested `bücher%65.example` as
+  `xn--bchere-3ya.example` and `例子%65.example` as
+  `xn--e-kb7ap09a.example`. Write such a URL with that ASCII name.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

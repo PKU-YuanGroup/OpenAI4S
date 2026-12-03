@@ -39,7 +39,6 @@ throwaway CA minted with the openssl CLI, as
 
 from __future__ import annotations
 
-import http.client
 import http.server
 import ipaddress
 import re
@@ -49,7 +48,6 @@ import ssl
 import sys
 import threading
 import unicodedata
-import urllib.error
 import urllib.parse
 
 import pytest
@@ -650,18 +648,21 @@ def test_without_a_grant_nothing_is_asked_or_dialled(scene, monkeypatch, call):
 
 @pytest.mark.parametrize("case", list(LEFT_AS_TYPED))
 def test_a_url_left_as_typed_is_not_sent(scene, case):
-    """Refused for reading two ways or naming no host, or it fails where the
-    ``Host`` header is put together: which one is the interpreter's parser's
-    business. None is dialled."""
+    """Refused as a URL these tools do not request, before anything is
+    resolved: for a host that is not ASCII (R9-IDN-3), or for naming no host
+    a request can be sent to. Until R9-IDN-3 which refusal it met, or the
+    ``UnicodeEncodeError`` where the ``Host`` header is put together, was
+    the interpreter's parser's business, and the resolver had been asked.
+    ``tests/test_r9_idn_a_host_left_out_of_ascii_is_not_requested.py`` holds
+    the forms that were sent."""
 
     # Any of them, read some other way, would name a host that answers.
     scene.names.update({"evil.example": _PUBLIC, "xn--fsqu00a": _PUBLIC})
 
-    with pytest.raises(
-        (webtools.SSRFBlocked, webtools.UnsupportedURL, UnicodeEncodeError)
-    ):
+    with pytest.raises(webtools.UnsupportedURL):
         webtools._http_get(LEFT_AS_TYPED[case], timeout=5)
 
+    assert scene.asked == []
     assert scene.dialled == []
     assert scene.hits == []
 
@@ -692,10 +693,12 @@ def test_requests_is_not_handed_a_url_left_as_typed(opted_out):
     handed, dialled = opted_out
     url = f"http://{LIZI}.example\\.evil.example/x"
 
-    with pytest.raises((urllib.error.URLError, UnicodeError, http.client.InvalidURL)):
+    # R9-IDN-3: refused for its host; it failed in the client before.
+    with pytest.raises(webtools.UnsupportedURL):
         webtools._http_get(url, timeout=5)
 
     assert handed == []
+    assert dialled == []
 
 
 # -- TLS -----------------------------------------------------------------------
