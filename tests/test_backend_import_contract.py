@@ -164,6 +164,8 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "revoke_session_grant",
             # R3-NET-6: a network rule is stored under the host it names.
             "rule_pattern",
+            # R3-NET-8: the Network page says when a deny closes a listed grant.
+            "closed_by_deny",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

@@ -511,7 +511,10 @@ Each approval is one row with one revoke, and a grant bound to a session goes
 with the session when it is deleted (R2-17). A saved deny rule for
 `request_network_access` wins over a grant as it does over a rule (R3-NET-1):
 a grant answers a host only when no deny for the asking session matches the
-host or a name between it and the granted one. A grant covers the names below
+host or a name between it and the granted one. A row listed as a `grant` whose
+host such a deny closes carries `closed_by_deny: true`, and the Network page
+says the host cannot be reached (R3-NET-8); before that the list went on
+reading it as a host in effect. A grant covers the names below
 it the way such a rule does (R3-NET-4): from a name below the top label (a
 grant of `com` opens `com` alone), and an address only whole. A grant and
 a saved rule are kept under the host as a client dials it: lower case, without

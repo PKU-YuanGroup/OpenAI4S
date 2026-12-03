@@ -65,6 +65,7 @@ export const netT = copyLookup({
     "grants.rule.project": "用于一个项目",
     "grants.rule.global": "用于所有会话",
     "grants.everyTool": "为所有工具写的规则，撤销后其他工具也会重新询问",
+    "grants.closedByDeny": "有一条拒绝规则关掉了这个主机，现在访问不到",
     "grants.endsWithCell": "这个单元结束时失效，无需撤销",
     "grants.revoke": "撤销",
     "grants.revoking": "正在撤销…",
@@ -128,6 +129,7 @@ export const netT = copyLookup({
     "grants.rule.project": "For one project",
     "grants.rule.global": "For every session",
     "grants.everyTool": "A rule for every tool; revoked, other tools ask again too",
+    "grants.closedByDeny": "A deny rule closes this host; it cannot be reached now",
     "grants.endsWithCell": "Ends when that Cell finishes; nothing to revoke",
     "grants.revoke": "Revoke",
     "grants.revoking": "Revoking…",
@@ -174,6 +176,8 @@ export type GrantRow = {
   effect: string;
   /** R3-NET-2: a rule's tool; "*" for a rule written for every tool. */
   tool: string;
+  /** R3-NET-8: a saved deny rule closes this host; the grant opens nothing. */
+  closedByDeny: boolean;
   revoke: { method: string; path: string } | null;
 };
 
@@ -203,6 +207,7 @@ function readGrants(raw: unknown): GrantRow[] | null {
         ruleScope: asString(item.rule_scope),
         effect: asString(item.effect),
         tool: asString(item.tool),
+        closedByDeny: item.closed_by_deny === true,
         revoke: method && path.startsWith("/") && !path.startsWith("//") ? { method, path } : null,
       };
     });
@@ -685,6 +690,11 @@ export function NetworkGrants({
                       <span class="net-grant-host">{row.host}</span>
                       {rule ? <span class="ds">{rule}</span> : null}
                       {row.tool === "*" ? <span class="ds">{netT("grants.everyTool")}</span> : null}
+                      {row.closedByDeny ? (
+                        <span class="ds" data-grant-closed="">
+                          {netT("grants.closedByDeny")}
+                        </span>
+                      ) : null}
                       {row.revoke ? (
                         <button
                           type="button"

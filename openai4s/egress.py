@@ -708,7 +708,8 @@ def _denied_by_rule(host: str, root: str, project: str | None) -> bool:
     """Whether a saved deny rule for ``request_network_access`` matches ``host``.
 
     Read for the session rooted at ``root`` (the global rules alone for a
-    caller that names none). An unreadable rule cannot be shown not to deny.
+    caller that names none, a project's and the global ones for a project
+    named without a session). An unreadable rule cannot be shown not to deny.
     """
 
     store = settings_store()
@@ -717,13 +718,30 @@ def _denied_by_rule(host: str, root: str, project: str | None) -> bool:
     try:
         decision = store.resolve_permission(
             root_frame_id=root or None,
-            project_id=(project or "default") if root else None,
+            project_id=(project or "default") if root else (project or None),
             tool=_NETWORK_TOOL,
             pattern_input=host,
         )
     except Exception:  # noqa: BLE001 - fail closed, as `_approved_by_rule` does
         return True
     return decision == "deny"
+
+
+def closed_by_deny(host: str, *, root_frame_id: str = "", project_id: str = "") -> bool:
+    """Whether a saved deny rule closes ``host`` where a listed grant applies.
+
+    R3-NET-8, for the list on Settings -> Network: a deny wins over a grant
+    (R3-NET-1) and over an allow rule naming the host, so a row listed as a
+    grant can name a host every request to is refused. Read as the matcher
+    reads it: for a session, its conversation, project and global rules; for
+    a project, its own and the global ones; for neither, the global rules.
+    """
+
+    root = str(root_frame_id or "")
+    if root:
+        root, project = _session_of(root)
+        return _denied_by_rule(host, root, project)
+    return _denied_by_rule(host, "", str(project_id or "") or None)
 
 
 def _grant_answers(host: str, root: str, project: str | None) -> bool:

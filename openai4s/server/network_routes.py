@@ -110,6 +110,11 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
     A rule row names its ``tool``: ``request_network_access``, or ``*`` for
     a rule written for every tool, which answers this tool's card too and
     is always ``auto_approve`` (R3-NET-2).
+
+    ``closed_by_deny: true`` (R3-NET-8) on a ``grant`` row whose host a saved
+    deny rule closes wherever the row applies: a deny wins over a grant
+    (R3-NET-1) and over an allow rule, so without it the list said a host
+    is reachable when every request to it is refused. Absent otherwise.
     """
 
     grants: list[dict[str, Any]] = []
@@ -139,6 +144,8 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
         }
         if visible:
             entry["root_frame_id"] = str(root)
+        if egress.closed_by_deny(host, root_frame_id=str(root or "")):
+            entry["closed_by_deny"] = True
         grants.append(entry)
     try:
         rules = store.get_permission_rules_for_tool("request_network_access")
@@ -172,6 +179,12 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
             entry["root_frame_id"] = scope_id
         elif rule_scope == "project":
             entry["project_id"] = scope_id
+        if names_host and egress.closed_by_deny(
+            pattern,
+            root_frame_id=scope_id if rule_scope == "conversation" else "",
+            project_id=scope_id if rule_scope == "project" else "",
+        ):
+            entry["closed_by_deny"] = True
         grants.append(entry)
     from openai4s.security import egress_proxy
 
