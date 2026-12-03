@@ -210,6 +210,7 @@ def test_an_approval_given_once_is_listed_while_its_cell_runs(daemon, monkeypatc
             "root_frame_id": "frame-cell",
             "cell_id": "cell-1",
             "scope": "once",
+            "effect": "grant",  # R2-16: every row says what it does
             "source": "approval card (a Cell's egress request)",
             "revoke": None,
         }

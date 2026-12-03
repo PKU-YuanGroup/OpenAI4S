@@ -83,6 +83,36 @@ const RULE = {
   revoke: { method: "DELETE", path: "/permissions/perm_a" },
 };
 
+// R2-16: glob rules, as the server lists them (`effect: "auto_approve"`).
+const EVERY_REQUEST = {
+  host: "*",
+  scope: "saved_rule",
+  rule_scope: "global",
+  source: "permission rule",
+  effect: "auto_approve",
+  rule_id: "perm_b",
+  revoke: { method: "DELETE", path: "/permissions/perm_b" },
+};
+const ONE_SESSION_GLOB = {
+  host: "*.example.org",
+  scope: "session",
+  rule_scope: "conversation",
+  source: "permission rule",
+  effect: "auto_approve",
+  rule_id: "perm_c",
+  root_frame_id: "f-5fa557b6acb4",
+  revoke: { method: "DELETE", path: "/permissions/perm_c" },
+};
+const NAMED_FOR_ALL = {
+  host: "data.example.net",
+  scope: "saved_rule",
+  rule_scope: "global",
+  source: "permission rule",
+  effect: "grant",
+  rule_id: "perm_d",
+  revoke: { method: "DELETE", path: "/permissions/perm_d" },
+};
+
 function render(grants: unknown): Node[] {
   hookCursor = 0;
   const state = readNetworkSettings({ egress: EGRESS, grants })!;
@@ -121,5 +151,39 @@ describe("R2-14: a session's approval is not listed as a saved rule", () => {
 
   it("says nothing of the group when no session was approved", () => {
     expect(group(render([RULE]), "session_grant")).toBeUndefined();
+  });
+});
+
+describe("R2-16: a glob rule is not listed as a host that is allowed", () => {
+  it("lists it under what it does, with the scope of each rule", () => {
+    const tree = render([RULE, NAMED_FOR_ALL, EVERY_REQUEST, ONE_SESSION_GLOB]);
+    const auto = group(tree, "auto_approve");
+    expect(text(auto)).toContain("Rules that approve a network request without asking");
+    const rows = walk(auto!.props?.children).filter((node) => node.props?.["data-grant-host"]);
+    expect(rows.map((node) => text(node).replace(/\s+/g, " ").trim())).toEqual([
+      "* For every session Revoke",
+      "*.example.org For one session Revoke",
+    ]);
+    // Neither is among the hosts in effect.
+    expect(text(group(tree, "saved_rule"))).not.toContain("*");
+    expect(text(group(tree, "session"))).not.toContain("*");
+    expect(text(group(tree, "saved_rule"))).toContain("data.example.net");
+  });
+
+  it("leaves the rows of the host groups as they read before", () => {
+    const tree = render([RULE, NAMED_FOR_ALL]);
+    const one = (name: string) =>
+      walk(group(tree, name)!.props?.children)
+        .filter((node) => node.props?.["data-grant-host"])
+        .map((node) => text(node).replace(/\s+/g, " ").trim());
+    expect(one("session")).toEqual(["api.example.net Revoke"]);
+    expect(one("saved_rule")).toEqual(["data.example.net For every session Revoke"]);
+    expect(group(tree, "auto_approve")).toBeUndefined();
+  });
+
+  it("a row from a daemon that says no effect is a host, as before", () => {
+    const tree = render([{ ...EVERY_REQUEST, effect: undefined, host: "old.example" }]);
+    expect(group(tree, "auto_approve")).toBeUndefined();
+    expect(text(group(tree, "saved_rule"))).toContain("old.example");
   });
 });

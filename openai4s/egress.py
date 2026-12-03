@@ -583,6 +583,18 @@ def _named_by_rule(store: Any, root: str, project: str | None) -> frozenset[str]
     return frozenset(named)
 
 
+def rule_names_host(pattern: str) -> bool:
+    """Whether a saved rule's pattern is a host rather than a glob (R2-16).
+
+    A rule that names a host is a grant of it (:func:`_approved_by_rule`). A
+    glob opens no host by itself: it answers a request without a card, and
+    what that request puts in effect is a grant bound to the asking session.
+    """
+
+    named = str(pattern or "")
+    return bool(named) and not any(ch in named for ch in "*?[")
+
+
 def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
     """Whether a saved allow rule for ``request_network_access`` names ``host``.
 
@@ -735,6 +747,23 @@ def revoke_domain(domain: str) -> bool:
         for key in [key for key in _GRANT_ORIGINS if key[1] == d]:
             del _GRANT_ORIGINS[key]
     return present
+
+
+def forget_session(root_frame_id: str) -> None:
+    """Drop the grants bound to a session that was deleted (R2-17).
+
+    Nothing could use them any more -- a grant answers only its own root --
+    but Settings -> Network went on listing each as "approved for one
+    session" until the daemon stopped.
+    """
+
+    root = str(root_frame_id or "")
+    if not root:
+        return
+    with _LOCK:
+        _SESSION_GRANTS.pop(root, None)
+        for key in [key for key in _GRANT_ORIGINS if key[0] == root]:
+            del _GRANT_ORIGINS[key]
 
 
 def grant_records() -> list[dict[str, Any]]:

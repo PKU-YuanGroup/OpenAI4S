@@ -60,6 +60,8 @@ export const netT = copyLookup({
     "grants.scope.session": "为一个会话保存的规则",
     "grants.scope.saved_rule": "为项目或所有会话保存的规则",
     "grants.scope.once": "仅此一次，用于正在运行的单元",
+    "grants.scope.auto_approve": "不经询问就批准联网申请的规则（批准的主机只对提出申请的会话放行）",
+    "grants.rule.conversation": "用于一个会话",
     "grants.rule.project": "用于一个项目",
     "grants.rule.global": "用于所有会话",
     "grants.endsWithCell": "这个单元结束时失效，无需撤销",
@@ -119,6 +121,9 @@ export const netT = copyLookup({
     "grants.scope.session": "Saved rules for one session",
     "grants.scope.saved_rule": "Saved rules for a project or every session",
     "grants.scope.once": "Allowed once, for a running Cell",
+    "grants.scope.auto_approve":
+      "Rules that approve a network request without asking (the host is then allowed for the session that asked)",
+    "grants.rule.conversation": "For one session",
     "grants.rule.project": "For one project",
     "grants.rule.global": "For every session",
     "grants.endsWithCell": "Ends when that Cell finishes; nothing to revoke",
@@ -163,6 +168,8 @@ export type GrantRow = {
   host: string;
   scope: string;
   ruleScope: string;
+  /** R2-16: "auto_approve" for a glob rule, which opens no host by itself. */
+  effect: string;
   revoke: { method: string; path: string } | null;
 };
 
@@ -190,6 +197,7 @@ function readGrants(raw: unknown): GrantRow[] | null {
         host: String(item.host),
         scope: asString(item.scope),
         ruleScope: asString(item.rule_scope),
+        effect: asString(item.effect),
         revoke: method && path.startsWith("/") && !path.startsWith("//") ? { method, path } : null,
       };
     });
@@ -570,7 +578,7 @@ export function CategoryToggle({
   );
 }
 
-const GRANT_SCOPES = ["process", "session_grant", "session", "saved_rule", "once"];
+const GRANT_SCOPES = ["process", "session_grant", "session", "saved_rule", "once", "auto_approve"];
 
 /**
  * R2-14: the group a row is listed under. The server's scope "session" is two
@@ -578,8 +586,13 @@ const GRANT_SCOPES = ["process", "session_grant", "session", "saved_rule", "once
  * scope), and an approval given to one session with no rule saved, which
  * lasts until the server stops. The second was listed under "Saved rules for
  * one session", although nothing was saved and a restart ends it.
+ *
+ * R2-16: a saved rule whose pattern is a glob (`*`, `*.example.org`) opens no
+ * host by itself since R2-13; it answers a request without a card. Listed
+ * among the hosts it read "* is allowed", so it has a group of its own.
  */
 function grantGroup(row: GrantRow): string {
+  if (row.effect === "auto_approve") return "auto_approve";
   return row.scope === "session" && !row.ruleScope ? "session_grant" : row.scope;
 }
 
@@ -660,7 +673,8 @@ export function NetworkGrants({
               <div class="net-grant-scope">{grantScopeLabel(scope)}</div>
               <ul class="net-grant-list">
                 {rows.map((row) => {
-                  const rule = grantRuleLabel(row.ruleScope);
+                  // The "session" group's heading already says whose rule it is.
+                  const rule = scope === "session" ? "" : grantRuleLabel(row.ruleScope);
                   return (
                     <li class="net-grant" data-grant-host={row.host} key={row.key}>
                       <span class="net-grant-host">{row.host}</span>

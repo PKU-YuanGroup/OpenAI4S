@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
+from openai4s import egress
 from openai4s.host.data import kernel_artifact_input_dir
 from openai4s.server.artifacts import SNAPSHOT_SIDECAR_SUFFIXES
 from openai4s.storage.snapshots import WorkspaceCAS
@@ -83,6 +84,7 @@ class SessionDeletionService:
         result = self.store.delete_frame(root_frame_id)
         cleanup = self._cleanup(result)
         self._drop_resume_window(root_frame_id)
+        egress.forget_session(root_frame_id)
         return {"ok": True, **cleanup}
 
     def delete_project(
@@ -118,6 +120,7 @@ class SessionDeletionService:
         dynamic = self.dynamic_scopes.delete_project_scope(project_id)
         for root_frame_id in deleted_roots:
             self._drop_resume_window(root_frame_id)
+            egress.forget_session(root_frame_id)
         return {
             "ok": True,
             **cleanup,

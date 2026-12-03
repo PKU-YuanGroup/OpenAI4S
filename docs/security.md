@@ -498,7 +498,11 @@ when the rule is removed. Only a rule that names the host is read this way
 still answers the request card without asking, as it always did, and what that
 request puts in effect is a grant bound to the asking session; read live it
 would open every host it matches to the session's kernel with no request made.
-Each approval is one row with one revoke. A grant and
+Each row of the list says which it is in `effect` (R2-16): `grant` for a host
+that is reachable, `auto_approve` for such a wildcard rule, whose `host` field
+holds its pattern, and the Network page lists those apart from the hosts.
+Each approval is one row with one revoke, and a grant bound to a session goes
+with the session when it is deleted (R2-17). A grant and
 a saved rule are kept under the host as a client dials it: lower case, without
 a trailing dot or port, and an international name in its ASCII (IDNA) form, so
 `Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one

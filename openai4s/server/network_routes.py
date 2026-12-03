@@ -88,6 +88,12 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
     running Cell's egress card, which ends with that Cell. In team mode a
     member sees the grants of sessions and projects they may read, and a
     process-wide grant's host without its session.
+
+    ``effect`` (R2-16) says what a row does. ``grant``: its host is reachable.
+    ``auto_approve``: a saved rule whose pattern is a glob (``*``,
+    ``*.example.org``), which since R2-13 opens no host by itself -- it
+    answers a request without a card, and ``host`` holds its pattern. Listed
+    as a host in effect it read "every host is allowed", which is not so.
     """
 
     grants: list[dict[str, Any]] = []
@@ -103,6 +109,7 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
             "host": host,
             "scope": "session" if record.get("scope") == "session" else "process",
             "source": str(record.get("source") or "request_network_access"),
+            "effect": "grant",
             "granted_at": record.get("granted_at"),
             "revoke": {"method": "DELETE", "path": _GRANTS_PREFIX + host},
         }
@@ -120,11 +127,13 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
             continue
         if not _visible(store, identity, rule_scope, scope_id):
             continue
+        pattern = str(rule.get("pattern") or "")
         entry = {
-            "host": str(rule.get("pattern") or ""),
+            "host": pattern,
             "scope": _RULE_SCOPES[rule_scope],
             "rule_scope": rule_scope,
             "source": "permission rule",
+            "effect": "grant" if egress.rule_names_host(pattern) else "auto_approve",
             "rule_id": str(rule.get("rule_id") or ""),
             "revoke": {"method": "DELETE", "path": f"/permissions/{rule['rule_id']}"},
         }
@@ -142,6 +151,7 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
             {
                 **approval,
                 "scope": "once",
+                "effect": "grant",
                 "source": "approval card (a Cell's egress request)",
                 "revoke": None,
             }
