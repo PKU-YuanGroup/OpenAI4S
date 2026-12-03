@@ -888,6 +888,138 @@ def test_the_next_section_tells_an_api_client_what_the_code_answers():
     named("question", "finished", "answer", "open", "conversation")
 
 
+def test_the_next_section_names_the_later_changes_as_the_code_does():
+    """The rest of that list -- network grants, artifact ranges, a sub-agent's
+    execution log, how a step or a turn ended, memory, the tools -- and the
+    list of changes no route shows. As above: a route is read from the
+    routable contract, a field from the frozen answer of the route it is said
+    to be on, and every other name from the module that produces it."""
+    import json
+
+    from openai4s import egress
+    from openai4s.server import session_recovery
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+
+    def named(*names: str) -> None:
+        for name in names:
+            for text in (english, chinese):
+                assert f"`{name}`" in text, name
+
+    contract = json.loads(
+        (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
+    )["routes"]
+    for spelled, pattern in {
+        "GET /network/settings": r"/network/settings",
+        "DELETE /network/grants/{host}": r"/network/grants/([^/]+)",
+        "GET /preferences/builtin-allowlist": r"/preferences/builtin-allowlist",
+        "GET /artifacts/{id}": r"/artifacts/([^/]+)",
+        "GET /artifacts/versions/{version_id}": r"/artifacts/versions/([^/]+)",
+        "GET /frames/{fid}/artifacts": r"/frames/([^/]+)/artifacts",
+        "GET /projects/{pid}/artifact-index": r"/projects/([^/]+)/artifact-index",
+        "GET /frames/{fid}/execution-log": r"/frames/([^/]+)/execution-log",
+        "GET /frames/{fid}/plan": r"/frames/([^/]+)/plan",
+        "GET /memory/auto": r"/memory/auto",
+        "GET /memory/search": r"/memory/search",
+    }.items():
+        assert pattern in contract, pattern
+        named(spelled)
+
+    for route, path, fields in (
+        (
+            "GET /network/settings [ok]",
+            ("grants", "[]"),
+            ("host", "scope", "source", "effect", "revoke", "root_frame_id"),
+        ),
+        ("GET /frames/([^/]+)/artifacts [ok]", ("[]",), ("version_created_at",)),
+        ("GET /projects/([^/]+)/artifact-index [ok]", (), ("total",)),
+        (
+            "GET /frames/([^/]+)/execution-log [ok]",
+            ("entries", "[]"),
+            ("output_artifacts", "files_written", "files_read"),
+        ),
+        ("GET /memory/auto [ok]", (), ("refused_today",)),
+    ):
+        answered = _frozen_properties(route, *path)
+        for field in fields:
+            assert field in answered, (route, field)
+        named(*fields)
+    # A session row's reason is named with its one value, further down.
+    for route, path in (
+        ("GET /frames [ok]", ("frames", "[]")),
+        ("GET /frames/([^/]+)(?:/.*)? [ok]", ()),
+    ):
+        assert "status_reason" in _frozen_properties(route, *path), route
+
+    package = ROOT / "openai4s"
+    server = package / "server"
+    for name, module in {
+        # What a grant row says, and the two closed vocabularies in it.
+        "session": server / "network_routes.py",
+        "process": server / "network_routes.py",
+        "saved_rule": server / "network_routes.py",
+        "once": server / "network_routes.py",
+        "grant": server / "network_routes.py",
+        "auto_approve": server / "network_routes.py",
+        "granted": server / "gateway.py",
+        # Partial reads of an artifact's bytes.
+        "range_not_satisfiable": server / "gateway.py",
+        "Content-Range": server / "gateway.py",
+        "ETag": server / "gateway.py",
+        "If-None-Match": server / "gateway.py",
+        "HEAD": server / "gateway.py",
+        "vector_twin_omitted": server / "gateway.py",
+        # How a sub-agent, a step and a turn ended.
+        "background_stopped": package / "agent" / "delegation.py",
+        "agent_decides": package / "host" / "questions.py",
+        "asked_by_app": server / "attention.py",
+        "question_request": package / "questions.py",
+        "more_results": package / "host_dispatch.py",
+        "unmarked_steps": server / "plans.py",
+        "plan_ready": server / "plans.py",
+        # Memory.
+        "replaces": package / "storage" / "memories.py",
+        "replaced": package / "storage" / "memories.py",
+        "memory_proposed": server / "memory_capture.py",
+        # Tools.
+        "verify_dois": package / "tools" / "literature.py",
+        "references": package / "tools" / "literature.py",
+        "dois": package / "tools" / "literature.py",
+        "verified_by": package / "host" / "literature.py",
+        "registry": package / "host" / "literature.py",
+        "datacite_error": package / "host" / "literature.py",
+        "load_skill": package / "tools" / "skills.py",
+        "helpers": package / "host" / "skills.py",
+        "year_from": package / "tools" / "science.py",
+        "year_to": package / "tools" / "science.py",
+        # What no route shows.
+        "request_network_access": package / "egress.py",
+        "api.datacite.org": package / "tools" / "literature.py",
+        "datacite.org": package / "egress.py",
+        "REQUESTS_CA_BUNDLE": package / "tls_trust.py",
+        "CURL_CA_BUNDLE": package / "tls_trust.py",
+        "SSL_CERT_FILE": package / "tls_trust.py",
+        "SSL_CERT_DIR": package / "tls_trust.py",
+        "main_table": server / "completions.py",
+    }.items():
+        assert name in _string_literals(module), (name, module.name)
+        named(name)
+
+    # The two reasons a step is stored with, as their own modules spell them.
+    assert session_recovery.RESTART_REASON == "daemon_restart"
+    assert "turn_stopped" in _string_literals(package / "host" / "questions.py")
+    for text in (english, chinese):
+        assert '`reason: "daemon_restart"`' in text
+        assert '`reason: "turn_stopped"`' in text
+        assert '`status_reason: "daemon_restart"`' in text
+    # A rule is a grant only when its pattern names a host (R2-13, R2-16).
+    assert egress.rule_names_host("example.org")
+    assert not egress.rule_names_host("*.example.org")
+    assert egress.DEFAULT_EGRESS_MODE == "ask"
+    named("ask")
+
+
 # -- what each platform can actually download ----------------------------------
 
 WORKFLOWS = ROOT / ".github" / "workflows"
