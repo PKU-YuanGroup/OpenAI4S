@@ -4941,7 +4941,12 @@ class BackgroundCaptureLifetime:
         except Exception as error:  # noqa: BLE001 — the job's outcome stands
             record_diagnostic(error, surface="artifacts:record:background")
         finally:
-            return self._lease.__exit__(*exc_info)
+            # R6-LEAD-1: released here, answered below. `return` in this
+            # block discarded a KeyboardInterrupt or SystemExit that arrived
+            # while the cell was written, and from 3.14 it is a SyntaxWarning
+            # (PEP 765) that `-W error` turns into a daemon that cannot start.
+            released = self._lease.__exit__(*exc_info)
+        return released
 
 
 #: The Notebook runtime segment a background cell is shown under. It ran in a
