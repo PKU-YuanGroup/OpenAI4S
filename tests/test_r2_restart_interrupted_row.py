@@ -110,3 +110,25 @@ def test_an_interrupted_turns_files_belong_to_the_next_answer(tmp_path):
     for row in rows:
         row["metadata"] = None
     assert unfinished_turns_since(rows) is None
+
+
+def test_both_frame_routes_answer_it(tmp_path):
+    """Through the routed handler: the list a sidebar reads and the single
+    frame a page reads are the two answers a client gets the row from."""
+
+    from tests.test_attention_view import _Client
+
+    store = get_store(_cfg(tmp_path).db_path)
+    fid = _turn_left_running(store)
+    client = _Client(tmp_path)  # a daemon starting on that data dir
+    try:
+        status, frame = client.get(f"/frames/{fid}")
+        assert status == 200, frame
+        assert (frame["status"], frame["status_reason"]) == ("failed", "daemon_restart")
+
+        status, listed = client.get("/frames?limit=50")
+        assert status == 200, listed
+        row = next(row for row in listed["frames"] if row["id"] == fid)
+        assert (row["status"], row["status_reason"]) == ("failed", "daemon_restart")
+    finally:
+        client.close()
