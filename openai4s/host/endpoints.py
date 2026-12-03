@@ -78,11 +78,14 @@ def _is_own_managed_endpoint(url: str, own_port: int | None) -> bool:
         return False
     try:
         parts = urllib_parse.urlsplit(url)
+        # R9-PORT-2: read here, where a port that is no port is caught. Read
+        # below, it raised out of `probe_ready` for a loopback URL.
+        port = parts.port
     except ValueError:
         return False
     if parts.hostname not in ("127.0.0.1", "::1", "localhost"):
         return False
-    return parts.port == int(own_port)
+    return port == int(own_port)
 
 
 def _probe_opener(pin: tuple | None = None):
