@@ -31,7 +31,7 @@ import re
 import stat
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Sequence, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -310,6 +310,36 @@ def _tokenize(*texts: str) -> set[str]:
     return toks
 
 
+#: R6-LEAD-7: a Skill's keywords, by the document they were read from.
+_KEYWORD_CACHE: dict[tuple[str, str], frozenset[str]] = {}
+#: Entries kept. A catalogue is hundreds of documents; past this the cache
+#: is emptied and filled again by the next discovery.
+_KEYWORD_CACHE_LIMIT = 4096
+
+
+def _keywords(digest: str, name: str, description: str, body: str) -> frozenset[str]:
+    """What discovery indexes a Skill under, worked out once per document.
+
+    R6-LEAD-7: ``discover`` runs before every ``load_skill``, search and
+    read, and it tokenized the whole body of every Skill each time, to build
+    a set that had not changed since the last run. Over the bundled
+    catalogue that was most of the run.
+
+    ``digest`` is the SHA-256 of the document the description and ``body``
+    were read from, so it stands for both. The name is in the key beside it:
+    a document that declares none goes by its directory's. The set is
+    frozen: every loader that discovers the document is handed the same one.
+    """
+
+    key = (digest, name)
+    cached = _KEYWORD_CACHE.get(key)
+    if cached is None:
+        if len(_KEYWORD_CACHE) >= _KEYWORD_CACHE_LIMIT:
+            _KEYWORD_CACHE.clear()
+        cached = _KEYWORD_CACHE[key] = frozenset(_tokenize(name, description, body))
+    return cached
+
+
 def _summary_tokens(name: str, description: str) -> frozenset[str]:
     """The tokens that earn a Skill the name/description boost.
 
@@ -460,7 +490,7 @@ class Skill:
     # origin remains lifecycle/display metadata and is intentionally unable to
     # make a bundled directory writable.
     source: str = "bundled"
-    keywords: set[str] = field(default_factory=set)
+    keywords: Set[str] = field(default_factory=set)
     #: What this Skill needs before it can actually run — `requirements: [gpu]`
     #: in the frontmatter. Fourteen bundled Skills have declared this since they
     #: were written and nothing read it, so a GPU-only Skill looked identical
@@ -1668,7 +1698,7 @@ class SkillLoader:
                     description=description,
                     origin=origin,
                     source=source,
-                    keywords=_tokenize(name, description, body),
+                    keywords=_keywords(document_sha256, name, description, body),
                     requirements=_requirements(meta.get("requirements")),
                     version=version,
                     document_sha256=document_sha256,
