@@ -9,6 +9,7 @@ F-19 Customize domain logic. Tab state machine, timer lease (unmount clears ever
 | File | Responsibility |
 | --- | --- |
 | [`actions.ts`](actions.ts) | `openCust` / `custTab` / `closeCust`. `custTab` bumps generation so the pane remounts; `refreshCustTab` has the tab on screen re-read in place after a write and leaves a tab the user has left alone. |
+| [`actions.focus.r2.test.ts`](actions.focus.r2.test.ts) | R2-23: the tab Settings is opened on carries the modal's first-focus mark (`data-autofocus`), so a link that opens Network leaves keyboard focus on Network, not on General. |
 | [`load.ts`](load.ts) | Bounded first load per tab generation: `beginCustomizeLoad` / `markCustomizeLoaded` / `markCustomizeFailed` / `markCustomizeTimedOut`, `CUST_LOAD_TIMEOUT_MS` (30 s, as app.js). |
 | [`load.test.ts`](load.test.ts) | A `custTab()` starts a pending load; marks settle it once; the deadline only fires for the generation still pending. |
 | [`dismiss.ts`](dismiss.ts) | How Customize closes. `customizeOpen` is the one owner: while `#cust` is the modal on top chrome's trap leaves Escape to Customize (nested editor first, then the modal), and any other path that hides `#cust` is followed by `closeCust()`. A backdrop closes only for a press that did not begin inside the dialog. |

@@ -9,6 +9,7 @@ F-19 Customize 领域逻辑。Tab 状态机、定时器租约（unmount 清掉�
 | 文件 | 职责 |
 | --- | --- |
 | [`actions.ts`](actions.ts) | `openCust` / `custTab` / `closeCust`。`custTab` 递增 generation 让面板重新挂载；`refreshCustTab` 在写入后让仍在显示的 tab 原地重读，用户已离开的 tab 不受影响。 |
+| [`actions.focus.r2.test.ts`](actions.focus.r2.test.ts) | R2-23：设置打开时所在的 tab 带有模态框的首次聚焦标记（`data-autofocus`），从“联网设置”链接打开时键盘焦点落在“网络”而不是“通用”。 |
 | [`load.ts`](load.ts) | 每个 tab generation 的有界首次加载：`beginCustomizeLoad` / `markCustomizeLoaded` / `markCustomizeFailed` / `markCustomizeTimedOut`，`CUST_LOAD_TIMEOUT_MS`（30 秒，与 app.js 一致）。 |
 | [`load.test.ts`](load.test.ts) | `custTab()` 开始一次待定加载；标记只结算一次；超时只对仍在等待的 generation 生效。 |
 | [`dismiss.ts`](dismiss.ts) | Customize 如何关闭。打开状态只归 `customizeOpen` 一个来源：`#cust` 在最上层时，chrome 的焦点陷阱把 Esc 让给 Customize（先关嵌套编辑器，再关模态）；其他途径给 `#cust` 加上 `.hidden` 时，随后调用 `closeCust()`。只有按下不在对话框内开始的点击，遮罩才会关闭它。 |
