@@ -329,6 +329,27 @@ class InstallRuleRefused(ValueError):
     code = "install_rule_refused"
 
 
+#: Read on the page after a rule's decision is changed there, and after a
+#: rule is added with a text that is a rule already: both name the rule.
+RULE_TEXT_HELD = (
+    "Not changed: a rule with this text is there already ({was}). Changed to "
+    "{to}, it would be stored as {stored!r}, and another rule ({held}) already "
+    "holds that text. Change or delete that rule, or delete this one."
+)
+RULE_WOULD_NOT_COME_BACK = (
+    "Not changed: a rule with this text is there already ({was}). Changed to "
+    "{to}, it would be stored as {stored!r}, which is another rule, and "
+    "changing it back would not give the rule there is now. To replace the "
+    "rule, delete it and add the one you want."
+)
+
+
+class RuleChangeRefused(ValueError):
+    """A network rule's decision that cannot be changed in the rule itself."""
+
+    code = "rule_change_refused"
+
+
 def installs_packages(tool: str, target: str = "") -> bool:
     """True when a call (or a rule's pattern) installs packages.
 
@@ -482,10 +503,23 @@ class PermissionRuleRepository:
         decision by sending its text back: the row holding exactly that
         text, under another decision, is the rule being changed. It is
         stored as a rule typed with that text and the new decision would
-        be, in the same row; where another row holds that key already, the
-        two become one. Looked up by the new key alone, a deny kept as
-        ``[A-C]y.example`` and changed to an allow was not found, a second
-        row was written, and the deny went on denying.
+        be, in the same row. Looked up by the new key alone, a deny kept as
+        ``Example.ORG`` and changed to an allow was not found, a second row
+        was written, and the deny went on denying.
+
+        R9-LOOK-2: and no other rule is changed for it. Two changes are
+        refused (`RuleChangeRefused`), with nothing written:
+
+        * where another row already holds the key. That row was given the
+          new decision and the changed row removed: a deny nobody had
+          touched became an allow.
+        * where the row would not come back. Stored as an allow stores it,
+          a deny typed with a character class is another rule
+          (``[!A-Z]*.Example.ORG`` closes every host of example.org, and
+          ``[!a-z]*.example.org`` the few that begin with no letter), and
+          changed back it was a deny of that other text. So the text is
+          restored only where the old decision stores the new text as it
+          stores the old one.
         """
         scope_id = scope_id or ""
         pattern = pattern or "*"
@@ -496,45 +530,59 @@ class PermissionRuleRepository:
             # R7-REV-6: a deny or an ask keeps a character class as typed.
             from openai4s.egress import deny_rule_pattern, rule_pattern
 
-            pattern = (
-                rule_pattern(pattern)
-                if decision == "allow"
-                else deny_rule_pattern(pattern)
-            )
+            def stored(text: str, decided: str) -> str:
+                if decided == "allow":
+                    return rule_pattern(text)
+                return deny_rule_pattern(text)
+
+            # R9-LOOK-2: as text. To a TEXT column the number 5 is the text
+            # "5", and to Python it is not: the row holding "5" was both the
+            # rule being changed and the one in its way.
+            sent = str(pattern)
+            pattern = stored(sent, decision)
         if decision == "allow" and installs_packages(tool, pattern):
             raise InstallRuleRefused(INSTALL_RULE_REFUSAL)
         now = self._clock_ms()
         with self._lock:
             row = self._connection.execute(
-                "SELECT rule_id FROM permission_rules WHERE scope=? AND "
-                "scope_id=? AND tool=? AND pattern=?",
+                "SELECT rule_id, decision FROM permission_rules WHERE scope=? "
+                "AND scope_id=? AND tool=? AND pattern=?",
                 (scope, scope_id, tool, pattern),
             ).fetchone()
             changed = None
             if sent != pattern:
                 changed = self._connection.execute(
-                    "SELECT rule_id FROM permission_rules WHERE scope=? AND "
-                    "scope_id=? AND tool=? AND pattern=? AND decision<>?",
+                    "SELECT rule_id, decision FROM permission_rules WHERE "
+                    "scope=? AND scope_id=? AND tool=? AND pattern=? AND "
+                    "decision<>?",
                     (scope, scope_id, tool, sent, decision),
                 ).fetchone()
-            if row:
-                rule_id = row["rule_id"]
-                self._connection.execute(
-                    "UPDATE permission_rules SET decision=?, updated_at=? "
-                    "WHERE rule_id=?",
-                    (decision, now, rule_id),
-                )
-                if changed:
-                    self._connection.execute(
-                        "DELETE FROM permission_rules WHERE rule_id=?",
-                        (changed["rule_id"],),
+            if changed:
+                was = changed["decision"]
+                if row:
+                    raise RuleChangeRefused(
+                        RULE_TEXT_HELD.format(
+                            was=was, to=decision, stored=pattern, held=row["decision"]
+                        )
                     )
-            elif changed:
+                if stored(pattern, was) != stored(sent, was):
+                    raise RuleChangeRefused(
+                        RULE_WOULD_NOT_COME_BACK.format(
+                            was=was, to=decision, stored=pattern
+                        )
+                    )
                 rule_id = changed["rule_id"]
                 self._connection.execute(
                     "UPDATE permission_rules SET pattern=?, decision=?, "
                     "updated_at=? WHERE rule_id=?",
                     (pattern, decision, now, rule_id),
+                )
+            elif row:
+                rule_id = row["rule_id"]
+                self._connection.execute(
+                    "UPDATE permission_rules SET decision=?, updated_at=? "
+                    "WHERE rule_id=?",
+                    (decision, now, rule_id),
                 )
             else:
                 rule_id = f"perm_{uuid.uuid4().hex[:12]}"

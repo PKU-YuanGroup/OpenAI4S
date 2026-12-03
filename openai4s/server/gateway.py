@@ -376,7 +376,7 @@ from openai4s.storage.governance import QuotaExceeded, record_session_llm_usage
 from openai4s.storage.memories import ALL_PROJECTS as MEMORY_ALL_PROJECTS
 from openai4s.storage.memories import GLOBAL_SCOPE as MEMORY_GLOBAL_SCOPE
 from openai4s.storage.memories import MemoryLimitError
-from openai4s.storage.permissions import InstallRuleRefused
+from openai4s.storage.permissions import InstallRuleRefused, RuleChangeRefused
 from openai4s.storage.snapshots import revert_recovery_setting_key
 from openai4s.store import Store, get_store
 from openai4s.tools import control_tool_specs, get_tool
@@ -20717,6 +20717,27 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             if sub == "/permissions" and method == "POST":
                 b = self._body()
+                # R9-LOOK-2: a rule is found by its text, and a number is
+                # not the text a TEXT column reads it as (``5`` found the
+                # row ``"5"``, ``true`` the row ``"1"``, ``0`` was ``*``).
+                for field in (
+                    "scope",
+                    "scope_id",
+                    "frame_id",
+                    "tool",
+                    "pattern",
+                    "decision",
+                ):
+                    if b.get(field) is not None and not isinstance(b[field], str):
+                        raise GatewayError(
+                            400, f"{field} must be a string", "bad_request"
+                        )
+                # Stored as it came, ``Allow`` took the place of a deny, and
+                # the gate, which knows three decisions, asked.
+                if (b.get("decision") or "ask") not in ("allow", "ask", "deny"):
+                    raise GatewayError(
+                        400, "decision must be allow, ask or deny", "bad_request"
+                    )
                 scope = b.get("scope") or "global"
                 scope_id = b.get("scope_id")
                 if scope_id is None and b.get("frame_id"):
@@ -20786,6 +20807,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # 1), so a standing allow for one is refused -- with its
                     # reason, not as a 500.
                     raise GatewayError(400, str(exc), InstallRuleRefused.code) from exc
+                except RuleChangeRefused as exc:
+                    # R9-LOOK-2: nothing was written; the message says what
+                    # stands in the way, and the page shows it.
+                    raise GatewayError(409, str(exc), RuleChangeRefused.code) from exc
                 self._json({"ok": True, "rule_id": rid})
                 return
             if sub == "/permissions/reset" and method == "POST":

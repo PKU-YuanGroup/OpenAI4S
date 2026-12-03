@@ -123,9 +123,13 @@ def test_such_a_deny_is_kept_as_typed_and_an_allow_is_stored_as_before(
     _config, store, _handler = daemon
 
     for decision in ("deny", "ask"):
-        assert _stored(store, _rule(store, typed, decision)) == kept
+        rule_id = _rule(store, typed, decision)
+        assert _stored(store, rule_id) == kept
         assert egress.deny_rule_pattern(typed) == kept
-    # An allow is never wider than what was typed (R6-REV-4, R3-NET-6).
+    # An allow is never wider than what was typed (R6-REV-4, R3-NET-6). Typed
+    # where no rule holds the text: beside the ask above it would be a change
+    # to that rule, and one that is refused (R9-LOOK-2).
+    store.delete_permission_rule(rule_id)
     assert _stored(store, _rule(store, typed, "allow")) == egress.rule_pattern(typed)
     assert egress.rule_pattern(typed) != kept
 

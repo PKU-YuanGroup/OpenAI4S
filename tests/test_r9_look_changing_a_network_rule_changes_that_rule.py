@@ -17,12 +17,25 @@ kept as it was typed (``Example.ORG``, ``*.example.org:443``, a URL): in
 1.0.2 the change was made in the row, and here it made another.
 
 Now the row whose text is the text that was sent, under another decision, is
-the rule being changed. It is stored as a rule typed with that text and the
-new decision would be, in the same row, and where another row already holds
-that text the two become one.
+the rule being changed, and no other rule is. It is stored as a rule typed
+with that text and the new decision would be, in the same row.
 
 Found by trying the page on the last commit of the round: five reviews of
 the code had not changed a rule's decision there.
+
+A review of that fix found what it got wrong, and this file holds both. The
+fix made two rows one where another row already held the text the changed
+rule would be stored as: the other row took the new decision, a deny it held
+included, and the row that was changed was removed. And it stored a deny
+typed with a character class as an allow stores it, which is another rule:
+``[!A-Z]*.Example.ORG`` denies every host of example.org, the allow it
+became opened ``1.example.org``, and changed back it denied that host alone.
+Either change is refused now (409 ``rule_change_refused``): nothing is
+written, and the answer says what stands in the way. A change is made in the
+row only where changing it back gives the rule there is today.
+
+The route also takes its fields as text and a decision as one of three: a
+number for a pattern found a row by the text SQLite reads it as.
 
 Offline: nothing here is looked up or dialled.
 """
@@ -34,6 +47,7 @@ import itertools
 import pytest
 
 from openai4s import egress
+from openai4s.server.errors import GatewayError
 from tests import test_r1_net_approval_scope as _scope
 from tests.test_r3_net_rule_spellings import _post_rule
 
@@ -90,6 +104,32 @@ def _change(handler, row: dict, decision: str) -> str:
     )
 
 
+def _refused(handler, **body) -> GatewayError:
+    """``POST /permissions`` answered with an error, and nothing else."""
+
+    replies: list[tuple] = []
+    handler._query = lambda: {}
+    handler._body = lambda: dict(body)
+    handler._json = lambda value, code=200: replies.append((code, value))
+    with pytest.raises(GatewayError) as refused:
+        handler._api("POST", "/permissions")
+    assert replies == []
+    return refused.value
+
+
+def _refused_change(handler, row: dict, decision: str) -> GatewayError:
+    refused = _refused(
+        handler,
+        scope=row["scope"],
+        scope_id=row["scope_id"],
+        tool=row["tool"],
+        pattern=row["pattern"],
+        decision=decision,
+    )
+    assert (refused.code, refused.error_code) == (409, "rule_change_refused")
+    return refused
+
+
 def _decides(store, host: str) -> str:
     return store.resolve_permission(
         root_frame_id=None, project_id=None, tool=TOOL, pattern_input=host
@@ -107,41 +147,75 @@ def _stored_as(text: str, decision: str) -> str:
 # -- a rule this build stored --------------------------------------------------
 
 
-def test_a_deny_kept_with_its_capitals_becomes_the_allow_it_was_changed_to(daemon):
+def test_a_deny_stored_as_it_was_typed_is_changed_where_it_is(daemon):
+    """A text every decision stores alike: the row was always found."""
+
     _config, store, handler = daemon
     rule_id = _post_rule(
-        handler,
-        scope="global",
-        tool=TOOL,
-        pattern="[A-C]y.blocked.example",
-        decision="deny",
+        handler, scope="global", tool=TOOL, pattern="*.Example.ORG", decision="deny"
     )
     (row,) = _rows(store)
-    assert row["pattern"] == "[A-C]y.blocked.example"
-    assert _decides(store, "ay.blocked.example") == "deny"
+    assert row["pattern"] == "*.example.org"
 
-    changed = _change(handler, row, "allow")
+    assert _change(handler, row, "allow") == rule_id
+    assert _texts(store) == {("*.example.org", "allow")}
+    assert _decides(store, "a.example.org") == "allow"
 
-    assert changed == rule_id
-    assert _texts(store) == {("[a-c]y.blocked.example", "allow")}
-    assert _decides(store, "ay.blocked.example") == "allow"
-
-    # And back, by the text the page shows after it reads the rules again.
     (row,) = _rows(store)
-    back = _change(handler, row, "deny")
+    assert _change(handler, row, "deny") == rule_id
+    assert _texts(store) == {("*.example.org", "deny")}
+    assert _decides(store, "a.example.org") == "deny"
 
-    assert back == rule_id
-    assert _texts(store) == {("[a-c]y.blocked.example", "deny")}
-    assert _decides(store, "ay.blocked.example") == "deny"
+
+#: A deny as it is typed, hosts it denies, and a host its allow form opens
+#: or one it denies no longer. The allow form is another rule each time.
+CLASSES = [
+    ("[A-C]y.blocked.example", ["ay.blocked.example"], "[a-c]y.blocked.example"),
+    (
+        "[!A-Z]*.Example.ORG",
+        ["x.example.org", "a.example.org", "b1.example.org"],
+        "[!a-z]*.example.org",
+    ),
+    ("[a:b]*.example.org", ["a.example.org", "b1.example.org"], "[[]a:b]*.example.org"),
+    ("[!:]*", ["example.org", "evil.test"], "[[]!:]*"),
+    ("[::1]*", ["1.example"], "[[]::1]*"),
+]
+
+
+@pytest.mark.parametrize("typed, denied, as_an_allow", CLASSES, ids=ascii)
+def test_a_deny_an_allow_stores_another_way_is_not_changed_in_place(
+    daemon, typed, denied, as_an_allow
+):
+    """Changed and changed back, such a deny denied less than it had.
+
+    The page shows Deny before and after; what was stored between the two
+    was the allow's text, and a deny of that text is another rule.
+    """
+
+    _config, store, handler = daemon
+    _post_rule(handler, scope="global", tool=TOOL, pattern="*", decision="ask")
+    _post_rule(handler, scope="global", tool=TOOL, pattern=typed, decision="deny")
+    before = _rows(store)
+    (row,) = [r for r in before if r["pattern"] != "*"]
+    assert egress.rule_pattern(row["pattern"]) == as_an_allow != row["pattern"]
+    assert [_decides(store, host) for host in denied] == ["deny"] * len(denied)
+
+    refused = _refused_change(handler, row, "allow")
+
+    assert as_an_allow in refused.message
+    assert "(deny)" in refused.message and "to allow" in refused.message
+    assert _rows(store) == before
+    assert [_decides(store, host) for host in denied] == ["deny"] * len(denied)
 
 
 def test_the_row_keeps_when_it_was_made(daemon):
     _config, store, handler = daemon
-    _kept_as_typed(store, "[A-C]y.blocked.example", "deny")
+    _kept_as_typed(store, "Example.ORG", "deny")
 
     _change(handler, store.get_permission_rule("perm_kept"), "allow")
 
     row = store.get_permission_rule("perm_kept")
+    assert (row["pattern"], row["decision"]) == ("example.org", "allow")
     assert row["created_at"] == 1
     assert row["updated_at"] > 1
 
@@ -166,7 +240,6 @@ KEPT = [
         "xn--bcher-kva.example",
         "xn--bcher-kva.example",
     ),
-    ("[A-C]x.Example.ORG", "deny", "allow", "[a-c]x.example.org", "ax.example.org"),
 ]
 
 
@@ -200,24 +273,64 @@ def test_a_deny_left_behind_no_longer_denies_what_was_allowed(daemon):
     assert _texts(store) == {("*", "ask"), ("example.org", "allow")}
 
 
-# -- two rows that are one rule once it is changed -----------------------------
+# -- another rule already holds the text ---------------------------------------
 
 
 @pytest.mark.parametrize("held", ["ask", "deny", "allow"])
-def test_where_another_row_holds_that_text_the_two_become_one(daemon, held):
+@pytest.mark.parametrize("was, to", [("deny", "allow"), ("ask", "allow")])
+def test_a_change_that_would_take_another_rules_text_is_refused(daemon, held, was, to):
+    """The other rule is not the one that was changed, and stays as it is.
+
+    R9-LOOK-1 gave it the new decision and removed the rule that was
+    changed: with a deny held under ``example.org``, changing the ask kept
+    as ``Example.ORG`` to an allow left one rule, an allow, and the host the
+    deny had closed was open.
+    """
+
     _config, store, handler = daemon
-    _kept_as_typed(store, "Example.ORG", "deny")
+    _kept_as_typed(store, "Example.ORG", was)
     other = _post_rule(
         handler, scope="global", tool=TOOL, pattern="example.org", decision=held
     )
-    assert len(_rows(store)) == 2
+    before = _rows(store)
+    decided = _decides(store, "example.org")
 
-    changed = _change(handler, store.get_permission_rule("perm_kept"), "allow")
+    refused = _refused_change(handler, store.get_permission_rule("perm_kept"), to)
 
-    assert changed == other
-    assert _texts(store) == {("example.org", "allow")}
-    assert store.get_permission_rule("perm_kept") is None
-    assert _decides(store, "example.org") == "allow"
+    assert "'example.org'" in refused.message
+    assert f"already ({was})" in refused.message
+    assert f"another rule ({held})" in refused.message
+    assert _rows(store) == before
+    assert store.get_permission_rule(other)["decision"] == held
+    assert _decides(store, "example.org") == decided
+
+
+def test_a_deny_beside_the_ask_that_is_changed_goes_on_denying(daemon):
+    """Both rules typed on the page, as the review reproduced it."""
+
+    _config, store, handler = daemon
+    _post_rule(
+        handler,
+        scope="global",
+        tool=TOOL,
+        pattern="[A-C]y.blocked.example",
+        decision="ask",
+    )
+    _post_rule(
+        handler,
+        scope="global",
+        tool=TOOL,
+        pattern="[a-c]y.blocked.example",
+        decision="deny",
+    )
+    before = _rows(store)
+    (asked,) = [row for row in before if row["decision"] == "ask"]
+    assert _decides(store, "ay.blocked.example") == "deny"
+
+    _refused_change(handler, asked, "allow")
+
+    assert _rows(store) == before
+    assert _decides(store, "ay.blocked.example") == "deny"
 
 
 # -- what is left as it was ----------------------------------------------------
@@ -266,6 +379,8 @@ ELSEWHERE = {
     "another_tool": {"scope": "project", "scope_id": "p1", "tool": "web_fetch"},
     "another_scope_id": {"scope": "project", "scope_id": "p2", "tool": TOOL},
     "another_scope": {"scope": "conversation", "scope_id": "p1", "tool": TOOL},
+    # A change made in a project is not one to the rule every project reads.
+    "the_global_scope": {"scope": "global", "scope_id": "", "tool": TOOL},
 }
 
 
@@ -387,54 +502,226 @@ TYPED = [
 ]
 
 
-def test_a_stored_rule_changed_to_another_decision_is_one_row(daemon):
+#: Hosts those texts name or come near, asked about before and after.
+HOSTS = [
+    "example.org",
+    "a.example.org",
+    "x.example.org",
+    "ax.example.org",
+    "b1.example.org",
+    "1.example.org",
+    "0x.example.org",
+    "_x.example.org",
+    "zx.example.org",
+    "api-1.example.org",
+    "exemple.org",
+    "example.de",
+    "evil.test",
+    "1.example",
+    "xn--bcher-kva.example",
+    "shop.xn--bcher-kva.example",
+    "strasse.de",
+    "xn--strae-oqa.de",
+    "xn--f9aa.example",
+    "192.0.2.7",
+    "2001:db8::1",
+    "::1",
+]
+
+
+def _answers(store) -> list[str]:
+    return [_decides(store, host) for host in HOSTS]
+
+
+def _set(store, pattern: str, decision: str) -> str | None:
+    """The rule's id, or ``None`` where the change is refused."""
+
+    try:
+        return store.set_permission_rule(
+            scope="global", tool=TOOL, pattern=pattern, decision=decision
+        )
+    except ValueError:
+        return None
+
+
+def test_a_stored_rule_is_changed_where_it_is_or_not_at_all(daemon):
+    """And changed back, it is the rule it was: the same text, the same answers."""
+
     _config, store, _handler = daemon
-    moved = kept = 0
+    changed = refused = 0
     for typed, (was, to) in itertools.product(
-        TYPED, itertools.permutations(DECISIONS, 2)
+        TYPED + [text for text, _denied, _allow in CLASSES],
+        itertools.permutations(DECISIONS, 2),
     ):
+        case = ascii((typed, was, to))
         rule_id = store.set_permission_rule(
             scope="global", tool=TOOL, pattern=typed, decision=was
         )
         (row,) = _rows(store)
-        sent = row["pattern"]
+        sent, answers = row["pattern"], _answers(store)
 
-        again = store.set_permission_rule(
-            scope="global", tool=TOOL, pattern=sent, decision=to
-        )
+        again = _set(store, sent, to)
 
-        case = ascii((typed, was, to))
-        assert again == rule_id, case
-        assert _texts(store) == {(_stored_as(sent, to), to)}, case
-        if _stored_as(sent, to) == sent:
-            kept += 1
+        if again is None:
+            # Nothing is written, and only where the text is stored another
+            # way under the new decision and would not come back from it.
+            assert _rows(store) == [row], case
+            assert _stored_as(sent, to) != sent, case
+            assert _stored_as(_stored_as(sent, to), was) != sent, case
+            refused += 1
         else:
-            moved += 1
+            assert again == rule_id, case
+            assert _texts(store) == {(_stored_as(sent, to), to)}, case
+            (now,) = _rows(store)
+            assert _set(store, now["pattern"], was) == rule_id, case
+            assert _texts(store) == {(sent, was)}, case
+            assert _answers(store) == answers, case
+            changed += 1
         store.delete_permission_rule(rule_id)
         assert _rows(store) == []
 
-    # Both halves are tried: a text the new decision stores as it is, where
-    # the row was always found, and one it stores another way.
-    assert kept > 150 and moved >= 4, (kept, moved)
+    # Both are tried. A refusal is a deny or an ask typed with a class that
+    # is made an allow; every other change is made.
+    assert changed > 150 and refused >= 8, (changed, refused)
 
 
-def test_a_kept_row_changed_to_another_decision_is_one_row(daemon):
+def test_a_kept_row_is_changed_where_it_is_or_not_at_all(daemon):
+    """A row a released build kept as typed, changed here for the first time.
+
+    Changed back, a deny or an ask answers as it did before either change:
+    it is never narrower for having been an allow in between.
+    """
+
     _config, store, _handler = daemon
-    moved = 0
+    moved = refused = back_again = 0
     for typed, (was, to) in itertools.product(
-        TYPED, itertools.permutations(DECISIONS, 2)
+        TYPED + [text for text, _denied, _allow in CLASSES],
+        itertools.permutations(DECISIONS, 2),
     ):
-        _kept_as_typed(store, typed, was)
-
-        again = store.set_permission_rule(
-            scope="global", tool=TOOL, pattern=typed, decision=to
-        )
-
         case = ascii((typed, was, to))
-        assert again == "perm_kept", case
-        assert _texts(store) == {(_stored_as(typed, to), to)}, case
-        moved += _stored_as(typed, to) != typed
+        _kept_as_typed(store, typed, was)
+        (row,) = _rows(store)
+        answers = _answers(store)
+
+        again = _set(store, typed, to)
+
+        if again is None:
+            assert _rows(store) == [row], case
+            assert _stored_as(typed, to) != typed, case
+            refused += 1
+        else:
+            assert again == "perm_kept", case
+            assert _texts(store) == {(_stored_as(typed, to), to)}, case
+            moved += _stored_as(typed, to) != typed
+            (now,) = _rows(store)
+            if _set(store, now["pattern"], was) is None:
+                assert _rows(store) == [now], case
+            else:
+                assert _texts(store) == {(_stored_as(typed, was), was)}, case
+                if was != "allow":
+                    assert _answers(store) == answers, case
+                back_again += 1
         store.delete_permission_rule("perm_kept")
         assert _rows(store) == []
 
-    assert moved > 100, moved
+    assert moved > 100 and refused >= 8 and back_again > 150, (
+        moved,
+        refused,
+        back_again,
+    )
+
+
+# -- what the route takes for a rule --------------------------------------------
+
+#: Not text. The last three are also what ``or`` takes for nothing: read
+#: that way, a pattern of ``0`` was the pattern ``*``.
+NOT_TEXT = [5, 1.5, True, ["a"], {"a": 1}, 0, False, []]
+
+
+def _every_row(store) -> list[dict]:
+    with store._lock:
+        rows = store._conn.execute(
+            "SELECT * FROM permission_rules ORDER BY rule_id"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@pytest.mark.parametrize(
+    "field", ["pattern", "tool", "decision", "scope", "scope_id", "frame_id"]
+)
+@pytest.mark.parametrize("value", NOT_TEXT, ids=repr)
+def test_a_field_that_is_not_text_is_refused(daemon, field, value):
+    """A number for a pattern found the row SQLite reads it as.
+
+    ``5`` is not ``"5"`` to Python and is to a TEXT column, so the row that
+    held the text was taken both for the rule being changed and for the one
+    in its way: it was changed and then removed. ``true`` found the row
+    ``1``. A list was a 500.
+    """
+
+    _config, store, handler = daemon
+    for pattern in ("5", "1", "1.5", "0"):
+        _post_rule(handler, scope="global", tool=TOOL, pattern=pattern, decision="deny")
+    before = _every_row(store)
+    body = {"scope": "global", "tool": TOOL, "pattern": "5", "decision": "allow"}
+    body[field] = value
+
+    refused = _refused(handler, **body)
+
+    assert (refused.code, refused.error_code) == (400, "bad_request")
+    assert field in refused.message
+    assert _every_row(store) == before
+
+
+@pytest.mark.parametrize(
+    "decision", ["Allow", "ALLOW", "permit", "allow ", "yes", "deny,allow"]
+)
+def test_a_decision_that_is_none_of_the_three_is_refused(daemon, decision):
+    """``Allow`` was stored as it came, and a rule so decided denies nothing."""
+
+    _config, store, handler = daemon
+    _kept_as_typed(store, "Example.ORG", "deny")
+    before = _every_row(store)
+
+    refused = _refused(
+        handler, scope="global", tool=TOOL, pattern="Example.ORG", decision=decision
+    )
+
+    assert (refused.code, refused.error_code) == (400, "bad_request")
+    assert "decision" in refused.message
+    assert _every_row(store) == before
+    assert _decides(store, "example.org") == "deny"
+
+
+def test_a_rule_sent_without_a_decision_asks_as_before(daemon):
+    _config, store, handler = daemon
+
+    rule_id = _post_rule(handler, scope="global", tool=TOOL, pattern="example.org")
+
+    row = store.get_permission_rule(rule_id)
+    assert (row["pattern"], row["decision"]) == ("example.org", "ask")
+
+
+def test_a_number_handed_to_the_store_is_read_as_its_text(daemon):
+    """What the route refuses, another caller may still hand over."""
+
+    _config, store, _handler = daemon
+    five = store.set_permission_rule(
+        scope="global", tool=TOOL, pattern="5", decision="deny"
+    )
+    one = store.set_permission_rule(
+        scope="global", tool=TOOL, pattern="1", decision="deny"
+    )
+
+    assert (
+        store.set_permission_rule(
+            scope="global", tool=TOOL, pattern=5, decision="allow"
+        )
+        == five
+    )
+    other = store.set_permission_rule(
+        scope="global", tool=TOOL, pattern=True, decision="allow"
+    )
+
+    assert other not in (five, one)
+    assert _texts(store) == {("5", "allow"), ("1", "deny"), ("true", "allow")}

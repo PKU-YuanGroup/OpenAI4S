@@ -604,9 +604,20 @@ What changes with no route to show it:
   stores the rule again as it would be typed with that decision. 1.0.2
   kept a rule's text as typed and changed the decision beside it. A rule
   kept from before the upgrade as `Example.ORG` and changed from a deny
-  to an allow is now `example.org`, in the same rule, and a deny for
-  `[A-C]x.example` is `[a-c]x.example` once it is an allow. Where a rule
-  for that text is there already, the two become one.
+  to an allow is now `example.org`, in the same rule. No other rule is
+  changed for it, and two changes are refused with a message that says
+  why, leaving every rule as it was. One is where another rule already
+  holds the text the changed rule would be stored as: change or delete
+  that rule, or delete this one. The other is a deny or an ask typed
+  with a character class that an allow stores another way: `[A-C]x.example`
+  as an allow is `[a-c]x.example`, and `[!A-Z]*.Example.ORG`, which
+  closes every host of example.org, is `[!a-z]*.example.org`, which
+  opens the few that begin with no letter. Changed back, such a rule
+  would be a deny of the allow's text and close less than it did, so it
+  is not changed in place: delete it and add the rule you want.
+  `POST /permissions` answers these with 409 `rule_change_refused`, and
+  with 400 a field that is not a string or a `decision` other than
+  `allow`, `ask` or `deny`.
 - A URL whose host is an international name is requested under the
   name's ASCII form, the one the network rules read and the approval card
   shows: `https://例子.example/` is requested as
