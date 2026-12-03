@@ -986,6 +986,24 @@ class FrameRepository:
             ).fetchone()
         return row["n"] or 0
 
+    def newest_message_head(self, root_frame_id: str) -> dict | None:
+        """The role and metadata of a session's newest message, or None.
+
+        R3-RUN-1: ``list_messages(limit=1, newest_first=True)`` sorts every
+        message row of the session (content included) to find this one; no
+        index orders a session's messages by ``seq`` alone. The session list
+        asks it of every failed row, so it finds the rowid through the covering
+        ``(root_frame_id, branch_id, seq)`` index and reads that one row.
+        """
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT role,metadata FROM messages WHERE rowid=("
+                "SELECT rowid FROM messages WHERE root_frame_id=? "
+                "ORDER BY seq DESC LIMIT 1)",
+                (root_frame_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
     def has_message_history(self) -> bool:
         """Whether any session on this install has ever held a message."""
         with self._lock:

@@ -77,13 +77,14 @@ def test_a_finished_session_and_a_sub_frame_are_not_read(tmp_path, monkeypatch):
     done = store.new_frame(kind="turn", project_id="default", status="done")
     child = store.new_frame(parent_id=done, kind="delegate", status="failed")
     read: list[str] = []
-    original = store.list_messages
+    # R3-RUN-1: the mark is read through `newest_message_head`.
+    original = store.newest_message_head
 
     def spy(root_frame_id, **kwargs):
         read.append(root_frame_id)
         return original(root_frame_id, **kwargs)
 
-    monkeypatch.setattr(store, "list_messages", spy)
+    monkeypatch.setattr(store, "newest_message_head", spy)
 
     assert "status_reason" not in _row(store, done)
     assert read == [], "a session that did not fail paid for the read"

@@ -36,6 +36,7 @@ from typing import Any
 
 from openai4s.server import compute_tasks
 from openai4s.server.errors import GatewayError
+from openai4s.server.session_recovery import interruption_reason
 
 #: How many visible root sessions one GET may inspect. Past this the
 #: remainder wait for a later request rather than an unbounded N+1.
@@ -292,6 +293,10 @@ class AttentionService:
             ):
                 continue
             kind, state, severity = _ENDED[str(frame.get("status") or "")]
+            if state == "failed" and interruption_reason(self.store, frame_id):
+                # R3-RUN-3: a turn the daemon's restart ended is `failed` too
+                # (R2-21); nothing failed in it, so it is no high failure.
+                state, severity = "interrupted", "medium"
             items.append(
                 self._card(
                     frame,
