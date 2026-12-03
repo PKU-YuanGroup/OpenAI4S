@@ -152,6 +152,31 @@ def gate(
     return {"license_notice": notice}
 
 
+def read_refusal(store: Any, name: str, skill_root: Path) -> str | None:
+    """Why this Skill's files are not read out under the use intent, or None.
+
+    R6-REV-2: :func:`gate` stood on ``host.load_skill`` alone. ``host.skills.
+    read`` and the ``read_skill_file`` tool returned a refused Skill's
+    SKILL.md whole -- it is their default path -- and each file beside it.
+    A read returns a file's text and has nowhere to carry a notice, so only
+    the refusal applies: a commercial intent with no licence confirmed.
+
+    Under that intent a document that cannot be read keeps the Skill's other
+    files in too: what it declares cannot be known.
+    """
+    if use_intent(store) != "commercial" or name in confirmed_skills(store):
+        return None
+    text, unreadable = document_text(Path(skill_root) / "SKILL.md")
+    if unreadable:
+        return (
+            f"cannot read skill {name!r}: {unreadable}. Its licence terms cannot "
+            "be read and the use intent is commercial, so none of its files "
+            "were read out. Tell the user."
+        )
+    answer = gate(store, name, skill_root, text)
+    return answer.get("error") if answer else None
+
+
 # --- third-party notices ------------------------------------------------------
 
 #: Components vendored into the web UI. Their versions and licence files are

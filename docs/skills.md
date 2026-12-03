@@ -140,10 +140,19 @@ commercial_use_note: The model weights are released for non-commercial research 
 ```
 
 Loading it then always carries a `license_notice`. When Settings → Licensing
-records the intended use as commercial, the Skill is not loaded until someone
-confirms there that they hold a licence allowing that use. No bundled Skill
-declares a restriction today; the field is for Skills you import or write, and
-for bundled ones whose upstream terms call for it.
+records the intended use as commercial, the Skill is not loaded, and none of
+its files is read out through `host.skills.read` or the `read_skill_file`
+tool, until someone confirms there that they hold a licence allowing that
+use. No bundled Skill declares a restriction today; the field is for Skills
+you import or write, and for bundled ones whose upstream terms call for it.
+
+The declaration is read the way the rest of the frontmatter is read: the key
+in any case, the value quoted or not, with a comment after it, or written as
+a block scalar. `restricted` is the one value that restricts; any other value
+(`no` and `non-commercial` included) declares nothing. The gate covers the
+recipe and the files beside it. It does not stop a kernel from importing the
+Skill's `kernel.py`: that import gate is built when the kernel starts and does
+not read the licence.
 
 ### Network manifest
 

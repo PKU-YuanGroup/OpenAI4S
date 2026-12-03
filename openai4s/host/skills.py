@@ -411,7 +411,27 @@ class SkillService:
         # guarding a different object from the one that gets returned.
         if not self._permits(str(spec.get("name") or "")):
             raise KeyError(f"no such skill: {spec.get('name')!r}")
+        # R6-REV-2: the licence gate stood on `load` alone, and this method's
+        # default path is the recipe `load` had just refused.
+        refusal = self._licence_read_refusal(spec["name"])
+        if refusal:
+            raise PermissionError(refusal)
         return self.loader.read(spec["name"], spec.get("path", "SKILL.md"))
+
+    def _licence_read_refusal(self, name: Any) -> str | None:
+        from openai4s import licensing
+        from openai4s.store import get_store
+
+        # The lookup `loader.read` makes: the Skill judged is the one read.
+        skill = self.loader.get(name)
+        root = getattr(skill, "root", None)
+        if root is None:
+            return None
+        try:
+            store = get_store(self.cfg.db_path)
+        except Exception:  # noqa: BLE001 - no store: no recorded intent either
+            return None
+        return licensing.read_refusal(store, str(skill.name), root)
 
     def edit(self, spec: dict) -> dict:
         name = spec["name"]
