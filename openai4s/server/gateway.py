@@ -16530,7 +16530,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             }.items():
                 self.send_header(k, _sanitize_header_value(v))
             self.end_headers()
-            if body:
+            # R1-ART-24: a HEAD gets the headers, Content-Length included,
+            # and never the bytes.
+            if body and getattr(self, "command", None) != "HEAD":
                 self.wfile.write(body)
 
         def _is_authenticated(self) -> bool:
@@ -17230,6 +17232,24 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
 
         def do_DELETE(self):
             self._route("DELETE")
+
+        def do_HEAD(self):
+            # R1-ART-24: HEAD for the Artifact byte routes (the ones that
+            # answer through `_send_ranged`), so `curl -I` and range-resuming
+            # tools learn the size, ETag and Accept-Ranges first. It is the
+            # GET itself -- every guard, in GET's order -- with the body
+            # writers holding back the bytes (`self.command` is "HEAD").
+            # Every other path answers as before: the stdlib's 501.
+            path = urlparse(self.path).path
+            if _base_path:
+                path, _ = base_path.strip(path, _base_path)
+            if re.fullmatch(
+                rf"(?:{re.escape(_API_ROOT)}/artifacts|/preview)/(?:versions/)?[^/]+",
+                path,
+            ):
+                self._route("GET")
+                return
+            self.send_error(501, f"Unsupported method ({self.command!r})")
 
         @staticmethod
         def _split_host_header(raw: str):
@@ -17963,6 +17983,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 for key, value in extra.items():
                     self.send_header(key, _sanitize_header_value(value))
                 self.end_headers()
+                if getattr(self, "command", None) == "HEAD":
+                    return  # R1-ART-24: the headers GET sends, not the bytes
                 remaining = size
                 try:
                     # Bounded by the promised length: a file that grew while

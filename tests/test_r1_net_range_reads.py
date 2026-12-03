@@ -18,9 +18,9 @@ real sockets:
 * a HEAD (a size without the bytes) gives a caller who may not read
   nothing either.
 
-Found nothing to fix at d4039923. One gap, reported rather than changed
-here (the byte routes are the ART lane's): the gateway has no HEAD, so
-every caller gets the stdlib's 501 and no HEAD carries ``Accept-Ranges``.
+Found nothing to fix at d4039923. One gap, reported to the ART lane: the
+gateway had no HEAD, so every caller got the stdlib's 501; R1-ART-24 added
+it for these routes (tests/test_r1_art_head_reads.py).
 A guard regression is caught: with `_team_guard_served_artifact`'s
 visibility check removed, another member's ``Range`` on the version route
 gets 206.
@@ -217,17 +217,18 @@ def test_a_ranged_read_of_a_share_needs_a_live_share_and_a_captured_artifact(
 def test_a_head_tells_a_caller_who_may_not_read_nothing(world):
     """HEAD states a size without the bytes, so it is a read too.
 
-    At d4039923 the gateway has no HEAD at all: every caller, the owner
-    included, gets the stdlib's 501, so no HEAD carries ``Accept-Ranges``
-    (reported to the ART lane). What is asserted is the half that must hold
-    whatever HEAD later becomes: a caller who may not read the resource
-    gets no success, no size and no body.
+    At d4039923 the gateway had no HEAD at all (every caller got the
+    stdlib's 501); R1-ART-24 runs a HEAD on these routes as the GET, with
+    no body. Whatever HEAD is, a caller who may not read the resource gets
+    no success, no size and no body: its HEAD says what its GET's refusal
+    says, Content-Length included. The owner's HEAD states the range.
     """
 
     single, team = world["single"], world["team"]
     for route in world["routes"]:
         for port, credential in (
             (team.port, {"cookie": world["cookies"]["bob"]}),
+            (team.port, {"cookie": world["cookies"]["gwen"]}),
             (team.port, {}),
             (single.port, {}),
             (single.port, {"token": "not-the-token"}),
@@ -239,3 +240,19 @@ def test_a_head_tells_a_caller_who_may_not_read_nothing(world):
             assert body == b""
             assert "content-range" not in headers
             assert "accept-ranges" not in headers
+            refused = _send(
+                port, "GET", route, extra={"Range": "bytes=1-2"}, **credential
+            )
+            assert status == refused[0], (route, credential)
+            assert headers["content-length"] == str(len(refused[2]))
+        for port, credential in (
+            (team.port, {"cookie": world["cookies"]["alice"]}),
+            (single.port, {"token": single.token}),
+        ):
+            status, headers, body = _send(
+                port, "HEAD", route, extra={"Range": "bytes=1-2"}, **credential
+            )
+            assert (status, body) == (206, b""), (route, credential)
+            assert headers["content-range"] == "bytes 1-2/30"
+            assert headers["content-length"] == "2"
+            assert headers["accept-ranges"] == "bytes"

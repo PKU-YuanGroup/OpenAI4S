@@ -47,6 +47,7 @@ from openai4s.security.fsprobe import (
 from openai4s.server.errors import record_diagnostic
 from openai4s.storage.artifacts import (
     LEGACY_PYTHON_KERNEL_MODES,
+    PAGE_PREVIEW_SUFFIX,
     ArtifactDeliveryReferenceError,
     page_preview_path,
 )
@@ -925,7 +926,12 @@ def _md_fence(body: str) -> str:
 
 
 def _write_confined_text(workspace: Path, relative: Path, content: str) -> Path:
-    """Write under ``workspace`` without following a final-component symlink."""
+    """Write under ``workspace`` without following a symlink.
+
+    R1-ART-25: the text goes to a new file in the held folder, renamed over
+    the name, so a name a Cell made a hard link to another file is replaced
+    rather than truncated and written through.
+    """
     root = workspace.expanduser().resolve()
     directory = root / relative.parent
     directory.mkdir(parents=True, exist_ok=True)
@@ -937,29 +943,12 @@ def _write_confined_text(workspace: Path, relative: Path, content: str) -> Path:
     if target.is_symlink():
         raise OSError("artifact target must not be a symlink")
     target.resolve(strict=False).relative_to(root)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    directory_descriptor: int | None = None
-    try:
-        if os.open in os.supports_dir_fd:
-            directory_flags = (
-                os.O_RDONLY
-                | getattr(os, "O_DIRECTORY", 0)
-                | getattr(os, "O_NOFOLLOW", 0)
-            )
-            directory_descriptor = os.open(resolved_directory, directory_flags)
-            descriptor = os.open(
-                relative.name,
-                flags,
-                0o600,
-                dir_fd=directory_descriptor,
-            )
-        else:  # pragma: no cover - native Windows kernels are unsupported
-            descriptor = os.open(target, flags, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(content)
-    finally:
-        if directory_descriptor is not None:
-            os.close(directory_descriptor)
+    write_file_nofollow(
+        root,
+        (*resolved_directory.relative_to(root).parts, relative.name),
+        content.encode("utf-8"),
+        mode=0o600,
+    )
     if target.is_symlink() or not target.resolve(strict=True).is_relative_to(root):
         raise OSError("artifact target escaped its workspace")
     return target
@@ -3688,6 +3677,7 @@ class ArtifactManager:
             trusted_roots.append(self.workspace_for(root_frame_id))
         else:
             trusted_roots.append(self.data_dir / "uploads")
+        versions_root = self.versions_dir().resolve()
         for path in stale_paths:
             try:
                 candidate = Path(os.path.abspath(Path(path).expanduser()))
@@ -3711,7 +3701,21 @@ class ArtifactManager:
                 # trusted root without following a link and held, so a
                 # folder swapped for a link after the checks above is
                 # refused rather than followed.
-                unlink_file_nofollow(allowed, resolved.relative_to(allowed).parts)
+                parts = resolved.relative_to(allowed).parts
+                try:
+                    unlink_file_nofollow(allowed, parts)
+                finally:
+                    # R1-ART-23: a snapshot's sidecars go with it, as they do
+                    # when the whole session is deleted; only in snapshot
+                    # storage, where a name with the suffix is never the user's.
+                    if allowed == versions_root:
+                        for suffix in SNAPSHOT_SIDECAR_SUFFIXES:
+                            try:
+                                unlink_file_nofollow(
+                                    allowed, (*parts[:-1], parts[-1] + suffix)
+                                )
+                            except OSError:
+                                pass
             except OSError:
                 pass
         self._notify(
@@ -5209,6 +5213,15 @@ _VECTOR_TWIN_MAX_BYTES = 32 * 1024 * 1024
 #: can say why it has no PDF.
 VECTOR_TWIN_OMITTED_SUFFIX = ".omitted.json"
 VECTOR_TWIN_OMITTED_SIDECAR = ".vector.omitted.json"
+#: R1-ART-23: the files that live beside a version's snapshot
+#: (``<snapshot>`` + suffix) and die with it: the PDF twin, H-90's page
+#: preview and the omission note. Deleting one Artifact and deleting a whole
+#: session both remove exactly these, so a new kind is named here once.
+SNAPSHOT_SIDECAR_SUFFIXES = (
+    VECTOR_TWIN_SUFFIX,
+    PAGE_PREVIEW_SUFFIX,
+    VECTOR_TWIN_OMITTED_SIDECAR,
+)
 _VECTOR_TWIN_NOTE_MAX_BYTES = 1024
 _VECTOR_TWIN_OMISSION_REASONS = frozenset({"marks", "points"})
 
