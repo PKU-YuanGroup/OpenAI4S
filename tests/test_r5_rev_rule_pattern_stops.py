@@ -219,6 +219,38 @@ def test_a_deny_typed_as_a_url_with_a_query_closes_the_host(daemon):
     assert _reach(frame_a, HOST) == (False, False)
 
 
+# ------------------------------------------------- a rule for every tool ----
+@pytest.mark.parametrize(
+    "typed", ["Blocked.Example", "https://blocked.example/x", "blocked.example:443"]
+)
+def test_a_rule_written_for_every_tool_is_kept_as_typed(daemon, typed):
+    # Its pattern may be a file path or a command, so it is not read as a
+    # host (docs/security.md says so): typed otherwise than a client dials
+    # the host, it answers no network request, and is no row of the list.
+    config, store, handler = daemon
+    a, _b, _frame_a, _frame_b = _sessions(config, store)
+
+    rule_id = _post_rule(
+        handler, scope="global", tool="*", pattern=typed, decision="allow"
+    )
+
+    assert store.get_permission_rule(rule_id)["pattern"] == typed
+    result = a("request_network_access", [{"domain": HOST}])
+    assert result.get("ok") is not True, result
+    assert typed not in [grant["host"] for grant in _rows(handler)]
+
+
+def test_a_rule_written_for_every_tool_answers_in_the_dialled_spelling(daemon):
+    # The control: the same rule, typed as the host is dialled, does answer.
+    config, store, handler = daemon
+    a, _b, _frame_a, _frame_b = _sessions(config, store)
+
+    _post_rule(handler, scope="global", tool="*", pattern=HOST, decision="allow")
+
+    result = a("request_network_access", [{"domain": HOST}])
+    assert result.get("ok") is True, result
+
+
 # ------------------------------------------------------- full-width wildcards ----
 @pytest.mark.parametrize(
     ("typed", "ascii_form"),

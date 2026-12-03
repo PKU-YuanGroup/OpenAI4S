@@ -523,9 +523,13 @@ a saved rule are kept under the host as a client dials it: lower case, without
 a trailing dot or port, and an international name in its ASCII (IDNA) form, so
 `Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one
 grant, listed once and revoked by any of those spellings (R1-NET-12). A rule
-typed by hand -- in the card's pattern box or on Settings -> Permissions -- is
-stored the same way (R3-NET-6); as typed, `Example.ORG` or a URL matched no
-request, so an allow listed as a host opened nothing and a deny denied nothing.
+for `request_network_access` typed by hand -- in the card's pattern box or on
+Settings -> Permissions -- is stored the same way (R3-NET-6); as typed,
+`Example.ORG` or a URL matched no request, so an allow listed as a host opened
+nothing and a deny denied nothing. A rule written for every tool (`*`) is kept
+as typed, since its pattern may be a file path or a command: there only the
+dialled spelling of a host (`example.org`) answers a network request, and
+`Example.ORG`, a URL or a name with a port still matches none.
 A rule saved before this keeps its spelling until it is written again. A full
 stop typed by an input method at the end of a name (`。`, `．`, `｡`) is that
 trailing dot (R4-LEAD-1): the IDNA codec reads it as a label separator, and a
