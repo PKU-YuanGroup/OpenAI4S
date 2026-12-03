@@ -94,6 +94,9 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
     ``*.example.org``), which since R2-13 opens no host by itself -- it
     answers a request without a card, and ``host`` holds its pattern. Listed
     as a host in effect it read "every host is allowed", which is not so.
+    A rule row names its ``tool``: ``request_network_access``, or ``*`` for
+    a rule written for every tool, which answers this tool's card too and
+    is always ``auto_approve`` (R3-NET-2).
     """
 
     grants: list[dict[str, Any]] = []
@@ -118,6 +121,8 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
         grants.append(entry)
     try:
         rules = store.get_permission_rules_for_tool("request_network_access")
+        # R3-NET-2: a rule for every tool answers this tool's card as well.
+        rules += store.get_permission_rules_for_tool("*")
     except Exception:  # noqa: BLE001 - an unreadable table lists no rules
         rules = []
     for rule in rules:
@@ -128,12 +133,17 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
         if not _visible(store, identity, rule_scope, scope_id):
             continue
         pattern = str(rule.get("pattern") or "")
+        tool = str(rule.get("tool") or "")
+        names_host = tool == "request_network_access" and egress.rule_names_host(
+            pattern
+        )
         entry = {
             "host": pattern,
             "scope": _RULE_SCOPES[rule_scope],
             "rule_scope": rule_scope,
+            "tool": tool,
             "source": "permission rule",
-            "effect": "grant" if egress.rule_names_host(pattern) else "auto_approve",
+            "effect": "grant" if names_host else "auto_approve",
             "rule_id": str(rule.get("rule_id") or ""),
             "revoke": {"method": "DELETE", "path": f"/permissions/{rule['rule_id']}"},
         }

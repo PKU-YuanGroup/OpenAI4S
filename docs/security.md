@@ -500,7 +500,9 @@ request puts in effect is a grant bound to the asking session; read live it
 would open every host it matches to the session's kernel with no request made.
 Each row of the list says which it is in `effect` (R2-16): `grant` for a host
 that is reachable, `auto_approve` for such a wildcard rule, whose `host` field
-holds its pattern, and the Network page lists those apart from the hosts.
+holds its pattern, and the Network page lists those apart from the hosts. An
+allow rule written for every tool (`*`) answers this tool's card too, and is
+listed the same way with `tool: "*"`; every rule row names its `tool` (R3-NET-2).
 Each approval is one row with one revoke, and a grant bound to a session goes
 with the session when it is deleted (R2-17). A saved deny rule for
 `request_network_access` wins over a grant as it does over a rule (R3-NET-1):
