@@ -172,6 +172,39 @@ def test_a_document_that_cannot_be_read_keeps_the_other_files_in(workspace, odd)
             _release(document)
 
 
+@pytest.mark.parametrize(
+    "odd", ["directory", "not_utf8", pytest.param("fifo", marks=_needs_fifo)]
+)
+def test_a_document_that_cannot_be_read_refuses_nothing_under_a_non_commercial_intent(
+    workspace, odd
+):
+    """Only a commercial intent turns an unreadable document into a refusal.
+
+    The intent recorded as ``non_commercial`` is not "no intent" to the
+    store, and the refusal for an unreadable document says "the use intent
+    is commercial": under this one, every file is read as before.
+    """
+
+    config, store, root = workspace
+    document = root / "SKILL.md"
+    document.unlink()
+    if odd == "directory":
+        document.mkdir()
+    elif odd == "fifo":
+        os.mkfifo(document)
+    else:
+        document.write_bytes(RESTRICTED.encode("utf-8") + b"\xff\xfe")
+    licensing.set_use_intent(store, "non_commercial")
+    skills = SkillService(config)
+    try:
+        for path in ("kernel.py", "references/terms.md"):
+            spec = {"name": "weights-nc", "path": path}
+            assert _within(lambda: skills.read(spec)) == FILES[path]
+    finally:
+        if odd == "fifo":
+            _release(document)
+
+
 def test_the_tool_plane_is_refused_the_recipe_too(workspace):
     """``read_skill_file`` is the same host method, with no cell and no kernel."""
 
