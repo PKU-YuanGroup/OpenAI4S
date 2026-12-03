@@ -901,12 +901,23 @@ def _ascii_spelling(text: str) -> str:
 
 
 def _is_port(text: str) -> bool:
-    """Whether ``text`` is a colon and a port: digits, a star for any, or none."""
+    """Whether ``text`` is a colon and a port: a number, a star for any, or none.
+
+    A number as ``urlsplit`` takes one after a name: ASCII digits (other
+    scripts' are digits to ``str.isdigit`` too) that read as 65535 at most.
+    """
 
     port = text[1:]
-    return text[:1] == ":" and (
-        port in ("", "*") or (port.isascii() and port.isdigit())
-    )
+    if text[:1] != ":":
+        return False
+    if port in ("", "*"):
+        return True
+    if not (port.isascii() and port.isdigit()):
+        return False
+    try:
+        return int(port) <= 65535
+    except ValueError:  # more digits than ``int`` reads
+        return False
 
 
 def _named_host(text: str) -> str:

@@ -504,7 +504,7 @@ class PermissionRuleRepository:
                 "ORDER BY tool<>?, scope, scope_id, updated_at, rowid",
                 (tool,),
             ).fetchall()
-        return [dict(row) for row in rows if perm_match(tool, row["tool"] or "*")]
+        return [dict(row) for row in rows if perm_match(tool, row["tool"])]
 
     def list_for_frame(
         self,

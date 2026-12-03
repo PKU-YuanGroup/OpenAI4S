@@ -49,6 +49,7 @@ Offline: nothing here dials out.
 
 from __future__ import annotations
 
+import fnmatch
 import ipaddress
 import random
 
@@ -97,6 +98,9 @@ UNSEEN_IDS = [
     "arabic-letter-mark",
 ]
 IDEOGRAPHIC_STOP = chr(0x3002)
+#: "443" in Arabic-Indic digits, and a superscript two: digits to ``str.isdigit``.
+ARABIC_INDIC_443 = chr(0x0664) * 2 + chr(0x0663)
+SUPERSCRIPT_TWO = chr(0x00B2)
 
 
 def fullwidth(text: str) -> str:
@@ -247,6 +251,13 @@ REACHED = [
         ("[2001:db8::1:2:3:4:5:6]", "[[]2001:db8::1:2:3:4:5:6]"),
         # A group that holds a colon is read as an address, class or not.
         ("[0-9a-f:]*", "[[]0-9a-f:]*"),
+        # A port is ASCII digits: ``str.isdigit`` takes these for digits too.
+        ("[::1]:" + ARABIC_INDIC_443, "[[]::1]:" + ARABIC_INDIC_443),
+        ("[::1]:" + SUPERSCRIPT_TWO, "[[]::1]:" + SUPERSCRIPT_TWO),
+        # And a number to 65535, as it is after a name.
+        ("[::1]:65536", "[[]::1]:65536"),
+        ("[::1]:99999", "[[]::1]:99999"),
+        pytest.param("[::1]:" + "9" * 5000, "[[]::1]:" + "9" * 5000, id="5000-digits"),
     ],
 )
 def test_a_bracket_that_opens_no_address_is_stored_as_a_literal(typed, stored):
@@ -261,6 +272,14 @@ def test_a_bracket_that_opens_no_address_is_stored_as_a_literal(typed, stored):
 def test_the_bracketed_forms_that_name_an_address_still_do():
     for typed in ("[::1]", "[::1]:8080", "[::1]:*", "[::1]:", "[::1].", "[::1.]"):
         assert egress.rule_pattern(typed) == "::1", typed
+    # A port reads the same after a bracket as after a name.
+    for port in ("0", "65535", "0443"):
+        assert egress.rule_pattern("[::1]:" + port) == "::1", port
+        assert egress.rule_pattern("example.org:" + port) == "example.org", port
+    for port in ("65536", "99999", "9" * 5000, ARABIC_INDIC_443):
+        typed = "example.org:" + port
+        assert egress.rule_pattern(typed) == typed, port[:8]
+        assert egress.rule_matches_nothing(typed) is True, port[:8]
     assert egress.rule_pattern("[::1]" + IDEOGRAPHIC_STOP) == "::1"
     assert egress.rule_pattern("[FE80::1%eth0]:443") == "fe80::1%eth0"
     # And a group with no colon in it is the character class it always was.
@@ -389,6 +408,42 @@ def test_what_is_dropped_is_what_a_screen_shows_nothing_for():
         assert egress.rule_pattern(ADDRESS + unseen) == ADDRESS
 
 
+#: The runs of code points ``egress._UNSEEN`` is written as.
+UNSEEN_RUNS = [
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+]
+
+
+@pytest.mark.parametrize(
+    ("first", "last"), UNSEEN_RUNS, ids=[f"{a:04X}-{b:04X}" for a, b in UNSEEN_RUNS]
+)
+def test_the_table_of_what_is_dropped_ends_where_it_says(first, last):
+    """Each run at both of its ends, and the code points one past them."""
+
+    def typed(code: int) -> str:
+        # Inside the address: at its end a space would be stripped anyway.
+        return ADDRESS[:4] + chr(code) + ADDRESS[4:]
+
+    for code in (first, last):
+        assert egress.rule_pattern(typed(code)) == ADDRESS, hex(code)
+    for code in (first - 1, last + 1):
+        assert egress.rule_pattern(typed(code)) != ADDRESS, hex(code)
+    assert sorted(egress._UNSEEN) == [
+        code for a, b in UNSEEN_RUNS for code in range(a, b + 1)
+    ]
+
+
 @pytest.mark.parametrize(
     "typed", [".://[::1]", "1://example.org", "+://example.org", "-.://example.org"]
 )
@@ -416,7 +471,19 @@ def test_a_url_with_a_scheme_is_still_its_host():
 # ------------------------------------- R6-REV-9: what a glob asks for literally ----
 @pytest.mark.parametrize(
     "pattern",
-    ["data/[0-9]*.csv", "src/[a-z]*/x.py", "[a-z]*.Example.org", "report-[0-9].PDF"],
+    [
+        "data/[0-9]*.csv",
+        "src/[a-z]*/x.py",
+        "[a-z]*.Example.org",
+        "report-[0-9].PDF",
+        # No host holds a "#" or a "?": the one is typed as it is, the other
+        # as the class that makes it no wildcard.
+        "[a-z]*.example.org#top",
+        "*.example.org#top",
+        "[?]*.example.org",
+        "search[?]q=*",
+        "*@[a-z]*.example.org",
+    ],
 )
 def test_a_glob_with_a_class_in_it_is_judged_by_the_rest_of_it(daemon, pattern):
     _config, store, handler = daemon
@@ -452,6 +519,54 @@ def test_the_pieces_a_glob_is_read_in_are_the_matchers():
     # Each escape matches the character it holds, and nothing else.
     assert perm_match("a*b", "a[*]b") and not perm_match("axb", "a[*]b")
     assert perm_match("[", "[[]") and perm_match("]", "[]]")
+    # A "!" first in a class negates it, and a "]" first in one (after the
+    # "!" too) is a member and does not close it.
+    assert egress._glob_tokens("[!]]x[]a]y[!]") == [
+        ("class", "!]"),
+        ("literal", "x"),
+        ("class", "]a"),
+        ("literal", "y"),
+        ("literal", "["),
+        ("literal", "!"),
+        ("literal", "]"),
+    ]
+    assert perm_match("ax", "[!]]x") and not perm_match("]x", "[!]]x")
+    # So this glob asks for no "]" and can match a host.
+    assert egress.rule_matches_nothing("[!]]*.example.org") is False
+
+
+def test_sweep_a_text_spelled_from_a_globs_pieces_matches_the_glob():
+    """``_glob_tokens`` against ``fnmatch`` itself.
+
+    One character for each piece: the literal, any character for a wildcard,
+    one the class takes. Read in the matcher's pieces, that text matches.
+    """
+
+    rng = random.Random(20261207)
+    alphabet = "ab!]-^.x[cz019"
+    checked = classes = 0
+    for _ in range(20000):
+        pattern = "".join(
+            rng.choice("[[[]]]!!*?ab-^.") for _ in range(rng.randint(2, 10))
+        )
+        text = []
+        for kind, value in egress._glob_tokens(pattern):
+            if kind == "literal":
+                text.append(value)
+            elif value == "?":
+                text.append(rng.choice(alphabet))
+            elif kind == "wild":
+                text.append(rng.choice(alphabet) if rng.random() < 0.5 else "")
+            else:
+                classes += 1
+                takes = [ch for ch in alphabet if fnmatch.fnmatchcase(ch, f"[{value}]")]
+                if not takes:
+                    break  # a class that takes nothing (``[b-a]``)
+                text.append(rng.choice(takes))
+        else:
+            checked += 1
+            assert fnmatch.fnmatchcase("".join(text), pattern), (pattern, text)
+    assert checked > 15000 and classes > 3000, (checked, classes)
 
 
 # --------------------------------------- R6-REV-8: an address with a zone ----
@@ -497,6 +612,33 @@ def test_an_address_whose_zone_is_no_interface_is_asked_for_without_it(zone):
     assert stored == asked
     assert egress.rule_matches_nothing(stored) is True
     assert not perm_match("fe80::1", stored) and not perm_match("fe80", stored)
+
+
+def test_a_request_is_read_without_the_space_an_invisible_character_hid():
+    """The IDNA codec drops a soft hyphen or a zero-width space. What stood
+    behind one may be a space, and a host has none at either end."""
+
+    assert egress.domain_of(SHY + " example.org") == "example.org"
+    assert egress.domain_of("example.org " + ZWSP) == "example.org"
+    assert egress.domain_of("example.org. " + ZWSP) == "example.org"
+
+
+def test_a_grant_typed_between_brackets_is_the_grant_of_the_address():
+    """What stands between the brackets is read like the address typed bare:
+    a dot after it is not part of it, nor is a zone no interface has."""
+
+    egress.reset_grants()
+    try:
+        for typed in (
+            "[2001:db8::1.]",
+            "[2001:db8::1" + IDEOGRAPHIC_STOP + "]",
+            "[2001:DB8::1]:443",
+        ):
+            assert egress.grant_domain(typed) == ADDRESS, ascii(typed)
+            assert egress.revoke_domain(ADDRESS) is True
+        assert egress.grant_domain("[fe80::1%a b]") == "fe80::1"
+    finally:
+        egress.reset_grants()
 
 
 @pytest.mark.parametrize("zone", ["", "a/b", "a%b"])
