@@ -659,6 +659,18 @@ no dot at its end; a glob that asks for one of those literally matches none
 row. What stands in a character class of two characters or more is not judged,
 and any other glob is listed as a rule that answers the card; before that every
 glob was listed, whatever it could match.
+A glob typed with a port is stored as the glob, as a name typed with one is
+stored as the name (R8-REV-2). `*.blocked.example:443` and `blocked.example:*`
+were kept whole and asked for a colon after a name, which no request's host
+has: as a deny each denied nothing, and as an allow each was a row of the list
+that opened nothing. The port goes only where text that no address holds
+stands before it (a dot, a hyphen, a letter past `f`). `2001:*`, `fe80*:1`
+and `*:443` may be an address's and are kept as typed; without its port
+`*:443` would be `*`, a rule for every host. A request's host has a colon only
+as an IPv6 address, with nothing but hex digits and colons before the last
+one, so a glob that asks for a colon after anything else -- one saved with its
+port by an earlier build -- matches none and is not a row. As a deny it is
+read both ways by the gate (R7-REV-3) and denies.
 An IPv6
 address is one host, with or without its brackets (R3-NET-5): it was cut at its
 first `:`, so the Host tools read every address in `2001::/16` as the host

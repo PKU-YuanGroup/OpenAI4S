@@ -521,6 +521,17 @@ What changes with no route to show it:
   Settings -> Network until it is saved again. NAT64 (`64:ff9b::/96`) and
   6to4 (`2002::/16`) addresses stay IPv6 destinations: a rule for the
   IPv4 address inside one does not apply to it.
+- A glob typed with a port for a network rule is stored as the glob.
+  `*.blocked.example:443` and `blocked.example:*` were kept as typed and
+  asked for a colon after a name, which no request's host has: as a deny
+  each denied nothing, and as an allow each opened nothing (the same in
+  0.2.0, 0.3.0 and 1.0.2, tried at the rule store). They are now stored
+  as `*.blocked.example` and `blocked.example`, as `example.org:443` is
+  stored as `example.org`. A glob that may be an IPv6 address's
+  (`2001:*`, `fe80*:1`, `*:443`) is kept as typed. A rule saved earlier
+  with its port keeps its text: as a deny it now denies, and as an allow
+  it answers nothing and is left out of Settings -> Network until it is
+  saved again.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

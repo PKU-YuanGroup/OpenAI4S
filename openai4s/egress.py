@@ -932,6 +932,12 @@ def rule_matches_nothing(pattern: str) -> bool:
     when either reading matches none, or when it reads as one host that the
     text as stored does not match (``[::1]``: a class of one character as
     typed, an address as read).
+
+    R8-REV-2: a glob that asks for a colon after anything but hex digits
+    and colons matches none (:func:`_asks_for_a_colon_after_a_name`): a
+    request's host has a colon only as an IPv6 address. That is how a glob
+    saved with its port by an earlier build reads
+    (``*.blocked.example:443``), and it was listed as a rule in effect.
     """
 
     text = str(pattern or "")
@@ -960,6 +966,8 @@ def _matches_nothing_as_written(text: str) -> bool:
     if tokens[0] == ("literal", "[") or any(ch in literal for ch in "/]@#?"):
         return True
     if literal.translate(_IDEOGRAPHIC_STOPS).lower() != literal:
+        return True
+    if _asks_for_a_colon_after_a_name(tokens):
         return True
     return tokens[-1] == ("literal", ".")
 
@@ -1048,6 +1056,11 @@ def rule_pattern(pattern: str) -> str:
     for written as an escape in a URL's host. A fourth, a URL with an input
     method's stop in its scheme and a wildcard in its path, was kept whole
     as a glob.
+
+    R8-REV-2: a glob typed with a port is stored as the glob, as a name
+    typed with one is stored as the name (:func:`_glob_before_its_port`).
+    ``*.blocked.example:443`` and ``blocked.example:*`` were kept whole and
+    asked for a colon after a name, which no request's host has.
     """
 
     typed = str(pattern or "").strip()
@@ -1081,6 +1094,11 @@ def rule_pattern(pattern: str) -> str:
         if host:
             return host
     if not rule_names_host(text):
+        named = _glob_before_its_port(text)
+        if named:
+            # R8-REV-2: the glob, as ``example.org:443`` is the name. What
+            # stood before the port is stored as it would be typed alone.
+            return rule_pattern(named)
         return _glob_pattern(text)
     if "/" in text and "://" not in text:
         return text
@@ -1219,6 +1237,69 @@ def _glob_pattern(text: str) -> str:
     glob = text.lower().translate(_IDEOGRAPHIC_STOPS)
     bare = glob.rstrip(".")
     return bare if bare[-1:].isalnum() else glob
+
+
+#: What a request's host holds before its last colon, when it has a colon at
+#: all. Only an IPv6 address has one (:func:`domain_of` cuts a name at its
+#: first), it is read in its compressed lower-case spelling
+#: (:func:`_one_spelling`), and its zone id comes after every colon.
+_BEFORE_AN_ADDRESS_S_LAST_COLON = frozenset("0123456789abcdef:")
+
+
+def _glob_before_its_port(text: str) -> str:
+    """The glob typed before a port in ``text``, or "" (R8-REV-2).
+
+    ``example.org:443`` typed for a rule is stored as ``example.org``
+    (R3-NET-6): a rule is matched against a host, and a host has no port. A
+    glob typed the same way was kept whole. ``*.blocked.example:443`` and
+    ``blocked.example:*`` then asked for a colon after a name, which no
+    request's host has: as a deny each denied nothing, and as an allow each
+    was listed as a rule in effect and opened nothing.
+
+    What follows the last colon is a port (:func:`_is_port`: so no bracket
+    closes after that colon, and it is no part of a character class), and
+    before it stands text that no address holds there -- a dot, a hyphen, a
+    letter past ``f``. A glob with only hex digits before the colon, or
+    none (``2001:*``, ``fe80*:1``, ``*:443``), may be an address's and is
+    kept as typed: read as a port, ``*:443`` would be stored as ``*``, a
+    rule for every host. So is one with a second colon, a space, or a
+    character no host is written with before it: it matched nothing as
+    typed and is left to say so.
+    """
+
+    glob = text.lower().translate(_IDEOGRAPHIC_STOPS)
+    bare = glob.rstrip(".")
+    if bare[-1:].isalnum():
+        glob = bare
+    name, colon, port = glob.rpartition(":")
+    if not colon or not _is_port(colon + port):
+        return ""
+    literal = [value for kind, value in _glob_tokens(name) if kind == "literal"]
+    if any(ch.isspace() or ch in _NO_HOST_HAS + ":" for ch in literal):
+        return ""
+    if all(ch in _BEFORE_AN_ADDRESS_S_LAST_COLON for ch in literal):
+        return ""
+    return name
+
+
+def _asks_for_a_colon_after_a_name(tokens: list[tuple[str, str]]) -> bool:
+    """Whether a glob's literal text can stand in no host for its colon (R8-REV-2).
+
+    A request's host has a colon only as an IPv6 address, where everything
+    before the last colon is a hex digit or a colon
+    (:data:`_BEFORE_AN_ADDRESS_S_LAST_COLON`). A glob that asks for anything
+    else before a colon -- ``*.blocked.example:443``, a rule saved with its
+    port by an earlier build -- matches none. What stands in a character
+    class of two characters or more is not judged.
+    """
+
+    colons = [i for i, token in enumerate(tokens) if token == ("literal", ":")]
+    if not colons:
+        return False
+    return any(
+        kind == "literal" and value not in _BEFORE_AN_ADDRESS_S_LAST_COLON
+        for kind, value in tokens[: colons[-1]]
+    )
 
 
 def _approved_by_rule(host: str, root: str, project: str | None) -> bool:

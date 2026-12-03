@@ -937,6 +937,9 @@ def test_sweep_every_address_a_request_names_is_one_a_rule_can_name():
         zoned += "%" in host
         if not _a_rule_can_name(host) or not _is_address(host):
             wrong.append((ascii(asked), ascii(host)))
+        if set(host.rpartition(":")[0]) - set("0123456789abcdef:"):
+            # R8-REV-2: what a glob with a colon in it is judged by.
+            wrong.append((ascii(asked), ascii(host)))
 
     assert wrong[:5] == [] and len(wrong) == 0
     # The sweep did name addresses, with a zone id and mapped ones.
@@ -947,7 +950,8 @@ def test_sweep_a_request_names_a_host_the_way_the_list_takes_it_to():
     """What :func:`egress.rule_matches_nothing` judges a glob by, of every
     host a request can name, a rule's or not: lower case, no bracket at its
     start, none of ``/`` ``]`` ``@`` ``#`` ``?``, no input method's stop,
-    no dot at its end."""
+    no dot at its end. And a colon only as an address has one (R8-REV-2):
+    nothing but hex digits and colons before the last."""
 
     rng = random.Random(20261209)
     pieces = (
@@ -957,7 +961,7 @@ def test_sweep_a_request_names_a_host_the_way_the_list_takes_it_to():
         + ["[v1.", "[fe80::1", "%eth0", "%25", "xn--", "//", chr(0xFC), chr(0x4E2D)]
         + [chr(0x130), chr(0xDF), chr(0x3000), chr(0x0660), chr(0x1F), "E", "Z"]
     )
-    named = 0
+    named = with_a_colon = 0
     wrong = []
     for _ in range(40000):
         asked = _draw(rng, pieces, most=7)
@@ -965,17 +969,20 @@ def test_sweep_a_request_names_a_host_the_way_the_list_takes_it_to():
         if not host:
             continue
         named += 1
+        with_a_colon += ":" in host
         if (
             host[0] == "["
             or any(ch in host for ch in "/]@#?")
             or host.lower() != host
             or host.translate(egress._IDEOGRAPHIC_STOPS) != host
             or host[-1] == "."
+            or set(host.rpartition(":")[0]) - set("0123456789abcdef:")
         ):
             wrong.append((ascii(asked), ascii(host)))
 
     assert wrong[:5] == [] and len(wrong) == 0
-    assert named > 15000, named
+    # Measured: 19655 hosts named, 671 of them with a colon.
+    assert named > 15000 and with_a_colon > 450, (named, with_a_colon)
 
 
 def test_sweep_what_stands_between_brackets_is_its_address_or_no_host():
