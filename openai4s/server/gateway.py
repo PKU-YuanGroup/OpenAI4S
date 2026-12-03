@@ -5981,6 +5981,14 @@ class SessionRunner:
     ) -> dict:
         """Run one enabled recovery mutation under an exact FIFO ticket."""
 
+        frame = self.store.get_frame(root_frame_id) or {}
+        if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
+            # R2-19: a sub-agent's frame can be named here; `_state` would 500.
+            raise GatewayError(
+                404,
+                "kernel recovery belongs to a Session, not to one of its sub-frames",
+                "not_a_session_root",
+            )
         quarantine = self.import_quarantine(root_frame_id)
         if quarantine and (action_id != "restart_fresh" or not confirmed):
             raise RecoveryActionError(
