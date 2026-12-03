@@ -204,6 +204,19 @@ def test_a_host_in_ascii_keeps_its_spelling_beside_a_path_that_is_not(folding):
     )
 
 
+def test_nothing_is_rewritten_where_the_rules_read_another_name(monkeypatch):
+    """The name written is the rules' own reading, asked of them. Were they
+    to read a host another way than the codec spells it, the URL is left as
+    typed, not sent under a name they were not asked about."""
+
+    typed = f"http://{LIZI}.example/"
+    assert webtools._ascii_url(typed) == "http://xn--fsqu00a.example/"
+
+    monkeypatch.setattr(egress, "domain_of", lambda _url: "other.example")
+
+    assert webtools._ascii_url(typed) == typed
+
+
 # -- every character that could be read as another -----------------------------
 
 _PLAIN_NAME = re.compile(r"[a-z0-9._-]+")
