@@ -740,8 +740,15 @@ as before and opens the one name it stores, so a client that follows 2008
 asks for the name it dials, and a rule typed in the 2008 ASCII form names
 that host alone. The reading goes by no list of characters, so it covers
 the letters the two fold another way by their case as well: a capital sharp
-s, which is `ss` to the codec and a sharp s to a 2008 client, and the
-Cherokee letters, which the codec writes small and that client in capitals.
+s, which a rule stores as `ss` and a 2008 client dials as a sharp s, and the
+Cherokee letters, which a rule stores small and IDNA 2008 writes in
+capitals: a curl built with libidn2 dials `xn--58dc.example` for the name
+typed in either case, and `requests` and `httpx`, which refuse it typed in
+letters, dial that host when they are given its ASCII form. A rule and the
+name a host's `xn--` labels stand for are both put in lower case before the
+codec spells them (R9-LINUX-2), because what the codec makes of such a
+capital is not the same in every interpreter: Python 3.12.16 leaves alone a
+capital whose small letter is newer than Unicode 3.2, and 3.12.14 lowers it.
 It does not cover a character newer than Unicode 3.2 that a current client
 folds to other letters by compatibility, such as a modifier letter or a
 squared one: a deny typed `ᴬb.example` is stored as `xn--b-p8l.example`,

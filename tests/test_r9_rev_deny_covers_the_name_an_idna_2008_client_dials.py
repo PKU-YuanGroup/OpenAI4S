@@ -116,7 +116,7 @@ def test_a_rule_is_stored_as_idna_2003_spells_it(typed, in_2003, in_2008):
         ),
         # A sharp s alone.
         ("xn--zca.example", ("xn--zca.example", "ss.example")),
-        # Two Cherokee capitals, which the 2003 codec spells in small letters.
+        # Two Cherokee capitals, which a rule stores in small letters.
         ("xn--58dc.example", ("xn--58dc.example", "xn--kz9ac.example")),
         # One spelling in both: asked about once.
         ("xn--bcher-kva.example", ("xn--bcher-kva.example",)),
@@ -272,11 +272,16 @@ CHEROKEE_SMALL = chr(0xAB70) + chr(0xAB71)
 CHEROKEE_CAPITALS = chr(0x13A0) + chr(0x13A1)
 
 #: ``(typed, as it is stored, as a 2008 client dials it)``, for a letter the two
-#: fold another way by its case. None is one of the four characters above. The
-#: 2003 codec makes a capital sharp s ``ss`` and a Cherokee capital its small
-#: letter. UTS #46 makes the first a sharp s and a Cherokee small letter its
-#: capital: the last column is what ``idna.encode(name, uts46=True)`` gave
+#: fold another way by its case. None is one of the four characters above. A
+#: rule is put in lower case before the codec spells it, so a capital sharp s
+#: is stored as ``ss`` and a Cherokee capital as its small letter, whatever the
+#: codec makes of the capital itself (R9-LINUX-2: that is not the same in every
+#: interpreter). UTS #46 makes the first a sharp s and a Cherokee small letter
+#: its capital: the last column is what ``idna.encode(name, uts46=True)`` gave
 #: (idna 3.19), and a test below asks that package where it is installed.
+#: curl 8.14.1 built with libidn2 sends its proxy each of them so. requests
+#: 2.34.2 and httpx 0.28.1 do for the capital sharp s, and refuse a Cherokee
+#: name typed in letters: they reach it by its ASCII form, as any client does.
 FOLDED = [
     ("STRA" + chr(0x1E9E) + "E.DE", "strasse.de", "xn--strae-oqa.de"),
     (CHEROKEE_SMALL + ".example", "xn--kz9ac.example", "xn--58dc.example"),
@@ -285,17 +290,26 @@ FOLDED = [
 FOLDED_IDS = ["a_capital_sharp_s", "cherokee_small_letters", "cherokee_capitals"]
 
 
-def test_what_the_two_fold_those_letters_to():
-    """The premise, asked of the codec alone."""
+def test_what_those_letters_are_stored_as():
+    """The premise, asked of a rule.
+
+    Not of the codec: what it makes of a capital that is given to it as it
+    stands differs between interpreters, and
+    ``test_r9_linux_a_host_is_read_the_same_whatever_the_codec_lowers`` tries
+    both kinds.
+    """
 
     assert CHEROKEE_CAPITALS.lower() == CHEROKEE_SMALL
     assert _punycode(CHEROKEE_SMALL) == "xn--kz9ac"
     assert _punycode(CHEROKEE_CAPITALS) == "xn--58dc"
     for name in (CHEROKEE_SMALL, CHEROKEE_CAPITALS):
-        assert (name + ".example").encode("idna").decode("ascii") == "xn--kz9ac.example"
-    assert ("stra" + chr(0x1E9E) + "e.de").encode("idna").decode(
-        "ascii"
-    ) == "strasse.de"
+        assert (name.lower() + ".example").encode("idna").decode("ascii") == (
+            "xn--kz9ac.example"
+        )
+        assert egress.rule_pattern(name + ".example") == "xn--kz9ac.example"
+    street = "stra" + chr(0x1E9E) + "e.de"
+    assert street.lower().encode("idna").decode("ascii") == "strasse.de"
+    assert egress.rule_pattern(street) == "strasse.de"
 
 
 @pytest.mark.parametrize("typed, stored, dialled", FOLDED, ids=FOLDED_IDS)

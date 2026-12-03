@@ -1233,6 +1233,16 @@ def asked_readings(host: str) -> tuple[str, ...]:
     about the name its ``xn--`` labels stand for, as IDNA 2003 spells it.
     An allow is not: it opens the one name it stores.
 
+    R9-LINUX-2: as a rule spells it, that is: in lower case first, then by
+    the codec. The codec lowers a letter itself, but which letters is not
+    the same in every interpreter. Python 3.12.16 follows RFC 3454 to the
+    letter and leaves a capital alone whose small letter is newer than
+    Unicode 3.2 (Cherokee, Georgian, Osage, Adlam, a capital sharp s:
+    several hundred letters); 3.12.14 lowers those by today's tables. A
+    client that sends such a capital sends a name the first reads as
+    itself, and the deny stored for it, in small letters, was not asked
+    about.
+
     The labels are read one by one, and a label that is no name is kept as
     the client wrote it: one that does not decode, one that stands for a
     name in ASCII, which neither standard writes that way (``xn--abc-`` is
@@ -1253,7 +1263,7 @@ def _label_in_idna_2003(label: str) -> str:
         return label
     try:
         name = label[4:].encode("ascii").decode("punycode")
-        spelled = name.encode("idna").decode("ascii")
+        spelled = name.lower().encode("idna").decode("ascii")
     except ValueError:
         # What follows ``xn--`` stands for no name: a UnicodeError, which
         # is one of these.
