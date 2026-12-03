@@ -500,6 +500,11 @@ def _asked_address(text: str) -> str:
     return bare if zoned and _ipv6(text) else ""
 
 
+#: Characters no host a client dials is written with. A request's host
+#: never holds one (:func:`rule_matches_nothing` counts on it).
+_NO_HOST_HAS = "/]@#?["
+
+
 def _norm(host: str) -> str:
     """Lowercase a bare hostname and strip a trailing dot / :port.
 
@@ -507,6 +512,11 @@ def _norm(host: str) -> str:
     a client dials and the kernel egress proxy is asked about, so
     ``bücher.example`` and ``xn--bcher-kva.example`` are one grant. A name
     the codec cannot encode is kept as written (it cannot be dialled either).
+
+    R7-REV-4: so is a name whose ASCII form is no host. The codec folds
+    compatibility forms first, and a full-width bracket is a bracket to it:
+    ``https://［x/`` was checked as the host ``[x``, which a rule the Network
+    page leaves out as matching nothing (``[*``) answered.
     """
     h = (host or "").strip().lower()
     if h.startswith("[") and "]" in h:  # IPv6 literal [::1]:8080
@@ -531,7 +541,9 @@ def _norm(host: str) -> str:
         try:
             # Stripped again: the codec drops a soft hyphen or a zero-width
             # space, and what stood behind one may be a space.
-            h = h.encode("idna").decode("ascii").strip().rstrip(".")
+            spelled = h.encode("idna").decode("ascii").strip().rstrip(".")
+            if not any(ch in spelled for ch in _NO_HOST_HAS):
+                h = spelled
         except UnicodeError:
             if not h.translate(_UNSEEN).replace(".", "").strip():
                 # R6-REV-7: nothing a screen shows and nothing a client can
@@ -539,11 +551,6 @@ def _norm(host: str) -> str:
                 # host a request could name and a rule could be stored as.
                 return ""
     return h
-
-
-#: Characters no host a client dials is written with. A request's host
-#: never holds one (:func:`rule_matches_nothing` counts on it).
-_NO_HOST_HAS = "/]@#?["
 
 
 def _checked_as(host: str) -> str:
