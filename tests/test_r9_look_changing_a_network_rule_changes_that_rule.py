@@ -32,7 +32,11 @@ typed with a character class as an allow stores it, which is another rule:
 became opened ``1.example.org``, and changed back it denied that host alone.
 Either change is refused now (409 ``rule_change_refused``): nothing is
 written, and the answer says what stands in the way. A change is made in the
-row only where changing it back gives the rule there is today.
+row only where the decision the rule has reads the same rule in the new text
+as in the old one, so a deny or an ask is never narrower for having been an
+allow in between. The way back is a change like any other and may be refused:
+an allow an older build kept with a class can be made a deny, and not an
+allow again.
 
 The route also takes its fields as text and a decision as one of three: a
 number for a pattern found a row by the text SQLite reads it as.
@@ -255,6 +259,66 @@ def test_a_row_kept_as_typed_is_changed_where_it_is(
 
     assert changed == "perm_kept"
     assert _texts(store) == {(stored, to)}
+    assert _decides(store, host) == to
+
+
+#: An allow an older build kept as typed, with a class a deny stores another
+#: way than an allow does, and a port or a space no decision keeps: ``(as it
+#: was kept, what a deny typed so is stored as, a host that deny closes, what
+#: an allow typed with the deny's text is stored as)``.
+KEPT_ALLOWS = [
+    (
+        "[!A-Z]*.Example.ORG:443",
+        "[!A-Z]*.Example.ORG",
+        "x.example.org",
+        "[!a-z]*.example.org",
+    ),
+    (
+        "[A-C]x.Example.ORG:8443",
+        "[A-C]x.Example.ORG",
+        "ax.example.org",
+        "[a-c]x.example.org",
+    ),
+    (
+        "  [A-C]x.example.org  ",
+        "[A-C]x.example.org",
+        "bx.example.org",
+        "[a-c]x.example.org",
+    ),
+]
+
+
+@pytest.mark.parametrize("kept, as_a_deny, host, as_an_allow", KEPT_ALLOWS, ids=ascii)
+@pytest.mark.parametrize("to", ["deny", "ask"])
+def test_a_kept_allow_with_a_class_is_tightened_where_it_is(
+    daemon, kept, as_a_deny, host, as_an_allow, to
+):
+    """The old decision is asked, not the new one.
+
+    The two decisions store this text two ways, so a rule that asked only
+    whether they agree would refuse it. What is asked is whether the allow
+    reads the same rule in the new text as in the old, and it does: the row
+    becomes the deny a deny typed with that text is. The way back is another
+    change, judged the same way, and is refused: an allow of that text is
+    another rule.
+    """
+
+    _config, store, handler = daemon
+    _post_rule(handler, scope="global", tool=TOOL, pattern="*", decision="allow")
+    _kept_as_typed(store, kept, "allow")
+    assert _stored_as(kept, to) == as_a_deny != kept
+    assert _stored_as(kept, "allow") == _stored_as(as_a_deny, "allow") == as_an_allow
+
+    changed = _change(handler, store.get_permission_rule("perm_kept"), to)
+
+    assert changed == "perm_kept"
+    assert _texts(store) == {("*", "allow"), (as_a_deny, to)}
+    assert _decides(store, host) == to
+
+    refused = _refused_change(handler, store.get_permission_rule("perm_kept"), "allow")
+
+    assert repr(as_an_allow) in refused.message
+    assert _texts(store) == {("*", "allow"), (as_a_deny, to)}
     assert _decides(store, host) == to
 
 
