@@ -1155,7 +1155,10 @@ def plan_filename(title: str, root_frame_id: str) -> str:
 def _try_json(text: str) -> Any:
     try:
         return json.loads((text or "").strip())
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
+        # RecursionError: a block nested past what `json.loads` follows is
+        # not a plan either, and must not cost the reply its prose plan or a
+        # later block (R5-ROB-3).
         return None
 
 
