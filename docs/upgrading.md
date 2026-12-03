@@ -135,6 +135,105 @@ What an API client sees change:
 - Each row of `GET /environments/status` carries `environment` and `source`:
   the environment a new session's kernel runs in, whose packages the row now
   lists, and where that list was read from.
+- Network approvals are listed and can be taken back.
+  `GET /network/settings` carries `grants`: one row for each approval in
+  effect, with `host`, `scope`, `source`, `effect` and `revoke`, the row's
+  own route. `scope` is `session` for an approval bound to the session that
+  asked (the row names it in `root_frame_id`), `process` for a grant made
+  with no session, `saved_rule` for a project or global rule and `once` for
+  a running Cell's approval. `effect` is `grant` for a host that is
+  reachable, and `auto_approve` for a saved rule whose pattern is a glob:
+  such a rule approves a request without asking and opens no host by
+  itself. `DELETE /network/grants/{host}` takes a grant back from every
+  session (an administrator's route in team mode).
+  `GET /preferences/builtin-allowlist` lists under `granted` only the
+  grants made with no session.
+- Artifact bytes can be read in part, and asked about without a body.
+  `GET /artifacts/{id}` and `GET /artifacts/versions/{version_id}` send
+  `Accept-Ranges: bytes`. A request for one range is answered 206 with
+  `Content-Range`, and one that cannot be satisfied 416
+  `range_not_satisfiable`. A read of an exact version carries `ETag` and
+  answers a matching `If-None-Match` with 304. Those two routes and the two
+  `/preview/` routes answer `HEAD` with the headers a `GET` would send and
+  no body.
+- Artifact rows say more again. `GET /frames/{fid}/artifacts` rows carry
+  `version_created_at`, when the row's current version was saved.
+  `GET /projects/{pid}/artifact-index` carries `total`, the files the
+  filter matches across all pages. A version row carries
+  `vector_twin_omitted` (`reason`, `count`, `limit`) when a figure was too
+  dense for its vector copy to be kept.
+- `GET /frames/{fid}/execution-log` binds a sub-agent's files to Cells. The
+  entry of a Cell that delegated lists the files its sub-agents wrote under
+  `output_artifacts`. The entries of a sub-agent's own frame carry
+  `files_written`, `output_artifacts` and `files_read`, which were empty
+  there.
+- A sub-agent's result carries `background_stopped` when background jobs
+  it had started were still running as it ended: they are stopped with it,
+  and the list names them.
+- Steps say how they ended. A question that the person's Stop ended is
+  stored `cancelled` with `reason: "turn_stopped"`; it was stored as
+  `agent_decides`. A step that a restart cut short is stored `cancelled`
+  with `reason: "daemon_restart"`, and a session that a killed daemon left
+  `processing` reads `failed` after the restart. The `question_request`
+  event and the question card of `GET /attention` carry `asked_by_app` when
+  the app itself is asking.
+- Stored step outputs carry `note` where a reader should know something
+  the rows do not say: a page that was cut, a file that was not read whole,
+  how a DOI check came out. A search step's output starts with `note` and
+  `source` and carries `more_results`. `GET /frames/{fid}/plan` and the
+  `plan_ready` event carry `unmarked_steps` in `plan`.
+- `GET /memory/auto` carries `refused_today`: today's refused memory
+  lines, counted by reason. `GET /memory/pending` rows and the
+  `memory_proposed` event carry `replaces`, and `POST /memory/{id}/confirm`
+  answers `replaced` when the memory kept took another's place.
+  `GET /memory/search` matches any word of the query and ranks what it
+  finds, where every word had to match.
+- Tools. `verify_dois` takes `references` and no longer requires `dois`; a
+  row may carry `verified_by`, `registry` and `datacite_error`, and the
+  result carries `note`. `load_skill` answers `helpers`, one line for each
+  public function of the Skill's sidecar. A PubMed search accepts
+  `year_from` and `year_to`.
+
+What changes with no route to show it:
+
+- A network approval reaches only the session it was given to. Approving
+  `request_network_access` once, or with no rule saved, used to open the
+  host to every session of the daemon until it stopped. It now opens it to
+  the session that asked, and to the sub-agents of that session. An
+  approval saved for the session, the project or always is its rule: it
+  covers what its scope says and goes when the rule is removed. A saved
+  rule whose pattern is a glob keeps approving requests without a card,
+  and no longer opens anything until a request is made.
+- Proxy and certificate variables apply to every request the daemon makes.
+  `ALL_PROXY` is honoured by `web_fetch`, `web_download`, `web_search` and
+  the Host's other guarded requests. A SOCKS proxy in any proxy variable
+  makes those requests fail with a sentence naming the variable, where they
+  used to ignore it and connect directly. `REQUESTS_CA_BUNDLE` and
+  `CURL_CA_BUNDLE` set the trust store for all Host HTTPS, the model client
+  included. A path in one of them, or in `SSL_CERT_FILE` or `SSL_CERT_DIR`,
+  that cannot be read fails every HTTPS request with a sentence naming it;
+  such a path was skipped without a word. Check these variables in the
+  daemon's environment before upgrading a machine behind a proxy.
+- Under the `ask` network mode a redirect to a host outside the lists asks,
+  or is refused when nobody can answer; it was followed.
+- `verify_dois` asks `api.datacite.org` about each DOI that Crossref does
+  not hold, and the Literature category of the network lists gains
+  `datacite.org`.
+- A grant and a saved network rule are kept under the host as a client
+  dials it: lower case, no port, an international name in its ASCII form.
+  A card names such a host in that form.
+- A Python worker whose daemon has died stops itself and the shell
+  commands it started, instead of running on with nothing to read its
+  output. A sub-agent's background jobs stop when the sub-agent ends.
+- A completion is sent back in two more cases, once each: when its inline
+  `main_table` has a row that does not fit its columns, and when it cites a
+  DOI that nothing in the turn checked. The reminder to run the pipeline
+  script once as a whole asks for that run as a background job when the
+  turn itself used one, instead of a Cell that blocks until it ends.
+- A file that a Cell promotes is written with mode 0600 every time. A
+  figure with more than 10,000 scatter marks or mesh cells, or a line of
+  more than 200,000 vertices, is kept without a vector copy; the limit was
+  200,000 plotted points of any kind.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
