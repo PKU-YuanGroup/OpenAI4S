@@ -273,7 +273,11 @@ def _require_one_reading(url: str, host: str) -> None:
     other refuses. Nor is one the client has no host for, or the rules read
     no host in: the egress check asks nothing about a URL it reads no host in.
 
-    Neither message repeats the text before an ``@``: it may be a password.
+    R7-LEAD-6: nor is a host written as numbers that is not an address in
+    dotted form (``16843009``, ``0x7f.1``, ``127.1``). The resolver dials the
+    address the numbers add up to, and the rules were asked about the text.
+
+    No message repeats the text before an ``@``: it may be a password.
     """
     if not host:
         raise UnsupportedURL(
@@ -289,6 +293,16 @@ def _require_one_reading(url: str, host: str) -> None:
             f"{egress.domain_of(url)!r}, and the client that sends the request "
             "reads another host (a user name before '@', or an escaped "
             "character, is part of the name to it)"
+        )
+    # The rules' reading, which is the client's by now: full-width digits
+    # are those digits to the resolver, as they are to ``domain_of``.
+    read = egress.domain_of(url)
+    if egress.numbers_for_an_address(read):
+        raise SSRFBlocked(
+            f"refusing the host {read!r}: it is written as "
+            "numbers and is not an address in a.b.c.d form. A resolver dials "
+            "such a number as the address it adds up to, which the network "
+            "rules were not asked about; write the address as a.b.c.d"
         )
 
 

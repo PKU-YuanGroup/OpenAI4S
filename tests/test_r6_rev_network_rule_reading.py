@@ -197,8 +197,9 @@ def test_a_deny_typed_that_way_closes_the_address_and_not_its_first_group(
 
     assert store.get_permission_rule(rule_id)["pattern"] == ADDRESS
     assert _reach_address(frame_a, ADDRESS) == (False, False)
-    # The name its first group spells was what the deny closed.
-    assert _reach(frame_a, "2001") == (True, True)
+    # The name its first group spells was what the deny closed. (R7-LEAD-6:
+    # to the kernel's proxy a host of digits is no host, approved or not.)
+    assert _reach(frame_a, "2001") == (True, False)
 
 
 def test_an_allow_typed_that_way_does_not_open_the_first_group(daemon):

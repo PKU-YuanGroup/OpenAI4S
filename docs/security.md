@@ -203,7 +203,14 @@ the host it is fetched from, and a URL pasted as a rule is stored the same
 way. A URL the rules and the client still read differently is not requested
 at all, and nothing is resolved for it: one with a user name before the host,
 one whose escapes decode to a `/`, an `@` or a space in the host, one the
-client has no host for, one the rules read no host in. That refusal comes
+client has no host for, one the rules read no host in. Nor is one whose host
+is written as numbers and is not an address in dotted form (R7-LEAD-6):
+a resolver dials `16843009`, `0x01010101` and `1.1.257` as 1.1.1.1, and
+`2130706433` and `127.1` as loopback, while the rules read the text, so a
+rule denying `1.1.1.1` said nothing about `http://16843009/` (0.2.0 to 1.0.2
+read and dial it the same way). Which numbers a resolver takes differs by
+platform, so none is read as its address: write `a.b.c.d`. The kernel's
+egress proxy takes no such host either. That refusal comes
 before the override below.
 `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
 override (useful for testing a service on `127.0.0.1`); it does not weaken the

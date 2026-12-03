@@ -292,6 +292,21 @@ _PIECES = (
 _PLAIN = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
 
 
+def _numbers_and_no_dotted_address(host: str) -> bool:
+    """R7-LEAD-6, worked out here: digits in every part, and not ``a.b.c.d``.
+
+    The sweep has no ``x`` to write hex with, so a number is decimal digits.
+    """
+
+    parts = host.split(".")
+    if not all(part.isascii() and part.isdigit() for part in parts):
+        return False
+    dotted = len(parts) == 4 and all(
+        part == str(int(part)) and int(part) <= 255 for part in parts
+    )
+    return not dotted
+
+
 def _port_is_a_number(url: str) -> bool:
     """Whether the client's port for ``url`` is written in digits, or left out.
 
@@ -312,13 +327,14 @@ def test_no_url_is_dialled_as_a_host_other_than_the_one_checked(monkeypatch):
 
     A URL that goes through is one the client has a host for and the rules
     read a host in; where that host is a plain name, the two are the same
-    name. And a plain name with a port in digits is never refused.
+    name. And a plain name with a port in digits is never refused, unless it
+    is numbers that are no dotted address (R7-LEAD-6), which never go through.
     """
 
     monkeypatch.setenv("OPENAI4S_ALLOW_PRIVATE_FETCH", "0")
     monkeypatch.setattr(webtools, "_resolve_checked", lambda host: (False, ()))
     rng = random.Random(20261203)
-    plain = through = refused = 0
+    plain = through = refused = numbers = 0
     for _ in range(6000):
         authority = "".join(rng.choice(_PIECES) for _ in range(rng.randint(1, 7)))
         url = f"http://{authority}/x"
@@ -327,6 +343,9 @@ def test_no_url_is_dialled_as_a_host_other_than_the_one_checked(monkeypatch):
             webtools.guard_url(url)
         except (webtools.SSRFBlocked, webtools.UnsupportedURL):
             refused += 1
+            if _PLAIN.fullmatch(host) and _numbers_and_no_dotted_address(host):
+                numbers += 1
+                continue
             assert not (_PLAIN.fullmatch(host) and _port_is_a_number(url)), (
                 url,
                 host,
@@ -339,5 +358,7 @@ def test_no_url_is_dialled_as_a_host_other_than_the_one_checked(monkeypatch):
         if _PLAIN.fullmatch(host):
             plain += 1
             assert read == host, (url, read, host)
+            assert not _numbers_and_no_dotted_address(host), (url, host)
     # Not vacuous: each outcome is well represented.
     assert plain > 200 and through > plain and refused > 300, (plain, through, refused)
+    assert numbers > 100, numbers

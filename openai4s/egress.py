@@ -649,6 +649,40 @@ def reads_as(url: str, host: str) -> bool:
     return bool(read) and read == _checked_as(host)
 
 
+#: One part of an IPv4 address the way a resolver's ``inet_aton`` reads one:
+#: decimal, octal, or hex after ``0x``.
+_NUMBER = re.compile(r"0x[0-9a-f]*|[0-9]+")
+
+
+def numbers_for_an_address(host: str) -> bool:
+    """Whether ``host`` is numbers that are not an address in dotted form (R7-LEAD-6).
+
+    A resolver reads ``16843009``, ``0x01010101``, ``1.1.257`` and
+    ``01.01.01.01`` as the IPv4 address 1.1.1.1, and ``2130706433`` and
+    ``127.1`` as loopback: one to four parts, each decimal, octal or hex.
+    The client dials that address, and the rules read the text. A rule
+    denying ``1.1.1.1`` said nothing about ``http://16843009/``, and an
+    approval for the number opened an address nobody was asked about.
+
+    Which numbers a resolver takes is the platform's own (macOS reads one
+    past 2**32 modulo 2**32, and ``08`` as eight; glibc refuses both), so
+    none is read here as its address. True is a host to refuse: no name
+    anyone can register is numbers in every part, and an address is written
+    ``a.b.c.d``.
+    """
+
+    labels = (host or "").lower().rstrip(".").split(".")
+    if not all(_NUMBER.fullmatch(label) for label in labels):
+        return False
+    import ipaddress
+
+    try:
+        ipaddress.IPv4Address(".".join(labels))
+    except ValueError:
+        return True
+    return False
+
+
 def _host_matches(host: str, allowed: str) -> bool:
     """True if `host` equals `allowed` or is a subdomain of it. The leading dot on
     the suffix check keeps `evilncbi.nlm.nih.gov` from matching `ncbi.nlm.nih.gov`."""

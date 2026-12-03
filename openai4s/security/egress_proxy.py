@@ -361,6 +361,12 @@ def valid_host(host: str) -> bool:
         return False
     if _ip_literal(host) is not None:
         return True
+    from openai4s import egress
+
+    if egress.numbers_for_an_address(host):
+        # R7-LEAD-6: ``16843009`` is a name to the allowlist and 1.1.1.1 to
+        # the resolver, so the name that is checked is not what is dialled.
+        return False
     return bool(_HOSTNAME_RE.match(host))
 
 

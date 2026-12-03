@@ -449,6 +449,17 @@ What changes with no route to show it:
   carries a request, but only one whose authority is a plain name or a
   bracketed address with a port in digits; an international name, or a
   host with an escape in it, goes through the standard library.
+- A host written as numbers is fetched only as an address in dotted form.
+  A resolver reads `16843009`, `0x01010101`, `1.1.257` and `01.01.01.01`
+  as 1.1.1.1 (and `2130706433` or `127.1` as loopback) and dials that
+  address, while the network rules read the text: a rule denying `1.1.1.1`
+  did not apply to `http://16843009/`, and an approval for the number
+  opened an address nobody was asked about. 0.2.0, 0.3.0 and 1.0.2 read
+  and dial such a host the same way. The web tools now refuse a URL whose
+  host is numbers in every part and is not written `a.b.c.d`, with
+  `OPENAI4S_ALLOW_PRIVATE_FETCH=1` too, and the kernel's egress proxy
+  answers a request for one as a malformed host. Write the address in
+  dotted form; a name with digits in it (`3com.example`) is read as before.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

@@ -170,6 +170,8 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "rule_matches_nothing",
             # R7-REV-1: a fetch is sent only to the host the rules read in its URL.
             "reads_as",
+            # R7-LEAD-6: a host written as numbers is asked about by nobody.
+            "numbers_for_an_address",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",
