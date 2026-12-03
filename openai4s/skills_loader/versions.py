@@ -233,12 +233,18 @@ class SkillVersionService:
         sidecar_gate: dict[str, Any] = {"ok": True, "error": None}
         if sidecar is not None:
             try:
-                sidecar_text = sidecar.decode("utf-8")
+                sidecar.decode("utf-8")
             except UnicodeDecodeError as error:
                 raise ValueError("kernel.py must be valid UTF-8") from error
             try:
-                compile(sidecar_text, "<skill:kernel.py>", "exec")
-            except SyntaxError as error:
+                # R4-GATE-1: the bytes, as the kernel's sidecar loader and
+                # `Skill.sidecar_gate` compile them. Compiled as decoded text,
+                # a byte-order mark was "invalid non-printable character
+                # U+FEFF" (publish refused a sidecar that imports), a coding
+                # line was ignored (a cookie the kernel refuses passed), and a
+                # source too deep raised RecursionError out of the install.
+                compile(sidecar, "<skill:kernel.py>", "exec")
+            except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
                 sidecar_gate = {
                     "ok": False,
                     "error": f"{error.__class__.__name__}: {error}",
