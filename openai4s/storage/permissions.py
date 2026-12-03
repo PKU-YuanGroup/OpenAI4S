@@ -183,19 +183,22 @@ def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
     with a port by an earlier build, ``[!:]*.evil.example:443`` matched no
     host in either, and denied nothing where the same text saved again
     denies.
+
+    R9-REV-5: and with its classes in lower case, and as typed with the
+    text around them in lower case (``egress.deny_readings``). An allow's
+    class is no longer put in lower case where that is wider than the
+    class typed, and a deny is not made narrower by that.
     """
 
     typed = perm_match(text, pattern)
     if tool != "request_network_access":
         return typed
-    from openai4s.egress import deny_rule_pattern, rule_pattern
+    from openai4s.egress import deny_readings, rule_pattern
 
-    read = rule_pattern(pattern)
     if decision == "allow":
+        read = rule_pattern(pattern)
         return typed and (read == pattern or perm_match(text, read))
-    return typed or any(
-        perm_match(text, other) for other in (read, deny_rule_pattern(pattern))
-    )
+    return typed or any(perm_match(text, other) for other in deny_readings(pattern))
 
 
 #: Shell control characters that join, redirect or group commands when they

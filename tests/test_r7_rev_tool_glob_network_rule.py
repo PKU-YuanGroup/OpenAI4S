@@ -392,8 +392,16 @@ def test_a_deny_is_never_narrower_and_names_what_a_network_rule_would(daemon):
         as_kept = {
             host for host in ASKED if perm_match(host, egress.deny_rule_pattern(typed))
         }
+        # R9-REV-5: and with its classes in lower case, and as typed with the
+        # text around them in lower case.
+        in_a_reading = {
+            host
+            for host in ASKED
+            if any(perm_match(host, read) for read in egress.deny_readings(typed))
+        }
 
-        assert denied == as_typed | as_read | as_kept, typed
+        assert as_read | as_kept <= in_a_reading, typed
+        assert denied == as_typed | in_a_reading, typed
         by_reading_alone += bool(as_read - as_typed)
         by_keeping_alone += bool(as_kept - as_typed - as_read)
 

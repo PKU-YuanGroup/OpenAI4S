@@ -277,6 +277,8 @@ def test_an_allow_typed_that_way_still_opens_nothing(daemon):
         ("[!:]*.evil.example:443", "deny", "x.evil.example", "evil.example"),
         ("[a:b]*.example:443", "ask", "a.example", "c.example"),
         ("[::1].:", "deny", "::1", "::2"),
+        # R9-REV-5: in capitals, which a host is not asked about in.
+        ("[A:B]*.Example:443.", "deny", "a.example", "c.example"),
     ],
     ids=[
         "no_colon_in_the_class",
@@ -284,6 +286,7 @@ def test_an_allow_typed_that_way_still_opens_nothing(daemon):
         "not_a_colon",
         "an_ask",
         "an_address_and_a_stop",
+        "in_capitals",
     ],
 )
 def test_a_rule_kept_with_its_port_by_an_earlier_build_decides_now(

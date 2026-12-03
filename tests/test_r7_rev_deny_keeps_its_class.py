@@ -224,16 +224,15 @@ def test_no_deny_is_narrower_than_the_text_typed_for_it(daemon):
             assert denied == as_read, (typed, sorted(denied))
             continue
         assert as_typed <= denied, (typed, sorted(as_typed - denied))
-        # And no wider than the two readings of it together. R9-REV-6: of it
-        # and of the same text without its port, which is how a deny with a
-        # class is stored.
-        bare = egress._typed_before_its_port(typed) or typed
-        without_port = {
+        # And no wider than the readings of it together (R9-REV-6, R9-REV-5:
+        # ``egress.deny_readings``, each pinned by its own tests).
+        in_a_reading = {
             host
             for host in ASKED
-            if perm_match(host, bare) or perm_match(host, egress.rule_pattern(bare))
+            if any(perm_match(host, read) for read in egress.deny_readings(typed))
         }
-        assert denied <= as_typed | as_read | without_port, (typed, sorted(denied))
+        assert as_read <= in_a_reading, typed
+        assert denied <= as_typed | in_a_reading, (typed, sorted(denied))
         by_class_alone += bool(as_typed - as_read)
 
     assert by_class_alone > 20, by_class_alone

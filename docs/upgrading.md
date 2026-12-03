@@ -572,6 +572,22 @@ What changes with no route to show it:
   `https://example.org:443.`. A deny saved with such a text before the
   upgrade keeps its spelling and now denies that host; an allow saved
   that way answers nothing until it is saved again.
+- A character class in a network rule is not made wider by lower case.
+  Every release to 1.0.2 kept a rule as typed and matched it against a
+  host in lower case, so a class of capitals named nothing:
+  `[A-C]x.example` opened no host as an allow and denied none as a deny.
+  An allow is now stored in lower case, `[A-C]x.example` as
+  `[a-c]x.example`, unless its class would then match a character it did
+  not name in either case: `[0-Z]`, which as `[0-z]` takes in `_`, keeps
+  its spelling and opens a host that begins with a digit, as it did. A
+  negated class is put in lower case as well, and `[!A-Z]x.example`, now
+  `[!a-z]x.example`, no longer opens `ax.example`. A deny or an ask keeps
+  its spelling and denies what its class matches as typed or in lower
+  case, in a name read in lower case: `[A-C]x.example` denies
+  `ax.example`, `[0-Z]x.example` a host that begins with a digit, a
+  letter or `_`, and `[!A-Z]*.Example.ORG` every host under
+  `example.org`. Before the upgrade none of the three denied a host that
+  begins with a letter.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

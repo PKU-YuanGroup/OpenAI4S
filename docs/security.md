@@ -694,6 +694,22 @@ stays on it. The gate reads a deny or an ask a third way as well, as a deny
 typed with that text is stored today, so a row kept with its port by an
 earlier build denies what the same text saved again denies. An allow is
 stored as before, and with a first group that holds a colon opens nothing.
+A character class is put in lower case only where that is no wider than the
+class typed (R9-REV-5). An allow is stored in lower case, as a request names
+its host, and a class went with the text around it: `[0-Z]` became `[0-z]`,
+which has `_` and five more signs in it; `[_-A]`, a range that matches
+nothing, became `[_-a]`; and `[!Z-a]` became `[!z-a]`, which leaves nothing
+out. An allow typed with such a class opened hosts that no reading of it
+names. A class is now stored in lower case where every ASCII character it
+then matches is one the typed class matches, as typed or written as a
+capital -- for a negated class, which names what it leaves out, as typed
+alone -- and in the spelling it was typed in otherwise. The text around it
+is put in lower case either way, and `[A-C]` is stored as `[a-c]`, as it
+was. A deny or an ask, kept as typed, is read by the gate with its classes
+in lower case too, and with them as typed in a name in lower case
+(`egress.deny_readings`), and denies what any reading matches: it is no
+narrower than it was, and `[!A-Z]*.Example.ORG` now denies `x.example.org`,
+which neither the text as typed nor all of it in lower case matches.
 An international label in a glob is stored in its ASCII form, as it is in a
 name (R8-REV-3). A request for `shop.bücher.example` is asked about as
 `shop.xn--bcher-kva.example`, and `*.bücher.example` was only put in lower

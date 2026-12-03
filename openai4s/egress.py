@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import fnmatch
+import functools
 import os
 import re
 import threading
@@ -991,13 +993,23 @@ def _glob_tokens(pattern: str) -> list[tuple[str, str]]:
     and is one here.
     """
 
-    tokens: list[tuple[str, str]] = []
+    return [(kind, value) for kind, value, _written in _glob_pieces(pattern)]
+
+
+def _glob_pieces(pattern: str) -> list[tuple[str, str, str]]:
+    """:func:`_glob_tokens`, each with the text it is written as (R9-REV-5).
+
+    That text is one character, or a bracket group: ``[`` to its ``]``,
+    whether the group is a class or one character.
+    """
+
+    pieces: list[tuple[str, str, str]] = []
     i, n = 0, len(pattern)
     while i < n:
         ch = pattern[i]
         i += 1
         if ch in "*?":
-            tokens.append(("wild", ch))
+            pieces.append(("wild", ch, ch))
             continue
         if ch == "[":
             j = i
@@ -1010,10 +1022,11 @@ def _glob_tokens(pattern: str) -> list[tuple[str, str]]:
             if j < n:
                 body = pattern[i:j]
                 i = j + 1
-                tokens.append(("literal" if len(body) == 1 else "class", body))
+                kind = "literal" if len(body) == 1 else "class"
+                pieces.append((kind, body, "[" + body + "]"))
                 continue
-        tokens.append(("literal", ch))
-    return tokens
+        pieces.append(("literal", ch, ch))
+    return pieces
 
 
 def rule_pattern(pattern: str) -> str:
@@ -1079,6 +1092,13 @@ def rule_pattern(pattern: str) -> str:
     or a wildcard before an ``@``, the text was taken for a glob before
     that stop was looked for: ``https://[::1]:443.`` was kept, as a deny
     denied nothing, and as an allow was stored a second time as the address.
+
+    R9-REV-5: a character class is stored in lower case only where that
+    matches no more than the class as typed does in either case
+    (:func:`_class_in_lower_case`). ``[0-Z]`` in lower case has ``_`` in
+    it, ``[_-A]`` matches nothing and ``[_-a]`` three characters, and the
+    lower case of a capital I with a dot is ``i`` and a combining dot: an
+    allow typed with such a class opened hosts it did not name.
     """
 
     typed = str(pattern or "").strip()
@@ -1119,10 +1139,12 @@ def rule_pattern(pattern: str) -> str:
         if host:
             return host
     if not rule_names_host(text):
-        named = _glob_before_its_port(text)
+        named = _typed_before_its_port(text)
         if named:
             # R8-REV-2: the glob, as ``example.org:443`` is the name. What
-            # stood before the port is stored as it would be typed alone.
+            # stood before the port is stored as it would be typed alone
+            # (R9-REV-5: as it was typed, for a class is judged in the case
+            # it was typed in).
             return rule_pattern(named)
         return _glob_pattern(text)
     if "/" in text and "://" not in text:
@@ -1165,6 +1187,31 @@ def deny_rule_pattern(pattern: str) -> str:
         # so that what is stored is stored the same again.
         return deny_rule_pattern(named) if named else text
     return stored
+
+
+@functools.lru_cache(maxsize=1024)
+def deny_readings(pattern: str) -> tuple[str, ...]:
+    """What a deny or an ask for the card matches besides its own text (R9-REV-5).
+
+    An allow answers where its readings agree, and a deny or an ask where
+    any of them matches (R7-REV-3): it is never narrower than the text
+    typed for it, and never narrower than it was. So it is read
+
+    * as a network rule is stored (:func:`rule_pattern`, R7-REV-3);
+    * as a deny typed with its text is stored today
+      (:func:`deny_rule_pattern`, R9-REV-6);
+    * with every character class in lower case, which is how a glob was
+      stored before a class was judged (R9-REV-5) and what a host, asked
+      about in lower case, is matched by for a class typed in capitals;
+    * and with its classes as typed and the text around them in lower
+      case: ``[!A-Z]*.Example.ORG`` denies ``x.example.org``.
+    """
+
+    kept = deny_rule_pattern(pattern)
+    read = [rule_pattern(pattern), kept]
+    if not rule_names_host(kept):
+        read += [_glob_pattern(kept, str.lower), _glob_pattern(kept, str)]
+    return tuple(read)
 
 
 def _ascii_spelling(text: str) -> str:
@@ -1270,7 +1317,7 @@ def _named_host(text: str) -> str:
     return host if host and rule_names_host(host) else ""
 
 
-def _glob_pattern(text: str) -> str:
+def _glob_pattern(text: str, group: Callable[[str], str] | None = None) -> str:
     """How a glob typed for a network rule is stored (R3-NET-6, R5-REV-2).
 
     In lower case, with an input method's stops as the dots they stand for.
@@ -1284,11 +1331,103 @@ def _glob_pattern(text: str) -> str:
     (:func:`_ascii_labels`), and the dot at the end judged on that text,
     which is the text stored. Judged on the label as typed, ``*.é-.`` kept
     its dot as ``*.xn----9fa.`` and lost it when it was stored again.
+
+    R9-REV-5: a bracket group is spelled by ``group``, and an allow's is
+    put in lower case only where that is no wider
+    (:func:`_class_in_lower_case`).
     """
 
-    glob = _ascii_labels(text.lower().translate(_IDEOGRAPHIC_STOPS))
+    spelled = _in_lower_case(text, group or _class_in_lower_case)
+    spelled = spelled.translate(_IDEOGRAPHIC_STOPS)
+    glob = _ascii_labels(spelled)
     bare = glob.rstrip(".")
     return bare if bare[-1:].isalnum() else glob
+
+
+def _in_lower_case(text: str, group: Callable[[str], str]) -> str:
+    """``text`` in lower case, with each bracket group as ``group`` spells it.
+
+    With ``str.lower`` for ``group`` this is ``text.lower()``: the text
+    between two groups is put in lower case in one piece, wildcards and
+    all, so that a letter whose lower case depends on its neighbours gets
+    the neighbours it has.
+    """
+
+    out: list[str] = []
+    plain: list[str] = []
+    for _kind, _value, written in _glob_pieces(text):
+        if len(written) > 1:
+            out += ["".join(plain).lower(), group(written)]
+            plain = []
+        else:
+            plain.append(written)
+    out.append("".join(plain).lower())
+    return "".join(out)
+
+
+#: Visible ASCII as a request's host is written: with no capital letter.
+_A_HOST_IS_WRITTEN_IN = "".join(
+    chr(code) for code in range(0x21, 0x7F) if not chr(code).isupper()
+)
+
+#: The Kelvin sign: with A-Z, the only characters whose lower case is one
+#: ASCII character.
+_KELVIN = chr(0x212A)
+
+
+def _in_group(ch: str, group: str) -> bool:
+    """Whether the matcher takes ``ch`` for the bracket group ``group``."""
+
+    try:
+        return fnmatch.fnmatchcase(ch, group)
+    except re.error:
+        return False
+
+
+@functools.lru_cache(maxsize=4096)
+def _class_in_lower_case(group: str) -> str:
+    """A bracket group of a glob as an allow stores it (R9-REV-5).
+
+    A glob is stored in lower case because a request names its host in
+    lower case (R3-NET-6). Lower case is not the same class, though:
+
+    * a range that ends on a capital reaches further -- ``[0-Z]`` is the
+      digits, seven signs and the capitals, and ``[0-z]`` has ``_`` and
+      five more signs;
+    * an empty range becomes one -- ``[_-A]`` matches nothing, and
+      ``[_-a]`` matches ``_``, a backtick and ``a``;
+    * a letter becomes two characters -- the lower case of a capital I
+      with a dot is ``i`` and a combining dot, so that letter in brackets,
+      which no host is written with, became a class that matches ``i``;
+    * a negated range turns over -- ``[!Z-a]`` leaves ``a`` and ``_`` out,
+      and ``[!z-a]``, with nothing in its range, matches every character.
+
+    What the group was typed to name is judged over the ASCII characters a
+    host is written in (:data:`_A_HOST_IS_WRITTEN_IN`): a character the
+    group matches as typed, or matches written as a capital. Not the
+    second for a negated group, which names what it leaves out. The group
+    is stored in lower case where that matches none but those, as it
+    always was, and as typed otherwise. An allow is never wider than what
+    was typed.
+    """
+
+    group = group.translate(_IDEOGRAPHIC_STOPS)
+    lowered = group.lower()
+    if lowered == group:
+        return group
+    negated = group.startswith("[!")
+
+    def named(ch: str) -> bool:
+        if _in_group(ch, group):
+            return True
+        if negated or not ch.islower():
+            return False
+        capitals = ch.upper() + (_KELVIN if ch == "k" else "")
+        return any(_in_group(capital, group) for capital in capitals)
+
+    if all(named(ch) for ch in _A_HOST_IS_WRITTEN_IN if _in_group(ch, lowered)):
+        return lowered
+    return group
 
 
 #: A label in its ASCII form: what the IDNA codec makes of a name's label,
