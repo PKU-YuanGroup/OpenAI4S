@@ -431,6 +431,14 @@ class Provisioner:
             return record
         if self._running_here() or _lock_held(self.lock_path):
             return record
+        # R6-LEAD-4: the job writes its last state and only then lets go of
+        # the lock, so the record read above can be older than the file.
+        # Judged from that first read, a build that ended between the read
+        # and the check had "interrupted" written over the result it had
+        # just recorded, for good. Nobody holds the lock now: read again.
+        record = self._read_state()
+        if record is None or record.get("state") != RUNNING:
+            return record
         record = dict(record)
         record.update(
             {
