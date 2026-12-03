@@ -1197,9 +1197,17 @@ def _named_host(text: str) -> str:
     kept as typed by the other.
     """
 
-    scheme, separator, _rest = text.partition("://")
-    if separator and not _SCHEME.fullmatch(scheme):
-        return ""
+    scheme, separator, rest = text.partition("://")
+    if separator:
+        # R8-REV-4: the scheme in lower case, as text that is no URL is
+        # stored. A Kelvin sign is no scheme character and is a ``k`` in
+        # lower case: with one before ``https://a/x?y`` the text was no URL,
+        # was stored as the glob ``khttps://a/x?y``, and stored again was
+        # that URL's host.
+        scheme = scheme.lower()
+        if not _SCHEME.fullmatch(scheme):
+            return ""
+        text = scheme + separator + rest
     address = _address(text)
     if address:
         return address.lower()
@@ -1231,7 +1239,11 @@ def _named_host(text: str) -> str:
     # a host no request names. So was a name with a character a screen shows
     # nothing for, written as an escape; typed, such a character is dropped.
     named = named.translate(_UNSEEN).translate(_IDEOGRAPHIC_STOPS)
-    host = _norm(_AROUND_A_NAME.sub("", named)).lstrip(".")
+    # R8-REV-4: and from around what the codec gives back. It reads a dot in
+    # other forms too (a one-dot leader, an ellipsis, a small full stop),
+    # and a space that stood beside one was left at the name's end: stored
+    # with it, the rule named no host, and stored again it lost the space.
+    host = _AROUND_A_NAME.sub("", _norm(_AROUND_A_NAME.sub("", named)))
     return host if host and rule_names_host(host) else ""
 
 

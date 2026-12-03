@@ -617,6 +617,12 @@ an international name in a URL (`https://.bücher.example/`), a space and a dot
 between a name and its colon, a character no screen shows written as an escape
 in a URL's host, and a URL with a stop in its scheme and a wildcard in its path
 were each stored as text no request names, and are stored as the host now.
+So are two more (R8-REV-4): a name with a space beside a character the IDNA
+codec reads a dot in (a one-dot leader, an ellipsis, a small full stop), which
+was stored with the space, and a URL with a Kelvin sign in its scheme, a `k` in
+lower case, which was stored as a glob and read as a URL when stored again.
+Dots and spaces go from around what the codec gives back, and a scheme is read
+in lower case.
 A pattern is read in its ASCII spelling throughout (R6-REV-7): the full-width
 form of an ASCII character (`＊`, `：`, `［`, a full-width letter or digit) is
 that character, and a character a screen shows nothing for (a soft hyphen, a

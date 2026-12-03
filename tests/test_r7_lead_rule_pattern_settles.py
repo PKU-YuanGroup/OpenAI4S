@@ -191,6 +191,8 @@ PIECES = [
     "/", "/x", "https://", "http://", "://", "@", "#", "?q", " ", "\t",
     chr(0x200B), chr(0xAD), U_UMLAUT, "1", "0x7f", "127.1", "%61", "%2e",
     "%25", "xn--bcher-kva", chr(0xFF21), "-", "_", "!",
+    # R8-REV-4: a dot and a space to the IDNA codec, and a "k" in lower case.
+    chr(0x2024), chr(0x2026), chr(0xA0), chr(0x212A),
 ]  # fmt: skip
 
 #: The pieces the four kinds of text above are made of.
