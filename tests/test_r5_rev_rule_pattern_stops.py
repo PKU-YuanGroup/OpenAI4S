@@ -117,6 +117,13 @@ def test_a_stop_before_a_name_is_the_leading_dot(dot):
     assert egress.rule_pattern(dot + "Blocked。Example" + dot) == HOST
 
 
+@pytest.mark.parametrize("stop", [*STOPS, ".", "。。"])
+def test_a_bare_address_typed_with_a_stop_after_it_is_the_address(stop):
+    # As "[::1]。" is (R5-REV-1): the stop is no part of the address.
+    assert egress.rule_pattern("::1" + stop) == "::1"
+    assert egress.rule_pattern("2001:DB8::1" + stop) == "2001:db8::1"
+
+
 def test_an_international_name_with_two_stops_is_its_ascii_form():
     assert egress._norm("bücher.example。。") == "xn--bcher-kva.example"
     assert egress._norm("bücher。example．") == "xn--bcher-kva.example"

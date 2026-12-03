@@ -708,7 +708,9 @@ def rule_pattern(pattern: str) -> str:
         return text
     # A name is stored as a host or kept as typed, never as a glob: the IDNA
     # codec spells other compatibility forms ("﹡", "［") as wildcards too.
-    host = domain_of(text.translate(_IDEOGRAPHIC_STOPS).lstrip("."))
+    # The dots go from both ends here: ``_norm`` drops them from the end of a
+    # name, but "::1。" with its stop is no address to it.
+    host = domain_of(text.translate(_IDEOGRAPHIC_STOPS).strip("."))
     return host if rule_names_host(host) else text
 
 
