@@ -891,9 +891,33 @@ def rule_matches_nothing(pattern: str) -> bool:
     What stands in a class of two characters or more is not judged. A glob
     with a class in it used to be judged by its last character alone, and
     was listed whatever else it asked for.
+
+    R7-REV-3: a pattern that is not stored the way a network rule is --
+    one saved under a tool name that covers the card (``request_*``, ``*``)
+    and so kept as typed, or one saved before R3-NET-6 -- is read both ways
+    by the gate, as stored and as :func:`rule_pattern` stores it, and as an
+    allow it answers a host that both readings match. So it matches none
+    when either reading matches none, or when it reads as one host that the
+    text as stored does not match (``[::1]``: a class of one character as
+    typed, an address as read).
     """
 
     text = str(pattern or "")
+    read = rule_pattern(text)
+    if read != text:
+        if _matches_nothing_as_written(read):
+            return True
+        if rule_names_host(read):
+            from openai4s.storage.permissions import perm_match
+
+            if not perm_match(read, text):
+                return True
+    return _matches_nothing_as_written(text)
+
+
+def _matches_nothing_as_written(text: str) -> bool:
+    """:func:`rule_matches_nothing` for one reading of a pattern."""
+
     if not _ascii_spelling(text).strip():
         # Only spaces, or only characters a screen shows nothing for (R6-REV-7).
         return bool(text)

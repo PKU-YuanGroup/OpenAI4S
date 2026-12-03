@@ -127,8 +127,11 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
     glob that can match no host (R5-REV-7): one with a ``/``, a capital
     letter or an input method's stop in it, or a dot at its end -- judged
     only where that is certain, so one with a character class is a row
-    unless it ends in a dot. Settings -> Permissions still shows and removes
-    every rule.
+    unless it ends in a dot. A rule whose pattern is kept as typed --
+    written for a tool name that covers the card, or saved before R3-NET-6
+    -- is judged the way the gate reads it (R7-REV-3): it is a row only if
+    some request can match it both as stored and as a network rule is
+    stored. Settings -> Permissions still shows and removes every rule.
     """
 
     grants: list[dict[str, Any]] = []

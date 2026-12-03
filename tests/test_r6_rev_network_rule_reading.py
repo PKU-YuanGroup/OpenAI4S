@@ -849,7 +849,11 @@ def test_sweep_a_pattern_judged_to_match_nothing_matches_no_host():
                 host = _fill(rng, pattern)
                 if perm_match(host, pattern):
                     matched += 1
-                    if _a_rule_can_name(host):
+                    # R7-REV-3: what an allow answers is a host that the
+                    # pattern matches as stored and as a network rule reads it.
+                    if _a_rule_can_name(host) and perm_match(
+                        host, egress.rule_pattern(pattern)
+                    ):
                         wrong.append((ascii(pattern), ascii(host)))
 
     assert wrong[:5] == [] and len(wrong) == 0

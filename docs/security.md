@@ -583,11 +583,19 @@ grant, listed once and revoked by any of those spellings (R1-NET-12). A rule
 for `request_network_access` typed by hand -- in the card's pattern box or on
 Settings -> Permissions -- is stored the same way (R3-NET-6); as typed,
 `Example.ORG` or a URL matched no request, so an allow listed as a host opened
-nothing and a deny denied nothing. A rule written for every tool (`*`) is kept
-as typed, since its pattern may be a file path or a command: there only the
-dialled spelling of a host (`example.org`) answers a network request, and
-`Example.ORG`, a URL or a name with a port still matches none.
-A rule saved before this keeps its spelling until it is written again. A full
+nothing and a deny denied nothing. A rule that reaches the card through its
+tool name's glob (`*`, `request_*`, no tool name) is kept as typed, since for
+another tool its pattern may be a file path or a command, and a rule saved
+before this keeps its spelling until it is written again. For the card, the
+gate reads such a pattern both ways, as it is stored and as a network rule
+would be stored (R7-REV-3). A deny or an ask applies where either reading
+matches the host: typed `Example.ORG`, as a URL or with a port it denied no
+network request, and now it denies that host. An allow applies only where both
+readings match, so it approves nothing it did not approve as typed
+(`Example.ORG` still opens nothing until it is written again), and an allow
+`[::1]*` kept as typed is no longer the character class that approved every
+host beginning with `1` or `:`. Settings -> Network lists such an allow only
+when some request can match both readings. A full
 stop typed by an input method at the end of a name (`。`, `．`, `｡`) is that
 trailing dot (R4-LEAD-1): the IDNA codec reads it as a label separator, and a
 deny typed that way was stored as `name.` and denied nothing. The same holds

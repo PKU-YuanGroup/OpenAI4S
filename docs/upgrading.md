@@ -329,17 +329,26 @@ What changes with no route to show it:
   is stored is never wider than the ASCII spelling of what was typed: only
   an empty pattern or a star alone is `*`, and a dot is dropped from the
   end of a glob only after a letter or digit. A rule written for every
-  tool is kept as typed, since its pattern may be a file path or a
-  command. A rule saved before the upgrade keeps its spelling and still
-  matches nothing; save it again.
+  tool, or for a tool name that covers the network card (`request_*`), is
+  kept as typed, since its pattern may be a file path or a command, and a
+  rule saved before the upgrade keeps its spelling. For a network request
+  such a rule is read both as it is stored and as it would be stored
+  today. A deny or an ask applies where either reading matches: a deny
+  saved as `Example.ORG`, as a URL or with a port used to deny no network
+  request, and now denies that host without being saved again. An allow
+  applies only where both readings match: one saved in a spelling no
+  request carries still approves nothing, so save it again.
 - A network rule that begins with a bracket group holding a colon is
   read as a bracketed IPv6 address. When it is not one, or other text
   follows the bracket, the rule now matches no host: `[::1]*` is stored as
   `[[]::1]*`, with its bracket as a literal one. It used to be a character
   class, and `[::1]*` approved every host that begins with `1` or `:`,
   `10.0.0.5` among them. Write `::1`, `[::1]` or `[::1]:*` for the
-  address. A rule saved that way before the upgrade keeps its pattern and
-  its reach; remove it on Settings -> Permissions. The zone id of an
+  address. A rule saved that way before the upgrade, or written for a
+  tool name that covers the network card (`request_*`, `*`), keeps its
+  pattern as typed and approves no host either: an allow answers only a
+  host that the pattern matches both as stored and as it would be stored
+  today. Remove it on Settings -> Permissions. The zone id of an
   address is an interface's name or index (`fe80::1%eth0`): a request for
   an address with any other text after its `%` is checked, and granted, as
   the address without it.

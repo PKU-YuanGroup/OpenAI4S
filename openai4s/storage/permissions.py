@@ -158,6 +158,38 @@ def _matches_prefix_rule_stem(text: str, pattern: str) -> bool:
         return False
 
 
+def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
+    """Whether a rule's pattern matches a call's target, for what the rule decides.
+
+    R7-REV-3: a pattern typed for the network card is stored the way a
+    network rule is read (``set_rule``), under the host it names. Two kinds
+    of rule reach that card with their pattern as typed: one written for a
+    tool name that covers the card (``request_*``, ``*``, no name at all),
+    kept so because for another tool the pattern may be a file path or a
+    command; and one saved before patterns were stored that way. Matched
+    against a host as it stood, an allow ``[::1]*`` was a character class
+    that approved every host beginning with ``1`` or ``:``, and a deny typed
+    the way a person types a host (``Example.ORG``, a URL, a name with a
+    port) denied no network request.
+
+    For that card a pattern is read both ways, as it is stored and as a
+    network rule is stored: an allow matches where both readings do, a deny
+    or an ask where either does. No allow is wider than it was, and no deny
+    narrower. A pattern stored the network way reads one way, as before.
+    """
+
+    typed = perm_match(text, pattern)
+    if tool != "request_network_access":
+        return typed
+    from openai4s.egress import rule_pattern
+
+    read = rule_pattern(pattern)
+    if read == pattern:
+        return typed
+    as_read = perm_match(text, read)
+    return (typed and as_read) if decision == "allow" else (typed or as_read)
+
+
 #: Shell control characters that join, redirect or group commands when they
 #: appear outside quotes.
 _SHELL_CONTROL = frozenset(";&|<>()\n\r")
@@ -540,6 +572,8 @@ class PermissionRuleRepository:
         Any matching deny is an absolute veto.  Otherwise the most specific
         tool and target pattern wins, followed by narrower scope and recency.
         A package install is never answered by an allow rule: it asks.
+        For the network card a pattern is read both as stored and as a
+        network rule is stored (R7-REV-3, :func:`_target_matches`).
         """
         once_only = installs_packages(tool, pattern_input or "")
         candidates = list(self.get_rules(scope="global", scope_id=""))
@@ -559,7 +593,9 @@ class PermissionRuleRepository:
             rule_pattern = rule["pattern"] or "*"
             if not perm_match(tool, rule_tool):
                 continue
-            if not perm_match(pattern_input or "", rule_pattern):
+            if not _target_matches(
+                tool, rule["decision"], pattern_input or "", rule_pattern
+            ):
                 continue
             if rule["decision"] == "deny":
                 return "deny"
