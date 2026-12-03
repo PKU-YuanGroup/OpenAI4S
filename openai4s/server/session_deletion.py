@@ -14,6 +14,7 @@ from typing import Any, Protocol
 from openai4s import egress
 from openai4s.host.data import kernel_artifact_input_dir
 from openai4s.server.artifacts import SNAPSHOT_SIDECAR_SUFFIXES
+from openai4s.server.errors import NotASessionRoot
 from openai4s.storage.snapshots import WorkspaceCAS
 from openai4s.tools.dynamic_scopes import DynamicScopeStore
 
@@ -77,7 +78,8 @@ class SessionDeletionService:
         if frame is not None:
             canonical = str(frame.get("root_frame_id") or frame.get("frame_id"))
             if canonical != root_frame_id:
-                raise ValueError("session deletion requires a root frame id")
+                # R3-RUN-4: `DELETE /frames/{child}` answered 500.
+                raise NotASessionRoot("session deletion requires a root frame id")
             self._drop_runtime(root_frame_id, reason)
         self._release_compute_safe(root_frame_id)
         self._revoke_shares_safe(root_frame_id)

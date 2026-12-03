@@ -248,6 +248,7 @@ from openai4s.server.errors import (
     ERROR_CODES,
     INTERNAL_ERROR_MESSAGE,
     GatewayError,
+    NotASessionRoot,
     error_code_for,
     gateway_error_payload,
     log_turn_failure,
@@ -6446,7 +6447,8 @@ class SessionRunner:
             fallback_project=project_id,
         )
         if scope["root_frame_id"] != root_frame_id:
-            raise ValueError("Web session operations require a root frame id")
+            # R3-RUN-4: a 404 on every route that reaches this, not a 500.
+            raise NotASessionRoot("Web session operations require a root frame id")
         if not allow_quarantined:
             self.require_session_writable(root_frame_id, "starting a live runtime")
         project_id = scope["project_id"]
