@@ -2524,6 +2524,17 @@
         200
       ]
     },
+    "/network/grants/([^/]+)": {
+      "content_types": [
+        "application/json"
+      ],
+      "kinds": [
+        "json"
+      ],
+      "statuses": [
+        404
+      ]
+    },
     "/network/settings": {
       "content_types": [
         "application/json"
