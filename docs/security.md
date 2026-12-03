@@ -535,25 +535,46 @@ stop typed by an input method at the end of a name (`。`, `．`, `｡`) is that
 trailing dot (R4-LEAD-1): the IDNA codec reads it as a label separator, and a
 deny typed that way was stored as `name.` and denied nothing. The same holds
 wherever an input method's forms are typed (R5-REV-1, R5-REV-2): two stops at
-the end of a name or one before it, a stop at the end of a glob or after a
-bracketed address, and a full-width `＊` or `？` for the wildcard are stored as
-the ASCII spelling is, and a URL as its host whatever path or query follows
-it. Typed those ways a deny denied nothing, and `[::1]。` was stored as the
-empty pattern, which is `*`: a rule for every host. What is stored is never
-wider than what was typed -- only the empty pattern and a star alone are `*`,
-only a pattern typed with a wildcard is a glob, and a dot is dropped from the
-end of a glob only after a letter or digit (`*.` matches no host). A rule no
-request can match -- a pattern of only spaces, a path with no scheme such as
-`10.0.0.0/8`, a spelling saved before R3-NET-6 and never written again, or in
-a rule for every tool a file path -- is in effect for nothing here and is not
-a row of the list (R4-LEAD-2); Settings -> Permissions still shows and
-removes it. A glob is judged the same way where it is certain (R5-REV-7): one
-with a `/`, a capital letter or an input method's stop in it, or with a dot at
-its end, matches no host a request names (`data/*.csv` and
-`/Users/me/project/*` in a rule for every tool, `*.Example.ORG` saved before
-R3-NET-6, `*.`) and is not a row. One with a character class (`[`) is judged
-only by its last character, and any other glob is listed as a rule that
-answers the card; before that every glob was listed, whatever it could match.
+the end of a name or one before it, and a stop at the end of a glob or after a
+bracketed address, are stored as the ASCII spelling is, and a URL as its host
+whatever path or query follows it. Typed those ways a deny denied nothing, and
+`[::1]。` was stored as the empty pattern, which is `*`: a rule for every host.
+A pattern is read in its ASCII spelling throughout (R6-REV-7): the full-width
+form of an ASCII character (`＊`, `：`, `［`, a full-width letter or digit) is
+that character, and a character a screen shows nothing for (a soft hyphen, a
+zero-width space or joiner, a direction mark, a byte-order mark, a variation
+selector) is dropped. With one of those in it, a glob such as
+`*.blocked.example` or a name with a port was kept as typed and, as a deny,
+denied nothing. What follows a host's colon is a port and what stands before
+`://` is a scheme, or the text names no host and is kept as typed (R6-REV-3):
+`2001:db8::1` pasted with an invisible character, or set between the brackets
+of a URL with a zone id no interface has, was stored as the host `2001`, which
+an allow then opened and a deny closed in place of the address. A pattern that
+begins with a bracket group holding a colon is read as a bracketed address;
+when it is not one, or other text follows it (`[::1]*`, a slip for `[::1]:*`),
+its bracket is stored as a literal one (`[[]::1]*`) and the rule matches no
+host (R6-REV-4). Kept as typed, the group was a character class, and that rule
+answered every host that begins with `1` or `:`. The zone id of an address is
+an interface's name or index (letters, digits, `.` `-` `_` `~`), and a dot
+after an address ends a sentence as it does after a name (R6-REV-8); a request
+for an address with any other zone id is checked as the address without it.
+What is stored is never wider than the ASCII spelling of what was typed -- only
+the empty pattern and a star alone are `*`, only a pattern typed with a
+wildcard is a glob, and a dot is dropped from the end of a glob only after a
+letter or digit (`*.` matches no host). A rule no request can match -- a
+pattern of only spaces or of only invisible characters, a path with no scheme
+such as `10.0.0.0/8`, a spelling saved before R3-NET-6 and never written again,
+or in a rule for every tool a file path -- is in effect for nothing here and is
+not a row of the list (R4-LEAD-2); Settings -> Permissions still shows and
+removes it. A glob is judged the same way where it is certain (R5-REV-7,
+R6-REV-9). A request names a host in lower case that does not begin with a
+bracket, holds none of `/` `]` `@` `#` `?` and no input method's stop, and has
+no dot at its end; a glob that asks for one of those literally matches none
+(`data/*.csv` and `/Users/me/project/*` in a rule for every tool,
+`data/[0-9]*.csv`, `*.Example.ORG` saved before R3-NET-6, `*.`) and is not a
+row. What stands in a character class of two characters or more is not judged,
+and any other glob is listed as a rule that answers the card; before that every
+glob was listed, whatever it could match.
 An IPv6
 address is one host, with or without its brackets (R3-NET-5): it was cut at its
 first `:`, so the Host tools read every address in `2001::/16` as the host

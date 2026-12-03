@@ -216,10 +216,13 @@ What an API client sees change:
   allow rule that no network request can match is not a row of `grants` in
   `GET /network/settings`: a pattern of only spaces, a path with no scheme
   such as `10.0.0.0/8`, a spelling saved before the upgrade that is not
-  the dialled form, or, in a rule written for every tool, a file path. A
-  glob is left out where it is certain to match no host: one with a `/`,
-  a capital letter or an ideographic full stop in it, or with a dot at its
-  end, such as `data/*.csv` or `*.Example.ORG`; any other glob is listed.
+  the dialled form, or, in a rule written for every tool, a file path; so
+  is a pattern of only characters a screen shows nothing for. A glob is
+  left out where it is certain to match no host: one that asks literally
+  for a `/`, `]`, `@`, `#` or `?`, for a capital letter or an ideographic
+  full stop, for a bracket at its start or a dot at its end, such as
+  `data/*.csv`, `data/[0-9]*.csv` or `*.Example.ORG`. What stands in a
+  character class is not judged, and any other glob is listed.
   The Permissions page of Settings still lists a rule that is left out
   here, and removes it. A rule stored with an empty pattern approves every
   request, as `*` does, and is listed with the host `*`. A row whose host
@@ -314,15 +317,31 @@ What changes with no route to show it:
   kept under the host it names, in a network rule and in an approval. That
   covers an ideographic full stop (`。`, `．` or `｡`) at the end of a name,
   twice at its end or before it, at the end of a glob such as
-  `*.example.org。`, and after a bracketed IPv6 address; and a full-width
-  `＊` or `？` typed for the wildcard. A URL is stored as its host whatever
-  path or query follows it. Each of these used to be kept as a name no
-  request carries, so a deny typed that way denied nothing. What is stored
-  is never wider than what was typed: only an empty pattern or a star
-  alone is `*`, and a dot is dropped from the end of a glob only after a
-  letter or digit. A rule written for every tool is kept as typed, since
-  its pattern may be a file path or a command. A rule saved before the
-  upgrade keeps its spelling and still matches nothing; save it again.
+  `*.example.org。`, and after a bracketed IPv6 address; and the full-width
+  form of any ASCII character: `＊` or `？` typed for the wildcard, a
+  full-width letter, digit, colon or bracket. A character a screen shows
+  nothing for (a soft hyphen, a zero-width space, a direction mark, a
+  byte-order mark) is dropped from a rule's pattern, so an address or a
+  glob pasted with one is the address or the glob. A URL is stored as its
+  host whatever path or query follows it. Each of these used to be kept as
+  a name no request carries, so a deny typed that way denied nothing. What
+  is stored is never wider than the ASCII spelling of what was typed: only
+  an empty pattern or a star alone is `*`, and a dot is dropped from the
+  end of a glob only after a letter or digit. A rule written for every
+  tool is kept as typed, since its pattern may be a file path or a
+  command. A rule saved before the upgrade keeps its spelling and still
+  matches nothing; save it again.
+- A network rule that begins with a bracket group holding a colon is
+  read as a bracketed IPv6 address. When it is not one, or other text
+  follows the bracket, the rule now matches no host: `[::1]*` is stored as
+  `[[]::1]*`, with its bracket as a literal one. It used to be a character
+  class, and `[::1]*` approved every host that begins with `1` or `:`,
+  `10.0.0.5` among them. Write `::1`, `[::1]` or `[::1]:*` for the
+  address. A rule saved that way before the upgrade keeps its pattern and
+  its reach; remove it on Settings -> Permissions. The zone id of an
+  address is an interface's name or index (`fe80::1%eth0`): a request for
+  an address with any other text after its `%` is checked, and granted, as
+  the address without it.
 - One odd file in a Skill's directory costs that Skill alone. A `SKILL.md`
   or `kernel.py` that is a FIFO, a `SKILL.md` that is a directory or is
   not UTF-8 text: the Skill stays listed, with an empty recipe and the

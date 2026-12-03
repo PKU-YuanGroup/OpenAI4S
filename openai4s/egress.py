@@ -396,12 +396,48 @@ def egress_mode_state() -> dict[str, Any]:
 
 #: What an input method types for a full stop: ideographic, fullwidth, halfwidth.
 _IDEOGRAPHIC_STOPS = {0x3002: ".", 0xFF0E: ".", 0xFF61: "."}
-#: And for the two wildcards of a rule's pattern.
-_FULLWIDTH_WILDCARDS = {0xFF0A: "*", 0xFF1F: "?"}
+#: The full-width forms of the printable ASCII characters and of the space
+#: (U+FF01..U+FF5E, U+3000): what an input method left in full-width mode
+#: types for them.
+_FULLWIDTH_ASCII = {
+    0x3000: " ",
+    **{code: chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)},
+}
+#: Characters a screen shows nothing for, which a paste brings along: the soft
+#: hyphen, the zero-width space and joiners, direction marks and overrides,
+#: the word joiner and the invisible operators, the byte-order mark, the
+#: variation selectors, the tag characters. Unicode's default-ignorable code
+#: points, without the letters that only print blank (the Hangul fillers).
+#: Written out so that a rule reads the same on every interpreter:
+#: ``unicodedata`` knows only the Unicode version its Python was built with.
+_UNSEEN = dict.fromkeys(
+    code
+    for first, last in (
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    )
+    for code in range(first, last + 1)
+)
 
 
-def _bare_ipv6(text: str) -> bool:
-    """Whether ``text`` is an IPv6 address written without brackets."""
+#: What a zone id holds (RFC 6874's ``unreserved``): an interface's name or index.
+_ZONE_ID = re.compile(r"[0-9A-Za-z._~-]+")
+#: A URL's scheme (RFC 3986): a letter, then letters, digits, ``+`` ``-`` ``.``.
+_SCHEME = re.compile(r"[A-Za-z][0-9A-Za-z+.-]*")
+
+
+def _ipv6(text: str) -> bool:
+    """Whether ``ipaddress`` reads ``text`` as an IPv6 address, whatever its zone id."""
 
     if text.count(":") < 2:
         return False
@@ -411,6 +447,53 @@ def _bare_ipv6(text: str) -> bool:
         return ipaddress.ip_address(text).version == 6
     except ValueError:
         return False
+
+
+def _bare_ipv6(text: str) -> bool:
+    """Whether ``text`` is an IPv6 address written without brackets.
+
+    R6-REV-8: with a zone id, one made of the characters an interface's name
+    or index is written in. ``ipaddress`` takes any text after the ``%``, so
+    an "address" could end in a bracket, a space or an input method's stop,
+    and a request could name a host no reader of a rule expects.
+    """
+
+    _address_part, zoned, zone = text.partition("%")
+    if zoned and not _ZONE_ID.fullmatch(zone):
+        return False
+    return _ipv6(text)
+
+
+def _address(text: str) -> str:
+    """The IPv6 address ``text`` is, without the dots after it, or "" (R6-REV-8).
+
+    A dot or an input method's stop after an address is the end of a
+    sentence, as it is after a name. With one, ``2001:db8::1.`` was no
+    address, and a request for it was read as the host ``2001``; after a
+    zone id it was part of the zone, so ``fe80::1%eth0.`` was a host with a
+    dot at its end, which a rule is never stored with.
+    """
+
+    address = text.translate(_IDEOGRAPHIC_STOPS).rstrip(".")
+    return address if _bare_ipv6(address) else ""
+
+
+def _asked_address(text: str) -> str:
+    """The IPv6 address a request for ``text`` is checked as, or "" (R6-REV-8).
+
+    :func:`_address`, and an address whose zone id is no interface's name
+    without that zone. A request is read the way a client is about to dial
+    it, and a client may dial whatever ``ipaddress`` takes for an address.
+    Read as a name, it would be checked as the text before its first colon
+    (``fe80``); read as the address, it needs the address's own grant, and
+    it is a host a rule can name.
+    """
+
+    address = _address(text)
+    if address:
+        return address
+    bare, zoned, _zone = text.partition("%")
+    return bare if zoned and _ipv6(text) else ""
 
 
 def _norm(host: str) -> str:
@@ -423,11 +506,13 @@ def _norm(host: str) -> str:
     """
     h = (host or "").strip().lower()
     if h.startswith("[") and "]" in h:  # IPv6 literal [::1]:8080
-        return h[1 : h.index("]")]
-    if _bare_ipv6(h):
+        inner = h[1 : h.index("]")]
+        return _asked_address(inner) or inner
+    address = _asked_address(h)
+    if address:
         # R3-NET-5: ``urlsplit(...).hostname`` drops the brackets; cutting at
         # the first ":" made every address in 2001::/16 the one host "2001".
-        return h
+        return address
     h = h.split(":", 1)[0]
     if not h.isascii():
         # R4-LEAD-1, R5-REV-2: the IDNA codec reads "。" "．" "｡" as the dot
@@ -440,9 +525,15 @@ def _norm(host: str) -> str:
     h = h.rstrip(".")
     if not h.isascii():
         try:
-            h = h.encode("idna").decode("ascii").rstrip(".")
+            # Stripped again: the codec drops a soft hyphen or a zero-width
+            # space, and what stood behind one may be a space.
+            h = h.encode("idna").decode("ascii").strip().rstrip(".")
         except UnicodeError:
-            pass
+            if not h.translate(_UNSEEN).replace(".", "").strip():
+                # R6-REV-7: nothing a screen shows and nothing a client can
+                # dial is no host. Kept as written, a zero-width space was a
+                # host a request could name and a rule could be stored as.
+                return ""
     return h
 
 
@@ -451,7 +542,7 @@ def domain_of(target: str) -> str:
     t = (target or "").strip()
     if not t:
         return ""
-    if _bare_ipv6(t):
+    if _asked_address(t):
         # R3-NET-5: ``urlsplit`` reads a bare address's first group as the
         # host and the rest as a port.
         return _norm(t)
@@ -642,30 +733,75 @@ def rule_matches_nothing(pattern: str) -> bool:
     a URL, ``example.org:443``); and, in a rule written for every tool, text
     that names something else (``data/out.csv``). Listed as in effect, the
     first was a row with no name and the others a "host" that opened nothing.
-    So is a name kept as typed because it is no host at all (``。``, ``:``).
-    An empty pattern is the matcher's ``*``.
+    So is a name kept as typed because it is no host at all (``。``, ``:``,
+    a zero-width space). An empty pattern is the matcher's ``*``.
 
     R5-REV-7: a glob is judged where it is certain. A request names a host
-    in lower case, with no ``/`` and no input method's stop in it and no dot
-    at its end, so a glob that asks for one of those literally matches none:
-    a path glob in a rule for every tool (``data/*.csv``), a glob saved with
-    a capital letter or a stop before those were read (``*.Example.ORG``,
-    ``*.example.org。``), ``*.``. With a character class in it (``[``) only
-    its last character is judged: what stands in a class is not literal.
-    Any other glob is taken to match something.
+    in lower case, that does not begin with a bracket, with none of ``/``
+    ``]`` ``@`` ``#`` ``?`` and no input method's stop in it, and no dot at
+    its end (:func:`domain_of`). So a glob that asks for one of those
+    literally matches none: a path glob in a rule for every tool
+    (``data/*.csv``), a glob saved with a capital letter or a stop before
+    those were read (``*.Example.ORG``, ``*.example.org。``), ``*.``. Any
+    other glob is taken to match something.
+
+    R6-REV-9: what is literal is what the matcher takes literally
+    (:func:`_glob_tokens`), with a character class anywhere in the pattern:
+    ``data/[0-9]*.csv`` asks for a ``/``, and ``[[]::1]x`` (how a bracketed
+    text that is no address is stored, R6-REV-4) begins with a bracket.
+    What stands in a class of two characters or more is not judged. A glob
+    with a class in it used to be judged by its last character alone, and
+    was listed whatever else it asked for.
     """
 
     text = str(pattern or "")
-    if not text.strip():
+    if not _ascii_spelling(text).strip():
+        # Only spaces, or only characters a screen shows nothing for (R6-REV-7).
         return bool(text)
     if rule_names_host(text):
         return "/" in text or rule_pattern(text) != text or domain_of(text) != text
-    if text[-1] in ".。．｡":
+    tokens = _glob_tokens(text)
+    literal = "".join(value for kind, value in tokens if kind == "literal")
+    if tokens[0] == ("literal", "[") or any(ch in literal for ch in "/]@#?"):
         return True
-    if "[" in text:
-        return False
-    literal = text.translate(_IDEOGRAPHIC_STOPS).lower()
-    return "/" in text or literal != text
+    if literal.translate(_IDEOGRAPHIC_STOPS).lower() != literal:
+        return True
+    return tokens[-1] == ("literal", ".")
+
+
+def _glob_tokens(pattern: str) -> list[tuple[str, str]]:
+    """``pattern`` in the pieces the matcher's ``fnmatch`` reads it in.
+
+    ``("wild", "*")`` or ``("wild", "?")``, ``("class", body)``, or
+    ``("literal", ch)``. A class of one character is that character written
+    so that it is no wildcard -- ``[*]``, ``[[]`` -- and is given as the
+    literal it is. A ``[`` that no ``]`` closes is a literal to ``fnmatch``
+    and is one here.
+    """
+
+    tokens: list[tuple[str, str]] = []
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        i += 1
+        if ch in "*?":
+            tokens.append(("wild", ch))
+            continue
+        if ch == "[":
+            j = i
+            if j < n and pattern[j] == "!":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j < n:
+                body = pattern[i:j]
+                i = j + 1
+                tokens.append(("literal" if len(body) == 1 else "class", body))
+                continue
+        tokens.append(("literal", ch))
+    return tokens
 
 
 def rule_pattern(pattern: str) -> str:
@@ -684,49 +820,132 @@ def rule_pattern(pattern: str) -> str:
     (R3-NET-7): it named nothing, and stripped to the empty pattern it was
     read as ``*``, a rule for every request.
 
-    R5-REV-1, R5-REV-2: an input method's stops and full-width wildcards are
-    read as the ASCII ones wherever they are typed, and a URL is stored as
-    its host whatever follows it. What is stored is never wider than what
-    was typed: only the empty pattern and a star alone are stored as ``*``,
-    and only a pattern typed with a wildcard is stored as a glob.
+    R5-REV-1, R5-REV-2: an input method's stops are read as the ASCII one
+    wherever they are typed, and a URL is stored as its host whatever
+    follows it. What is stored is never wider than the ASCII spelling of
+    what was typed: only the empty pattern and a star alone are stored as
+    ``*``, and only a pattern typed with a wildcard is stored as a glob.
+
+    R6-REV-7: a pattern is read in its ASCII spelling
+    (:func:`_ascii_spelling`). Typed with the input method in full-width
+    mode, or pasted with a character that has no visible form, a glob was
+    kept with those characters in it and matched nothing
+    (``*.ｂlocked.example``, or ``*.blocked.example`` with a soft hyphen in
+    it), and so was a name with a full-width colon before its port.
+
+    R6-REV-3: what follows a host's colon is a port, or the text names no
+    host and is kept as typed (:func:`_named_host`). ``2001:db8::1`` with
+    one character too many was stored as the host ``2001``: an allow opened
+    that name, and a deny closed that name and not the address.
+
+    R6-REV-4: a pattern that begins with a bracket group holding a colon is
+    read as a bracketed address. When it is not one, or other text follows
+    it, its bracket is stored as a literal (``[[]``, the matcher's spelling
+    for one): no host begins with a bracket, so the rule matches none. Kept
+    as typed it was a character class: ``[::1]*``, an easy slip for
+    ``[::1]:*``, answered every host that begins with ``1`` or ``:``.
     """
 
-    text = str(pattern or "").strip()
-    if not text:
+    typed = str(pattern or "").strip()
+    if not typed:
         return str(pattern or "") or "*"
-    # R5-REV-2: an input method's full-width star and question mark are the
-    # wildcards they stand for, read the way the same pattern typed in ASCII
-    # is. Left to the IDNA codec, which spells the star "*", ``＊。`` was
-    # stored as ``*`` where ``*。`` is not.
-    text = text.translate(_FULLWIDTH_WILDCARDS)
+    text = _ascii_spelling(typed).strip()
+    if not text:
+        # Only characters with no visible form: it names nothing, and the
+        # empty pattern is the matcher's ``*``. Kept as typed, like spaces.
+        return typed
     if text == "*":
         return text
     if text.startswith("["):
         address, closed, after = text[1:].partition("]")
-        if closed and _bare_ipv6(address):
+        if closed and ":" in address:
             # R5-REV-1: read here, not by ``urlsplit``, which refuses anything
             # after the bracket that is not a port. ``[::1]。`` (an input
             # method's full stop) then named no host and this returned the
             # empty pattern, the matcher's ``*``: an allow typed that way
             # answered every host, and a deny refused every one.
+            address = address.translate(_IDEOGRAPHIC_STOPS).rstrip(".")
             after = after.translate(_IDEOGRAPHIC_STOPS).rstrip(".")
-            return address.lower() if not after or after[0] == ":" else text
+            if _bare_ipv6(address) and (not after or _is_port(after)):
+                return address.lower()
+            return _glob_pattern("[[]" + text[1:])
     if "://" in text:
         # R5-REV-2: a URL names its host whatever its path or query holds;
         # "?" and "[" there made it a glob, kept whole, that matched nothing.
-        host = domain_of(text)
-        if rule_names_host(host):
+        host = _named_host(text)
+        if host:
             return host
     if not rule_names_host(text):
         return _glob_pattern(text)
     if "/" in text and "://" not in text:
         return text
     # A name is stored as a host or kept as typed, never as a glob: the IDNA
-    # codec spells other compatibility forms ("﹡", "［") as wildcards too.
-    # The dots go from both ends here: ``_norm`` drops them from the end of a
+    # codec spells other compatibility forms ("﹡") as wildcards too. The
+    # dots go from both ends here: ``_norm`` drops them from the end of a
     # name, but "::1。" with its stop is no address to it.
-    host = domain_of(text.translate(_IDEOGRAPHIC_STOPS).strip("."))
-    return host if rule_names_host(host) else text
+    return _named_host(text.translate(_IDEOGRAPHIC_STOPS).strip(".")) or text
+
+
+def _ascii_spelling(text: str) -> str:
+    """A rule's pattern as it reads on the screen it was typed on (R6-REV-7).
+
+    The full-width forms of the ASCII characters are those characters: an
+    input method left in full-width mode types every one of them that way,
+    the wildcards, the colon and the brackets included. Characters a screen
+    shows nothing for (:data:`_UNSEEN`: a zero-width space or joiner, a
+    direction mark, a soft hyphen, a byte-order mark) are dropped: a paste
+    brings them along and nobody sees them.
+    """
+
+    return text.translate(_FULLWIDTH_ASCII).translate(_UNSEEN)
+
+
+def _is_port(text: str) -> bool:
+    """Whether ``text`` is a colon and a port: digits, a star for any, or none."""
+
+    port = text[1:]
+    return text[:1] == ":" and (
+        port in ("", "*") or (port.isascii() and port.isdigit())
+    )
+
+
+def _named_host(text: str) -> str:
+    """The host a rule's text names, or "" when it names none (R6-REV-3).
+
+    :func:`domain_of` reads a request the way a client is about to dial it,
+    and takes whatever stands before the first colon for the host. A rule is
+    held to more: what follows the colon is a port. A dot before the name of
+    a URL's host goes the way it does from a name typed alone.
+
+    And what stands before ``://`` is a scheme. Python 3.10's ``urlsplit``
+    takes any run of scheme characters for one (``.``, ``1``) and a later
+    one does not, so ``.://[::1]`` was stored as the address by the one and
+    kept as typed by the other.
+    """
+
+    scheme, separator, _rest = text.partition("://")
+    if separator and not _SCHEME.fullmatch(scheme):
+        return ""
+    address = _address(text)
+    if address:
+        return address.lower()
+    if _asked_address(text):
+        # An address whose zone id is no interface's name. A request for the
+        # same text is checked as the address, so a rule is not read as
+        # what ``urlsplit`` makes of it (``fe80::1%eth0@if5``: the host
+        # ``if5``).
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(text if separator else "//" + text)
+        named, _port = parts.hostname or "", parts.port
+    except ValueError:
+        return ""
+    if ":" in named:
+        # Between a URL's brackets: an address, or no host. Cut at its first
+        # colon, ``http://[fe80::1%25a+b]/`` was the name ``fe80``.
+        return _address(named).lower()
+    host = _norm(named).lstrip(".")
+    return host if host and rule_names_host(host) else ""
 
 
 def _glob_pattern(text: str) -> str:

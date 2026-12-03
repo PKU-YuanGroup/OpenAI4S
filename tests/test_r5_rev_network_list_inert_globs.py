@@ -15,9 +15,11 @@ list still showed, as rules that answer the network card:
 
 A request names a host in lower case, with no ``/`` and no such stop in it
 and no dot at its end. A glob that asks for one of those literally matches no
-host, and is judged where that is certain: with a character class in it
-(``[``) only the dot at its end is, since what stands in a class is not
-literal. Settings -> Permissions still shows every rule, and removes it.
+host, and is judged where that is certain: what stands in a character class
+of two characters or more is not literal, and is not judged. (R6-REV-9: the
+rest of a pattern with a class in it is judged like any other; only the dot
+at its end used to be.) Settings -> Permissions still shows every rule, and
+removes it.
 
 Offline: nothing here dials out.
 """
@@ -86,14 +88,25 @@ def test_a_glob_saved_in_a_spelling_no_request_carries_is_not_a_row(
     assert saved not in _listed(handler)
 
 
-@pytest.mark.parametrize("typed", ["。", "．．", "﹡", ":", "[::1]。x。"])
-def test_a_name_kept_as_typed_that_is_no_host_is_not_a_row(daemon, typed):
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [
+        ("。", "。"),
+        ("﹡", "﹡"),
+        (":", ":"),
+        # R6-REV-7: a full-width form is stored as the ASCII character it is.
+        ("．．", ".."),
+        # R6-REV-4: a bracket that opens no address is stored as a literal.
+        ("[::1]。x。", "[[]::1].x"),
+    ],
+)
+def test_a_name_that_is_no_host_is_not_a_row(daemon, typed, stored):
     _config, store, handler = daemon
     _allow(store, typed)
 
     (rule,) = store.get_permission_rules_for_tool(TOOL)
-    assert rule["pattern"] == typed  # kept as typed (R5-REV-1, R5-REV-2)
-    assert typed not in _listed(handler)
+    assert rule["pattern"] == stored
+    assert not {typed, stored} & set(_listed(handler))
 
 
 @pytest.mark.parametrize("tool", [TOOL, "*"])
@@ -135,6 +148,17 @@ def test_a_glob_that_is_a_row_answers_the_card(daemon):
         "﹡",
         ":",
         "::1。",
+        # R6-REV-9: a class of one character is that character, literally.
+        "[/]*",
+        "x[.]",
+        "[[]::1]x",
+        # And what stands beside a class is judged like any other text.
+        "data/[0-9]*.csv",
+        "[a-z]*.Example.org",
+        "[a-z]*。x",
+        # A bracket nothing closes is a literal to the matcher.
+        "[::1",
+        "a]b*",
     ],
 )
 def test_what_is_judged_to_match_nothing(pattern):
@@ -151,7 +175,7 @@ def test_what_is_judged_to_match_nothing(pattern):
         "example.org *",  # a prefix rule: its stem is the host (G-90)
         # A character class: what stands in it is not literal, so not judged.
         "[A-Z]*",
-        "[/]*",
+        "[/x]*",
         "*[.。]x",
         # Hosts.
         "example.org",

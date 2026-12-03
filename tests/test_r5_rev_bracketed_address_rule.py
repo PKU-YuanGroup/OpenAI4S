@@ -12,9 +12,16 @@ the empty pattern. The empty pattern is the matcher's ``*``:
   closed (R3-NET-1 reads a deny over a grant).
 
 ``[::1]x``, ``[::1]]`` and ``[::1]@evil.example`` did the same. Now a stop
-after the bracket is not part of the address, and other text after it leaves
-the pattern as typed, which equals no host. Nothing that holds no star is
-stored as the empty pattern or as ``*``.
+after the bracket is not part of the address, and with other text after it
+the pattern names no address. Nothing that holds no star is stored as the
+empty pattern or as ``*``.
+
+R6-REV-4: such a pattern was first kept as typed, and this file said that
+"equals no host". It does not: kept as typed, the matcher reads the bracket
+group as a character class, and ``[::1]evil.example`` answered
+``1evil.example``. It is stored with its bracket as a literal now
+(``[[]::1]evil.example``); ``tests/test_r6_rev_network_rule_reading.py``
+holds the cases.
 
 Offline: nothing here dials out.
 """
@@ -54,13 +61,16 @@ def test_a_stop_after_the_bracket_is_not_part_of_the_address(stop):
 
 
 @pytest.mark.parametrize("after", NO_PORT)
-def test_other_text_after_the_bracket_leaves_the_pattern_as_typed(after):
+def test_other_text_after_the_bracket_is_no_address_and_no_class(after):
     typed = "[::1]" + after
     stored = egress.rule_pattern(typed)
 
-    assert stored == typed
-    # As the matcher reads it, it answers no host -- not the address either.
-    for host in (OTHER, HOST, "::1", "localhost"):
+    # R6-REV-4: the bracket is stored as the literal it was typed as.
+    assert stored.startswith("[[]::1]"), stored
+    assert egress.rule_matches_nothing(stored) is True
+    # As the matcher reads it, it answers no host: not the address, and not
+    # a name that begins with a character of the bracket group.
+    for host in (OTHER, HOST, "::1", "localhost", "1x", ":x", "1" + after.strip()):
         assert not perm_match(host, stored), (typed, host)
 
 

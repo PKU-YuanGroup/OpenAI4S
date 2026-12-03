@@ -264,6 +264,9 @@ def test_a_rule_written_for_every_tool_answers_in_the_dialled_spelling(daemon):
         (".＊＊", ".**"),
         ("http://＊/", "http://*/"),
         ("＊:443", "*:443"),
+        # R6-REV-7: and so is every other full-width form of an ASCII
+        # character, the bracket of a character class included.
+        ("［a-z］.example.org", "[a-z].example.org"),
     ],
 )
 def test_a_full_width_wildcard_is_stored_as_the_ascii_one_is(typed, ascii_form):
@@ -271,12 +274,11 @@ def test_a_full_width_wildcard_is_stored_as_the_ascii_one_is(typed, ascii_form):
     assert egress.rule_pattern(ascii_form) == ascii_form
 
 
-@pytest.mark.parametrize(
-    "typed", ["﹡", "﹡﹡", "﹡.example.org", "［a-z］.example.org"]
-)
+@pytest.mark.parametrize("typed", ["﹡", "﹡﹡", "﹡.example.org", "﹖.example.org"])
 def test_a_name_is_never_stored_as_a_glob(typed):
-    # Compatibility forms the IDNA codec would spell "*" and "[": no input
-    # method types them for a wildcard, and the name is kept as typed.
+    # Small forms the IDNA codec would spell "*" and "?": no input method
+    # types them for a wildcard, and the name is kept as typed. (A full-width
+    # form is what one types in full-width mode, and is read: R6-REV-7.)
     stored = egress.rule_pattern(typed)
 
     assert stored == typed
@@ -312,8 +314,14 @@ PIECES = [
     "-",
     "1",
 ]
-WILDCARDS = set("*?[＊？")
-ASCII_SPELLING = {ord("＊"): "*", ord("？"): "?"}
+WILDCARDS = set("*?[＊？［")
+#: R6-REV-7: every full-width form of an ASCII character, and the wide space.
+ASCII_SPELLING = {
+    0x3000: " ",
+    **{code: chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)},
+}
+#: A character with no visible form: dropped, so not part of what was typed.
+UNSEEN = {0x200B: None}
 
 
 def test_what_is_stored_is_as_wide_as_what_was_typed_and_no_wider():
@@ -330,11 +338,12 @@ def test_what_is_stored_is_as_wide_as_what_was_typed_and_no_wider():
         stored = egress.rule_pattern(typed)
         if not stored:
             wrong.append(("empty", typed, stored))
-        if stored == "*" and text not in ("*", "＊"):
+        seen = typed.translate(ASCII_SPELLING).translate(UNSEEN).strip()
+        if stored == "*" and seen != "*":
             wrong.append(("every host", typed, stored))
         if not egress.rule_names_host(stored) and not WILDCARDS & set(typed):
             wrong.append(("a glob from no wildcard", typed, stored))
-        if egress.rule_pattern(typed.translate(ASCII_SPELLING)) != stored:
+        if seen and egress.rule_pattern(seen) != stored:
             wrong.append(("differs from its ASCII spelling", typed, stored))
 
     assert wrong == []
