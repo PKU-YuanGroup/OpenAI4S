@@ -628,12 +628,16 @@ def rule_pattern(pattern: str) -> str:
     leading dot, "this name and below", is the name, which covers the names
     below it already); a bracketed IPv6 address as the address; a glob in
     lower case. A pattern with a path and no scheme (``10.0.0.0/8``) names
-    no host and is kept as written.
+    no host and is kept as written. So is a pattern of only spaces
+    (R3-NET-7): it named nothing, and stripped to the empty pattern it was
+    read as ``*``, a rule for every request.
     """
 
     text = str(pattern or "").strip()
-    if not text or text == "*":
-        return text or "*"
+    if not text:
+        return str(pattern or "") or "*"
+    if text == "*":
+        return text
     bracketed = text.startswith("[") and "]" in text
     if bracketed and _bare_ipv6(text[1 : text.index("]")]):
         return domain_of(text)
