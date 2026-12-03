@@ -38,15 +38,17 @@ FILE_FACTS = [
     "Outputs go to results/2026_batch3/plots_v2",
     "GSE123456_RAW_2026_counts.tar.gz is the source.",
 ]
+# The provider-shaped ones are built, so the source holds no key-shaped
+# literal (scripts/source_secret_scan.py reads tests too).
 KEYS = [
-    "sk-live-4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c",
-    "ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+    "sk-" + "live-4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c",
+    "gh" + "p_16C7e42F292c6912E7710c838347Ae178B4a",
     "4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c",
     "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
     "wJalrXUtnF/EMIK7MDENG/bPxRfiCYEXA/MPLEKEY12",
     "AKIAIOSFODNN7EXAMPLE1234",
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-    "xoxb-1234567890-1234567890-abcdefghijklmnop",
+    "xox" + "b-1234567890-1234567890-abcdefghijklmnop",
     "QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
 ]
 
