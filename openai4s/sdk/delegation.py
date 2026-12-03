@@ -13,11 +13,17 @@ status, stop reason, turns, artifact count and a one-line output.
 ``result.raw`` is a plain copy for code that wants the full structure
 printed anyway.
 
+R4-LEAD-4: under the rows the table names the keys of each child's output,
+as they are typed. The hint said to read ``['output']`` by key and no line
+said which keys, so a parent that had asked for ``twentieth_prime`` and got
+``metrics`` {``'Twentieth prime'``} learned it from two failed cells.
+
 Stdlib only: this module is imported inside the kernel worker.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from typing import Any
 
@@ -25,10 +31,21 @@ from typing import Any
 _WIDTHS = {"name": 28, "status": 10, "stop": 12, "turns": 7, "artifacts": 9}
 _OUTPUT_WIDTH = 72
 
+#: R4-LEAD-4: how much of an output's keys the table spells out.
+_KEY_WIDTH = 40
+_KEYS_SHOWN = 12
+_INNER_KEYS_SHOWN = 6
+_KEYS_WIDTH = 320
+_SHAPES_SHOWN = 4
+_NAMES_SHOWN = 3
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
 
 def _one_line(value: Any, limit: int) -> str:
-    text = " ".join(str(value).split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    return _cut(" ".join(str(value).split()), limit)
 
 
 def _name(child: dict) -> str:
@@ -80,6 +97,52 @@ def _summary(child: dict) -> str:
         return _one_line(output, _OUTPUT_WIDTH)
 
 
+def _keys(mapping: dict, shown: int, inner: bool) -> str:
+    """A dict's keys as they are typed, in its own order; one level down for
+    a key that holds a dict."""
+    parts = []
+    for key in itertools.islice(mapping, shown):
+        text = _cut(repr(key), _KEY_WIDTH)
+        value = mapping[key]
+        if inner and isinstance(value, dict) and value:
+            text += " {" + _keys(value, _INNER_KEYS_SHOWN, False) + "}"
+        parts.append(text)
+    if len(mapping) > shown:
+        parts.append(f"… +{len(mapping) - shown}")
+    return ", ".join(parts)
+
+
+def _output_keys(children: list) -> list[str]:
+    """One line per distinct set of output keys, with whose it is unless every
+    row answered alike (R4-LEAD-4)."""
+    shapes: dict[str, list[str]] = {}
+    rows = 0
+    for child in children:
+        if not isinstance(child, dict):
+            continue
+        rows += 1
+        output = child.get("output")
+        if isinstance(output, dict) and output:
+            shape = _cut(_keys(output, _KEYS_SHOWN, True), _KEYS_WIDTH)
+            shapes.setdefault(shape, []).append(
+                _one_line(_name(child), _WIDTHS["name"])
+            )
+    lines = []
+    for shape, names in itertools.islice(shapes.items(), _SHAPES_SHOWN):
+        whose = ""
+        if len(shapes) > 1 or len(names) < rows:
+            whose = " · " + ", ".join(names[:_NAMES_SHOWN])
+            if len(names) > _NAMES_SHOWN:
+                whose += f", +{len(names) - _NAMES_SHOWN}"
+        lines.append(f"output keys{whose}: {shape}")
+    if len(shapes) > _SHAPES_SHOWN:
+        lines.append(
+            f"output keys: … +{len(shapes) - _SHAPES_SHOWN} more shapes "
+            "(read each row's ['output'])"
+        )
+    return lines
+
+
 def table(children: list) -> str:
     """The compact table for one or more child results."""
     rows = [
@@ -113,6 +176,7 @@ def table(children: list) -> str:
     )
     lines = [f"{title} · {done} completed", line(header)]
     lines.extend(line(row) for row in rows)
+    lines.extend(_output_keys(children))
     lines.append(
         "(each row is a dict: read ['output'], ['limitations'], ['artifacts'] "
         "by key; .raw is the full structure)"

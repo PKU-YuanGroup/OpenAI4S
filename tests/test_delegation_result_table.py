@@ -71,8 +71,10 @@ def test_printing_a_fanout_is_one_row_per_child():
 
     printed = str(results)
     lines = printed.splitlines()
-    # A title, a header, three rows and one hint -- not 156 lines of JSON.
-    assert len(lines) == 6, printed
+    # A title, a header, three rows, the outputs' keys (R4-LEAD-4) and one
+    # hint -- not 156 lines of JSON.
+    assert len(lines) == 7, printed
+    assert lines[5] == "output keys · Independent, Positive corr: 'summary', 'rows'"
     assert lines[0] == "3 sub-agents · 2 completed"
     assert "Independent" in lines[2] and "completed" in lines[2]
     assert "Negative corr" in lines[4] and "failed" in lines[4]
@@ -108,12 +110,12 @@ def test_a_single_child_and_collect_print_compactly():
     one = host.delegate("Simulate the independent case.")
     assert isinstance(one, DelegationResult)
     assert str(one).splitlines()[0] == "1 sub-agent · 1 completed"
-    assert len(str(one).splitlines()) == 4
+    assert len(str(one).splitlines()) == 5
 
     host, calls = _host_answering(_RESULTS[1:])
     collected = host.collect(["child-pos", "child-neg"], timeout=0)
     assert calls[0][0] == "collect"
-    assert len(str(collected).splitlines()) == 5
+    assert len(str(collected).splitlines()) == 6
 
 
 def test_other_answers_pass_through_and_odd_rows_do_not_break_the_table():
