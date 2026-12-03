@@ -129,6 +129,34 @@ def test_children_alike_in_every_key_still_share_their_line():
     ]
 
 
+def test_keys_that_are_equal_and_typed_differently_are_not_one_line():
+    """R6-REV-10: the decision R5-REV-9 wrote down, which no test held.
+
+    ``1``, ``True`` and ``1.0`` are one key to a dict and three to whoever
+    reads an output by the key printed here. Children are grouped by their
+    keys as typed: grouped by the key objects, these three would share one
+    nameless line showing the first child's spelling.
+    """
+
+    printed = table(
+        [_child("A", {1: "x"}), _child("B", {True: "x"}), _child("C", {1.0: "x"})]
+    )
+    assert _key_lines(printed) == [
+        "output keys · A: 1",
+        "output keys · B: True",
+        "output keys · C: 1.0",
+    ]
+    # One level down as well.
+    printed = table([_child("A", {"m": {1: 0}}), _child("B", {"m": {True: 0}})])
+    assert _key_lines(printed) == [
+        "output keys · A: 'm' {1}",
+        "output keys · B: 'm' {True}",
+    ]
+    # And typed alike, they still share their line.
+    printed = table([_child("A", {1: "x"}), _child("B", {1: "y"})])
+    assert _key_lines(printed) == ["output keys: 1"]
+
+
 def test_a_cut_key_keeps_its_closing_quote():
     output = {"k" * 200: 1, "it's " * 20: 2, ("a tuple", "key " * 20): 3, "after": 4}
     (line,) = _key_lines(table([_child("Long keys", output)]))
