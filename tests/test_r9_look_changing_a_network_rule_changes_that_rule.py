@@ -261,6 +261,55 @@ def test_a_row_of_that_text_elsewhere_is_left(daemon):
     assert read("perm_tool") == ("Example.ORG", "deny")
 
 
+#: Where a row holding the text is not the rule a change made here is about.
+ELSEWHERE = {
+    "another_tool": {"scope": "project", "scope_id": "p1", "tool": "web_fetch"},
+    "another_scope_id": {"scope": "project", "scope_id": "p2", "tool": TOOL},
+    "another_scope": {"scope": "conversation", "scope_id": "p1", "tool": TOOL},
+}
+
+
+@pytest.mark.parametrize("where", list(ELSEWHERE.values()), ids=list(ELSEWHERE))
+def test_a_row_elsewhere_alone_is_not_the_rule_being_changed(daemon, where):
+    """No row holds the text here, so what is sent is a rule typed anew.
+
+    Beside a row of this scope and tool the one elsewhere is not looked at
+    (the test above); alone, it is the only row a lookup that left out the
+    tool, the scope or the scope's id could find.
+    """
+
+    _config, store, _handler = daemon
+    _kept_as_typed(store, "Example.ORG", "deny", rule_id="perm_elsewhere", **where)
+
+    typed = store.set_permission_rule(
+        scope="project",
+        scope_id="p1",
+        tool=TOOL,
+        pattern="Example.ORG",
+        decision="allow",
+    )
+
+    def read(rule_id: str) -> tuple[str, str, str, str, str]:
+        row = store.get_permission_rule(rule_id)
+        return (
+            row["scope"],
+            row["scope_id"],
+            row["tool"],
+            row["pattern"],
+            row["decision"],
+        )
+
+    assert typed != "perm_elsewhere"
+    assert read("perm_elsewhere") == (
+        where["scope"],
+        where["scope_id"],
+        where["tool"],
+        "Example.ORG",
+        "deny",
+    )
+    assert read(typed) == ("project", "p1", TOOL, "example.org", "allow")
+
+
 def test_a_rule_for_another_tool_is_changed_where_it_is_as_before(daemon):
     _config, store, handler = daemon
     rule_id = _post_rule(
