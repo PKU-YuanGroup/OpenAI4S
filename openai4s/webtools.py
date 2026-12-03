@@ -260,6 +260,10 @@ def _guard_url(url: str) -> tuple[str, ...] | None:
     return addresses
 
 
+#: R9-PORT-1: what may follow the host in an authority.
+_PORT_AS_WRITTEN = re.compile(r"(?::[0-9]*)?")
+
+
 def _dialled_host(url: str) -> str:
     """The host urllib's client connects to for ``url``; "" when it dials none.
 
@@ -274,12 +278,32 @@ def _dialled_host(url: str) -> str:
     whose address is whatever the owner of that zone answers. ``""`` is a
     URL the client refuses to dial (a port that is no number, a control
     character or a space in the host) or one with no host.
+
+    R9-PORT-1: and one whose port is not written as a port. The client reads
+    it with ``int``, which takes white space around the digits, a sign and an
+    underscore between them, and the text that was typed is what goes in
+    ``Host``: ``plain.example:%0D%0A%098080`` was dialled on 8080 and named
+    to the server in a header folded over two lines, and ``:+8080``,
+    ``:8_080`` and a space or a tab beside the digits went out as typed. A
+    port above 65535 is the resolver's to read: glibc's takes it modulo
+    65536, so a URL that named a port 65536 above the one a server listens
+    on reached that server and named it by the number written, and macOS's
+    answers nothing for it. So what follows the host the client took is
+    nothing, or a colon and a port in ASCII digits that a socket has.
     """
     try:
         authority = urllib.request.Request(url).host or ""
-        return str(http.client.HTTPConnection(authority).host or "")
+        connection = http.client.HTTPConnection(authority)
     except (ValueError, http.client.InvalidURL):
         return ""
+    host = str(connection.host or "")
+    # The client takes the brackets off an address.
+    shown = host if authority.startswith(host) else f"[{host}]"
+    if not _PORT_AS_WRITTEN.fullmatch(authority, len(shown)):
+        return ""
+    if connection.port > 65535:
+        return ""
+    return host
 
 
 def _require_one_reading(url: str, host: str) -> None:

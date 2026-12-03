@@ -244,6 +244,24 @@ and where the web tools make their other requests by GET. An endpoint's
 readiness probe and an HTTP MCP connector check a URL with the same guard,
 `share import` checks one with its own, and each hands the URL to its client
 as it was configured: none of them rewrites the host.
+Nor is a port read where it is not written as one (R9-PORT-1). `http.client`
+reads a port with `int`, which takes white space around the digits, a sign
+before them and an underscore between them, and the client named the server
+by the text that was typed: `plain.example:%208080` was dialled on 8080 under
+`Host: plain.example: 8080`, `:+8080` and `:8_080` as they stand, and
+`:%0D%0A%098080` under a `Host` header folded over two lines. A line feed or
+a carriage return alone raised `http.client`'s bare `ValueError`. A port
+above 65535 was the resolver's to read: glibc takes it modulo 65536, so a
+URL that named a port 65536 above the one a server listens on reached that
+server and named it by the number written, while the macOS resolver answers
+nothing for such a port. The guard now reads a host only where what follows
+it is nothing, or a colon and a port in ASCII digits no greater than 65535.
+Any other URL names no host and port a request can be sent to, as one with
+a port that is no number already did, and nothing is resolved or dialled
+for it; an endpoint's readiness probe, which asks the same guard, reports
+it as not ready. 1.0.2 sent these the same way from `web_probe`, and from
+`web_fetch` where `requests` is not installed; where it is, `requests`
+refused them itself.
 The network rules read that same host (R7-REV-1): a URL host's
 percent-escapes are decoded before the allowlist, a deny rule or the approval
 card sees it, so `http://gr%61nted.example/` is checked as `granted.example`,

@@ -387,8 +387,10 @@ BEYOND_LATIN_1 = [
 #: the stand-in. Measured, the same on Python 3.10 to 3.14: 1,457 and 717 of
 #: the 2,956. On the commit before, 134 reached it under a ``Host`` out of
 #: ASCII and 282 ended in a ``UnicodeError`` once something had been asked.
+#: Since R9-PORT-1, 659 reach it: 58 of the 717 named a port that is not
+#: written as one, and are refused for that.
 SWEPT_AND_REFUSED_FIRST = 1400
-SWEPT_AND_REACHED = 700
+SWEPT_AND_REACHED = 650
 
 
 def _swept(port: int) -> list[str]:

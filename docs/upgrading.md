@@ -659,6 +659,20 @@ What changes with no route to show it:
   none that way: it requested `bücher%65.example` as
   `xn--bchere-3ya.example` and `例子%65.example` as
   `xn--e-kb7ap09a.example`. Write such a URL with that ASCII name.
+- A URL whose port is not written in ASCII digits, or is above 65535, is
+  not requested: `web_fetch`, `web_download` and `web_probe` refuse it as
+  a URL that names no host and port, with nothing resolved or dialled, and
+  an endpoint's readiness probe reports it as not ready. Until now the
+  port was read with `int`, which takes white space around the digits, a
+  sign and an underscore: `http://host:%208080/`, `http://host:+8080/` and
+  `http://host:8_080/` were dialled on 8080 and named to the server by
+  the text that was typed, `http://host:%0D%0A%098080/` in a `Host`
+  header folded over two lines, and a line feed or a carriage return
+  alone ended in a bare `ValueError`. A port above 65535 was dialled
+  modulo 65536 on Linux (glibc), under a `Host` with the number written,
+  and failed to resolve on macOS. 1.0.2 behaves the same from `web_probe`,
+  and from `web_fetch` where `requests` is not installed; where it is,
+  `requests` refuses such a URL itself. Write the port in digits.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with
