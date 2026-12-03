@@ -117,9 +117,13 @@ describe("R4-LEAD-3: where focus goes after Revoke", () => {
 
   it("does nothing without a rendered list or a known place", () => {
     expect(() => refocusAfterRevoke(null, 0, BODY, BODY)).not.toThrow();
-    const { root, revokes, empty, name } = list(2);
-    refocusAfterRevoke(root, -1, BODY, BODY);
-    expect(focused([...revokes, empty, name])).toEqual([]);
+    const some = list(2);
+    refocusAfterRevoke(some.root, -1, BODY, BODY);
+    expect(focused([...some.revokes, some.empty, some.name])).toEqual([]);
+    // Nor to a fallback: an unknown place is not "the last row was revoked".
+    const none = list(0, { empty: true });
+    refocusAfterRevoke(none.root, -1, BODY, BODY);
+    expect(focused([...none.revokes, none.empty, none.name])).toEqual([]);
   });
 });
 
@@ -242,7 +246,11 @@ describe("R4-LEAD-3: Revoke passes on the pressed row's place", () => {
 
   it("focuses the row that moved up, once the list has been read again", async () => {
     const grants = [row("a.example", "process"), row("b.example", "process"), row("c.example", "process"), ONCE];
-    answers(response({ ok: true }), [grants[0], grants[2], ONCE]);
+    // The revoke answers at once; the list is read again only when the test says so.
+    let listAnswers: (value: Response) => void = () => undefined;
+    mocks.fetch
+      .mockImplementationOnce(() => Promise.resolve(response({ ok: true })))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => (listAnswers = resolve)));
     const tree = render(grants);
     const { revokes, empty, name } = drawn(2);
     const order: string[] = [];
@@ -251,7 +259,12 @@ describe("R4-LEAD-3: Revoke passes on the pressed row's place", () => {
 
     (buttonFor(tree, "b.example").props!.onClick as () => void)();
     await settle();
+    // Revoked, and the old rows are still on the page: nothing is focused yet.
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(focused([...revokes, empty, name])).toEqual([]);
 
+    listAnswers(response({ egress: EGRESS, grants: [grants[0], grants[2], ONCE] }));
+    await settle();
     expect(focused([...revokes, empty, name])).toEqual(["revoke-1"]);
     expect(order).toEqual(["list read again", "focus"]);
   });
