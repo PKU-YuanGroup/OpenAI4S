@@ -514,7 +514,9 @@ a grant answers a host only when no deny for the asking session matches the
 host or a name between it and the granted one. A row listed as a `grant` whose
 host such a deny closes carries `closed_by_deny: true`, and the Network page
 says the host cannot be reached (R3-NET-8); before that the list went on
-reading it as a host in effect. A grant covers the names below
+reading it as a host in effect. A host in a switched-on category is never
+marked: the catalog answers it before any rule is read, so a deny does not
+close it (R4-GATE-2). A grant covers the names below
 it the way such a rule does (R3-NET-4): from a name below the top label (a
 grant of `com` opens `com` alone), and an address only whole. A grant and
 a saved rule are kept under the host as a client dials it: lower case, without

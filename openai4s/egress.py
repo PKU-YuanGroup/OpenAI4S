@@ -727,6 +727,15 @@ def _denied_by_rule(host: str, root: str, project: str | None) -> bool:
     return decision == "deny"
 
 
+def _catalog_answers(host: str) -> bool:
+    """Whether an enabled built-in category answers ``host`` (exactly or by suffix)."""
+
+    exact = exact_builtin_domains()
+    if host in exact:
+        return True
+    return any(_host_matches(host, item) for item in builtin_domains() - exact)
+
+
 def closed_by_deny(host: str, *, root_frame_id: str = "", project_id: str = "") -> bool:
     """Whether a saved deny rule closes ``host`` where a listed grant applies.
 
@@ -737,6 +746,11 @@ def closed_by_deny(host: str, *, root_frame_id: str = "", project_id: str = "") 
     a project, its own and the global ones; for neither, the global rules.
     """
 
+    # R4-GATE-2: an enabled category's host is answered before any rule is
+    # read (R2-13, R3-NET-1), so no deny closes it; marked, the row said a
+    # host the session's tools and its kernel still reach could not be.
+    if _catalog_answers(host):
+        return False
     root = str(root_frame_id or "")
     if root:
         root, project = _session_of(root)
@@ -818,11 +832,8 @@ def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> boo
     host = domain_of(host_or_url)
     if not host:
         return False
-    exact = exact_builtin_domains()
-    if host in exact:
-        return True
     # The catalog answers first: a built-in host reads no session (R2-13).
-    if any(_host_matches(host, item) for item in builtin_domains() - exact):
+    if _catalog_answers(host):
         return True
     root, project = _session_of(_current_frame() if frame_id is None else frame_id)
     if _grant_answers(host, root, project):
