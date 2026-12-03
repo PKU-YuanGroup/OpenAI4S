@@ -893,7 +893,8 @@ def replay_safety_error(
     if language == "python":
         try:
             tree = ast.parse(code)
-        except SyntaxError as error:
+        except (SyntaxError, ValueError, MemoryError, RecursionError) as error:
+            # R3-RUN-5: a cell too deep to read is one this cannot vouch for.
             return f"cell does not parse: {error}"
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

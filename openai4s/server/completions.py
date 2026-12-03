@@ -543,8 +543,8 @@ def bookkeeping_calls(code: str) -> tuple[str, ...]:
 def _only_host_calls(code: str, allowed: frozenset[str]) -> tuple[str, ...]:
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError):
-        return ()
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return ()  # R3-RUN-5: too deep to read is unparsed, not a crash
     calls: list[str] = []
     held: set[str] = set()
     for statement in tree.body:

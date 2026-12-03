@@ -275,8 +275,8 @@ def script_run_target(code: str, language: str) -> str | None:
         return _magic_run_path(lines[0])
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError):
-        return None
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return None  # R3-RUN-5: too deep to read is unparsed, not a crash
     target = None
     for statement in tree.body:
         if isinstance(statement, ast.Import) and all(

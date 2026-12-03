@@ -234,8 +234,8 @@ def _is_diagnostic_cell(code: str) -> bool:
         return True
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError):
-        return False
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return False  # R3-RUN-5: too deep to read is unparsed, not a crash
     probed = False
     for statement in tree.body:
         if isinstance(statement, (ast.Import, ast.ImportFrom, ast.Pass)):

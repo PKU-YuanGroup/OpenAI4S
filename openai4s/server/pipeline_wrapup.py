@@ -139,8 +139,8 @@ def _assigned_strings(cells: Iterable[Mapping[str, Any]]) -> dict[str, list[str]
             continue
         try:
             tree = ast.parse(str(cell.get("code") or ""))
-        except (SyntaxError, ValueError):
-            continue
+        except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+            continue  # R3-RUN-5: too deep to read is unparsed, not a crash
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign):
                 targets, value = list(node.targets), node.value
@@ -176,7 +176,7 @@ def _python_ran(
 
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
         return False  # a Python cell that does not parse ran nothing
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
