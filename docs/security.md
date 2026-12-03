@@ -636,10 +636,13 @@ implied:
 - DNS for an allowed host is resolved by the daemon. Only allowlisted names, and
   in `ask` mode names the user approved, are ever resolved, so the proxy offers
   no DNS channel for arbitrary names.
-- An approval through the proxy's card lasts for the session. It covers that
-  host for every later Cell of the session until the daemon stops, including
-  one the user did not watch being written; only a daemon restart withdraws
-  it. A "deny" given on the card lasts as long.
+- An approval wider than "once" outlives the Cell that asked. "Once" on the
+  proxy's card covers that Cell alone and the next Cell asks again
+  (R1-NET-1). An answer for the session, the project or always is a standing
+  rule: it covers that host for every later Cell in its scope, including one
+  the user did not watch being written, until the rule is removed in
+  Settings → Permissions or revoked on the Network page. A "deny" given on
+  the card is remembered for the session until the daemon stops.
 - On Linux the unix socket is a shared door. Every single-user sandbox sees
   the host read-only, so every kernel (and every same-UID process) can connect
   to it; what separates one kernel from another, and any of them from an open
