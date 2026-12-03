@@ -529,7 +529,16 @@ request, so an allow listed as a host opened nothing and a deny denied nothing.
 A rule saved before this keeps its spelling until it is written again. A full
 stop typed by an input method at the end of a name (`。`, `．`, `｡`) is that
 trailing dot (R4-LEAD-1): the IDNA codec reads it as a label separator, and a
-deny typed that way was stored as `name.` and denied nothing. A rule no
+deny typed that way was stored as `name.` and denied nothing. The same holds
+wherever an input method's forms are typed (R5-REV-1, R5-REV-2): two stops at
+the end of a name or one before it, a stop at the end of a glob or after a
+bracketed address, and a full-width `＊` or `？` for the wildcard are stored as
+the ASCII spelling is, and a URL as its host whatever path or query follows
+it. Typed those ways a deny denied nothing, and `[::1]。` was stored as the
+empty pattern, which is `*`: a rule for every host. What is stored is never
+wider than what was typed -- only the empty pattern and a star alone are `*`,
+only a pattern typed with a wildcard is a glob, and a dot is dropped from the
+end of a glob only after a letter or digit (`*.` matches no host). A rule no
 request can match -- a pattern of only spaces, a path with no scheme such as
 `10.0.0.0/8`, a spelling saved before R3-NET-6 and never written again, or in
 a rule for every tool a file path -- is in effect for nothing here and is not

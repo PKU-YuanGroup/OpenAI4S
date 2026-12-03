@@ -396,6 +396,8 @@ def egress_mode_state() -> dict[str, Any]:
 
 #: What an input method types for a full stop: ideographic, fullwidth, halfwidth.
 _IDEOGRAPHIC_STOPS = {0x3002: ".", 0xFF0E: ".", 0xFF61: "."}
+#: And for the two wildcards of a rule's pattern.
+_FULLWIDTH_WILDCARDS = {0xFF0A: "*", 0xFF1F: "?"}
 
 
 def _bare_ipv6(text: str) -> bool:
@@ -426,13 +428,18 @@ def _norm(host: str) -> str:
         # R3-NET-5: ``urlsplit(...).hostname`` drops the brackets; cutting at
         # the first ":" made every address in 2001::/16 the one host "2001".
         return h
-    h = h.split(":", 1)[0].rstrip(".")
+    h = h.split(":", 1)[0]
+    if not h.isascii():
+        # R4-LEAD-1, R5-REV-2: the IDNA codec reads "。" "．" "｡" as the dot
+        # between two labels, and at the end of a name they are an input
+        # method's full stop. Read here, before the trailing dots go: left to
+        # the codec, one came back as a trailing dot, and two (or one after a
+        # dot) as an empty label it refuses -- the name was kept as typed,
+        # equalled no host, and a deny rule typed that way denied nothing.
+        h = h.translate(_IDEOGRAPHIC_STOPS)
+    h = h.rstrip(".")
     if not h.isascii():
         try:
-            # R4-LEAD-1: the codec reads "。" "．" "｡" as label separators, so
-            # a name typed with one at its end (an input method's full stop)
-            # came back with a trailing dot and equalled no host: a deny rule
-            # typed that way denied nothing.
             h = h.encode("idna").decode("ascii").rstrip(".")
         except UnicodeError:
             pass
@@ -661,11 +668,22 @@ def rule_pattern(pattern: str) -> str:
     no host and is kept as written. So is a pattern of only spaces
     (R3-NET-7): it named nothing, and stripped to the empty pattern it was
     read as ``*``, a rule for every request.
+
+    R5-REV-1, R5-REV-2: an input method's stops and full-width wildcards are
+    read as the ASCII ones wherever they are typed, and a URL is stored as
+    its host whatever follows it. What is stored is never wider than what
+    was typed: only the empty pattern and a star alone are stored as ``*``,
+    and only a pattern typed with a wildcard is stored as a glob.
     """
 
     text = str(pattern or "").strip()
     if not text:
         return str(pattern or "") or "*"
+    # R5-REV-2: an input method's full-width star and question mark are the
+    # wildcards they stand for, read the way the same pattern typed in ASCII
+    # is. Left to the IDNA codec, which spells the star "*", ``＊。`` was
+    # stored as ``*`` where ``*。`` is not.
+    text = text.translate(_FULLWIDTH_WILDCARDS)
     if text == "*":
         return text
     if text.startswith("["):
@@ -678,11 +696,36 @@ def rule_pattern(pattern: str) -> str:
             # answered every host, and a deny refused every one.
             after = after.translate(_IDEOGRAPHIC_STOPS).rstrip(".")
             return address.lower() if not after or after[0] == ":" else text
+    if "://" in text:
+        # R5-REV-2: a URL names its host whatever its path or query holds;
+        # "?" and "[" there made it a glob, kept whole, that matched nothing.
+        host = domain_of(text)
+        if rule_names_host(host):
+            return host
     if not rule_names_host(text):
-        return text.lower()
+        return _glob_pattern(text)
     if "/" in text and "://" not in text:
         return text
-    return domain_of(text.lstrip(".")) or text
+    # A name is stored as a host or kept as typed, never as a glob: the IDNA
+    # codec spells other compatibility forms ("﹡", "［") as wildcards too.
+    host = domain_of(text.translate(_IDEOGRAPHIC_STOPS).lstrip("."))
+    return host if rule_names_host(host) else text
+
+
+def _glob_pattern(text: str) -> str:
+    """How a glob typed for a network rule is stored (R3-NET-6, R5-REV-2).
+
+    In lower case, with an input method's stops as the dots they stand for.
+    A dot at the end is dropped where a letter or digit comes before it, as
+    it is from a host name: ``*.blocked.example。`` was only lowercased and,
+    as a deny, denied nothing. After a wildcard it is kept: ``*.`` matches
+    no host and ``*`` matches every one, and the rule stored is never wider
+    than the one typed.
+    """
+
+    glob = text.lower().translate(_IDEOGRAPHIC_STOPS)
+    bare = glob.rstrip(".")
+    return bare if bare[-1:].isalnum() else glob
 
 
 def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
