@@ -14,7 +14,7 @@ F-14 已用 `isReady` 门控 `toggleExecutedCode` / `buildExecutedCodeView`。F-
 | --- | --- |
 | [`types.ts`](types.ts) | Executed-code / lineage / 环境快照记录。 |
 | [`api.ts`](api.ts) | 同源 fetch，失败时 `ApiError` 保留 HTTP status（409 与其它错误可区分）。 |
-| [`conflict.ts`](conflict.ts) | Fork 409 呈现：不重试，保留服务端原句。`isNoCheckpointText` 判断已存的拒绝是否是“没有游标检查点”那一种（R1-UIA-12）。 |
+| [`conflict.ts`](conflict.ts) | Fork 409 呈现：不重试，保留服务端原句。`isNoCheckpointText` 判断已存的拒绝是否是“没有游标检查点”那一种（R1-UIA-12）。`forkErrorDisplay` 对 409 和 400 保留服务端原句，其他拒绝按错误码经 `timeline/copy.ts` 的 `actionErrorText` 措辞，与时间线自己的控件一致（R1-UIA-21）。 |
 | [`lineage.ts`](lineage.ts) | Provenance 链变换（cell / captures / 环境诚实性三态）。记录中的包列表从未读取（有 `packages_unavailable` 且无包）时，`envPackageCount` 返回 null。 |
 | [`exec.ts`](exec.ts) | `execSourcesState` / `toggleExecutedCode` / `buildExecutedCodeView`（app.js:10148-10229）。每个单元下方列出它写出的文件（`wrote.ts`，H-39）。 |
 | [`wrote.ts`](wrote.ts) | H-39：执行日志里每个单元下方的“写出：a.csv、b.png”（`.nb-exec-wrote`），取自记录的 `files_written` 和 `figures`。捕获时绑定了产物版本的文件（`output_artifacts`，经 `notebookArtifactState`）是一个按钮，在侧栏打开该版本；没有绑定的显示为普通文字，提示“没有保存为产物”。分隔符和文字按界面语言（`copy.ts` 的 `wrote*`）。R1-UIB-13：超过前 12 个文件名（被回答引用的从不折叠）的其余部分折叠在“+N 更多”后面，点击后就地列出。 |
@@ -30,7 +30,7 @@ F-14 已用 `isReady` 门控 `toggleExecutedCode` / `buildExecutedCodeView`。F-
 | [`boot.ts`](boot.ts) | window 名 + notebook/viewer 组合。 |
 | [`index.ts`](index.ts) | 对外再导出。 |
 | [`lineage.test.ts`](lineage.test.ts) | Provenance 链数据变换；针对 0.2.x 遗留快照、确实为空的 Python 列表和 R kernel 渲染 Environment 面板。 |
-| [`conflict.test.ts`](conflict.test.ts) | 409 呈现；`forkOnce` 只打一次；分支错误横幅以新对象发布；切换分支 / 恢复后的内核结果；从问题另开分支先确认、再创建、切换并预填问题，取消则不创建（VIEW-2）。没有检查点的 409 用中文和英文说明原因、不说“失败”；404 仍说失败（R1-UIA-12）。 |
+| [`conflict.test.ts`](conflict.test.ts) | 409 呈现；`forkOnce` 只打一次；分支错误横幅以新对象发布；切换分支 / 恢复后的内核结果；从问题另开分支先确认、再创建、切换并预填问题，取消则不创建（VIEW-2）。没有检查点的 409 用中文和英文说明原因、不说“失败”；404 仍说失败（R1-UIA-12）。从 Notebook 单元或消息创建分支被 404（`not_found`、`branch_not_found`、`not_a_session_root`）或 5xx 拒绝时，状态栏和横幅用页面语言、以时间线的措辞说明；409 和 400 保留服务端原句（R1-UIA-21）。 |
 | [`exec.test.ts`](exec.test.ts) | Notebook 侧栏外壳：打开「已执行代码」时移除变量检查器；每次打开、每个 cell 完成后都重新读取快照。 |
 | [`inspector.test.ts`](inspector.test.ts) | 变量检查器刷新时，加载中与结果都以新的状态对象发布。 |
 
