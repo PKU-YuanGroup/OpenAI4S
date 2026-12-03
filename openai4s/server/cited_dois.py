@@ -21,10 +21,14 @@ import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, MutableMapping
 
 from openai4s.host.literature import normalize_doi
+from openai4s.server import pipeline_wrapup, project_facts
 from openai4s.server.pipeline_wrapup import _NOT_DONE, _output_of
 
 #: ``RunState.metadata`` flag: this run's one reminder was given.
 NUDGED_KEY = "cited_dois_nudged"
+#: R3-CMP-1: the flags of every wrap-up step. Once any of them is set, this
+#: run's one reminder was given and the next completion is accepted.
+_ASKED_KEYS = (pipeline_wrapup.NUDGED_KEY, project_facts.NUDGED_KEY, NUDGED_KEY)
 #: DOIs the reminder names; the rest are counted.
 MAX_NAMED = 10
 #: DOIs read from one completion.
@@ -189,6 +193,12 @@ class CitedDoiWrapup:
     def check(self, payload: Any, metadata: MutableMapping[str, Any]) -> str | None:
         """The other steps' reminder (asking for this too), else this one."""
 
+        if any(metadata.get(key) for key in _ASKED_KEYS):
+            # R3-CMP-1: one reminder per run, whichever step gave it. Each step
+            # kept its own flag, so a step that did not hold the first
+            # completion held the next one -- after it was told "this
+            # reminder is not repeated".
+            return None
         note = self.inner(payload, metadata) if self.inner is not None else None
         missing = self._missing(payload, metadata)
         if not missing:

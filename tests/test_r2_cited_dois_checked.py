@@ -183,9 +183,10 @@ def test_the_ask_rides_on_the_other_steps_reminder_and_names_at_most_ten(tmp_pat
     assert "10.1000/p9" in note and "10.1000/p10" not in note
     assert "and 3 more" in note
     assert metadata[cited_dois.NUDGED_KEY] is True
-    # Asked once: afterwards only the other steps' answer is passed on.
-    assert wrapup.check(many, metadata) == inner(many, metadata)
-    assert len(inner_calls) == 3
+    # Asked once: afterwards nothing is held, not even by the other steps
+    # (R3-CMP-1: their reminder too said it would not be repeated).
+    assert wrapup.check(many, metadata) is None
+    assert len(inner_calls) == 1
 
 
 # --- a Web turn ----------------------------------------------------------------
