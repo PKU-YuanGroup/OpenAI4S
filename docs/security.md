@@ -724,6 +724,21 @@ label keeps its text. Read both ways by the gate (R7-REV-3), as a deny it
 denies and as an allow it answers nothing; the list leaves it out where its
 two readings begin or end with different text, and still shows one with a
 wildcard at both ends (`*.bücher.*`).
+A name is stored as Python's codec spells it, which follows IDNA 2003, and
+IDNA 2008 spells four characters another way (R9-REV-3): a sharp s is `ss`
+in 2003 and itself in 2008, a final sigma is a sigma, and the zero-width
+non-joiner and joiner are dropped. The daemon's own tools dial the 2003
+name. `requests`, `httpx` and a curl built with libidn2 dial the 2008 one:
+for `straße.de` that is `xn--strae-oqa.de`, where a deny typed with that
+name is stored as `strasse.de`. The two are two names to a resolver, so with
+a rule allowing every host a Cell reached the name the deny was typed for.
+A deny or an ask is now asked about a host in both spellings: as the client
+named it, and as the 2003 codec spells the name its `xn--` labels stand for
+(`egress.asked_readings`). A deny is the wider of the two here as elsewhere:
+one typed `strasse.de` covers `xn--strae-oqa.de` as well. An allow is asked
+as before and opens the one name it stores, so a client that follows 2008
+asks for the name it dials, and a rule typed in the 2008 ASCII form names
+that host alone.
 A URL typed for a rule is read without the full stop of the sentence it was
 pasted from, whatever stands in its authority (R9-REV-2). That stop went only
 from a text with no `*`, `?` or `[` in it, and a URL has a bracket around an

@@ -588,6 +588,17 @@ What changes with no route to show it:
   letter or `_`, and `[!A-Z]*.Example.ORG` every host under
   `example.org`. Before the upgrade none of the three denied a host that
   begins with a letter.
+- A deny for a name with a sharp s, a final sigma or a zero-width joiner
+  in it covers the host a client of either IDNA standard dials. Such a
+  name has two ASCII forms: `straße.de` is `strasse.de` by IDNA 2003,
+  which the daemon's own tools follow, and `xn--strae-oqa.de` by IDNA
+  2008, which `requests`, `httpx` and a curl built with libidn2 follow.
+  Every release to 1.0.2 kept the rule as typed and denied neither host.
+  A deny or an ask is now stored as `strasse.de` and applies to both, and
+  so does one typed `strasse.de`, which used to apply to that host
+  alone. An allow opens `strasse.de` alone: a Cell whose client dials
+  `xn--strae-oqa.de` asks for that host. Type `xn--strae-oqa.de` to
+  allow, or to deny, the 2008 name by itself.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

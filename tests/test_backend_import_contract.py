@@ -177,6 +177,8 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "deny_rule_pattern",
             # R9-REV-5: the gate reads a deny or an ask each way it may be meant.
             "deny_readings",
+            # R9-REV-3: and is asked about a host in each spelling of its name.
+            "asked_readings",
             # R3-NET-8: the Network page says when a deny closes a listed grant.
             "closed_by_deny",
             # R4-LEAD-2: the Network page leaves out a rule no request can match.

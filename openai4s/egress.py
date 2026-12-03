@@ -1214,6 +1214,53 @@ def deny_readings(pattern: str) -> tuple[str, ...]:
     return tuple(read)
 
 
+@functools.lru_cache(maxsize=1024)
+def asked_readings(host: str) -> tuple[str, ...]:
+    """The spellings of its name a host is asked about for a deny or an ask (R9-REV-3).
+
+    A name typed for a rule is stored as Python's codec spells it
+    (R1-NET-12), and that codec follows IDNA 2003. IDNA 2008 spells four
+    characters another way: a sharp s, which is ``ss`` in 2003, a final
+    sigma, which is a sigma, and the zero-width non-joiner and joiner,
+    which are dropped. ``requests``, ``httpx`` and a curl built with
+    libidn2 follow 2008: for the German word for a street under ``.de``
+    they dial ``xn--strae-oqa.de``, and a deny typed with that word is
+    stored as ``strasse.de``. The two are two names to a resolver, so with
+    a rule allowing every host the name that was typed stayed open to
+    those clients.
+
+    So besides the host as the client named it, a deny or an ask is asked
+    about the name its ``xn--`` labels stand for, as IDNA 2003 spells it.
+    An allow is not: it opens the one name it stores.
+
+    The labels are read one by one, and a label that is no name is kept as
+    the client wrote it: one that does not decode, one that stands for a
+    name in ASCII, which neither standard writes that way (``xn--abc-`` is
+    not ``abc``, and ``xn--`` alone is not a label with nothing in it), and
+    one with a stop in what it stands for.
+    """
+
+    if "xn--" not in host:
+        return (host,)
+    read = ".".join(_label_in_idna_2003(label) for label in host.split("."))
+    return (host,) if read == host else (host, read)
+
+
+def _label_in_idna_2003(label: str) -> str:
+    """A label as IDNA 2003 spells the name it stands for, or the label (R9-REV-3)."""
+
+    if not label.startswith("xn--"):
+        return label
+    try:
+        name = label[4:].encode("ascii").decode("punycode")
+        spelled = name.encode("idna").decode("ascii")
+    except ValueError:
+        # What follows ``xn--`` stands for no name: a UnicodeError, which
+        # is one of these.
+        return label
+    return label if name.isascii() or "." in spelled else spelled
+
+
 def _ascii_spelling(text: str) -> str:
     """A rule's pattern as it reads on the screen it was typed on (R6-REV-7).
 

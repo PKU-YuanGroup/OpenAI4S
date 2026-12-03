@@ -188,17 +188,29 @@ def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
     text around them in lower case (``egress.deny_readings``). An allow's
     class is no longer put in lower case where that is wider than the
     class typed, and a deny is not made narrower by that.
+
+    R9-REV-3: a deny or an ask is asked about the host in each spelling of
+    its name as well (``egress.asked_readings``): as the client named it,
+    and as IDNA 2003, which a rule's name is stored by, spells the name its
+    ``xn--`` labels stand for. A client that follows IDNA 2008 asks for a
+    name with a sharp s in it as ``xn--strae-oqa.de``, and the deny typed
+    with that name is stored as ``strasse.de``.
     """
 
     typed = perm_match(text, pattern)
     if tool != "request_network_access":
         return typed
-    from openai4s.egress import deny_readings, rule_pattern
+    from openai4s.egress import asked_readings, deny_readings, rule_pattern
 
     if decision == "allow":
         read = rule_pattern(pattern)
         return typed and (read == pattern or perm_match(text, read))
-    return typed or any(perm_match(text, other) for other in deny_readings(pattern))
+    if typed:
+        return True
+    readings = (pattern, *deny_readings(pattern))
+    return any(
+        perm_match(asked, other) for asked in asked_readings(text) for other in readings
+    )
 
 
 #: Shell control characters that join, redirect or group commands when they
