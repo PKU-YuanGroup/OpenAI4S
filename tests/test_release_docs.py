@@ -958,7 +958,16 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
         (
             "GET /network/settings [ok]",
             ("grants", "[]"),
-            ("host", "scope", "source", "effect", "revoke", "root_frame_id"),
+            (
+                "host",
+                "scope",
+                "source",
+                "effect",
+                "revoke",
+                "root_frame_id",
+                "tool",
+                "closed_by_deny",
+            ),
         ),
         ("GET /frames/([^/]+)/artifacts [ok]", ("[]",), ("version_created_at",)),
         ("GET /projects/([^/]+)/artifact-index [ok]", (), ("total",)),
@@ -977,6 +986,7 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
     for route, path in (
         ("GET /frames [ok]", ("frames", "[]")),
         ("GET /frames/([^/]+)(?:/.*)? [ok]", ()),
+        ("GET /session-pins [ok]", ("pinned", "[]")),
     ):
         assert "status_reason" in _frozen_properties(route, *path), route
 

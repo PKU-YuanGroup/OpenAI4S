@@ -4474,6 +4474,201 @@
         "type": "object"
       }
     },
+    "DELETE /frames/([^/]+)/network-grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /frames/([^/]+)/network-grants/([^/]+) [ok]": {
+      "schema": {
+        "properties": {
+          "categories": {
+            "items": {
+              "properties": {
+                "domains": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "domains",
+                "enabled",
+                "id",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "contact": {
+            "properties": {
+              "email": {
+                "type": "string"
+              },
+              "recipients": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "email",
+              "recipients"
+            ],
+            "type": "object"
+          },
+          "egress": {
+            "properties": {
+              "default": {
+                "type": "string"
+              },
+              "env_value": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "modes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "source": {
+                "type": "string"
+              },
+              "stored": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "default",
+              "env_value",
+              "mode",
+              "modes",
+              "source",
+              "stored"
+            ],
+            "type": "object"
+          },
+          "grants": {
+            "items": {
+              "properties": {
+                "effect": {
+                  "type": "string"
+                },
+                "granted_at": {
+                  "type": "number"
+                },
+                "host": {
+                  "type": "string"
+                },
+                "revoke": {
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "path"
+                  ],
+                  "type": "object"
+                },
+                "root_frame_id": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "effect",
+                "granted_at",
+                "host",
+                "revoke",
+                "root_frame_id",
+                "scope",
+                "source"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "install": {
+            "properties": {
+              "conda_channel_alias": {
+                "type": "string"
+              },
+              "env_overrides": {
+                "properties": {},
+                "required": [],
+                "type": "object"
+              },
+              "proxy_url": {
+                "type": "string"
+              },
+              "pypi_index_url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "conda_channel_alias",
+              "env_overrides",
+              "proxy_url",
+              "pypi_index_url"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "categories",
+          "contact",
+          "egress",
+          "grants",
+          "install"
+        ],
+        "type": "object"
+      }
+    },
     "DELETE /frames/([^/]+)/notebook/export [error]": {
       "schema": {
         "properties": {
@@ -21378,6 +21573,39 @@
         "type": "object"
       }
     },
+    "GET /frames/([^/]+)/network-grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "GET /frames/([^/]+)/notebook/export [error]": {
       "schema": {
         "properties": {
@@ -25017,6 +25245,9 @@
                 "cell_id": {
                   "type": "string"
                 },
+                "closed_by_deny": {
+                  "type": "boolean"
+                },
                 "effect": {
                   "type": "string"
                 },
@@ -25024,6 +25255,9 @@
                   "type": "number"
                 },
                 "host": {
+                  "type": "string"
+                },
+                "project_id": {
                   "type": "string"
                 },
                 "revoke": {
@@ -25057,6 +25291,9 @@
                   "type": "string"
                 },
                 "source": {
+                  "type": "string"
+                },
+                "tool": {
                   "type": "string"
                 }
               },
@@ -28325,12 +28562,18 @@
                   "type": "string"
                 },
                 "name": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "project_id": {
                   "type": "string"
                 },
                 "status": {
+                  "type": "string"
+                },
+                "status_reason": {
                   "type": "string"
                 },
                 "task_summary": {
@@ -36531,6 +36774,39 @@
         "required": [
           "code",
           "error",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /frames/([^/]+)/network-grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
           "request_id",
           "status"
         ],
@@ -50447,6 +50723,39 @@
         "type": "object"
       }
     },
+    "POST /frames/([^/]+)/network-grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "POST /frames/([^/]+)/notebook/export [error]": {
       "schema": {
         "properties": {
@@ -64180,6 +64489,39 @@
         "type": "object"
       }
     },
+    "PUT /frames/([^/]+)/network-grants/([^/]+) [error]": {
+      "schema": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "method",
+          "path",
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      }
+    },
     "PUT /frames/([^/]+)/notebook/export [error]": {
       "schema": {
         "properties": {
@@ -67898,12 +68240,18 @@
                   "type": "string"
                 },
                 "name": {
-                  "type": "string"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "project_id": {
                   "type": "string"
                 },
                 "status": {
+                  "type": "string"
+                },
+                "status_reason": {
                   "type": "string"
                 },
                 "task_summary": {
