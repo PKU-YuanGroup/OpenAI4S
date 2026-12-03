@@ -254,6 +254,10 @@ REACHED = [
         # A port is ASCII digits: ``str.isdigit`` takes these for digits too.
         ("[::1]:" + ARABIC_INDIC_443, "[[]::1]:" + ARABIC_INDIC_443),
         ("[::1]:" + SUPERSCRIPT_TWO, "[[]::1]:" + SUPERSCRIPT_TWO),
+        # Digits, and not everything ``int`` reads: a sign, a space, "4_4".
+        ("[::1]:+443", "[[]::1]:+443"),
+        ("[::1]: 443", "[[]::1]: 443"),
+        ("[::1]:4_4", "[[]::1]:4_4"),
         # And a number to 65535, as it is after a name.
         ("[::1]:65536", "[[]::1]:65536"),
         ("[::1]:99999", "[[]::1]:99999"),
