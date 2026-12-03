@@ -246,6 +246,16 @@ What an API client sees change:
   over a directory the daemon may not enter used to answer 200 and replace
   the directory with one holding the new `SKILL.md` alone; `host.skills.edit`
   did the same from a Cell, and is refused now.
+- A save of a Skill with a subdirectory the daemon cannot list is refused
+  and leaves the Skill as it was. `PUT|PATCH /skills/{name}`, `POST /skills`
+  and `POST /skills/import` answer 500 `skill_write_failed` naming the part
+  (`cannot read the Skill directory 'odd': 'odd/references' cannot be
+  listed: Permission denied`), and `host.skills.edit` and
+  `host.skills.publish` raise the same from a Cell. Each of these used to
+  answer success and leave the Skill without that subdirectory's files,
+  which stayed beside it in a hidden `.<name>.backup-<id>` directory. One
+  left there by an earlier save may hold files a Skill lost: nothing lists
+  it and nothing removes it.
 
 What changes with no route to show it:
 

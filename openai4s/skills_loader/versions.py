@@ -182,13 +182,34 @@ class SkillVersionService:
             raise ValueError("unsafe or missing Skill directory")
         resolved_root = root.resolve()
         files: dict[str, bytes] = {}
-        for path in sorted(root.rglob("*")):
+
+        def unlistable(path: str | os.PathLike, error: OSError) -> OSError:
+            shown = Path(path).relative_to(root.parent).as_posix()
+            return OSError(
+                f"cannot read the Skill directory {root.name!r}: "
+                f"{shown!r} cannot be listed: {error.strerror or error}"
+            )
+
+        # R7-REV-2: a directory that cannot be listed fails the read. `rglob`
+        # passes over one that refuses its listing (Python 3.10 to 3.14), and
+        # a save then swapped in a copy without its files; 3.10 and 3.11
+        # raise any other listing error out of it as it is.
+        try:
+            entries = sorted(root.rglob("*"))
+        except OSError as error:
+            raise unlistable(error.filename or root, error) from error
+        for path in entries:
             if path.is_symlink():
                 raise ValueError("Skill packages cannot contain symlinks")
             relative = path.relative_to(root)
             if any(part in _IGNORED_DIRECTORIES for part in relative.parts):
                 continue
             if path.is_dir():
+                try:
+                    with os.scandir(path):
+                        pass
+                except OSError as error:
+                    raise unlistable(path, error) from error
                 continue
             if not path.is_file():
                 raise ValueError(f"unsupported Skill package entry: {relative}")
