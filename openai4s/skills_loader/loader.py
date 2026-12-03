@@ -652,6 +652,27 @@ def _regular_file_bytes(path: Path, limit: int = -1) -> bytes:
         return handle.read(limit)
 
 
+def entry_exists(path: Path) -> bool | None:
+    """``path.exists()``, with "cannot be told" kept apart from "no".
+
+    True, False, or None when the question has no answer: an entry of a
+    directory this process may not enter.
+
+    R6-LEAD-5: ``Path.exists`` raised ``PermissionError`` there up to Python
+    3.13 and answers False from 3.14. Raised out of discovery, one closed
+    directory took the whole catalogue with it; answered False, the
+    directory left the catalogue without a word.
+    """
+
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+    return True
+
+
 def document_text(path: Path) -> tuple[str, str]:
     """A SKILL.md as ``read_text`` decodes it, and why not when it cannot be.
 
@@ -801,9 +822,12 @@ def _read_collection(root: Path) -> SkillCollection | None:
     """Return the collection a bundled subdirectory declares, if any."""
 
     marker = root / COLLECTION_MARKER
-    if not marker.is_file():
-        return None
     try:
+        # R6-LEAD-5: inside the `try`. For a directory that cannot be entered
+        # `is_file` raises up to Python 3.13; such a directory declares
+        # nothing that can be read, and is no collection.
+        if not marker.is_file():
+            return None
         declared = json.loads(marker.read_text("utf-8"))
     except (OSError, ValueError):
         return None
@@ -1533,7 +1557,10 @@ class SkillLoader:
                 if not child.is_dir():
                     continue
                 md = child / "SKILL.md"
-                if not md.exists():
+                # R6-LEAD-5: only a "no" skips the directory. One that cannot
+                # be entered is a Skill whose document cannot be read: listed,
+                # with the reason `document_text` gives below (R5-ROB-1).
+                if entry_exists(md) is False:
                     continue
                 if not is_writable and child.name in collection_root_names:
                     raise ValueError(
@@ -1607,7 +1634,7 @@ class SkillLoader:
                 # One stat, reused below for `has_kernel`. Across hundreds of
                 # skills, duplicating `(child / "kernel.py").exists()` added
                 # hundreds of syscalls on a path walked by every Host skill RPC.
-                has_sidecar = sidecar.exists()
+                has_sidecar = bool(entry_exists(sidecar))
                 sidecar_sha256 = None
                 if has_sidecar:
                     try:

@@ -24,7 +24,11 @@ import json
 from pathlib import Path
 from typing import Any, Iterable
 
-from openai4s.skills_loader.loader import _parse_frontmatter, document_text
+from openai4s.skills_loader.loader import (
+    _parse_frontmatter,
+    document_text,
+    entry_exists,
+)
 
 INTENT_SETTING = "use_intent"
 CONFIRMED_SETTING = "licensing_confirmed_skills"
@@ -247,7 +251,10 @@ def third_party(skills_dir: Path | str | None = None) -> list[dict[str, Any]]:
             licence_file = root / "LICENSE"
             upstream = root / "UPSTREAM.json"
             manifest = root / "MANIFEST.json"
-            if not (licence_file.exists() or upstream.exists() or manifest.exists()):
+            # R6-LEAD-5: `exists()` raises for a directory that cannot be
+            # entered (to Python 3.13). Nothing of it can be listed here.
+            has_licence = bool(entry_exists(licence_file))
+            if not (has_licence or entry_exists(upstream) or entry_exists(manifest)):
                 continue
             source = ""
             for meta_path in (upstream, manifest):
@@ -271,9 +278,7 @@ def third_party(skills_dir: Path | str | None = None) -> list[dict[str, Any]]:
                 {
                     "name": root.name,
                     "kind": "skill",
-                    "license": (
-                        _first_line(licence_file) if licence_file.exists() else ""
-                    ),
+                    "license": _first_line(licence_file) if has_licence else "",
                     "source": source,
                     "used_for": "bundled skill",
                     "version": "",

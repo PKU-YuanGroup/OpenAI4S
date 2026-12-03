@@ -15,11 +15,24 @@ from typing import Any
 from openai4s import licensing
 from openai4s.server import contract, team_policy
 from openai4s.server.errors import GatewayError
-from openai4s.skills_loader.loader import COLLECTION_MARKER
+from openai4s.skills_loader.loader import _read_collection
 
 _GET = contract.RouteSpec("licensing.get", "GET", r"/licensing", mutates=False)
 _PUT = contract.RouteSpec("licensing.put", "PUT", r"/licensing", mutates=True)
 ROUTES = contract.validate_routes((_GET, _PUT))
+
+
+def _is_file(path: Path) -> bool:
+    """``path.is_file()``, and False where that cannot be told.
+
+    R6-LEAD-5: for an entry of a directory this process may not enter,
+    ``is_file`` raises up to Python 3.13 and answers False from 3.14. Raised
+    out of here, one such Skill directory made ``GET /licensing`` a 500.
+    """
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def _skill_roots(cfg: Any) -> list[Path]:
@@ -29,6 +42,10 @@ def _skill_roots(cfg: Any) -> list[Path]:
     holding ``COLLECTION.json``, with its members one level lower), and the
     user's. The members were left out, so a restricted one was refused by
     the gate and had no row here to confirm.
+
+    A collection is what the loader takes for one (R6-LEAD-5): its marker
+    read by the loader's own reader, which answers for a directory that
+    cannot be entered and for a marker that is not JSON.
     """
     bases: list[Path] = []
     bundled = getattr(cfg, "skills_dir", None)
@@ -37,14 +54,14 @@ def _skill_roots(cfg: Any) -> list[Path]:
         bases.extend(
             child
             for child in sorted(Path(bundled).iterdir())
-            if (child / COLLECTION_MARKER).is_file()
+            if child.is_dir() and _read_collection(child) is not None
         )
     user = Path(cfg.data_dir) / "user-skills"
     if user.is_dir():
         bases.append(user)
     roots: list[Path] = []
     for base in bases:
-        roots.extend(p for p in base.iterdir() if (p / "SKILL.md").is_file())
+        roots.extend(p for p in base.iterdir() if _is_file(p / "SKILL.md"))
     return roots
 
 

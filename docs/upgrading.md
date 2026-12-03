@@ -324,7 +324,10 @@ What changes with no route to show it:
   when the file turned unreadable after the Skill was listed. Such a file
   used to stop every Skill listing, the Skill block of every prompt and
   the Skill helpers of every kernel: a FIFO held them forever, the others
-  emptied them.
+  emptied them. A Skill directory the daemon may not enter is listed the
+  same way, with the system's reason. On Python 3.13 and earlier one such
+  directory used to fail every Skill list, search and load, and
+  `GET /licensing`; on 3.14 it was left out without a word.
 - A `kernel.py` larger than 2,000,000 bytes is reported as broken for its
   Skill, as the kernel refuses to import one. Publishing a Skill, and
   importing one from GitHub, accept a `kernel.py` that starts with a UTF-8
