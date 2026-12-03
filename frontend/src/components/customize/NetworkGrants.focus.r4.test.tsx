@@ -6,9 +6,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // keyboard user was sent back to the top of the page after every revoke.
 // The place focus goes to is one function, tested here on stand-in elements
 // (this suite has no DOM); the browser run is recorded in the commit message.
+//
+// R5-REV-8: the component tests draw the list as a browser does. Preact draws
+// a state change on a later microtask (its default `debounceRendering` is
+// `Promise.prototype.then`), never during the call that made it; until then
+// the page keeps the rows it drew last, every Revoke button disabled while the
+// request ran, and focusing a disabled button does nothing. A refocus run at
+// once instead of on a timer finds only those buttons, as it did in the
+// browser before R4-LEAD-3.
 
 const hookState: unknown[] = [];
 let hookCursor = 0;
+
+/** The page's stand-in for Preact's render; `mount` sets it. */
+let redraw: (() => void) | null = null;
+let redrawQueued = false;
+
+function stateChanged(): void {
+  if (redrawQueued) return;
+  redrawQueued = true;
+  queueMicrotask(() => {
+    redrawQueued = false;
+    redraw?.();
+  });
+}
 
 vi.mock("preact/hooks", () => ({
   useState: (initial: unknown) => {
@@ -18,6 +39,7 @@ vi.mock("preact/hooks", () => ({
       hookState[index],
       (value: unknown) => {
         hookState[index] = value;
+        stateChanged();
       },
     ];
   },
@@ -188,19 +210,63 @@ const buttonFor = (tree: Node[], host: string): Node => {
   return walk(item?.props?.children).find((node) => node.type === "button")!;
 };
 
+type Drawn = { host: string; focus(): void };
+
 /**
- * The list after the answer, as the page would hold it: this suite draws no
- * DOM, so the component's ref is given a stand-in with `buttons` Revoke
- * buttons, and the test reads which one was focused.
+ * The list as a browser holds it: this suite draws no DOM, so the component's
+ * ref is given a stand-in page built from what the component last rendered.
+ * It is rendered again only on the microtask after a state change (see
+ * `stateChanged`), and a Revoke button rendered disabled takes no focus.
+ * `focused` names what took focus: a row's host, "empty" or "name".
  */
-function drawn(buttons: number, active: unknown = BODY) {
-  const made = list(buttons, { empty: true });
+function mount(sent: unknown[], active: unknown = BODY) {
+  const focused: string[] = [];
+  let grants = readNetworkSettings({ egress: EGRESS, categories: [], grants: sent })!.grants;
+  let tree: Node[] = [];
+  let page: { buttons: Drawn[]; empty: Drawn | null; name: Drawn | null } = { buttons: [], empty: null, name: null };
+  const element = (host: string, disabled = false): Drawn => ({
+    host,
+    focus: () => {
+      if (!disabled) focused.push(host);
+    },
+  });
+  const has = (attribute: string) => tree.some((node) => !!node.props && attribute in node.props);
+  redraw = () => {
+    hookCursor = 0;
+    tree = walk(
+      NetworkGrants({
+        grants,
+        onSaved: (next) => {
+          grants = next.grants;
+          onSaved();
+          stateChanged(); // the page that holds the list is drawn again
+        },
+      }),
+    );
+    page = {
+      buttons: tree
+        .filter((node) => node.props?.["data-grant-host"])
+        .flatMap((item) => {
+          const button = walk(item.props?.children).find((node) => node.type === "button");
+          return button ? [element(String(item.props!["data-grant-host"]), button.props?.disabled === true)] : [];
+        }),
+      empty: has("data-network-grants-empty") ? element("empty") : null,
+      name: has("data-network-grants-name") ? element("name") : null,
+    };
+  };
+  redraw();
   const ref = hookState.find(
     (slot): slot is { current: unknown } => !!slot && typeof slot === "object" && "current" in slot && slot.current === null,
   );
   if (!ref) throw new Error("the list has no ref to hold its element");
-  ref.current = { ...made.root, ownerDocument: { activeElement: active, body: BODY } };
-  return made;
+  ref.current = {
+    querySelectorAll: (selector: string) => (selector === "button[data-grant-revoke]" ? page.buttons : []),
+    querySelector: (selector: string) =>
+      selector === "[data-network-grants-empty]" ? page.empty : selector === "[data-network-grants-name]" ? page.name : null,
+    contains: (node: unknown) => [...page.buttons, page.empty, page.name].includes(node as Drawn),
+    ownerDocument: { activeElement: active, body: BODY },
+  };
+  return { focused, press: (host: string) => (buttonFor(tree, host).props!.onClick as () => void)() };
 }
 
 describe("R4-LEAD-3: the list carries what the refocus reads", () => {
@@ -231,6 +297,7 @@ describe("R4-LEAD-3: Revoke passes on the pressed row's place", () => {
   beforeEach(() => {
     hookState.length = 0;
     hookCursor = 0;
+    redraw = null;
     onSaved = () => undefined;
     mocks.fetch.mockReset();
     vi.stubGlobal("fetch", mocks.fetch);
@@ -244,82 +311,86 @@ describe("R4-LEAD-3: Revoke passes on the pressed row's place", () => {
       .mockImplementationOnce(() => Promise.resolve(first))
       .mockImplementationOnce(() => Promise.resolve(response({ egress: EGRESS, grants })));
 
-  it("focuses the row that moved up, once the list has been read again", async () => {
+  it("focuses the row that moved up, once the list has been drawn again", async () => {
     const grants = [row("a.example", "process"), row("b.example", "process"), row("c.example", "process"), ONCE];
     // The revoke answers at once; the list is read again only when the test says so.
     let listAnswers: (value: Response) => void = () => undefined;
     mocks.fetch
       .mockImplementationOnce(() => Promise.resolve(response({ ok: true })))
       .mockImplementationOnce(() => new Promise<Response>((resolve) => (listAnswers = resolve)));
-    const tree = render(grants);
-    const { revokes, empty, name } = drawn(2);
-    const order: string[] = [];
-    onSaved = () => order.push("list read again");
-    revokes[1]!.focus.mockImplementation(() => order.push("focus"));
+    const { focused, press } = mount(grants);
+    onSaved = () => focused.push("list read again");
 
-    (buttonFor(tree, "b.example").props!.onClick as () => void)();
+    press("b.example");
     await settle();
     // Revoked, and the old rows are still on the page: nothing is focused yet.
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
-    expect(focused([...revokes, empty, name])).toEqual([]);
+    expect(focused).toEqual([]);
 
     listAnswers(response({ egress: EGRESS, grants: [grants[0], grants[2], ONCE] }));
     await settle();
-    expect(focused([...revokes, empty, name])).toEqual(["revoke-1"]);
-    expect(order).toEqual(["list read again", "focus"]);
+    // c.example moved up into b.example's place. Focused when the list was
+    // read, the disabled b.example button would still be there to refuse it.
+    expect(focused).toEqual(["list read again", "c.example"]);
   });
 
   it("counts the place in the order the rows are drawn, not the order they were sent", async () => {
     // Sent saved rule first; drawn under "until the server stops" first.
-    const grants = [row("saved.example", "saved_rule", { rule_scope: "global", rule_id: "perm_a" }), row("held.example", "process")];
-    answers(response({ ok: true }), [grants[0]]);
+    const saved = row("saved.example", "saved_rule", { rule_scope: "global", rule_id: "perm_a" });
+    const grants = [saved, row("held.example", "process"), row("next.example", "process")];
+    answers(response({ ok: true }), [saved, grants[2]]);
     const tree = render(grants);
     expect(tree.filter((node) => node.props?.["data-grant-host"]).map((node) => node.props!["data-grant-host"])).toEqual([
       "held.example",
+      "next.example",
       "saved.example",
     ]);
-    const { revokes } = drawn(2);
+    const { focused, press } = mount(grants);
 
-    (buttonFor(tree, "held.example").props!.onClick as () => void)();
+    press("held.example");
     await settle();
 
-    expect(focused(revokes)).toEqual(["revoke-0"]);
+    // First as drawn, so next.example moved up; second as sent, it would be saved.example.
+    expect(focused).toEqual(["next.example"]);
   });
 
   it("counts only the rows that have a Revoke button", async () => {
-    const grants = [row("no-route.example", "process", { revoke: null }), row("held.example", "process"), row("next.example", "process")];
-    answers(response({ ok: true }), [grants[0], grants[2]]);
-    const tree = render(grants);
-    const { revokes } = drawn(2);
+    const grants = [
+      row("no-route.example", "process", { revoke: null }),
+      row("held.example", "process"),
+      row("next.example", "process"),
+      row("last.example", "process"),
+    ];
+    answers(response({ ok: true }), [grants[0], grants[2], grants[3]]);
+    const { focused, press } = mount(grants);
 
-    (buttonFor(tree, "held.example").props!.onClick as () => void)();
+    press("held.example");
     await settle();
 
-    expect(focused(revokes)).toEqual(["revoke-0"]);
+    // The first Revoke button, so next.example; second among all rows, it would be last.example.
+    expect(focused).toEqual(["next.example"]);
   });
 
   it("returns to the pressed row when the revoke was refused", async () => {
     const grants = [row("a.example", "process"), row("b.example", "process"), row("c.example", "process")];
     answers(response({ error: "admin only", code: "admin_only", status: 403 }, 403), grants);
-    const tree = render(grants);
-    const { revokes } = drawn(3);
+    const { focused, press } = mount(grants);
 
-    (buttonFor(tree, "c.example").props!.onClick as () => void)();
+    press("c.example");
     await settle();
 
-    expect(focused(revokes)).toEqual(["revoke-2"]);
+    expect(focused).toEqual(["c.example"]);
   });
 
   it("leaves focus where the person put it while the request ran", async () => {
     const grants = [row("a.example", "process"), row("b.example", "process")];
     answers(response({ ok: true }), [grants[1]]);
-    const tree = render(grants);
-    const { revokes, empty, name } = drawn(1, { name: "the composer" });
+    const { focused, press } = mount(grants, { name: "the composer" });
 
-    (buttonFor(tree, "a.example").props!.onClick as () => void)();
+    press("a.example");
     await settle();
 
-    expect(focused([...revokes, empty, name])).toEqual([]);
+    expect(focused).toEqual([]);
   });
 
   it("a held key is one revoke: a repeated keydown does not press the button again", () => {
