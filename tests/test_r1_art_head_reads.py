@@ -201,3 +201,37 @@ def test_every_other_path_still_answers_head_with_the_stdlib_501(daemon):
         assert status == 501, path
         assert headers.get("connection") == "close", path
         assert conn.pending == b"", path
+
+
+def test_the_access_log_names_the_method_the_client_sent(daemon, monkeypatch):
+    """R2-24: a HEAD is routed as the GET it mirrors, and was logged as one.
+
+    An operator counting downloads in the `http_request` events counted every
+    `curl -I` and every resumed download's probe as a read of the file.
+    """
+
+    single, artifact_id, _version_id = daemon
+    logged: list[dict] = []
+    real = gateway_mod.log_event
+
+    def record(event, /, **fields):
+        if event == "http_request":
+            logged.append(dict(fields))
+        return real(event, **fields)
+
+    monkeypatch.setattr(gateway_mod, "log_event", record)
+    route = f"/api/v1/artifacts/{artifact_id}"
+    conn = _Connection(single.port)
+    try:
+        assert conn.ask("HEAD", route, token=single.token)[0] == 200
+        assert conn.ask("GET", route, token=single.token)[0] == 200
+        # One connection is one server thread: a request's event is written
+        # before the next request on it is read, so this third one settles
+        # the second's.
+        assert conn.ask("HEAD", route, token=single.token)[0] == 200
+    finally:
+        conn.close()
+    assert [(row["method"], row["path"], row["status"]) for row in logged[:2]] == [
+        ("HEAD", route, 200),
+        ("GET", route, 200),
+    ]

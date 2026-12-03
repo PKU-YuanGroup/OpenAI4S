@@ -17694,9 +17694,13 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 self._request_body_ready = False
                 self._request_body_tracking_active = False
                 # Path only, never the query string: tokens and ids ride there.
+                # R2-24: a HEAD is routed as the GET it mirrors (`do_HEAD`);
+                # the log names the method the client sent.
                 log_event(
                     "http_request",
-                    method=method,
+                    method=(
+                        "HEAD" if getattr(self, "command", None) == "HEAD" else method
+                    ),
                     path=(
                         "/sandbox/[redacted]"
                         if path.startswith(sandbox_grants.SANDBOX_PREFIX)
