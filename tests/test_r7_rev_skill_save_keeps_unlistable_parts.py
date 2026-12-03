@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -155,7 +156,9 @@ def _left_as_it_was(root: Path, closed: str, before) -> None:
     assert (now.st_ino, now.st_mode) == (stat_before.st_ino, stat_before.st_mode)
     # No staged copy, no directory moved aside.
     assert sorted(entry.name for entry in root.parent.iterdir()) == ["odd"]
-    os.chmod(root / closed, 0o755)
+    # Opened with the mode it was made with, which is the umask's to choose:
+    # 0o755 on one machine and 0o775 on the next.
+    os.chmod(root / closed, stat.S_IMODE(int(tree_before[closed], 8)))
     try:
         assert _tree(root) == tree_before
     finally:
