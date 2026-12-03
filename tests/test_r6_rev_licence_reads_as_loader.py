@@ -43,7 +43,6 @@ import pytest
 from openai4s import licensing
 from openai4s.config import Config, LLMConfig
 from openai4s.host.skills import SkillService
-from openai4s.skills_loader.loader import _parse_frontmatter
 from openai4s.store import get_store
 
 HEAD = "name: weights-nc\ndescription: research-only weights\n"
@@ -121,54 +120,126 @@ def test_what_the_loader_does_not_read_as_the_key_declares_nothing(label):
     assert licensing.skill_restriction(UNUSED, UNRESTRICTED[label]) is None, label
 
 
-def _declares(text: str) -> bool:
-    """The rule, stated once more: the loader's value for the key, unquoted."""
+#: The parts a declaration is put together from, each with whether it lets
+#: the declaration through. The verdicts are written out by hand from what
+#: the loader's frontmatter reader documents (a small YAML subset: fences,
+#: top-level keys in any case, inline comments, block scalars), not worked
+#: out by that reader. The review of R6 found the expectation here computed
+#: by a copy of the code under test, which agreed with the gate whatever the
+#: two read. A document declares the restriction exactly when every part does.
+OPENERS = [
+    ("---\n", True),
+    ("--- # meta\n", True),  # a comment on the fence line
+    ("---  \n", True),  # spaces after the fence
+    ("----\n", True),  # a fence, then a "-" line that is no key
+    ("---\u2028", True),  # a line separator ends the fence line
+    ("\ufeff---\n", True),  # the gate skips a byte-order mark
+    ("---", True),  # the block starts right after the three dashes
+    ("", False),  # no frontmatter
+    ("\n---\n", False),  # a fence that is not the first line
+]
+#: Each is ignored or overridden: the declaration comes after it.
+BEFORE = [
+    "",
+    "name: x\n",
+    "notes: |\n  commercial_use: restricted\n",
+    "metadata:\n  commercial_use: restricted\n",
+    "commercial_use: no\n",
+]
+KEYS = [
+    ("commercial_use", True),
+    ("Commercial_Use", True),
+    ("COMMERCIAL_USE", True),
+    ("commercial-use", False),  # another key
+    ("commercial_use_note", False),
+    (" commercial_use", False),  # indented: nested, not top level
+    ("#commercial_use", False),  # a comment
+]
+JOINS = [
+    (": ", True),
+    (":", True),
+    (" : ", True),
+    (":\t", True),
+    (": >-\n  ", True),  # folded block scalar
+    (": |\n    ", True),  # literal block scalar
+    (": >\n\n  ", True),  # folded, after a blank line
+    (" = ", False),  # no colon: no key
+]
+#: Values read alike inline and in a block scalar.
+VALUES = [
+    ("restricted", True),
+    ("Restricted", True),  # in any case
+    ('"restricted"', True),  # without its quotes
+    ("'restricted'", True),
+    ('"restricted "', True),
+    ("'restricted\"", True),  # without its quotes, whichever they are
+    ("restricted#x", False),  # "#" with no space before it is no comment
+    ("unrestricted", False),
+    ("", False),
+    ("no", False),
+]
+AFTER = [
+    ("\n", True),
+    ("\ncommercial_use: unrestricted\n", False),  # a later value wins
+    ("\nlicense: CC-BY-NC-4.0\n", True),
+]
+CLOSERS = [
+    ("---\n", True),
+    ("--- # end\n", True),
+    ("---x\n", True),  # text after the closing fence
+    ("---", True),  # the body starts right after the three dashes
+    ("", False),  # the block never closes
+]
+#: Values whose reading depends on the scalar's style, one row each.
+STYLED = [
+    # Inline, `#` after a space starts a comment; in a block scalar it is text.
+    ("restricted # why", ": ", True),
+    ("restricted # why", ": >-\n  ", False),
+    ("restricted # why", ": |\n    ", False),
+    ('"restricted" # why', ": ", True),
+    ('"restricted" # why', ": >-\n  ", False),
+    ('"restricted" # why', ": |\n    ", False),
+    # Inline, an indented line after the value is not read on; in a block
+    # scalar it is part of it ("restricted and more").
+    ("restricted\n  and more", ": ", True),
+    ("restricted\n  and more", ": >-\n  ", False),
+    ("restricted\n  and more", ": |\n    ", False),
+]
 
-    meta, _body = _parse_frontmatter(text.lstrip("\ufeff"))
-    value = str(meta.get("commercial_use", "")).strip().strip("'\"").strip()
-    return value.lower() == "restricted"
 
+def test_each_combination_of_parts_declares_what_its_parts_say():
+    """Not twenty spellings: combinations of the parts they are made of."""
 
-def test_the_gate_and_the_loader_read_the_same_block():
-    """Not twenty spellings: every combination of the parts they are made of."""
-
-    openers = ["---\n", "--- # meta\n", "---  \n", "----\n", "---\u2028", "\ufeff---\n"]
-    openers += ["", "\n---\n", "---"]
-    before = ["", "name: x\n", "notes: |\n  commercial_use: restricted\n"]
-    before += ["metadata:\n  commercial_use: restricted\n", "commercial_use: no\n"]
-    keys = ["commercial_use", "Commercial_Use", "COMMERCIAL_USE", "commercial-use"]
-    keys += ["commercial_use_note", " commercial_use", "#commercial_use"]
-    joins = [": ", ":", " : ", ":\t", ": >-\n  ", ": |\n    ", ": >\n\n  ", " = "]
-    values = ["restricted", "Restricted", '"restricted"', "'restricted'"]
-    values += [
-        "restricted # why",
-        '"restricted" # why',
-        '"restricted "',
-        "restricted#x",
-    ]
-    values += ["unrestricted", "", "no", "restricted\n  and more", "'restricted\""]
-    after = ["\n", "\ncommercial_use: unrestricted\n", "\nlicense: CC-BY-NC-4.0\n"]
-    closers = ["---\n", "--- # end\n", "---x\n", "", "---"]
     rng = random.Random(20261203)
     declared = 0
     for _ in range(4000):
-        text = (
-            rng.choice(openers)
-            + rng.choice(before)
-            + rng.choice(keys)
-            + rng.choice(joins)
-            + rng.choice(values)
-            + rng.choice(after)
-            + rng.choice(closers)
-            + "commercial_use: restricted\n"
-        )
-        expected = _declares(text)
+        parts = [
+            rng.choice(OPENERS),
+            (rng.choice(BEFORE), True),
+            rng.choice(KEYS),
+            rng.choice(JOINS),
+            rng.choice(VALUES),
+            rng.choice(AFTER),
+            rng.choice(CLOSERS),
+        ]
+        # A body line that would declare it, were it read as frontmatter.
+        text = "".join(part for part, _ok in parts) + "commercial_use: restricted\n"
+        expected = all(ok for _part, ok in parts)
         declared += expected
         found = licensing.skill_restriction(UNUSED, text) is not None
         assert found is expected, repr(text)
 
     # Both answers occur often: the comparison above is not vacuous.
     assert 250 < declared < 3750, declared
+
+
+@pytest.mark.parametrize(("value", "join", "expected"), STYLED)
+def test_a_comment_or_a_further_line_is_read_as_the_scalar_style_says(
+    value, join, expected
+):
+    text = "---\ncommercial_use" + join + value + "\n---\n" + BODY
+
+    assert (licensing.skill_restriction(UNUSED, text) is not None) is expected
 
 
 def test_the_note_and_the_licence_are_read_the_same_way():
