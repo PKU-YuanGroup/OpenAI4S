@@ -5039,14 +5039,22 @@ class HostDispatcher:
         left the freeze one synonym wide: an already-admitted Cell that reads
         instead of loads got the recipe with no bind and no refusal. The bind
         is the same one, so the requirement is recorded either way.
+
+        R6-LEAD-3: the file is read first, as `load_skill` reads the document
+        first. Bound first, a read the allowlist then answered "no such
+        skill", or one whose path left the Skill's directory, kept the
+        Skill's requirement on the frame for a Skill nobody had been given;
+        and a Skill this version blocks answered with that refusal, which
+        told a caller scoped away from it that it exists.
         """
 
+        text = self._skill_service.read(spec)
         name = str(spec.get("name") or "")
         if name:
             refusal = self._bind_loaded_skill({"name": name}, source="skills_read")
             if refusal is not None:
                 return {"error": refusal}
-        return self._skill_service.read(spec)
+        return text
 
     def _m_skills_edit(self, spec: dict) -> dict:
         return self._skill_service.edit(spec)
