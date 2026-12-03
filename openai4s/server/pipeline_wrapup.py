@@ -51,8 +51,10 @@ _RUNS = re.compile(
     r"|subprocess|check_call|check_output|Popen|bash|python3?|Rscript)\b|%run\b"
 )
 #: Python callables that run a file named in their arguments (``runpy``,
-#: ``exec``, ``os``/``subprocess``, the kernel's ``host.bash`` and
-#: ``host.exec_background``).
+#: ``exec``, ``os``/``subprocess``, the kernel's ``host.bash``). Not
+#: ``exec_background`` (R3-CMP-2): the Cell that starts a job finishes ``ok``
+#: whatever the job then does, so a failed or unfinished run was accepted; the
+#: job's own record, written when it ends, is what shows the script ran.
 _PY_RUNNERS = frozenset(
     {
         "run_path",
@@ -69,7 +71,6 @@ _PY_RUNNERS = frozenset(
         "getoutput",
         "getstatusoutput",
         "bash",
-        "exec_background",
     }
 )
 
