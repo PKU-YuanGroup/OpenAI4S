@@ -22,7 +22,12 @@
  */
 
 import "./answerFiles.css";
+import { t } from "../../i18n/runtime";
+import { artifacts as artifactsSignal } from "../../stores/artifacts";
 import { readArtifactPrefix, THUMB_READ_MAX_BYTES } from "../artifacts/api";
+import { countText } from "../artifacts/copy";
+import { FOLD_FIRST, FOLD_PAGE, foldItems } from "../artifacts/fold";
+import type { ArtifactRow } from "../artifacts/types";
 import { readWordExcerpt, WORD_EXT } from "../artifacts/word-summary";
 import { delimiterFor, parseDelimited } from "../csv/csv";
 import { paintIcon } from "../icons/paths";
@@ -228,10 +233,10 @@ export function cardAnswerFiles(root: ParentNode | null | undefined): number {
     const list = (para as HTMLElement).nextElementSibling;
     if (!isList(list) || list.classList.contains("answer-files")) continue;
     const groups = groupedLists(list);
+    const items: FileItem[] = [];
     if (groups && groups.every(allFiles)) {
       // One grid in the server's order (reports, figures, tables, other);
       // each card names its group, so a group of one is not a row of one.
-      const cards: HTMLElement[] = [];
       elementKids(list).forEach((group, i) => {
         const inner = groups[i] as HTMLElement;
         const label = Array.from(group.childNodes)
@@ -239,24 +244,99 @@ export function cardAnswerFiles(root: ParentNode | null | undefined): number {
           .map((node) => node.textContent || "")
           .join("")
           .trim();
-        for (const li of elementKids(inner)) {
-          cardItem(li, fileItemLink(li) as HTMLAnchorElement, label);
-          cards.push(li);
-        }
+        for (const li of elementKids(inner)) items.push({ li, link: fileItemLink(li) as HTMLAnchorElement, group: label });
       });
-      while (list.firstChild) list.removeChild(list.firstChild);
-      markGrid(list);
-      cards.forEach((li) => list.appendChild(li));
-      made += cards.length;
     } else if (allFiles(list)) {
-      markGrid(list);
-      for (const li of elementKids(list)) {
-        cardItem(li, fileItemLink(li) as HTMLAnchorElement, "");
-        made += 1;
-      }
-    }
+      for (const li of elementKids(list)) items.push({ li, link: fileItemLink(li) as HTMLAnchorElement, group: "" });
+    } else continue;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    markGrid(list);
+    made += foldCards(list, items);
   }
   return made;
+}
+
+type FileItem = { li: HTMLElement; link: HTMLAnchorElement; group: string };
+
+/** The id or version id an answer's Artifact link names. */
+function linkKey(link: HTMLAnchorElement): string {
+  const match = /\/artifacts\/(?:versions\/)?([^/?#]+)/.exec(link.getAttribute("href") || "");
+  if (!match) return "";
+  try {
+    return decodeURIComponent(match[1] as string);
+  } catch {
+    return match[1] as string;
+  }
+}
+
+/** Ids and versions of the open session's starred or cited files: never folded (H-26, R1-UIB-13). */
+function pinnedFiles(): Set<string> {
+  const keys = new Set<string>();
+  for (const row of (artifactsSignal.value as ArtifactRow[]) || []) {
+    if (!row || !(row.cited === true || (Number(row.priority) || 0) > 0)) continue;
+    for (const key of [row.id, row.artifact_id, row.version_id, row.latest_version_id]) if (key) keys.add(String(key));
+  }
+  return keys;
+}
+
+/**
+ * R1-UIA-20: an answer that delivered 300 files drew 300 cards (1,392 nodes,
+ * the transcript 13,261 px tall). As the session's file area folds them
+ * (`artifacts/fold.ts`, R1-UIB-13): the first FOLD_FIRST cards, every starred
+ * or cited file, and one "+N more" that adds FOLD_PAGE cards in place. A card
+ * not shown is not built, so its thumbnail is not read. A reopened session
+ * draws its messages before its file list arrives, so a file found starred or
+ * cited later comes out of the fold then: live and reopened end the same.
+ */
+function foldCards(list: HTMLElement, items: FileItem[]): number {
+  const pinned = pinnedFiles();
+  const { shown, hidden } = foldItems(items, FOLD_FIRST, (item) => pinned.has(linkKey(item.link)));
+  for (const item of shown) {
+    cardItem(item.li, item.link, item.group);
+    list.appendChild(item.li);
+  }
+  if (!hidden) return shown.length;
+  const kept = new Set(shown);
+  let rest = items.filter((item) => !kept.has(item));
+  const moreItem = document.createElement("li");
+  moreItem.className = "af-more-item";
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "af-more-files";
+  moreItem.appendChild(more);
+  list.appendChild(moreItem);
+  let stop = (): void => {};
+  const show = (batch: FileItem[]): void => {
+    const add = new Set(batch);
+    rest = rest.filter((item) => !add.has(item));
+    // As the file area: one card left over is shown, not folded behind "+1 more".
+    if (rest.length === 1) add.add(rest.pop() as FileItem);
+    for (const item of items) {
+      if (!add.has(item)) continue;
+      cardItem(item.li, item.link, item.group);
+      list.insertBefore(item.li, moreItem);
+    }
+    if (rest.length) {
+      more.textContent = t("gen.more", countText(rest.length));
+      return;
+    }
+    moreItem.remove();
+    stop();
+  };
+  more.textContent = t("gen.more", countText(rest.length));
+  more.onclick = () => show(rest.slice(0, FOLD_PAGE));
+  let first = true;
+  stop = artifactsSignal.subscribe(() => {
+    if (first) {
+      first = false;
+      return;
+    }
+    if ((list as { isConnected?: boolean }).isConnected === false) return stop();
+    const now = pinnedFiles();
+    const found = rest.filter((item) => now.has(linkKey(item.link)));
+    if (found.length) show(found);
+  });
+  return shown.length;
 }
 
 /** The grid is still a list: Safari drops a styled-away list's role unless it is said. */

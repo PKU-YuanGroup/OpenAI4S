@@ -54,6 +54,8 @@ import {
 import { branchT, provenanceT } from "../execution/copy";
 import { restoreBranchKernel } from "../execution/branch";
 import { LANG, setLang, t } from "../../i18n/runtime";
+import { sessions } from "../../stores/session";
+import { isChildFrame } from "../sessions/frameKind";
 
 type Listener = (event: FakeEvent) => void;
 type FakeEvent = { type: string; target?: FakeElement; key?: string; [key: string]: unknown };
@@ -2165,5 +2167,97 @@ describe("Insert at next step (G-48)", () => {
     S.executionQueue = { owner: running, queue: [] };
     renderQueueStrip();
     expect(bubble.classList.contains("cancelled")).toBe(false);
+  });
+});
+
+// R1-UIA-22: a sub-agent's page offered create checkpoint and the recovery
+// actions (a fresh restart enabled), each of which the daemon could only
+// refuse, and its branch panel said "no branch or checkpoint information yet".
+describe("a sub-agent's page offers none of the session's branch or recovery controls (R1-UIA-22)", () => {
+  const KID = "f-r1uia22-kid";
+  const ROOT = "f-r1uia22-root";
+  const ROOT_ONLY = ["/branches", "/context", "/security", "/delegations"];
+
+  afterEach(async () => {
+    await setLang("en");
+  });
+
+  /** The daemon's answers: a child's root-only views are 404, its recovery offers a fresh restart. */
+  function serve(): void {
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const path = String(url).replace(/^.*\/api\/v1/, "");
+        const fid = path.split("/")[2] || "";
+        const tail = path.slice(("/frames/" + fid).length);
+        if (!tail) return json({ id: fid, parent_frame_id: fid === KID ? ROOT : null });
+        if (fid === KID && ROOT_ONLY.includes(tail)) return json({ code: "not_a_session_root", status: 404 }, 404);
+        if (tail.startsWith("/action-timeline")) return json({ root_frame_id: fid, branch_id: fid, groups: [group("g-1", 1)] });
+        if (tail === "/branches")
+          return json({
+            root_frame_id: fid,
+            branch_id: fid,
+            capabilities: { checkpoint: true, fork: true, revert_preview: true },
+            branches: [{ branch_id: fid, checkpoints: [{ checkpoint_id: "cp-1", reason: "cursor_cell" }] }],
+          });
+        if (tail === "/recovery") return json({ status: "ended" });
+        if (tail === "/recovery/actions")
+          return json({
+            root_frame_id: fid,
+            branch_id: fid,
+            state: "ended",
+            actions: [
+              { id: "restore", enabled: false, reason: "no checkpoint exists" },
+              { id: "retry", enabled: false, reason: "no checkpoint exists" },
+              { id: "restart_fresh", enabled: true, reason: null, requires_confirmation: true },
+            ],
+          });
+        return json({ error: "missing" }, 404);
+      }),
+    );
+  }
+
+  async function open(fid: string) {
+    const doc = mountDocument();
+    stubFrames();
+    stubResizeObserver();
+    showTimeline(fid, [group("g-1", 1)], fid);
+    await loadWorkbenchState(fid, true);
+    renderActionTimeline();
+    return doc.getElementById("dock-timeline")!;
+  }
+
+  const labels = (dock: FakeElement) => dock.querySelectorAll(".timeline-technical button").map((b) => b.textContent);
+
+  it("says once, in the page's language, that they belong to the parent session", async () => {
+    await setLang("zh");
+    serve();
+    sessions.value = [{ id: ROOT, parent_frame_id: null }];
+    expect(await isChildFrame(KID)).toBe(true);
+    const dock = await open(KID);
+    expect(dock.querySelectorAll(".timeline-child-note").map((n) => n.textContent)).toEqual([
+      timelineT("timeline.childFrame"),
+    ]);
+    // The sub-agent page's own banner says 父会话 ("返回父会话").
+    expect(timelineT("timeline.childFrame")).toMatch(/父会话/);
+    expect(dock.querySelector(".kind-recovery")).toBeNull();
+    expect(dock.querySelector(".branch-panel")!.querySelectorAll("button")).toHaveLength(0);
+    for (const word of ["branch.checkpoint", "recovery.action.restore", "recovery.action.retry", "recovery.action.restart_fresh"])
+      expect(labels(dock)).not.toContain(timelineT(word));
+    // Not "no branch or checkpoint information yet", as though some might come.
+    expect(dock.textContent).not.toContain(timelineT("timeline.noBranch"));
+  });
+
+  it("leaves a root session's Timeline as it was, also after a sub-agent's page", async () => {
+    serve();
+    sessions.value = [{ id: ROOT, parent_frame_id: null }];
+    expect(await isChildFrame(KID)).toBe(true);
+    await open(KID);
+    const dock = await open(ROOT);
+    expect(dock.querySelectorAll(".timeline-child-note")).toHaveLength(0);
+    expect(dock.querySelector(".kind-recovery")).not.toBeNull();
+    const shown = labels(dock);
+    for (const word of ["branch.checkpoint", "branch.fork", "recovery.action.restart_fresh"]) expect(shown).toContain(timelineT(word));
   });
 });

@@ -295,8 +295,12 @@ const TIMELINE_OVERRIDES: CopyTable = {
     "actionError.session_busy": "这个会话里有一轮或一个单元正在运行；等它结束后再试。",
     "actionError.not_a_session_root": "这是子智能体的记录，不是会话本身；请在会话里操作。",
     "actionError.internal": "应用内部出错，这次操作可能没有完成；刷新时间线查看当前状态。",
+    // R1-UIA-22: a sub-agent's page offers none of the session's branch or recovery controls.
+    "timeline.childFrame": "检查点、分支和内核恢复属于父会话，子智能体的页面上没有这些操作；请在父会话的行动时间线里使用。",
   },
   en: {
+    "timeline.childFrame":
+      "Checkpoints, branches and kernel recovery belong to the parent session; a sub-agent's page has none of them. Use them from the parent session's Action Timeline.",
     "actionError.not_found": "The session, branch or checkpoint was not found; it may have been deleted elsewhere. Refresh the Timeline.",
     "actionError.branch_not_found": "This branch no longer exists.",
     "actionError.session_busy": "A turn or Cell is running in this session; try again when it has finished.",

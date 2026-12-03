@@ -9,6 +9,7 @@
  */
 
 import { publicText } from "../scrub/scrub";
+import { actionErrorText } from "../timeline/copy";
 
 export const FORK_NO_CHECKPOINT_MESSAGE =
   "historical source has no exact cursor checkpoint";
@@ -91,9 +92,17 @@ export function shouldRetryFork(_presentation: ForkPresentation): boolean {
   return false;
 }
 
-/** Display text: the server sentence, never replaced with a generic key. */
+/**
+ * Display text. A conflict (the 409 for a point with no cursor checkpoint,
+ * R1-UIA-12) and a 400 keep the server's sentence. R1-UIA-21: any other
+ * refusal is worded by its code as the Timeline's own controls word it
+ * (`timeline/copy.ts` `actionErrorText`, R1-UIA-16): a fork from a Notebook
+ * cell or a message refused with 404 or 5xx read "分支操作失败：checkpoint
+ * not found" / "…：Internal server error", English after a Chinese lead-in.
+ */
 export function forkErrorDisplay(presentation: ForkPresentation): string {
-  return presentation.message;
+  if (presentation.kind === "conflict" || presentation.httpStatus === 400) return presentation.message;
+  return actionErrorText({ code: presentation.code, status: presentation.httpStatus, message: presentation.message });
 }
 
 /** R1-UIA-12: whether a stored refusal is the daemon's no-cursor-checkpoint sentence. */

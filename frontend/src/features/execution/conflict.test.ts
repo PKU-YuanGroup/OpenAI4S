@@ -14,6 +14,7 @@ import { setLang } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { branchState, workbenchErrors } from "../../stores/timeline";
 import { historyT } from "../messages/copy";
+import { actionErrorText, timelineT } from "../timeline/copy";
 import { setExecutionFetch } from "./api";
 import {
   applyForkPresentation,
@@ -570,7 +571,69 @@ describe("a fork refused for want of a checkpoint says why (R1-UIA-12)", () => {
     await setLang("zh");
     currentId.value = "frame-1";
     await forkFromCell("frame-1", "c-7");
-    // It read "Branch 操作失败：…" (the generated dictionary's half-English string).
-    expect(hints).toEqual([["分支操作失败：checkpoint not found", true]]);
+    // It read "Branch 操作失败：…" (the generated dictionary's half-English string),
+    // then "分支操作失败：checkpoint not found" until R1-UIA-21 worded the 404.
+    expect(hints).toEqual([[timelineT("branch.actionFailed", timelineT("actionError.not_found")), true]]);
+  });
+});
+
+describe("a fork from a cell or a message is refused in the page's language (R1-UIA-21)", () => {
+  const hints: Array<[string, unknown]> = [];
+  afterEach(async () => {
+    hints.length = 0;
+    vi.unstubAllGlobals();
+    setExecutionFetch(null);
+    currentId.value = null;
+    workbenchErrors.value = Object.create(null);
+    await setLang("en");
+  });
+  function refuse(status: number, body: Record<string, unknown>): void {
+    vi.stubGlobal("hint", (message: string, error?: boolean) => hints.push([message, error]));
+    vi.stubGlobal("document", { querySelectorAll: () => [], documentElement: { lang: "", setAttribute: () => {} } });
+    setExecutionFetch(async () => new Response(JSON.stringify(body), { status }));
+  }
+  const REFUSALS: Array<[number, Record<string, unknown>, string]> = [
+    [404, { error: "checkpoint not found", code: "not_found", status: 404 }, "actionError.not_found"],
+    [404, { error: "branch not found", code: "branch_not_found", status: 404 }, "actionError.branch_not_found"],
+    [404, { error: "not a session root", code: "not_a_session_root", status: 404 }, "actionError.not_a_session_root"],
+    [500, { error: "Internal server error", code: "internal_error", status: 500 }, "actionError.internal"],
+    [502, { error: "Bad Gateway" }, "actionError.internal"],
+  ];
+
+  it("words a 404 or 5xx by its code, from a Notebook cell and from a message, as the Timeline does", async () => {
+    await setLang("zh");
+    currentId.value = "frame-1";
+    for (const [status, body, key] of REFUSALS) {
+      for (const fork of [() => forkFromCell("frame-1", "c-7"), () => forkFromMessage("frame-1", "msg-9")]) {
+        hints.length = 0;
+        refuse(status, body);
+        await fork();
+        expect(hints).toEqual([[timelineT("branch.actionFailed", timelineT(key)), true]]);
+        expect(workbenchErrors.value.branchAction).toBe(timelineT(key));
+        // The same words the Timeline's own controls give the same refusal.
+        expect(workbenchErrors.value.branchAction).toBe(actionErrorText({ ...body, status, message: body.error }));
+        expect(hints[0]![0]).not.toMatch(/[A-Za-z]{3}/);
+      }
+    }
+  });
+
+  it("keeps the server's sentence for a 409 and a 400", async () => {
+    await setLang("zh");
+    currentId.value = "frame-1";
+    refuse(409, { error: FORK_NO_CHECKPOINT_MESSAGE, code: "conflict", status: 409 });
+    await forkFromCell("frame-1", "c-7");
+    expect(hints).toEqual([[branchT("branch.noCheckpoint"), false]]);
+    expect(workbenchErrors.value.branchAction).toBe(FORK_NO_CHECKPOINT_MESSAGE);
+    hints.length = 0;
+    refuse(409, { error: "session deletion is already in progress", code: "conflict", status: 409 });
+    await forkFromMessage("frame-1", "msg-9");
+    expect(hints).toEqual([[timelineT("branch.actionFailed", "session deletion is already in progress"), true]]);
+    hints.length = 0;
+    refuse(400, { error: "from_cell_id must be a string", code: "bad_request", status: 400 });
+    await forkFromCell("frame-1", "c-7");
+    expect(hints).toEqual([[timelineT("branch.actionFailed", "from_cell_id must be a string"), true]]);
+    expect(forkErrorDisplay(presentForkError({ status: 400, code: "not_a_session_root", message: "a model is chosen for a session root" }))).toBe(
+      "a model is chosen for a session root",
+    );
   });
 });

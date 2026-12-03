@@ -577,6 +577,19 @@ export type WorkbenchPart = (typeof WORKBENCH_PARTS)[number];
 
 let workbenchLoadsInFlight = 0;
 
+/**
+ * R1-UIA-22: the open frame, when the workbench read found it a sub-agent's
+ * (R1-UIC-13). Create checkpoint, fork, activate, revert and the recovery
+ * actions all belong to the session: on a child each could only be refused
+ * (`not_a_session_root`, and a 500 for a fresh restart), and the branch panel
+ * said "no branch or checkpoint information yet" as though one might come.
+ */
+let childFrameOpen: string | null = null;
+
+function onChildFrame(): boolean {
+  return !!S.currentId && childFrameOpen === S.currentId;
+}
+
 export async function loadWorkbenchState(
   id: string | null,
   force = false,
@@ -622,6 +635,7 @@ export async function loadWorkbenchState(
     ]);
     if (request !== S._workbenchReq || id !== S.currentId) return;
     if (full) S._workbenchLoading = null;
+    childFrameOpen = child ? id : null;
     if (timeline)
       S.actionTimeline = mergeActionTimelines(
         S.actionTimeline,
@@ -3355,6 +3369,12 @@ function currentBranchName(state: any): string {
 }
 
 export function renderBranchPanel(): HTMLElement {
+  if (onChildFrame()) {
+    // R1-UIA-22: one line instead of controls that can only be refused.
+    const note = panelShell(t("timeline.panel.branches"), "branch-panel");
+    note.appendChild(el("div", "workbench-empty timeline-child-note", t("timeline.childFrame")));
+    return note;
+  }
   const panel = panelShell(t("timeline.panel.branches"), "branch-panel"),
     state = S.branchState;
   const busy = !!S._branchActionLoading,
@@ -4688,6 +4708,7 @@ export function renderActionTimeline(): void {
         undo ? undo.branch_id + "/" + undo.revert_checkpoint_id : "",
         S._branchActionLoading || "",
         S.workbenchErrors.branchAction || "",
+        onChildFrame() ? "child" : "",
       ].join("|"),
       renderBranchPanel,
     ),
@@ -4707,10 +4728,14 @@ export function renderActionTimeline(): void {
     ),
   ]);
   syncActionTimelineHistoryState(shell.historyState);
-  const hasRecovery = !!(
-    S.recoveryActions ||
-    (S.recoveryState && (S.recoveryState.status || (S.recoveryState.log || []).length))
-  );
+  // R1-UIA-22: a sub-agent's page has no recovery actions of its own; the
+  // branch panel's note says where they are.
+  const hasRecovery =
+    !onChildFrame() &&
+    !!(
+      S.recoveryActions ||
+      (S.recoveryState && (S.recoveryState.status || (S.recoveryState.log || []).length))
+    );
   const actionNodes = [shell.historyState];
   const technicalNodes = [
     // The status words also depend on the kernel's own state (not started vs
