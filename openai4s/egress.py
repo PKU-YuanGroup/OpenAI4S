@@ -394,6 +394,10 @@ def egress_mode_state() -> dict[str, Any]:
     }
 
 
+#: What an input method types for a full stop: ideographic, fullwidth, halfwidth.
+_IDEOGRAPHIC_STOPS = {0x3002: ".", 0xFF0E: ".", 0xFF61: "."}
+
+
 def _bare_ipv6(text: str) -> bool:
     """Whether ``text`` is an IPv6 address written without brackets."""
 
@@ -664,9 +668,16 @@ def rule_pattern(pattern: str) -> str:
         return str(pattern or "") or "*"
     if text == "*":
         return text
-    bracketed = text.startswith("[") and "]" in text
-    if bracketed and _bare_ipv6(text[1 : text.index("]")]):
-        return domain_of(text)
+    if text.startswith("["):
+        address, closed, after = text[1:].partition("]")
+        if closed and _bare_ipv6(address):
+            # R5-REV-1: read here, not by ``urlsplit``, which refuses anything
+            # after the bracket that is not a port. ``[::1]。`` (an input
+            # method's full stop) then named no host and this returned the
+            # empty pattern, the matcher's ``*``: an allow typed that way
+            # answered every host, and a deny refused every one.
+            after = after.translate(_IDEOGRAPHIC_STOPS).rstrip(".")
+            return address.lower() if not after or after[0] == ":" else text
     if not rule_names_host(text):
         return text.lower()
     if "/" in text and "://" not in text:
