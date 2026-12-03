@@ -524,8 +524,10 @@ class Skill:
             return []
         try:
             tree = ast.parse((self.root / "kernel.py").read_text("utf-8"))
-        except (OSError, SyntaxError, ValueError):
-            return []  # `sidecar_gate` is what reports a sidecar that is broken
+        except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
+            # `sidecar_gate` is what reports a sidecar that is broken. R3-CMP-6:
+            # one too deep to read is not listed, and the Skill still loads.
+            return []
         return _helper_signatures(tree)
 
     def summary_line(self) -> str:
@@ -617,14 +619,20 @@ def _helper_signatures(tree: ast.Module) -> list[str]:
     exported = _exported_names(tree)
     lines: list[str] = []
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            line = f"{node.name}({ast.unparse(node.args)})"
-            if node.returns is not None:
-                line += f" -> {ast.unparse(node.returns)}"
-        elif isinstance(node, ast.ClassDef):
-            line = f"{node.name}({_class_arguments(node)})"
-        else:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
+        try:
+            if isinstance(node, ast.ClassDef):
+                line = f"{node.name}({_class_arguments(node)})"
+            else:
+                line = f"{node.name}({ast.unparse(node.args)})"
+                if node.returns is not None:
+                    line += f" -> {ast.unparse(node.returns)}"
+        except RecursionError:
+            # R3-CMP-6: `ast.unparse` recurses per level, so a long operator
+            # chain in a default or annotation that compiles fine raised out
+            # of the Skill's load. Name the helper; leave its arguments out.
+            line = f"{node.name}(...)"
         if node.name.startswith("_"):
             continue
         if exported is not None and node.name not in exported:

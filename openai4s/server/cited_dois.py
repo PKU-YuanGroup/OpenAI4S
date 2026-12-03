@@ -21,10 +21,14 @@ import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, MutableMapping
 
 from openai4s.host.literature import normalize_doi
+from openai4s.server import pipeline_wrapup, project_facts
 from openai4s.server.pipeline_wrapup import _NOT_DONE, _output_of
 
 #: ``RunState.metadata`` flag: this run's one reminder was given.
 NUDGED_KEY = "cited_dois_nudged"
+#: R3-CMP-1: the flags of every wrap-up step. Once any of them is set, this
+#: run's one reminder was given and the next completion is accepted.
+_ASKED_KEYS = (pipeline_wrapup.NUDGED_KEY, project_facts.NUDGED_KEY, NUDGED_KEY)
 #: DOIs the reminder names; the rest are counted.
 MAX_NAMED = 10
 #: DOIs read from one completion.
@@ -46,6 +50,10 @@ _DOI_CHARS = "".join(chr(c) for c in range(0x21, 0x7F) if chr(c) not in _BREAKS)
 _CITED = re.compile(r"(?<![0-9.])10\.[0-9]{4,9}/[" + re.escape(_DOI_CHARS) + r"]+")
 #: Sentence punctuation `normalize_doi` leaves on the end of a DOI.
 _TRAILING = ":!"
+#: R3-CMP-5: what a landing page's link adds after the DOI it shows, read as
+#: part of it from prose: a preprint's version and format (bioRxiv's "v2",
+#: "v2.full.pdf") and a publisher's view ("/full", "/abstract").
+_PAGE_TAIL = re.compile(r"v[0-9]+(?:\.full(?:\.pdf)?|\.pdf|\.abstract)?|/[a-z]+")
 
 _Check = Callable[[Any, MutableMapping[str, Any]], "str | None"]
 
@@ -127,6 +135,12 @@ def unchecked(cited: Iterable[str], checked: set[str]) -> list[str]:
             for full in checked
         ):
             continue
+        # R3-CMP-5: a checked DOI linked through its landing page.
+        if any(
+            low.startswith(full) and _PAGE_TAIL.fullmatch(low[len(full) :])
+            for full in checked
+        ):
+            continue
         missing.append(doi)
     return missing
 
@@ -189,6 +203,12 @@ class CitedDoiWrapup:
     def check(self, payload: Any, metadata: MutableMapping[str, Any]) -> str | None:
         """The other steps' reminder (asking for this too), else this one."""
 
+        if any(metadata.get(key) for key in _ASKED_KEYS):
+            # R3-CMP-1: one reminder per run, whichever step gave it. Each step
+            # kept its own flag, so a step that did not hold the first
+            # completion held the next one -- after it was told "this
+            # reminder is not repeated".
+            return None
         note = self.inner(payload, metadata) if self.inner is not None else None
         missing = self._missing(payload, metadata)
         if not missing:

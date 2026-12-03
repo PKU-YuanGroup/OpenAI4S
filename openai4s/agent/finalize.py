@@ -151,10 +151,13 @@ def reconcile_completion_claims(
     claims: list[str] = []
     bullets = arguments.get("completion_bullets")
     if isinstance(bullets, list):
+        # R3-CMP-4: a hyphenated verb is read joined, as the tense rule reads
+        # it: "Re-ran" passes that rule since R2-1 and is the claim "Reran" is.
         flagged = [
             str(bullet)
             for bullet in bullets
-            if first_english_word(bullet) in _EXECUTION_CLAIM_STARTERS
+            if (first_english_word(bullet) or "").replace("-", "")
+            in _EXECUTION_CLAIM_STARTERS
         ]
         if flagged:
             claims.append(
