@@ -1079,6 +1079,66 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
     assert "more than 100 levels deep" in english and "超过 100 层" in chinese
 
 
+def test_the_next_section_names_the_skill_and_depth_changes_as_the_code_does():
+    """The last entries of both lists: the network list's inert rules, a
+    Skill whose files cannot be read, and what happens to a value nested too
+    deep. As above, each name is read from the code that makes it true, and
+    each number from the constant that holds it."""
+    import json
+
+    from openai4s import egress, mcp_client
+    from openai4s.sdk.delegation import table
+    from openai4s.server.skills import SKILL_FAILURE_STATUS
+    from openai4s.skills_loader import loader
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+
+    def named(*names: str) -> None:
+        for name in names:
+            for text in (english, chinese):
+                assert f"`{name}`" in text, name
+
+    contract = json.loads(
+        (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
+    )["routes"]
+    assert r"/skills/([^/]+)" in contract
+    named("GET /skills/{name}", "PUT|PATCH /skills/{name}", "DELETE /skills/{name}")
+    assert SKILL_FAILURE_STATUS["skill_document_unreadable"] == 409
+    for text in (english, chinese):
+        assert "409 `skill_document_unreadable`" in text
+
+    # A rule the list leaves out, the one it lists as `*`, and the host a
+    # rule typed with an ideographic full stop is kept under.
+    assert egress.rule_matches_nothing("   ")
+    assert egress.rule_matches_nothing("10.0.0.0/8")
+    assert not egress.rule_matches_nothing("")
+    named("10.0.0.0/8", "*", "grants", "closed_by_deny")
+    for stop in "。．｡":
+        assert egress.rule_pattern(f"blocked.example{stop}") == "blocked.example"
+        named(stop)
+
+    # A Skill's files: the reader every surface shares, and the size limit.
+    assert loader.document_text(ROOT / "docs")[1].startswith("cannot read SKILL.md")
+    assert loader._SIDECAR_MAX_BYTES == 2_000_000
+    assert "2,000,000 bytes" in english and "2,000,000 字节" in chinese
+    named("SKILL.md", "kernel.py", "load_skill")
+
+    # How deep a connector's reply may nest: the model's own limit.
+    assert mcp_client.MAX_JSON_NESTING == 100
+    assert "nests more than 100 levels deep" in english
+    assert "嵌套超过 100 层" in chinese
+
+    # The lines a printed delegation result gains, and the audit row's words.
+    printed = table([{"title": "A", "task_status": "completed", "output": {"k": 1}}])
+    assert "output keys: 'k'" in printed
+    named("output keys", "host.delegate", "output")
+    package = ROOT / "openai4s"
+    assert "<unserializable>" in _string_literals(package / "storage" / "metadata.py")
+    assert "host_call_log" in (package / "store.py").read_text("utf-8")
+    named("<unserializable>", "host_call_log", "host.*")
+
+
 # -- what each platform can actually download ----------------------------------
 
 WORKFLOWS = ROOT / ".github" / "workflows"
