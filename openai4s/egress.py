@@ -394,6 +394,19 @@ def egress_mode_state() -> dict[str, Any]:
     }
 
 
+def _bare_ipv6(text: str) -> bool:
+    """Whether ``text`` is an IPv6 address written without brackets."""
+
+    if text.count(":") < 2:
+        return False
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(text).version == 6
+    except ValueError:
+        return False
+
+
 def _norm(host: str) -> str:
     """Lowercase a bare hostname and strip a trailing dot / :port.
 
@@ -405,6 +418,10 @@ def _norm(host: str) -> str:
     h = (host or "").strip().lower()
     if h.startswith("[") and "]" in h:  # IPv6 literal [::1]:8080
         return h[1 : h.index("]")]
+    if _bare_ipv6(h):
+        # R3-NET-5: ``urlsplit(...).hostname`` drops the brackets; cutting at
+        # the first ":" made every address in 2001::/16 the one host "2001".
+        return h
     h = h.split(":", 1)[0].rstrip(".")
     if not h.isascii():
         try:
@@ -419,6 +436,10 @@ def domain_of(target: str) -> str:
     t = (target or "").strip()
     if not t:
         return ""
+    if _bare_ipv6(t):
+        # R3-NET-5: ``urlsplit`` reads a bare address's first group as the
+        # host and the rest as a port.
+        return _norm(t)
     if "://" not in t:
         t = "//" + t  # let urlsplit read it as a netloc rather than a path
     try:
@@ -595,6 +616,34 @@ def rule_names_host(pattern: str) -> bool:
     return bool(named) and not any(ch in named for ch in "*?[")
 
 
+def rule_pattern(pattern: str) -> str:
+    """How a saved ``request_network_access`` rule's pattern is stored (R3-NET-6).
+
+    The card and the Host tools ask about a host as a client dials it
+    (R1-NET-12) and a rule is matched against that ask as written, so a
+    pattern typed in the card's box or on Settings -> Permissions
+    (``Example.ORG``, ``example.org:443``, a URL, a raw international name)
+    matched nothing: listed as a grant, it opened nothing; as a deny, it
+    denied nothing. A pattern naming a host is stored as that host (a
+    leading dot, "this name and below", is the name, which covers the names
+    below it already); a bracketed IPv6 address as the address; a glob in
+    lower case. A pattern with a path and no scheme (``10.0.0.0/8``) names
+    no host and is kept as written.
+    """
+
+    text = str(pattern or "").strip()
+    if not text or text == "*":
+        return text or "*"
+    bracketed = text.startswith("[") and "]" in text
+    if bracketed and _bare_ipv6(text[1 : text.index("]")]):
+        return domain_of(text)
+    if not rule_names_host(text):
+        return text.lower()
+    if "/" in text and "://" not in text:
+        return text
+    return domain_of(text.lstrip(".")) or text
+
+
 def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
     """Whether a saved allow rule for ``request_network_access`` names ``host``.
 
@@ -651,6 +700,65 @@ def _granted_to(root: str) -> frozenset[str]:
         return frozenset(_RUNTIME_GRANTS | _SESSION_GRANTS.get(root, set()))
 
 
+def _denied_by_rule(host: str, root: str, project: str | None) -> bool:
+    """Whether a saved deny rule for ``request_network_access`` matches ``host``.
+
+    Read for the session rooted at ``root`` (the global rules alone for a
+    caller that names none). An unreadable rule cannot be shown not to deny.
+    """
+
+    store = settings_store()
+    if store is None:
+        return False
+    try:
+        decision = store.resolve_permission(
+            root_frame_id=root or None,
+            project_id=(project or "default") if root else None,
+            tool=_NETWORK_TOOL,
+            pattern_input=host,
+        )
+    except Exception:  # noqa: BLE001 - fail closed, as `_approved_by_rule` does
+        return True
+    return decision == "deny"
+
+
+def _grant_answers(host: str, root: str, project: str | None) -> bool:
+    """Whether a runtime grant answers ``host`` for this session (R3-NET-1).
+
+    A grant covers its name and every name below it, as before. A saved deny
+    rule matching the host, or a name between it and the granted one, still
+    wins -- the veto :func:`_approved_by_rule` applies to a rule. Without it a
+    host approved "once" stayed open after the person denied it, and a glob
+    deny (``*.example.org``) did not stop the grant of ``example.org`` its card
+    allowed from opening the names the deny covers.
+
+    R3-NET-4: the names it covers are the ones a rule's are
+    (:func:`_approved_by_rule`): the host and each parent below the top label,
+    and an address only whole. A grant of a top label (``com``) answered
+    every name under it, which the same card answered "always" does not, and
+    a grant of ``8.8.8`` let the Host tools reach ``1.8.8.8``, which the
+    kernel egress proxy refuses.
+    """
+
+    grants = _granted_to(root) - exact_builtin_domains()
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(host)
+        candidates = [host]
+    except ValueError:
+        labels = host.split(".")
+        candidates = [".".join(labels[i:]) for i in range(max(len(labels) - 1, 1))]
+    if not any(candidate in grants for candidate in candidates):
+        return False
+    for candidate in candidates:
+        if _denied_by_rule(candidate, root, project):
+            return False
+        if candidate in grants:
+            return True
+    return False
+
+
 def granted_domains(*, frame_id: str | None = None) -> frozenset[str]:
     """Hosts granted at runtime that answer this session.
 
@@ -666,7 +774,9 @@ def address_granted(host: str, *, frame_id: str | None = None) -> bool:
     """An IP literal granted exactly, at runtime or by a saved rule, for this session."""
 
     root, project = _session_of(_current_frame() if frame_id is None else frame_id)
-    return host in _granted_to(root) or _approved_by_rule(host, root, project)
+    if host in _granted_to(root) and not _denied_by_rule(host, root, project):
+        return True
+    return _approved_by_rule(host, root, project)
 
 
 def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> bool:
@@ -693,7 +803,7 @@ def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> boo
     if any(_host_matches(host, item) for item in builtin_domains() - exact):
         return True
     root, project = _session_of(_current_frame() if frame_id is None else frame_id)
-    if any(_host_matches(host, item) for item in _granted_to(root) - exact):
+    if _grant_answers(host, root, project):
         return True
     return _approved_by_rule(host, root, project)
 
@@ -746,6 +856,28 @@ def revoke_domain(domain: str) -> bool:
                     del _SESSION_GRANTS[root]
         for key in [key for key in _GRANT_ORIGINS if key[1] == d]:
             del _GRANT_ORIGINS[key]
+    return present
+
+
+def revoke_session_grant(root_frame_id: str, domain: str) -> bool:
+    """Take back one session's grant of ``domain``; other sessions keep theirs.
+
+    Returns whether that session had it (R3-NET-3). :func:`revoke_domain`
+    takes a host back from every session at once.
+    """
+
+    root = str(root_frame_id or "")
+    d = domain_of(domain) or _norm(domain)
+    if not root or not d:
+        return False
+    with _LOCK:
+        hosts = _SESSION_GRANTS.get(root)
+        present = hosts is not None and d in hosts
+        if hosts is not None:
+            hosts.discard(d)
+            if not hosts:
+                del _SESSION_GRANTS[root]
+        _GRANT_ORIGINS.pop((root, d), None)
     return present
 
 

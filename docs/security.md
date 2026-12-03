@@ -485,8 +485,12 @@ listed by the route the Network page reads (`GET /network/settings`,
 `grants`): `request_network_access` grants with the session they came from,
 saved allow rules for that tool, and a running Cell's "once" approvals, each
 with its scope. A grant is revoked with `DELETE /network/grants/{host}` (an
-administrator's in team mode), and the next request, from the Host tools or
-this proxy, asks again (R1-NET-5). An approval reaches only as far as its card
+administrator's in team mode, and it takes the host from every session), and
+the next request, from the Host tools or this proxy, asks again (R1-NET-5). A
+grant bound to one session is listed with
+`DELETE /frames/{session}/network-grants/{host}` instead, which takes it from
+that session alone and is open to whoever controls the session, a team member
+included (R3-NET-3). An approval reaches only as far as its card
 said (R1-NET-13): one answered "once" (or allowed with no rule saved) is a grant
 bound to the session that asked, scope `session`, consulted with the asking
 session's id, so another session, another member's, or a caller that names no
@@ -500,13 +504,27 @@ request puts in effect is a grant bound to the asking session; read live it
 would open every host it matches to the session's kernel with no request made.
 Each row of the list says which it is in `effect` (R2-16): `grant` for a host
 that is reachable, `auto_approve` for such a wildcard rule, whose `host` field
-holds its pattern, and the Network page lists those apart from the hosts.
+holds its pattern, and the Network page lists those apart from the hosts. An
+allow rule written for every tool (`*`) answers this tool's card too, and is
+listed the same way with `tool: "*"`; every rule row names its `tool` (R3-NET-2).
 Each approval is one row with one revoke, and a grant bound to a session goes
-with the session when it is deleted (R2-17). A grant and
+with the session when it is deleted (R2-17). A saved deny rule for
+`request_network_access` wins over a grant as it does over a rule (R3-NET-1):
+a grant answers a host only when no deny for the asking session matches the
+host or a name between it and the granted one. A grant covers the names below
+it the way such a rule does (R3-NET-4): from a name below the top label (a
+grant of `com` opens `com` alone), and an address only whole. A grant and
 a saved rule are kept under the host as a client dials it: lower case, without
 a trailing dot or port, and an international name in its ASCII (IDNA) form, so
 `Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one
-grant, listed once and revoked by any of those spellings (R1-NET-12). Anything refused gets a 403
+grant, listed once and revoked by any of those spellings (R1-NET-12). A rule
+typed by hand -- in the card's pattern box or on Settings -> Permissions -- is
+stored the same way (R3-NET-6); as typed, `Example.ORG` or a URL matched no
+request, so an allow listed as a host opened nothing and a deny denied nothing.
+A rule saved before this keeps its spelling until it is written again. An IPv6
+address is one host, with or without its brackets (R3-NET-5): it was cut at its
+first `:`, so the Host tools read every address in `2001::/16` as the host
+`2001`, and one beginning with `::` as no host at all. Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
 failed tunnel) and body say why and, where asking can help, to call
 `request_network_access`. In `allowlist` mode a host outside the lists is

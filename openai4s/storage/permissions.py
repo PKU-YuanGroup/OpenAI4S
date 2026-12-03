@@ -422,6 +422,12 @@ class PermissionRuleRepository:
         """Upsert a rule while retaining its identity for the same key."""
         scope_id = scope_id or ""
         pattern = pattern or "*"
+        if tool == "request_network_access":
+            # R3-NET-6: under the host it names, as the card and the Host
+            # tools ask about it; typed otherwise it matched no request.
+            from openai4s.egress import rule_pattern
+
+            pattern = rule_pattern(pattern)
         if decision == "allow" and installs_packages(tool, pattern):
             raise InstallRuleRefused(INSTALL_RULE_REFUSAL)
         now = self._clock_ms()

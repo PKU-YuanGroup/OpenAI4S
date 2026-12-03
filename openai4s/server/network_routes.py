@@ -32,7 +32,7 @@ instance-wide, so in team mode they are an administrator's
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from openai4s import egress, network_prefs
 from openai4s.server import contract, team_policy
@@ -49,7 +49,18 @@ _REVOKE = contract.RouteSpec(
     "network.grants.revoke", "DELETE", r"/network/grants/([^/]+)", mutates=True
 )
 
-ROUTES = contract.validate_routes((_GET, _PUT, _REVOKE))
+#: R3-NET-3: take back one session's grant, and only that session's. A
+#: frame-addressed route, dispatched after the gateway's frame scope guard:
+#: in team mode a session the caller may not see is 404, and one they may
+#: read but not control is refused like any other session mutation.
+_REVOKE_SESSION = contract.RouteSpec(
+    "network.session_grants.revoke",
+    "DELETE",
+    r"/frames/([^/]+)/network-grants/([^/]+)",
+    mutates=True,
+)
+
+ROUTES = contract.validate_routes((_GET, _PUT, _REVOKE, _REVOKE_SESSION))
 
 _PATH = "/network/settings"
 _GRANTS_PREFIX = "/network/grants/"
@@ -79,7 +90,9 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
 
     ``session`` with no ``rule_id`` (R1-NET-13): an approved
     ``request_network_access`` with no rule saved, bound to the session that
-    asked until the daemon stops or it is revoked here. ``process``: a grant
+    asked until the daemon stops or it is revoked here, for that session
+    alone (``DELETE /frames/{session}/network-grants/{host}``, R3-NET-3; the
+    session's own control is the guard). ``process``: a grant
     made with no session at all (an operator's), for every caller.
     ``session`` / ``saved_rule`` with a ``rule_id``: a saved allow rule for
     ``request_network_access`` (conversation; project or global), the whole of
@@ -94,6 +107,9 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
     ``*.example.org``), which since R2-13 opens no host by itself -- it
     answers a request without a card, and ``host`` holds its pattern. Listed
     as a host in effect it read "every host is allowed", which is not so.
+    A rule row names its ``tool``: ``request_network_access``, or ``*`` for
+    a rule written for every tool, which answers this tool's card too and
+    is always ``auto_approve`` (R3-NET-2).
     """
 
     grants: list[dict[str, Any]] = []
@@ -111,13 +127,23 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
             "source": str(record.get("source") or "request_network_access"),
             "effect": "grant",
             "granted_at": record.get("granted_at"),
-            "revoke": {"method": "DELETE", "path": _GRANTS_PREFIX + host},
+            # R3-NET-3: a session's grant is revoked for that session alone.
+            "revoke": {
+                "method": "DELETE",
+                "path": (
+                    f"/frames/{quote(str(root), safe='')}/network-grants/{host}"
+                    if root
+                    else _GRANTS_PREFIX + host
+                ),
+            },
         }
         if visible:
             entry["root_frame_id"] = str(root)
         grants.append(entry)
     try:
         rules = store.get_permission_rules_for_tool("request_network_access")
+        # R3-NET-2: a rule for every tool answers this tool's card as well.
+        rules += store.get_permission_rules_for_tool("*")
     except Exception:  # noqa: BLE001 - an unreadable table lists no rules
         rules = []
     for rule in rules:
@@ -128,12 +154,17 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
         if not _visible(store, identity, rule_scope, scope_id):
             continue
         pattern = str(rule.get("pattern") or "")
+        tool = str(rule.get("tool") or "")
+        names_host = tool == "request_network_access" and egress.rule_names_host(
+            pattern
+        )
         entry = {
             "host": pattern,
             "scope": _RULE_SCOPES[rule_scope],
             "rule_scope": rule_scope,
+            "tool": tool,
             "source": "permission rule",
-            "effect": "grant" if egress.rule_names_host(pattern) else "auto_approve",
+            "effect": "grant" if names_host else "auto_approve",
             "rule_id": str(rule.get("rule_id") or ""),
             "revoke": {"method": "DELETE", "path": f"/permissions/{rule['rule_id']}"},
         }
@@ -244,6 +275,20 @@ def handle(self: Any, method: str, sub: str, store: Any) -> bool:
         if not host or not egress.revoke_domain(host):
             raise GatewayError(
                 404, f"{host or revoke.group(1)!r} is not granted", "grant_not_found"
+            )
+        self._json(settings_body(store, identity))
+        return True
+    session_revoke = _REVOKE_SESSION.match(method, path)
+    if session_revoke:
+        frame_id = unquote(session_revoke.group(1))
+        frame = store.get_frame(frame_id)
+        root = str((frame or {}).get("root_frame_id") or frame_id)
+        host = egress.domain_of(unquote(session_revoke.group(2)))
+        if not host or not egress.revoke_session_grant(root, host):
+            raise GatewayError(
+                404,
+                f"{host or session_revoke.group(2)!r} is not granted to this session",
+                "grant_not_found",
             )
         self._json(settings_body(store, identity))
         return True
