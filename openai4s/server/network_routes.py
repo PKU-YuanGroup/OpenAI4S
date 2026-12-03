@@ -115,6 +115,11 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
     deny rule closes wherever the row applies: a deny wins over a grant
     (R3-NET-1) and over an allow rule, so without it the list said a host
     is reachable when every request to it is refused. Absent otherwise.
+
+    A saved rule no request can match (R4-LEAD-2,
+    ``egress.rule_matches_nothing``: a pattern of only spaces; for this tool a
+    path with no scheme such as ``10.0.0.0/8``) is in effect for nothing and
+    is not a row here. Settings -> Permissions still shows and removes it.
     """
 
     grants: list[dict[str, Any]] = []
@@ -162,6 +167,9 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
             continue
         pattern = str(rule.get("pattern") or "")
         tool = str(rule.get("tool") or "")
+        if egress.rule_matches_nothing(pattern, tool):
+            # R4-LEAD-2: in effect for nothing, so not in this list.
+            continue
         names_host = tool == "request_network_access" and egress.rule_names_host(
             pattern
         )

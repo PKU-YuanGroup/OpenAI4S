@@ -620,6 +620,24 @@ def rule_names_host(pattern: str) -> bool:
     return bool(named) and not any(ch in named for ch in "*?[")
 
 
+def rule_matches_nothing(pattern: str, tool: str = "request_network_access") -> bool:
+    """Whether a saved rule's pattern is one no request can match (R4-LEAD-2).
+
+    Only spaces, for any tool: kept as written (R3-NET-7), it names nothing.
+    And for ``request_network_access`` a path with no scheme (``10.0.0.0/8``,
+    ``example.org/data``): also kept as written (R3-NET-6), and a request is
+    asked by host, so it equals none. Listed as in effect, the first was a row
+    with no name and the second a reachable "host" that opened nothing.
+    """
+
+    text = str(pattern or "")
+    if not text.strip():
+        return bool(text)
+    if tool != "request_network_access" or not rule_names_host(text):
+        return False
+    return "/" in text and "://" not in text
+
+
 def rule_pattern(pattern: str) -> str:
     """How a saved ``request_network_access`` rule's pattern is stored (R3-NET-6).
 

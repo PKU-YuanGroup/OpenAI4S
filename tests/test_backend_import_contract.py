@@ -166,6 +166,8 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "rule_pattern",
             # R3-NET-8: the Network page says when a deny closes a listed grant.
             "closed_by_deny",
+            # R4-LEAD-2: the Network page leaves out a rule no request can match.
+            "rule_matches_nothing",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

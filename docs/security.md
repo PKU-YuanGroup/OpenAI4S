@@ -526,7 +526,13 @@ grant, listed once and revoked by any of those spellings (R1-NET-12). A rule
 typed by hand -- in the card's pattern box or on Settings -> Permissions -- is
 stored the same way (R3-NET-6); as typed, `Example.ORG` or a URL matched no
 request, so an allow listed as a host opened nothing and a deny denied nothing.
-A rule saved before this keeps its spelling until it is written again. An IPv6
+A rule saved before this keeps its spelling until it is written again. A full
+stop typed by an input method at the end of a name (`。`, `．`, `｡`) is that
+trailing dot (R4-LEAD-1): the IDNA codec reads it as a label separator, and a
+deny typed that way was stored as `name.` and denied nothing. A rule no
+request can match -- a pattern of only spaces, or for this tool a path with no
+scheme such as `10.0.0.0/8` -- is in effect for nothing and is not a row of
+the list (R4-LEAD-2); Settings -> Permissions still shows and removes it. An IPv6
 address is one host, with or without its brackets (R3-NET-5): it was cut at its
 first `:`, so the Host tools read every address in `2001::/16` as the host
 `2001`, and one beginning with `::` as no host at all. Anything refused gets a 403
