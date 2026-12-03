@@ -379,7 +379,7 @@ def test_a_deny_is_never_narrower_and_names_what_a_network_rule_would(daemon):
     """Each swept text saved for every tool as a deny, alone."""
 
     _config, store, _handler = daemon
-    by_reading_alone = 0
+    by_reading_alone = by_keeping_alone = 0
     for typed in SWEPT:
         rule_id = _rule(store, "*", typed, "deny")
         denied = {host for host in ASKED if _decides(store, host) == "deny"}
@@ -388,8 +388,14 @@ def test_a_deny_is_never_narrower_and_names_what_a_network_rule_would(daemon):
         as_read = {
             host for host in ASKED if perm_match(host, egress.rule_pattern(typed))
         }
+        # R9-REV-6: and as a deny typed for the card with that text is stored.
+        as_kept = {
+            host for host in ASKED if perm_match(host, egress.deny_rule_pattern(typed))
+        }
 
-        assert denied == as_typed | as_read, typed
+        assert denied == as_typed | as_read | as_kept, typed
         by_reading_alone += bool(as_read - as_typed)
+        by_keeping_alone += bool(as_kept - as_typed - as_read)
 
     assert by_reading_alone > 20, by_reading_alone
+    assert by_keeping_alone, "no swept text is denied by the third reading alone"

@@ -176,18 +176,26 @@ def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
     network rule is stored: an allow matches where both readings do, a deny
     or an ask where either does. No allow is wider than it was, and no deny
     narrower. A pattern stored the network way reads one way, as before.
+
+    R9-REV-6: a deny or an ask is read a third way, as a deny typed with
+    that text is stored today. A deny typed with a character class is kept
+    in its own spelling (R7-REV-6), which is neither of the two above: kept
+    with a port by an earlier build, ``[!:]*.evil.example:443`` matched no
+    host in either, and denied nothing where the same text saved again
+    denies.
     """
 
     typed = perm_match(text, pattern)
     if tool != "request_network_access":
         return typed
-    from openai4s.egress import rule_pattern
+    from openai4s.egress import deny_rule_pattern, rule_pattern
 
     read = rule_pattern(pattern)
-    if read == pattern:
-        return typed
-    as_read = perm_match(text, read)
-    return (typed and as_read) if decision == "allow" else (typed or as_read)
+    if decision == "allow":
+        return typed and (read == pattern or perm_match(text, read))
+    return typed or any(
+        perm_match(text, other) for other in (read, deny_rule_pattern(pattern))
+    )
 
 
 #: Shell control characters that join, redirect or group commands when they

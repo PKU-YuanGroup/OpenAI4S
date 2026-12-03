@@ -1146,6 +1146,13 @@ def deny_rule_pattern(pattern: str) -> str:
     in lower case. The gate reads a pattern both as it is stored and as a
     network rule is stored (R7-REV-3), so kept this way the rule denies
     what either reading matches.
+
+    R9-REV-6: kept without its port, as a glob is stored (R8-REV-2). The
+    second reading dropped the port of a text kept with one, except where
+    the class stands first and holds a colon: that text is read as a
+    bracketed address that is none (R6-REV-4) and its port stays on it. So
+    ``[!:]*.evil.example:443`` matched nothing in either reading, and
+    denied nothing where the same text without the port denied.
     """
 
     stored = rule_pattern(pattern)
@@ -1153,7 +1160,10 @@ def deny_rule_pattern(pattern: str) -> str:
     if rule_names_host(stored):
         return stored
     if any(kind == "class" for kind, _body in _glob_tokens(text)):
-        return text
+        named = _typed_before_its_port(text)
+        # What stood before the port is stored as it would be typed alone,
+        # so that what is stored is stored the same again.
+        return deny_rule_pattern(named) if named else text
     return stored
 
 
@@ -1401,6 +1411,20 @@ def _glob_before_its_port(text: str) -> str:
     if all(ch in _BEFORE_AN_ADDRESS_S_LAST_COLON for ch in literal):
         return ""
     return name
+
+
+def _typed_before_its_port(text: str) -> str:
+    """``text`` without the port :func:`_glob_before_its_port` reads, or "" (R9-REV-6).
+
+    In the spelling it was typed in, with an input method's stops as dots:
+    what a deny typed with a character class keeps (R7-REV-6). Whether a
+    port stands there is judged as it is for an allow, on the text in lower
+    case. Where one does, the stops after it go with it.
+    """
+
+    if not _glob_before_its_port(text):
+        return ""
+    return text.translate(_IDEOGRAPHIC_STOPS).rpartition(":")[0]
 
 
 def _asks_for_a_colon_after_a_name(tokens: list[tuple[str, str]]) -> bool:

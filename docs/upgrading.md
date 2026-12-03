@@ -544,7 +544,11 @@ What changes with no route to show it:
   0.2.0, 0.3.0 and 1.0.2, tried at the rule store). They are now stored
   as `*.blocked.example` and `blocked.example`, as `example.org:443` is
   stored as `example.org`. A glob that may be an IPv6 address's
-  (`2001:*`, `fe80*:1`, `*:443`) is kept as typed. A rule saved earlier
+  (`2001:*`, `fe80*:1`, `*:443`) is kept as typed. A deny or an ask
+  typed with a character class keeps the class as typed and is stored
+  without its port as well: `[!:]*.evil.example:443` as
+  `[!:]*.evil.example` (kept whole, and denying nothing, in the six
+  releases from 0.2.0 to 1.0.2). A rule saved earlier
   with its port keeps its text: as a deny it now denies, and as an allow
   it answers nothing and is left out of Settings -> Network until it is
   saved again.

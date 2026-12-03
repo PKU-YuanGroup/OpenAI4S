@@ -362,14 +362,14 @@ def test_an_allow_saved_with_its_port_answers_nothing_and_is_not_listed(daemon):
     assert _decides(store, "a.listed.example") == "allow"
 
 
-def test_a_deny_typed_with_a_class_and_a_port_is_kept_and_denies(daemon):
-    """R7-REV-6 keeps a deny's class as typed; the gate reads it both ways."""
+def test_a_deny_typed_with_a_class_and_a_port_is_stored_without_it_and_denies(daemon):
+    """R7-REV-6 keeps a deny's class as typed, and R9-REV-6 not its port."""
     _config, store, _handler = daemon
     _rule(store, "*", "allow")
     _rule(store, "[a-c].blocked.example:443", "deny")
     stored = {row["pattern"] for row in store.get_permission_rules(scope="global")}
 
-    assert "[a-c].blocked.example:443" in stored
+    assert stored == {"*", "[a-c].blocked.example"}
     assert _decides(store, "b.blocked.example") == "deny"
     assert _decides(store, "d.blocked.example") == "allow"
 

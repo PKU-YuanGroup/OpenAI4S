@@ -685,6 +685,15 @@ as an IPv6 address, with nothing but hex digits and colons before the last
 one, so a glob that asks for a colon after anything else -- one saved with its
 port by an earlier build -- matches none and is not a row. As a deny it is
 read both ways by the gate (R7-REV-3) and denies.
+A deny or an ask typed with a character class and a port is kept without the
+port too, in the spelling it was typed in (R9-REV-6). Kept whole,
+`[a-c].blocked.example:443` denied by the second of those readings, and
+`[!:]*.evil.example:443` by neither: a first group that holds a colon is
+read there as a bracketed address that is none (R6-REV-4), and the port
+stays on it. The gate reads a deny or an ask a third way as well, as a deny
+typed with that text is stored today, so a row kept with its port by an
+earlier build denies what the same text saved again denies. An allow is
+stored as before, and with a first group that holds a colon opens nothing.
 An international label in a glob is stored in its ASCII form, as it is in a
 name (R8-REV-3). A request for `shop.bücher.example` is asked about as
 `shop.xn--bcher-kva.example`, and `*.bücher.example` was only put in lower
