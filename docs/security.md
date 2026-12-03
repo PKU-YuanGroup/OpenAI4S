@@ -507,6 +507,10 @@ that is reachable, `auto_approve` for such a wildcard rule, whose `host` field
 holds its pattern, and the Network page lists those apart from the hosts. An
 allow rule written for every tool (`*`) answers this tool's card too, and is
 listed the same way with `tool: "*"`; every rule row names its `tool` (R3-NET-2).
+So is a rule whose tool is a glob this tool's name matches (`request_*`,
+`*_access`): the gate matches a rule's tool the way it matches its pattern, and
+the list reads the rules the gate reads. Looked up under the two names alone,
+such a rule approved every request and was no row (R6-REV-6).
 Each approval is one row with one revoke, and a grant bound to a session goes
 with the session when it is deleted (R2-17). A saved deny rule for
 `request_network_access` wins over a grant as it does over a rule (R3-NET-1):

@@ -98,6 +98,16 @@ beforeEach(() => {
   hookCursor = 0;
 });
 
+// R6-REV-6: a rule whose tool is a glob this tool's name matches answers the
+// card as well, and is listed since. Revoking it makes the other tools it
+// names ask again, so its row says which tools those are.
+const TOOL_GLOB = {
+  ...EVERY_TOOL,
+  tool: "request_*",
+  rule_id: "perm_g",
+  revoke: { method: "DELETE", path: "/permissions/perm_g" },
+};
+
 describe("R3-NET-2: a rule for every tool is listed as what it does", () => {
   it("is listed among the rules that approve without asking, said to be for every tool", () => {
     const tree = render([EVERY_TOOL, EVERY_REQUEST]);
@@ -106,5 +116,18 @@ describe("R3-NET-2: a rule for every tool is listed as what it does", () => {
       "* For every session Revoke",
     ]);
     expect(tree.find((node) => node.props?.["data-network-grants-empty"] !== undefined)).toBeUndefined();
+  });
+
+  it("R6-REV-6: says which tools a rule written for a tool glob is for", () => {
+    const tree = render([TOOL_GLOB, EVERY_REQUEST]);
+    expect(rowsOf(tree, "auto_approve")).toEqual([
+      "* For every session A rule for every tool named like request_*; revoked, those tools ask again too Revoke",
+      "* For every session Revoke",
+    ]);
+  });
+
+  it("R6-REV-6: a row with no tool, as an approval has none, says nothing about tools", () => {
+    const tree = render([{ host: "a.example", scope: "process", effect: "grant", revoke: null }]);
+    expect(rowsOf(tree, "process")).toEqual(["a.example"]);
   });
 });

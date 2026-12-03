@@ -65,6 +65,7 @@ export const netT = copyLookup({
     "grants.rule.project": "用于一个项目",
     "grants.rule.global": "用于所有会话",
     "grants.everyTool": "为所有工具写的规则，撤销后其他工具也会重新询问",
+    "grants.toolGlob": "为名字匹配 {0} 的所有工具写的规则，撤销后那些工具也会重新询问",
     "grants.closedByDeny": "有一条拒绝规则关掉了这个主机，现在访问不到",
     "grants.endsWithCell": "这个单元结束时失效，无需撤销",
     "grants.revoke": "撤销",
@@ -130,6 +131,7 @@ export const netT = copyLookup({
     "grants.rule.project": "For one project",
     "grants.rule.global": "For every session",
     "grants.everyTool": "A rule for every tool; revoked, other tools ask again too",
+    "grants.toolGlob": "A rule for every tool named like {0}; revoked, those tools ask again too",
     "grants.closedByDeny": "A deny rule closes this host; it cannot be reached now",
     "grants.endsWithCell": "Ends when that Cell finishes; nothing to revoke",
     "grants.revoke": "Revoke",
@@ -176,7 +178,10 @@ export type GrantRow = {
   ruleScope: string;
   /** R2-16: "auto_approve" for a glob rule, which opens no host by itself. */
   effect: string;
-  /** R3-NET-2: a rule's tool; "*" for a rule written for every tool. */
+  /**
+   * R3-NET-2: a rule's tool; "*" for a rule written for every tool.
+   * R6-REV-6: or a glob this tool's name matches ("request_*").
+   */
   tool: string;
   /** R3-NET-8: a saved deny rule closes this host; the grant opens nothing. */
   closedByDeny: boolean;
@@ -591,6 +596,8 @@ export function CategoryToggle({
 }
 
 const GRANT_SCOPES = ["process", "session_grant", "session", "saved_rule", "once", "auto_approve"];
+/** The tool whose card these rules answer; a row names any other tool it was written for. */
+const NETWORK_TOOL = "request_network_access";
 
 /**
  * R2-14: the group a row is listed under. The server's scope "session" is two
@@ -734,7 +741,13 @@ export function NetworkGrants({
                     <li class="net-grant" data-grant-host={row.host} key={row.key}>
                       <span class="net-grant-host">{row.host}</span>
                       {rule ? <span class="ds">{rule}</span> : null}
-                      {row.tool === "*" ? <span class="ds">{netT("grants.everyTool")}</span> : null}
+                      {row.tool === "*" ? (
+                        <span class="ds">{netT("grants.everyTool")}</span>
+                      ) : row.tool && row.tool !== NETWORK_TOOL ? (
+                        <span class="ds" data-grant-tool={row.tool}>
+                          {netT("grants.toolGlob", row.tool)}
+                        </span>
+                      ) : null}
                       {row.closedByDeny ? (
                         <span class="ds" data-grant-closed="">
                           {netT("grants.closedByDeny")}

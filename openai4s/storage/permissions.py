@@ -488,14 +488,23 @@ class PermissionRuleRepository:
         return [dict(row) for row in rows]
 
     def rules_for_tool(self, tool: str) -> list[dict]:
-        """Every rule for ``tool`` in any scope (R1-NET-5: network grants)."""
+        """Every rule for ``tool`` in any scope (R1-NET-5: network grants).
+
+        R6-REV-6: as :meth:`resolve` reads "for". A rule's tool is matched
+        the way its pattern is, so a rule written for ``request_*`` or for
+        ``*`` is one for ``request_network_access``, and one saved with no
+        tool name is one for every tool. Looked up by equal name, a rule
+        that reached the tool through a glob was missing here and still
+        answered. The rules written for the tool by name come first; then by
+        scope, in the order saved.
+        """
         with self._lock:
             rows = self._connection.execute(
-                "SELECT * FROM permission_rules WHERE tool=? "
-                "ORDER BY scope, scope_id, updated_at",
+                "SELECT * FROM permission_rules "
+                "ORDER BY tool<>?, scope, scope_id, updated_at, rowid",
                 (tool,),
             ).fetchall()
-        return [dict(row) for row in rows]
+        return [dict(row) for row in rows if perm_match(tool, row["tool"] or "*")]
 
     def list_for_frame(
         self,

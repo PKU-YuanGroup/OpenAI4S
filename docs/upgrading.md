@@ -145,7 +145,8 @@ What an API client sees change:
   reachable, and `auto_approve` for a saved rule whose pattern is a glob:
   such a rule approves a request without asking and opens no host by
   itself. A rule's row names its `tool`, and an allow rule written for
-  every tool is listed too, as `auto_approve`. A `grant` row whose host a
+  every tool, or for a tool glob that `request_network_access` matches
+  (`request_*`), is listed too, as `auto_approve`. A `grant` row whose host a
   saved deny rule closes carries `closed_by_deny`. A row bound to a session
   is taken back with `DELETE /frames/{fid}/network-grants/{host}`, by
   whoever controls that session and for that session alone; it answers 404

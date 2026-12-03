@@ -109,7 +109,10 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
     as a host in effect it read "every host is allowed", which is not so.
     A rule row names its ``tool``: ``request_network_access``, or ``*`` for
     a rule written for every tool, which answers this tool's card too and
-    is always ``auto_approve`` (R3-NET-2).
+    is always ``auto_approve`` (R3-NET-2). Or a glob this tool's name
+    matches (``request_*``): the gate matches a rule's tool the way it
+    matches its pattern, and such a rule is a row like one for every tool
+    (R6-REV-6).
 
     ``closed_by_deny: true`` (R3-NET-8) on a ``grant`` row whose host a saved
     deny rule closes wherever the row applies: a deny wins over a grant
@@ -159,9 +162,12 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
             entry["closed_by_deny"] = True
         grants.append(entry)
     try:
+        # R3-NET-2, R6-REV-6: the rules the card's gate reads for this tool:
+        # written for it, for every tool, or for a tool name it matches
+        # (``request_*``). Looked up under the first two names alone, a rule
+        # that reached the tool through a glob approved every request and
+        # was no row here.
         rules = store.get_permission_rules_for_tool("request_network_access")
-        # R3-NET-2: a rule for every tool answers this tool's card as well.
-        rules += store.get_permission_rules_for_tool("*")
     except Exception:  # noqa: BLE001 - an unreadable table lists no rules
         rules = []
     for rule in rules:
@@ -173,7 +179,8 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
             continue
         # An empty pattern is the matcher's "*" (storage/permissions.py).
         pattern = str(rule.get("pattern") or "*")
-        tool = str(rule.get("tool") or "")
+        # And a rule saved with no tool name is the gate's "every tool".
+        tool = str(rule.get("tool") or "*")
         if egress.rule_matches_nothing(pattern):
             # R4-LEAD-2: in effect for nothing here, so not in this list.
             continue
