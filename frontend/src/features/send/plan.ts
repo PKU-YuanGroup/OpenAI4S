@@ -72,6 +72,9 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
     "plan.risks.title": "风险",
     "plan.decisions.title": "需要你决定的事",
     "plan.parallel": "并行运行 · {0} 个智能体",
+    "plan.conf.high": "高置信度",
+    "plan.conf.medium": "中等置信度",
+    "plan.conf.low": "低置信度",
   },
   en: {
     "plan.eyebrow.unconfirmed": "PLAN ENDED — STEPS NOT CONFIRMED",
@@ -83,6 +86,9 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
     "plan.risks.title": "Risks",
     "plan.decisions.title": "Decisions for you",
     "plan.parallel": "Runs in parallel · {0} agents",
+    "plan.conf.high": "high confidence",
+    "plan.conf.medium": "medium confidence",
+    "plan.conf.low": "low confidence",
   },
 };
 
@@ -92,6 +98,20 @@ export function planT(key: string, ...args: unknown[]): string {
   return args.length
     ? String(s).replace(/\{(\d+)\}/g, (m, i) => (args[+i] != null ? String(args[+i]) : m))
     : s;
+}
+
+/**
+ * R1-UIC-20: the confidence badge's words. The server stores the plan's own
+ * word (`server/plans.py` asks for `high|medium|low` and turns a number into
+ * one of them); those three are worded in the page's language. Any other
+ * stored word keeps its own text ("high 置信度" was the stored English word
+ * on a Chinese page). A number, or a numeric string, gets its level's words.
+ */
+export function planConfText(c: unknown): string {
+  const word = typeof c === "string" ? c.trim().toLowerCase() : "";
+  if (word === "high" || word === "medium" || word === "low") return planT("plan.conf." + word);
+  if (typeof c === "string" && isNaN(parseFloat(c))) return t("plan.confidenceSuffix", c);
+  return planT("plan.conf." + planConfLevel(c));
 }
 
 /**
@@ -242,18 +262,7 @@ export function planHead(p: Plan, eyebrow: string): HTMLElement {
   if (p.confidence) {
     const lvl = planConfLevel(p.confidence);
     const badge = el("span", "pc-conf " + lvl);
-    badge.appendChild(
-      el(
-        "span",
-        null,
-        t(
-          "plan.confidenceSuffix",
-          typeof p.confidence === "string" && isNaN(parseFloat(p.confidence))
-            ? p.confidence
-            : lvl,
-        ),
-      ),
-    );
+    badge.appendChild(el("span", null, planConfText(p.confidence)));
     head.appendChild(badge);
   }
   return head;
