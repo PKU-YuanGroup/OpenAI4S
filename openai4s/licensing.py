@@ -128,8 +128,12 @@ def restricted_skills(skill_roots: Iterable[Path]) -> list[dict[str, str]]:
     its directory's when it declares none -- so for a Skill whose two names
     differ, the confirmation recorded from the row was never the one the gate
     asked for: Settings read "confirmed" and every load was still refused.
+
+    One row for a name, the first found (R6-LEAD-8): a confirmation is
+    recorded for a name, and holds for every Skill that goes by it. The same
+    Skill installed in two projects is one thing to confirm.
     """
-    rows = []
+    rows: dict[str, dict[str, str]] = {}
     for root in skill_roots:
         text, _unreadable = document_text(Path(root) / "SKILL.md")
         restriction = skill_restriction(root, text)
@@ -137,8 +141,8 @@ def restricted_skills(skill_roots: Iterable[Path]) -> list[dict[str, str]]:
             # The loader's expression, on the loader's reading of the block.
             meta, _body = _parse_frontmatter(text)
             name = str(meta.get("name") or Path(root).name)
-            rows.append({"name": name, **restriction})
-    return sorted(rows, key=lambda row: row["name"])
+            rows.setdefault(name, {"name": name, **restriction})
+    return sorted(rows.values(), key=lambda row: row["name"])
 
 
 def gate(

@@ -344,6 +344,12 @@ What changes with no route to show it:
   unsafe path, and a delete left the copy to come back as the Skill. A
   Skill kept by hand in a directory named that way is no longer listed;
   rename the directory.
+- Settings → Licensing lists the restricted Skills installed for a project.
+  Under a commercial use intent such a Skill was refused and sent the user
+  to that page, which had no row for it; it could be confirmed only by a
+  `PUT /licensing` naming it. In team mode a member reads the rows of their
+  own projects, an administrator every project's. A name now has one row
+  however many Skills go by it.
 - A `kernel.py` larger than 2,000,000 bytes is reported as broken for its
   Skill, as the kernel refuses to import one. Publishing a Skill, and
   importing one from GitHub, accept a `kernel.py` that starts with a UTF-8

@@ -147,6 +147,13 @@ tool, until someone confirms there that they hold a licence allowing that
 use. No bundled Skill declares a restriction today; the field is for Skills
 you import or write, and for bundled ones whose upstream terms call for it.
 
+Settings → Licensing lists the restricted Skills by the name each goes by:
+the bundled ones, the members of a collection, the personal ones, and those
+installed for a project. In team mode a member reads the rows of their own
+projects; an administrator reads every project's, and is the one who
+confirms. A confirmation is recorded for a name, so a name has one row, and
+confirming it holds for every Skill that goes by that name.
+
 The declaration is read the way the rest of the frontmatter is read: the key
 in any case, the value quoted or not, with a comment after it, or written as
 a block scalar. `restricted` is the one value that restricts; any other value
