@@ -1084,8 +1084,15 @@ def _open_http_response(
     from openai4s import network_prefs
 
     contact = network_prefs.contact_email()
-    if not contact and network_prefs.asks_for_contact(url) and _would_go_out(url):
-        contact = network_prefs.prompt_for_contact()
+    if not contact:
+        # R9-IDN-4: asked about the URL as it is written for the request,
+        # which is the one a saved address is added to. A host typed out of
+        # ASCII (full-width letters, an input method's stop) is requested
+        # under its ASCII name (R9-IDN-1), and as it was typed it named no
+        # service that takes a contact address: nobody was asked.
+        written = _ascii_url(url)
+        if network_prefs.asks_for_contact(written) and _would_go_out(written):
+            contact = network_prefs.prompt_for_contact()
     try:
         with _open_guarded_response(
             url,

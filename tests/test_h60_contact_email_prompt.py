@@ -304,3 +304,55 @@ def test_the_card_speaks_the_sessions_language(env, sent):
     assert asked["header"] == "联系邮箱"
     assert asked["options"][0]["label"] == "跳过"
     assert network_prefs.contact_email() == ""
+
+
+# -- R9-IDN-4: a host typed out of ASCII ---------------------------------------
+
+#: ``api`` in full-width letters, and an input method's full stop.
+FULL_WIDTH_API = "".join(chr(0xFEE0 + ord(letter)) for letter in "api")
+IDEOGRAPHIC_STOP = chr(0x3002)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        f"{FULL_WIDTH_API}.crossref.org",
+        f"api{IDEOGRAPHIC_STOP}crossref{IDEOGRAPHIC_STOP}org",
+    ],
+)
+def test_a_host_typed_out_of_ascii_is_asked_about_as_it_is_requested(
+    sent, monkeypatch, host
+):
+    """R9-IDN-4: the request goes to ``api.crossref.org`` (R9-IDN-1), and a
+    saved address is added to it. With none saved, the question is about
+    that request too: as it was typed the host named no service that takes
+    an address, and nobody was asked."""
+
+    asked: list[int] = []
+
+    def prompt() -> str:
+        asked.append(1)
+        return EMAIL
+
+    monkeypatch.setattr(network_prefs, "contact_email", lambda store=None: "")
+    with network_prefs.contact_prompt_bound(prompt):
+        webtools._http_get(f"https://{host}/works?query=x", timeout=5)
+
+    assert asked == [1]
+    assert len(sent) == 1
+    assert sent[0].startswith("https://api.crossref.org/works?query=x")
+    assert _carries(sent[0])
+
+
+def test_a_saved_address_goes_with_such_a_request(sent, monkeypatch):
+    """What the question above is about: this was so before R9-IDN-4."""
+
+    monkeypatch.setattr(network_prefs, "contact_email", lambda store=None: EMAIL)
+
+    webtools._http_get(
+        f"https://{FULL_WIDTH_API}.crossref.org/works?query=x", timeout=5
+    )
+
+    assert len(sent) == 1
+    assert sent[0].startswith("https://api.crossref.org/works?query=x")
+    assert _carries(sent[0])
