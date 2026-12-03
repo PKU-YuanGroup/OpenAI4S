@@ -298,7 +298,12 @@ def test_the_routes_save_report_and_test_but_never_return_the_key(
             "source": "saved",
         } in body["secrets"]
         seen: list = []
-        monkeypatch.setattr(credentials.urllib.request, "urlopen", _service(200, seen))
+        # R7-LEAD-7: the test has an opener of its own (it follows no redirect).
+        monkeypatch.setattr(
+            credentials,
+            "_test_opener",
+            lambda: SimpleNamespace(open=_service(200, seen)),
+        )
         code, body = _call(handler, "POST", "/compute/providers/nvidia/test")
         # The public list, then the one request that carries the key.
         assert body["ok"] is True and len(seen) == 2

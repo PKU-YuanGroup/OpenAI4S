@@ -330,6 +330,15 @@ def test_managed_endpoint_probe_trusts_the_system_roots(system_root):
     assert _trusts_test_root(handler._context)
 
 
+def test_provider_key_test_trusts_the_system_roots(system_root):
+    from openai4s.compute import credentials
+
+    # R7-LEAD-7: it named ``urlopen`` without calling it, so the scan below
+    # never saw it and it verified against the bundled roots alone.
+    handler = _https_handler_of(credentials._test_opener())
+    assert _trusts_test_root(handler._context)
+
+
 # --------------------------------------------------------------------------
 # 3. and no new opener can skip it
 # --------------------------------------------------------------------------

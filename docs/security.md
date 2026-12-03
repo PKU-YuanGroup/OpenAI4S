@@ -227,6 +227,13 @@ with `Location: http://127.0.0.1:<port>/` turned the probe's yes-or-no into
 whether that loopback port answers. The daemon's own endpoint, whose URL is
 exempt from the check, could send the probe the same way.
 
+Settings -> Compute's connection test follows no redirect at all (R7-LEAD-7).
+It carries a provider's saved key in `Authorization`, and `urlopen` re-sent a
+redirected request, with that header on it, to whichever host the answer
+named: a host `egress.check_url` was never asked about, and not the one the
+key was saved for. A redirect is now reported as the HTTP status it is, and
+the test's HTTPS client verifies against the system roots like the others.
+
 The Windows launcher separately detects Clash-style Fake-IP DNS inside WSL and
 sets the narrower `OPENAI4S_ALLOW_FAKE_IP_DNS=1` process flag. This is not a
 private-network override: only a hostname already present in the egress catalog
