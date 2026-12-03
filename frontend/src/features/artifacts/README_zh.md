@@ -109,8 +109,10 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`thumbs.test.ts`](thumbs.test.ts) | 每个产物版本只读一次；错误页和失败的读取不缓存；LRU 上限。 |
 | [`thumbs.h90.test.ts`](thumbs.h90.test.ts) | H-90：PDF 卡读取该版本的首页预览，或显示它旁边同名的图片；都没有时保留图标且不读取任何东西；同名图片必须路径完全相同且在同一会话。 |
 | [`types.ts`](types.ts) | Artifact DTO、页大小 50/100、TEXT_EXT / MOL_EXT。R1-UIB-11：`version_created_at`（会话列表）。R1-UIB-12：`ArtifactIndexPage.total`。 |
+| [`vector-twin.css`](vector-twin.css) | R1-UIB-20：查看器标题栏里 PDF 链接所在位置的“无 PDF：……”说明。 |
+| [`vector-twin.r1.test.ts`](vector-twin.r1.test.ts) | R1-UIB-20：未保留 PDF 副本的图会说明这一点及原因，依据服务端的 `vector_twin_omitted`（`marks` 或 `points`、数量与上限），中英文均有：版本历史行显示整句，查看器标题栏在原链接位置显示一次简短标签、整句作为提示。未知原因或数字不合规时不显示；有副本的图仍显示链接。 |
 | [`vector-twin.test.ts`](vector-twin.test.ts) | 只有带 PDF 副本的版本才显示 PDF 链接；下载的是该版本自己的副本，文件名取自图的文件名主干。 |
-| [`vector-twin.ts`](vector-twin.ts) | G-101：自动捕获的图的 PDF 矢量副本（版本列表里的 `vector_twin`，由 `/artifacts/versions/{id}/vector` 提供）在版本历史行和查看器标题栏（异步读取、按版本缓存）里显示为“PDF”下载链接（功能内文案）。 |
+| [`vector-twin.ts`](vector-twin.ts) | G-101：自动捕获的图的 PDF 矢量副本（版本列表里的 `vector_twin`，由 `/artifacts/versions/{id}/vector` 提供）在版本历史行和查看器标题栏（异步读取、按版本缓存）里显示为“PDF”下载链接（功能内文案）。R1-UIB-20：因图过于密集而没有副本的版本（`vector_twin_omitted`）在这两处改为说明这一点及原因。 |
 | [`ui.ts`](ui.ts) | Files 网格、dock 标签、`openViewer`、深链；`renderViewer` 交给 islands 的 Viewer。提供 `version_id` 时绝不静默 latest。卡片显示按人能读懂的类型而非 MIME，被隐藏的文件显示「已隐藏」与「在列表中显示」（`unhideArtifact`，ART-12）。Files 标签出现过一次后就保留在标签栏里，打开很多文件时当前标签会滚动到可见处（ART-15）。H-95：文件标签只写文件名，路径和版本类型放在悬浮提示里，固定版本或历史版本用小图标表示（`dockTabLabel`）。R1-UIB-12：文件面板的数字显示 `filesPanelCounted`。R1-UIB-13：会话文件区先显示前 12 个结果（所有星标和被引用的都在内）和“+N 更多”，每点一次就地再加 48 张卡片；过程文件和输入文件同样折叠。R1-UIB-15：同名文件打开的标签还会显示能把它们区分开的最短一段所在文件夹（`dockTabHints`），并告诉读屏软件；其他标签不变。 |
 | [`ui.r1.test.ts`](ui.r1.test.ts) | R1-UIB-15：同名标签的文件夹提示（同级的运行目录、共享最近一层文件夹、根目录文件、三个同名、没有重名、同一文件两次、反斜杠路径），以及标签栏只在重名标签上显示它并带 `aria-label`。 |
 | [`ui.h95.test.ts`](ui.h95.test.ts) | H-95：dock 标签只写文件名，路径放在悬浮提示里，固定版本用小图标表示，不再加“· 固定版本”后缀。 |
