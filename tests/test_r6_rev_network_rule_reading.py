@@ -471,6 +471,32 @@ def test_the_table_of_what_is_dropped_ends_where_it_says(first, last):
     ]
 
 
+def test_the_table_of_full_width_forms_ends_where_it_says():
+    """Each full-width form, both ends of their run, and what stands past them.
+
+    U+FF01..U+FF5E are the forms of ``!``..``~`` and U+3000 is the space. What
+    stands beside the run is the form of no ASCII character and is kept as
+    typed: U+FF00 is unassigned, U+FF5F and U+FF60 are white parentheses,
+    U+FFE0 is a cent sign. A table one row short at its end kept a full-width
+    tilde; one row long stored the parenthesis after it as a control character.
+    """
+
+    def stored(ch: str) -> str:
+        return egress.rule_pattern("*" + ch + "x")
+
+    for code in range(0x21, 0x7F):
+        assert stored(chr(code + 0xFEE0)) == stored(chr(code)), hex(code + 0xFEE0)
+    assert stored(chr(0xFF01)) == "*!x"
+    assert stored(chr(0xFF5E)) == "*~x"
+    assert stored(chr(0x3000)) == stored(" ") == "* x"
+    for code in (0xFF00, 0xFF5F, 0xFF60, 0xFFE0):
+        assert stored(chr(code)) == "*" + chr(code) + "x", hex(code)
+    assert egress._FULLWIDTH_ASCII == {
+        0x3000: " ",
+        **{code + 0xFEE0: chr(code) for code in range(0x21, 0x7F)},
+    }
+
+
 @pytest.mark.parametrize(
     "typed", [".://[::1]", "1://example.org", "+://example.org", "-.://example.org"]
 )
