@@ -624,10 +624,14 @@ def rule_matches_nothing(pattern: str, tool: str = "request_network_access") -> 
     """Whether a saved rule's pattern is one no request can match (R4-LEAD-2).
 
     Only spaces, for any tool: kept as written (R3-NET-7), it names nothing.
-    And for ``request_network_access`` a path with no scheme (``10.0.0.0/8``,
-    ``example.org/data``): also kept as written (R3-NET-6), and a request is
-    asked by host, so it equals none. Listed as in effect, the first was a row
-    with no name and the second a reachable "host" that opened nothing.
+    And for ``request_network_access`` a host-like pattern that is not the
+    host as a client dials it, which is what a request is asked by and what a
+    rule is compared with, case and all: a path with no scheme
+    (``10.0.0.0/8``, ``example.org/data``), kept as written (R3-NET-6); or a
+    spelling saved before R3-NET-6 that was never written again
+    (``Example.ORG``, a URL, ``example.org:443``). Listed as in effect, the
+    first was a row with no name and the others a reachable "host" that
+    opened nothing.
     """
 
     text = str(pattern or "")
@@ -635,7 +639,7 @@ def rule_matches_nothing(pattern: str, tool: str = "request_network_access") -> 
         return bool(text)
     if tool != "request_network_access" or not rule_names_host(text):
         return False
-    return "/" in text and "://" not in text
+    return "/" in text or rule_pattern(text) != text
 
 
 def rule_pattern(pattern: str) -> str:

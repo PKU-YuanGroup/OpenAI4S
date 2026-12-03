@@ -118,8 +118,9 @@ def grants_in_effect(store: Any, identity: Any = None) -> list[dict[str, Any]]:
 
     A saved rule no request can match (R4-LEAD-2,
     ``egress.rule_matches_nothing``: a pattern of only spaces; for this tool a
-    path with no scheme such as ``10.0.0.0/8``) is in effect for nothing and
-    is not a row here. Settings -> Permissions still shows and removes it.
+    path with no scheme such as ``10.0.0.0/8``, or a spelling saved before
+    R3-NET-6 and never written again) is in effect for nothing and is not a
+    row here. Settings -> Permissions still shows and removes it.
     """
 
     grants: list[dict[str, Any]] = []

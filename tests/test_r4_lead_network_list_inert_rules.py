@@ -58,6 +58,55 @@ def test_a_path_with_no_scheme_is_not_listed_as_a_reachable_host(daemon, pattern
     assert pattern not in [g["host"] for g in _rows(handler)]
 
 
+def _legacy(store, pattern: str, rule_id: str = "perm_legacy") -> None:
+    """A row as a release before R3-NET-6 wrote it: the pattern as typed."""
+
+    with store._lock:
+        store._conn.execute(
+            "INSERT INTO permission_rules(rule_id,scope,scope_id,tool,pattern,"
+            "decision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (rule_id, "global", "", TOOL, pattern, "allow", 1, 1),
+        )
+        store._conn.commit()
+
+
+@pytest.mark.parametrize(
+    "typed, names",
+    [
+        ("Example.ORG", "example.org"),
+        ("https://files.example.net/path/to/data.csv", "files.example.net"),
+        ("example.org:443", "example.org"),
+        (".example.org", "example.org"),
+    ],
+)
+def test_a_spelling_saved_before_rules_were_stored_by_host_is_not_listed(
+    daemon, typed, names
+):
+    config, store, handler = daemon
+    _a, _b, frame_a, _frame_b = _sessions(config, store)
+    _legacy(store, typed)
+
+    # Compared as written, it equals no host a request names ...
+    assert _reach(frame_a, names) == (False, False)
+    # ... so it is not a row, under either spelling.
+    hosts = [g["host"] for g in _rows(handler)]
+    assert typed not in hosts and names not in hosts
+
+    # Written again it is stored under the host, opens it, and is listed.
+    _allow(store, typed)
+    assert _reach(frame_a, names) == (True, True)
+    assert (names, "grant") in {(g["host"], g["effect"]) for g in _rows(handler)}
+
+
+@pytest.mark.parametrize("glob", ["*.example.org/data", "*/8", "data-??.example.org"])
+def test_a_glob_is_still_listed_as_a_rule_that_answers_the_card(daemon, glob):
+    # A glob names no host and was never a "grant" row; it stays the
+    # auto_approve row R2-16 made it, whatever it can or cannot match.
+    _config, store, handler = daemon
+    _allow(store, glob)
+    assert (glob, "auto_approve") in {(g["host"], g["effect"]) for g in _rows(handler)}
+
+
 def test_rules_that_do_something_are_still_listed(daemon):
     config, store, handler = daemon
     _a, _b, frame_a, _frame_b = _sessions(config, store)
