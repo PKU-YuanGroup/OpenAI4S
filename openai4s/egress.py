@@ -1007,6 +1007,15 @@ def rule_pattern(pattern: str) -> str:
     for one): no host begins with a bracket, so the rule matches none. Kept
     as typed it was a character class: ``[::1]*``, an easy slip for
     ``[::1]:*``, answered every host that begins with ``1`` or ``:``.
+
+    R7-LEAD-8: what is stored is the text it would be stored as again. Three
+    kinds of text were not, and were stored first as a host no request
+    names: a dot before an international name in a URL or after an ``@``
+    (the IDNA codec refused the name, which was kept raw), a space and a dot
+    between a name and its colon, and a character a screen shows nothing
+    for written as an escape in a URL's host. A fourth, a URL with an input
+    method's stop in its scheme and a wildcard in its path, was kept whole
+    as a glob.
     """
 
     typed = str(pattern or "").strip()
@@ -1035,7 +1044,8 @@ def rule_pattern(pattern: str) -> str:
     if "://" in text:
         # R5-REV-2: a URL names its host whatever its path or query holds;
         # "?" and "[" there made it a glob, kept whole, that matched nothing.
-        host = _named_host(text)
+        # R7-LEAD-8: with a stop in its scheme too, where a dot may stand.
+        host = _named_host(text.translate(_IDEOGRAPHIC_STOPS))
         if host:
             return host
     if not rule_names_host(text):
@@ -1106,6 +1116,11 @@ def _is_port(text: str) -> bool:
         return False
 
 
+#: What may stand around a host's name and is no part of it: dots, and the
+#: spaces between them. An input method's stops are dots by then.
+_AROUND_A_NAME = re.compile(r"\A[\s.]+|[\s.]+\Z")
+
+
 def _named_host(text: str) -> str:
     """The host a rule's text names, or "" when it names none (R6-REV-3).
 
@@ -1148,7 +1163,13 @@ def _named_host(text: str) -> str:
         # Between a URL's brackets: an address, or no host. Cut at its first
         # colon, ``http://[fe80::1%25a+b]/`` was the name ``fe80``.
         return _address(named).lower()
-    host = _norm(named).lstrip(".")
+    # R7-LEAD-8: what stands around a name goes before the IDNA codec reads
+    # it. To the codec a dot before the name is an empty label, and it
+    # refuses the whole name: ``https://.bücher.example/`` was stored raw,
+    # a host no request names. So was a name with a character a screen shows
+    # nothing for, written as an escape; typed, such a character is dropped.
+    named = named.translate(_UNSEEN).translate(_IDEOGRAPHIC_STOPS)
+    host = _norm(_AROUND_A_NAME.sub("", named)).lstrip(".")
     return host if host and rule_names_host(host) else ""
 
 

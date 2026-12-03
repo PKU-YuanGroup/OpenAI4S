@@ -604,6 +604,11 @@ the end of a name or one before it, and a stop at the end of a glob or after a
 bracketed address, are stored as the ASCII spelling is, and a URL as its host
 whatever path or query follows it. Typed those ways a deny denied nothing, and
 `[::1]。` was stored as the empty pattern, which is `*`: a rule for every host.
+What is stored is the text it would be stored as again (R7-LEAD-8): a dot before
+an international name in a URL (`https://.bücher.example/`), a space and a dot
+between a name and its colon, a character no screen shows written as an escape
+in a URL's host, and a URL with a stop in its scheme and a wildcard in its path
+were each stored as text no request names, and are stored as the host now.
 A pattern is read in its ASCII spelling throughout (R6-REV-7): the full-width
 form of an ASCII character (`＊`, `：`, `［`, a full-width letter or digit) is
 that character, and a character a screen shows nothing for (a soft hyphen, a
