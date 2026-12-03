@@ -31,7 +31,10 @@ from typing import Any
 _WIDTHS = {"name": 28, "status": 10, "stop": 12, "turns": 7, "artifacts": 9}
 _OUTPUT_WIDTH = 72
 
-#: R4-LEAD-4: how much of an output's keys the table spells out.
+#: R4-LEAD-4: how much of an output's keys the table spells out. A cut of
+#: keys, inner keys, shapes or names says how many were left out; a key cut
+#: to _KEY_WIDTH and a line cut to _KEYS_WIDTH are marked by "…" with no
+#: count (R5-REV-9).
 _KEY_WIDTH = 40
 _KEYS_SHOWN = 12
 _INNER_KEYS_SHOWN = 6
@@ -106,7 +109,10 @@ def _keys(mapping: dict, shown: int, inner: bool) -> str:
     a key that holds a dict."""
     parts = []
     for key in itertools.islice(mapping, shown):
-        text = _cut(repr(key), _KEY_WIDTH)
+        text = repr(key)
+        if len(text) > _KEY_WIDTH:
+            # Its closing quote stays, so a cut key still reads as a key.
+            text = text[: _KEY_WIDTH - 2] + "…" + text[-1]
         value = mapping[key]
         if inner and isinstance(value, dict) and value:
             text += " {" + _keys(value, _INNER_KEYS_SHOWN, False) + "}"
@@ -116,10 +122,24 @@ def _keys(mapping: dict, shown: int, inner: bool) -> str:
     return ", ".join(parts)
 
 
+def _structure(output: dict) -> tuple:
+    """Every key of an output as typed, in order, with the keys one level
+    below a key that holds a dict: what two outputs must share to be alike."""
+    return tuple(
+        (repr(key), tuple(map(repr, value)) if isinstance(value, dict) else ())
+        for key, value in output.items()
+    )
+
+
 def _output_keys(children: list) -> list[str]:
     """One line per distinct set of output keys, with whose it is unless every
-    row answered alike (R4-LEAD-4)."""
-    shapes: dict[str, list[str]] = {}
+    row answered alike (R4-LEAD-4).
+
+    R5-REV-9: children are grouped by all of their keys, not by the cut text,
+    so outputs that differ past a cut are never one nameless line. A line
+    whose cut text repeats one above it says that they differ in what was cut.
+    """
+    shapes: dict[tuple, tuple[str, list[str]]] = {}
     rows = 0
     for child in children:
         if not isinstance(child, dict):
@@ -127,18 +147,24 @@ def _output_keys(children: list) -> list[str]:
         rows += 1
         output = child.get("output")
         if isinstance(output, dict) and output:
-            shape = _cut(_keys(output, _KEYS_SHOWN, True), _KEYS_WIDTH)
-            shapes.setdefault(shape, []).append(
-                _one_line(_name(child), _WIDTHS["name"])
-            )
+            structure = _structure(output)
+            if structure not in shapes:
+                text = _cut(_keys(output, _KEYS_SHOWN, True), _KEYS_WIDTH)
+                shapes[structure] = (text, [])
+            shapes[structure][1].append(_one_line(_name(child), _WIDTHS["name"]))
     lines = []
-    for shape, names in itertools.islice(shapes.items(), _SHAPES_SHOWN):
+    shown: set[str] = set()
+    for text, names in itertools.islice(shapes.values(), _SHAPES_SHOWN):
         whose = ""
         if len(shapes) > 1 or len(names) < rows:
             whose = " · " + ", ".join(names[:_NAMES_SHOWN])
             if len(names) > _NAMES_SHOWN:
                 whose += f", +{len(names) - _NAMES_SHOWN}"
-        lines.append(f"output keys{whose}: {shape}")
+        line = f"output keys{whose}: {text}"
+        if text in shown:
+            line += " (differs from a line above in what was cut)"
+        shown.add(text)
+        lines.append(line)
     if len(shapes) > _SHAPES_SHOWN:
         lines.append(
             f"output keys: … +{len(shapes) - _SHAPES_SHOWN} more shapes "
