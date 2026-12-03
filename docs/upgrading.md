@@ -405,6 +405,15 @@ What changes with no route to show it:
 - On the Network page of Settings the keyboard focus stays in the list
   after Revoke: on the next row, or, once no row is left, on the line
   that says nothing more is allowed.
+- `web_fetch`, `web_download` and the other web requests the daemon makes
+  follow a redirect only to an `http://` or `https://` URL. A redirect to
+  `file:///...` used to be opened like any other hop, and the fetch
+  returned that file of the daemon's machine as the page: to the model, the
+  transcript and the model's provider. `data:` came back as a page,
+  `ftp://` was dialled, and `Location: URL:http://127.0.0.1:8760/...`
+  was followed to loopback. That was so under every egress mode, and in
+  every release from 0.2.0 to 1.0.2 that was tried (0.2.0, 0.3.0, 1.0.2).
+  An endpoint registered with a URL of another scheme is never ready.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

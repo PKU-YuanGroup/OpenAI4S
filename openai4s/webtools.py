@@ -70,6 +70,37 @@ class SSRFBlocked(RuntimeError):
     pass
 
 
+class UnsupportedURL(ValueError):
+    """A URL these tools do not request: it is not ``http(s)://`` (R7-LEAD-2)."""
+
+
+#: R7-LEAD-2: how every hop of a request made here is written.
+_HTTP_URL = re.compile(r"https?://", re.I)
+
+
+def _require_http(url: str) -> None:
+    """Refuse a URL that is not written as ``http://`` or ``https://``.
+
+    R7-LEAD-2: a redirect's ``Location`` is whatever the server wrote, and a
+    hop followed by hand is opened like a first URL. ``file:///...`` was
+    read from this machine's disk and handed back as the page, ``data:``
+    came back as one, and ``ftp://`` was dialled by a client the guard does
+    not pin -- under every egress mode, since a URL with no host gives the
+    egress check and the guard nothing to ask about.
+
+    Read as text, from its first character: ``urllib.request.Request`` strips
+    a ``<...>`` or ``URL:`` wrapper before it reads the scheme, and
+    ``urlsplit`` reads no host in a wrapped URL, so one written that way was
+    checked as nothing and dialled as what stood inside.
+    """
+    if not _HTTP_URL.match(url):
+        scheme = url.split(":", 1)[0][:24] if ":" in url[:25] else url[:24]
+        raise UnsupportedURL(
+            "web requests are made to http:// and https:// URLs only; this "
+            f"one begins {scheme!r} (a redirect to another scheme is not followed)"
+        )
+
+
 def _require_network() -> None:
     if not network_allowed():
         raise NetworkDisabled(
@@ -192,6 +223,7 @@ def _guard_url(url: str) -> tuple[str, ...] | None:
     when the guard is opted out; ``()`` when the name did not resolve, in
     which case the connection checks it again when it dials.
     """
+    _require_http(url)
     if os.environ.get("OPENAI4S_ALLOW_PRIVATE_FETCH", "") in ("1", "true", "yes"):
         return None  # explicit opt-in (e.g. fetching a local model endpoint)
     # Percent-decoded, because both clients that actually connect decode the
@@ -294,6 +326,27 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
             req,
             context=self._context,
         )
+
+
+class _HTTPOnly(
+    urllib.request.FileHandler, urllib.request.FTPHandler, urllib.request.DataHandler
+):
+    """Stands where urllib's file, FTP and ``data:`` handlers would (R7-LEAD-2).
+
+    ``build_opener`` puts those three into every opener it builds unless it
+    is handed a subclass of each. With them, whatever URL reached the opener
+    was served: a file of this machine, an FTP server dialled without the
+    pin. This refuses all three, so no request built anywhere in this module
+    can be answered from anything but HTTP.
+    """
+
+    def _refuse(self, req: urllib.request.Request) -> Any:
+        raise UnsupportedURL(
+            "web requests are made to http:// and https:// URLs only; this "
+            f"one is {str(req.type)[:24]!r}"
+        )
+
+    file_open = ftp_open = data_open = _refuse
 
 
 # --------------------------------------------------------------------------- #
@@ -607,10 +660,14 @@ def _no_redirect_opener() -> urllib.request.OpenerDirector:
     pin = _PIN.get()
     if pin is None:
         return urllib.request.build_opener(
-            _NoRedirect, _ProxyHandler(), tls_trust.https_handler()
+            _NoRedirect, _ProxyHandler(), tls_trust.https_handler(), _HTTPOnly
         )
     return urllib.request.build_opener(
-        _NoRedirect, _ProxyHandler(), _PinnedHTTPHandler(pin), _PinnedHTTPSHandler(pin)
+        _NoRedirect,
+        _ProxyHandler(),
+        _PinnedHTTPHandler(pin),
+        _PinnedHTTPSHandler(pin),
+        _HTTPOnly,
     )
 
 
@@ -802,6 +859,8 @@ def _open_guarded_response(
     retried = False
     hops = 0
     while hops <= _max_redirects:
+        # R7-LEAD-2: before anything is asked, resolved or opened for the hop.
+        _require_http(cur)
         if redirected:
             # Asked here, after the redirect's own response is closed.
             egress.check_redirect_hop(cur, decided)

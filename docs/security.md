@@ -188,6 +188,15 @@ optional `requests` one only carries a request the guard does not check.
 override (useful for testing a service on `127.0.0.1`); it does not weaken the
 kernel OS sandbox or authorize arbitrary worker networking.
 
+Every hop of a Host-side web request is an `http://` or `https://` URL,
+written as one (R7-LEAD-2). A redirect to anything else -- `file:`, `data:`,
+`ftp:`, or a URL in the `URL:` wrapper that only urllib strips -- is refused
+before anything is asked, resolved or opened, and the opener these requests go
+through has no handler for a file, an FTP server or a `data:` URL. Redirects
+are followed by hand so that every hop is checked, and a hop used to be opened
+like a first URL: `Location: file:///...` returned a file of the daemon's
+machine as the page, under every egress mode.
+
 The Windows launcher separately detects Clash-style Fake-IP DNS inside WSL and
 sets the narrower `OPENAI4S_ALLOW_FAKE_IP_DNS=1` process flag. This is not a
 private-network override: only a hostname already present in the egress catalog
