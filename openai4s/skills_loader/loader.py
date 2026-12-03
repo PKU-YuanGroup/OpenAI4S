@@ -26,7 +26,9 @@ import ast
 import hashlib
 import json
 import math
+import os
 import re
+import stat
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -482,6 +484,10 @@ class Skill:
     #: ``github:owner/repo@commit/path``); "" for one written here. Only a
     #: writable Skill carries it.
     imported_from: str = ""
+    #: R5-ROB-1: why this Skill's SKILL.md could not be read ("" when it was).
+    #: Such a Skill stays listed with an empty recipe, and `sidecar_gate`
+    #: reports this the way it reports a broken sidecar.
+    document_error: str = ""
 
     @property
     def display_name(self) -> str:
@@ -555,7 +561,10 @@ class Skill:
         stopped every session's kernel. A source too deep to compile is
         reported the same way, and so is one larger than the kernel imports
         (R4-GATE-3), without being read past that size or compiled.
+        R5-ROB-1: so is a SKILL.md that could not be read.
         """
+        if self.document_error:
+            return {"ok": False, "error": self.document_error}
         if not self.has_kernel:
             return {"ok": True, "error": None}
         path = self.root / "kernel.py"
@@ -610,14 +619,67 @@ def _sidecar_source(path: Path) -> bytes:
     the kernel then contradicted.
     """
 
-    with path.open("rb") as handle:
-        payload = handle.read(_SIDECAR_MAX_BYTES + 1)
+    payload = _regular_file_bytes(path, _SIDECAR_MAX_BYTES + 1)
     if len(payload) > _SIDECAR_MAX_BYTES:
         raise ValueError(
             f"kernel.py is larger than {_SIDECAR_MAX_BYTES:,} bytes, "
             "the most the kernel imports"
         )
     return payload
+
+
+def _regular_file_bytes(path: Path, limit: int = -1) -> bytes:
+    """A file's bytes, refused with ``OSError`` when it is not a regular file.
+
+    R5-ROB-1: discovery reads every Skill's files at each kernel bootstrap,
+    each turn's prompt and each Skill search, and a person can leave anything
+    under ``user-skills``. An ordinary ``open`` of a FIFO waits for a writer,
+    so one FIFO named ``SKILL.md`` or ``kernel.py`` held all of those forever.
+    Opened non-blocking (inert for a regular file) and judged by ``fstat`` on
+    the descriptor that is then read, so nothing can be swapped in between.
+    """
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"{path.name} is not a regular file")
+        handle = os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with handle:
+        return handle.read(limit)
+
+
+def _document_text(path: Path) -> tuple[str, str]:
+    """A SKILL.md as ``read_text`` decodes it, and why not when it cannot be.
+
+    Returns ``(text, "")`` or ``("", reason)``; the reason is what the Skill's
+    gate reports (R5-ROB-1). Newlines are translated as ``read_text`` does,
+    so a document's digest, and the manifest built from it, do not move.
+    """
+
+    try:
+        payload = _regular_file_bytes(path)
+    except OSError as error:
+        return "", f"cannot read SKILL.md: {error.strerror or error}"
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return "", (
+            f"cannot read SKILL.md: SKILL.md is not UTF-8 text "
+            f"(byte {payload[error.start]:#04x} at offset {error.start})"
+        )
+    return _universal_newlines(text), ""
+
+
+def _universal_newlines(text: str) -> str:
+    """``\\r\\n`` and ``\\r`` read as ``\\n``, as text-mode ``open`` reads them."""
+
+    if "\r" not in text:  # the common case costs one scan, not two copies
+        return text
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 #: R2-4: how many helpers one sidecar lists, and how long one line may be.
@@ -1475,7 +1537,9 @@ class SkillLoader:
                         f"duplicate bundled skill directory {child.name!r}: "
                         f"{previous.root} and {child}"
                     )
-                raw = md.read_text("utf-8")
+                # R5-ROB-1: a document that cannot be read costs this Skill
+                # only; it stays listed, and its gate says why.
+                raw, document_error = _document_text(md)
                 meta, body = _parse_frontmatter(raw)
                 origin = (meta.get("origin") or "unknown").lower()
                 if is_writable:
@@ -1535,7 +1599,7 @@ class SkillLoader:
                 if has_sidecar:
                     try:
                         sidecar_sha256 = hashlib.sha256(
-                            sidecar.read_bytes()
+                            _regular_file_bytes(sidecar)
                         ).hexdigest()
                     except OSError:
                         sidecar_sha256 = None
@@ -1570,6 +1634,7 @@ class SkillLoader:
                         if is_writable
                         else ""
                     ),
+                    document_error=document_error,
                 )
                 for kind, identity, spelling in current_identities:
                     claimed_identities[identity] = (
@@ -1706,7 +1771,8 @@ class SkillLoader:
         target = (root / path).resolve()
         if target != root and root not in target.parents:
             raise ValueError(f"path escapes skill dir: {path!r}")
-        return target.read_text("utf-8")
+        # R5-ROB-1: a FIFO here is refused, not waited on.
+        return _universal_newlines(_regular_file_bytes(target).decode("utf-8"))
 
     def bootstrap_manifest(self, *, persist: bool = True) -> dict:
         """Build the exact enabled/disabled skill snapshot for a kernel.
