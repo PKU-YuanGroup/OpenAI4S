@@ -17,6 +17,7 @@ from openai4s.config import Config
 from openai4s.host import resource_allowlist
 from openai4s.skills_loader import SkillLoader, SkillVersionService
 from openai4s.skills_loader.loader import document_text, entry_exists
+from openai4s.skills_loader.versions import removal_blocker
 
 
 class SkillService:
@@ -589,6 +590,12 @@ class SkillService:
             raise PermissionError(f"skill {name!r} is read-only")
         scope, project_id = self._writable_scope(skill)
         self._authorize_mutation(scope, project_id)
+        # R7-REV-7: the whole directory or nothing (`removal_blocker`).
+        blocker = removal_blocker(skill.root)
+        if blocker:
+            raise OSError(
+                f"cannot delete skill {name!r}: {blocker}. Nothing was removed."
+            )
         installation = self.versions.repository.get_installation(
             skill.name,
             scope=scope,

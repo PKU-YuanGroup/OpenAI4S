@@ -34,6 +34,7 @@ from openai4s.skills_loader.loader import (
     document_text,
     skill_readiness,
 )
+from openai4s.skills_loader.versions import removal_blocker
 
 #: Every domain failure this service can report, as a stable machine-readable
 #: code and the HTTP status the gateway turns it into.
@@ -467,6 +468,16 @@ class SkillCustomizationService:
                     return _fail("skill_name_unsafe", "unsafe user skill path")
                 root = skill.root.resolve()
                 if root != user_directory and root.is_relative_to(user_directory):
+                    # R7-REV-7: the whole directory or nothing. Removed an
+                    # entry at a time, a delete stopped at a part it could
+                    # not list or empty, after SKILL.md was gone.
+                    blocker = removal_blocker(root)
+                    if blocker:
+                        return _fail(
+                            "skill_write_failed",
+                            f"could not delete the Skill directory {root.name!r}: "
+                            f"{blocker}. Nothing was removed.",
+                        )
                     if self.versions is not None:
                         installation = self.versions.repository.get_installation(
                             skill.name,

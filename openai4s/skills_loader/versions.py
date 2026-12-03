@@ -76,6 +76,38 @@ def _safe_package_path(value: str) -> str:
     return normalized
 
 
+def removal_blocker(root: Path) -> str:
+    """Why the Skill directory ``root`` cannot be removed whole, or ``""``.
+
+    R7-REV-7: a delete removed the directory an entry at a time and stopped
+    at a part it could not list or empty, after ``SKILL.md`` and
+    ``kernel.py`` were gone. Asked before anything is removed: every
+    directory in it is listed, and it, each directory in it and the one that
+    holds it allow their entries to be removed. A permission check, not a
+    promise: a change after it, or what a sticky or immutable flag refuses,
+    can still stop a removal part way.
+    """
+
+    root = Path(root)
+
+    def shown(path: str | os.PathLike) -> str:
+        return repr(Path(path).relative_to(root.parent).as_posix())
+
+    def refuse(error: OSError) -> None:
+        raise error
+
+    try:
+        for directory, _dirs, _files in os.walk(root, onerror=refuse):
+            if not os.access(directory, os.W_OK | os.X_OK):
+                return f"{shown(directory)} does not allow its entries to be removed"
+    except OSError as error:
+        why = error.strerror or error
+        return f"{shown(error.filename or root)} cannot be listed: {why}"
+    if not os.access(root.parent, os.W_OK | os.X_OK):
+        return f"{root.parent.name!r} does not allow {root.name!r} to be removed"
+    return ""
+
+
 class _StoreSkillVersionRepository:
     """Late-bind to the current Store generation for every operation."""
 
@@ -702,4 +734,5 @@ __all__ = [
     "SkillVersionService",
     "personal_skills_root",
     "project_skills_root",
+    "removal_blocker",
 ]

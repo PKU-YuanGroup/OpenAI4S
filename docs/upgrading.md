@@ -241,11 +241,18 @@ What an API client sees change:
   document in `content` reads nothing from disk: it replaces a `SKILL.md`
   that is not UTF-8, and answers `skill_write_failed` where the entry is
   not a file or the directory may not be entered. `DELETE /skills/{name}`
-  still removes the Skill; where its directory cannot be removed it answers
-  `skill_write_failed`, where it used to answer `ok`. On Python 3.14 a save
-  over a directory the daemon may not enter used to answer 200 and replace
-  the directory with one holding the new `SKILL.md` alone; `host.skills.edit`
-  did the same from a Cell, and is refused now.
+  still removes the Skill. Where a part of its directory cannot be listed
+  or emptied, or the folder holding it does not allow the removal, it
+  removes nothing and answers 500 `skill_write_failed` naming the part
+  (`could not delete the Skill directory 'odd': 'odd/references' cannot be
+  listed: Permission denied. Nothing was removed.`); `host.skills.delete`
+  refuses the same way from a Cell. Such a delete used to answer `ok` with
+  `SKILL.md` gone, the Skill gone from every list, and that part left
+  behind: in the Skill's own directory, or for a Skill with a recorded
+  version in a hidden `.<name>.delete-<id>` directory beside it. On Python
+  3.14 a save over a directory the daemon may not enter used to answer 200
+  and replace the directory with one holding the new `SKILL.md` alone;
+  `host.skills.edit` did the same from a Cell, and is refused now.
 - A save of a Skill with a subdirectory the daemon cannot list is refused
   and leaves the Skill as it was. `PUT|PATCH /skills/{name}`, `POST /skills`
   and `POST /skills/import` answer 500 `skill_write_failed` naming the part
