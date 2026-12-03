@@ -194,7 +194,10 @@ class SidecarManifest:
                 flags=ast.PyCF_ONLY_AST,
                 dont_inherit=True,
             )
-        except (SyntaxError, ValueError) as error:
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
+            # R5-ROB-5: a source too deep to read is a sidecar that does not
+            # compile. A recorded manifest is untrusted, and the recovery
+            # readers that parse one catch TypeError and ValueError only.
             raise ValueError(
                 f"sidecar {self.name!r} does not compile: {error}"
             ) from error

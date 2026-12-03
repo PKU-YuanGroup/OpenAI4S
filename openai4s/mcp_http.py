@@ -26,6 +26,7 @@ from typing import Any, Callable
 
 from openai4s import egress, webtools
 from openai4s.http_deadline import HTTPExchangeDeadline, iter_body_capped
+from openai4s.llm.tooling import MAX_JSON_NESTING, nests_too_deep
 from openai4s.mcp_protocol import (
     MAX_FRAME_BYTES,
     MCPError,
@@ -49,6 +50,11 @@ _RESERVED_HEADERS = frozenset(
 )
 _MAX_REFLECTION_SECRETS = 32
 _MAX_FRAME_BYTES = MAX_FRAME_BYTES
+#: R5-ROB-2: the stdio transport's refusal, for the same reason (mcp_client).
+_TOO_DEEP_REPLY = (
+    f"MCP server returned a reply nested deeper than {MAX_JSON_NESTING} levels; "
+    "the reply was refused"
+)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -139,6 +145,8 @@ def _sse_messages(body: bytes) -> list[dict[str, Any]]:
         data_lines.clear()
         try:
             parsed = json.loads(data)
+        except RecursionError:
+            raise MCPError(_TOO_DEEP_REPLY) from None
         except json.JSONDecodeError:
             raise MCPError("MCP server returned invalid JSON event data") from None
         if isinstance(parsed, dict):
@@ -168,6 +176,8 @@ def _sse_messages(body: bytes) -> list[dict[str, Any]]:
 def _json_messages(body: bytes) -> list[dict[str, Any]]:
     try:
         parsed = json.loads(body.decode("utf-8"))
+    except RecursionError:
+        raise MCPError(_TOO_DEEP_REPLY) from None
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise MCPError("MCP server returned invalid JSON") from None
     if isinstance(parsed, dict):
@@ -197,6 +207,8 @@ def _select_response(
         # have it selected.  Ids we issue are always plain ints.
         message_id = message.get("id")
         if type(message_id) is int and message_id == expected_id:
+            if nests_too_deep(message):
+                raise MCPError(_TOO_DEEP_REPLY)
             return message
     raise MCPError("MCP server response did not contain the requested JSON-RPC id")
 
