@@ -682,13 +682,27 @@ def _grant_answers(host: str, root: str, project: str | None) -> bool:
     host approved "once" stayed open after the person denied it, and a glob
     deny (``*.example.org``) did not stop the grant of ``example.org`` its card
     allowed from opening the names the deny covers.
+
+    R3-NET-4: the names it covers are the ones a rule's are
+    (:func:`_approved_by_rule`): the host and each parent below the top label,
+    and an address only whole. A grant of a top label (``com``) answered
+    every name under it, which the same card answered "always" does not, and
+    a grant of ``8.8.8`` let the Host tools reach ``1.8.8.8``, which the
+    kernel egress proxy refuses.
     """
 
     grants = _granted_to(root) - exact_builtin_domains()
-    if not any(_host_matches(host, item) for item in grants):
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(host)
+        candidates = [host]
+    except ValueError:
+        labels = host.split(".")
+        candidates = [".".join(labels[i:]) for i in range(max(len(labels) - 1, 1))]
+    if not any(candidate in grants for candidate in candidates):
         return False
-    labels = host.split(".")
-    for candidate in (".".join(labels[i:]) for i in range(len(labels))):
+    for candidate in candidates:
         if _denied_by_rule(candidate, root, project):
             return False
         if candidate in grants:
