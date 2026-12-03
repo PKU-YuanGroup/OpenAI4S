@@ -50,6 +50,10 @@ _DOI_CHARS = "".join(chr(c) for c in range(0x21, 0x7F) if chr(c) not in _BREAKS)
 _CITED = re.compile(r"(?<![0-9.])10\.[0-9]{4,9}/[" + re.escape(_DOI_CHARS) + r"]+")
 #: Sentence punctuation `normalize_doi` leaves on the end of a DOI.
 _TRAILING = ":!"
+#: R3-CMP-5: what a landing page's link adds after the DOI it shows, read as
+#: part of it from prose: a preprint's version and format (bioRxiv's "v2",
+#: "v2.full.pdf") and a publisher's view ("/full", "/abstract").
+_PAGE_TAIL = re.compile(r"v[0-9]+(?:\.full(?:\.pdf)?|\.pdf|\.abstract)?|/[a-z]+")
 
 _Check = Callable[[Any, MutableMapping[str, Any]], "str | None"]
 
@@ -128,6 +132,12 @@ def unchecked(cited: Iterable[str], checked: set[str]) -> list[str]:
         # checked goes on with exactly that character.
         if any(
             len(full) > len(low) and full.startswith(low) and full[len(low)] in _BREAKS
+            for full in checked
+        ):
+            continue
+        # R3-CMP-5: a checked DOI linked through its landing page.
+        if any(
+            low.startswith(full) and _PAGE_TAIL.fullmatch(low[len(full) :])
             for full in checked
         ):
             continue
