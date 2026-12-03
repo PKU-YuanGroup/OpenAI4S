@@ -124,6 +124,20 @@ KEPT = [
     ("[!Z-a]x.example", "[!Z-a]x.example"),
     ("[!A-_]x.example", "[!A-_]x.example"),
     ("*.[!Z-a].Example.ORG", "*.[!Z-a].example.org"),
+    # A negated class names what it leaves out, not the capitals of it:
+    # this one leaves ``a`` out and lets ``A`` in, and in lower case, its
+    # range ``b`` alone, it would let ``a`` in.
+    ("[!B-b[-`]x.example", "[!B-b[-`]x.example"),
+    # An input method's stop in a class is the dot it stands for when the
+    # class is judged. Judged with the stop itself the range is empty in
+    # either case, so lower case passed for no wider, and ``[.-z]`` was
+    # what the dot made of it.
+    ("[" + IDEOGRAPHIC + "-Z]x.example", "[.-Z]x.example"),
+    # One class kept and the one after it in lower case.
+    (
+        "[" + DOTTED_I + "Y-_][A-C]x.example",
+        "[" + DOTTED_I + "Y-_][a-c]x.example",
+    ),
 ]
 
 #: ``(typed, stored)``: lower case is no wider, and is what is stored, as before.
@@ -332,6 +346,18 @@ def _stored(store) -> set[tuple[str, str]]:
             ["ax.example", "cx.example"],
             ["dx.example"],
         ),
+        (
+            "[!B-b[-`]x.example",
+            "[!B-b[-`]x.example",
+            ["cx.example", "1x.example"],
+            ["ax.example", "bx.example", "_x.example"],
+        ),
+        (
+            "[" + IDEOGRAPHIC + "-Z]x.example",
+            "[.-Z]x.example",
+            ["1x.example"],
+            ["ax.example", "_x.example"],
+        ),
     ],
     ids=[
         "a_range_to_a_capital",
@@ -339,6 +365,8 @@ def _stored(store) -> set[tuple[str, str]]:
         "a_dotted_capital_i",
         "negated",
         "as_before",
+        "negated_and_let_in_by_lower_case",
+        "a_stop_of_an_input_method_in_the_class",
     ],
 )
 def test_an_allow_typed_with_a_class_opens_what_it_names(
@@ -367,6 +395,14 @@ def test_an_allow_typed_with_a_class_opens_what_it_names(
         ("[A:B]*.Example:443.", ["a.example"], "c.example"),
         # Capitals around a class typed in capitals: the class as typed too.
         ("[!A-Z]*.Example.ORG", ["x.example.org", "1.example.org"], "example.org"),
+        # One class kept as typed and one in lower case, as an allow typed
+        # with this text is stored: an underscore is in the first class as
+        # typed alone, and ``a`` in the second in lower case alone.
+        (
+            "[" + DOTTED_I + "Y-_][A-C]x.example",
+            ["_ax.example", "_bx.example", "iax.example"],
+            "_dx.example",
+        ),
     ],
     ids=ascii,
 )
