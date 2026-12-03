@@ -394,6 +394,19 @@ def egress_mode_state() -> dict[str, Any]:
     }
 
 
+def _bare_ipv6(text: str) -> bool:
+    """Whether ``text`` is an IPv6 address written without brackets."""
+
+    if text.count(":") < 2:
+        return False
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(text).version == 6
+    except ValueError:
+        return False
+
+
 def _norm(host: str) -> str:
     """Lowercase a bare hostname and strip a trailing dot / :port.
 
@@ -405,6 +418,10 @@ def _norm(host: str) -> str:
     h = (host or "").strip().lower()
     if h.startswith("[") and "]" in h:  # IPv6 literal [::1]:8080
         return h[1 : h.index("]")]
+    if _bare_ipv6(h):
+        # R3-NET-5: ``urlsplit(...).hostname`` drops the brackets; cutting at
+        # the first ":" made every address in 2001::/16 the one host "2001".
+        return h
     h = h.split(":", 1)[0].rstrip(".")
     if not h.isascii():
         try:
@@ -419,6 +436,10 @@ def domain_of(target: str) -> str:
     t = (target or "").strip()
     if not t:
         return ""
+    if _bare_ipv6(t):
+        # R3-NET-5: ``urlsplit`` reads a bare address's first group as the
+        # host and the rest as a port.
+        return _norm(t)
     if "://" not in t:
         t = "//" + t  # let urlsplit read it as a netloc rather than a path
     try:

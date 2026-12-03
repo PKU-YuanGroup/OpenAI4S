@@ -517,7 +517,10 @@ grant of `com` opens `com` alone), and an address only whole. A grant and
 a saved rule are kept under the host as a client dials it: lower case, without
 a trailing dot or port, and an international name in its ASCII (IDNA) form, so
 `Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one
-grant, listed once and revoked by any of those spellings (R1-NET-12). Anything refused gets a 403
+grant, listed once and revoked by any of those spellings (R1-NET-12). An IPv6
+address is one host, with or without its brackets (R3-NET-5): it was cut at its
+first `:`, so the Host tools read every address in `2001::/16` as the host
+`2001`, and one beginning with `::` as no host at all. Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
 failed tunnel) and body say why and, where asking can help, to call
 `request_network_access`. In `allowlist` mode a host outside the lists is
