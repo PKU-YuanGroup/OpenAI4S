@@ -190,6 +190,14 @@ addresses it checked (R1-NET-4), so a resolver whose second answer is
 loopback gets no second lookup; HTTPS still verifies the certificate against
 the host name, a name that did not resolve at check time is checked again
 when it is dialled, and through a proxy the proxy resolves the name. The
+endpoint probe and an HTTP MCP connector open their URL with a client of
+their own, and each dials the addresses the check hands back as well
+(R9-REV-1). From 0.2.0 to 1.0.2 each looked the name up a second time, so a
+name that answered a public address, or nothing, to the check and
+169.254.169.254 afterwards was probed, and the connector's first POST went
+there with the headers configured for it; `web_fetch` returned such a page's
+body in every release from 0.1.0 to 1.0.2. The search tools that share the
+check call a fixed vendor address and resolve it themselves. The
 host that is checked is the one the client dials (R7-LEAD-3): the check asks
 urllib's own client, which decodes the authority before it looks for the
 port and takes a `user@` for part of the name. Read any other way,

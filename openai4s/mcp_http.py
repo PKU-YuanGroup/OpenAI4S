@@ -12,6 +12,7 @@ errors because an upstream may reflect a credential-bearing request.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -374,12 +375,14 @@ class MCPHTTPConnection:
             headers["Mcp-Session-Id"] = self._session
         return headers
 
-    def _check_network_policy(self) -> None:
+    def _check_network_policy(self) -> Any:
+        """Refuse a URL the network policy refuses; return what the address
+        check found (R9-REV-1), which is what the POST then dials."""
         try:
             if not webtools.network_allowed():
                 raise webtools.NetworkDisabled("network disabled")
             egress.check_url(self._url)
-            webtools.guard_url(self._url)
+            return webtools.guard_url(self._url)
         except Exception as exc:
             # Policy errors can contain a user-controlled URL/domain.  The
             # caller needs to know the class of refusal, never the target or a
@@ -445,7 +448,13 @@ class MCPHTTPConnection:
         # Started now so the policy check and header resolution below are
         # charged to the same absolute deadline.
         exchange_deadline = HTTPExchangeDeadline(budget)
-        self._check_network_policy()
+        pin = self._check_network_policy()
+        if pin is not None:
+            # R9-REV-1: the connection resolved the name a second time, and
+            # dialled that answer unchecked. It dials the checked one.
+            exchange_deadline.checked_addresses = functools.partial(
+                webtools.pinned_records, pin
+            )
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         if len(body) > _MAX_FRAME_BYTES:
             raise MCPError("MCP HTTP request exceeded the 4 MiB limit")
@@ -528,6 +537,12 @@ class MCPHTTPConnection:
             ) from None
         except (MCPError, _SessionExpired):
             raise
+        except webtools.SSRFBlocked as exc:
+            # The address check a connection makes for a name the first check
+            # got no answer for. The same words as a refusal before the POST.
+            raise MCPError(
+                f"MCP HTTP request was blocked by network policy ({type(exc).__name__})"
+            ) from None
         except Exception as exc:
             raise MCPError(
                 f"MCP HTTP transport failed ({type(exc).__name__})"

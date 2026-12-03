@@ -102,7 +102,9 @@ def services(monkeypatch):
 
     def dial(address, *args, **kwargs):
         dialled.append(tuple(address[:2]))
-        if str(address[0]).lower() in ("public.example", "127.0.0.1"):
+        # R9-REV-1: a checked endpoint is dialled at the address the check
+        # found for its name, and the daemon's own at the one it was given.
+        if str(address[0]) in (_PUBLIC, "127.0.0.1"):
             return _REAL_CREATE_CONNECTION(("127.0.0.1", address[1]), *args, **kwargs)
         raise ConnectionRefusedError("test: never dial off loopback")
 
@@ -164,7 +166,7 @@ def test_another_scheme_of_the_same_host_is_another_origin(services, route):
 
     assert probe_ready(f"http://public.example:{outer}", route, 3) is False
 
-    assert dialled == [("public.example", outer)]
+    assert dialled == [(_PUBLIC, outer)]
 
 
 @pytest.mark.parametrize("route", ["/to-slash", "/to-same", "/to-name"])

@@ -85,7 +85,7 @@ def _is_own_managed_endpoint(url: str, own_port: int | None) -> bool:
     return parts.port == int(own_port)
 
 
-def _probe_opener():
+def _probe_opener(pin: tuple | None = None):
     """The opener a readiness probe is sent with (R7-LEAD-4).
 
     ``urlopen`` follows a redirect wherever it points, and only the URL that
@@ -95,10 +95,14 @@ def _probe_opener():
     managed endpoint, whose URL is not checked at all. A redirect is followed
     only to the origin the probe was sent to: the same scheme, host and port,
     as urllib reads them. ``/health`` to ``/health/`` still works.
+
+    ``pin``: what the SSRF check found for the probe's host (R9-REV-1). The
+    opener dials those addresses. ``None`` when the URL was not checked: the
+    daemon's own endpoint, or a guard that is opted out.
     """
     import urllib.request
 
-    from openai4s import tls_trust
+    from openai4s import tls_trust, webtools
 
     class _SameOrigin(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
@@ -109,7 +113,10 @@ def _probe_opener():
                 return None
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-    return urllib.request.build_opener(_SameOrigin, tls_trust.https_handler())
+    handlers = (
+        (tls_trust.https_handler(),) if pin is None else webtools.pinned_handlers(pin)
+    )
+    return urllib.request.build_opener(_SameOrigin, *handlers)
 
 
 def probe_ready(
@@ -140,6 +147,8 @@ def probe_ready(
     """
     import urllib.error
 
+    from openai4s import webtools
+
     route = live_route or "/health"
     probe_url = url.rstrip("/") + "/" + route.lstrip("/")
     if not probe_url.lower().startswith(("http://", "https://")):
@@ -147,23 +156,29 @@ def probe_ready(
         # opener has a handler for other schemes (``ftp://`` was dialled).
         return False
 
+    pin = None
     if not _is_own_managed_endpoint(url, own_port):
         # Anything that is not this daemon's own loopback service goes through
         # the two guards every other outbound request here uses: the egress
         # allowlist first, so a blocked domain short-circuits with no DNS, then
         # the SSRF check on the resolved address.
         from openai4s import egress
-        from openai4s.webtools import guard_url
 
         try:
             egress.check_url(probe_url)
-            guard_url(probe_url)
+            # R9-REV-1: and the probe dials what that check found. urllib
+            # resolved the name a second time, so a name that answered the
+            # check with nothing, or with a public address, could answer the
+            # probe with an inner one.
+            pin = webtools.guard_url(probe_url)
         except Exception:  # noqa: BLE001 - a refusal is "not ready", not a raise
             return False
     try:
-        with _probe_opener().open(probe_url, timeout=timeout) as response:
+        with _probe_opener(pin).open(probe_url, timeout=timeout) as response:
             return 200 <= getattr(response, "status", response.getcode()) < 300
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, webtools.SSRFBlocked):
+        # ``SSRFBlocked``: the check a connection makes for a name the first
+        # check got no answer for.
         return False
 
 

@@ -239,7 +239,12 @@ def test_fake_ip_dns_allows_only_catalogued_hostnames(monkeypatch):
 
     body, _url, _ctype = webtools._http_get("https://api.openalex.org/works")
     assert body == b"{}"
-    assert webtools.guard_url("https://open.feedcoopapi.com/search_api") is None
+    # Accepted, and what it hands back is the address a client then dials
+    # (R9-REV-1): the Fake-IP one, which is how such a network is reached.
+    assert webtools.guard_url("https://open.feedcoopapi.com/search_api") == (
+        "open.feedcoopapi.com",
+        ("198.18.0.42",),
+    )
 
     for target in (
         "https://example.test/not-approved",

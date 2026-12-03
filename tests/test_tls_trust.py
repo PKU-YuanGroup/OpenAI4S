@@ -328,6 +328,13 @@ def test_managed_endpoint_probe_trusts_the_system_roots(system_root):
     # only within the origin it was sent to).
     handler = _https_handler_of(endpoints._probe_opener())
     assert _trusts_test_root(handler._context)
+    # R9-REV-1: so does the opener that dials the addresses the SSRF check
+    # found, which is the one every endpoint but the daemon's own is sent with.
+    pinned = _https_handler_of(
+        endpoints._probe_opener(("endpoint.example", ("93.184.216.34",)))
+    )
+    assert type(pinned).__name__ == "_PinnedHTTPSHandler"
+    assert _trusts_test_root(pinned._context)
 
 
 def test_provider_key_test_trusts_the_system_roots(system_root):

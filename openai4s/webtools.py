@@ -214,7 +214,7 @@ def _ssrf_refusal(host: str) -> SSRFBlocked:
     )
 
 
-def guard_url(url: str) -> None:
+def guard_url(url: str) -> _Pin | None:
     """Refuse a URL that resolves to a private, loopback or metadata address.
 
     Public because more than one module needs it: `_http_get` applies it per
@@ -222,9 +222,18 @@ def guard_url(url: str) -> None:
     endpoint URL before probing. Reaching for `_guard_url` across a package
     boundary is what `test_backend_import_contract` refuses, and rightly — a
     guard two subsystems depend on is surface, not an internal.
+
+    R9-REV-1: returns what was checked, for a caller that opens the URL with
+    a client of its own. A client that resolves the name again dials whatever
+    the second answer is, and whoever answers for a name answers both times:
+    nothing the first time (which passes here, see `_resolve_checked`) and an
+    inner address the second, or a public address and then an inner one. So
+    the caller's client dials the pin: `pinned_handlers` for a urllib opener,
+    `pinned_records` for a connection that asks for address rows. ``None``
+    when no check was made (the guard is opted out), and the client dials as
+    it always did.
     """
-    _guard_url(url)
-    return None
+    return _pin_for(url, _guard_url(url))
 
 
 def _guard_url(url: str) -> tuple[str, ...] | None:
@@ -353,26 +362,48 @@ def _dial_pinned(
     host, port = str(address[0]), address[1]
     if proxied:
         return socket.create_connection(address, *args, **kwargs)
-    if host.lower() != pin[0]:
-        raise SSRFBlocked(
-            f"refusing to connect to {host!r}: the address check for this "
-            f"request was made for {pin[0]!r}"
-        )
-    addresses = pin[1]
-    if not addresses:
-        found = _public_addresses(
-            host, socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-        )
-        if found is None:
-            raise _ssrf_refusal(host)
-        addresses = found
     error: OSError | None = None
-    for ip in addresses:
+    for ip in _checked_addresses(pin, host, port):
         try:
             return socket.create_connection((ip, port), *args, **kwargs)
         except OSError as exc:
             error = exc
     raise error or OSError(f"no address to connect to for {host!r}")
+
+
+def _checked_addresses(pin: _Pin, host: str, port: Any) -> tuple[str, ...]:
+    """The addresses a connection to ``host`` itself may dial under ``pin``."""
+    if host.lower() != pin[0]:
+        raise SSRFBlocked(
+            f"refusing to connect to {host!r}: the address check for this "
+            f"request was made for {pin[0]!r}"
+        )
+    if pin[1]:
+        return pin[1]
+    found = _public_addresses(
+        host, socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    )
+    if found is None:
+        raise _ssrf_refusal(host)
+    return found
+
+
+def pinned_records(pin: _Pin, host: str, port: int) -> list[tuple[Any, ...]]:
+    """``getaddrinfo`` rows for what a connection to ``host`` may dial.
+
+    R9-REV-1: for a client that makes its own sockets (the deadline
+    connection the HTTP MCP connector uses). The rows are the addresses
+    `guard_url` checked, or, for a name it got no answer for, the answer
+    looked up and checked here. Refuses a host the check was not made for.
+    """
+    rows: list[tuple[Any, ...]] = []
+    for ip in _checked_addresses(pin, host, port):
+        if ":" in ip:
+            family, sockaddr = socket.AF_INET6, (ip, port, 0, 0)
+        else:
+            family, sockaddr = socket.AF_INET, (ip, port)
+        rows.append((family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr))
+    return rows
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
@@ -439,6 +470,14 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
             req,
             context=self._context,
         )
+
+
+def pinned_handlers(pin: _Pin) -> tuple[Any, Any]:
+    """The HTTP and HTTPS handlers with which a urllib opener dials ``pin``.
+
+    R9-REV-1: for a caller that builds its own opener (the endpoint probe).
+    """
+    return (_PinnedHTTPHandler(pin), _PinnedHTTPSHandler(pin))
 
 
 class _HTTPOnly(

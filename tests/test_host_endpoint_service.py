@@ -238,7 +238,7 @@ def test_endpoint_helpers_keep_fingerprint_and_http_readiness_contract(monkeypat
         # a redirect only to the origin it was sent to; `urlopen` follows any.
         monkeypatch.setattr(
             "openai4s.host.endpoints._probe_opener",
-            lambda: types.SimpleNamespace(open=opener_open),
+            lambda _pin=None: types.SimpleNamespace(open=opener_open),
         )
 
     sent_with(open_ok)

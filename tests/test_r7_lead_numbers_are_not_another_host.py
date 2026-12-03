@@ -214,7 +214,8 @@ def test_the_address_check_reads_a_dotted_address_and_a_name_as_before(
         ],
     )
 
-    assert webtools.guard_url(url) is None
+    # Not refused: the guard hands back the address it checked (R9-REV-1).
+    assert webtools.guard_url(url)[1] == (_lifecycle._PUBLIC,)
 
 
 def test_the_refusal_names_the_number_and_how_to_write_the_address():

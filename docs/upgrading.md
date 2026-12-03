@@ -503,6 +503,22 @@ What changes with no route to show it:
   import`. To reach an address there on purpose, an endpoint or an MCP
   server on a mesh VPN for one, set `OPENAI4S_ALLOW_PRIVATE_FETCH=1`, as
   for any other private address; `share import` has no such switch.
+- A checked request dials the address that was checked. The address check
+  looks a host name up once, and the client that then opened the URL
+  looked it up again: a name that answered a public address, or nothing,
+  to the first lookup and 169.254.169.254 to the second passed the check
+  and was fetched from the metadata address. `web_fetch` returned that
+  page's body in every release from 0.1.0 to 1.0.2 (all seven were
+  tried); in 0.2.0 to 1.0.2 the endpoint probe answered ready for such a
+  name, and an HTTP MCP connector sent its `initialize` POST, with the
+  headers configured for it, to that address. (0.1.0 has no such
+  connector, and its probe makes no address check.) `web_fetch`, the
+  endpoint probe and the connector now dial the addresses the check
+  returned, and a name with no answer at check time is checked when it is
+  dialled. HTTPS still verifies the certificate against the name, and
+  through a proxy the proxy resolves the name, as before. The search
+  tools that share the check call a fixed vendor address and are
+  unchanged.
 - An IPv6 address is one host in every spelling. `2606:4700:4700::1111`,
   `2606:4700:4700:0::1111`, the address with every zero written out and
   the one with its last 32 bits in dotted form are one address to a

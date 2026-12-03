@@ -96,6 +96,15 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # alternative was `host/endpoints.py` reaching for `_guard_url`
             # across a package boundary, which this test refused.
             "guard_url",
+            # R9-REV-1: what a caller of `guard_url` dials with. The guard
+            # hands back the addresses it checked, and a caller that opens the
+            # URL with a client of its own must dial those: the endpoint probe
+            # builds a urllib opener (`pinned_handlers`), the HTTP MCP
+            # connector a deadline connection that asks for address rows
+            # (`pinned_records`). Without them each client resolved the name a
+            # second time and dialled that answer unchecked.
+            "pinned_handlers",
+            "pinned_records",
             # G-94: the Host adds a key saved on Settings -> Credentials to a
             # fetch addressed to exactly that key's API host, per redirect hop,
             # inside `_open_guarded_response`. The context manager is how the
