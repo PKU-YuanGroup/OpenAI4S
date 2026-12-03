@@ -316,6 +316,8 @@ const COPY: CopyTable = {
     "repro.check": "这是模型生成的重建脚本，不是实际运行过的代码；使用前请核对。",
     "repro.truncated": "依赖的单元太多，只用了离这个文件最近的一部分。",
     "repro.rawLabel": "生成这个版本的单元（实际运行的代码）",
+    "repro.rawLabel.job": "后台任务 {0}（{1}）运行的脚本，这个版本由它生成（实际运行的代码）",
+    "repro.rawLabel.delegated": "单元 {0} 的代码：它把这项工作委派给了子智能体，这个文件由子智能体写出，而不是由这段代码写出",
     "repro.reason.noModel": "还没有配置模型。请在「设置 → 模型」中添加。",
     "repro.reason.noCell": "这个版本不是由本会话的 Python 或 R 单元写出的，没有可以整理的代码。",
     "repro.reason.busy": "这个版本的脚本正在生成。",
@@ -640,6 +642,9 @@ const COPY: CopyTable = {
     "repro.check": "A model's reconstruction, not code that actually ran: check it before relying on it.",
     "repro.truncated": "This file depends on many cells; only the ones nearest it were used.",
     "repro.rawLabel": "The cell that produced this version (the code that actually ran)",
+    "repro.rawLabel.job": "The script of background job {0} ({1}), which produced this version (the code that actually ran)",
+    "repro.rawLabel.delegated":
+      "The code of cell {0}, which delegated this work to a sub-agent: the sub-agent wrote this file, not this code",
     "repro.reason.noModel": "No model is configured. Add one in Settings → Models.",
     "repro.reason.noCell": "This version was not written by a Python or R cell of its session, so there is no code to build a script from.",
     "repro.reason.busy": "A script for this version is already being generated.",

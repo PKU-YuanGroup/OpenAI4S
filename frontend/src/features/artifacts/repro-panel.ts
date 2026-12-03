@@ -17,7 +17,11 @@
 
 import { agoMs } from "../chrome/dom";
 import { copyFailedText, copyText } from "../chrome/clipboard";
+import { lineageReviewModel } from "../execution/lineage";
+import { backgroundJob } from "../notebook/backgroundJob";
+import { nbT } from "../notebook/copy";
 import { codeBlock } from "../send/step";
+import { _lineageFor, lineage } from "../../stores/notebook";
 import { api, ApiError, apiErrorText, callWindow, el, translate } from "./api";
 import { artifactMetadataCacheKey, artifactMetadataTarget, artifactMetadataUrl } from "./cache";
 import { filesT } from "./copy";
@@ -239,6 +243,33 @@ async function generate(a: ArtifactRow, key: string): Promise<void> {
 }
 
 /**
+ * R1-UIB-21: the heading above the code the Code tab shows. It named "the
+ * cell that produced this version" above a background job's script (a job
+ * is no Cell) and above the Cell that only called `host.delegate(...)` for a
+ * file a sub-agent wrote. The Origin card (R1-UIA-17/19) tells those apart
+ * from the same lineage read, and so does this heading now: the job by its
+ * marker on the Notebook row, the sub-agent by the producer's
+ * `frame_kind: "delegate"`. An ordinary Cell keeps its heading.
+ */
+function rawLabel(a: ArtifactRow): string {
+  const lin = _lineageFor.value === artifactMetadataCacheKey(a) ? lineage.value : null;
+  const model = lin ? lineageReviewModel(lin) : null;
+  const cell = model?.cell;
+  const producer = model?.producer;
+  if (cell) {
+    const job = backgroundJob({
+      kernel_id: cell.kernel_id,
+      producing_cell_id: producer?.producing_cell_id,
+      status: cell.exit_status || cell.status,
+    });
+    if (job) return filesT("repro.rawLabel.job", job.id, nbT("nb.cell.backgroundJob." + job.state));
+    if (producer?.frame_kind === "delegate" && producer.frame_id)
+      return filesT("repro.rawLabel.delegated", cell.cell_index != null ? cell.cell_index : "?");
+  }
+  return filesT("repro.rawLabel");
+}
+
+/**
  * Put the card at the top of the Code tab's body, label the raw Cell code
  * below it, and fill the card from the version's reproduction state.
  */
@@ -246,7 +277,7 @@ export function mountReproduction(body: HTMLElement, a: ArtifactRow): HTMLElemen
   const key = artifactMetadataCacheKey(artifactMetadataTarget(a));
   const card = el("section", "prov-card repro-card");
   card.setAttribute("aria-label", filesT("repro.title"));
-  const raw = el("div", "repro-raw-label", filesT("repro.rawLabel"));
+  const raw = el("div", "repro-raw-label", rawLabel(a));
   body.insertBefore(raw, body.firstChild);
   body.insertBefore(card, raw);
   cards.set(key, card);

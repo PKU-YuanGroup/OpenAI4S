@@ -5,7 +5,8 @@ loading the whole project array the legacy ``GET /projects/{pid}/artifacts``
 route still returns. This module owns the new page: query parsing, the
 cursor that is invalid the moment the filter set changes, and the
 ``{artifacts, next_cursor, has_more, total}`` envelope (``total``, R1-UIB-12:
-every row the filter matches, across all pages).
+every row the filter matches, across all pages; R1-UIB-22: on the first page
+only, the one without a cursor).
 
 The sort key is ``(created_at, artifact_id)`` descending. ``created_at`` is
 a millisecond clock; two captures in the same millisecond are ordinary,
@@ -361,29 +362,32 @@ def browse_index(
         listed.append(item)
     # R1-UIB-12: how many rows match this filter in all, counted as the pages
     # list them (the platform's own spill files left out), so the Files panel
-    # can say "1,036" while it shows the first 50.
-    total = sum(
-        1
-        for name in store.browse_artifact_filenames(
-            project_id=project_id,
-            filename_query=filename_query or None,
-            content_type=content_type or None,
-            origin=origin or None,
-            visible_to_user_id=visible_to_user_id,
-            kind=kind or None,
-            include_hidden=hidden,
-        )
-        if artifact_role(name) != "internal"
-    )
-    return {
+    # can say "1,036" while it shows the first 50. R1-UIB-22: the count is an
+    # unpaged read, so only the first page (no cursor) makes it; a later page
+    # leaves `total` out and the client keeps the first page's number.
+    envelope = {
         # Dropped after the cursor is cut from the full page, so `has_more`
         # and the next page stay sound; this page is merely shorter.
         # G-105: a delivered file's one-line description, when one is kept.
         "artifacts": with_descriptions(store, listed),
         "next_cursor": next_cursor,
         "has_more": has_more,
-        "total": total,
     }
+    if before is None:
+        envelope["total"] = sum(
+            1
+            for name in store.browse_artifact_filenames(
+                project_id=project_id,
+                filename_query=filename_query or None,
+                content_type=content_type or None,
+                origin=origin or None,
+                visible_to_user_id=visible_to_user_id,
+                kind=kind or None,
+                include_hidden=hidden,
+            )
+            if artifact_role(name) != "internal"
+        )
+    return envelope
 
 
 def project_id_from_path(raw: str) -> str:

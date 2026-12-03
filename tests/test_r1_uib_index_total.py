@@ -6,6 +6,9 @@ matched about a thousand. ``GET /projects/{pid}/artifact-index`` pages now
 carry ``total``, every row the same filter matches across all pages, counted
 the way the pages list them (the platform's own spill files left out, hidden
 rows only with ``hidden=1``, a PDF's category by content).
+
+R1-UIB-22: that count is an unpaged read, so only the first page (no cursor)
+makes it; a later page leaves ``total`` out.
 """
 
 from __future__ import annotations
@@ -107,11 +110,11 @@ def test_every_page_says_how_many_rows_the_filter_matches(server):
     # is dropped after the page is cut) of 117 offered rows.
     page = _index(cfg, runner, pid)
     assert (len(page["artifacts"]), page["has_more"], page["total"]) == (49, True, 117)
-    # Every page of the walk says the same, and the walk lists that many.
+    # The walk lists that many (R1-UIB-22: its later pages carry no count).
     seen, cursor = len(page["artifacts"]), page["next_cursor"]
     while cursor:
         page = _index(cfg, runner, pid, cursor=cursor)
-        assert page["total"] == 117
+        assert "total" not in page
         seen += len(page["artifacts"])
         cursor = page["next_cursor"]
     assert seen == 117
@@ -131,6 +134,41 @@ def test_every_page_says_how_many_rows_the_filter_matches(server):
     # A limit changes the page, not the total.
     small = _index(cfg, runner, pid, kind="table", limit=5)
     assert (len(small["artifacts"]), small["total"]) == (5, 110)
+
+
+def test_only_the_first_page_counts(server, monkeypatch):
+    """R1-UIB-22: the count is one unpaged read of every matching filename,
+    and it was made on every page, so each "Load more" on a large project
+    paid it again. Only the first page (no cursor) counts now; a later page
+    leaves ``total`` out, and the client keeps the first page's number."""
+    cfg, runner = server
+    store = runner.store
+    pid = _project(store, "r1uib22")
+    frame = runner.create_session(pid)
+    for i in range(12):
+        _save(store, frame, pid, f"t_{i:02}.csv")
+    unpaged = []
+    original = store.browse_artifact_filenames
+    monkeypatch.setattr(
+        store,
+        "browse_artifact_filenames",
+        lambda **kw: unpaged.append(kw) or original(**kw),
+    )
+
+    first = _index(cfg, runner, pid, limit=5)
+    assert (len(first["artifacts"]), first["total"], len(unpaged)) == (5, 12, 1)
+
+    later = _index(cfg, runner, pid, limit=5, cursor=first["next_cursor"])
+    assert len(unpaged) == 1, "a later page made the unpaged read again"
+    assert set(later) == {"artifacts", "next_cursor", "has_more"}
+    assert (len(later["artifacts"]), later["has_more"]) == (5, True)
+    last = _index(cfg, runner, pid, limit=5, cursor=later["next_cursor"])
+    assert (len(unpaged), len(last["artifacts"]), last["has_more"]) == (1, 2, False)
+    assert "total" not in last
+
+    # A new first page (another filter, or a refresh) counts again.
+    assert _index(cfg, runner, pid, q="t_0")["total"] == 10
+    assert len(unpaged) == 2
 
 
 def test_an_empty_project_totals_zero(server):

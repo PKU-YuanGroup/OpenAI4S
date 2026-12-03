@@ -212,6 +212,27 @@ describe("the project Files count is every matching file, not the cards loaded (
     expect(count.title).toBe("1,036 files; 100 loaded so far");
   });
 
+  /**
+   * R1-UIB-22: the server counts on the first page only (the count is an
+   * unpaged read); a later page carries no `total`. The count after "Load
+   * more" is still the first page's, and a refresh, which walks again from
+   * the first page, takes that page's new count.
+   */
+  it("keeps the first page's count when a later page carries none (R1-UIB-22)", async () => {
+    pages.push(page(0, 50, true, 1036), page(50, 50, true), page(100, 50, true));
+    await browseFiles({ reset: true });
+    await browseFiles({ loadMore: true });
+    renderFilesGrid();
+    expect([count.textContent, count.title]).toEqual(["1036", "1,036 files; 100 loaded so far"]);
+    await browseFiles({ loadMore: true });
+    renderFilesGrid();
+    expect([count.textContent, count.title]).toEqual(["1036", "1,036 files; 150 loaded so far"]);
+    pages.push(page(0, 50, true, 1040), page(50, 50, true), page(100, 50, true));
+    await browseFiles({ refresh: true });
+    renderFilesGrid();
+    expect([count.textContent, count.title]).toEqual(["1040", "1,040 files; 150 loaded so far"]);
+  });
+
   it("keeps the parts once everything is loaded, and the loaded count when the server does not say", async () => {
     pages.push(page(0, 7, false, 7));
     await browseFiles({ reset: true });

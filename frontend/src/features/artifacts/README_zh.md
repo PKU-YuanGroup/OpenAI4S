@@ -33,7 +33,7 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`files-index.test.ts`](files-index.test.ts) | cursor 生命周期（filter/project 丢弃）、禁止数组 route 回退、首屏 ≤50。 |
 | [`files-index.h23.test.ts`](files-index.h23.test.ts) | H-23：只有 `exists: false` 表示文件已删除；会话文件区不显示它，文件面板只在显示隐藏文件时列出它，且排在最后。 |
 | [`files-index.h27.test.ts`](files-index.h27.test.ts) | H-27：文件面板的数字是列出的全部文件，过程文件也算在内，与“本会话的文件”一致；悬浮提示给出各部分。 |
-| [`files-index.r1.test.ts`](files-index.r1.test.ts) | R1-UIB-4：英文界面的数量提示写作“1 file: 1 result”和“1 input”，不再是“1 files: 1 results”。R1-UIB-5：超过第一页 50 张卡片后，数字仍与“本会话的文件”一致，有无类型筛选都一样。R1-UIB-11：“最新在前”/“最早在前”按每个文件当前版本的保存时间排序，星标和已删除文件位置不变。R1-UIB-12：项目中的数字是索引的 `total`（“共 1,036 个文件；已载入 50 个”），全部载入后显示各部分，服务端未给总数时仍是已载入的数量。 |
+| [`files-index.r1.test.ts`](files-index.r1.test.ts) | R1-UIB-4：英文界面的数量提示写作“1 file: 1 result”和“1 input”，不再是“1 files: 1 results”。R1-UIB-5：超过第一页 50 张卡片后，数字仍与“本会话的文件”一致，有无类型筛选都一样。R1-UIB-11：“最新在前”/“最早在前”按每个文件当前版本的保存时间排序，星标和已删除文件位置不变。R1-UIB-12：项目中的数字是索引的 `total`（“共 1,036 个文件；已载入 50 个”），全部载入后显示各部分，服务端未给总数时仍是已载入的数量。R1-UIB-22：“加载更多”的页不带 `total`，之后数字仍是第一页给的；刷新时取其第一页的新数字。 |
 | [`files-index.h28.test.ts`](files-index.h28.test.ts) | H-28：PowerPoint 是报告，空文件归“其他”，列表按内容给出的 `kind` 优先于文件名，未知的值不采用。 |
 | [`files-index.ts`](files-index.ts) | 只走 B-06 `GET .../artifact-index`。filter fingerprint 丢弃旧 cursor。ART-12：`artifactKind`（与服务端同一张类别表）、`kind`/`hidden` 过滤，以及 `sortArtifactsForFiles`（星标在前，再按最新/最早/名称；以前是随机 ID 顺序）。H-26：`sessionStripFiles` 给会话文件区排好结果的顺序（被引用的、图和报告、其余），并把过程文件单独列出。H-28：`artifactKind` 优先采用列表按内容给出的 `kind`，空文件归“其他”；PowerPoint 归报告。H-23：`isDeletedFile`（列表的 `exists: false`）；已删除的文件排在最后，不进 `visibleArtifacts`，文件面板只在显示隐藏文件时列出。H-27：`filesPanelCount` 给出文件面板的数字（列出的全部文件）和各部分的悬浮提示（结果、过程文件、输入）；英文界面下只有一个文件、结果或输入时用单数（R1-UIB-4）。R1-UIB-5：`filesPanelCountRows` 决定这个数字数的是什么：会话中是所有符合条件的文件，而不只是已显示的 50 张卡片；项目中是已载入的卡片。R1-UIB-11：最新/最早排序使用会话列表的 `version_created_at`（当前版本的保存时间），没有时用 `created_at`。R1-UIB-12：`filesPanelCounted` 是面板实际显示的数字：项目中尚未全部载入时，是索引给出的所有匹配文件的 `total`。 |
 | [`files-view.ts`](files-view.ts) | Files 卡片及其排列：`artCard`、`paintCards`（先结果，再按组折叠 ART-4 的过程文件），以及 G-111 的 `paintSessionGroups`——项目范围下按列表顺序每个会话一个可折叠分组，组标题是会话名、文件数和最新文件的时间；读者的折叠选择在重绘后保留。G-112：`artRow` 是列表布局——每个文件一行（类型图标、名称、说明、类型和大小、时间），不读缩略图，保留卡片的 `.art` / `data-artifact-id` / `.a-name` 标识。卡片和行都可获得焦点，按 Enter 或空格打开。 |
@@ -73,8 +73,9 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`partial.ts`](partial.ts) | F3 `partial` 约定集中于此：`partialNotice`（持续可见的 `role="status"` 提示，`data-state="partial"`）、`downloadLink` 与 `previewDownload`（确切版本下载），由各渲染器、notebook、科学检索视图与旧版表格回退共用。 |
 | [`preview.ts`](preview.ts) | 精确版本的 scoped grant 升级（按版本缓存 grant、改写说明文字），以及 grant 被拒后回退到惰性的 `/preview/<id-or-version>`。 |
 | [`preview.test.ts`](preview.test.ts) | 生产渲染器 grant 生命周期、grant 复用与过期、源与路径拒绝、精确版本回退、非回环源保持惰性及已移除 iframe 回归测试。 |
-| [`repro-panel.ts`](repro-panel.ts) | G-108：溯源 → 代码里的「独立运行的复现脚本」卡片，位于生成该版本的单元原始代码之上（原始代码带「实际运行的代码」标签）。读取 `GET /artifacts/{id}/reproduction?version=`（不调用模型）以得知会用到的单元和该确切版本已缓存的脚本；只有点击「生成脚本」才发出那一次计量的 `POST`（运行期间显示已有的 `prov.code.generating` 文案）。脚本标明为模型生成——模型、单元、时间、「使用前请核对」——并提供复制、下载和重新生成。没有模型或没有 Python/R 单元时按钮禁用并说明原因。读取失败提供重试，生成失败说明原因。状态按确切版本在重绘之间保留。 |
+| [`repro-panel.ts`](repro-panel.ts) | G-108：溯源 → 代码里的「独立运行的复现脚本」卡片，位于生成该版本的单元原始代码之上（原始代码带「实际运行的代码」标签）。读取 `GET /artifacts/{id}/reproduction?version=`（不调用模型）以得知会用到的单元和该确切版本已缓存的脚本；只有点击「生成脚本」才发出那一次计量的 `POST`（运行期间显示已有的 `prov.code.generating` 文案）。脚本标明为模型生成——模型、单元、时间、「使用前请核对」——并提供复制、下载和重新生成。没有模型或没有 Python/R 单元时按钮禁用并说明原因。读取失败提供重试，生成失败说明原因。状态按确切版本在重绘之间保留。R1-UIB-21：原始代码的标题把后台任务的脚本标为该任务的脚本；子智能体写出的文件则说明所示单元只是委派了这项工作（依据与“来源”卡片相同的血缘读取）；普通单元的标题不变。 |
 | [`repro-panel.css`](repro-panel.css) | 复现卡片、标记、说明、操作按钮，以及原始代码的标签。 |
+| [`repro-panel.r1.test.ts`](repro-panel.r1.test.ts) | R1-UIB-21：代码页标题的中英文：后台任务的脚本、子智能体所写文件的委派单元，以及普通单元或属于其他文件的血缘读取时保持不变。 |
 | [`repro-panel.test.ts`](repro-panel.test.ts) | 卡片位于带标签的原始代码之上、点击前只读取不调用模型、生成中的状态、带复制/下载/重新生成的已标注脚本、无模型时禁用、模型错误说明、读取失败后重试，以及返回内容校验。 |
 | [`review-tab.ts`](review-tab.ts) | G-109：溯源的「审阅」页签（`checks`，在「来源」之后）。读取当前显示的确切版本的 `GET /artifacts/{id}/review?version=` 并重新校验类型（格式不对视为读取失败并提供重试），逐条画出看过这个版本的审阅——类型、结论、时间、G-103 的处理结果——先列提到此文件的发现（严重程度、标题、说明、证据、结果和备注），同一次审阅的其他发现折叠；对较早版本的审阅各一行。审阅文字一律以纯文本显示。页签已切走时迟到的结果会被丢弃。 |
 | [`review-tab.css`](review-tab.css) | 审阅页签的卡片、发现行、严重程度和结果的颜色；并让溯源的六个页签在手机宽度下换行。 |
@@ -109,8 +110,10 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`thumbs.test.ts`](thumbs.test.ts) | 每个产物版本只读一次；错误页和失败的读取不缓存；LRU 上限。 |
 | [`thumbs.h90.test.ts`](thumbs.h90.test.ts) | H-90：PDF 卡读取该版本的首页预览，或显示它旁边同名的图片；都没有时保留图标且不读取任何东西；同名图片必须路径完全相同且在同一会话。 |
 | [`types.ts`](types.ts) | Artifact DTO、页大小 50/100、TEXT_EXT / MOL_EXT。R1-UIB-11：`version_created_at`（会话列表）。R1-UIB-12：`ArtifactIndexPage.total`。 |
+| [`vector-twin.css`](vector-twin.css) | R1-UIB-20：查看器标题栏里 PDF 链接所在位置的“无 PDF：……”说明。 |
+| [`vector-twin.r1.test.ts`](vector-twin.r1.test.ts) | R1-UIB-20：未保留 PDF 副本的图会说明这一点及原因，依据服务端的 `vector_twin_omitted`（`marks` 或 `points`、数量与上限），中英文均有：版本历史行显示整句，查看器标题栏在原链接位置显示一次简短标签、整句作为提示。未知原因或数字不合规时不显示；有副本的图仍显示链接。 |
 | [`vector-twin.test.ts`](vector-twin.test.ts) | 只有带 PDF 副本的版本才显示 PDF 链接；下载的是该版本自己的副本，文件名取自图的文件名主干。 |
-| [`vector-twin.ts`](vector-twin.ts) | G-101：自动捕获的图的 PDF 矢量副本（版本列表里的 `vector_twin`，由 `/artifacts/versions/{id}/vector` 提供）在版本历史行和查看器标题栏（异步读取、按版本缓存）里显示为“PDF”下载链接（功能内文案）。 |
+| [`vector-twin.ts`](vector-twin.ts) | G-101：自动捕获的图的 PDF 矢量副本（版本列表里的 `vector_twin`，由 `/artifacts/versions/{id}/vector` 提供）在版本历史行和查看器标题栏（异步读取、按版本缓存）里显示为“PDF”下载链接（功能内文案）。R1-UIB-20：因图过于密集而没有副本的版本（`vector_twin_omitted`）在这两处改为说明这一点及原因。 |
 | [`ui.ts`](ui.ts) | Files 网格、dock 标签、`openViewer`、深链；`renderViewer` 交给 islands 的 Viewer。提供 `version_id` 时绝不静默 latest。卡片显示按人能读懂的类型而非 MIME，被隐藏的文件显示「已隐藏」与「在列表中显示」（`unhideArtifact`，ART-12）。Files 标签出现过一次后就保留在标签栏里，打开很多文件时当前标签会滚动到可见处（ART-15）。H-95：文件标签只写文件名，路径和版本类型放在悬浮提示里，固定版本或历史版本用小图标表示（`dockTabLabel`）。R1-UIB-12：文件面板的数字显示 `filesPanelCounted`。R1-UIB-13：会话文件区先显示前 12 个结果（所有星标和被引用的都在内）和“+N 更多”，每点一次就地再加 48 张卡片；过程文件和输入文件同样折叠。R1-UIB-15：同名文件打开的标签还会显示能把它们区分开的最短一段所在文件夹（`dockTabHints`），并告诉读屏软件；其他标签不变。 |
 | [`ui.r1.test.ts`](ui.r1.test.ts) | R1-UIB-15：同名标签的文件夹提示（同级的运行目录、共享最近一层文件夹、根目录文件、三个同名、没有重名、同一文件两次、反斜杠路径），以及标签栏只在重名标签上显示它并带 `aria-label`。 |
 | [`ui.h95.test.ts`](ui.h95.test.ts) | H-95：dock 标签只写文件名，路径放在悬浮提示里，固定版本用小图标表示，不再加“· 固定版本”后缀。 |
