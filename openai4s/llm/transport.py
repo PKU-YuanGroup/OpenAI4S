@@ -53,6 +53,11 @@ from .models import (
     parse_retry_after,
     status_is_retryable,
 )
+from .tooling import MAX_JSON_NESTING, nests_too_deep
+
+# A reply whose own structure is too deep to walk (R3-RUN-6). On the wires
+# that carry a tool call's arguments as an object, that is the arguments.
+_TOO_DEEP_REPLY = f"LLM response nests deeper than {MAX_JSON_NESTING} levels"
 
 
 def bind_call_context(fn, **context):
@@ -842,8 +847,12 @@ def post_json(
                     )
                     try:
                         result = json.loads(body.decode("utf-8"))
+                    except RecursionError as error:
+                        raise LLMError(_TOO_DEEP_REPLY) from error
                     except (ValueError, UnicodeError) as error:
                         raise LLMError("LLM response contained invalid JSON") from error
+                    if nests_too_deep(result):
+                        raise LLMError(_TOO_DEEP_REPLY)
                     state.remaining(provider, "post_json")
                     return result
         except HTTPExchangeTimeout as e:
@@ -1041,10 +1050,14 @@ def _consume(
             )
         try:
             event = json.loads(chunk)
+        except RecursionError as e:
+            raise LLMError(_TOO_DEEP_REPLY) from e
         except ValueError as e:
             raise LLMError(f"invalid JSON in LLM event stream: {chunk[:400]}") from e
         if not isinstance(event, dict):
             raise LLMError("LLM event stream yielded a non-object JSON event")
+        if nests_too_deep(event):
+            raise LLMError(_TOO_DEEP_REPLY)
         committed = True
         try:
             stop = on_event(event)

@@ -897,6 +897,7 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
     import json
 
     from openai4s import egress
+    from openai4s.llm import tooling
     from openai4s.server import attention, session_recovery
 
     english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
@@ -1073,6 +1074,9 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
         assert '`state: "interrupted"`' in text
         assert '`severity: "medium"`' in text
     named("failed", "high")
+    # How deep a model's JSON may nest, as the notes give the number (R3-RUN-6).
+    assert tooling.MAX_JSON_NESTING == 100
+    assert "more than 100 levels deep" in english and "超过 100 层" in chinese
 
 
 # -- what each platform can actually download ----------------------------------

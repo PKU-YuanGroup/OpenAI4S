@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from openai4s.llm.capabilities import calculate_usage_cost_usd, get_model_capabilities
+from openai4s.llm.tooling import nests_too_deep
 from openai4s.storage.branch_projection import project_branch_records
 from openai4s.tools import get_tool
 
@@ -209,9 +210,12 @@ def _redact_raw_arguments(raw: Any, secret_keys: frozenset[str]) -> Any:
         return _redact_value(raw, secret_keys)
     try:
         parsed = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         # Malformed arguments still matter for diagnosis.  Apply a conservative
         # textual pass for conventional keys and bearer credentials.
+        return _redact_free_text(raw, secret_keys)
+    if nests_too_deep(parsed):
+        # Decoded, but too deep to walk (R3-RUN-6): redacted as text as well.
         return _redact_free_text(raw, secret_keys)
     return json.dumps(
         _redact_value(parsed, secret_keys),

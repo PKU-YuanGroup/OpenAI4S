@@ -10,7 +10,12 @@ from typing import Any
 from ..messages import _anthropic_messages
 from ..models import LLMError, TransportError, status_is_retryable
 from ..reasoning import apply_anthropic
-from ..tooling import _apply_anthropic_tools, _assistant_message, _normalized_tool_call
+from ..tooling import (
+    _apply_anthropic_tools,
+    _assistant_message,
+    _normalized_tool_call,
+    nests_too_deep,
+)
 from ..transport import bind_call_context, emit_reasoning, streaming_refused
 from ..usage import RawUsage
 
@@ -290,8 +295,10 @@ def _chat_anthropic_stream(
             raw_input = "".join(acc.pop("input_json", []))
             try:
                 parsed = json.loads(raw_input) if raw_input else {}
-            except ValueError:
+            except (ValueError, RecursionError):
                 parsed = None
+            if nests_too_deep(parsed):
+                parsed = None  # too deep to walk: refused like invalid JSON
             # `input` is an object on this wire. Fragments that never formed
             # valid JSON still reach the normalized call — which carries a
             # `parse_error` field for exactly this — while the wire block keeps

@@ -276,6 +276,10 @@ What changes with no route to show it:
 - A Cell nested too deep for the interpreter to read is refused by the
   kernel as that Cell's error, and the turn goes on. On the Web path it
   used to end the turn with "internal error".
+- A tool call whose arguments nest more than 100 levels deep is answered
+  with an error the model reads as that call's result, and the turn goes
+  on. A provider reply whose own structure nests that deep is refused as a
+  provider error. Either used to end the turn with "internal error".
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
