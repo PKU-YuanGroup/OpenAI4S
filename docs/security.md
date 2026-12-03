@@ -619,7 +619,13 @@ begins with a bracket group holding a colon is read as a bracketed address;
 when it is not one, or other text follows it (`[::1]*`, a slip for `[::1]:*`),
 its bracket is stored as a literal one (`[[]::1]*`) and the rule matches no
 host (R6-REV-4). Kept as typed, the group was a character class, and that rule
-answered every host that begins with `1` or `:`. The zone id of an address is
+answered every host that begins with `1` or `:`. That reading is an allow's,
+which is never wider than what was typed. A deny or an ask typed with a
+character class keeps its ASCII spelling as typed (R7-REV-6): stored the
+allow's way, `[!:]*` denied no host and `[!A-Z]*`, in lower case, only those
+that do not begin with a letter, with nothing to say so. The gate reads it
+both ways (R7-REV-3) and denies what either reading matches; a bracketed
+address is the address for a deny too. The zone id of an address is
 an interface's name or index (letters, digits, `.` `-` `_` `~`), and a dot
 after an address ends a sentence as it does after a name (R6-REV-8); a request
 for an address with any other zone id is checked as the address without it.

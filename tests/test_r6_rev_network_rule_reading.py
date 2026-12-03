@@ -313,14 +313,23 @@ def test_an_allow_typed_that_way_answers_no_host(daemon, typed):
     assert not {typed, stored} & set(_listed(handler))
 
 
-def test_a_deny_typed_that_way_closes_no_host(daemon):
+def test_a_deny_typed_that_way_keeps_its_class(daemon):
+    """R7-REV-6: stored like the allow it closed no host, ``::1`` included.
+
+    This test said so ("closes no host"). A deny that denies nothing, with
+    nothing to say so, is the worse slip: it is kept as typed, and denies
+    what the class matches, as it did before R6-REV-4.
+    """
+
     config, store, handler = daemon
     a, _b, frame_a, _frame_b = _sessions(config, store)
     _approve_once(a, "10.0.0.5")
+    _approve_once(a, "x.example")
 
     _deny(handler, "[::1]*")
 
-    assert _reach(frame_a, "10.0.0.5") == (True, True)
+    assert _reach(frame_a, "10.0.0.5") == (False, False)
+    assert _reach(frame_a, "x.example") == (True, True)
 
 
 # ------------------------------------------ R6-REV-7: the ASCII spelling ----

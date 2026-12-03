@@ -457,9 +457,14 @@ class PermissionRuleRepository:
         if tool == "request_network_access":
             # R3-NET-6: under the host it names, as the card and the Host
             # tools ask about it; typed otherwise it matched no request.
-            from openai4s.egress import rule_pattern
+            # R7-REV-6: a deny or an ask keeps a character class as typed.
+            from openai4s.egress import deny_rule_pattern, rule_pattern
 
-            pattern = rule_pattern(pattern)
+            pattern = (
+                rule_pattern(pattern)
+                if decision == "allow"
+                else deny_rule_pattern(pattern)
+            )
         if decision == "allow" and installs_packages(tool, pattern):
             raise InstallRuleRefused(INSTALL_RULE_REFUSAL)
         now = self._clock_ms()

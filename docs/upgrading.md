@@ -340,15 +340,18 @@ What changes with no route to show it:
   request carries still approves nothing, so save it again.
 - A network rule that begins with a bracket group holding a colon is
   read as a bracketed IPv6 address. When it is not one, or other text
-  follows the bracket, the rule now matches no host: `[::1]*` is stored as
+  follows the bracket, an allow rule now matches no host: `[::1]*` is stored as
   `[[]::1]*`, with its bracket as a literal one. It used to be a character
   class, and `[::1]*` approved every host that begins with `1` or `:`,
   `10.0.0.5` among them. Write `::1`, `[::1]` or `[::1]:*` for the
-  address. A rule saved that way before the upgrade, or written for a
+  address. An allow saved that way before the upgrade, or written for a
   tool name that covers the network card (`request_*`, `*`), keeps its
   pattern as typed and approves no host either: an allow answers only a
   host that the pattern matches both as stored and as it would be stored
-  today. Remove it on Settings -> Permissions. The zone id of an
+  today. Remove it on Settings -> Permissions. A deny or an ask typed
+  with a character class keeps the class and what it denied: `[::1]*` as
+  a deny still denies every host that begins with `1` or `:`, so write
+  the address one of the three ways above to deny it alone. The zone id of an
   address is an interface's name or index (`fe80::1%eth0`): a request for
   an address with any other text after its `%` is checked, and granted, as
   the address without it.

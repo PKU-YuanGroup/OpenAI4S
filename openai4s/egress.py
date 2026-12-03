@@ -1049,6 +1049,29 @@ def rule_pattern(pattern: str) -> str:
     return _named_host(text.translate(_IDEOGRAPHIC_STOPS).strip(".")) or text
 
 
+def deny_rule_pattern(pattern: str) -> str:
+    """How a deny or an ask typed for ``request_network_access`` is stored (R7-REV-6).
+
+    As :func:`rule_pattern` stores it, unless it is typed with a character
+    class and stored as a glob: then it is kept in its ASCII spelling, as
+    typed. What :func:`rule_pattern` does with a class is right for an
+    allow, which is never wider than what was typed, and made a deny
+    narrower: ``[!:]*`` denied every host name, and stored as ``[[]!:]*``
+    (R6-REV-4) it denied none, with nothing to say so. So did ``[!A-Z]*``
+    in lower case. The gate reads a pattern both as it is stored and as a
+    network rule is stored (R7-REV-3), so kept this way the rule denies
+    what either reading matches.
+    """
+
+    stored = rule_pattern(pattern)
+    text = _ascii_spelling(str(pattern or "")).strip()
+    if rule_names_host(stored):
+        return stored
+    if any(kind == "class" for kind, _body in _glob_tokens(text)):
+        return text
+    return stored
+
+
 def _ascii_spelling(text: str) -> str:
     """A rule's pattern as it reads on the screen it was typed on (R6-REV-7).
 
