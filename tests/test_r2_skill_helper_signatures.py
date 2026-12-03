@@ -142,7 +142,7 @@ def _service(skill) -> SkillService:
     service = SkillService.__new__(SkillService)
     service.loader = _Loader(skill)
     service._permits = lambda name: True
-    service._licence_gate = lambda skill: None
+    service._licence_gate = lambda skill, text: None
     return service
 
 

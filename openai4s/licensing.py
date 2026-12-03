@@ -83,16 +83,24 @@ def _frontmatter(text: str) -> dict[str, str]:
     return out
 
 
-def skill_restriction(skill_root: Path) -> dict[str, str] | None:
+def skill_restriction(
+    skill_root: Path, text: str | None = None
+) -> dict[str, str] | None:
     """The skill's declared commercial-use restriction, or None.
 
-    R5-LEAD-1: read as discovery reads it. This runs for every Skill behind
-    ``GET /licensing`` and for each ``host.load_skill``; a FIFO named
-    SKILL.md held both forever and bytes that are not UTF-8 raised out of
-    both. What cannot be read reads as empty: it declares nothing, and it
-    is not loaded either.
+    R5-LEAD-1: read as discovery reads it. An ordinary read waited forever
+    on a FIFO named SKILL.md behind each ``host.load_skill``, and bytes that
+    are not UTF-8 raised out of it there and out of ``GET /licensing``. What
+    cannot be read reads as empty: it declares nothing, and it is not loaded
+    either.
+
+    R5-REV-3: ``text`` is the document when the caller has read it. A load
+    is judged by the text it returns; read a second time here, a document
+    that had turned unreadable in between declared nothing, and a restricted
+    Skill was loaded from the loader's copy with no notice.
     """
-    text, _unreadable = document_text(Path(skill_root) / "SKILL.md")
+    if text is None:
+        text, _unreadable = document_text(Path(skill_root) / "SKILL.md")
     meta = _frontmatter(text)
     if meta.get("commercial_use", "").lower() != "restricted":
         return None
@@ -112,14 +120,17 @@ def restricted_skills(skill_roots: Iterable[Path]) -> list[dict[str, str]]:
     return sorted(rows, key=lambda row: row["name"])
 
 
-def gate(store: Any, name: str, skill_root: Path) -> dict[str, Any] | None:
+def gate(
+    store: Any, name: str, skill_root: Path, text: str | None = None
+) -> dict[str, Any] | None:
     """What loading this skill adds or refuses under the use intent.
 
     None for an unrestricted skill; ``{"license_notice": ...}`` to attach to
     the load; ``{"error": ...}`` when the intent is commercial and nobody
-    confirmed a licence for it.
+    confirmed a licence for it. ``text`` is the document being loaded
+    (R5-REV-3, :func:`skill_restriction`).
     """
-    restriction = skill_restriction(skill_root)
+    restriction = skill_restriction(skill_root, text)
     if restriction is None:
         return None
     notice = (

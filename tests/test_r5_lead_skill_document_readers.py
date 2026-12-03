@@ -219,7 +219,10 @@ def test_it_can_still_be_deleted(tree, reason):
 def test_a_document_that_turns_odd_after_discovery_does_not_hold_the_load(
     tmp_path, monkeypatch
 ):
-    """The window between discovery and the read: the loader's copy answers."""
+    """The window between discovery and the read: answered, with the reason.
+
+    Until R5-REV-3 the loader's copy answered here; no gate had judged it.
+    """
 
     root = tmp_path / "data" / "user-skills" / "late"
     root.mkdir(parents=True)
@@ -248,5 +251,5 @@ def test_a_document_that_turns_odd_after_discovery_does_not_hold_the_load(
     finally:
         _release(document)
 
-    assert "error" not in loaded, loaded
-    assert loaded["content"].strip() == "Body of late."
+    assert "content" not in loaded, loaded
+    assert loaded["error"] == f"cannot load skill 'late': {NOT_REGULAR}"

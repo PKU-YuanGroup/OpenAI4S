@@ -158,18 +158,20 @@ class SkillService:
         unreadable = getattr(skill, "document_error", "")
         if isinstance(unreadable, str) and unreadable:
             return {"error": f"cannot load skill {skill.name!r}: {unreadable}"}
+        # R5-REV-3: read once, and judge the licence by this text. A document
+        # that turned unreadable after discovery ran used to be answered with
+        # the loader's copy, which the licence gate -- reading the file again,
+        # and reading what it cannot read as empty -- had let through: a
+        # Skill restricted to non-commercial use, loaded with no notice.
+        content, unreadable = document_text(skill.root / "SKILL.md")
+        if unreadable:
+            return {"error": f"cannot load skill {skill.name!r}: {unreadable}"}
         # G-97: a skill whose model or data licence restricts commercial use
         # carries a notice, and is refused under a commercial use intent until
         # someone confirms a licence for it (Settings -> Licensing).
-        licence = self._licence_gate(skill)
+        licence = self._licence_gate(skill, content)
         if licence and "error" in licence:
             return {"error": licence["error"]}
-        try:
-            content, unreadable = document_text(skill.root / "SKILL.md")
-            if unreadable:  # it was readable when discovery ran, a moment ago
-                raise OSError(unreadable)
-        except Exception:  # noqa: BLE001 - loader doc is the compatibility fallback
-            content = getattr(skill, "doc", "") or ""
         network = getattr(skill, "network", None)
         payload = {
             "name": skill.name,
@@ -198,7 +200,7 @@ class SkillService:
             payload["license_notice"] = licence["license_notice"]
         return payload
 
-    def _licence_gate(self, skill: Any) -> dict | None:
+    def _licence_gate(self, skill: Any, text: str) -> dict | None:
         from openai4s import licensing
         from openai4s.store import get_store
 
@@ -209,7 +211,7 @@ class SkillService:
             store = get_store(self.cfg.db_path)
         except Exception:  # noqa: BLE001 - no store: no recorded intent either
             return None
-        return licensing.gate(store, str(skill.name), root)
+        return licensing.gate(store, str(skill.name), root, text)
 
     def search(self, spec: dict) -> list:
         self.loader.discover()
