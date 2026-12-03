@@ -474,9 +474,22 @@ class PermissionRuleRepository:
         pattern: str = "*",
         decision: str,
     ) -> str:
-        """Upsert a rule while retaining its identity for the same key."""
+        """Upsert a rule while retaining its identity for the same key.
+
+        R9-LOOK-1: a network rule's text is stored one way for an allow and
+        another for a deny or an ask, so the key a rule is stored under can
+        differ from the text that was sent for it. The page changes a rule's
+        decision by sending its text back: the row holding exactly that
+        text, under another decision, is the rule being changed. It is
+        stored as a rule typed with that text and the new decision would
+        be, in the same row; where another row holds that key already, the
+        two become one. Looked up by the new key alone, a deny kept as
+        ``[A-C]y.example`` and changed to an allow was not found, a second
+        row was written, and the deny went on denying.
+        """
         scope_id = scope_id or ""
         pattern = pattern or "*"
+        sent = pattern
         if tool == "request_network_access":
             # R3-NET-6: under the host it names, as the card and the Host
             # tools ask about it; typed otherwise it matched no request.
@@ -497,12 +510,31 @@ class PermissionRuleRepository:
                 "scope_id=? AND tool=? AND pattern=?",
                 (scope, scope_id, tool, pattern),
             ).fetchone()
+            changed = None
+            if sent != pattern:
+                changed = self._connection.execute(
+                    "SELECT rule_id FROM permission_rules WHERE scope=? AND "
+                    "scope_id=? AND tool=? AND pattern=? AND decision<>?",
+                    (scope, scope_id, tool, sent, decision),
+                ).fetchone()
             if row:
                 rule_id = row["rule_id"]
                 self._connection.execute(
                     "UPDATE permission_rules SET decision=?, updated_at=? "
                     "WHERE rule_id=?",
                     (decision, now, rule_id),
+                )
+                if changed:
+                    self._connection.execute(
+                        "DELETE FROM permission_rules WHERE rule_id=?",
+                        (changed["rule_id"],),
+                    )
+            elif changed:
+                rule_id = changed["rule_id"]
+                self._connection.execute(
+                    "UPDATE permission_rules SET pattern=?, decision=?, "
+                    "updated_at=? WHERE rule_id=?",
+                    (pattern, decision, now, rule_id),
                 )
             else:
                 rule_id = f"perm_{uuid.uuid4().hex[:12]}"

@@ -599,6 +599,13 @@ What changes with no route to show it:
   alone. An allow opens `strasse.de` alone: a Cell whose client dials
   `xn--strae-oqa.de` asks for that host. Type `xn--strae-oqa.de` to
   allow, or to deny, the 2008 name by itself.
+- Changing the decision of a network rule in Settings -> Permissions
+  stores the rule again as it would be typed with that decision. 1.0.2
+  kept a rule's text as typed and changed the decision beside it. A rule
+  kept from before the upgrade as `Example.ORG` and changed from a deny
+  to an allow is now `example.org`, in the same rule, and a deny for
+  `[A-C]x.example` is `[a-c]x.example` once it is an allow. Where a rule
+  for that text is there already, the two become one.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with
