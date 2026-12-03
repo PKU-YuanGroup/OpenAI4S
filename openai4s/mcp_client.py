@@ -16,6 +16,7 @@ import json
 import math
 import os
 import queue
+import re
 import select
 import signal
 import subprocess
@@ -26,6 +27,7 @@ from collections import deque
 from collections.abc import Mapping
 from typing import Any, Callable
 
+from openai4s.llm.tooling import MAX_JSON_NESTING, nests_too_deep
 from openai4s.mcp_protocol import (
     MAX_FRAME_BYTES,
     OPENAI4S_PYTHON,
@@ -142,6 +144,33 @@ _MAX_ABANDONED = 1024
 #: waits for each reader thread.
 _TERMINATE_WAIT_S = 3.0
 _READER_JOIN_S = 5.0
+#: R5-ROB-2: what the reader hands a waiter whose reply nests deeper than
+#: MAX_JSON_NESTING. Not a string, so no reply a server sends can carry it.
+_TOO_DEEP = object()
+_JSON_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]')
+_JSON_INT_VALUE = re.compile(r"\s*:\s*(-?\d+)\s*[,}]")
+
+
+def _top_level_id(line: str) -> int | None:
+    """The top-level integer ``"id"`` of a frame too deep to decode, or None.
+
+    Counts brackets outside strings instead of decoding, so it never recurses
+    (R5-ROB-2). Some servers write the id after the result, so the whole
+    frame may be scanned: about 0.3 s for a 4 MiB one, paid only by a frame
+    that was already refused.
+    """
+    depth = 0
+    for match in _JSON_TOKEN.finditer(line):
+        token = match.group()
+        if token in ("[", "{"):
+            depth += 1
+        elif token in ("]", "}"):
+            depth -= 1
+        elif depth == 1 and token == '"id"':
+            value = _JSON_INT_VALUE.match(line, match.end())
+            if value is not None:
+                return int(value.group(1))
+    return None
 
 
 class _BoundedLineReader:
@@ -540,6 +569,12 @@ class MCPConnection:
                     continue
                 try:
                     msg = json.loads(line)
+                except RecursionError:
+                    # R5-ROB-2: a reply nested past what `json.loads` follows
+                    # killed this thread, and with it the connection, as
+                    # "MCP server closed the connection". It fails its own
+                    # call instead, like one that decodes but nests too deep.
+                    msg = {"id": _top_level_id(line), _TOO_DEEP: True}
                 except json.JSONDecodeError:
                     continue
                 if not isinstance(msg, dict):
@@ -547,6 +582,11 @@ class MCPConnection:
                 mid = msg.get("id")
                 if mid is None:
                     continue  # a notification; nobody is waiting on it
+                if _TOO_DEEP not in msg and nests_too_deep(msg):
+                    # What the caller is handed is copied, redacted, audited
+                    # and serialised by code that recurses per level; the
+                    # model's own JSON is held to the same limit.
+                    msg = {"id": mid, _TOO_DEEP: True}
                 with self._lock:
                     waiter = self._pending.pop(mid, None)
                     if waiter is None:
@@ -643,6 +683,11 @@ class MCPConnection:
             raise MCPTimeout(f"MCP request {method!r} exceeded {wait:g}s") from None
         if "__closed__" in msg:
             raise MCPError(str(msg["__closed__"]))
+        if _TOO_DEEP in msg:
+            raise MCPError(
+                f"MCP connector answered {method!r} with a reply nested deeper "
+                f"than {MAX_JSON_NESTING} levels; the reply was refused"
+            )
         if "error" in msg and msg["error"] is not None:
             error = msg["error"]
             detail = error.get("message") if isinstance(error, dict) else None
