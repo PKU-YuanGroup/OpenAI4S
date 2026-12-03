@@ -89,11 +89,10 @@ def skill_restriction(skill_root: Path) -> dict[str, str] | None:
     R5-LEAD-1: read as discovery reads it. This runs for every Skill behind
     ``GET /licensing`` and for each ``host.load_skill``; a FIFO named
     SKILL.md held both forever and bytes that are not UTF-8 raised out of
-    both. What cannot be read declares nothing, and is not loaded either.
+    both. What cannot be read reads as empty: it declares nothing, and it
+    is not loaded either.
     """
-    text, unreadable = document_text(Path(skill_root) / "SKILL.md")
-    if unreadable:
-        return None
+    text, _unreadable = document_text(Path(skill_root) / "SKILL.md")
     meta = _frontmatter(text)
     if meta.get("commercial_use", "").lower() != "restricted":
         return None

@@ -711,7 +711,10 @@ class SkillCustomizationService:
         restored_skill = self._find_skill(name)
         if restored_skill is not None:
             document = restored_skill.root / "SKILL.md"
-            restored = document_text(document)[0] if document.exists() else ""
+            try:
+                restored = document.read_text("utf-8") if document.exists() else ""
+            except OSError:
+                restored = ""
             if restored:
                 result = {**result, "review": self._review_from_document(restored)}
         return result
