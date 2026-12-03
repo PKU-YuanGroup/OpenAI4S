@@ -1,0 +1,662 @@
+"""R9-IDN-1: a fetch dials an international name as the network rules read it.
+
+urllib sends a host the way the URL writes it, and ``http.client`` puts the
+``Host`` header together, in Latin-1, before it connects. So a URL whose
+host is not ASCII did not work:
+
+* a name with a character outside Latin-1 (Chinese, Cyrillic) raised
+  ``UnicodeEncodeError`` before anything was dialled;
+* a name within Latin-1 (a German word with an umlaut) was dialled, and the
+  request named the host in raw Latin-1 bytes, which is no server's name.
+
+1.0.2 did the same where ``requests`` was not installed. Where it was,
+1.0.2 handed the URL to ``requests``, which spelled the name in ASCII and
+reached it. R1-NET-4 moved every guarded hop to urllib, so that the address
+the guard checked is the one dialled, and with that such a name stopped
+working with ``requests`` installed too. Measured with every socket landed
+on a loopback stand-in, on v1.0.2 and on the commit before this one, with
+and without ``requests``.
+
+Now ``_ascii_url`` writes the host as the rules read it (``egress.domain_of``:
+in lower case, then spelled by the codec). The name the resolver is asked
+for, the name in ``Host``, the name on the approval card and the name a
+rule is stored with are one name. Only a host and a port in digits are
+rewritten, where the name comes out in the letters, digits, dots, hyphens
+and underscores a plain name is written with and is the name the resolver
+would have been asked for the host as it was written. Anything else is left
+as it was written, and is refused or fails as before.
+
+A name with a sharp s is dialled as IDNA 2003 spells it (``strasse``),
+which is how a rule reads it. 1.0.2 with ``requests`` dialled the name IDNA
+2008 gives.
+
+Offline: names are answered by a patched ``getaddrinfo``; a patched
+``socket.connect`` lands the one stand-in address on a loopback server and
+refuses any other.
+"""
+
+from __future__ import annotations
+
+import http.client
+import http.server
+import ipaddress
+import re
+import socket
+import sys
+import threading
+import unicodedata
+import urllib.error
+import urllib.parse
+
+import pytest
+
+from openai4s import egress, webtools
+from tests import test_r7_lead_requests_reads_no_other_host as _lead5
+from tests import (
+    test_r9_linux_a_host_is_read_the_same_whatever_the_codec_lowers as _linux,
+)
+
+opted_out = _lead5.opted_out
+folding = _linux.folding
+
+_REAL_CONNECT = socket.socket.connect
+_PUBLIC = "93.184.216.34"
+_INNER = "10.0.0.5"
+PAGE = b"<html><body>hello from the stand-in</body></html>"
+
+#: Two Chinese characters, three Cyrillic letters, a German word with an
+#: umlaut and one with a sharp s; an input method's full stop; a full-width
+#: digit one.
+LIZI = chr(0x4F8B) + chr(0x5B50)
+PRI = chr(0x43F) + chr(0x440) + chr(0x438)
+BUCHER = "b" + chr(0xFC) + "cher"
+STRASSE = "stra" + chr(0xDF) + "e"
+SHARP_S = chr(0xDF)
+STOP = chr(0x3002)
+ONE = chr(0xFF11)
+CHEROKEE = _linux.CHEROKEE
+FULL_WIDTH_EXAMPLE = "".join(chr(ord(letter) + 0xFEE0) for letter in "example")
+
+
+def _names_only(asked: list[str]) -> list[str]:
+    """What the resolver was asked that is a name and not an address."""
+
+    names = []
+    for text in asked:
+        try:
+            ipaddress.ip_address(text)
+        except ValueError:
+            names.append(text)
+    return names
+
+
+# -- how a URL is written ------------------------------------------------------
+
+#: ``(as typed, as the request is written)``.
+WRITTEN_AS = {
+    "chinese": (f"http://{LIZI}.example/", "http://xn--fsqu00a.example/"),
+    "with_a_port": (
+        f"http://{LIZI}.example:8080/p?q=1#f",
+        "http://xn--fsqu00a.example:8080/p?q=1#f",
+    ),
+    "with_an_empty_port": (
+        f"http://{LIZI}.example:/p",
+        "http://xn--fsqu00a.example:/p",
+    ),
+    "cyrillic_over_https": (f"https://{PRI}.example/", "https://xn--h1and.example/"),
+    "latin_1": (f"http://{BUCHER}.example/", "http://xn--bcher-kva.example/"),
+    "latin_1_in_capitals": (
+        f"http://{BUCHER.upper()}.example/",
+        "http://xn--bcher-kva.example/",
+    ),
+    "ascii_labels_in_capitals": (
+        f"http://{LIZI}.EXAMPLE/",
+        "http://xn--fsqu00a.example/",
+    ),
+    "an_input_methods_stop": (
+        f"http://{LIZI}{STOP}example/",
+        "http://xn--fsqu00a.example/",
+    ),
+    "a_dot_after_the_name": (
+        f"http://{LIZI}.example./",
+        "http://xn--fsqu00a.example/",
+    ),
+    "a_stop_after_the_name": (
+        f"http://{LIZI}.example{STOP}/",
+        "http://xn--fsqu00a.example/",
+    ),
+    "a_sharp_s": (f"http://{STRASSE}.de/", "http://strasse.de/"),
+    "full_width_digits": (f"http://{ONE}.{ONE}.{ONE}.{ONE}/", "http://1.1.1.1/"),
+    "full_width_letters": (f"http://{FULL_WIDTH_EXAMPLE}.org/", "http://example.org/"),
+    "cherokee_capitals": (f"http://{CHEROKEE}.example/", "http://xn--kz9ac.example/"),
+    "an_underscore": (f"http://{LIZI}_x.example/", "http://xn--_x-pt3ck06b.example/"),
+    "a_path_and_a_query_too": (
+        f"https://{LIZI}.example/{LIZI}?q={LIZI} 1",
+        "https://xn--fsqu00a.example/%E4%BE%8B%E5%AD%90?q=%E4%BE%8B%E5%AD%90%201",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "typed, written", list(WRITTEN_AS.values()), ids=list(WRITTEN_AS)
+)
+def test_a_host_that_is_not_ascii_is_written_as_the_rules_read_it(
+    folding, typed, written
+):
+    assert webtools._ascii_url(typed) == written
+    host = urllib.parse.urlsplit(written).hostname
+    # The rules read one name in both, and the client dials that name.
+    assert egress.domain_of(typed) == egress.domain_of(written) == host
+    assert webtools._dialled_host(written) == host
+
+
+#: Left as typed: the host is not a name and a port, or its name does not
+#: come out as a plain one, or is not what the resolver would be asked.
+LEFT_AS_TYPED = {
+    "a_user_before_the_name": f"http://user@{LIZI}.example/",
+    "the_name_before_an_at": f"http://{LIZI}.example@evil.example/",
+    "an_escape_in_the_host": f"http://{LIZI}.example%2Fx/",
+    "an_escaped_letter": f"http://{LIZI}%65.example/",
+    "a_backslash": f"http://{LIZI}.example\\@evil.example/",
+    "a_port_that_is_no_number": f"http://{LIZI}.example:80x/",
+    "a_port_in_full_width_digits": f"http://{LIZI}.example:{ONE}0/",
+    "two_ports": f"http://{LIZI}.example:80:80/",
+    "an_empty_label": f"http://{LIZI}..example/",
+    "a_dot_before_the_name": f"http://.{LIZI}.example/",
+    "two_dots_after_the_name": f"http://{LIZI}.example../",
+    "two_stops_after_the_name": f"http://{LIZI}.example{STOP}{STOP}/",
+    "a_label_too_long": f"http://{LIZI * 40}.example/",
+    "brackets": f"http://[{LIZI}]/",
+    "a_full_width_solidus": f"http://{LIZI}.example{chr(0xFF0F)}x/",
+    "a_full_width_at": f"http://evil.example{chr(0xFF20)}{LIZI}.example/",
+    "a_full_width_colon": f"http://{LIZI}.example{chr(0xFF1A)}80/",
+    "a_full_width_exclamation_mark": f"http://{LIZI}{chr(0xFF01)}.example/",
+    "an_ideographic_space_after_the_name": f"http://{LIZI}.example{chr(0x3000)}/",
+    "a_no_break_space_in_the_name": f"http://{LIZI}{chr(0xA0)}x.example/",
+    "an_exclamation_mark": f"http://{LIZI}!x.example/",
+}
+
+
+@pytest.mark.parametrize("typed", list(LEFT_AS_TYPED.values()), ids=list(LEFT_AS_TYPED))
+def test_any_other_host_is_left_as_it_was_typed(folding, typed):
+    assert webtools._ascii_url(typed) == typed
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://xn--fsqu00a.example/",
+        "http://EXAMPLE.org./x",
+        "http://user@example.org/",
+        "http://example.org:80x/",
+        "http://127.0.0.1%3A8760/",
+    ],
+)
+def test_a_url_in_ascii_is_not_touched(url):
+    assert webtools._ascii_url(url) == url
+
+
+def test_a_host_in_ascii_keeps_its_spelling_beside_a_path_that_is_not(folding):
+    # R1-NET-8 rewrites the path; the host was ASCII and is not read again.
+    assert (
+        webtools._ascii_url(f"http://EXAMPLE.org./{LIZI}")
+        == "http://EXAMPLE.org./%E4%BE%8B%E5%AD%90"
+    )
+
+
+# -- every character that could be read as another -----------------------------
+
+_PLAIN_NAME = re.compile(r"[a-z0-9._-]+")
+_PATH = "/p"
+_OLD_TABLES = unicodedata.ucd_3_2_0
+
+
+def _reads_as_ascii_somewhere(letter: str) -> bool:
+    """Whether a folding or a compatibility form of ``letter`` holds ASCII,
+    or the letter is a space, a format character or a separator."""
+
+    if unicodedata.category(letter) in ("Zs", "Zl", "Zp", "Cf", "Cc") or (
+        letter.isspace()
+    ):
+        return True
+    forms = (
+        letter.lower(),
+        unicodedata.normalize("NFKC", letter),
+        unicodedata.normalize("NFKC", letter.lower()),
+        _OLD_TABLES.normalize("NFKC", letter),
+        _OLD_TABLES.normalize("NFKC", letter.lower()),
+    )
+    return any(ch.isascii() for form in forms for ch in form)
+
+
+def _characters_to_try() -> list[str]:
+    return [
+        chr(code)
+        for code in range(0x80, 0x110000)
+        if not 0xD800 <= code <= 0xDFFF and _reads_as_ascii_somewhere(chr(code))
+    ]
+
+
+def _asked_of_a_resolver(host: str) -> str | None:
+    """The name ``socket.getaddrinfo`` asks for ``host`` in lower case, or
+    ``None`` where the codec refuses it: no resolver is asked for that."""
+
+    try:
+        return host.lower().encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+
+
+def _check_one_rewrite(typed: str, port: str = "") -> bool:
+    """Whether ``typed`` was rewritten; asserts what must hold if it was.
+
+    ``typed`` ends in an ASCII path, so it comes back as it was typed
+    unless its host was rewritten.
+    """
+
+    written = webtools._ascii_url(typed)
+    if written == typed:
+        return False
+    before = urllib.parse.urlsplit(typed).netloc
+    after = urllib.parse.urlsplit(written).netloc
+    assert written == f"http://{after}{_PATH}", (typed, written)
+    name = after[: len(after) - len(port)] if port else after
+    assert after == name + port, (typed, written)
+    assert _PLAIN_NAME.fullmatch(name), (typed, written)
+    # One name to the rules before and after, and to the client after.
+    assert egress.domain_of(typed) == name, (typed, written)
+    assert egress.domain_of(written) == name, (typed, written)
+    assert webtools._dialled_host(written) == name, (typed, written)
+    assert webtools._PLAIN_AUTHORITY.match(written), (typed, written)
+    # As typed it read one way, and the resolver would have been asked for
+    # this very name: the request goes where it would have gone.
+    host = before[: len(before) - len(port)] if port else before
+    assert egress.reads_as(typed, webtools._dialled_host(typed)), typed
+    asked = _asked_of_a_resolver(host)
+    assert asked is not None and asked.rstrip(".") == name, (typed, written, asked)
+    return True
+
+
+def test_every_such_character_is_rewritten_to_the_rules_name_or_left(folding):
+    """A character that folds or decomposes to ASCII, a space, a format
+    character: one at a time, before a label, inside one and after the name."""
+
+    letters = _characters_to_try()
+    assert len(letters) > 1000
+    rewritten = 0
+    for letter in letters:
+        for host in (
+            f"{letter}{LIZI}.example",
+            f"{LIZI}{letter}x.example",
+            f"a{letter}b.example",
+            f"{LIZI}.example{letter}",
+        ):
+            rewritten += _check_one_rewrite(f"http://{host}{_PATH}")
+    # Most of them are letters and digits in another dress, and are rewritten.
+    assert rewritten > len(letters)
+
+
+def test_a_capital_that_came_later_is_written_the_same_under_either_codec():
+    """R9-LINUX-2's several hundred capitals, which one kind of codec lowers
+    and the other keeps: the URL that is written does not depend on which
+    the interpreter has."""
+
+    letters = _linux._later()
+    written = {}
+    for kind in ("keeps", "lowers"):
+        with _linux._codec_that(kind):
+            typed = [f"http://{letter}{LIZI}.example{_PATH}" for letter in letters]
+            written[kind] = [webtools._ascii_url(url) for url in typed]
+            rewritten = sum(_check_one_rewrite(url) for url in typed)
+        assert rewritten == len(letters) > 600
+    assert written["keeps"] == written["lowers"]
+
+
+#: Hosts of several kinds, each tried in every position of an authority.
+_HOSTS = [
+    f"{LIZI}.example",
+    f"{LIZI}.EXAMPLE",
+    f"{PRI}.example",
+    f"{BUCHER}.example",
+    f"{STRASSE}.de",
+    f"{CHEROKEE}.example",
+    f"{LIZI}{STOP}example",
+    f"{LIZI}.example.",
+    f"{LIZI}.example..",
+    f"{LIZI}..example",
+    f".{LIZI}.example",
+    f"{ONE}.{ONE}.{ONE}.{ONE}",
+    f"{ONE}{chr(0xFF12)}{chr(0xFF17)}.1",
+    f"{FULL_WIDTH_EXAMPLE}.org",
+    f"{LIZI}{chr(0x200D)}x.example",
+    f"{LIZI}{chr(0xAD)}x.example",
+    f"{LIZI}{chr(0x3000)}.example",
+    f"{LIZI}{chr(0xFF0F)}x.example",
+    f"{LIZI}{chr(0xFF20)}x.example",
+    f"{LIZI}{chr(0xFF05)}41.example",
+    f"{LIZI}{chr(0xFF3B)}x.example",
+    f"{LIZI * 40}.example",
+    f"xn--{LIZI}.example",
+    f"{chr(0x2603)}.example",
+    "-" + LIZI + ".example",
+    f"{LIZI}!.example",
+    f"{LIZI} .example",
+]
+#: ``(what stands around the host, the port a rewrite keeps)``.
+_AROUND = [
+    ("{}", ""),
+    ("{}:8080", ":8080"),
+    ("{}:", ":"),
+    ("{}:0", ":0"),
+    ("{}:80x", None),
+    ("{}:" + ONE + "0", None),
+    ("{}:80:80", None),
+    ("user@{}", None),
+    ("user:pass@{}:8080", None),
+    ("{}@evil.example", None),
+    ("{}:80@evil.example", None),
+    ("evil.example@{}", None),
+    ("{}%41", None),
+    ("{}%2Fx", None),
+    ("{}%3A80", None),
+    ("[{}]", None),
+    ("[{}]:80", None),
+    ("{}\\x", None),
+    ("{}\\@evil.example", None),
+    ("x.{}", ""),
+    ("{}.x", ""),
+]
+
+
+def test_a_host_is_rewritten_only_as_a_name_and_a_port(folding):
+    rewritten = 0
+    for host in _HOSTS:
+        for around, port in _AROUND:
+            typed = f"http://{around.format(host)}{_PATH}"
+            if port is None:
+                assert webtools._ascii_url(typed) == typed, typed
+                continue
+            rewritten += _check_one_rewrite(typed, port)
+    assert rewritten > 40
+
+
+# -- the request that goes out -------------------------------------------------
+
+
+class _Scene:
+    """What the stand-in saw, and how the scenario's names are answered."""
+
+    def __init__(self, port: int) -> None:
+        self.port = port
+        self.asked: list[str] = []
+        self.dialled: list[tuple] = []
+        self.hits: list[tuple] = []
+        self.names = {
+            "xn--fsqu00a.example": _PUBLIC,
+            "xn--h1and.example": _PUBLIC,
+            "xn--bcher-kva.example": _PUBLIC,
+            "strasse.example": _PUBLIC,
+            "xn--kz9ac.example": _PUBLIC,
+            "plain.example": _PUBLIC,
+            "xn--fsqu00a.inner.example": _INNER,
+        }
+
+    def names_asked(self) -> list[str]:
+        return _names_only(self.asked)
+
+
+@pytest.fixture
+def scene(monkeypatch):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _answer(self, body: bytes) -> None:
+            state.hits.append((self.command, self.path, self.headers.get("Host")))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(PAGE)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802 - stdlib name
+            self._answer(PAGE)
+
+        def do_HEAD(self):  # noqa: N802 - stdlib name
+            self._answer(b"")
+
+        def log_message(self, *_args):
+            return
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    state = _Scene(httpd.server_address[1])
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
+    thread.start()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("OPENAI4S_ALLOW_NETWORK", "1")
+    monkeypatch.setenv("OPENAI4S_ALLOW_PRIVATE_FETCH", "0")
+    monkeypatch.delenv("OPENAI4S_ALLOW_FAKE_IP_DNS", raising=False)
+    monkeypatch.setenv("OPENAI4S_EGRESS", "off")
+    monkeypatch.setitem(sys.modules, "requests", None)
+    egress.reset_grants()
+
+    def resolve(host, port_, *_args, **_kwargs):
+        text = host.decode("ascii") if isinstance(host, bytes) else str(host)
+        state.asked.append(text)
+        # The socket module spells a name that is not ASCII with the codec
+        # before the system's resolver sees it.
+        try:
+            name = text if text.isascii() else text.encode("idna").decode("ascii")
+        except UnicodeError:
+            raise socket.gaierror("test: no such name") from None
+        port_ = port_ or 0
+        address = state.names.get(name.lower())
+        if address is None:
+            try:
+                address = str(ipaddress.ip_address(name))
+            except ValueError:
+                raise socket.gaierror("test: no such name") from None
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port_))]
+
+    def connect(sock, address):
+        state.dialled.append(tuple(address[:2]))
+        if address[0] == _PUBLIC and sock.family == socket.AF_INET:
+            return _REAL_CONNECT(sock, ("127.0.0.1", address[1]))
+        raise ConnectionRefusedError("test: never dial off the stand-in")
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    try:
+        yield state
+    finally:
+        egress.reset_grants()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(5)
+
+
+#: ``(the host as typed, the name it is dialled as)``.
+REACHED = {
+    "chinese": (f"{LIZI}.example", "xn--fsqu00a.example"),
+    "cyrillic": (f"{PRI}.example", "xn--h1and.example"),
+    "latin_1": (f"{BUCHER}.example", "xn--bcher-kva.example"),
+    "a_sharp_s": (f"{STRASSE}.example", "strasse.example"),
+    "an_input_methods_stop": (f"{LIZI}{STOP}example", "xn--fsqu00a.example"),
+    "in_capitals": (f"{LIZI}.EXAMPLE", "xn--fsqu00a.example"),
+    "a_dot_after_the_name": (f"{LIZI}.example.", "xn--fsqu00a.example"),
+}
+
+
+def test_the_stand_in_answers_a_name_in_ascii(scene):
+    """So a failure below is about how the name was written."""
+
+    body, final, _ctype = webtools._http_get(
+        f"http://plain.example:{scene.port}/page", timeout=5
+    )
+
+    assert body == PAGE
+    assert scene.names_asked() == ["plain.example"]
+    assert scene.dialled == [(_PUBLIC, scene.port)]
+    assert scene.hits == [("GET", "/page", f"plain.example:{scene.port}")]
+    assert final == f"http://plain.example:{scene.port}/page"
+
+
+@pytest.mark.parametrize("typed, name", list(REACHED.values()), ids=list(REACHED))
+def test_a_fetch_reaches_a_name_that_is_not_ascii(scene, typed, name):
+    body, final, _ctype = webtools._http_get(
+        f"http://{typed}:{scene.port}/page", timeout=5
+    )
+
+    assert body == PAGE
+    # One name: asked of the resolver, sent in `Host`, handed back.
+    assert scene.names_asked() == [name]
+    assert scene.dialled == [(_PUBLIC, scene.port)]
+    assert scene.hits == [("GET", "/page", f"{name}:{scene.port}")]
+    assert final == f"http://{name}:{scene.port}/page"
+
+
+def test_web_fetch_hands_back_the_page_and_the_name_it_was_fetched_from(scene):
+    result = webtools.web_fetch(f"http://{LIZI}.example:{scene.port}/{LIZI}")
+
+    assert "hello from the stand-in" in result["content"]
+    assert result["url"] == (
+        f"http://xn--fsqu00a.example:{scene.port}/%E4%BE%8B%E5%AD%90"
+    )
+    assert scene.hits == [
+        ("GET", "/%E4%BE%8B%E5%AD%90", f"xn--fsqu00a.example:{scene.port}")
+    ]
+
+
+@pytest.mark.parametrize("typed, name", list(REACHED.values()), ids=list(REACHED))
+def test_a_probe_reaches_it_too(scene, typed, name):
+    url = f"http://{typed}:{scene.port}/page"
+
+    result = webtools.web_probe(url, timeout=5)
+
+    assert (result["status"], result["exists"]) == (200, True)
+    # The probe says which URL it was asked about, as it always did.
+    assert result["url"] == url
+    assert scene.names_asked() == [name]
+    assert scene.dialled == [(_PUBLIC, scene.port)]
+    assert scene.hits == [("HEAD", "/page", f"{name}:{scene.port}")]
+
+
+@pytest.mark.parametrize("kind", ["keeps", "lowers"])
+def test_a_capital_the_codecs_fold_two_ways_is_dialled_as_the_rules_read_it(
+    scene, kind
+):
+    """R9-LINUX-2: where the codec keeps a Cherokee capital, the resolver was
+    asked for the name with its capitals, which no rule is stored with."""
+
+    with _linux._codec_that(kind):
+        body, final, _ctype = webtools._http_get(
+            f"http://{CHEROKEE}.example:{scene.port}/page", timeout=5
+        )
+
+    assert body == PAGE
+    assert scene.names_asked() == ["xn--kz9ac.example"]
+    assert scene.hits == [("GET", "/page", f"xn--kz9ac.example:{scene.port}")]
+    assert final == f"http://xn--kz9ac.example:{scene.port}/page"
+
+
+# -- what the rules and the guard make of it -----------------------------------
+
+
+@pytest.mark.parametrize("call", ["fetch", "probe"])
+def test_an_inner_address_behind_such_a_name_is_refused(scene, call):
+    url = f"http://{LIZI}.inner.example:{scene.port}/page"
+
+    with pytest.raises(webtools.SSRFBlocked) as refusal:
+        if call == "fetch":
+            webtools._http_get(url, timeout=5)
+        else:
+            webtools.web_probe(url, timeout=5)
+
+    # Named as it was checked and would have been dialled.
+    assert "xn--fsqu00a.inner.example" in str(refusal.value)
+    assert scene.names_asked() == ["xn--fsqu00a.inner.example"]
+    assert scene.dialled == []
+    assert scene.hits == []
+
+
+@pytest.mark.parametrize("granted", [f"{LIZI}.example", "xn--fsqu00a.example"])
+def test_a_grant_for_the_name_opens_it_however_either_is_written(
+    scene, monkeypatch, granted
+):
+    monkeypatch.setenv("OPENAI4S_EGRESS", "allowlist")
+    assert egress.grant_domain(granted) == "xn--fsqu00a.example"
+
+    body, _final, _ctype = webtools._http_get(
+        f"http://{LIZI}.example:{scene.port}/page", timeout=5
+    )
+
+    assert body == PAGE
+    assert scene.hits == [("GET", "/page", f"xn--fsqu00a.example:{scene.port}")]
+
+
+@pytest.mark.parametrize("call", ["fetch", "probe"])
+def test_without_a_grant_nothing_is_asked_or_dialled(scene, monkeypatch, call):
+    monkeypatch.setenv("OPENAI4S_EGRESS", "allowlist")
+    url = f"http://{LIZI}.example:{scene.port}/page"
+
+    with pytest.raises(egress.EgressBlocked) as refusal:
+        if call == "fetch":
+            webtools._http_get(url, timeout=5)
+        else:
+            webtools.web_probe(url, timeout=5)
+
+    assert "xn--fsqu00a.example" in str(refusal.value)
+    assert scene.asked == []
+    assert scene.dialled == []
+
+
+@pytest.mark.parametrize("case", list(LEFT_AS_TYPED))
+def test_a_url_left_as_typed_is_not_sent(scene, case):
+    """Refused for reading two ways or naming no host, or it fails where the
+    ``Host`` header is put together: which one is the interpreter's parser's
+    business. None is dialled."""
+
+    # Any of them, read some other way, would name a host that answers.
+    scene.names.update({"evil.example": _PUBLIC, "xn--fsqu00a": _PUBLIC})
+
+    with pytest.raises(
+        (webtools.SSRFBlocked, webtools.UnsupportedURL, UnicodeEncodeError)
+    ):
+        webtools._http_get(LEFT_AS_TYPED[case], timeout=5)
+
+    assert scene.dialled == []
+    assert scene.hits == []
+
+
+# -- with `requests` installed --------------------------------------------------
+
+
+def test_requests_is_handed_the_name_the_rules_read(opted_out):
+    """R7-LEAD-5: with the address check opted out, ``requests`` carries a
+    hop every client reads one host in. Such a name used to go through
+    urllib, because ``requests`` spells a sharp s by IDNA 2008 and the rules
+    read ``fass``. Written as the rules read it, there is one name to read.
+    """
+
+    handed, dialled = opted_out
+
+    body, final, _ctype = webtools._http_get(
+        f"http://fa{SHARP_S}.example:8080/x", timeout=5
+    )
+
+    assert body == b"from-requests"
+    assert [sent for sent, _headers in handed] == ["http://fass.example:8080/x"]
+    assert final == "http://fass.example:8080/x"
+    assert dialled == []
+
+
+def test_requests_is_not_handed_a_url_left_as_typed(opted_out):
+    handed, dialled = opted_out
+    url = f"http://{LIZI}.example\\.evil.example/x"
+
+    with pytest.raises((urllib.error.URLError, UnicodeError, http.client.InvalidURL)):
+        webtools._http_get(url, timeout=5)
+
+    assert handed == []

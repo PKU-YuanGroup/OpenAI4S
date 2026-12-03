@@ -212,6 +212,17 @@ ends an authority at a backslash, keeps most escapes in a host name and
 encodes an international name by IDNA 2008. In 0.2.0 to 1.0.2 it carried
 every hop when it was installed, and `http://127.0.0.1:8760\@public.example/`
 passed this check as `public.example` and was fetched from 127.0.0.1.
+A host that is not ASCII is written in ASCII before any of this (R9-IDN-1),
+as the name the rules read: in lower case, then spelled by the standard
+library's codec. urllib sends a host the way the URL writes it, so such a
+name failed where the `Host` header is put together, or went out in raw
+Latin-1 bytes; `requests` had spelled it itself, and stopped carrying a
+checked hop with R1-NET-4. So the resolver, `Host`, TLS and the approval
+card are given one name. Only a host and a port in digits are rewritten,
+and only where the name comes out as a plain one and is what a resolver is
+asked for the host in lower case; any other authority is left as it was
+written and is refused or fails as before. A redirect's `Location` is not
+rewritten.
 The network rules read that same host (R7-REV-1): a URL host's
 percent-escapes are decoded before the allowlist, a deny rule or the approval
 card sees it, so `http://gr%61nted.example/` is checked as `granted.example`,

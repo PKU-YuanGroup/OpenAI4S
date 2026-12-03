@@ -476,8 +476,9 @@ What changes with no route to show it:
   and a URL the rules and the client read differently is refused. With the
   check opted out (`OPENAI4S_ALLOW_PRIVATE_FETCH=1`) `requests` still
   carries a request, but only one whose authority is a plain name or a
-  bracketed address with a port in digits; an international name, or a
-  host with an escape in it, goes through the standard library.
+  bracketed address with a port in digits; a host with an escape in it
+  goes through the standard library, and an international name is
+  written in its ASCII form first (below).
 - A host written as numbers is fetched only as an address in dotted form.
   A resolver reads `16843009`, `0x01010101`, `1.1.257` and `01.01.01.01`
   as 1.1.1.1 (and `2130706433` or `127.1` as loopback) and dials that
@@ -606,6 +607,20 @@ What changes with no route to show it:
   to an allow is now `example.org`, in the same rule, and a deny for
   `[A-C]x.example` is `[a-c]x.example` once it is an allow. Where a rule
   for that text is there already, the two become one.
+- A URL whose host is an international name is requested under the
+  name's ASCII form, the one the network rules read and the approval card
+  shows: `https://例子.example/` is requested as
+  `https://xn--fsqu00a.example/`, and that is the URL the fetch hands
+  back. 1.0.2 reached such a host only where the optional `requests`
+  package was installed. Without it, a name with a character outside
+  Latin-1 failed before anything was sent (`UnicodeEncodeError`), and a
+  name within Latin-1 (`bücher.example`) was sent with its `Host` header
+  in raw bytes. A name with a sharp s is requested as IDNA 2003 spells
+  it, `straße.de` as `strasse.de`, which is the host a rule typed for it
+  names; 1.0.2 with `requests` requested `xn--strae-oqa.de`. Write the
+  URL with that ASCII name to reach the 2008 host. A redirect whose
+  `Location` names an international host in raw UTF-8 fails, as it did
+  in 1.0.2.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

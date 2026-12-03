@@ -849,16 +849,63 @@ _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 _URL_KEEP = "%/:?#[]@!$&'()*+,;=~"
 
 
+#: R9-IDN-1: the port an authority ends with, in the digits every client reads.
+_PORT_AT_THE_END = re.compile(r":[0-9]*\Z")
+#: What a host name is written with once it is in ASCII (`_PLAIN_AUTHORITY`).
+_PLAIN_NAME = re.compile(r"[a-z0-9._-]+")
+
+
+def _ascii_authority(url: str, authority: str) -> str:
+    """``authority`` with a host that is not ASCII written as the rules read it.
+
+    R9-IDN-1: urllib sends a host as the URL writes it, and ``http.client``
+    puts the ``Host`` header together in Latin-1 before it connects. A name
+    with a character outside Latin-1 raised ``UnicodeEncodeError`` and
+    nothing was dialled; one within Latin-1 was dialled and named in raw
+    bytes no server is called. ``requests`` spells such a name itself, and
+    carried these hops until R1-NET-4 moved every guarded hop to urllib.
+
+    The name written here is ``egress.domain_of(url)``: what the approval
+    card shows and a rule is stored with, so the resolver, ``Host`` and TLS
+    are given the name that was checked. That is IDNA 2003 on the name in
+    lower case; a sharp s is ``ss``, where ``requests`` dialled the 2008
+    name.
+
+    Rewritten only where nothing is left to read two ways: the name comes
+    out in the characters of `_PLAIN_AUTHORITY`, and it is what the codec
+    makes of the host in lower case with a dot at its end dropped, which is
+    the name a resolver is asked for. A ``user@``, an escape, a bracket, a
+    port that is not ASCII digits, a space, or more dots at the end than one
+    fail one of the two, and the authority is left as it was written: the
+    guard refuses it or the request fails, as before.
+    """
+    if authority.isascii():
+        return authority
+    port = _PORT_AT_THE_END.search(authority)
+    host = authority[: port.start()] if port else authority
+    from openai4s import egress
+
+    name = egress.domain_of(url)
+    try:
+        asked = host.lower().encode("idna").decode("ascii")
+    except UnicodeError:
+        return authority
+    if not _PLAIN_NAME.fullmatch(name) or asked.rstrip(".") != name:
+        return authority
+    return name + (port.group() if port else "")
+
+
 def _ascii_url(url: str) -> str:
-    """``url`` with what a request line cannot carry percent-encoded.
+    """``url`` with what a request cannot carry written in ASCII.
 
     ``http.client`` refuses a space and any non-ASCII character in a request
     target, so ``https://zh.wikipedia.org/wiki/蛋白质`` or a query with a
     space failed (``UnicodeEncodeError`` / ``InvalidURL``) before any request
     was made (R1-NET-8). Encoded the way an address bar does it: UTF-8, with
-    existing escapes and reserved characters left as written. The host is not
-    touched (the client encodes an international name itself), and a URL that
-    is already ASCII without a space is returned unchanged.
+    existing escapes and reserved characters left as written. A host that is
+    not ASCII is written as the network rules read it (`_ascii_authority`,
+    R9-IDN-1). A URL that is already ASCII without a space is returned
+    unchanged.
     """
     url = url.strip()
     if url.isascii() and " " not in url:
@@ -870,7 +917,7 @@ def _ascii_url(url: str) -> str:
     return urllib.parse.urlunsplit(
         (
             parts.scheme,
-            parts.netloc,
+            _ascii_authority(url, parts.netloc),
             urllib.parse.quote(parts.path, safe=_URL_KEEP),
             urllib.parse.quote(parts.query, safe=_URL_KEEP),
             urllib.parse.quote(parts.fragment, safe=_URL_KEEP),
@@ -1458,12 +1505,15 @@ def web_probe(
     _require_network()
     from openai4s import egress
 
-    egress.check_url(url)
-    pin = _pin_for(url, _guard_url(url))
+    # R9-IDN-1: written for the request first, so what is checked and
+    # pinned is the URL that is sent.
+    target = _ascii_url(url)
+    egress.check_url(target)
+    pin = _pin_for(target, _guard_url(target))
 
     hdrs = {"User-Agent": user_agent or _UA, "Accept": "*/*"}
 
-    request = urllib.request.Request(_ascii_url(url), headers=hdrs, method="HEAD")
+    request = urllib.request.Request(target, headers=hdrs, method="HEAD")
     with _pinned(pin):
         opener = _no_redirect_opener()
     try:
@@ -1483,7 +1533,9 @@ def web_probe(
             "status": 0,
             "location": "",
             "exists": False,
-            "error": str(tls_trust.untrusted_certificate(error, url) or error.reason),
+            "error": str(
+                tls_trust.untrusted_certificate(error, target) or error.reason
+            ),
         }
     return {
         "url": url,

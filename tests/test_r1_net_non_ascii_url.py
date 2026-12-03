@@ -118,12 +118,14 @@ def test_what_is_already_encoded_or_reserved_is_left_as_written(server):
     assert webtools._ascii_url(odd) == odd
 
 
-def test_the_host_is_left_to_the_client(server):
-    # An international host name is encoded by the client itself (IDNA); only
-    # the part that goes on the request line is rewritten here.
+def test_an_international_host_is_written_in_ascii_as_well(server):
+    # R9-IDN-1. This used to assert that the host is left as written, "for
+    # the client to encode". urllib does not encode it: the name went into
+    # the Host header as it stood and the request failed or named no server
+    # (test_r9_idn_a_fetch_dials_the_name_the_rules_read).
     assert (
         webtools._ascii_url("https://例子.测试/路径")
-        == "https://例子.测试/%E8%B7%AF%E5%BE%84"
+        == "https://xn--fsqu00a.xn--0zwm56d/%E8%B7%AF%E5%BE%84"
     )
 
 

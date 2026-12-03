@@ -20,6 +20,11 @@ Older than this branch. Now ``requests`` is handed a URL only when its
 authority is a name or a bracketed address in ASCII with a port in digits;
 anything else goes through urllib, which dials the host that was checked.
 
+R9-IDN-1: a first URL whose host is such a name is now written in ASCII, as
+the rules read it, before any client is handed it, so the second case no
+longer arises there (``test_r9_idn_a_fetch_dials_the_name_the_rules_read``).
+It still does for a redirect, whose ``Location`` is not rewritten.
+
 Offline: ``requests`` is a stub, and nothing is resolved or dialled.
 """
 
@@ -109,8 +114,6 @@ def test_a_plain_url_is_carried_by_requests_as_before(opted_out, url):
         # urllib3 ends the authority at the backslash: "good.example".
         "http://good.example\\.evil.example/x",
         "http://good.example\\evil.example/x",
-        # IDNA 2008 against the standard library's 2003: another name.
-        f"http://fa{SHARP_S}.example/x",
         # An escape `requests` keeps in the name it resolves.
         "http://inner.example%3A8443/x",
         "http://inn%65r.example/x",
