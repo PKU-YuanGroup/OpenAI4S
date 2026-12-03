@@ -116,6 +116,8 @@ def test_a_rule_is_stored_as_idna_2003_spells_it(typed, in_2003, in_2008):
         ),
         # A sharp s alone.
         ("xn--zca.example", ("xn--zca.example", "ss.example")),
+        # Two Cherokee capitals, which the 2003 codec spells in small letters.
+        ("xn--58dc.example", ("xn--58dc.example", "xn--kz9ac.example")),
         # One spelling in both: asked about once.
         ("xn--bcher-kva.example", ("xn--bcher-kva.example",)),
         ("xn--nxasmq6b.example", ("xn--nxasmq6b.example",)),
@@ -266,6 +268,90 @@ def test_a_deny_typed_any_way_a_name_is_typed_does(daemon, typed):
     assert _decides(store, "xn--strae-oqa.de") == "deny"
 
 
+CHEROKEE_SMALL = chr(0xAB70) + chr(0xAB71)
+CHEROKEE_CAPITALS = chr(0x13A0) + chr(0x13A1)
+
+#: ``(typed, as it is stored, as a 2008 client dials it)``, for a letter the two
+#: fold another way by its case. None is one of the four characters above. The
+#: 2003 codec makes a capital sharp s ``ss`` and a Cherokee capital its small
+#: letter. UTS #46 makes the first a sharp s and a Cherokee small letter its
+#: capital: the last column is what ``idna.encode(name, uts46=True)`` gave
+#: (idna 3.19), and a test below asks that package where it is installed.
+FOLDED = [
+    ("STRA" + chr(0x1E9E) + "E.DE", "strasse.de", "xn--strae-oqa.de"),
+    (CHEROKEE_SMALL + ".example", "xn--kz9ac.example", "xn--58dc.example"),
+    (CHEROKEE_CAPITALS + ".example", "xn--kz9ac.example", "xn--58dc.example"),
+]
+FOLDED_IDS = ["a_capital_sharp_s", "cherokee_small_letters", "cherokee_capitals"]
+
+
+def test_what_the_two_fold_those_letters_to():
+    """The premise, asked of the codec alone."""
+
+    assert CHEROKEE_CAPITALS.lower() == CHEROKEE_SMALL
+    assert _punycode(CHEROKEE_SMALL) == "xn--kz9ac"
+    assert _punycode(CHEROKEE_CAPITALS) == "xn--58dc"
+    for name in (CHEROKEE_SMALL, CHEROKEE_CAPITALS):
+        assert (name + ".example").encode("idna").decode("ascii") == "xn--kz9ac.example"
+    assert ("stra" + chr(0x1E9E) + "e.de").encode("idna").decode(
+        "ascii"
+    ) == "strasse.de"
+
+
+@pytest.mark.parametrize("typed, stored, dialled", FOLDED, ids=FOLDED_IDS)
+def test_those_names_are_dialled_so_by_the_idna_package(typed, stored, dialled):
+    idna = pytest.importorskip("idna")
+
+    assert idna.encode(typed, uts46=True).decode("ascii") == dialled
+
+
+@pytest.mark.parametrize("typed, stored, dialled", FOLDED, ids=FOLDED_IDS)
+def test_a_deny_covers_a_name_the_two_fold_another_way(daemon, typed, stored, dialled):
+    """The gate goes by no list of characters: the label a client wrote is spelled again."""
+
+    _config, store, _handler = daemon
+    _rule(store, "*", "allow")
+    _rule(store, typed, "deny")
+
+    assert _stored(store) == {("*", "allow"), (stored, "deny")}
+    assert stored != dialled
+    assert _decides(store, dialled) == "deny"
+    assert _decides(store, stored) == "deny"
+    assert _decides(store, "x" + dialled) == "allow"
+
+
+#: The Cherokee capitals, each of which has a small letter.
+CHEROKEE = [chr(code) for code in range(0x13A0, 0x13F6)]
+
+
+def test_every_cherokee_letter_is_denied_as_a_2008_client_dials_it():
+    assert len(CHEROKEE) == 86
+    for capital in CHEROKEE:
+        small = capital.lower()
+        assert small != capital, ascii(capital)
+        dialled = _punycode(capital) + ".example"
+        for typed in (small + ".example", capital + ".example"):
+            deny = egress.deny_rule_pattern(typed)
+            assert deny == _punycode(small) + ".example" != dialled, ascii(typed)
+            assert permissions._target_matches(TOOL, "deny", dialled, deny), ascii(
+                typed
+            )
+            assert permissions._target_matches(TOOL, "deny", deny, deny), ascii(typed)
+            # An allow opens the name it stores alone.
+            allow = egress.rule_pattern(typed)
+            assert allow == deny, ascii(typed)
+            assert not permissions._target_matches(TOOL, "allow", dialled, allow)
+
+
+def test_the_idna_package_dials_every_cherokee_letter_as_its_capital():
+    idna = pytest.importorskip("idna")
+
+    for capital in CHEROKEE:
+        for typed in (capital.lower() + ".example", capital + ".example"):
+            dialled = idna.encode(typed, uts46=True).decode("ascii")
+            assert dialled == _punycode(capital) + ".example", ascii(typed)
+
+
 def test_a_deny_typed_as_a_glob_denies_below_the_name_in_both_spellings(daemon):
     _config, store, _handler = daemon
     _rule(store, "*", "allow")
@@ -339,6 +425,23 @@ def test_a_row_kept_as_typed_by_an_earlier_build_is_read_the_same_way(daemon, de
     assert _decides(store, "xn--strae-oqa.de") == decision
     assert _decides(store, "strasse.de") == decision
     assert _decides(store, "example.org") == "allow"
+
+
+@pytest.mark.parametrize(
+    "kept",
+    ["XN--STRAE-OQA.DE", "https://xn--strae-oqa.de/a/page", "xn--strae-oqa.de:443"],
+)
+def test_a_row_kept_as_typed_for_the_2008_name_denies_the_host_as_it_is_named(
+    daemon, kept
+):
+    """The host as the client named it is still asked about, beside its 2003 spelling."""
+
+    _config, store, _handler = daemon
+    _rule(store, "*", "allow")
+    _saved_before(store, kept, "deny")
+
+    assert _decides(store, "xn--strae-oqa.de") == "deny"
+    assert _decides(store, "strasse.de") == "allow"
 
 
 def test_a_rule_for_another_tool_is_matched_as_its_text_stands(daemon):

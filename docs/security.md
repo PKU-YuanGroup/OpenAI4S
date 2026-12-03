@@ -738,7 +738,15 @@ named it, and as the 2003 codec spells the name its `xn--` labels stand for
 one typed `strasse.de` covers `xn--strae-oqa.de` as well. An allow is asked
 as before and opens the one name it stores, so a client that follows 2008
 asks for the name it dials, and a rule typed in the 2008 ASCII form names
-that host alone.
+that host alone. The reading goes by no list of characters, so it covers
+the letters the two fold another way by their case as well: a capital sharp
+s, which is `ss` to the codec and a sharp s to a 2008 client, and the
+Cherokee letters, which the codec writes small and that client in capitals.
+It does not cover a character newer than Unicode 3.2 that a current client
+folds to other letters by compatibility, such as a modifier letter or a
+squared one: a deny typed `ᴬb.example` is stored as `xn--b-p8l.example`,
+that client dials `ab.example`, and nothing in that name says what was
+typed. Type such a name in plain letters.
 A URL typed for a rule is read without the full stop of the sentence it was
 pasted from, whatever stands in its authority (R9-REV-2). That stop went only
 from a text with no `*`, `?` or `[` in it, and a URL has a bracket around an
