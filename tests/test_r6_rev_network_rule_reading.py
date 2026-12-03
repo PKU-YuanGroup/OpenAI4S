@@ -408,12 +408,19 @@ def test_what_is_dropped_is_what_a_screen_shows_nothing_for():
     """From a table written out: ``unicodedata`` answers for its own Python."""
 
     # Format characters that print: the signs set before a number or a verse.
+    # Kept in the name, raw or in the label's ASCII form (R8-REV-3): the glob
+    # is the one for the name a request with the sign in it is asked about.
     for printed in (chr(0x0600), chr(0x06DD), chr(0x070F)):
-        assert printed in egress.rule_pattern("*.blocked" + printed + ".example")
+        stored = egress.rule_pattern("*.blocked" + printed + ".example")
+        assert stored != "*." + HOST
+        assert perm_match(egress.domain_of("a.blocked" + printed + ".example"), stored)
+        assert not perm_match("a." + HOST, stored)
         assert egress.rule_pattern(ADDRESS + printed) != ADDRESS
     # A letter that prints blank is a letter, and a name can hold it.
     filler = chr(0x3164)
-    assert filler in egress.rule_pattern("*.blocked" + filler + ".example")
+    stored = egress.rule_pattern("*.blocked" + filler + ".example")
+    assert stored != "*." + HOST
+    assert perm_match(egress.domain_of("a.blocked" + filler + ".example"), stored)
     assert egress.rule_pattern("blocked" + filler + ".example") != HOST
     # Code points an older Python's tables do not know: a tag character, and
     # one reserved among the invisible operators.

@@ -671,6 +671,20 @@ as an IPv6 address, with nothing but hex digits and colons before the last
 one, so a glob that asks for a colon after anything else -- one saved with its
 port by an earlier build -- matches none and is not a row. As a deny it is
 read both ways by the gate (R7-REV-3) and denies.
+An international label in a glob is stored in its ASCII form, as it is in a
+name (R8-REV-3). A request for `shop.bücher.example` is asked about as
+`shop.xn--bcher-kva.example`, and `*.bücher.example` was only put in lower
+case: as a deny it denied nothing, and as an allow it was a row of the list
+that opened nothing. Each label of a glob is now spelled by the codec that
+spells a request's host, where the codec makes a label of it. It makes none
+of a label with a wildcard or a character class in it (`bü*.example`): the
+ASCII form of part of a label is no part of the label's ASCII form, so such a
+label is kept as typed and matches no host a client dials. A glob with a dot
+inside a character class is kept whole. A rule saved earlier with the raw
+label keeps its text. Read both ways by the gate (R7-REV-3), as a deny it
+denies and as an allow it answers nothing; the list leaves it out where its
+two readings begin or end with different text, and still shows one with a
+wildcard at both ends (`*.bücher.*`).
 An IPv6
 address is one host, with or without its brackets (R3-NET-5): it was cut at its
 first `:`, so the Host tools read every address in `2001::/16` as the host

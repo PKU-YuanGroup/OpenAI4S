@@ -532,6 +532,18 @@ What changes with no route to show it:
   with its port keeps its text: as a deny it now denies, and as an allow
   it answers nothing and is left out of Settings -> Network until it is
   saved again.
+- A network rule typed as a glob with an international label is stored
+  with that label in its ASCII form. `*.bücher.example` was kept as typed,
+  and a request's host is asked about as `shop.xn--bcher-kva.example`: as
+  a deny the rule denied nothing, and as an allow it opened nothing (the
+  same in 0.2.0, 0.3.0 and 1.0.2, tried at the rule store). It is now
+  stored as `*.xn--bcher-kva.example`. A label with a wildcard or a
+  character class in it (`bü*.example`) has no ASCII form: it is kept as
+  typed, matches no host a client dials, and is still listed, so name
+  such a label in full. A rule saved earlier with the raw label keeps its
+  text: as a deny it now denies; as an allow it answers nothing until it
+  is saved again, and Settings -> Network leaves it out unless it has a
+  wildcard at both ends (`*.bücher.*`).
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

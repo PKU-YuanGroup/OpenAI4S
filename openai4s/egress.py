@@ -938,6 +938,13 @@ def rule_matches_nothing(pattern: str) -> bool:
     request's host has a colon only as an IPv6 address. That is how a glob
     saved with its port by an earlier build reads
     (``*.blocked.example:443``), and it was listed as a rule in effect.
+
+    R8-REV-3: a pattern read both ways that is a glob both ways matches
+    none where the two readings cannot both match a text
+    (:func:`_cannot_both_match`): a glob saved with a raw international
+    label, ``*.bücher.example``, is read as ``*.xn--bcher-kva.example`` now
+    and no text ends both ways. Where the two may both match
+    (``*.bücher.*``) the rule stays a row.
     """
 
     text = str(pattern or "")
@@ -950,6 +957,8 @@ def rule_matches_nothing(pattern: str) -> bool:
 
             if not perm_match(read, text):
                 return True
+        elif _cannot_both_match(read, text):
+            return True
     return _matches_nothing_as_written(text)
 
 
@@ -1061,6 +1070,9 @@ def rule_pattern(pattern: str) -> str:
     typed with one is stored as the name (:func:`_glob_before_its_port`).
     ``*.blocked.example:443`` and ``blocked.example:*`` were kept whole and
     asked for a colon after a name, which no request's host has.
+
+    R8-REV-3: an international label in a glob is stored in its ASCII form
+    where it holds no wildcard (:func:`_ascii_labels`), as it is in a name.
     """
 
     typed = str(pattern or "").strip()
@@ -1232,11 +1244,95 @@ def _glob_pattern(text: str) -> str:
     as a deny, denied nothing. After a wildcard it is kept: ``*.`` matches
     no host and ``*`` matches every one, and the rule stored is never wider
     than the one typed.
+
+    R8-REV-3: with each international label in its ASCII form
+    (:func:`_ascii_labels`), and the dot at the end judged on that text,
+    which is the text stored. Judged on the label as typed, ``*.é-.`` kept
+    its dot as ``*.xn----9fa.`` and lost it when it was stored again.
     """
 
-    glob = text.lower().translate(_IDEOGRAPHIC_STOPS)
+    glob = _ascii_labels(text.lower().translate(_IDEOGRAPHIC_STOPS))
     bare = glob.rstrip(".")
     return bare if bare[-1:].isalnum() else glob
+
+
+#: A label in its ASCII form: what the IDNA codec makes of a name's label,
+#: where that is something a host is written with. An underscore is not a
+#: letter, digit or hyphen, and names are written with one (``_dmarc``).
+_ASCII_LABEL = re.compile(r"[a-z0-9_-]+")
+
+
+def _ascii_labels(glob: str) -> str:
+    """``glob`` with each international label in its ASCII form (R8-REV-3).
+
+    A request for ``shop.bücher.example`` is asked about under the name a
+    client dials, ``shop.xn--bcher-kva.example`` (R1-NET-12), and a rule
+    that names a host is stored under that name. A glob was only put in
+    lower case: ``*.bücher.example`` kept the raw label, which no host a
+    client dials is spelled with. As a deny it denied nothing, and as an
+    allow it was a rule in effect that opened nothing.
+
+    A label is spelled by the codec that spells a request's host, where
+    the codec makes a label of it (:data:`_ASCII_LABEL`). An ASCII label it
+    gives back as it is. It makes none of a label with a wildcard or a
+    character class in it, which is kept: the ASCII form of part of a label
+    is no part of the label's ASCII form. Nor of one it reads a wildcard or
+    a dot into, from a compatibility form: what is stored is never wider
+    than what was typed.
+
+    The whole glob is kept where its labels cannot be told apart, with a
+    dot in a character class, and where it has a colon or a slash and so
+    matches no host: with a label respelled, ``ü.https://https://*`` began
+    with what reads as a URL's scheme, and stored again it was the host
+    ``https``.
+    """
+
+    if ":" in glob or "/" in glob:
+        return glob
+    if any(kind == "class" and "." in body for kind, body in _glob_tokens(glob)):
+        return glob
+    labels = []
+    for label in glob.split("."):
+        try:
+            spelled = label.encode("idna").decode("ascii")
+        except UnicodeError:
+            spelled = ""
+        labels.append(spelled if _ASCII_LABEL.fullmatch(spelled) else label)
+    return ".".join(labels)
+
+
+def _cannot_both_match(one: str, other: str) -> bool:
+    """Whether no host matches both globs, told by how each begins and ends.
+
+    What a glob matches begins with its literal text up to the first
+    wildcard or class and ends with its literal text after the last (all of
+    it, both ways, where it has neither). Two globs that begin with
+    different text, or end with different text, match no text in common.
+    Any other pair is not told apart here.
+
+    The matcher also takes a text that equals a pattern as written, and the
+    stem of ``<stem> *``. Neither is a way around this for a host: the
+    first differs from the reading above only in a text with a bracket in
+    it, which no host has, and a stem is a text its pattern's beginning
+    begins with.
+    """
+
+    def ends(pattern: str) -> tuple[str, str]:
+        tokens = _glob_tokens(pattern)
+        head = tail = 0
+        while head < len(tokens) and tokens[head][0] == "literal":
+            head += 1
+        while tail < len(tokens) and tokens[-1 - tail][0] == "literal":
+            tail += 1
+        return (
+            "".join(value for _kind, value in tokens[:head]),
+            "".join(value for _kind, value in tokens[len(tokens) - tail :]),
+        )
+
+    (head_a, tail_a), (head_b, tail_b) = ends(one), ends(other)
+    if not (head_a.startswith(head_b) or head_b.startswith(head_a)):
+        return True
+    return not (tail_a.endswith(tail_b) or tail_b.endswith(tail_a))
 
 
 #: What a request's host holds before its last colon, when it has a colon at
