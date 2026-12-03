@@ -449,6 +449,15 @@ What changes with no route to show it:
   carries a request, but only one whose authority is a plain name or a
   bracketed address with a port in digits; an international name, or a
   host with an escape in it, goes through the standard library.
+- An endpoint's readiness probe follows a redirect only within the origin
+  it was sent to: the same scheme, host and port. It used to follow any
+  redirect, so an endpoint that answered its live route with
+  `Location: http://127.0.0.1:<port>/...` made the probe report whether
+  that loopback port answers, which is the scan the probe's address check
+  exists to stop (0.3.0 and 1.0.2 answer that way). A live route that
+  redirects to another host, port or scheme now reads as not ready: point
+  `live` at the final URL. An endpoint whose URL is not `http://` or
+  `https://` is never ready, the daemon's own included.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

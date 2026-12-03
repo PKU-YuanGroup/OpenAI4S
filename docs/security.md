@@ -218,6 +218,15 @@ are followed by hand so that every hop is checked, and a hop used to be opened
 like a first URL: `Location: file:///...` returned a file of the daemon's
 machine as the page, under every egress mode.
 
+A managed endpoint's readiness probe is checked the same way before it is
+sent, and it stays on the origin it was sent to (R7-LEAD-4): a redirect is
+followed only to the same scheme, host and port, as urllib reads them, and
+the probe is sent to an `http(s)` URL or not at all. `urlopen` followed a
+redirect wherever it pointed, so an endpoint that answered its live route
+with `Location: http://127.0.0.1:<port>/` turned the probe's yes-or-no into
+whether that loopback port answers. The daemon's own endpoint, whose URL is
+exempt from the check, could send the probe the same way.
+
 The Windows launcher separately detects Clash-style Fake-IP DNS inside WSL and
 sets the narrower `OPENAI4S_ALLOW_FAKE_IP_DNS=1` process flag. This is not a
 private-network override: only a hostname already present in the egress catalog

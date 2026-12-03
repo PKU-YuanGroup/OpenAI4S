@@ -85,6 +85,33 @@ def _is_own_managed_endpoint(url: str, own_port: int | None) -> bool:
     return parts.port == int(own_port)
 
 
+def _probe_opener():
+    """The opener a readiness probe is sent with (R7-LEAD-4).
+
+    ``urlopen`` follows a redirect wherever it points, and only the URL that
+    was registered had been checked. An endpoint that answered its live route
+    with ``Location: http://127.0.0.1:<port>/`` turned the probe's boolean
+    into "does that loopback port answer", and so could the daemon's own
+    managed endpoint, whose URL is not checked at all. A redirect is followed
+    only to the origin the probe was sent to: the same scheme, host and port,
+    as urllib reads them. ``/health`` to ``/health/`` still works.
+    """
+    import urllib.request
+
+    from openai4s import tls_trust
+
+    class _SameOrigin(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+            # A location urllib refuses is a ``ValueError``: not ready.
+            target = urllib.request.Request(newurl)
+            asked = (req.type, (req.host or "").lower())
+            if (target.type, (target.host or "").lower()) != asked:
+                return None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return urllib.request.build_opener(_SameOrigin, tls_trust.https_handler())
+
+
 def probe_ready(
     url: str, live_route: str, timeout: float = 2.0, own_port: int | None = None
 ) -> bool:
@@ -112,13 +139,13 @@ def probe_ready(
     narrower than trusting whatever URL was registered.
     """
     import urllib.error
-    import urllib.parse
-    import urllib.request
-
-    from openai4s import tls_trust
 
     route = live_route or "/health"
     probe_url = url.rstrip("/") + "/" + route.lstrip("/")
+    if not probe_url.lower().startswith(("http://", "https://")):
+        # R7-LEAD-4: the daemon's own endpoint is not checked below, and the
+        # opener has a handler for other schemes (``ftp://`` was dialled).
+        return False
 
     if not _is_own_managed_endpoint(url, own_port):
         # Anything that is not this daemon's own loopback service goes through
@@ -134,9 +161,7 @@ def probe_ready(
         except Exception:  # noqa: BLE001 - a refusal is "not ready", not a raise
             return False
     try:
-        with urllib.request.urlopen(
-            probe_url, timeout=timeout, context=tls_trust.https_context()
-        ) as response:
+        with _probe_opener().open(probe_url, timeout=timeout) as response:
             return 200 <= getattr(response, "status", response.getcode()) < 300
     except (urllib.error.URLError, OSError, ValueError):
         return False

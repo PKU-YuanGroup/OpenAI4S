@@ -321,21 +321,13 @@ def test_share_tunnel_trusts_the_system_roots(system_root, monkeypatch):
     assert hostname == "relay.invalid"
 
 
-def test_managed_endpoint_probe_trusts_the_system_roots(system_root, monkeypatch):
+def test_managed_endpoint_probe_trusts_the_system_roots(system_root):
     from openai4s.host import endpoints
 
-    seen = {}
-
-    def urlopen(_url, **kwargs):
-        seen.update(kwargs)
-        raise urllib.error.URLError("stop before the network")
-
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-
-    ready = endpoints.probe_ready("http://127.0.0.1:18999", "/health", own_port=18999)
-
-    assert ready is False
-    assert _trusts_test_root(seen["context"])
+    # R7-LEAD-4: the probe has an opener of its own (it follows a redirect
+    # only within the origin it was sent to).
+    handler = _https_handler_of(endpoints._probe_opener())
+    assert _trusts_test_root(handler._context)
 
 
 # --------------------------------------------------------------------------
