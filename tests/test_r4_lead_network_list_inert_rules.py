@@ -37,7 +37,7 @@ def _allow(store, pattern: str, tool: str = TOOL, scope: str = "global") -> None
 
 
 @pytest.mark.parametrize("tool", [TOOL, "*"])
-@pytest.mark.parametrize("blank", ["   ", "\t", "　", "  "])
+@pytest.mark.parametrize("blank", ["   ", "\t", "\u3000", "\xa0 "])
 def test_a_rule_of_only_spaces_is_not_a_row(daemon, tool, blank):
     _config, store, handler = daemon
     _allow(store, blank, tool=tool)
