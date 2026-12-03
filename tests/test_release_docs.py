@@ -1123,6 +1123,21 @@ def test_the_next_section_names_the_skill_and_depth_changes_as_the_code_does():
     for stop in "。．｡":
         assert egress.rule_pattern(f"blocked.example{stop}") == "blocked.example"
         named(stop)
+    # The other forms an input method types, and the globs the list leaves
+    # out, each as the notes spell it (R5-REV-1, R5-REV-2, R5-REV-7).
+    assert egress.rule_pattern("*.example.org。") == "*.example.org"
+    assert egress.rule_pattern("[::1]。") == "::1"
+    assert egress.rule_pattern("blocked.example。。") == "blocked.example"
+    assert egress.rule_pattern("。blocked.example") == "blocked.example"
+    assert egress.rule_pattern("＊.example.org") == "*.example.org"
+    assert egress.rule_pattern("api-？.example.org") == "api-?.example.org"
+    assert egress.rule_pattern("https://blocked.example/x?y=1") == "blocked.example"
+    assert egress.rule_pattern("*.") == "*." and egress.rule_pattern("＊") == "*"
+    named("*.example.org。", "＊", "？")
+    for glob in ("data/*.csv", "*.Example.ORG"):
+        assert egress.rule_matches_nothing(glob)
+        named(glob)
+    assert not egress.rule_matches_nothing("*.example.org")
 
     # A Skill's files: the reader every surface shares, and the size limit.
     assert loader.document_text(ROOT / "docs")[1].startswith("cannot read SKILL.md")
@@ -1139,6 +1154,18 @@ def test_the_next_section_names_the_skill_and_depth_changes_as_the_code_does():
     printed = table([{"title": "A", "task_status": "completed", "output": {"k": 1}}])
     assert "output keys: 'k'" in printed
     named("output keys", "host.delegate", "output")
+    # Two outputs alike up to the cut: a line each, the second saying so (R5-REV-9).
+    wide = [{f"k{index:02d}": 1 for index in range(12)} for _ in range(2)]
+    wide[0]["first"], wide[1]["second"] = 1, 1
+    printed = table(
+        [
+            {"title": name, "task_status": "completed", "output": output}
+            for name, output in zip("AB", wide)
+        ]
+    )
+    assert printed.count("output keys") == 2
+    assert "differs from a line above in what was cut" in printed
+    assert "differ in what was cut" in english and "差别在被截掉的部分" in chinese
     package = ROOT / "openai4s"
     assert "<unserializable>" in _string_literals(package / "storage" / "metadata.py")
     assert "host_call_log" in (package / "store.py").read_text("utf-8")

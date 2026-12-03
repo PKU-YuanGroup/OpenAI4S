@@ -216,9 +216,12 @@ What an API client sees change:
   allow rule that no network request can match is not a row of `grants` in
   `GET /network/settings`: a pattern of only spaces, a path with no scheme
   such as `10.0.0.0/8`, a spelling saved before the upgrade that is not
-  the dialled form, or, in a rule written for every tool, a pattern that
-  names no host. The Permissions page of Settings still lists such a rule
-  and removes it. A rule stored with an empty pattern approves every
+  the dialled form, or, in a rule written for every tool, a file path. A
+  glob is left out where it is certain to match no host: one with a `/`,
+  a capital letter or an ideographic full stop in it, or with a dot at its
+  end, such as `data/*.csv` or `*.Example.ORG`; any other glob is listed.
+  The Permissions page of Settings still lists a rule that is left out
+  here, and removes it. A rule stored with an empty pattern approves every
   request, as `*` does, and is listed with the host `*`. A row whose host
   a switched-on category of the network lists answers never carries
   `closed_by_deny`: a deny rule does not close such a host, its category's
@@ -301,19 +304,27 @@ What changes with no route to show it:
   with an error the model reads as that call's result, and the turn goes
   on. A provider reply whose own structure nests that deep is refused as a
   provider error. Either used to end the turn with "internal error".
-- A host typed with an ideographic full stop (`。`, `．` or `｡`, which a
-  Chinese or Japanese input method types for a dot) in a network rule or
-  an approval is kept under the host it names. It was kept with a
-  trailing dot, a name no request carries, so a deny typed that way denied
-  nothing. A rule saved that way before the upgrade keeps its spelling and
-  still matches nothing; save it again.
+- A host typed the way a Chinese or Japanese input method types it is
+  kept under the host it names, in a network rule and in an approval. That
+  covers an ideographic full stop (`。`, `．` or `｡`) at the end of a name,
+  twice at its end or before it, at the end of a glob such as
+  `*.example.org。`, and after a bracketed IPv6 address; and a full-width
+  `＊` or `？` typed for the wildcard. A URL is stored as its host whatever
+  path or query follows it. Each of these used to be kept as a name no
+  request carries, so a deny typed that way denied nothing. What is stored
+  is never wider than what was typed: only an empty pattern or a star
+  alone is `*`, and a dot is dropped from the end of a glob only after a
+  letter or digit. A rule written for every tool is kept as typed, since
+  its pattern may be a file path or a command. A rule saved before the
+  upgrade keeps its spelling and still matches nothing; save it again.
 - One odd file in a Skill's directory costs that Skill alone. A `SKILL.md`
   or `kernel.py` that is a FIFO, a `SKILL.md` that is a directory or is
   not UTF-8 text: the Skill stays listed, with an empty recipe and the
-  reason, and `load_skill` answers with that reason. Such a file used to
-  stop every Skill listing, the Skill block of every prompt and the Skill
-  helpers of every kernel: a FIFO held them forever, the others emptied
-  them.
+  reason, and `load_skill` answers with that reason and no recipe, also
+  when the file turned unreadable after the Skill was listed. Such a file
+  used to stop every Skill listing, the Skill block of every prompt and
+  the Skill helpers of every kernel: a FIFO held them forever, the others
+  emptied them.
 - A `kernel.py` larger than 2,000,000 bytes is reported as broken for its
   Skill, as the kernel refuses to import one. Publishing a Skill, and
   importing one from GitHub, accept a `kernel.py` that starts with a UTF-8
@@ -333,7 +344,9 @@ What changes with no route to show it:
   prose steps; the turn used to lose its plan.
 - Printing the result of `host.delegate` adds `output keys` lines under
   the table: the keys of each sub-agent's `output`, one line for each
-  distinct set.
+  distinct set. Sub-agents share a line only when every key is the same;
+  a line that reads like one above it after its long parts were cut says
+  that the two differ in what was cut.
 - A call whose arguments or result nest too deep to encode still gets its
   `host_call_log` row: the argument preview reads `<unserializable>`, and
   a result that cannot be rendered has no digest. Such a call used to
