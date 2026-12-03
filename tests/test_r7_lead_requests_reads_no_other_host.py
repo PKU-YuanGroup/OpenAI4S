@@ -134,6 +134,90 @@ def test_a_url_clients_read_differently_goes_through_urllib(opted_out, url):
     assert egress.reads_as(url, dialled[0])
 
 
+def _redirecting(monkeypatch, handed, location):
+    """``requests`` answering its first call with a redirect to ``location``."""
+
+    class Redirect:
+        is_redirect = True
+        status_code = 302
+        headers = {"Location": location}
+
+        def close(self):
+            return None
+
+    class Final:
+        is_redirect = False
+        status_code = 200
+        headers = {"Content-Type": "text/plain"}
+
+        def __init__(self, url):
+            self.url = url
+            self.raw = io.BytesIO(b"from-requests")
+
+        def raise_for_status(self):
+            return None
+
+        def close(self):
+            return None
+
+    def request(_method, url, **kwargs):
+        handed.append((url, dict(kwargs.get("headers") or {})))
+        return Redirect() if len(handed) == 1 else Final(url)
+
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(request=request))
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://good.example\\.evil.example/y",
+        "//good.example\\.evil.example/y",
+        "http://inner.example%3A8443/y",
+        "http://inn%65r.example/y",
+        "http://[fe80::1%25eth0]:8080/y",
+        "http://inner.example~/y",
+        # A name in raw UTF-8, as an HTTP client hands the header back.
+        "http://fa" + SHARP_S.encode("utf-8").decode("latin-1") + ".example/y",
+    ],
+)
+def test_a_redirect_to_such_a_url_goes_through_urllib_too(
+    opted_out, monkeypatch, location
+):
+    """R8-REV-6: each hop is judged, not the URL the fetch began with.
+
+    The first URL is one every client reads alike and ``requests`` carries
+    it. With the first URL asked about again at the second hop, ``requests``
+    was handed the redirect's target as well, and no test failed.
+    """
+
+    handed, dialled = opted_out
+    first = "http://inner.example/x"
+    _redirecting(monkeypatch, handed, location)
+
+    with pytest.raises(urllib.error.URLError):
+        webtools._http_get(first, timeout=5)
+
+    assert [sent for sent, _headers in handed] == [first]
+    target = webtools._redirect_target(first, location)
+    assert dialled == [webtools._dialled_host(target)]
+    assert egress.reads_as(target, dialled[0])
+
+
+def test_a_redirect_to_a_plain_url_stays_with_requests(opted_out, monkeypatch):
+    handed, dialled = opted_out
+    first = "http://inner.example/x"
+    _redirecting(monkeypatch, handed, "http://other.example:8080/y?z=1")
+
+    body, final, _content_type = webtools._http_get(first, timeout=5)
+
+    assert body == b"from-requests"
+    assert [sent for sent, _headers in handed] == [
+        first,
+        "http://other.example:8080/y?z=1",
+    ]
+    assert final == "http://other.example:8080/y?z=1" and dialled == []
+
+
 def test_what_follows_the_authority_does_not_decide(opted_out):
     """A backslash or an escape in the path is no reason to change client."""
 
