@@ -129,6 +129,25 @@ def test_a_wide_output_is_cut_with_a_count_of_what_was_left_out():
     assert len(line) < 200
 
 
+def test_only_one_level_below_a_key_is_named():
+    output = {"outer": {"middle": {"inner": {"deepest": 1}}, "flat": 2}}
+    (line,) = _key_lines(table([_child("Nested", output)]))
+    assert line == "output keys: 'outer' {'middle', 'flat'}"
+
+
+def test_a_line_of_keys_has_a_longest_length():
+    inner = {
+        f"inner_key_number_{index:02d}_of_this_output": index for index in range(6)
+    }
+    output = {
+        f"outer_key_number_{index:02d}_of_this_output": dict(inner)
+        for index in range(12)
+    }
+    (line,) = _key_lines(table([_child("Long line", output)]))
+    assert len(line) == len("output keys: ") + 320
+    assert line.endswith("…")
+
+
 def test_many_shapes_and_many_names_are_cut_too():
     six = [_child(f"Child {index}", {f"only_{index}": index}) for index in range(6)]
     lines = _key_lines(table(six))
