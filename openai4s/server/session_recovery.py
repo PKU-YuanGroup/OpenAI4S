@@ -36,12 +36,14 @@ def interruption_reason(store: Any, root_frame_id: str) -> str | None:
     """
 
     try:
-        newest = store.list_messages(root_frame_id, limit=1, newest_first=True)
+        # R3-RUN-1: one row through an index, not a sort of the session's
+        # messages -- the session list asks this of every failed row.
+        newest = store.newest_message_head(root_frame_id)
     except Exception:  # noqa: BLE001 - a row is never refused over this mark
         return None
-    if not newest or newest[0].get("role") != "assistant":
+    if not newest or newest.get("role") != "assistant":
         return None
-    metadata = newest[0].get("metadata")
+    metadata = newest.get("metadata")
     if isinstance(metadata, str):
         try:
             metadata = json.loads(metadata)

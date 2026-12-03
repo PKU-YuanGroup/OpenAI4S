@@ -3465,6 +3465,9 @@ class Store:
     def message_count(self, root_frame_id: str) -> int:
         return self._frames.message_count(root_frame_id)
 
+    def newest_message_head(self, root_frame_id: str) -> dict | None:
+        return self._frames.newest_message_head(root_frame_id)
+
     def has_message_history(self) -> bool:
         return self._frames.has_message_history()
 
