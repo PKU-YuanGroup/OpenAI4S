@@ -528,7 +528,7 @@ class Skill:
             # before they are parsed (R3-CMP-8): a source too deep to compile
             # is refused there on every interpreter, where `ast.parse` has no
             # depth limit on Python 3.10 and takes the process down on one.
-            payload = path.read_bytes()
+            payload = _sidecar_source(path)
             compile(payload, str(path), "exec")
             tree = ast.parse(payload)
         except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
@@ -553,13 +553,14 @@ class Skill:
         encoding raised here instead of being reported -- and this runs for
         every Skill when a kernel's bootstrap is built, so one such file
         stopped every session's kernel. A source too deep to compile is
-        reported the same way.
+        reported the same way, and so is one larger than the kernel imports
+        (R4-GATE-3), without being read past that size or compiled.
         """
         if not self.has_kernel:
             return {"ok": True, "error": None}
         path = self.root / "kernel.py"
         try:
-            compile(path.read_bytes(), str(path), "exec")
+            compile(_sidecar_source(path), str(path), "exec")
             return {"ok": True, "error": None}
         except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
             return {"ok": False, "error": f"{e.__class__.__name__}: {e}"}
@@ -593,6 +594,30 @@ class Skill:
                 "loaded": False,
             },
         }
+
+
+#: The largest sidecar the kernel's tracked loader imports: the generated
+#: ``exec_module`` below refuses a larger one before compiling it.
+_SIDECAR_MAX_BYTES = 2_000_000
+
+
+def _sidecar_source(path: Path) -> bytes:
+    """A sidecar's bytes, refused past what the kernel imports (R4-GATE-3).
+
+    Read no further than one byte past the limit: the gate runs for every
+    Skill at each kernel bootstrap and on every search hit, and compiling a
+    50 MB ``kernel.py`` took the daemon 50 s and 4 GB for an answer ("ok")
+    the kernel then contradicted.
+    """
+
+    with path.open("rb") as handle:
+        payload = handle.read(_SIDECAR_MAX_BYTES + 1)
+    if len(payload) > _SIDECAR_MAX_BYTES:
+        raise ValueError(
+            f"kernel.py is larger than {_SIDECAR_MAX_BYTES:,} bytes, "
+            "the most the kernel imports"
+        )
+    return payload
 
 
 #: R2-4: how many helpers one sidecar lists, and how long one line may be.
@@ -888,7 +913,7 @@ def _bootstrap_runtime_code(
         "        source = get_data(source_path)\n"
         "        if not _isinstance(source, _bytes):\n"
         "            raise _ImportError('Skill sidecar loader returned non-bytes')\n"
-        "        if _len(source) > 2_000_000:\n"
+        f"        if _len(source) > {_SIDECAR_MAX_BYTES:_}:\n"
         "            raise _ImportError('Skill sidecar exceeds 2MB capture limit')\n"
         "        captured = _sum(\n"
         "            _len(item.get('source_b64'))\n"
