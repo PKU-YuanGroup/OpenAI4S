@@ -34,7 +34,7 @@ from openai4s.agent.ledger import redact_tool_call
 from openai4s.agent.loop import Agent
 from openai4s.config import LLMConfig, get_config
 from openai4s.llm import transport
-from openai4s.llm.models import LLMError
+from openai4s.llm.models import LLMError, TransportError
 from openai4s.llm.tooling import (
     MAX_JSON_NESTING,
     _parse_tool_arguments,
@@ -50,6 +50,9 @@ DECODABLE_BY_NO_ONE = 1_000_000
 # The deepest event that fits one line of a stream. Python 3.14 may still
 # decode it; every earlier interpreter refuses.
 DEEPEST_STREAM_EVENT = 400_000
+# Decoded from Python 3.12 on, refused by the decoder before; no walker follows it.
+DECODABLE_BY_SOME = 5_000
+TOO_DEEP_REPLY = f"LLM response nests deeper than {MAX_JSON_NESTING} levels"
 
 _LOOKUP = ToolSpec(
     "lookup",
@@ -106,9 +109,16 @@ def test_a_tool_result_too_deep_to_decode_is_passed_on_as_text():
     assert _tool_result_object(walkable) == {"output": walkable}
 
 
-@pytest.mark.parametrize("levels", [WALKABLE_BY_NO_ONE, DECODABLE_BY_NO_ONE])
+@pytest.mark.parametrize(
+    "levels", [WALKABLE_BY_NO_ONE, DECODABLE_BY_SOME, DECODABLE_BY_NO_ONE]
+)
 def test_the_ledger_redacts_such_a_call_as_text(levels):
-    """The ledger decodes the raw arguments again, to redact secrets in them."""
+    """The ledger decodes the raw arguments again, to redact secrets in them.
+
+    Its own walk follows 600 levels from Python 3.12 on (a comprehension no
+    longer costs a frame) and not before, so the middle depth is the one that
+    holds the depth check there.
+    """
     raw = _nested(levels, core='{"api_key":"sk-not-a-real-key"}')
     _raw, arguments, parse_error = _parse_tool_arguments(raw)
     call = NativeToolCall(
@@ -264,8 +274,7 @@ def test_a_reply_nested_too_deep_is_a_named_provider_error(monkeypatch, levels):
     )
     with pytest.raises(LLMError) as refused:
         transport.post_json("https://model.invalid/v1/x", {}, {}, 5, max_attempts=1)
-    assert not isinstance(refused.value, RecursionError)
-    assert "nest" in str(refused.value) or "invalid JSON" in str(refused.value)
+    assert str(refused.value) == TOO_DEEP_REPLY
 
 
 @pytest.mark.parametrize("levels", [WALKABLE_BY_NO_ONE, DEEPEST_STREAM_EVENT])
@@ -277,11 +286,15 @@ def test_a_stream_event_nested_too_deep_is_a_named_provider_error(monkeypatch, l
         lambda *_a, **_k: _Stream(stream),
     )
     seen: list[dict] = []
-    with pytest.raises(LLMError):
+    with pytest.raises(LLMError) as refused:
         transport.post_sse(
             "https://model.invalid/v1/x", {}, {}, 5, seen.append, max_attempts=1
         )
     assert seen == []  # the handler never saw a structure it could not walk
+    # What the model sent, by name. Not a read failure: that one offers the
+    # user a continuation, which would only ask for the same reply again.
+    assert str(refused.value) == TOO_DEEP_REPLY
+    assert not isinstance(refused.value, TransportError)
 
 
 # -- the turn -----------------------------------------------------------------
