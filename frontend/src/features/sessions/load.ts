@@ -483,7 +483,7 @@ export function sessionRow(f: SessionLike): HTMLElement {
   } else {
     // SCI-17 / SYNC-28: a stopped or failed last turn says so on the row,
     // apart from the kernel dot (which is about the kernel, not the turn).
-    const outcome = lastTurnOutcome(f.status);
+    const outcome = lastTurnOutcome(f.status, f.status_reason);
     if (outcome) {
       const b = el("span", "s-badge outcome " + outcome.kind);
       b.appendChild(iconEl(outcome.icon, 11));

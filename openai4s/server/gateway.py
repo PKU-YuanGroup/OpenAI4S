@@ -335,7 +335,11 @@ from openai4s.server.session_package import (
     SessionPackageError,
     session_import_quarantine_key,
 )
-from openai4s.server.session_recovery import PROCESS_INSTANCE_ID, SessionRecoveryService
+from openai4s.server.session_recovery import (
+    PROCESS_INSTANCE_ID,
+    SessionRecoveryService,
+    interruption_reason,
+)
 from openai4s.server.session_runtime import SessionRuntime
 from openai4s.server.share_projection import ShareProjectionBuilder
 from openai4s.server.share_router import ShareRouter
@@ -23936,6 +23940,12 @@ def _frame_json(f: dict | None, store: Store) -> dict:
     # column the list leaves out would read as "unpinned" for a pinned session.
     out["model_profile_id"] = f.get("model_profile_id") or None
     out["model_profile_revision"] = f.get("model_profile_revision") or None
+    if out["status"] == "failed":
+        # R2-21: a turn the daemon's restart ended is `failed` too; the row
+        # says which, so a list can word "interrupted" apart from an error.
+        reason = interruption_reason(store, fid)
+        if reason:
+            out["status_reason"] = reason
     return out
 
 

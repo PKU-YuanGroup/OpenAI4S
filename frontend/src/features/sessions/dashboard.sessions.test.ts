@@ -311,6 +311,25 @@ describe("one place per session on the home page", () => {
     expect(labels(2)).not.toContain(dashCopy("dash.status.cancelled"));
   });
 
+  it("says a turn the app's restart ended was interrupted, not that it failed (R2-21)", () => {
+    attentionCards.value = [];
+    renderDashRecent([
+      { id: "f-cut", name: "Cut fit", status: "failed", status_reason: "daemon_restart", message_count: 2, updated_at: "2026-11-18T07:00:00Z" },
+      { id: "f-bad", name: "Broken fit", status: "failed", message_count: 2, updated_at: "2026-11-18T06:00:00Z" },
+    ]);
+    type Node = { cls: string; title?: string; textContent: string; children?: Node[] };
+    const rows = dom["#dash-sessions"]!.children as unknown as Array<{ children: Node[] }>;
+    const text = (node: Node): string => node.textContent + (node.children || []).map(text).join("");
+    const tag = (index: number) => rows[index]!.children.find((node) => node.cls.startsWith("d-status"))!;
+    expect(tag(0).cls).toBe("d-status interrupted");
+    expect(text(tag(0))).toBe(dashCopy("dash.status.interrupted"));
+    expect(tag(0).title).toBe(dashCopy("dash.status.interrupted.tip"));
+    expect(rows[0]!.children[0]!.cls).toBe("d-dot");
+    // A turn that really failed is as it was.
+    expect(tag(1).cls).toBe("d-status failed");
+    expect(rows[1]!.children[0]!.cls).toBe("d-dot failed");
+  });
+
   it("does not repeat the session's name under a Running card's title", () => {
     const project = { project_id: "p1", name: "qPCR project" };
     expect(runCardSubtitle({ name: "ΔΔCt analysis", task_summary: "ΔΔCt analysis of the plate" }, project)).toBe(

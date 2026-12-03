@@ -175,7 +175,10 @@ What an API client sees change:
   stored `cancelled` with `reason: "turn_stopped"`; it was stored as
   `agent_decides`. A step that a restart cut short is stored `cancelled`
   with `reason: "daemon_restart"`, and a session that a killed daemon left
-  `processing` reads `failed` after the restart. The `question_request`
+  `processing` reads `failed` after the restart. Its row (`GET /frames`,
+  `GET /frames/{fid}`) then carries `status_reason: "daemon_restart"` until
+  its next turn, so a list can say "interrupted" rather than "failed"; a
+  turn that really failed carries no such field. The `question_request`
   event and the question card of `GET /attention` carry `asked_by_app` when
   the app itself is asking.
 - Stored step outputs carry `note` where a reader should know something

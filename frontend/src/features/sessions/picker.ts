@@ -71,7 +71,7 @@ export function sessionStateLabel(f: SessionLike): string {
   if (f.awaiting_approval) return approvalCopy("badge");
   if (f.awaiting_answer) return approvalCopy("question.badge");
   if (f.running) return t("dash.badge.running");
-  const outcome = lastTurnOutcome(f.status);
+  const outcome = lastTurnOutcome(f.status, f.status_reason);
   if (outcome) return outcome.label;
   if (f.status === "done") return dashCopy("dash.status.done");
   return "";

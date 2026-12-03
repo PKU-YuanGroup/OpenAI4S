@@ -1364,7 +1364,9 @@ timestamps are ISO-8601 strings (or null).
   conversation_type:"agent", message_count, input_tokens, output_tokens,
   created_at, updated_at}`, plus `model_profile_id` / `model_profile_revision`
   (the session's pin, or null) — on list rows as on single-frame answers;
-  both queries select it. List rows additionally get
+  both queries select it. A `failed` frame whose last turn the daemon's
+  restart ended (not an error) also carries `status_reason:
+  "daemon_restart"`, until its next turn. List rows additionally get
   `running` and `kernel_alive`.
 - **Project** (`_project_json`): `{project_id, id, name, description, context,
   conversation_count, last_active_at, created_at, updated_at, is_example}`

@@ -7,6 +7,7 @@ auditable; no code here deserializes objects or claims that memory survived.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import sys
@@ -19,6 +20,38 @@ from openai4s.process_instance import PROCESS_INSTANCE_ID
 
 #: R1-RUN-8: what a turn the daemon died under says, and each step of it that
 #: was still running. Nothing resumes either: the process that ran them is gone.
+#: The reason a turn, a step or a card the daemon's restart ended carries.
+RESTART_REASON = "daemon_restart"
+
+
+def interruption_reason(store: Any, root_frame_id: str) -> str | None:
+    """Why a failed session's last turn ended, when it was not a failure (R2-21).
+
+    A turn the daemon died under ends ``failed``, as a crashed turn does
+    (R1-RUN-8), so a session list showed the red "Failed" of a real error for
+    a session that was only interrupted. Its closing line carries
+    ``metadata.interrupted``; while that line is the session's newest message
+    the row says ``daemon_restart``. A later turn adds its own messages, so
+    the mark does not outlive the turn it describes.
+    """
+
+    try:
+        newest = store.list_messages(root_frame_id, limit=1, newest_first=True)
+    except Exception:  # noqa: BLE001 - a row is never refused over this mark
+        return None
+    if not newest or newest[0].get("role") != "assistant":
+        return None
+    metadata = newest[0].get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return None
+    mark = metadata.get("interrupted") if isinstance(metadata, dict) else None
+    reason = mark.get("reason") if isinstance(mark, dict) else None
+    return reason if reason == RESTART_REASON else None
+
+
 RESTART_TURN_TEXT = {
     "en": "The app restarted while this turn was running, so it did not finish.",
     "zh": "本轮运行期间应用重启了，所以本轮没有完成。",
@@ -451,6 +484,8 @@ class SessionRecoveryService:
                             role="assistant",
                             content=RESTART_TURN_TEXT[lang],
                             frame_id=frame_id,
+                            # R2-21: what the session's row is told apart by.
+                            metadata={"interrupted": {"reason": RESTART_REASON}},
                         )
                         self.store.update_frame(frame_id, status="failed")
                 if len(frames) < 200:

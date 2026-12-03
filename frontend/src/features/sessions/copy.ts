@@ -174,6 +174,8 @@ export const dashCopy = copyLookup({
     "dash.status.cancelled": "Stopped",
     "dash.status.blocked_by_guardian": "Blocked",
     "dash.status.failed.tip": "The last turn failed",
+    "dash.status.interrupted": "Interrupted",
+    "dash.status.interrupted.tip": "The app restarted while the last turn was running, so it did not finish. Nothing failed: send the request again to continue.",
     "dash.status.cancelled.tip": "The last turn was stopped before it finished",
     "dash.status.blocked_by_guardian.tip": "The last turn was blocked by a safety check",
     "dash.example.project": "Example project",
@@ -202,6 +204,8 @@ export const dashCopy = copyLookup({
     "dash.status.cancelled": "已停止",
     "dash.status.blocked_by_guardian": "已拦截",
     "dash.status.failed.tip": "上一轮失败了",
+    "dash.status.interrupted": "已中断",
+    "dash.status.interrupted.tip": "上一轮运行期间应用重启了，所以没有完成。这不是出错：重新发送请求即可继续。",
     "dash.status.cancelled.tip": "上一轮在完成前被停止",
     "dash.status.blocked_by_guardian.tip": "上一轮被安全检查拦截",
     "dash.example.project": "示例项目",
@@ -440,9 +444,20 @@ export const branchDeleteCopy = copyLookup({
  */
 export function lastTurnOutcome(
   status: string | null | undefined,
-): { kind: "failed" | "cancelled" | "blocked_by_guardian"; label: string; tip: string; icon: string } | null {
+  reason?: string | null,
+): { kind: "failed" | "cancelled" | "blocked_by_guardian" | "interrupted"; label: string; tip: string; icon: string } | null {
   const icons = { failed: "alert-triangle", cancelled: "stop-square", blocked_by_guardian: "lock" } as const;
   if (status !== "failed" && status !== "cancelled" && status !== "blocked_by_guardian") return null;
+  // R2-21: a turn the app's restart ended is stored `failed`, as a crashed
+  // turn is; the row's `status_reason` tells them apart, and the row says
+  // "Interrupted" rather than the red "Failed" of a real error.
+  if (status === "failed" && reason === "daemon_restart")
+    return {
+      kind: "interrupted",
+      label: dashCopy("dash.status.interrupted"),
+      tip: dashCopy("dash.status.interrupted.tip"),
+      icon: icons.cancelled,
+    };
   return {
     kind: status,
     label: dashCopy("dash.status." + status),

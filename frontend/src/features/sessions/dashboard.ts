@@ -685,7 +685,11 @@ export function renderDashRecent(frames: SessionLike[]): void {
     // Nothing here runs (that is Running's), whatever this older snapshot's
     // row says. A finished session and one whose last turn failed looked the
     // same here.
-    const ended = f.status === "failed" || f.status === "done" ? f.status : "";
+    // R2-21: a turn the app's restart ended is stored `failed` but is no
+    // failure; its tag says "Interrupted", and the dot does not say "Failed".
+    const outcome = lastTurnOutcome(f.status, f.status_reason);
+    const cut = outcome?.kind === "interrupted";
+    const ended = !cut && (f.status === "failed" || f.status === "done") ? f.status : "";
     const dot = el("div", ended ? "d-dot " + ended : "d-dot");
     if (ended) dot.title = dashCopy("dash.status." + ended);
     row.appendChild(dot);
@@ -697,7 +701,6 @@ export function renderDashRecent(frames: SessionLike[]): void {
     if (pj) main.appendChild(el("div", "d-sub", displayProjectName(pj)));
     row.appendChild(main);
     // SYNC-28: failed, stopped and blocked each say so, with an icon.
-    const outcome = lastTurnOutcome(f.status);
     if (outcome) {
       const tag = el("span", "d-status " + outcome.kind);
       tag.appendChild(iconEl(outcome.icon, 11));

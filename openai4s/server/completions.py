@@ -996,9 +996,10 @@ def unfinished_turns_since(messages: Iterable[dict]) -> int | None:
 
     ``messages`` are a session's stored rows from before the current turn's
     user message. A turn is a user row and the assistant rows after it; it did
-    not finish when one of them carries ``failure`` or ``cancelled`` metadata,
-    or when nothing answered it at all. The answer is the ``created_at`` of the
-    first user row of the trailing unfinished turns.
+    not finish when one of them carries ``failure``, ``cancelled`` or
+    ``interrupted`` metadata (R2-21: the closing line of a turn the daemon's
+    restart ended), or when nothing answered it at all. The answer is the
+    ``created_at`` of the first user row of the trailing unfinished turns.
 
     M-59: a task cut into three turns by two failures ended with a summary
     whose artifact list held only the third turn's files; the survival curve
@@ -1024,7 +1025,9 @@ def unfinished_turns_since(messages: Iterable[dict]) -> int | None:
             except ValueError:
                 metadata = None
         if isinstance(metadata, dict) and (
-            metadata.get("failure") or metadata.get("cancelled")
+            metadata.get("failure")
+            or metadata.get("cancelled")
+            or metadata.get("interrupted")
         ):
             turns[-1][2] = True
     since: int | None = None
