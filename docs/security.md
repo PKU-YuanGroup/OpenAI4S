@@ -699,6 +699,14 @@ label keeps its text. Read both ways by the gate (R7-REV-3), as a deny it
 denies and as an allow it answers nothing; the list leaves it out where its
 two readings begin or end with different text, and still shows one with a
 wildcard at both ends (`*.bücher.*`).
+A URL typed for a rule is read without the full stop of the sentence it was
+pasted from, whatever stands in its authority (R9-REV-2). That stop went only
+from a text with no `*`, `?` or `[` in it, and a URL has a bracket around an
+IPv6 host: `https://[2606:4700:4700::1111]:443.` named no host (`443.` is no
+port) and was kept as a glob. As a deny it denied nothing, and as an allow it
+was stored a second time as the address. So was a URL with a `*` before an
+`@`. A stop inside the authority (`:443./x`) is no sentence's: that text is
+still kept and matches nothing.
 An IPv6
 address is one host, with or without its brackets (R3-NET-5): it was cut at its
 first `:`, so the Host tools read every address in `2001::/16` as the host

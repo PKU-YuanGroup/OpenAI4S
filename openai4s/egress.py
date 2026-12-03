@@ -1073,6 +1073,12 @@ def rule_pattern(pattern: str) -> str:
 
     R8-REV-3: an international label in a glob is stored in its ASCII form
     where it holds no wildcard (:func:`_ascii_labels`), as it is in a name.
+
+    R9-REV-2: a URL is read without the stop of the sentence it was pasted
+    from, whatever its authority holds. With an IPv6 host in its brackets,
+    or a wildcard before an ``@``, the text was taken for a glob before
+    that stop was looked for: ``https://[::1]:443.`` was kept, as a deny
+    denied nothing, and as an allow was stored a second time as the address.
     """
 
     typed = str(pattern or "").strip()
@@ -1102,7 +1108,14 @@ def rule_pattern(pattern: str) -> str:
         # R5-REV-2: a URL names its host whatever its path or query holds;
         # "?" and "[" there made it a glob, kept whole, that matched nothing.
         # R7-LEAD-8: with a stop in its scheme too, where a dot may stand.
-        host = _named_host(text.translate(_IDEOGRAPHIC_STOPS))
+        url = text.translate(_IDEOGRAPHIC_STOPS)
+        # R9-REV-2: and without the stop of the sentence it was pasted
+        # from. That stop went only from a text with no wildcard or bracket
+        # (the last line below), and a URL has one in its authority around
+        # an IPv6 host or before an ``@``. ``https://[::1]:443.`` named no
+        # host -- ``443.`` is no port -- and went on as a glob: typed as a
+        # deny it denied nothing.
+        host = _named_host(url) or _named_host(url.strip("."))
         if host:
             return host
     if not rule_names_host(text):

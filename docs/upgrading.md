@@ -560,6 +560,14 @@ What changes with no route to show it:
   text: as a deny it now denies; as an allow it answers nothing until it
   is saved again, and Settings -> Network leaves it out unless it has a
   wildcard at both ends (`*.bücher.*`).
+- A URL typed for a network rule with a full stop after it is stored as
+  its host: the stop of the sentence it was pasted from is dropped. That
+  holds for an IPv6 host in its brackets
+  (`https://[2606:4700:4700::1111]:443.`) and for a URL with a `*` before
+  an `@` (`https://*@example.org:443.`) as it does for
+  `https://example.org:443.`. A deny saved with such a text before the
+  upgrade keeps its spelling and now denies that host; an allow saved
+  that way answers nothing until it is saved again.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with
