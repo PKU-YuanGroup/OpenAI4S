@@ -21,11 +21,10 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from openai4s.skills_loader.loader import document_text
+from openai4s.skills_loader.loader import _parse_frontmatter, document_text
 
 INTENT_SETTING = "use_intent"
 CONFIRMED_SETTING = "licensing_confirmed_skills"
@@ -71,16 +70,22 @@ def set_confirmed(store: Any, name: Any, confirmed: Any) -> list[str]:
 
 
 def _frontmatter(text: str) -> dict[str, str]:
-    """The flat ``key: value`` lines of a SKILL.md frontmatter block."""
-    match = re.match(r"\A---\s*\n(.*?)\n---\s*(\n|\Z)", text, re.S)
-    if not match:
-        return {}
-    out: dict[str, str] = {}
-    for line in match.group(1).splitlines():
-        found = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
-        if found:
-            out[found.group(1)] = found.group(2).strip().strip("'\"")
-    return out
+    """The top-level keys of a SKILL.md frontmatter block, as the loader reads them.
+
+    R6-REV-1: this was a second reader, stricter than the loader's. A value
+    followed by a comment, a key in another case or with a space before its
+    colon, a block scalar, a comment on a fence line: the loader read each
+    as ``commercial_use: restricted`` and this read nothing, so the Skill
+    loaded under a commercial use intent with no notice. One parser now.
+
+    A byte-order mark before the opening fence is skipped here, which the
+    loader does not do: an editor that writes one does not change what the
+    document declares. A value is taken without the quotes around it.
+    """
+    meta, _body = _parse_frontmatter(text.lstrip("\ufeff"))
+    return {
+        str(key): str(value).strip().strip("'\"").strip() for key, value in meta.items()
+    }
 
 
 def skill_restriction(
