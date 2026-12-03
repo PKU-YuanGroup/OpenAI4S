@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -62,11 +63,13 @@ SKILL_FAILURE_STATUS: dict[str, int] = {
     "skill_version_storage_unavailable": 503,
     "skill_write_failed": 500,
     # R5-LEAD-1: the Skill is there and its SKILL.md cannot be read (not a
-    # regular file, not to be opened, not UTF-8). 409, not 500: the file on
-    # disk is in a state that refuses the request, and the message says
-    # which. A request that answers this wrote nothing over it; deleting the
-    # Skill still works. R5-REV-6: an import of a whole document does not
-    # read the one on disk, and does not answer this.
+    # regular file, not to be opened, not UTF-8; R6-REV-5: in a directory
+    # that cannot be entered). 409, not 500: the file on disk is in a state
+    # that refuses the request, and the message says which. A request that
+    # answers this wrote nothing over it; deleting the Skill still works
+    # where its directory can be removed, and answers `skill_write_failed`
+    # where it cannot. R5-REV-6: an import of a whole document does not read
+    # the one on disk, and does not answer this.
     "skill_document_unreadable": 409,
     # Closed-set capability on the import path. 400: the document is
     # well-formed enough to parse, but the declared mode is not in
@@ -85,6 +88,22 @@ def _fail(code: str, message: str) -> dict:
     derived from the status.
     """
     return {"error": message, "code": code}
+
+
+def _why_still_there(root: Path) -> str:
+    """Why a Skill directory that was to be removed is still there, or ``""``.
+
+    R6-REV-5: ``rmtree(ignore_errors=True)`` removes what it can and says
+    nothing of the rest, so a delete answered ``ok`` with every file of the
+    Skill in place. What is left is tried once more, for its reason.
+    """
+    if not os.path.lexists(root):
+        return ""
+    try:
+        shutil.rmtree(root)
+    except OSError as error:
+        return error.strerror or str(error)
+    return "it is still there" if os.path.lexists(root) else ""
 
 
 class SkillCustomizationService:
@@ -278,8 +297,28 @@ class SkillCustomizationService:
             return _fail("skill_name_unsafe", "unsafe user skill path")
         root = Path(root_text)
         document = root / "SKILL.md"
-        if document.is_symlink():
+        # R6-REV-5: asked once, and "cannot be told" is not "no". For a
+        # directory that cannot be entered, `is_symlink()` and `exists()`
+        # raised up to Python 3.13 and answer False from 3.14, where "no
+        # document" then read as "a new Skill": the save answered 200 and
+        # swapped the whole directory for one holding the new SKILL.md alone.
+        try:
+            on_disk: os.stat_result | None = os.lstat(document)
+        except (FileNotFoundError, NotADirectoryError):
+            on_disk = None
+        except OSError as error:
+            why = error.strerror or str(error)
+            if seed is not None:
+                # An import of a whole document reads no document (R5-REV-6).
+                # It keeps the Skill's other files, and they cannot be read.
+                return _fail(
+                    "skill_write_failed",
+                    f"cannot read the Skill directory {root.name!r}: {why}",
+                )
+            return _fail("skill_document_unreadable", f"cannot read SKILL.md: {why}")
+        if on_disk is not None and stat.S_ISLNK(on_disk.st_mode):
             return _fail("skill_name_unsafe", "unsafe user skill path")
+        document_exists = on_disk is not None
         description = " ".join((description or "").split())
         document_name = existing_skill.name if existing_skill is not None else name
         origin = (
@@ -313,7 +352,7 @@ class SkillCustomizationService:
             # the rewrite keeps the frontmatter this form does not own, and
             # from an unread document it would keep none of it.
             previous, unreadable = (
-                document_text(document) if document.exists() else ("", "")
+                document_text(document) if document_exists else ("", "")
             )
             if unreadable:
                 return _fail("skill_document_unreadable", unreadable)
@@ -331,7 +370,7 @@ class SkillCustomizationService:
                 return _fail("skill_capability_invalid", str(error))
         if self.versions is not None:
             try:
-                files = self.versions.read_package(root) if document.exists() else {}
+                files = self.versions.read_package(root) if document_exists else {}
                 files["SKILL.md"] = content.encode("utf-8")
                 self.versions.install(
                     document_name,
@@ -446,7 +485,14 @@ class SkillCustomizationService:
                             shutil.rmtree(root, ignore_errors=True)
                     else:
                         shutil.rmtree(root, ignore_errors=True)
+                    still_there = _why_still_there(root)
                     self.loader.discover()
+                    if still_there:
+                        return _fail(
+                            "skill_write_failed",
+                            f"could not delete the Skill directory {root.name!r}: "
+                            f"{still_there}",
+                        )
                     return {"ok": True}
                 return _fail(
                     "skill_read_only", "only user-authored skills can be deleted"

@@ -16,7 +16,7 @@ from openai4s import execution_principal
 from openai4s.config import Config
 from openai4s.host import resource_allowlist
 from openai4s.skills_loader import SkillLoader, SkillVersionService
-from openai4s.skills_loader.loader import document_text
+from openai4s.skills_loader.loader import document_text, entry_exists
 
 
 class SkillService:
@@ -487,7 +487,19 @@ class SkillService:
                 raise ValueError(f"unsafe skill name: {name!r}")
 
         target = self._safe_path(root, relative)
-        files = self.versions.read_package(root) if (root / "SKILL.md").exists() else {}
+        # R6-REV-5: "cannot be told" is not "no". For a directory that cannot
+        # be entered `exists()` answers False from Python 3.14 (it raised
+        # before), "no document" read as "a new Skill", and the edit swapped
+        # the whole directory for one holding what this call wrote.
+        document_present = entry_exists(root / "SKILL.md")
+        if document_present is None:
+            _text, reason = document_text(root / "SKILL.md")
+            raise PermissionError(
+                f"cannot edit skill {name!r}: {reason or 'cannot read SKILL.md'}. "
+                "The files it holds could not be read to be kept, so nothing "
+                "was written."
+            )
+        files = self.versions.read_package(root) if document_present else {}
         if "SKILL.md" not in files and relative != "SKILL.md":
             files["SKILL.md"] = (
                 f"---\nname: {name}\ndescription: (draft)\norigin: draft\n---\n"

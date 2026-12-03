@@ -229,13 +229,19 @@ What an API client sees change:
 - `GET /skills/{name}` and `PUT|PATCH /skills/{name}` answer 409
   `skill_document_unreadable`, with the reason, for a Skill whose
   `SKILL.md` cannot be read: it is not a regular file, the daemon may not
-  open it, or it is not UTF-8 text. So do `POST /skills` and
+  open it or may not enter the Skill's directory, or it is not UTF-8 text.
+  So do `POST /skills` and
   `POST /skills/import` given `{name, description, body}` when they name
   such a Skill. Each of these rewrites the document it read, and writes
   nothing over one it could not read. `POST /skills/import` given a whole
   document in `content` reads nothing from disk: it replaces a `SKILL.md`
   that is not UTF-8, and answers `skill_write_failed` where the entry is
-  not a file. `DELETE /skills/{name}` still removes the Skill.
+  not a file or the directory may not be entered. `DELETE /skills/{name}`
+  still removes the Skill; where its directory cannot be removed it answers
+  `skill_write_failed`, where it used to answer `ok`. On Python 3.14 a save
+  over a directory the daemon may not enter used to answer 200 and replace
+  the directory with one holding the new `SKILL.md` alone; `host.skills.edit`
+  did the same from a Cell, and is refused now.
 
 What changes with no route to show it:
 
