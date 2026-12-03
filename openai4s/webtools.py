@@ -226,16 +226,38 @@ def _guard_url(url: str) -> tuple[str, ...] | None:
     _require_http(url)
     if os.environ.get("OPENAI4S_ALLOW_PRIVATE_FETCH", "") in ("1", "true", "yes"):
         return None  # explicit opt-in (e.g. fetching a local model endpoint)
-    # Percent-decoded, because both clients that actually connect decode the
-    # authority first: `urllib.request.Request._parse` does `unquote(self.host)`
-    # and `requests` normalizes the same way. Guarding the encoded spelling
-    # guards a host nobody dials -- `http://169%2e254%2e169%2e254/` yields a
-    # `gaierror` here (fail-open) and the metadata address in the client.
-    host = urllib.parse.unquote(urllib.parse.urlparse(url).hostname or "")
+    # The host the client dials (`_dialled_host`). Guarding any other reading
+    # guards a host nobody dials -- `http://169%2e254%2e169%2e254/` read
+    # without its escapes decoded, or `http://127.0.0.1%3A8760/` read with
+    # the port cut off first, yields a `gaierror` here (fail-open) and the
+    # metadata or loopback address in the client.
+    host = _dialled_host(url)
     private, addresses = _resolve_checked(host)
     if private:
         raise _ssrf_refusal(host)
     return addresses
+
+
+def _dialled_host(url: str) -> str:
+    """The host urllib's client connects to for ``url``; "" when it dials none.
+
+    R7-LEAD-3: asked of the client, not worked out beside it. ``Request``
+    percent-decodes the whole authority, and ``HTTPConnection`` then takes
+    what follows the last colon for the port; neither knows a ``user@``.
+    ``urlparse(url).hostname`` cuts the port and the user off first. For
+    ``http://127.0.0.1%3A8760/`` it gave ``127.0.0.1%3a8760``, decoded to a
+    "host" no resolver knows, so the guard found nothing to refuse and the
+    client dialled 127.0.0.1. For ``http://a@inner.example/`` the guard
+    checked ``inner.example`` and the client resolved ``a@inner.example``,
+    whose address is whatever the owner of that zone answers. ``""`` is a
+    URL the client refuses to dial (a port that is no number, a control
+    character or a space in the host) or one with no host.
+    """
+    try:
+        authority = urllib.request.Request(url).host or ""
+        return str(http.client.HTTPConnection(authority).host or "")
+    except (ValueError, http.client.InvalidURL):
+        return ""
 
 
 #: R1-NET-4: (host name, checked addresses) for one guarded hop.
@@ -246,22 +268,32 @@ def _pin_for(url: str, checked: tuple[str, ...] | None) -> _Pin | None:
     """The pin a guarded hop to ``url`` connects with (``None``: no guard ran)."""
     if checked is None:
         return None
-    host = urllib.parse.unquote(urllib.parse.urlparse(url).hostname or "")
-    return (host.lower(), tuple(checked))
+    return (_dialled_host(url).lower(), tuple(checked))
 
 
 def _dial_pinned(
-    pin: _Pin, tunnel: Any, address: tuple, *args: Any, **kwargs: Any
+    pin: _Pin, proxied: Any, address: tuple, *args: Any, **kwargs: Any
 ) -> socket.socket:
     """Dial ``address`` at the addresses the guard checked for its host.
 
-    Through a proxy (another host, or a CONNECT tunnel) the proxy resolves
-    the name, so nothing is pinned. A name that did not resolve when it was
-    checked is resolved and checked here, once, and that answer is dialled.
+    Through a proxy (``proxied``: urllib sends the request to another host,
+    or opens a CONNECT tunnel) the proxy resolves the name, so nothing is
+    pinned. A name that did not resolve when it was checked is resolved and
+    checked here, once, and that answer is dialled.
+
+    R7-LEAD-3: with no proxy in between, the checked host is the only one
+    this connection dials. Any other host used to be taken for a proxy and
+    dialled as it was, so wherever the guard and the client read different
+    hosts in one URL, the client's went out unchecked.
     """
     host, port = str(address[0]), address[1]
-    if tunnel or host.lower() != pin[0]:
+    if proxied:
         return socket.create_connection(address, *args, **kwargs)
+    if host.lower() != pin[0]:
+        raise SSRFBlocked(
+            f"refusing to connect to {host!r}: the address check for this "
+            f"request was made for {pin[0]!r}"
+        )
     addresses = pin[1]
     if not addresses:
         found = _public_addresses(
@@ -280,28 +312,40 @@ def _dial_pinned(
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
-    """An HTTP connection that dials the addresses the SSRF guard checked."""
+    """An HTTP connection that dials the addresses the SSRF guard checked.
 
-    def __init__(self, *args: Any, pin: _Pin, **kwargs: Any) -> None:
+    ``proxied``: urllib addressed this connection to a proxy, not to the
+    URL's own host (``Request.has_proxy()``).
+    """
+
+    def __init__(
+        self, *args: Any, pin: _Pin, proxied: bool = False, **kwargs: Any
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._pin = pin
+        self._proxied = proxied
         self._create_connection = self._dial  # type: ignore[assignment]
 
     def _dial(self, address: tuple, *args: Any, **kwargs: Any) -> socket.socket:
-        return _dial_pinned(self._pin, self._tunnel_host, address, *args, **kwargs)
+        proxied = self._proxied or self._tunnel_host
+        return _dial_pinned(self._pin, proxied, address, *args, **kwargs)
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """The HTTPS form: the pinned address is dialled, and TLS still gets the
     original host name for SNI and certificate verification."""
 
-    def __init__(self, *args: Any, pin: _Pin, **kwargs: Any) -> None:
+    def __init__(
+        self, *args: Any, pin: _Pin, proxied: bool = False, **kwargs: Any
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._pin = pin
+        self._proxied = proxied
         self._create_connection = self._dial  # type: ignore[assignment]
 
     def _dial(self, address: tuple, *args: Any, **kwargs: Any) -> socket.socket:
-        return _dial_pinned(self._pin, self._tunnel_host, address, *args, **kwargs)
+        proxied = self._proxied or self._tunnel_host
+        return _dial_pinned(self._pin, proxied, address, *args, **kwargs)
 
 
 class _PinnedHTTPHandler(urllib.request.HTTPHandler):
@@ -311,7 +355,10 @@ class _PinnedHTTPHandler(urllib.request.HTTPHandler):
 
     def http_open(self, req: urllib.request.Request) -> Any:
         return self.do_open(
-            functools.partial(_PinnedHTTPConnection, pin=self._pin), req
+            functools.partial(
+                _PinnedHTTPConnection, pin=self._pin, proxied=req.has_proxy()
+            ),
+            req,
         )
 
 
@@ -322,7 +369,9 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 
     def https_open(self, req: urllib.request.Request) -> Any:
         return self.do_open(
-            functools.partial(_PinnedHTTPSConnection, pin=self._pin),
+            functools.partial(
+                _PinnedHTTPSConnection, pin=self._pin, proxied=req.has_proxy()
+            ),
             req,
             context=self._context,
         )

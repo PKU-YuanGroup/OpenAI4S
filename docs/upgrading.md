@@ -414,6 +414,14 @@ What changes with no route to show it:
   was followed to loopback. That was so under every egress mode, and in
   every release from 0.2.0 to 1.0.2 that was tried (0.2.0, 0.3.0, 1.0.2).
   An endpoint registered with a URL of another scheme is never ready.
+- The check that keeps `web_fetch` away from loopback, private and
+  metadata addresses is made for the host the request dials. A port
+  written with an escaped colon (`http://127.0.0.1%3A8760/`) used to be
+  checked as a name no resolver knows and then fetched from 127.0.0.1;
+  0.2.0, 0.3.0 and 1.0.2 answer that way. A URL with a user name before
+  the host (`http://a@host/`) was checked as `host` while urllib resolved
+  `a@host`. A checked request now connects to the checked host only; a
+  proxy set in the environment is dialled as before.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

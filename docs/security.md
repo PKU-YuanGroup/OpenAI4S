@@ -181,7 +181,13 @@ SSRF risk. The check resolves each hop's host once and the request dials the
 addresses it checked (R1-NET-4), so a resolver whose second answer is
 loopback gets no second lookup; HTTPS still verifies the certificate against
 the host name, a name that did not resolve at check time is checked again
-when it is dialled, and through a proxy the proxy resolves the name. A
+when it is dialled, and through a proxy the proxy resolves the name. The
+host that is checked is the one the client dials (R7-LEAD-3): the check asks
+urllib's own client, which decodes the authority before it looks for the
+port and takes a `user@` for part of the name. Read any other way,
+`http://127.0.0.1%3A8760/` was checked as a name no resolver knows and
+dialled as 127.0.0.1. With no proxy in between, a checked connection dials
+the checked host and no other. A
 guarded hop therefore always takes the standard-library transport, and the
 optional `requests` one only carries a request the guard does not check.
 `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
