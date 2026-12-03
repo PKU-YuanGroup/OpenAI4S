@@ -22,6 +22,7 @@ import {
   EgressModeSetting,
   InstallSourcesSetting,
   LearnMore,
+  NetworkGrants,
   readNetworkSettings,
   type NetworkSettings,
 } from "./NetworkSettings";
@@ -215,6 +216,7 @@ export function NetworkTab() {
         readOnly={readOnly}
         onSaved={setSettings}
       />
+      <NetworkGrants grants={settings ? settings.grants : null} onSaved={setSettings} />
       <InstallSourcesSetting
         state={settings ? settings.install : null}
         readOnly={readOnly}

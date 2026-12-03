@@ -8,7 +8,7 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 
 | 文件 | 职责 |
 | --- | --- |
-| [`actions.ts`](actions.ts) | 会话菜单、导入导出、标题、取消。app.js:7411-7793。会话选项菜单里有运行环境选择（`notebook/envmenu.ts`）。 G-37：会话菜单的“置顶 / 取消置顶”。 |
+| [`actions.ts`](actions.ts) | 会话菜单、导入导出、标题、取消。app.js:7411-7793。会话选项菜单里有运行环境选择（`notebook/envmenu.ts`）。 G-37：会话菜单的“置顶 / 取消置顶”。 R1-UIC-13：对子智能体的帧，上下文用量对话框不读取 `/context`。 |
 | [`api.ts`](api.ts) | `API`、`ApiError`、`api()`、`apiErrorText`。app.js:84-119。 |
 | [`binds.ts`](binds.ts) | 迟绑定，避免 dashboard 与 conversation 互相 import。 |
 | [`boot.ts`](boot.ts) | window 导出、`setLoadSessionsImpl`、工作台点击接线。Shell 的事件立即绑定，但首个视图要等语言分块加载完成（或加载失败、或超过 `I18N_ROUTE_WAIT_MS`）才路由：仪表盘列表、侧栏和打开的会话经 `t()` 渲染，字典到达后不会重绘。若等待超时，这些列表（仪表盘、侧栏、空会话）会在字典真正到达时重绘一次。切换语言时（app.js `rerenderI18n`）用已有数据重绘仪表盘列表、项目菜单、侧栏、未命名标题、空会话、输入框占位符（运行中的回合保留排队文案）、排队条、转录中的文件条和右侧面板，不发新请求。 G-38：绑定阅读游标（`bindReadCursor`）。 G-42：启动通知（`bootNotifications`）；G-37：读取置顶。 |
@@ -35,11 +35,15 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`dom.ts`](dom.ts) | `$` / `el` / `ago` / `navURL` / composer 辅助；`FRAME_ROUTE` / `PROJECT_ROUTE` / `routesToWorkspace` 由 `routeInitialView` 与 Shell 首帧共用。`setTitle` 从静态 `data-i18n-val` 标签手中接管 `#conv-title`，并按 `displayWidth` 设宽度：一个汉字按两个拉丁字符计（VIEW-4）；`clipTitle` 截短浏览器标签页上的会话名。 `ago` 使用共享的、随界面语言变化的相对时间（`chrome/dom.ts`）。 |
 | [`icon.ts`](icon.ts) | 本车道菜单、行和 `[data-icon]` 标记用的 `icon` / `iconEl` / `paintIcons`。图形路径取自共享的 `icons/paths.ts` 表。 |
 | [`imported.ts`](imported.ts) | M-66：当打开的会话是被隔离的导入副本（读 `/kernel` 状态，再跟随 Recovery 动作）时，在对话上方显示“只读副本”横幅，并可打开 Recovery 面板里需确认的「全新重启」；输入框和发送按钮被禁用并说明原因，切到其他会话时恢复；没有消息的副本显示只读说明，而不是「开始新的分析」的示例卡片。由 `boot.ts` 安装。 |
-| [`subagent.ts`](subagent.ts) | H-74：当打开的帧是被委派的子智能体（`GET /frames/{id}/subagent` 返回 200）时，用它自己的只读页面代替空白的“开始新的分析”：横幅写出父会话并带“返回父会话”，下面是任务书、结果、它运行的 Cell、转发给它的步骤和它的文件（点开在查看器里打开）。页面显示期间输入框、发送按钮和标题都不可用，页面标题是子智能体的名字而不是它的角色；其他帧保持原来的视图。R1-UIC-1：附件、会话选项、语音输入、发送菜单和模型选择也都不可用，拖到输入框上的文件会被拒收，顶栏的会话菜单只提供导出（`subagentPageShown`）。由 `boot.ts` 安装；中英文文案在它自己的表里。 R1-UIC-6：不再每打开一个会话就请求子智能体页面（根会话回答 404，每次都在控制台记一条错误）：会话列表里显示为根会话的（`knownRoot`，没有 `parent_frame_id`）不再请求；列表读取期间先等待；其他会话先读一次 `GET /frames/{id}`，只有带父会话的才请求页面，每次打开最多一次。 R1-UIC-8：“返回父会话”（`backToParent`）落在启动这个子智能体的委派卡片上（`delegationCardFor`：屏幕上子任务里含这个会话的委派步骤），在父会话自己滚到末尾的那一帧之后，通过 `revealInTranscript` 定位。 |
+| [`subagent.ts`](subagent.ts) | H-74：当打开的帧是被委派的子智能体（`GET /frames/{id}/subagent` 返回 200）时，用它自己的只读页面代替空白的“开始新的分析”：横幅写出父会话并带“返回父会话”，下面是任务书、结果、它运行的 Cell、转发给它的步骤和它的文件（点开在查看器里打开）。页面显示期间输入框、发送按钮和标题都不可用，页面标题是子智能体的名字而不是它的角色；其他帧保持原来的视图。R1-UIC-1：附件、会话选项、语音输入、发送菜单和模型选择也都不可用，拖到输入框上的文件会被拒收，顶栏的会话菜单只提供导出（`subagentPageShown`）。由 `boot.ts` 安装；中英文文案在它自己的表里。 R1-UIC-6：不再每打开一个会话就请求子智能体页面（根会话回答 404，每次都在控制台记一条错误）：会话列表里显示为根会话的（`knownRoot`，没有 `parent_frame_id`）不再请求；列表读取期间先等待；其他会话先读一次 `GET /frames/{id}`，只有带父会话的才请求页面，每次打开最多一次。 R1-UIC-8：“返回父会话”（`backToParent`）落在启动这个子智能体的委派卡片上（`delegationCardFor`：屏幕上子任务里含这个会话的委派步骤），在父会话自己滚到末尾的那一帧之后，通过 `revealInTranscript` 定位。 R1-UIC-13：父帧判断改用 `frameKind.ts` 的读取，与工作台共用。 R1-UIC-14：结果部分说明一次子智能体结束时停止了几个后台任务（`result.background_stopped`）。 R1-UIC-17：与页面一起读取一次子会话的 `GET /frames/{id}/execution-log`；每个单元下方（折叠区之外）列出它写出的文件，与 `execution/wrote.ts` 的做法相同（已保存的文件打开对应的版本，未保存的显示为普通文字并加以说明），按 `cell_index` 对应；读不到执行日志时什么也不加。 |
 | [`subagent.css`](subagent.css) | 子智能体页面的样式；页面显示期间隐藏 `#messages`（空会话视图）。 |
 | [`subagent.test.ts`](subagent.test.ts) | 子帧显示任务书、结果、Cell 和文件，并写出父会话；输入框、发送和标题只读，“返回父会话”打开父会话；普通会话不受影响，从子帧回来后一切恢复；页面有中文文案。 |
 | [`subagent.r1.test.ts`](subagent.r1.test.ts) | R1-UIC-1：在子智能体页面上，附件、会话选项、语音输入、发送菜单和模型选择都不可用（有东西把其中一个重新启用时会再锁上），拖到输入框上的文件被拒收；回到普通会话后全部恢复。 |
 | [`subagent.probe.r1.test.ts`](subagent.probe.r1.test.ts) | R1-UIC-6：列表里显示为根会话的不发请求；子智能体每次打开只请求一次，列表刷新不会再请求；深链接会等列表读完；列表里还没有的新会话只读会话本身，不请求页面。 |
+| [`frameKind.ts`](frameKind.ts) | R1-UIC-13：判断一个帧是子智能体的（子帧）还是会话的根帧：会话列表里列出的是根帧，其他帧读一次 `GET /frames/{id}`，结果保留。`ROOT_ONLY_VIEWS` 列出子帧会返回 `404 not_a_session_root` 的视图（branches、context、security、delegations）。`childFrameIfAsked` 让工作台等待已经开始的读取，而不自己发起读取。 |
+| [`frameKind.r1.test.ts`](frameKind.r1.test.ts) | R1-UIC-13：对子帧，工作台不读取这四个只属于根帧的视图（子帧判断仍在进行时也一样），对根帧四个都读取；在子智能体页面上，上下文用量对话框不读取 `/context`。 |
+| [`subagent.bgstopped.r1.test.ts`](subagent.bgstopped.r1.test.ts) | R1-UIC-14：子结果的 `background_stopped` 在委派卡片的详情里和子智能体页面上（只出现一次）显示为“已结束，并停止了它启动的 N 个后台任务”（英文同理）；字段缺失、为空或不是列表时什么也不显示。 |
+| [`subagent.wrote.r1.test.ts`](subagent.wrote.r1.test.ts) | R1-UIC-17：页面和执行日志各读取一次；“写出：”一行紧跟写出这些文件的单元，已保存的文件打开对应的版本，未保存的是普通文字并加以说明；页面级的文件列表不变；没有执行日志时页面与之前相同。 |
 | [`subagent.back.r1.test.ts`](subagent.back.r1.test.ts) | R1-UIC-8：返回按钮打开父会话并落在启动这个子智能体的卡片上（展开回合过程、卡片居中并闪烁、停止跟随末尾）；能找到并行委派中的这个子智能体，不在屏幕上的卡片不算；打开落到别处或没有父会话时不再做别的。 |
 | [`imported.test.ts`](imported.test.ts) | 隔离的副本显示横幅并禁用输入框；普通会话不受影响；切到下一个普通会话时恢复输入框；已不在打开状态的会话的迟到结果被忽略。 |
 | [`index.ts`](index.ts) | 对外 re-export；import 时挂 window 名字。 |

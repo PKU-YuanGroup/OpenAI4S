@@ -56,6 +56,8 @@ const COPY = {
     kvFiles: "Files",
     kvDuration: "Duration",
     kvTokens: "Tokens",
+    kvBackground: "Background cells",
+    backgroundStopped: "Ended, and stopped {0} background cell(s) it started",
     tokens: "{0} in · {1} out",
     none: "—",
     usagePill: "{0} tokens",
@@ -102,6 +104,8 @@ const COPY = {
     kvFiles: "文件",
     kvDuration: "用时",
     kvTokens: "Token",
+    kvBackground: "后台任务",
+    backgroundStopped: "已结束，并停止了它启动的 {0} 个后台任务",
     tokens: "输入 {0} · 输出 {1}",
     none: "—",
     usagePill: "{0} token",
@@ -277,6 +281,16 @@ export function childFiles(child: Rec): string[] {
 }
 
 /**
+ * R1-UIC-14: when a sub-agent ends, the background cells it left running are
+ * stopped and its result lists them (`background_stopped`, job ids). Worded
+ * as a turn's Stop words its own ("…stopped N background cell(s)…started").
+ */
+export function childBackgroundStopped(child: Rec): string {
+  const stopped = Array.isArray(child.background_stopped) ? child.background_stopped : [];
+  return stopped.length ? delegationCopy("backgroundStopped", String(stopped.length)) : "";
+}
+
+/**
  * H-75: one child's details as label/value rows, in reading order. A row is
  * left out when the child carries nothing for it; the internal counters
  * (turn budget, frame id, request ids) are never a row.
@@ -290,6 +304,8 @@ export function childDetailRows(child: Rec): Array<[CopyKey, string]> {
   if (limits.length) rows.push(["kvLimitations", limits.join("\n")]);
   const files = childFiles(child);
   if (files.length) rows.push(["kvFiles", files.join(", ")]);
+  const stopped = childBackgroundStopped(child);
+  if (stopped) rows.push(["kvBackground", stopped]);
   const seconds = Number(child.duration_s);
   if (child.duration_s != null && Number.isFinite(seconds) && seconds >= 0) {
     rows.push(["kvDuration", formatElapsedLong(seconds * 1000)]);

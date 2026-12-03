@@ -16,6 +16,7 @@ import { API, api, apiErrorText } from "./api";
 import { hint, openMenu, reportFailure, type MenuItem } from "./chrome";
 import { askConfirm, askText } from "../chrome/dialog";
 import { expectOwnDeletion, forgetOwnDeletion } from "./deleted";
+import { isChildFrame } from "./frameKind";
 import { buildSkillBody, procedureSteps } from "./skill-draft";
 import { openRunLocationDialog } from "./compute";
 import { composerCopy, optionsMenuCopy, sessionCopy, shareCopy } from "./copy";
@@ -142,7 +143,8 @@ export async function showContextUsage(): Promise<void> {
     const data = await Promise.all([
       api(`/frames/${fid}`),
       api(`/frames/${fid}/steps`).catch(() => ({ steps: [] })),
-      api(`/frames/${fid}/context`).catch(() => null),
+      // R1-UIC-13: a sub-agent's frame has no context window of its own (404).
+      isChildFrame(fid).then((child) => (child ? null : api(`/frames/${fid}/context`).catch(() => null))),
     ]);
     frame = data[0] as Record<string, unknown>;
     steps = ((data[1] as { steps?: Array<Record<string, unknown>> }).steps || []) as Array<

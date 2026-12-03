@@ -21,3 +21,31 @@
 #cust .net-more > .ds {
   overflow-wrap: anywhere;
 }
+
+/* R1-UIC-15: the network grants in effect, by scope */
+#cust .net-grant-group {
+  margin-top: 8px;
+}
+#cust .net-grant-scope {
+  font-size: 13px;
+  color: var(--text-200);
+}
+#cust .net-grant-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+#cust .net-grant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 4px 0;
+}
+#cust .net-grant-host {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--text-000);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

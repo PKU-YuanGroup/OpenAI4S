@@ -49,6 +49,9 @@ const COPY: CopyTable = {
     "memNote.gone": "This memory no longer exists.",
     "memNote.decided": "Already decided in Settings → Memory.",
     "memNote.title": "Saved memories carry over to later sessions (Settings → Memory).",
+    "memNote.pendingFix": "Correction, needs your OK",
+    "memNote.fix": "{0} → {1}",
+    "memNote.replaced": "Replaced: {0}",
   },
   zh: {
     "memNote.remember": "已记住",
@@ -66,6 +69,9 @@ const COPY: CopyTable = {
     "memNote.gone": "这条记忆已不存在。",
     "memNote.decided": "已在 设置 → 记忆 里处理过。",
     "memNote.title": "保存的记忆会带到之后的会话里（设置 → 记忆）。",
+    "memNote.pendingFix": "更正，待你确认",
+    "memNote.fix": "{0} → {1}",
+    "memNote.replaced": "已替换：{0}",
   },
 };
 
@@ -88,8 +94,17 @@ export type MemoryChange = {
   undo: MemoryUndo | null;
 };
 
-/** One row the capture proposed and nobody has decided. */
-export type ProposedMemory = { memory_id: string; project_id: string; block: string; content: string };
+/**
+ * One row the capture proposed and nobody has decided. `replaces` (R1-MEM-12):
+ * the memory in effect a correction would replace, or `null`.
+ */
+export type ProposedMemory = {
+  memory_id: string;
+  project_id: string;
+  block: string;
+  content: string;
+  replaces: { memory_id: string; content: string } | null;
+};
 
 function rec(value: unknown): Rec | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Rec) : null;
@@ -170,7 +185,10 @@ export function proposedMemories(raw: unknown): ProposedMemory[] {
     const content = str(r.content);
     const scope = str(r.project_id);
     if (!memoryId || !content || !scope) continue;
-    out.push({ memory_id: memoryId, project_id: scope, block: str(r.block) || "general", content });
+    const old = rec(r.replaces);
+    const replaces =
+      old && str(old.memory_id) && str(old.content) ? { memory_id: str(old.memory_id), content: str(old.content) } : null;
+    out.push({ memory_id: memoryId, project_id: scope, block: str(r.block) || "general", content, replaces });
   }
   return out;
 }
@@ -187,7 +205,7 @@ const ROW = "mem-note-row";
  * The word and the line are copy keys, said when the row is drawn, so a row
  * redrawn after a language switch speaks the new language (R1-UIA-4).
  */
-type Ending = { state: string; what: string | null; note?: string };
+type Ending = { state: string; what: string | null; note?: string; arg?: string };
 
 /** What a row already settled on this page (kept across a repaint of the transcript). */
 const settled = new Map<string, Ending>();
@@ -257,7 +275,7 @@ function settle(row: HTMLElement, ending: Ending): void {
   kids(row)
     .filter((node) => has(node, "mem-note-btn"))
     .forEach((node) => node.remove());
-  say(row, ending.note ? memoryNoteT(ending.note) : "", false);
+  say(row, ending.note ? memoryNoteT(ending.note, ending.arg ?? "") : "", false);
   remember(String(row.dataset.key || ""), ending);
 }
 
@@ -286,7 +304,7 @@ function code(error: unknown): string {
 async function act(
   row: HTMLElement,
   request: () => Promise<unknown>,
-  done: Ending,
+  done: Ending | ((answer: unknown) => Ending),
   already: Ending | null = null,
 ): Promise<boolean> {
   if (row.dataset.busy === "1") return false;
@@ -294,8 +312,8 @@ async function act(
   busy(row, true);
   say(row, "", false);
   try {
-    await request();
-    settle(row, done);
+    const answer = await request();
+    settle(row, typeof done === "function" ? done(answer) : done);
     return true;
   } catch (error) {
     const why = code(error);
@@ -384,7 +402,18 @@ function decide(memory: ProposedMemory, verb: "confirm" | "dismiss"): Promise<un
 }
 
 function proposalText(memory: ProposedMemory): string {
-  return memory.content + (memory.project_id === "global" ? " " + memoryNoteT("memNote.everywhere") : "");
+  const shown = memory.replaces
+    ? memoryNoteT("memNote.fix", memory.replaces.content, memory.content)
+    : memory.content;
+  return shown + (memory.project_id === "global" ? " " + memoryNoteT("memNote.everywhere") : "");
+}
+
+/** Kept: a correction's answer names the memory it took out of effect (`replaced`). */
+function keptEnding(answer: unknown): Ending {
+  const old = str(rec(rec(answer)?.replaced)?.content);
+  return old
+    ? { state: "kept", what: "memNote.kept", note: "memNote.replaced", arg: publicText(old, 120) }
+    : { state: "kept", what: "memNote.kept" };
 }
 
 /**
@@ -401,10 +430,12 @@ function refreshProposal(row: HTMLElement, memory: ProposedMemory): void {
   if (body.title === text) return;
   body.textContent = publicText(text, 200);
   body.title = text;
+  const label = kids(row).find((node) => has(node, "mem-note-what"));
+  if (label) label.textContent = memoryNoteT(memory.replaces ? "memNote.pendingFix" : "memNote.pending");
 }
 
 function proposedRow(key: string, memory: ProposedMemory): HTMLElement {
-  const row = rowShell(key, memoryNoteT("memNote.pending"), proposalText(memory));
+  const row = rowShell(key, memoryNoteT(memory.replaces ? "memNote.pendingFix" : "memNote.pending"), proposalText(memory));
   row.dataset.action = "pending";
   row.dataset.memoryId = memory.memory_id;
   row.dataset.state = "pending";
@@ -417,7 +448,7 @@ function proposedRow(key: string, memory: ProposedMemory): HTMLElement {
   const status = kids(row).find((node) => has(node, "mem-note-status")) || null;
   row.insertBefore(
     button(memoryNoteT("memNote.keep"), () => {
-      void act(row, () => decide(memory, "confirm"), { state: "kept", what: "memNote.kept" }, decided);
+      void act(row, () => decide(memory, "confirm"), keptEnding, decided);
     }),
     status,
   );

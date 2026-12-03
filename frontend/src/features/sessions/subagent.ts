@@ -18,13 +18,21 @@ import { _titleName, currentId, project, sessions, sessionsLoading } from "../..
 import { running, stepEls } from "../../stores/stream";
 import { revealInTranscript } from "../artifacts/locate";
 import { applyArtifactDeepLink, dockOpen } from "../artifacts/ui";
+import { buildWroteRow } from "../execution/wrote";
+import type { NotebookCell } from "../notebook/types";
 import { publicText } from "../scrub/scrub";
-import { childUsagePill, delegationChildren, delegationCopy, roleBadge } from "../send/delegationCard";
+import {
+  childBackgroundStopped,
+  childUsagePill,
+  delegationChildren,
+  delegationCopy,
+  roleBadge,
+} from "../send/delegationCard";
 import { API } from "./api";
 import { binds } from "./binds";
 import { $, el, enableComposer, setTitle } from "./dom";
+import { isChildFrame, knownRoot } from "./frameKind";
 import { iconEl } from "./icon";
-import type { SessionLike } from "./paging";
 import "./subagent.css";
 
 export const subagentT = copyLookup({
@@ -182,8 +190,24 @@ function backButton(page: SubagentPage): HTMLElement {
   return back;
 }
 
-/** The page body; pure DOM from the payload, so tests can read it. */
-export function buildSubagentPage(page: SubagentPage): HTMLElement {
+/**
+ * R1-UIC-17: the child's execution log entries by `cell_index`, the one key
+ * the page's cells share with the log (its entries are keyed by
+ * `producing_cell_id`, which the page's cells do not carry).
+ */
+function logByIndex(log: Rec[]): Map<string, Rec> {
+  const out = new Map<string, Rec>();
+  for (const entry of log) {
+    if (entry.cell_index != null) out.set(String(entry.cell_index), entry);
+  }
+  return out;
+}
+
+/**
+ * The page body; pure DOM from the payload, so tests can read it. `log` is
+ * the child's `GET /frames/{id}/execution-log` entries (empty when unread).
+ */
+export function buildSubagentPage(page: SubagentPage, log: Rec[] = []): HTMLElement {
   const view = el("div", "subagent-view");
   view.id = "subagent-view";
   const banner = el("div", "compute-lost subagent-banner");
@@ -226,7 +250,10 @@ export function buildSubagentPage(page: SubagentPage): HTMLElement {
     outcomeSec.appendChild(el("div", "subagent-meta", subagentT("subagentPage.limitations")));
     limits.slice(0, 8).forEach((item) => outcomeSec.appendChild(el("div", "dlg-limit", "· " + publicText(item, 300))));
   }
-  if (!summary && !result.error && !limits.length) {
+  // R1-UIC-14: the background cells stopped when this sub-agent ended.
+  const stopped = childBackgroundStopped(result);
+  if (stopped) outcomeSec.appendChild(el("div", "subagent-meta subagent-bg-stopped", stopped));
+  if (!summary && !result.error && !limits.length && !stopped) {
     outcomeSec.appendChild(el("div", "subagent-empty", subagentT("subagentPage.noResult")));
   }
   view.appendChild(outcomeSec);
@@ -234,6 +261,7 @@ export function buildSubagentPage(page: SubagentPage): HTMLElement {
   const steps = section(subagentT("subagentPage.steps"));
   const cells = list(page.cells);
   const relayed = list(page.steps);
+  const entries = logByIndex(log);
   cells.forEach((cell, index) => {
     const box = el("details", "subagent-cell" + (cell.error ? " failed" : ""));
     const label = subagentT("subagentPage.cell", cell.cell_index ?? index + 1);
@@ -245,6 +273,11 @@ export function buildSubagentPage(page: SubagentPage): HTMLElement {
     }
     if (cell.error) box.appendChild(pre(cell.error, "subagent-err"));
     steps.appendChild(box);
+    // R1-UIC-17: under the cell (outside its fold), the files it wrote, as
+    // the execution log says them: a saved file opens its exact version.
+    const entry = cell.cell_index != null ? entries.get(String(cell.cell_index)) : undefined;
+    const wrote = entry ? buildWroteRow(entry as unknown as NotebookCell) : null;
+    if (wrote) steps.appendChild(wrote);
   });
   relayed.forEach((step) => {
     const row = el("div", "subagent-step");
@@ -343,7 +376,7 @@ function lockComposer(on: boolean): void {
 }
 
 /** Show the page for `fid`, or take it down (`page` null) and restore the session view. */
-export function renderSubagentPage(fid: string, page: SubagentPage | null): void {
+export function renderSubagentPage(fid: string, page: SubagentPage | null, log: Rec[] = []): void {
   // Called from effects: read signals untracked.
   $("#subagent-view")?.remove();
   const messages = $("#messages");
@@ -358,7 +391,7 @@ export function renderSubagentPage(fid: string, page: SubagentPage | null): void
     return;
   }
   if (!messages || !messages.parentNode) return;
-  messages.parentNode.insertBefore(buildSubagentPage(page), messages);
+  messages.parentNode.insertBefore(buildSubagentPage(page, log), messages);
   // The ordinary empty-session view ("Start a new analysis") stays hidden.
   messages.classList.add("subagent-hidden");
   shownFor = fid;
@@ -370,40 +403,34 @@ export function renderSubagentPage(fid: string, page: SubagentPage | null): void
   lockComposer(true);
 }
 
-/** One read of the open frame's sub-agent page. */
-export async function checkSubagentPage(fid: string): Promise<void> {
-  const mine = ++reads;
-  let page: SubagentPage | null = null;
+async function readPage(fid: string): Promise<SubagentPage | null> {
   try {
     const response = await fetch(`${API}/frames/${encodeURIComponent(fid)}/subagent`);
-    if (response.ok) page = (await response.json()) as SubagentPage;
+    return response.ok ? ((await response.json()) as SubagentPage) : null;
   } catch {
-    page = null;
+    return null;
   }
-  if (mine !== reads || fid !== currentId.value) return;
-  renderSubagentPage(fid, page);
 }
 
-/** R1-UIC-6: whether `GET /frames/{id}` (200 for any frame) names a parent. */
-async function hasParent(fid: string): Promise<boolean> {
+/** R1-UIC-17: the child's execution log entries; none when it cannot be read. */
+async function readExecutionLog(fid: string): Promise<Rec[]> {
   try {
-    const response = await fetch(`${API}/frames/${encodeURIComponent(fid)}`);
-    if (!response.ok) return false;
-    const row = (await response.json()) as { parent_frame_id?: unknown } | null;
-    return !!row && typeof row.parent_frame_id === "string" && row.parent_frame_id !== "";
+    const response = await fetch(`${API}/frames/${encodeURIComponent(fid)}/execution-log`);
+    return response.ok ? list(rec(await response.json()).entries) : [];
   } catch {
-    return false;
+    return [];
   }
 }
 
-/**
- * R1-UIC-6: the session list names root sessions (no `parent_frame_id`); a
- * child never appears there as one, so such a frame is not asked about.
- */
-export function knownRoot(fid: string, rows: unknown): boolean {
-  if (!Array.isArray(rows)) return false;
-  return (rows as SessionLike[]).some((row) => !!row && row.id === fid && !row.parent_frame_id);
+/** One read of the open frame's sub-agent page, and of its execution log beside it. */
+export async function checkSubagentPage(fid: string): Promise<void> {
+  const mine = ++reads;
+  const [page, log] = await Promise.all([readPage(fid), readExecutionLog(fid)]);
+  if (mine !== reads || fid !== currentId.value) return;
+  renderSubagentPage(fid, page, log);
 }
+
+export { knownRoot };
 
 /** Follow the open frame; keep the child page's title and read-only composer. */
 export function watchSubagentPage(): () => void {
@@ -423,7 +450,8 @@ export function watchSubagentPage(): () => void {
     // A frame the list does not show (a child, a session too new or too old
     // for the list) is read first: only one with a parent has a page.
     void (async () => {
-      if (await hasParent(fid)) await checkSubagentPage(fid);
+      // R1-UIC-13: the same read the workbench waits on (frameKind.ts).
+      if (await isChildFrame(fid)) await checkSubagentPage(fid);
     })();
   };
   const stopOpen = effect(() => {

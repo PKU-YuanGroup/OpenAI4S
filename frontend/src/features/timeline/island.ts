@@ -67,6 +67,7 @@ import {
   timelineTokenTotal,
 } from "./model";
 import { noteExecutionStarted, renderQueueStrip } from "./queue";
+import { childFrameIfAsked, ROOT_ONLY_VIEWS } from "../sessions/frameKind";
 import { S } from "./s";
 import { ago, localDateTime } from "../chrome/dom";
 import { askConfirm, askText } from "../chrome/dialog";
@@ -591,8 +592,11 @@ export async function loadWorkbenchState(
   workbenchLoadsInFlight += 1;
   try {
     const base = `/frames/${id}`;
+    // R1-UIC-13: a sub-agent's frame has no views of its own here (404).
+    const child = await childFrameIfAsked(id);
+    const rootOnly: readonly string[] = ROOT_ONLY_VIEWS;
     const read = (part: WorkbenchPart, paths: string[]) =>
-      wanted.has(part) ? optionalApi(paths) : Promise.resolve(null);
+      wanted.has(part) && !(child && rootOnly.includes(part)) ? optionalApi(paths) : Promise.resolve(null);
     const [
       timeline,
       execution,
