@@ -292,6 +292,12 @@ def _require_one_reading(url: str, host: str) -> None:
         )
 
 
+#: R7-LEAD-5: an authority every client splits the same way: a name or a
+#: bracketed address in ASCII, with a port in digits or none.
+_PLAIN_AUTHORITY = re.compile(
+    r"https?://(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]*)?(?=[/?#]|\Z)", re.I
+)
+
 #: R1-NET-4: (host name, checked addresses) for one guarded hop.
 _Pin = tuple[str, tuple[str, ...]]
 
@@ -953,7 +959,12 @@ def _open_guarded_response(
         # R1-NET-4: `requests` resolves the name again on its own, so a hop
         # the guard checked goes through the stdlib branch, which dials the
         # checked address.
-        if requests is not None and pin is None:
+        # R7-LEAD-5: and it reads a URL its own way. urllib3 ends an
+        # authority at a backslash, keeps most escapes in a host, and
+        # encodes an international name by IDNA 2008; the rules and the
+        # check above read the host urllib dials. So `requests` carries a
+        # hop only where every client reads one host in it.
+        if requests is not None and pin is None and _PLAIN_AUTHORITY.match(cur):
             response = requests.request(
                 method,
                 with_contact(cur, _contact),

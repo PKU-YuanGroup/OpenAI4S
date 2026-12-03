@@ -189,7 +189,13 @@ port and takes a `user@` for part of the name. Read any other way,
 dialled as 127.0.0.1. With no proxy in between, a checked connection dials
 the checked host and no other. A
 guarded hop therefore always takes the standard-library transport, and the
-optional `requests` one only carries a request the guard does not check.
+optional `requests` one only carries a request the guard does not check, and
+of those only a URL whose authority every client reads one way: a name or a
+bracketed address in ASCII with a port in digits (R7-LEAD-5). `requests`
+ends an authority at a backslash, keeps most escapes in a host name and
+encodes an international name by IDNA 2008. In 0.2.0 to 1.0.2 it carried
+every hop when it was installed, and `http://127.0.0.1:8760\@public.example/`
+passed this check as `public.example` and was fetched from 127.0.0.1.
 The network rules read that same host (R7-REV-1): a URL host's
 percent-escapes are decoded before the allowlist, a deny rule or the approval
 card sees it, so `http://gr%61nted.example/` is checked as `granted.example`,

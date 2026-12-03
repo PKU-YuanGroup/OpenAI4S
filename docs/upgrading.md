@@ -437,6 +437,18 @@ What changes with no route to show it:
   in a header), one whose escapes decode to a `/`, an `@` or a space in
   the host, one with no host. That holds with
   `OPENAI4S_ALLOW_PRIVATE_FETCH=1` too.
+- Where `requests` is installed beside the daemon, a URL with a backslash
+  in its authority was checked as one host and sent to another.
+  `http://127.0.0.1:8760\@public.example/` passed the loopback check as
+  `public.example`, and `requests`, which ends the authority at the
+  backslash, fetched it from 127.0.0.1: 0.2.0 and 1.0.2 return the loopback
+  page that way (tried with `requests` 2.34.2). A checked request now goes
+  through the standard library, which dials the address that was checked,
+  and a URL the rules and the client read differently is refused. With the
+  check opted out (`OPENAI4S_ALLOW_PRIVATE_FETCH=1`) `requests` still
+  carries a request, but only one whose authority is a plain name or a
+  bracketed address with a port in digits; an international name, or a
+  host with an escape in it, goes through the standard library.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
