@@ -528,7 +528,25 @@ class Kernel:
         line = line.strip()
         if not line:
             return {}
-        return json.loads(line)
+        try:
+            return json.loads(line)
+        except RecursionError:
+            # R4-DEEP-1: a worker on another interpreter (or one that raised
+            # its recursion limit) encodes deeper than this one decodes. A
+            # host_call it sends must still get its answer, or the worker
+            # waits for it while every later Cell queues behind.
+            from openai4s.kernel.protocol import (
+                UNREADABLE_HOST_CALL,
+                unreadable_host_call,
+            )
+
+            call_id = unreadable_host_call(line)
+            if call_id is None:
+                raise
+            self._respond(
+                {"type": "host_response", "id": call_id, "error": UNREADABLE_HOST_CALL}
+            )
+            return {}
 
     def execute(
         self,
