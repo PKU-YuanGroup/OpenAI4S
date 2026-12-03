@@ -853,6 +853,38 @@ _URL_KEEP = "%/:?#[]@!$&'()*+,;=~"
 _PORT_AT_THE_END = re.compile(r":[0-9]*\Z")
 #: What a host name is written with once it is in ASCII (`_PLAIN_AUTHORITY`).
 _PLAIN_NAME = re.compile(r"[a-z0-9._-]+")
+#: R9-IDN-2: the escape of one byte of a character that is not ASCII.
+_ESCAPED_HIGH_BYTE = re.compile(r"%[89A-Fa-f][0-9A-Fa-f]")
+
+
+def _escapes_as_text(authority: str) -> str:
+    """``authority`` with escapes that spell text in UTF-8 read as that text.
+
+    R9-IDN-2: urllib decodes an authority's escapes before it dials, and the
+    rules read them decoded (R7-REV-1), so ``b%C3%BCcher.example`` is the
+    host ``bücher.example`` to both, and went out as that host did before
+    R9-IDN-1: named in raw bytes, or not at all. A redirect arrives in this
+    form: a ``Location`` in raw UTF-8 is escaped when it is read
+    (`_redirect_target`), and a server may send the escapes itself.
+
+    Only where every escape is a byte of a character outside ASCII and the
+    bytes are UTF-8. An escaped colon, slash, at-sign, letter or percent
+    sign is left where it stands, and so is the rest of that authority: how
+    such a one reads is the guard's question (R7-LEAD-3), not answered here.
+    Nor is text ``urlsplit`` refuses as an authority in characters: one
+    with a compatibility form of a colon, a slash or a question mark in it,
+    which the codec spells into a name and another reader may cut at. So
+    an authority in escapes is rewritten where the same authority in its
+    characters is, and nowhere else.
+    """
+    if "%" not in authority or "%" in _ESCAPED_HIGH_BYTE.sub("", authority):
+        return authority
+    try:
+        text = urllib.parse.unquote(authority, errors="strict")
+        urllib.parse.urlsplit("//" + text)
+    except ValueError:  # not UTF-8 (`UnicodeDecodeError`), or refused
+        return authority
+    return text
 
 
 def _ascii_authority(url: str, authority: str) -> str:
@@ -874,15 +906,19 @@ def _ascii_authority(url: str, authority: str) -> str:
     Rewritten only where nothing is left to read two ways: the name comes
     out in the characters of `_PLAIN_AUTHORITY`, and it is what the codec
     makes of the host in lower case with a dot at its end dropped, which is
-    the name a resolver is asked for. A ``user@``, an escape, a bracket, a
-    port that is not ASCII digits, a space, or more dots at the end than one
-    fail one of the two, and the authority is left as it was written: the
-    guard refuses it or the request fails, as before.
+    the name a resolver is asked for. A ``user@``, an escape that is not a
+    byte of such a character (`_escapes_as_text`), a bracket, a port that is
+    not ASCII digits, a space, or more dots at the end than one fail one of
+    the two, and the authority is left as it was written. The guard refuses
+    most of those and ``http.client`` cannot send a character outside
+    Latin-1; what is left within Latin-1 goes out named in raw bytes, as
+    every such host did before.
     """
-    if authority.isascii():
+    text = _escapes_as_text(authority)
+    if text.isascii():
         return authority
-    port = _PORT_AT_THE_END.search(authority)
-    host = authority[: port.start()] if port else authority
+    port = _PORT_AT_THE_END.search(text)
+    host = text[: port.start()] if port else text
     from openai4s import egress
 
     name = egress.domain_of(url)
@@ -904,20 +940,28 @@ def _ascii_url(url: str) -> str:
     was made (R1-NET-8). Encoded the way an address bar does it: UTF-8, with
     existing escapes and reserved characters left as written. A host that is
     not ASCII is written as the network rules read it (`_ascii_authority`,
-    R9-IDN-1). A URL that is already ASCII without a space is returned
-    unchanged.
+    R9-IDN-1), whether the URL holds its characters or their escapes
+    (R9-IDN-2). A URL that is already ASCII without a space is returned
+    unchanged where its host is not rewritten, and with nothing but its host
+    rewritten where it is.
     """
     url = url.strip()
-    if url.isascii() and " " not in url:
+    as_it_is = url.isascii() and " " not in url
+    if as_it_is and "%" not in url:
         return url
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
         return url  # the request fails naming the URL as it was written
+    authority = _ascii_authority(url, parts.netloc)
+    if as_it_is:
+        if authority == parts.netloc:
+            return url
+        return urllib.parse.urlunsplit(parts._replace(netloc=authority))
     return urllib.parse.urlunsplit(
         (
             parts.scheme,
-            _ascii_authority(url, parts.netloc),
+            authority,
             urllib.parse.quote(parts.path, safe=_URL_KEEP),
             urllib.parse.quote(parts.query, safe=_URL_KEEP),
             urllib.parse.quote(parts.fragment, safe=_URL_KEEP),
@@ -932,15 +976,22 @@ def _redirect_target(base: str, location: str) -> str:
     raw UTF-8 in ``Location`` is read back as the bytes it sent and those are
     percent-encoded (R1-NET-8); text that is not Latin-1 is already decoded.
     An ASCII location without a space is joined as it was sent.
+
+    R9-IDN-2: a host those escapes spell, or the server's own do, is then
+    written as a first URL's is (`_ascii_url`), so the hop is checked, dialled
+    and named under the one name the rules read. Left in escapes, the hop
+    went out as such a host did before R9-IDN-1.
     """
     location = location.strip()
     if location.isascii() and " " not in location:
-        return urllib.parse.urljoin(base, location)
+        return _ascii_url(urllib.parse.urljoin(base, location))
     try:
         raw = location.encode("latin-1")
     except UnicodeEncodeError:
         raw = location.encode("utf-8")
-    return urllib.parse.urljoin(base, urllib.parse.quote(raw, safe=_URL_KEEP))
+    return _ascii_url(
+        urllib.parse.urljoin(base, urllib.parse.quote(raw, safe=_URL_KEEP))
+    )
 
 
 @contextlib.contextmanager

@@ -618,9 +618,15 @@ What changes with no route to show it:
   in raw bytes. A name with a sharp s is requested as IDNA 2003 spells
   it, `straße.de` as `strasse.de`, which is the host a rule typed for it
   names; 1.0.2 with `requests` requested `xn--strae-oqa.de`. Write the
-  URL with that ASCII name to reach the 2008 host. A redirect whose
-  `Location` names an international host in raw UTF-8 fails, as it did
-  in 1.0.2.
+  URL with that ASCII name to reach the 2008 host. A host typed in the
+  percent-escapes of its UTF-8 bytes
+  (`https://%E4%BE%8B%E5%AD%90.example/`) is requested under that ASCII
+  name too, and so is a redirect whose `Location` names such a host, in
+  raw UTF-8 or in those escapes. Of these, 1.0.2 reached only a name
+  within Latin-1 written in escapes (`b%C3%BCcher.example`), typed or in
+  a `Location`, and only without `requests`, with the `Host` header in
+  raw bytes; the others failed, with `requests` or without it (measured
+  for `例子.example` and `bücher.example`).
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

@@ -179,8 +179,6 @@ def _redirecting(monkeypatch, handed, location):
         "http://inn%65r.example/y",
         "http://[fe80::1%25eth0]:8080/y",
         "http://inner.example~/y",
-        # A name in raw UTF-8, as an HTTP client hands the header back.
-        "http://fa" + SHARP_S.encode("utf-8").decode("latin-1") + ".example/y",
     ],
 )
 def test_a_redirect_to_such_a_url_goes_through_urllib_too(
@@ -219,6 +217,28 @@ def test_a_redirect_to_a_plain_url_stays_with_requests(opted_out, monkeypatch):
         "http://other.example:8080/y?z=1",
     ]
     assert final == "http://other.example:8080/y?z=1" and dialled == []
+
+
+def test_a_redirect_to_a_name_in_raw_utf_8_is_handed_on_as_the_rules_read_it(
+    opted_out, monkeypatch
+):
+    """R9-IDN-2: such a target went through urllib, because ``requests``
+    spells a sharp s by IDNA 2008 and the rules read ``fass``. It is written
+    as the rules read it now (``_redirect_target``), as a first URL is since
+    R9-IDN-1, and then there is one name to read.
+    """
+
+    handed, dialled = opted_out
+    first = "http://inner.example/x"
+    # As an HTTP client hands the header's bytes back.
+    location = "http://fa" + SHARP_S.encode("utf-8").decode("latin-1") + ".example/y"
+    _redirecting(monkeypatch, handed, location)
+
+    body, final, _content_type = webtools._http_get(first, timeout=5)
+
+    assert body == b"from-requests"
+    assert [sent for sent, _headers in handed] == [first, "http://fass.example/y"]
+    assert final == "http://fass.example/y" and dialled == []
 
 
 def test_what_follows_the_authority_does_not_decide(opted_out):

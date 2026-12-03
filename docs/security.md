@@ -220,9 +220,13 @@ Latin-1 bytes; `requests` had spelled it itself, and stopped carrying a
 checked hop with R1-NET-4. So the resolver, `Host`, TLS and the approval
 card are given one name. Only a host and a port in digits are rewritten,
 and only where the name comes out as a plain one and is what a resolver is
-asked for the host in lower case; any other authority is left as it was
-written and is refused or fails as before. A redirect's `Location` is not
-rewritten.
+asked for the host in lower case. A host in the percent-escapes of its
+UTF-8 bytes is read as that text first, and a redirect's `Location` is
+written the same way (R9-IDN-2), so a later hop is checked, resolved and
+greeted under one name as the first is. Any other authority is left as it
+was written: the guard refuses most of those, `http.client` cannot send a
+character outside Latin-1, and what is left within Latin-1 goes out with its
+`Host` header in raw bytes, as before.
 The network rules read that same host (R7-REV-1): a URL host's
 percent-escapes are decoded before the allowlist, a deny rule or the approval
 card sees it, so `http://gr%61nted.example/` is checked as `granted.example`,
