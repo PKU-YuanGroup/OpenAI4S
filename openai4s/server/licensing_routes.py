@@ -61,7 +61,13 @@ def _skill_roots(cfg: Any) -> list[Path]:
         bases.append(user)
     roots: list[Path] = []
     for base in bases:
-        roots.extend(p for p in base.iterdir() if _is_file(p / "SKILL.md"))
+        # R6-LEAD-6: not a hidden directory, as in discovery. The copies a
+        # save stages beside a Skill each gave that Skill another row.
+        roots.extend(
+            p
+            for p in base.iterdir()
+            if not p.name.startswith(".") and _is_file(p / "SKILL.md")
+        )
     return roots
 
 

@@ -126,6 +126,7 @@ nothing. `OPENAI4S_EXPERIMENTAL_JUDGMENT=0` is the kill switch.
    `python scripts/render_skill_install_sections.py` to stamp the pair's
    Install section; `tests/test_skills_installer_contract.py` fails until you do.
 4. That's it — the loader discovers it on the next run and surfaces its one-line summary to the agent. Bundled skills (`origin: openai4s`) are read-only; skills you author or import are editable from the UI (**Settings → Skills**).
+   A directory whose name starts with a dot is not a Skill: saves and deletes stage their own copies beside a Skill under such names (`.<name>.stage-<id>`, `.<name>.backup-<id>`, `.<name>.delete-<id>`), and one left behind by a daemon that stopped mid-save can be removed by hand.
 
 GPU/model Skills (`requirements: [gpu]`) run their heavy step on a remote GPU through [`host.compute`](compute.md); everything else runs directly in the kernel.
 

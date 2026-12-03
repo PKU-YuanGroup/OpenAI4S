@@ -334,6 +334,16 @@ What changes with no route to show it:
   same way, with the system's reason. On Python 3.13 and earlier one such
   directory used to fail every Skill list, search and load, and
   `GET /licensing`; on 3.14 it was left out without a word.
+- A directory whose name starts with a dot is not a Skill. A save and a
+  delete stage their own copies beside a Skill under such names
+  (`.<name>.stage-<id>`, `.<name>.backup-<id>`, `.<name>.delete-<id>`), and
+  each used to be taken for the Skill: during a save a reader could be
+  handed the document being replaced, and a copy left behind by a daemon
+  that stopped mid-save shadowed the Skill from then on -- `load_skill` and
+  Settings showed the old document, a save from Settings was refused as an
+  unsafe path, and a delete left the copy to come back as the Skill. A
+  Skill kept by hand in a directory named that way is no longer listed;
+  rename the directory.
 - A `kernel.py` larger than 2,000,000 bytes is reported as broken for its
   Skill, as the kernel refuses to import one. Publishing a Skill, and
   importing one from GitHub, accept a `kernel.py` that starts with a UTF-8

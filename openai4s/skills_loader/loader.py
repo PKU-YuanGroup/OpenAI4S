@@ -1554,7 +1554,14 @@ class SkillLoader:
                 continue
             is_writable = source in {"user", "project"}
             for child in sorted(base.iterdir()):
-                if not child.is_dir():
+                # R6-LEAD-6: a hidden directory is not a Skill. A save and a
+                # delete stage their copies here as `.<name>.stage-<id>`,
+                # `.<name>.backup-<id>` and `.<name>.delete-<id>`; each holds
+                # a SKILL.md declaring the Skill's own name and sorts before
+                # the Skill, so it claimed the name and the Skill's own
+                # directory was dropped below as the duplicate. No directory
+                # name the product makes starts with a dot (`versions._slug`).
+                if child.name.startswith(".") or not child.is_dir():
                     continue
                 md = child / "SKILL.md"
                 # R6-LEAD-5: only a "no" skips the directory. One that cannot
