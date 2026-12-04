@@ -398,6 +398,21 @@ def _require_ascii_host(url: str) -> None:
     )
 
 
+def _require_a_hop_as_written(url: str) -> None:
+    """Refuse a hop for the way it is written, before anyone is asked.
+
+    R9-CARD-3: the two checks of a hop that look at nothing but its text,
+    run before the network rules are asked about it. The guard's reading
+    (`_require_one_reading`) ran after them, inside `_guard_url`: a redirect
+    to ``http://a@second.example/`` raised the approval card for the host
+    the rules read in it and was refused once that was approved, and under
+    the allowlist such a URL was answered with the list's refusal for that
+    host, which says to ask for it to be approved.
+    """
+    _require_ascii_host(url)  # R9-IDN-3
+    _require_one_reading(url, _dialled_host(url))
+
+
 #: R7-LEAD-5: an authority every client splits the same way: a name or a
 #: bracketed address in ASCII, with a port in digits or none.
 _PLAIN_AUTHORITY = re.compile(
@@ -1085,9 +1100,7 @@ def refuse_as_written(url: str) -> None:
     all (a lone surrogate in its path), `UnsupportedURL`, or `SSRFBlocked`.
     It returns for every URL they go on to ask the rules about.
     """
-    cur = _ascii_url(_with_scheme(url))
-    _require_ascii_host(cur)
-    _require_one_reading(cur, _dialled_host(cur))
+    _require_a_hop_as_written(_ascii_url(_with_scheme(url)))
 
 
 def _redirect_target(base: str, location: str) -> str:
@@ -1239,8 +1252,8 @@ def _open_guarded_response(
     while hops <= _max_redirects:
         # R7-LEAD-2: before anything is asked, resolved or opened for the hop.
         _require_http(cur)
-        # R9-IDN-3: nor a host that could not be written in ASCII.
-        _require_ascii_host(cur)
+        # R9-IDN-3, R9-CARD-3: nor a hop refused for the way it is written.
+        _require_a_hop_as_written(cur)
         if redirected:
             # Asked here, after the redirect's own response is closed.
             egress.check_redirect_hop(cur, decided)
@@ -1687,7 +1700,7 @@ def web_probe(
     # R9-IDN-1: written for the request first, so what is checked and
     # pinned is the URL that is sent.
     target = _ascii_url(url)
-    _require_ascii_host(target)  # R9-IDN-3
+    _require_a_hop_as_written(target)  # R9-IDN-3, R9-CARD-3
     egress.check_url(target)
     pin = _pin_for(target, _guard_url(target))
 

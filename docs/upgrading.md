@@ -700,8 +700,13 @@ What changes with no route to show it:
   no card is raised, and the call is refused in the words the tool uses.
   It is refused also where the fetch would have gone by the Ollama web
   tools, which read a URL their own way. A redirect to such a URL is
-  refused where it would have been followed; under `ask` the domain card
-  for that hop can still come first.
+  refused where it would have been followed, and no card is raised for
+  that hop either: under `ask` the domain card for the host the rules
+  read in the `Location` came first, and an approval that was remembered
+  stored a rule for that host. Under `allowlist` such a URL, typed or in
+  a `Location`, is answered with this refusal; a user name, a port with
+  a plus sign, a port above 65535 and a host in numbers were answered
+  with the list's, which says to ask for that host to be approved.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with
