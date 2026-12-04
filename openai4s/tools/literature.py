@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from openai4s.tools.base import Tool
@@ -331,8 +330,11 @@ class WebFetchManyTool(Tool):
             resource_key("network", "api.biorxiv.org"),
         ]
         if isinstance(arguments, dict):
+            from openai4s import webtools
+
             for url in arguments.get("urls") or []:
-                host = re.sub(r"^https?://(www\.)?", "", str(url)).split("/")[0]
+                # The host, as web_fetch names it for the same URL (R9-RULE-1).
+                host = webtools.rule_target(str(url))
                 keys.append(resource_key("network", host))
         return tuple(dict.fromkeys(keys))
 

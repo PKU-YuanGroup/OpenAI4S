@@ -192,6 +192,28 @@ def test_two_writings_of_a_host_are_one_resource_to_a_fetch():
     )
 
 
+def test_a_batch_names_the_host_of_each_url_as_a_fetch_of_it_does():
+    """``web_fetch_many`` hands each URL to ``web_fetch``; the hosts among its
+    own resource keys are named the same way."""
+
+    fetch, many = get_tool("web_fetch"), get_tool("web_fetch_many")
+    urls = [
+        "HTTPS://WWW.Plain.Example:443/x",
+        "https://plain.example/z",
+        "http://Other.Example:8443/",
+        "http://pl%61in.example?x",
+    ]
+    fixed = many.resource_keys({})
+
+    keys = many.resource_keys({"urls": urls})
+
+    assert keys[: len(fixed)] == fixed
+    assert keys[len(fixed) :] == (
+        fetch.resource_keys({"url": "https://plain.example/"})[0],
+        fetch.resource_keys({"url": "http://other.example:8443/"})[0],
+    )
+
+
 # -- a deny, however the URL is written ---------------------------------------
 
 
