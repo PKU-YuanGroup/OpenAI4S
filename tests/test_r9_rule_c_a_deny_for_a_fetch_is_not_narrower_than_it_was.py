@@ -107,10 +107,18 @@ def _answer(kept, tool: str, url: str) -> str:
         ("http://pl%61in.example/x", "plain.example", ("pl%61in.example",)),
         ("http://plain%2Eexample/x", "plain.example", ("plain%2Eexample",)),
         ("http://plain.example?x", "plain.example", ("plain.example?x",)),
+        # Both, where the text as typed stood after a ``www.``.
+        (
+            "http://www.pl%61in.example/x",
+            "plain.example",
+            ("www.plain.example", "pl%61in.example"),
+        ),
         ("https://plain.example:443/x", "plain.example", ("plain.example:443",)),
         ("https://PLAIN.example:8443/x", "plain.example:8443", ("PLAIN.example:8443",)),
         ("http://[::1]/x", "::1", ("[::1]",)),
         ("http://[::1]:8080/x", "[::1]:8080", ()),
+        # A text with nothing in it is none to ask about.
+        ("http://www./x", "www", ()),
         # No request is made for these: the one text, as it was.
         ("https://a@plain.example/x", "a@plain.example", ()),
         ("https://plain.example:+80/x", "plain.example:+80", ()),
@@ -193,6 +201,10 @@ def test_a_deny_with_a_port_answers_for_the_www_of_that_port(store, tool):
 #: by a deny of that text in every release.
 KEPT = {
     "with_an_escaped_letter": ("pl%61in.example", "http://pl%61in.example/x"),
+    "with_an_escaped_letter_after_www": (
+        "pl%61in.example",
+        "http://www.pl%61in.example/x",
+    ),
     "with_an_escaped_letter_in_capitals": (
         "PL%41IN.example",
         "http://PL%41IN.example/x",
