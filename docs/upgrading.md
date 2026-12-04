@@ -617,7 +617,11 @@ What changes with no route to show it:
   is not changed in place: delete it and add the rule you want.
   `POST /permissions` answers these with 409 `rule_change_refused`, and
   with 400 a field that is not a string or a `decision` other than
-  `allow`, `ask` or `deny`.
+  `allow`, `ask` or `deny`. An approval card whose answer is remembered
+  is not refused: where the text typed on it would be one of these two
+  changes, the answer is stored as a rule typed anew is, in the rule
+  that holds the stored text or in a new one, and the rule that was not
+  changed stays as it was.
 - A URL whose host is an international name is requested under the
   name's ASCII form, the one the network rules read and the approval card
   shows: `https://例子.example/` is requested as

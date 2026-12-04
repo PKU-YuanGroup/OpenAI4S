@@ -350,6 +350,20 @@ class RuleChangeRefused(ValueError):
     code = "rule_change_refused"
 
 
+def network_rule_text(text: str, decision: str) -> str:
+    """The text a network rule typed ``text`` is stored under, with ``decision``.
+
+    Under the host it names (R3-NET-6), one way for an allow and another
+    for a deny or an ask (R7-REV-6).
+    """
+
+    from openai4s.egress import deny_rule_pattern, rule_pattern
+
+    if decision == "allow":
+        return rule_pattern(text)
+    return deny_rule_pattern(text)
+
+
 def installs_packages(tool: str, target: str = "") -> bool:
     """True when a call (or a rule's pattern) installs packages.
 
@@ -528,12 +542,7 @@ class PermissionRuleRepository:
             # R3-NET-6: under the host it names, as the card and the Host
             # tools ask about it; typed otherwise it matched no request.
             # R7-REV-6: a deny or an ask keeps a character class as typed.
-            from openai4s.egress import deny_rule_pattern, rule_pattern
-
-            def stored(text: str, decided: str) -> str:
-                if decided == "allow":
-                    return rule_pattern(text)
-                return deny_rule_pattern(text)
+            stored = network_rule_text
 
             # R9-LOOK-2: as text. To a TEXT column the number 5 is the text
             # "5", and to Python it is not: the row holding "5" was both the

@@ -28,7 +28,11 @@ import time
 import uuid
 from typing import Any, Callable
 
-from openai4s.storage.permissions import installs_packages
+from openai4s.storage.permissions import (
+    RuleChangeRefused,
+    installs_packages,
+    network_rule_text,
+)
 
 #: The unattended policy's refusal (no UI attached, nothing decides for the user).
 _UNATTENDED_REFUSAL = "approval required but no interactive channel is attached"
@@ -47,6 +51,41 @@ ABANDONED_MESSAGE = "the request that asked stopped waiting"
 
 def _scope(value: str | None) -> str:
     return value if value in _SCOPES else "once"
+
+
+def _remember_rule(
+    store, *, scope: str, scope_id: str, tool: str, pattern: str, decision: str
+) -> None:
+    """Store the answer of a card that is to be remembered, as a rule.
+
+    R9-LOOK-3: the Store is handed the text on the card as Settings hands
+    it a rule whose decision is changed, and it refuses a change that
+    would take another rule's text or would not come back (R9-LOOK-2). An
+    answer on a card changes no rule the user is looking at, and there is
+    nowhere to show them the refusal: it is stored as a rule typed anew
+    is, under the text that decision stores. The live path dropped the
+    refusal with every other error, so the card said the answer was
+    remembered and no rule was; after a restart the decision was recorded
+    and answered "unknown or expired decision".
+    """
+
+    try:
+        store.set_permission_rule(
+            scope=scope,
+            scope_id=scope_id,
+            tool=tool,
+            pattern=pattern,
+            decision=decision,
+        )
+    except RuleChangeRefused:
+        # Only the change of a network rule is refused.
+        store.set_permission_rule(
+            scope=scope,
+            scope_id=scope_id,
+            tool=tool,
+            pattern=network_rule_text(pattern, decision),
+            decision=decision,
+        )
 
 
 def _daemon_config():
@@ -1590,7 +1629,8 @@ class PermissionBroker:
                     "global": "",
                 }.get(pend.scope, "")
                 try:
-                    store.set_permission_rule(
+                    _remember_rule(
+                        store,
                         scope=pend.scope,
                         scope_id=scope_id,
                         tool=method,
@@ -1938,7 +1978,8 @@ class PermissionBroker:
                         "project": request.get("project_id") or "default",
                         "global": "",
                     }[normalized_scope]
-                    durable_store.set_permission_rule(
+                    _remember_rule(
+                        durable_store,
                         scope=normalized_scope,
                         scope_id=scope_id,
                         tool=str(request.get("tool") or ""),
