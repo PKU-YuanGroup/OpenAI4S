@@ -104,6 +104,21 @@ def test_a_refusal_is_reported_as_not_ready_rather_than_raised(monkeypatch):
     assert probe_ready("http://169.254.169.254", "/health", 1, own_port=1) is False
 
 
+@pytest.mark.parametrize(
+    "written", ["99999", "+1234", "%201234", "1_234", "-1", "x", "1234x"]
+)
+def test_a_port_that_is_no_port_is_not_ready_rather_than_raised(monkeypatch, written):
+    """R9-PORT-2: a loopback URL an endpoint with a port of its own is
+    registered under. ``urlsplit(...).port`` raises for each of these, and
+    it was read outside the ``try``: the probe raised a bare ``ValueError``
+    where it reports "not ready" for every other URL it may not open."""
+    monkeypatch.setenv("OPENAI4S_ALLOW_NETWORK", "1")
+    url = f"http://127.0.0.1:{written}"
+
+    assert _is_own_managed_endpoint(url, 1234) is False
+    assert probe_ready(url, "/health", 1, own_port=1234) is False
+
+
 def test_the_service_passes_its_allocated_port_through():
     """The guard is only as good as the call site. `EndpointService.probe`
     reads the port off the stored record; without it every managed endpoint

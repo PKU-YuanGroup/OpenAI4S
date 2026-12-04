@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import types
 import urllib.error
 
 import pytest
@@ -232,7 +233,15 @@ def test_endpoint_helpers_keep_fingerprint_and_http_readiness_contract(monkeypat
         seen.append((url, timeout))
         return Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", open_ok)
+    def sent_with(opener_open):
+        # R7-LEAD-4: the probe goes out through its own opener, which follows
+        # a redirect only to the origin it was sent to; `urlopen` follows any.
+        monkeypatch.setattr(
+            "openai4s.host.endpoints._probe_opener",
+            lambda _pin=None: types.SimpleNamespace(open=opener_open),
+        )
+
+    sent_with(open_ok)
     # `own_port` says this is the daemon's own managed endpoint. Without it the
     # SSRF guard refuses the probe before `urlopen` is ever reached — which is
     # the point of the guard, since the endpoint URL is agent-supplied, and it
@@ -246,13 +255,13 @@ def test_endpoint_helpers_keep_fingerprint_and_http_readiness_contract(monkeypat
     def open_failed(_url, timeout, context=None):
         raise urllib.error.URLError(f"timeout={timeout}")
 
-    monkeypatch.setattr("urllib.request.urlopen", open_failed)
+    sent_with(open_failed)
     assert probe_ready("http://localhost:8000", "/ready", own_port=8000) is False
 
     # ...and a target that is NOT this endpoint's own is refused without any
     # request being made at all.
     seen.clear()
-    monkeypatch.setattr("urllib.request.urlopen", open_ok)
+    sent_with(open_ok)
     assert probe_ready("http://169.254.169.254", "/ready", own_port=8000) is False
     assert seen == [], "a guarded target still reached the network"
 

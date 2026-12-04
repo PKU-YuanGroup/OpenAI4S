@@ -76,13 +76,55 @@ def _is_own_managed_endpoint(url: str, own_port: int | None) -> bool:
     """
     if not own_port:
         return False
+    if any(dropped in url for dropped in "\t\r\n"):
+        # R9-PORT-3: `urlsplit` reads a URL with these dropped, and the
+        # opener sends them. `http://127.0.0.1:\t8080` was this port to the
+        # lines below, and went out with the tab in `Host`.
+        return False
     try:
         parts = urllib_parse.urlsplit(url)
+        # R9-PORT-2: read here, where a port that is no port is caught. Read
+        # below, it raised out of `probe_ready` for a loopback URL.
+        port = parts.port
     except ValueError:
         return False
     if parts.hostname not in ("127.0.0.1", "::1", "localhost"):
         return False
-    return parts.port == int(own_port)
+    return port == int(own_port)
+
+
+def _probe_opener(pin: tuple | None = None):
+    """The opener a readiness probe is sent with (R7-LEAD-4).
+
+    ``urlopen`` follows a redirect wherever it points, and only the URL that
+    was registered had been checked. An endpoint that answered its live route
+    with ``Location: http://127.0.0.1:<port>/`` turned the probe's boolean
+    into "does that loopback port answer", and so could the daemon's own
+    managed endpoint, whose URL is not checked at all. A redirect is followed
+    only to the origin the probe was sent to: the same scheme, host and port,
+    as urllib reads them. ``/health`` to ``/health/`` still works.
+
+    ``pin``: what the SSRF check found for the probe's host (R9-REV-1). The
+    opener dials those addresses. ``None`` when the URL was not checked: the
+    daemon's own endpoint, or a guard that is opted out.
+    """
+    import urllib.request
+
+    from openai4s import tls_trust, webtools
+
+    class _SameOrigin(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+            # A location urllib refuses is a ``ValueError``: not ready.
+            target = urllib.request.Request(newurl)
+            asked = (req.type, (req.host or "").lower())
+            if (target.type, (target.host or "").lower()) != asked:
+                return None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    handlers = (
+        (tls_trust.https_handler(),) if pin is None else webtools.pinned_handlers(pin)
+    )
+    return urllib.request.build_opener(_SameOrigin, *handlers)
 
 
 def probe_ready(
@@ -111,34 +153,50 @@ def probe_ready(
     everything and then exempting the one address the daemon chose itself is
     narrower than trusting whatever URL was registered.
     """
+    import http.client
     import urllib.error
-    import urllib.parse
-    import urllib.request
 
-    from openai4s import tls_trust
+    from openai4s import webtools
 
     route = live_route or "/health"
     probe_url = url.rstrip("/") + "/" + route.lstrip("/")
+    if not probe_url.lower().startswith(("http://", "https://")):
+        # R7-LEAD-4: the daemon's own endpoint is not checked below, and the
+        # opener has a handler for other schemes (``ftp://`` was dialled).
+        return False
 
+    pin = None
     if not _is_own_managed_endpoint(url, own_port):
         # Anything that is not this daemon's own loopback service goes through
         # the two guards every other outbound request here uses: the egress
         # allowlist first, so a blocked domain short-circuits with no DNS, then
         # the SSRF check on the resolved address.
         from openai4s import egress
-        from openai4s.webtools import guard_url
 
         try:
             egress.check_url(probe_url)
-            guard_url(probe_url)
+            # R9-REV-1: and the probe dials what that check found. urllib
+            # resolved the name a second time, so a name that answered the
+            # check with nothing, or with a public address, could answer the
+            # probe with an inner one.
+            pin = webtools.guard_url(probe_url)
         except Exception:  # noqa: BLE001 - a refusal is "not ready", not a raise
             return False
     try:
-        with urllib.request.urlopen(
-            probe_url, timeout=timeout, context=tls_trust.https_context()
-        ) as response:
+        with _probe_opener(pin).open(probe_url, timeout=timeout) as response:
             return 200 <= getattr(response, "status", response.getcode()) < 300
-    except (urllib.error.URLError, OSError, ValueError):
+    except (
+        urllib.error.URLError,
+        OSError,
+        ValueError,
+        webtools.SSRFBlocked,
+        http.client.HTTPException,
+    ):
+        # ``SSRFBlocked``: the check a connection makes for a name the first
+        # check got no answer for.
+        # R9-PORT-3: ``HTTPException``, which urllib hands on as it is: a
+        # URL `http.client` will not send (a tab, a line break or a space
+        # in it), and an answer that is not HTTP.
         return False
 
 
