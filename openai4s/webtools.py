@@ -306,6 +306,21 @@ def _dialled_host(url: str) -> str:
     return host
 
 
+def _port_as_written(url: str) -> int | None:
+    """The port ``url`` names to the client that dials it, or ``None`` for none.
+
+    For a URL `_dialled_host` has a host for: what follows that host in the
+    authority the client took is nothing, or a colon and digits. Asked of the
+    client as the host is: it reads the port with the authority's escapes
+    decoded, so ``plain.example:%38080`` is port 8080.
+    """
+    authority = urllib.request.Request(url).host or ""
+    host = str(http.client.HTTPConnection(authority).host or "")
+    shown = host if authority.startswith(host) else f"[{host}]"
+    digits = authority[len(shown) + 1 :]
+    return int(digits) if digits else None
+
+
 def _require_one_reading(url: str, host: str) -> None:
     """Refuse ``url`` unless the network rules checked it as ``host``.
 
@@ -1101,6 +1116,52 @@ def refuse_as_written(url: str) -> None:
     It returns for every URL they go on to ask the rules about.
     """
     _require_a_hop_as_written(_ascii_url(_with_scheme(url)))
+
+
+#: The port a URL names no port for.
+_OWN_PORT = {"http": 80, "https": 443}
+
+
+def rule_target(url: str) -> str:
+    """The text a rule for a fetch or a download is asked about for ``url``.
+
+    R9-RULE-1: the host the request goes to. The text was cut out of the URL
+    as it was typed, what follows a lower-case ``http://`` or ``https://``
+    (and a ``www.``) up to the first slash, and the request reads a URL
+    another way. A deny of ``plain.example`` let the host through written
+    with ``:443``, in capitals, with a dot after it, with ``?x`` and no
+    slash, or with an escaped letter. After ``HTTPS://`` the text was
+    ``HTTPS:``, which was the target on the approval card: an "always allow"
+    stored it, and the rule allowed every URL written that way.
+
+    Now it is the host of the first request (`first_request`) as the network
+    rules read it (``egress.domain_of``), which the guard holds to be the
+    one dialled: in lower case and in ASCII. Without a ``www.`` before it,
+    as the text was: a rule for a site is one for both names. With the port
+    where that is not the scheme's own, so a rule for one service of a host
+    is not one for another.
+
+    A URL no request is made for (`refuse_as_written`) names no such host,
+    and is asked about under the text it was.
+    """
+    typed = re.sub(r"^https?://(www\.)?", "", url or "").split("/")[0]
+    try:
+        refuse_as_written(url)
+        first = first_request(url)
+        port = _port_as_written(first)
+        scheme = urllib.parse.urlsplit(first).scheme
+    except (ValueError, SSRFBlocked, http.client.InvalidURL):
+        return typed
+    from openai4s import egress
+
+    host = egress.domain_of(first)
+    if not host:
+        return typed
+    if host.startswith("www."):
+        host = host[4:]
+    if port is None or port == _OWN_PORT.get(scheme):
+        return host
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def _redirect_target(base: str, location: str) -> str:

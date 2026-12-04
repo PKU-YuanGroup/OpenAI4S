@@ -240,8 +240,10 @@ class WebFetchTool(Tool):
     def permission_target(self, arguments: Any) -> str:
         if not isinstance(arguments, dict):
             return ""
-        url = str(arguments.get("url") or "")
-        return re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
+        from openai4s import webtools
+
+        # R9-RULE-1: the host the request goes to, not the URL as typed.
+        return webtools.rule_target(str(arguments.get("url") or ""))
 
     def resource_keys(self, arguments: Any) -> tuple[str, ...]:
         return (resource_key("network", self.permission_target(arguments)),)

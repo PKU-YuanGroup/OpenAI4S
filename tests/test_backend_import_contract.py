@@ -119,6 +119,10 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # R9-CARD-2: the refusal the tools give a URL for the way it is
             # written, raised for whoever asks a user about a call first.
             "refuse_as_written",
+            # R9-RULE-1: the text a rule for a fetch or a download is asked
+            # about, read once for the two tools, the gate and the step
+            # titles: the host the request goes to, not the URL as typed.
+            "rule_target",
             "network_allowed",
             # Shared transfer preflight and cancellation are consumed by both
             # the URL downloader and the exact dataset importer.

@@ -158,6 +158,75 @@ def _matches_prefix_rule_stem(text: str, pattern: str) -> bool:
         return False
 
 
+#: The tools whose target is the host of the URL they request
+#: (``webtools.rule_target``); ``egress.ASK_TOOLS`` names the same two.
+_FETCHES = frozenset({"web_fetch", "web_download"})
+
+
+def _before_a_port(text: str) -> tuple[str, int | None]:
+    """``text`` cut at a port written after it: what stands before, and the port.
+
+    A port is digits after the last colon, where that colon follows a name
+    or a bracket. An address written bare has other colons before it, and
+    its last group is no port.
+    """
+
+    head, colon, digits = text.rpartition(":")
+    if not (colon and head and digits.isascii() and digits.isdigit()):
+        return text, None
+    if ":" in head and not head.endswith("]"):
+        return text, None
+    try:
+        return head, int(digits)
+    except ValueError:  # more digits than ``int`` reads
+        return text, None
+
+
+def _names_the_host_of(pattern: str, target: str) -> bool:
+    """Whether a deny or an ask for a fetch names the host of a call (R9-RULE-1).
+
+    The target of a fetch or a download is the host its request goes to
+    (``webtools.rule_target``). A deny or an ask is read against that host
+    as one for the network card is (R7-REV-3, ``egress.deny_readings``): in
+    whatever spelling it was typed, or stored from the card of a URL in
+    capitals, with a port, with ``www.`` -- which matched the text of that
+    one spelling and now would match no call. So a rule is not made
+    narrower by what its target became, and a deny typed the way a person
+    types a host is one for that host.
+
+    A rule that names no port is one for every port of the host. One that
+    names a port is one for that port: another port is another service. A
+    target holds no port where the URL asks on its scheme's own, so a rule
+    typed with 80 or 443 is one for it too.
+    """
+
+    from openai4s.egress import asked_readings, deny_readings, domain_of
+
+    named, port = _before_a_port(pattern)
+    asked, asked_port = _before_a_port(target)
+    if port is not None and port != asked_port:
+        if asked_port is not None or port not in (80, 443):
+            return False
+    host = domain_of(asked)
+    if not host:
+        return False
+    readings = [named, *deny_readings(named)]
+    # The target is a host without ``www.``; a name typed with it is read so.
+    readings += [
+        read[4:]
+        for read in readings
+        if read[:4].lower() == "www." and _is_literal_pattern(read[4:])
+    ]
+    # A reading with nothing in it names no host (``www.`` alone): `perm_match`
+    # reads no pattern as every target.
+    return any(
+        perm_match(spelled, read)
+        for spelled in asked_readings(host)
+        for read in readings
+        if read
+    )
+
+
 def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
     """Whether a rule's pattern matches a call's target, for what the rule decides.
 
@@ -195,9 +264,15 @@ def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
     ``xn--`` labels stand for. A client that follows IDNA 2008 asks for a
     name with a sharp s in it as ``xn--strae-oqa.de``, and the deny typed
     with that name is stored as ``strasse.de``.
+
+    R9-RULE-1: a deny or an ask written for a fetch or a download is read
+    against the host of the call the same way (:func:`_names_the_host_of`).
+    An allow for one answers for the text it holds.
     """
 
     typed = perm_match(text, pattern)
+    if tool in _FETCHES and decision != "allow":
+        return typed or _names_the_host_of(pattern, text)
     if tool != "request_network_access":
         return typed
     from openai4s.egress import asked_readings, deny_readings, rule_pattern

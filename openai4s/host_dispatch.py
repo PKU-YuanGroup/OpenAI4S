@@ -155,7 +155,10 @@ def _full_json_text(v: Any) -> str:
 
 
 def _domain(url: str) -> str:
-    return re.sub(r"^https?://(www\.)?", "", url or "").split("/")[0]
+    # R9-RULE-1: the host a request for it goes to, as the web tools read it.
+    from openai4s import webtools
+
+    return webtools.rule_target(url or "")
 
 
 def _configured_bash_allowed_roots() -> list[str]:

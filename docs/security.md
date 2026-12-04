@@ -463,6 +463,19 @@ it out exactly. The explicit allow-everything `*`, every `deny` rule and every
 wildcard `ask` rule keep their full reach, so `rm *` → ask still asks for
 `rm -rf x; echo y` even under an allow-everything rule.
 
+A rule for `web_fetch` or `web_download` is asked about the host the request
+goes to (R9-RULE-1), as the network rules read it: in lower case and in
+ASCII, without a leading `www.`, and with the port where the URL names one
+that is not its scheme's own (`plain.example`, `plain.example:8443`,
+`[::1]:8080`). That is the target on the approval card and what a wider
+scope stores. It was the URL as typed, cut at the first slash after
+`http://` or `https://`: a deny answered for one spelling of a host, and a
+URL written after `HTTPS://` was asked about, and remembered, as `HTTPS:`.
+A deny or an ask is matched against the host in whatever spelling the rule
+holds, for every port where it names none and for its own where it names
+one. An allow answers for the text it holds. The rule is asked about the
+first URL of a call.
+
 ### Egress allowlist requires a proven kernel boundary
 
 `OPENAI4S_EGRESS=allowlist` keeps host-side `web_fetch`, `web_search`, and the

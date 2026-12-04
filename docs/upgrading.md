@@ -711,6 +711,30 @@ What changes with no route to show it:
   a `Location`, is answered with this refusal; a user name, a port with
   a plus sign, a port above 65535 and a host in numbers were answered
   with the list's, which says to ask for that host to be approved.
+- A permission rule for `web_fetch` or `web_download` is asked about the
+  host the request goes to. It was asked about the URL as typed: what
+  followed a lower-case `http://` or `https://` (and a `www.`), up to the
+  first slash. So a deny of `plain.example` denied
+  `https://plain.example/x` and let the same host through written with
+  `:443`, in capitals, with a dot after it, with `?x` or `#x` and no
+  slash, with an escaped letter, in full-width letters, or after
+  `HTTPS://`. For a URL after `HTTPS://` the text was `HTTPS:`: that was
+  the target on the approval card, an "always allow" stored it, and the
+  rule then answered for every URL written that way, whatever its host.
+  A query went into the text too, so the card of `https://host?*` stored
+  a pattern. Every release through 1.0.2 asks its rules about the same
+  text (`web_download` since 0.2.0). Now the text is the host as the
+  network rules read it: in lower case and in ASCII, without `www.`, and
+  with the port where the URL names one that is not its scheme's own
+  (`plain.example`, `plain.example:8443`, `[::1]:8080`). The card shows
+  it and a wider scope stores it. A deny or an ask is matched against
+  that host in whatever spelling the rule holds, for every port where the
+  rule names none and for its own where it names one; a rule typed with
+  80 or 443 is also one for a URL that names no port. An allow answers
+  for the text it holds, so one stored under another spelling
+  (`Plain.Example`, `plain.example:443`, `HTTPS:`) answers for nothing
+  and the call is asked about again: delete it in Settings → Permissions.
+  The rule is asked about the first URL of a call.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with
