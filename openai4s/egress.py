@@ -2020,10 +2020,13 @@ def ask_host_for_call(method: str, args: Any) -> str | None:
     url = first.get("url") if isinstance(first, Mapping) else first
     if not isinstance(url, str) or not url.strip():
         return None
-    url = url.strip()
-    if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
-        url = "https://" + url  # as web_fetch reads a bare host
-    return ask_host(url)
+    # R9-CARD-1: as the fetch reads it. Read here with a rule of its own,
+    # text before ``://`` was a scheme: ``evil.example://pypi.org/`` was the
+    # listed host pypi.org to the card, and to the fetch a host named
+    # evil.example, asked for over https with no card.
+    from openai4s import webtools  # it imports this module where it asks
+
+    return ask_host(webtools.first_request(url))
 
 
 def hop_access(url: str) -> str:

@@ -111,6 +111,11 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # dispatcher says which keys apply without the key ever being a
             # `web_fetch` argument a cell could see or pass.
             "bound_headers",
+            # R9-CARD-1: the URL a fetch asks for first, as the tools read
+            # what a cell wrote. The approval card is asked about the host in
+            # it; read with a rule of the card's own, a host written before
+            # ``://`` was requested with no card.
+            "first_request",
             "network_allowed",
             # Shared transfer preflight and cancellation are consumed by both
             # the URL downloader and the exact dataset importer.

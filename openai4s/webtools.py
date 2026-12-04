@@ -1038,6 +1038,35 @@ def _ascii_url(url: str) -> str:
     )
 
 
+def _with_scheme(url: str) -> str:
+    """``url`` as the web tools read it: text that does not begin ``http://``
+    or ``https://`` is a host's name, asked for over https."""
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    return url
+
+
+def first_request(url: str) -> str:
+    """The URL a fetch, a probe or a download of ``url`` asks for first.
+
+    R9-CARD-1: for whoever decides about a request before it is made. The
+    Host's approval card worked out the host of a call with a reading of its
+    own, in which text before ``://`` was a scheme: ``evil.example://pypi.org/``
+    was a listed host to the card and ``https://evil.example//pypi.org/`` to
+    the tools, and was requested with no card. This is the tools' reading:
+    the scheme rule the three of them apply (`_with_scheme`) and the rewrite
+    every first hop gets (`_ascii_url`). The guard lets a hop out only where
+    the rules read the host that is dialled (`_require_one_reading`), so the
+    host read in this URL is the one a request goes to.
+    """
+    url = _with_scheme(url)
+    try:
+        return _ascii_url(url)
+    except ValueError:
+        # A lone surrogate, which no request is made for: read as typed.
+        return url
+
+
 def _redirect_target(base: str, location: str) -> str:
     """Where a ``Location`` header points, as a URL the next hop can request.
 
@@ -1545,8 +1574,7 @@ def web_fetch(
     otherwise ``json_error`` says why not and how to get it. Its ``content``
     is the body as sent, never re-indented.
     """
-    if not re.match(r"^https?://", url, re.I):
-        url = "https://" + url
+    url = _with_scheme(url)
     if str(method or "GET").upper() == "HEAD":
         # Delegated, and deliberately does not follow redirects -- see
         # `web_probe`. Two spellings of "does this exist" that disagree about
@@ -1629,8 +1657,7 @@ def web_probe(
     judgement callers actually want; ``status`` is there for the ones that need
     to tell 401 from 404.
     """
-    if not re.match(r"^https?://", url, re.I):
-        url = "https://" + url
+    url = _with_scheme(url)
     _require_network()
     from openai4s import egress
 
@@ -1703,8 +1730,7 @@ def web_download(
     first, because a capability that writes wherever it is told is a capability
     that writes outside the session.
     """
-    if not re.match(r"^https?://", url, re.I):
-        url = "https://" + url
+    url = _with_scheme(url)
     headers = {"User-Agent": user_agent} if user_agent else None
     limit = int(max_bytes)
     if limit < 0:
