@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import ipaddress
 import json
 import re
 import sqlite3
@@ -182,6 +183,26 @@ def _before_a_port(text: str) -> tuple[str, int | None]:
         return text, None
 
 
+def _address_in_brackets_as_text(pattern: str) -> str:
+    """``pattern`` with an address in brackets at its head read as that text.
+
+    R9-RULE-4: the target of a fetch holds an IPv6 address in brackets where
+    the URL names a port (``[2001:db8::1]:8443``). The approval card offers
+    that text to remember, and brackets in a pattern hold a set of
+    characters. Here the opening bracket matches itself, where what the
+    brackets hold is an address. (A bracket that is never closed is text
+    to a pattern already.)
+    """
+
+    if not pattern.startswith("["):
+        return pattern
+    try:
+        ipaddress.IPv6Address(pattern[1:].partition("]")[0])
+    except ValueError:
+        return pattern
+    return "[[]" + pattern[1:]
+
+
 def _names_the_host_of(pattern: str, target: str) -> bool:
     """Whether a deny or an ask for a fetch names the host of a call (R9-RULE-1).
 
@@ -273,11 +294,21 @@ def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
 
     R9-RULE-3: and such a rule is asked about more than one ``text``
     (:meth:`PermissionRuleRepository.resolve`).
+
+    R9-RULE-4: an allow for one, stored from the card of an address in
+    brackets with a port (``[2001:db8::1]:8443``), answered for a host of
+    one letter on that port too (``d:8443``): the brackets were a set of
+    characters. It is read as the address as well, and answers where both
+    readings match (:func:`_address_in_brackets_as_text`).
     """
 
     typed = perm_match(text, pattern)
     if tool in _FETCHES and decision != "allow":
         return typed or _names_the_host_of(pattern, text)
+    if tool in _FETCHES:
+        # R9-RULE-4: both ways, so never wider than the pattern typed.
+        read = _address_in_brackets_as_text(pattern)
+        return typed and (read == pattern or perm_match(text, read))
     if tool != "request_network_access":
         return typed
     from openai4s.egress import asked_readings, deny_readings, rule_pattern

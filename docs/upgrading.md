@@ -755,6 +755,20 @@ What changes with no route to show it:
   for the text it holds, so one stored under another spelling
   (`Plain.Example`, `plain.example:443`, `HTTPS:`) answers for nothing
   and the call is asked about again: delete it in Settings → Permissions.
+- An allow of `web_fetch` or `web_download` for an IPv6 address with a
+  port answers for that address alone. The card of such a URL holds
+  `[2001:db8::1]:8443`, and "always allow" stores it. A rule's text is a
+  pattern, in which brackets hold a set of characters, so the allow also
+  answered for a host named by one character of the address on that port
+  (`http://d:8443/`, `http://b:8443/`), in every release through 1.0.2
+  (`web_download` since 0.2.0). Now an allow whose text begins with an
+  address in brackets must match with the brackets read as text as well.
+  It is never wider than the pattern typed: with a pattern after the
+  address (`[::1]:*`) it answered for no address before and answers for
+  none now. To allow an address on every port a URL names, write the
+  opening bracket as text, `[[]::1]:*`; on its scheme's own port the text
+  is the address without brackets, `::1`. A deny or an ask is read as
+  before.
 - A redirect to a host that a deny of `web_fetch` or `web_download` names
   is not followed. The tool's rule was asked about the first URL of a call
   and about no other, so a server the rule let through could answer with a

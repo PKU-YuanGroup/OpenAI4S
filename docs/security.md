@@ -478,7 +478,11 @@ answers for less than it did: the host with the `www.` the request names,
 which a pattern such as `*.plain.example` needs, and the text every release
 asked by, which a deny remembered from an earlier card holds
 (`pl%61in.example`, `HTTP:`). An allow answers for the text it holds, and is
-asked about the host alone.
+asked about the host alone. Where that text begins with an IPv6 address in
+brackets (`[2001:db8::1]:8443`, as the card of such a URL stores it), it must
+match with the brackets read as text as well (R9-RULE-4): read as a set of
+characters alone, the allow also answered for a host named by one character
+of the address on that port (`d:8443`).
 
 A deny of the tool is asked about every redirect of the call as well
 (R9-RULE-2), by the same texts: a redirect to a host it denies is not
