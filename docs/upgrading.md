@@ -687,6 +687,21 @@ What changes with no route to show it:
   and failed to resolve on macOS. 1.0.2 behaves the same from `web_probe`,
   and from `web_fetch` where `requests` is not installed; where it is,
   `requests` refuses such a URL itself. Write the port in digits.
+- A `web_fetch` or `web_download` call whose URL is refused for the way it
+  is written is refused before anyone is asked about it. That is a URL of
+  the kinds above: a host and port that are not ASCII and cannot be
+  written so, a user name before the host, a host the client and the
+  network rules read differently, a host written as numbers that is not
+  an address in `a.b.c.d` form, a port that is not one, and a URL that
+  names no host. The tool refused such a URL after the Host had raised an
+  approval card for the call: a download's own card, and under egress
+  mode `ask` the domain card, which named the host the rules read in a URL
+  that was never requested, so an approval "always" granted that host. Now
+  no card is raised, and the call is refused in the words the tool uses.
+  It is refused also where the fetch would have gone by the Ollama web
+  tools, which read a URL their own way. A redirect to such a URL is
+  refused where it would have been followed; under `ask` the domain card
+  for that hop can still come first.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

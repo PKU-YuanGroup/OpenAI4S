@@ -226,9 +226,15 @@ written the same way (R9-IDN-2), so a later hop is checked, resolved and
 greeted under one name as the first is. A hop that is still not in ASCII
 after that is not requested (R9-IDN-3): it is refused before the rules are
 asked or anything is resolved, and the refusal says to write the host in
-ASCII. What is judged is what the client would put in `Host`: the host, a
-user name before it and the port after it, with the escapes decoded. Handed
-on as they were written, most of these were refused further down or failed
+ASCII. A `web_fetch` or `web_download` call whose URL is refused for the way
+it is written, so or by the guard (a user name, two readings, a host in
+numbers, a port that is none), is refused by the Host before it raises an
+approval card for the call (R9-CARD-2): the domain card of `ask` mode named
+the host the rules read in a URL that was never requested. What is judged
+for a host that is not ASCII is what the client would put in `Host`: the
+host, a user name before it and the port after it, with the escapes decoded.
+Handed on as they were written, most of these were refused further down or
+failed
 where `Host` is put together, after the rules and the resolver had been
 asked about them, and the rest were sent with `Host` in raw bytes: a name
 within Latin-1 with an escape, a no-break space or a character like `!`

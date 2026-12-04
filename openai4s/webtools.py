@@ -1067,6 +1067,29 @@ def first_request(url: str) -> str:
         return url
 
 
+def refuse_as_written(url: str) -> None:
+    """Refuse ``url`` where no request is made for it, whatever is decided.
+
+    R9-CARD-2: for whoever asks a user about a request before it is made. A
+    fetch, a probe and a download refuse some URLs for the way they are
+    written, before a rule or an address is looked at: an authority that is
+    not ASCII and could not be rewritten (`_require_ascii_host`), and a host
+    the client and the rules read two ways, or neither reads, or that is
+    written as numbers (`_require_one_reading`). The Host raised its approval
+    card first, so a user was asked to let a request go to the host the rules
+    read in such a URL -- ``xn--bcher-kva.example`` for that name with a
+    no-break space after it -- and the request was then refused.
+
+    This raises what the tools raise for the first URL of a request, in their
+    order: a ``ValueError`` of the codec's where the URL cannot be written at
+    all (a lone surrogate in its path), `UnsupportedURL`, or `SSRFBlocked`.
+    It returns for every URL they go on to ask the rules about.
+    """
+    cur = _ascii_url(_with_scheme(url))
+    _require_ascii_host(cur)
+    _require_one_reading(cur, _dialled_host(cur))
+
+
 def _redirect_target(base: str, location: str) -> str:
     """Where a ``Location`` header points, as a URL the next hop can request.
 

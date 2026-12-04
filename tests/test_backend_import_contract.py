@@ -116,6 +116,9 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # it; read with a rule of the card's own, a host written before
             # ``://`` was requested with no card.
             "first_request",
+            # R9-CARD-2: the refusal the tools give a URL for the way it is
+            # written, raised for whoever asks a user about a call first.
+            "refuse_as_written",
             "network_allowed",
             # Shared transfer preflight and cancellation are consumed by both
             # the URL downloader and the exact dataset importer.
@@ -160,6 +163,9 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # G-87: the domain card for a host outside the enabled categories.
             "ask_host_for_call",
             "ask_refusal",
+            # R9-CARD-2: a call whose URL no request is made for is refused
+            # before that card, or the tool's own, is raised.
+            "unsent_for_call",
             # R1-NET-3: a redirect hop is decided by that same rule.
             "ASK_TOOLS",
             "check_redirect_hop",

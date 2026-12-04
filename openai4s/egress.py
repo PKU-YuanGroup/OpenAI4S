@@ -2011,14 +2011,49 @@ def ask_host(url_or_host: str) -> str | None:
     return host
 
 
-def ask_host_for_call(method: str, args: Any) -> str | None:
-    """:func:`ask_host` for a Host call's arguments (``web_fetch`` / ``web_download``)."""
+def _url_of_call(method: str, args: Any) -> str | None:
+    """The URL a Host call asks for (``web_fetch`` / ``web_download``)."""
 
     if method not in ASK_TOOLS:
         return None
     first = args[0] if isinstance(args, (list, tuple)) and args else None
     url = first.get("url") if isinstance(first, Mapping) else first
-    if not isinstance(url, str) or not url.strip():
+    return url if isinstance(url, str) else None
+
+
+def unsent_for_call(method: str, args: Any) -> str | None:
+    """Why no request is made for a Host call's URL, in its tool's words.
+
+    R9-CARD-2: ``None`` for a call a request is made for, and for any other
+    call. A URL the tool refuses for the way it is written
+    (``webtools.refuse_as_written``) is refused before a user is asked about
+    it. Asked first, the card named the host the rules read in a URL nobody
+    requested, and an approval "for good" granted that host. It is refused
+    and not handed on unasked: a fetch may go by another route than the
+    tool's (the Ollama web tools), which reads a URL its own way.
+
+    The text is the tool's own for the same refusal (``Tool.execute``).
+    """
+
+    url = _url_of_call(method, args)
+    if url is None:
+        return None
+    from openai4s import webtools  # it imports this module where it asks
+
+    try:
+        webtools.refuse_as_written(url)
+    except webtools.SSRFBlocked as refusal:
+        return str(refusal)
+    except ValueError as refusal:
+        return f"{method}: {refusal}"
+    return None
+
+
+def ask_host_for_call(method: str, args: Any) -> str | None:
+    """:func:`ask_host` for a Host call's arguments (``web_fetch`` / ``web_download``)."""
+
+    url = _url_of_call(method, args)
+    if url is None or not url.strip():
         return None
     # R9-CARD-1: as the fetch reads it. Read here with a rule of its own,
     # text before ``://`` was a scheme: ``evil.example://pypi.org/`` was the

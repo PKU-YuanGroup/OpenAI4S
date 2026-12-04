@@ -3850,6 +3850,12 @@ class HostDispatcher:
             refusal = unattended_refusal(self.store, self.frame_id)
             if refusal is not None:
                 return refusal
+        # R9-CARD-2: a URL no request is made for, however it is decided.
+        from openai4s import egress
+
+        unsent = egress.unsent_for_call(method, args)
+        if unsent is not None:
+            return unsent
         try:
             if method == "authorize_bash":
                 return self._bash_authorization.policy_refusal(spec)
