@@ -76,6 +76,11 @@ def _is_own_managed_endpoint(url: str, own_port: int | None) -> bool:
     """
     if not own_port:
         return False
+    if any(dropped in url for dropped in "\t\r\n"):
+        # R9-PORT-3: `urlsplit` reads a URL with these dropped, and the
+        # opener sends them. `http://127.0.0.1:\t8080` was this port to the
+        # lines below, and went out with the tab in `Host`.
+        return False
     try:
         parts = urllib_parse.urlsplit(url)
         # R9-PORT-2: read here, where a port that is no port is caught. Read
@@ -148,6 +153,7 @@ def probe_ready(
     everything and then exempting the one address the daemon chose itself is
     narrower than trusting whatever URL was registered.
     """
+    import http.client
     import urllib.error
 
     from openai4s import webtools
@@ -179,9 +185,18 @@ def probe_ready(
     try:
         with _probe_opener(pin).open(probe_url, timeout=timeout) as response:
             return 200 <= getattr(response, "status", response.getcode()) < 300
-    except (urllib.error.URLError, OSError, ValueError, webtools.SSRFBlocked):
+    except (
+        urllib.error.URLError,
+        OSError,
+        ValueError,
+        webtools.SSRFBlocked,
+        http.client.HTTPException,
+    ):
         # ``SSRFBlocked``: the check a connection makes for a name the first
         # check got no answer for.
+        # R9-PORT-3: ``HTTPException``, which urllib hands on as it is: a
+        # URL `http.client` will not send (a tab, a line break or a space
+        # in it), and an answer that is not HTTP.
         return False
 
 
