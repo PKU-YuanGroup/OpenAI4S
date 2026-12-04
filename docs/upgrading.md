@@ -2,6 +2,10 @@
 
 [中文说明](upgrading_zh.md)
 
+An install that is already on 1.0.2 reads "Upgrading to 1.0.3" before the
+first start of 1.0.3; that release changes no schema, so an install that
+goes straight to it from an older release reads that section after the
+ones below.
 An install that is already on 1.0.1 reads "Upgrading to 1.0.2" before the
 first start of 1.0.2. An install that is already on 1.0.0 reads
 "Upgrading to 1.0.1" before the first start of 1.0.1; one that goes straight
@@ -20,6 +24,301 @@ stored judge rows (see "Upgrading to 0.3.1"). Each release after 1.0.1 is
 tested on one upgrade path before it is published; "How a release tests the
 upgrade" at the end of this page says which data and which channel that covers
 and how to roll back.
+
+## Upgrading to 1.0.3 (schema 45 → 45)
+
+1.0.3 is a security release for the web requests the daemon makes itself:
+`web_fetch`, `web_download`, `web_probe`, an endpoint's readiness probe, an
+HTTP MCP connector and `openai4s share import`. The schema stays at 45:
+nothing is migrated, no `.bak` copy is written, and 1.0.2 opens the same data
+directory again. Copy the data directory before you upgrade all the same
+(`openai4s stop`, then check `openai4s status`):
+
+```bash
+cp -a ~/.openai4s ~/.openai4s-before-1.0.3
+```
+
+For an existing PyPI installation, activate its environment and run
+`python -m pip install --upgrade "openai4s[science]==1.0.3"`. For a source
+checkout, `git fetch --tags && git checkout v1.0.3 && git submodule update --init third_party/OpenMHS`,
+then `./setup.sh`. To go back, install 1.0.2 again
+(`python -m pip install "openai4s[science]==1.0.2"`); the database needs
+nothing.
+
+Check these in the daemon's environment before you upgrade:
+
+- **`requests` beside the daemon.** Where the optional `requests` package is
+  installed, 1.0.2 sent the `GET` of every `web_fetch` and `web_download`
+  through it. A checked request now goes through the standard library, which
+  dials the address that was checked, so what `requests` read on its own is
+  no longer read for it: `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` (name the
+  bundle in `SSL_CERT_FILE` instead, or these requests fail to verify a
+  server behind a corporate root), a `~/.netrc` entry for the host, a SOCKS
+  proxy, and a network range in `NO_PROXY` (`10.0.0.0/8`: list hosts by name
+  or by address). Four more things read differently there: an `https://` URL
+  whose host is written with a dot at its end fails to verify, a time-out is
+  a `TimeoutError` and an error status a `urllib.error.HTTPError` whose text
+  names no URL, the URL handed back keeps the case it was typed in, and a
+  `%` that begins no escape is sent as typed, where `requests` wrote every
+  `%` of such a URL as `%25`. With the address check opted out
+  (`OPENAI4S_ALLOW_PRIVATE_FETCH=1`) `requests` still carries a request
+  whose authority is a plain name or a bracketed address with a port in
+  digits, and reads all of the above for it as before: `SSL_CERT_FILE` alone
+  is not enough there. An install without `requests` already used the
+  standard library for all of this.
+- **Proxy variables.** `ALL_PROXY` is honoured by `web_fetch`,
+  `web_download`, `web_probe` and `web_search` where `HTTP_PROXY` or
+  `HTTPS_PROXY` names no proxy for the scheme. 1.0.2 ignored it and
+  connected directly wherever the standard library carried the request:
+  everywhere without `requests`, and for `web_probe` with it. A SOCKS proxy
+  in any of the three makes `web_fetch`, `web_download` and `web_probe` fail
+  with a sentence naming the variable, and `web_search` come back with no
+  results: set an `http://` proxy, or list the host in `NO_PROXY`. The
+  endpoint probe, an HTTP MCP connector and `share import` do not read
+  `ALL_PROXY`, as before.
+- **A proxy and the address check.** Through a proxy, the address check is
+  made on what this machine's resolver answers, and the proxy then looks the
+  name up for itself. A name the two answer differently is fetched from
+  where the proxy goes, and a name only the proxy can resolve is not checked
+  at all (`share import` refuses that one). That is so in every release,
+  this one included, and a proxy set in the system's network settings
+  (macOS, Windows) counts as one. Where the daemon must not reach private
+  addresses through its proxy, the proxy is the place to refuse them.
+- **Addresses that are not the public internet.** The address check refuses
+  100.64.0.0/10, the shared address space of RFC 6598: what a carrier-grade
+  NAT hands out, where one cloud keeps its metadata service
+  (100.100.100.200) and where the peers of a mesh VPN such as Tailscale
+  live. It asked six `ipaddress` flags and none of them is set for that
+  range, so a URL that named such an address, resolved to one or redirected
+  to one was fetched and its body returned to the model, in every release
+  from 0.1.0 to 1.0.2. It now refuses whatever is not globally routable,
+  for `web_fetch`, `web_download`, `web_probe`, the endpoint probe, an HTTP
+  MCP connector and `openai4s share import`. To reach an address there on
+  purpose, an endpoint or an MCP server on a mesh VPN for one, set
+  `OPENAI4S_ALLOW_PRIVATE_FETCH=1`, as for any other private address;
+  `share import` has no such switch. The check also refuses `fec0::/10`, the
+  site-local IPv6 range that was retired in 2004 and that `ipaddress` still
+  counts as global; 1.0.2 let it through.
+- **An endpoint whose live route redirects.** An endpoint's readiness probe
+  follows a redirect only within the origin it was sent to: the same scheme,
+  host and port. It used to follow any redirect, so an endpoint that
+  answered its live route with `Location: http://127.0.0.1:<port>/...` made
+  the probe report whether that loopback port answers, which is the scan
+  the probe's address check exists to stop (0.3.0 and 1.0.2 answer that
+  way). A live route that redirects to another host, port or scheme now
+  reads as not ready: point `live` at the final URL. The three are compared
+  as they are written, so a `Location` that spells out the scheme's own port
+  (`https://host:443/...`) where the endpoint's URL does not, or the
+  reverse, is another origin too. An endpoint whose URL is not `http://` or
+  `https://` is never ready, the daemon's own included.
+- **Allow rules for `web_fetch` and `web_download`.** A permission rule for
+  either tool is asked about the host the request goes to (below). An allow
+  stored under another spelling stops answering for the URLs it was stored
+  for: `Plain.Example` and `HTTPS:` answer for no request that is sent,
+  `plain.example:443` only for a URL that names port 443 over `http://`,
+  and an IPv6 address in brackets with no port (`[2606:4700:4700::1111]`,
+  as an earlier card stored it) for none. Where no other allow answers, the
+  call is asked about again, and refused where nobody is there to answer:
+  that is `web_download`, and `web_fetch` where its shipped allow of `*` was
+  removed. Delete such a rule in Settings → Permissions and allow the host
+  again. A deny or an ask answers for no less than it did.
+
+URLs that were requested and are now refused, each before anything is
+resolved or sent:
+
+- A redirect to a URL that is not `http://` or `https://`. A redirect to
+  `file:///...` used to be opened like any other hop, and the fetch returned
+  that file of the daemon's machine as the page: to the model, the
+  transcript and the model's provider. `data:` came back as a page,
+  `ftp://` was dialled, and `Location: URL:http://127.0.0.1:8760/...` was
+  followed to loopback. That was so wherever the standard library carried
+  the request, which is every install without the optional `requests`
+  package (the `science` extra installs none, `singlecell` brings it in),
+  in every release from 0.2.0 to 1.0.2 that was tried (0.2.0, 0.3.0,
+  1.0.2). `file:` and the `URL:` form were followed under every egress
+  mode; the allowlist stopped `data:` and asked about the host of an
+  `ftp://` hop. `requests` has no adapter for another scheme: 1.0.2 beside
+  `requests` 2.34.2 stopped at such a redirect.
+- A URL the address check and the client read as different hosts. The check
+  is now made for the host the request dials. A port written with an escaped
+  colon (`http://127.0.0.1%3A8760/`) used to be checked as a name no
+  resolver knows and then fetched from 127.0.0.1 by the standard library;
+  0.2.0, 0.3.0 and 1.0.2 answer that way without `requests`, which asks a
+  resolver for the text as typed and gets no answer. A URL with a user
+  name before the host (`http://a@host/`) was checked as `host` while
+  urllib resolved `a@host`. Such a URL is not
+  requested, nor is one whose escapes decode to a `/`, an `@` or a space in
+  the host, or one with no host; send credentials in a header. A host
+  written with other escapes is checked as the host it is:
+  `http://gr%61nted.example/` used to be checked by the egress allowlist as
+  `gr%61nted.example` and fetched from `granted.example`.
+- Where `requests` is installed, a URL with a backslash in its authority.
+  `http://127.0.0.1:8760\@public.example/` passed the loopback check as
+  `public.example`, and `requests`, which ends the authority at the
+  backslash, fetched it from 127.0.0.1 (0.2.0 and 1.0.2 return the loopback
+  page that way, tried with `requests` 2.34.2).
+- A host written as numbers that is not an address in dotted form. A
+  resolver reads `16843009`, `0x01010101`, `1.1.257` and `01.01.01.01` as
+  1.1.1.1 (and `2130706433` or `127.1` as loopback) and dials that address,
+  while the rules read the text. Write the address as `a.b.c.d`; a name with
+  digits in it (`3com.example`) is read as before.
+- A port that is not written in ASCII digits, or is above 65535. The port
+  was read with `int`, which takes white space around the digits, a sign and
+  an underscore: `http://host:%208080/`, `http://host:+8080/` and
+  `http://host:8_080/` were dialled on 8080 and named to the server by the
+  text that was typed, `http://host:%0D%0A%098080/` in a `Host` header
+  folded over two lines. A port above 65535 was dialled modulo 65536 on
+  Linux (glibc) and failed to resolve on macOS. 1.0.2 behaves so from
+  `web_probe`, and from `web_fetch` where `requests` is not installed. An
+  endpoint's readiness probe reports such a URL as not ready.
+- A host and port that are not in ASCII and cannot be written as the ASCII
+  name below: a name with an escape beside it (`https://bücher%65.example/`),
+  with a no-break space or a character like `!` in it, written in escapes
+  that are not UTF-8 (`https://b%FCcher.example/`), or a port in digits that
+  are not ASCII. In 1.0.2 without `requests`, three of these five kinds
+  were sent with the `Host` header in raw bytes and two failed further down
+  (`UnicodeEncodeError`), after the resolver had been asked; with
+  `requests` none failed that way and some were fetched. Write the host in
+  ASCII, an international name in its `xn--` form. This kind is refused by
+  `web_fetch`, `web_download` and `web_probe`; the endpoint probe and an
+  HTTP MCP connector still send such a host as it is written.
+- A host longer than a host's name can be, 253 characters. Nothing is asked
+  or requested for it; 1.0.2 handed it to the resolver, which answers for
+  none.
+
+All of these hold with `OPENAI4S_ALLOW_PRIVATE_FETCH=1` too. It opts out of
+the address check, and where `requests` is installed it hands the request
+to `requests` again (above); it opts out of nothing else.
+
+What else changes:
+
+- A checked request dials the address that was checked. The address check
+  looks a host name up once, and the client that then opened the URL looked
+  it up again: a name that answered a public address, or nothing, to the
+  first lookup and 169.254.169.254 to the second passed the check and was
+  fetched from the metadata address. `web_fetch` returned that page's body
+  in every release from 0.1.0 to 1.0.2; in 0.2.0 to 1.0.2 the endpoint probe
+  answered ready for such a name, and an HTTP MCP connector sent its
+  `initialize` POST, with the headers configured for it, to that address.
+  `web_fetch`, `web_download`, `web_probe`, the endpoint probe and the
+  connector now dial the addresses the check returned, and a name with no
+  answer at check time is checked when it is dialled. HTTPS still verifies
+  the certificate against the name. Through a proxy none of this applies:
+  the proxy resolves the name, as before (above).
+- `web_fetch`, `web_download` and `web_probe` request a URL whose host is
+  an international name under the name's ASCII form, the one the rules
+  read: `https://例子.example/` is requested
+  as `https://xn--fsqu00a.example/`, and that is the URL a fetch hands
+  back. A host typed in the percent-escapes of its UTF-8 bytes is requested
+  under that name too, and so is a redirect whose `Location` names such a
+  host. 1.0.2 reached such a host only where `requests` was installed;
+  without it a name outside Latin-1 failed before anything was sent, and one
+  within Latin-1 (`bücher.example`) was sent with its `Host` header in raw
+  bytes. The name is spelled by IDNA 2003, as the standard library does:
+  `straße.de` is requested as `strasse.de`, where 1.0.2 with `requests`
+  requested `xn--strae-oqa.de`. Write the URL with that ASCII name to reach
+  the 2008 host. `NO_PROXY` is read against the ASCII name. The endpoint
+  probe, an HTTP MCP connector and `share import` send a host as it is
+  written: write theirs in ASCII.
+- A URL with a space or a character outside ASCII in its path or query is
+  requested with those written as percent-escapes
+  (`https://zh.wikipedia.org/wiki/蛋白质`); without `requests`, 1.0.2 failed
+  on it before anything was sent. So is one with any of ``"<>\^`{|}``,
+  which an old DOI (`...35:4<425::AID-JBM3>3.0.CO;2-G`) and many a query
+  are written with: `requests` sent those escaped, and without it 1.0.2
+  sent them as they are, which some servers answer with a 400. A URL
+  rewritten this way is put together again from its parts, so a tab or a
+  line break in it is dropped, as a browser reads it. A URL with a tab or a
+  line break and nothing else to rewrite fails (`InvalidURL`), as it did
+  without `requests`; `requests` sent the tab as `%09`.
+- An IPv6 address is one host in every spelling to the egress allowlist and
+  to a permission rule: `2606:4700:4700::1111`, the same address with its
+  zeros written out, and an IPv4-mapped address (`[::ffff:1.1.1.1]`, read as
+  `1.1.1.1`). In 1.0.2 the egress allowlist read no IPv6 address at all:
+  each was the text before its first colon, and `http://[::ffff:9.9.9.9]/`,
+  read as no host, passed the allowlist with no grant. A permission rule
+  was asked about the address as typed, brackets included.
+- A permission rule for `web_fetch` or `web_download` is asked about the
+  host the request goes to. It was asked about the URL as typed: what
+  followed a lower-case `http://` or `https://` (and a `www.`), up to the
+  first slash. So a deny of `plain.example` denied `https://plain.example/x`
+  and let the same host through written with `:443`, in capitals, with a dot
+  after it, with `?x` or `#x` and no slash, with an escaped letter, or after
+  `HTTPS://`. For a URL after `HTTPS://` the text was `HTTPS:`: that was the
+  target on the approval card, an "always allow" stored it, and the rule
+  then answered for every URL written that way, whatever its host. Every
+  release through 1.0.2 asks its rules about the same text (`web_download`
+  since 0.2.0). Now the text is the host as the egress allowlist reads it:
+  in lower case and in ASCII, without `www.`, and with the port where the
+  URL names one that is not its scheme's own (`plain.example`,
+  `plain.example:8443`, `[::1]:8080`). The card shows it and a wider scope
+  stores it. A deny or an ask is matched against that host in whatever
+  spelling the rule holds, short of percent-escapes, for every port where
+  the rule names none and for its own where it names one; a rule typed with
+  80 or 443 is also one for a URL that names no port, and one typed with
+  `www.` is one for the host without it (`www.plain.example` denies
+  `https://plain.example/`). So that no deny or ask answers for less than it
+  did, it is asked about two more texts: the host with the `www.` the
+  request names, and the text every release asked by. A deny of
+  `*.plain.example` therefore answers for `https://www.plain.example/`,
+  which 1.0.2 denied only written as `WWW.` or with no scheme, and a deny
+  kept from an earlier card (`pl%61in.example`, `plain.example?x`, `HTTP:`),
+  or one with a pattern in its port (`plain.example:4*` for a URL typed with
+  `:443`), still answers for the URL it answered for. A deny or an ask typed
+  with a blank before or after it (`' *'`) is read without the blank: it
+  matched no call, and now matches what its text does.
+- An allow of `web_fetch` or `web_download` for an IPv6 address with a port
+  answers for that address alone. The card of such a URL holds
+  `[2001:db8::1]:8443`, and "always allow" stores it. A rule's text is a
+  pattern, in which brackets hold a set of characters, so the allow also
+  answered for a host named by one character of the address on that port
+  (`http://d:8443/`, `http://b:8443/`), in every release through 1.0.2. Now
+  an allow whose text begins with an address in brackets must match with
+  the brackets read as text as well. It is never wider than the pattern
+  typed: with a pattern after the address (`[::1]:*`) it answered for no
+  address before and answers for none now. To allow an address on every
+  port a URL names, write the opening bracket as text, `[[]::1]:*`; on its
+  scheme's own port the text is the address without brackets, `::1`: an
+  allow stored as `[2606:4700:4700::1111]` by an earlier card, for a URL
+  with no port, answers for nothing now. A deny or an ask still reads
+  brackets as a set and is read as the address as well, so a deny of
+  `[::1]:*` now answers for `http://[::1]:8080/` and for `http://[::1]/`.
+- A redirect to a host that a deny of `web_fetch` or `web_download` names is
+  not followed. The tool's rule was asked about the first URL of a call and
+  about no other, so a server the rule let through could answer with a
+  `Location` on a host it denies, and the request went there. Now a deny is
+  asked about every redirect too, by the same texts. An ask is for the call
+  and is asked about the first URL alone. Fetches the daemon makes for
+  another tool follow redirects as before. So does a page fetched by the
+  Ollama web tools, where those are configured: that service follows a
+  redirect on its own side, and the tool's deny is not asked about it.
+- `openai4s share import` checks every redirect of the download itself, and
+  follows three at most. Until now the download was handed to a client that
+  follows redirects on its own, so only the link that was typed was checked:
+  a share server could answer with a `Location` on plain `http://`, on
+  `ftp://`, or on a loopback, private or metadata address, and the import
+  went there (every release that has the command, through 1.0.2). The
+  import also dials the address it checked, so a name that answers a public
+  address to the check and another one to the client is not followed there.
+  The loopback exemption of `OPENAI4S_SHARE_ALLOW_INSECURE=1` is for the
+  link that was typed and for a redirect a loopback server sends; a redirect
+  from a public server into this machine is refused. A redirect keeps the
+  path it names; one whose `Location` names a host outside ASCII is not
+  followed, and one whose `Location` is no URL ends the import.
+- A response that ends before the length it declared is an error
+  (`ResponseCutShort`), not a shorter page. The standard library hands back
+  what arrived, so without `requests` 1.0.2 returned half a file as the
+  whole of it, and `web_download` put it in place of the file that was
+  there; with `requests` 1.0.2 failed on it, as every install does now. A
+  body sent in chunks, or with no declared length, is read as before.
+- A `user_agent` with a line break in it is refused before anything is
+  sent, and so is any other request header. The standard library refuses a
+  bare line break and lets one followed by a space or a tab through, which
+  goes out as a second line.
+- `science_import_dataset` reads a deny of `web_download` the way the tool
+  does before it starts: a deny of the repository's host written
+  `ZENODO.ORG`, `zenodo.org:443`, `www.zenodo.org` or `zenodo.org.` now
+  refuses the import, where 1.0.2 asked.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
