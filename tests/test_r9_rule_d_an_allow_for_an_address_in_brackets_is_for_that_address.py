@@ -146,7 +146,8 @@ def _address_at_the_head(pattern: str) -> str | None:
 
 def test_no_allow_is_wider_and_only_such_an_allow_is_read_anew(any_port):
     """Every target of the R9-RULE-3 sweep, and the addresses here, against
-    themselves as a kept allow and against a person's patterns."""
+    themselves as a kept allow and against a person's patterns. And no deny
+    or ask is narrower: what the pattern matched as typed, it matches."""
 
     urls = rule3._urls(any_port.port) + list(ADDRESSES)
     urls += [f"http://{letter}:8443/x" for letter in "abcdef0128"]
@@ -168,6 +169,9 @@ def test_no_allow_is_wider_and_only_such_an_allow_is_read_anew(any_port):
                     assert now is was, ascii((tool, pattern, text))
                 elif was and not now:
                     narrower.add((pattern, text))
+                for decision in ("deny", "ask"):
+                    kept = _target_matches(tool, decision, text, pattern)
+                    assert kept or not was, ascii((tool, decision, pattern, text))
     assert len(texts) > 700 and len(patterns) > 25, (len(texts), len(patterns))
     assert len(narrower) > 20, len(narrower)
     # What it no longer answers for: a text that does not begin with the
