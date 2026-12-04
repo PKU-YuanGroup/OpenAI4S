@@ -703,6 +703,17 @@ _MCP_SERVER_METHODS = frozenset(
 )
 
 
+def _also_asked(method: str, args: list) -> tuple[str, ...]:
+    """What a deny or an ask for a fetch is asked about besides its target
+    (R9-RULE-3, ``webtools.also_asked``); nothing for another call."""
+    from openai4s import egress, webtools
+
+    if method not in egress.ASK_TOOLS:
+        return ()
+    spec = args[0] if args and isinstance(args[0], dict) else {}
+    return webtools.also_asked(str(spec.get("url") or ""))
+
+
 def _gate_target(method: str, args: list) -> str:
     """The tool-specific string a permission pattern is matched against
     (path for file tools, domain for fetch, …)."""
@@ -3226,6 +3237,7 @@ class HostDispatcher:
                             project_id=scope.get("project_id") or "default",
                             tool=permission_method,
                             pattern_input=hop_target,
+                            also_asked=_also_asked(permission_method, [{"url": url}]),
                         )
                         if hop_decision == "deny":
                             raise _egress.EgressBlocked(
@@ -3235,7 +3247,10 @@ class HostDispatcher:
                                 "standing 'deny' permission rule"
                             )
 
-                gate = permission_broker.gate(**gate_arguments)
+                gate = permission_broker.gate(
+                    **gate_arguments,
+                    also_asked=_also_asked(permission_method, args),
+                )
                 # Keep an alias approval when the main gate decided by rule.
                 permission_decision_id = (
                     gate.get("decision_id")

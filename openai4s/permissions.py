@@ -1128,7 +1128,11 @@ class PermissionBroker:
         timeout: float | None = None,
         choices: list[dict] | None = None,
         abandon: threading.Event | None = None,
+        also_asked: tuple[str, ...] = (),
     ) -> dict:
+        # ``also_asked`` (R9-RULE-3): other texts a deny or an ask for this
+        # call is asked about (``webtools.also_asked``); the card, and a rule
+        # remembered from it, are for ``target``.
         # ``abandon`` (H-62): set by a caller whose request stopped waiting --
         # the kernel egress proxy, when the last connection that asked is
         # gone. The card is withdrawn as ``cancelled``; it never allows.
@@ -1144,6 +1148,7 @@ class PermissionBroker:
                 project_id=proj or "default",
                 tool=method,
                 pattern_input=target,
+                also_asked=also_asked,
             )
         except Exception:  # noqa: BLE001
             decision = "ask"

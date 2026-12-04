@@ -473,17 +473,25 @@ scope stores. It was the URL as typed, cut at the first slash after
 URL written after `HTTPS://` was asked about, and remembered, as `HTTPS:`.
 A deny or an ask is matched against the host in whatever spelling the rule
 holds, for every port where it names none and for its own where it names
-one. An allow answers for the text it holds.
+one. It is asked about two more texts as well (R9-RULE-3), so that it never
+answers for less than it did: the host with the `www.` the request names,
+which a pattern such as `*.plain.example` needs, and the text every release
+asked by, which a deny remembered from an earlier card holds
+(`pl%61in.example`, `HTTP:`). An allow answers for the text it holds, and is
+asked about the host alone.
 
 A deny of the tool is asked about every redirect of the call as well
-(R9-RULE-2), by the same text: a redirect to a host it denies is not
+(R9-RULE-2), by the same texts: a redirect to a host it denies is not
 followed, whatever the network rules say of that host, and no approval card
 is raised for it. The rule was asked about the first URL alone, so a server
 it let through could send the request on to a host it denies. An ask is for
 the call: it is asked about the first URL and not again for a redirect. Only
 a call of the two tools is asked this way; a fetch the daemon makes for
 another tool (a paper by its DOI, a dataset import) follows redirects as
-before.
+before. So does a page fetched by the Ollama web tools, where those are
+configured: that service is handed the URL of the call and follows a
+redirect on its own side, where neither the network rules nor this deny is
+asked about it.
 
 ### Egress allowlist requires a proven kernel boundary
 

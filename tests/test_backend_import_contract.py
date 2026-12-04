@@ -123,6 +123,10 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # about, read once for the two tools, the gate and the step
             # titles: the host the request goes to, not the URL as typed.
             "rule_target",
+            # R9-RULE-3: what a deny or an ask for one is asked about besides
+            # that: the host with the ``www.`` the request names, and the
+            # text every release asked by. An allow is asked about neither.
+            "also_asked",
             "network_allowed",
             # Shared transfer preflight and cancellation are consumed by both
             # the URL downloader and the exact dataset importer.

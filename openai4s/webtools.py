@@ -1151,6 +1151,33 @@ def rule_target(url: str) -> str:
     A URL no request is made for (`refuse_as_written`) names no such host,
     and is asked about under the text it was.
     """
+    return _rule_texts(url)[0]
+
+
+def also_asked(url: str) -> tuple[str, ...]:
+    """What a deny or an ask for a fetch of ``url`` is asked about besides
+    its target (`rule_target`).
+
+    R9-RULE-3: a deny or an ask asked about the target alone was narrower
+    than it had been. The target holds no ``www.``, so ``*.plain.example``
+    let ``http://WWW.plain.example/`` through, which it denied before, and
+    ``https://www.plain.example/``, which it never denied. And a deny an
+    earlier build stored from the card of a URL holds the text that build
+    asked by: ``pl%61in.example``, ``plain.example?x``, ``HTTP:``, or one
+    with a pattern in its port (``plain.example:4*`` for ``:443``). None of
+    those is the host's name in any spelling, and each stopped denying the
+    URL it was stored for.
+
+    So such a rule is asked about two more texts: the host with the ``www.``
+    the request names, and the text the rule was asked by before. Whatever
+    it matched then it matches now. An allow is asked about neither: it
+    answers for the text it holds.
+    """
+    return tuple(text for text in _rule_texts(url)[1:] if text)
+
+
+def _rule_texts(url: str) -> tuple[str, ...]:
+    """The target of a rule for ``url``, then the other texts of `also_asked`."""
     typed = re.sub(r"^https?://(www\.)?", "", url or "").split("/")[0]
     try:
         refuse_as_written(url)
@@ -1158,16 +1185,17 @@ def rule_target(url: str) -> str:
         port = _port_as_written(first)
         scheme = urllib.parse.urlsplit(first).scheme
     except (ValueError, SSRFBlocked):
-        return typed
+        return (typed,)
     from openai4s import egress
 
     # A host: a URL the rules read none in is refused as written.
     host = egress.domain_of(first)
-    if host.startswith("www."):
-        host = host[4:]
-    if port is None or port == _OWN_PORT.get(scheme):
-        return host
-    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    named = [host[4:], host] if host.startswith("www.") else [host]
+    if port is not None and port != _OWN_PORT.get(scheme):
+        named = [
+            f"[{name}]:{port}" if ":" in name else f"{name}:{port}" for name in named
+        ]
+    return tuple(dict.fromkeys([*named, typed]))
 
 
 def _redirect_target(base: str, location: str) -> str:

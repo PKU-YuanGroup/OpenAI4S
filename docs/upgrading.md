@@ -633,7 +633,8 @@ What changes with no route to show it:
   `https://xn--fsqu00a.example/`, and that is the URL a fetch hands
   back. A `HEAD` (`web_fetch` with `method="HEAD"`, which is `web_probe`)
   is sent to that name too and hands back the URL it was asked about, as
-  it was typed. A dot typed after such a name is not kept: `例子.example.` is
+  it was typed (after `https://` where it was typed with no scheme). A dot
+  typed after such a name is not kept: `例子.example.` is
   resolved and requested as `xn--fsqu00a.example`, where a name in ASCII
   keeps its dot. `NO_PROXY` is read against the ASCII name, as 1.0.2 with
   `requests` read it: list `xn--fsqu00a.example` or a suffix of it to
@@ -740,7 +741,17 @@ What changes with no route to show it:
   it and a wider scope stores it. A deny or an ask is matched against
   that host in whatever spelling the rule holds, for every port where the
   rule names none and for its own where it names one; a rule typed with
-  80 or 443 is also one for a URL that names no port. An allow answers
+  80 or 443 is also one for a URL that names no port. So that no deny or
+  ask answers for less than it did, it is asked about two more texts: the
+  host with the `www.` the request names, and the text every release
+  asked by. A deny of `*.plain.example` therefore answers for
+  `https://www.plain.example/`, which 1.0.2 denied only written as
+  `WWW.` or with no scheme, and a deny kept from an earlier card
+  (`pl%61in.example`, `plain.example?x`, `HTTP:`), or one with a pattern
+  in its port (`plain.example:4*` for a URL typed with `:443`), still
+  answers for the URL it answered for. A deny or an ask typed with a
+  blank before or after it (`' *'`) is read without the blank: it matched
+  no call, and now matches what its text does. An allow answers
   for the text it holds, so one stored under another spelling
   (`Plain.Example`, `plain.example:443`, `HTTPS:`) answers for nothing
   and the call is asked about again: delete it in Settings → Permissions.
@@ -750,10 +761,14 @@ What changes with no route to show it:
   `Location` on a host it denies, and the request went there: with the
   network rules off nothing else is asked about a redirect, and under `ask`
   one to an approved host is followed. Now a deny is asked about every
-  redirect too, by the same text (the host, and its port where that is not
-  the scheme's own), before any approval card for that host. An ask is for
+  redirect too, by the same texts (the host, and its port where that is not
+  the scheme's own; with its `www.`; and as every release read a URL),
+  before any approval card for that host. An ask is for
   the call and is asked about the first URL alone. Fetches the daemon makes
-  for another tool follow redirects as before.
+  for another tool follow redirects as before. So does a page fetched by
+  the Ollama web tools, where those are configured: that service follows
+  a redirect on its own side, and neither the network rules nor the tool's
+  deny is asked about it.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

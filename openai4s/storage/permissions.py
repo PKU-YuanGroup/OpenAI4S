@@ -190,9 +190,11 @@ def _names_the_host_of(pattern: str, target: str) -> bool:
     as one for the network card is (R7-REV-3, ``egress.deny_readings``): in
     whatever spelling it was typed, or stored from the card of a URL in
     capitals, with a port, with ``www.`` -- which matched the text of that
-    one spelling and now would match no call. So a rule is not made
-    narrower by what its target became, and a deny typed the way a person
-    types a host is one for that host.
+    one spelling and now would match no call. So a deny typed the way a
+    person types a host is one for that host. (A rule whose text is no
+    host's name in any spelling, or needs the ``www.`` of the request, is
+    not read here: it is asked about the texts of ``webtools.also_asked``
+    as well, R9-RULE-3.)
 
     A rule that names no port is one for every port of the host. One that
     names a port is one for that port: another port is another service. A
@@ -268,6 +270,9 @@ def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
     R9-RULE-1: a deny or an ask written for a fetch or a download is read
     against the host of the call the same way (:func:`_names_the_host_of`).
     An allow for one answers for the text it holds.
+
+    R9-RULE-3: and such a rule is asked about more than one ``text``
+    (:meth:`PermissionRuleRepository.resolve`).
     """
 
     typed = perm_match(text, pattern)
@@ -763,6 +768,7 @@ class PermissionRuleRepository:
         project_id: str | None = None,
         tool: str,
         pattern_input: str = "",
+        also_asked: tuple[str, ...] = (),
     ) -> str:
         """Resolve a call to ``allow``, ``ask``, or ``deny``.
 
@@ -771,8 +777,13 @@ class PermissionRuleRepository:
         A package install is never answered by an allow rule: it asks.
         For the network card a pattern is read both as stored and as a
         network rule is stored (R7-REV-3, :func:`_target_matches`).
+
+        R9-RULE-3: ``also_asked`` holds other texts the call is asked about
+        (``webtools.also_asked``). A deny or an ask answers where it matches
+        any of them; an allow answers for ``pattern_input`` alone.
         """
         once_only = installs_packages(tool, pattern_input or "")
+        asked = (pattern_input or "", *also_asked)
         candidates = list(self.get_rules(scope="global", scope_id=""))
         if project_id:
             candidates += self.get_rules(scope="project", scope_id=project_id)
@@ -790,8 +801,9 @@ class PermissionRuleRepository:
             rule_pattern = rule["pattern"] or "*"
             if not perm_match(tool, rule_tool):
                 continue
-            if not _target_matches(
-                tool, rule["decision"], pattern_input or "", rule_pattern
+            if not any(
+                _target_matches(tool, rule["decision"], text, rule_pattern)
+                for text in (asked[:1] if rule["decision"] == "allow" else asked)
             ):
                 continue
             if rule["decision"] == "deny":
