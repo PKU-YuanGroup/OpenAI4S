@@ -604,7 +604,12 @@ What changes with no route to show it:
   stores the rule again as it would be typed with that decision. 1.0.2
   kept a rule's text as typed and changed the decision beside it. A rule
   kept from before the upgrade as `Example.ORG` and changed from a deny
-  to an allow is now `example.org`, in the same rule. No other rule is
+  to an allow is now `example.org`, in the same rule. Changed back, it
+  is a deny of `example.org`, the text as it is stored today, and denies
+  what it did. A kept allow comes back that way too, and can then open a
+  host it did not: kept as `Example.ORG` it matched no host, and after a
+  change to a deny and back it is an allow of `example.org`. A rule this
+  build stored comes back as the rule it was. No other rule is
   changed for it, and two changes are refused with a message that says
   why, leaving every rule as it was. One is where another rule already
   holds the text the changed rule would be stored as: change or delete
@@ -625,9 +630,10 @@ What changes with no route to show it:
 - A URL whose host is an international name is requested under the
   name's ASCII form, the one the network rules read and the approval card
   shows: `https://例子.example/` is requested as
-  `https://xn--fsqu00a.example/`, and that is the URL the fetch hands
-  back. `web_probe` hands back the URL it was asked about, as it was
-  typed. A dot typed after such a name is not kept: `例子.example.` is
+  `https://xn--fsqu00a.example/`, and that is the URL a fetch hands
+  back. A `HEAD` (`web_fetch` with `method="HEAD"`, which is `web_probe`)
+  is sent to that name too and hands back the URL it was asked about, as
+  it was typed. A dot typed after such a name is not kept: `例子.example.` is
   resolved and requested as `xn--fsqu00a.example`, where a name in ASCII
   keeps its dot. `NO_PROXY` is read against the ASCII name, as 1.0.2 with
   `requests` read it: list `xn--fsqu00a.example` or a suffix of it to
@@ -672,11 +678,15 @@ What changes with no route to show it:
   `xn--e-kb7ap09a.example`. Write such a URL with that ASCII name.
 - A tab or a line break inside a URL is dropped, as a browser and the
   network rules read it, where the URL is rewritten for the request: where
-  it also holds a space or a character outside ASCII, and in a redirect's
-  `Location`. `http://pla<tab>in.example/a b` is requested as
-  `http://plain.example/a%20b`. In a URL that is otherwise plain ASCII it
-  is still refused, as 1.0.2 refused every URL with one in its host
-  (`InvalidURL`).
+  it also holds a space or a character outside ASCII, where its host is an
+  international name written in escapes (`b%C3%BCcher.example`), and in a
+  redirect's `Location`. `http://pla<tab>in.example/a b` is requested as
+  `http://plain.example/a%20b`. A URL rewritten this way is put together
+  again from its parts, so its scheme is also sent in lower case and a `?`
+  or a `#` with nothing after it is dropped; the port is kept as typed. In
+  a URL that is plain ASCII with no space, whose host is not rewritten, a
+  tab or a line break is still refused, as 1.0.2 refused every URL with
+  one in its host (`InvalidURL`).
 - A URL whose port is not written in ASCII digits, or is above 65535, is
   not requested: `web_fetch`, `web_download` and `web_probe` refuse it as
   a URL that names no host and port, with nothing resolved or dialled, and

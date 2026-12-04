@@ -580,6 +580,82 @@ def test_a_probe_reaches_it_too(scene, typed, name):
     assert scene.hits == [("HEAD", "/page", f"{name}:{scene.port}")]
 
 
+@pytest.mark.parametrize("typed, name", list(REACHED.values()), ids=list(REACHED))
+def test_a_head_asked_of_web_fetch_is_that_probe(scene, typed, name):
+    """``web_fetch`` with ``method="HEAD"``: sent to the name the rules
+    read, and handed back with the URL as it was typed. A ``GET`` hands back
+    the URL it was sent to
+    (`test_web_fetch_hands_back_the_page_and_the_name_it_was_fetched_from`)."""
+
+    url = f"http://{typed}:{scene.port}/page"
+
+    result = webtools.web_fetch(url, method="HEAD")
+
+    assert result["url"] == url
+    assert scene.hits == [("HEAD", "/page", f"{name}:{scene.port}")]
+
+
+#: ``the URL as typed -> what `_ascii_url` hands on``. The first group is
+#: returned as it is; the second is put together again from its parts.
+AS_IT_IS = [
+    "HTTP://plain.example/a?#",
+    "HTTP://plain.example:080/a%20b?#",
+    "HTTP://Plain.Example/a%41",
+    "HTTP://pl%61in.example/a?#",
+    "HTTP://plain.example/a\tb",
+    "HTTP://plain.example/a\nb?#",
+]
+PUT_TOGETHER_AGAIN = {
+    "HTTP://b%C3%BCcher.example:080/a?#": "http://xn--bcher-kva.example:080/a",
+    "HTTP://b%C3%BCcher.example/a\tb?#frag": "http://xn--bcher-kva.example/ab#frag",
+    "HTTP://b%C3%BCcher.Example/A%41?Q=%41#": (
+        "http://xn--bcher-kva.example/A%41?Q=%41"
+    ),
+    "HTTP://plain.example/a b#": "http://plain.example/a%20b",
+    "HTTP://plain.example:080/a b?#": "http://plain.example:080/a%20b",
+    f"HTTP://{BUCHER}.example:080/a?": "http://xn--bcher-kva.example:080/a",
+    f"HTTP://{BUCHER.upper()}.example/A?Q#F": "http://xn--bcher-kva.example/A?Q#F",
+    "http://pla\tin.example/a b": "http://plain.example/a%20b",
+    "http://plain.example/a\tb c?x\ny#z\rw": "http://plain.example/ab%20c?xy#zw",
+    f"http://plain.example/{chr(0xFC)}?#": "http://plain.example/%C3%BC",
+}
+
+
+@pytest.mark.parametrize("url", AS_IT_IS, ids=ascii)
+def test_a_url_in_ascii_whose_host_is_not_rewritten_is_handed_on_as_it_is(url):
+    """Its scheme in capitals, an empty ``?`` and ``#``, an escape, and a
+    tab or a line break, with which the request is then refused."""
+
+    assert webtools._ascii_url(url) == url
+
+
+@pytest.mark.parametrize("url", list(PUT_TOGETHER_AGAIN), ids=ascii)
+def test_a_url_that_is_rewritten_is_put_together_again_from_its_parts(url):
+    """More than the host or the escaped character changes: the scheme is
+    in lower case, a tab or a line break is gone wherever it stood, and an
+    empty ``?`` or ``#`` is dropped. The port is kept as written."""
+
+    assert webtools._ascii_url(url) == PUT_TOGETHER_AGAIN[url]
+
+
+@pytest.mark.parametrize("call", ["fetch", "probe"])
+def test_a_tab_beside_a_host_written_in_escapes_is_dropped(scene, call):
+    """The host is rewritten into its ASCII name, so the URL is put together
+    again, and it goes out without the tab."""
+
+    url = f"http://b%C3%BCch\ter.example:{scene.port}/p\tq"
+
+    if call == "fetch":
+        webtools._http_get(url, timeout=5)
+    else:
+        webtools.web_probe(url, timeout=5)
+
+    assert scene.names_asked() == ["xn--bcher-kva.example"]
+    assert [(path, host) for _method, path, host in scene.hits] == [
+        ("/pq", f"xn--bcher-kva.example:{scene.port}")
+    ]
+
+
 def test_a_dot_after_a_name_in_ascii_is_left_as_it_was_typed(scene):
     """The dot after an international name is not kept
     (``REACHED["a_dot_after_the_name"]``): the name is written as the rules

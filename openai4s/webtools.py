@@ -1040,9 +1040,16 @@ def _ascii_url(url: str) -> str:
     existing escapes and reserved characters left as written. A host that is
     not ASCII is written as the network rules read it (`_ascii_authority`,
     R9-IDN-1), whether the URL holds its characters or their escapes
-    (R9-IDN-2). A URL that is already ASCII without a space is returned
-    unchanged where its host is not rewritten, and with nothing but its host
-    rewritten where it is.
+    (R9-IDN-2).
+
+    A URL that is already ASCII without a space is returned as it is where
+    its host is not rewritten: its scheme in the case it was typed in, a
+    ``?`` or a ``#`` with nothing after it, and a tab or a line break, with
+    which it is then refused. Any other URL is put together again from the
+    parts ``urlsplit`` reads in it, and more than its host or the escaped
+    character changes: the scheme is in lower case, a tab or a line break is
+    gone wherever it stood, and a ``?`` or a ``#`` with nothing after it is
+    dropped. The port is kept as written.
     """
     url = url.strip()
     as_it_is = url.isascii() and " " not in url

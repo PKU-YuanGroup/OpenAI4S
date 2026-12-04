@@ -606,9 +606,14 @@ class PermissionRuleRepository:
           a deny typed with a character class is another rule
           (``[!A-Z]*.Example.ORG`` closes every host of example.org, and
           ``[!a-z]*.example.org`` the few that begin with no letter), and
-          changed back it was a deny of that other text. So the text is
-          restored only where the old decision stores the new text as it
-          stores the old one.
+          changed back it was a deny of that other text. So a row is
+          rewritten only where the old decision stores the new text as it
+          stores the old one. Changed back, a row this build stored is
+          then the row it was. A row an older build kept as typed comes
+          back as its text is stored today (``Example.ORG`` as
+          ``example.org``): a deny or an ask answers as it did, and an
+          allow as one typed today does, which can open a host the kept
+          row did not (kept as ``Example.ORG`` it matched no host).
         """
         scope_id = scope_id or ""
         pattern = pattern or "*"
