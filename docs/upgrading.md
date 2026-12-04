@@ -734,7 +734,16 @@ What changes with no route to show it:
   for the text it holds, so one stored under another spelling
   (`Plain.Example`, `plain.example:443`, `HTTPS:`) answers for nothing
   and the call is asked about again: delete it in Settings → Permissions.
-  The rule is asked about the first URL of a call.
+- A redirect to a host that a deny of `web_fetch` or `web_download` names
+  is not followed. The tool's rule was asked about the first URL of a call
+  and about no other, so a server the rule let through could answer with a
+  `Location` on a host it denies, and the request went there: with the
+  network rules off nothing else is asked about a redirect, and under `ask`
+  one to an approved host is followed. Now a deny is asked about every
+  redirect too, by the same text (the host, and its port where that is not
+  the scheme's own), before any approval card for that host. An ask is for
+  the call and is asked about the first URL alone. Fetches the daemon makes
+  for another tool follow redirects as before.
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with

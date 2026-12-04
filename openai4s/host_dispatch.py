@@ -3081,6 +3081,8 @@ class HostDispatcher:
                 return result
             # R1-NET-3: how a redirect hop of this call that would ask is decided.
             redirect_decider: Callable[[str], None] | None = None
+            # R9-RULE-2: and what refuses a hop the tool's own rule denies.
+            redirect_refuser: Callable[[str], None] | None = None
             if requires_approval:
                 # A refusal no approval can change is answered before anyone
                 # is asked. A loaded Skill's network manifest refused the
@@ -3210,6 +3212,29 @@ class HostDispatcher:
                                 + _egress.ask_refusal(host, hop_gate.get("message"))
                             )
 
+                    # R9-RULE-2: the tool's rule was asked about the first URL
+                    # of the call alone, so a server it lets through could
+                    # send the request on to a host it denies. A deny is
+                    # asked of every hop, by the text the first URL is asked
+                    # by and in the scope it is; an ask is for the call, and
+                    # is not asked again.
+                    def redirect_refuser(url: str) -> None:
+                        hop_target = _gate_target(permission_method, [{"url": url}])
+                        scope = self.store.resolve_frame_scope(self.frame_id)
+                        hop_decision = self.store.resolve_permission(
+                            root_frame_id=scope.get("root_frame_id"),
+                            project_id=scope.get("project_id") or "default",
+                            tool=permission_method,
+                            pattern_input=hop_target,
+                        )
+                        if hop_decision == "deny":
+                            raise _egress.EgressBlocked(
+                                f"Permission denied: the request was redirected "
+                                f"to {hop_target!r}, which was not followed: "
+                                f"{permission_method} to it is blocked by a "
+                                "standing 'deny' permission rule"
+                            )
+
                 gate = permission_broker.gate(**gate_arguments)
                 # Keep an alias approval when the main gate decided by rule.
                 permission_decision_id = (
@@ -3231,7 +3256,9 @@ class HostDispatcher:
 
             with (
                 network_prefs.contact_prompt_bound(self._contact_email_prompt),
-                _hop_egress.redirect_hops_decided_by(redirect_decider),
+                _hop_egress.redirect_hops_decided_by(
+                    redirect_decider, redirect_refuser
+                ),
             ):
                 result = handler(*args)
             if method in NATIVE_ARTIFACT_RECEIPT_METHODS:

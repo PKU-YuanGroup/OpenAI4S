@@ -2087,20 +2087,36 @@ _REDIRECT_DECIDER: contextvars.ContextVar[Callable[[str], None] | None] = (
     contextvars.ContextVar("openai4s_redirect_decider", default=None)
 )
 
+#: R9-RULE-2: what refuses a redirect hop of the request being served
+#: whatever :func:`hop_access` says of it. The Host dispatcher binds the deny
+#: of the tool the call is for; ``None`` refuses no hop.
+_REDIRECT_REFUSER: contextvars.ContextVar[Callable[[str], None] | None] = (
+    contextvars.ContextVar("openai4s_redirect_refuser", default=None)
+)
+
 
 @contextlib.contextmanager
-def redirect_hops_decided_by(decide: Callable[[str], None] | None) -> Iterator[None]:
+def redirect_hops_decided_by(
+    decide: Callable[[str], None] | None,
+    refuse: Callable[[str], None] | None = None,
+) -> Iterator[None]:
     """Decide every redirect hop needing approval in this block with ``decide(host)``.
 
     ``decide`` returns to let the hop go on and raises :class:`EgressBlocked`
     to refuse it. Binding ``None`` clears an outer binding: the rule belongs
     to the call being served, never to whoever called it.
+
+    ``refuse(url)`` (R9-RULE-2) is asked about every hop, one that needs no
+    approval too, before ``decide`` is: it raises :class:`EgressBlocked` for
+    a hop that is not to be followed, and returns for any other.
     """
 
     token = _REDIRECT_DECIDER.set(decide)
+    refuser = _REDIRECT_REFUSER.set(refuse)
     try:
         yield
     finally:
+        _REDIRECT_REFUSER.reset(refuser)
         _REDIRECT_DECIDER.reset(token)
 
 
@@ -2113,6 +2129,11 @@ def check_redirect_hop(url: str, decided: set[str] | None = None) -> None:
     """
 
     check_url(url)
+    refuse = _REDIRECT_REFUSER.get()
+    if refuse is not None:
+        # R9-RULE-2: before a card is raised for the hop, and for a hop
+        # that needs none.
+        refuse(url)
     decide = _REDIRECT_DECIDER.get()
     if decide is None or hop_access(url) != "needs approval":
         return
