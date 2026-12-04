@@ -4702,7 +4702,16 @@ class SessionPackageService:
             ("project", new_project, permissions.get("project") or []),
             ("conversation", new_root, permissions.get("conversation") or []),
         ):
-            for item in rows:
+            # R9-IMP-1: a deny is written last. Two rows of a package can be
+            # one rule here (`*.example.org` and `*.example.org:443`), and
+            # the row written later gave it its decision: an allow, which
+            # is imported as an ask, made the deny before it an ask.
+            for item in sorted(
+                rows,
+                key=lambda item: (
+                    _import_permission_decision(item.get("decision")) == "deny"
+                ),
+            ):
                 decision = _import_permission_decision(item.get("decision"))
                 self.store.set_permission_rule(
                     scope=scope,
