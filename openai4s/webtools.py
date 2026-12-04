@@ -1150,13 +1150,12 @@ def rule_target(url: str) -> str:
         first = first_request(url)
         port = _port_as_written(first)
         scheme = urllib.parse.urlsplit(first).scheme
-    except (ValueError, SSRFBlocked, http.client.InvalidURL):
+    except (ValueError, SSRFBlocked):
         return typed
     from openai4s import egress
 
+    # A host: a URL the rules read none in is refused as written.
     host = egress.domain_of(first)
-    if not host:
-        return typed
     if host.startswith("www."):
         host = host[4:]
     if port is None or port == _OWN_PORT.get(scheme):

@@ -459,21 +459,47 @@ def test_no_text_of_a_rule_makes_the_match_raise(any_port):
     assert len(targets) > 1000 and matched > 1000, (len(targets), matched)
 
 
-@pytest.mark.parametrize("pattern", ["www.*", "www.", "WWW.", "www.:443"])
+@pytest.mark.parametrize(
+    "pattern", ["www.*", "www.", "WWW.", "www.:443", ":443", ":80", ":"]
+)
 @pytest.mark.parametrize("decision", ["deny", "ask"])
-def test_a_rule_that_names_no_host_after_www_is_not_one_for_every_host(
-    store, pattern, decision
-):
+def test_a_rule_that_names_no_host_is_not_one_for_every_host(store, pattern, decision):
     """``www.`` is read off a rule typed with a host's name, not off a
     pattern (``www.*`` would be ``*``), and not off a text that is nothing
     else: no name is left, and the matcher reads no pattern as every
-    target."""
+    target. Nor is a port with nothing before it a rule for every host on
+    that port."""
 
     _rule(store, "web_fetch", "*", "allow")
     _rule(store, "web_fetch", pattern, decision)
 
     assert _answer(store, "web_fetch", "https://plain.example/x") == "allow"
+    assert _answer(store, "web_fetch", "http://plain.example/x") == "allow"
     assert _answer(store, "web_fetch", "https://plain.example:8443/x") == "allow"
+
+
+@pytest.mark.parametrize("text", ["", ":", ".", "//"])
+@pytest.mark.parametrize("decision", ["deny", "ask"])
+def test_a_text_with_no_host_in_it_is_matched_as_typed(text, decision):
+    """The text of no URL, or of one refused as written: no host is read in
+    it, so a rule for every host on a port is none for it. It is matched as
+    it was."""
+
+    assert _target_matches("web_fetch", decision, text, "*:443") is False
+    assert _target_matches("web_fetch", decision, text, text) is True
+
+
+def test_a_port_in_a_rule_is_one_written_in_ascii_digits(store):
+    """As in a URL (R9-PORT-1). Full-width digits after the colon are no
+    port to this reading, and the text is read as the network rules read
+    it: a deny of the host, on every port."""
+
+    full_width = "".join(chr(0xFF10 + int(digit)) for digit in "443")
+    _rule(store, "web_fetch", "*", "allow")
+    _rule(store, "web_fetch", "plain.example:" + full_width, "deny")
+
+    assert _answer(store, "web_fetch", "https://plain.example/x") == "deny"
+    assert _answer(store, "web_fetch", "https://plain.example:8443/x") == "deny"
 
 
 # -- through the Host -------------------------------------------------------------
