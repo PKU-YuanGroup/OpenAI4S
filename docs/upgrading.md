@@ -622,7 +622,14 @@ What changes with no route to show it:
   name's ASCII form, the one the network rules read and the approval card
   shows: `https://例子.example/` is requested as
   `https://xn--fsqu00a.example/`, and that is the URL the fetch hands
-  back. 1.0.2 reached such a host only where the optional `requests`
+  back. `web_probe` hands back the URL it was asked about, as it was
+  typed. A dot typed after such a name is not kept: `例子.example.` is
+  resolved and requested as `xn--fsqu00a.example`, where a name in ASCII
+  keeps its dot. `NO_PROXY` is read against the ASCII name, as 1.0.2 with
+  `requests` read it: list `xn--fsqu00a.example` or a suffix of it to
+  reach the host directly. An entry in the name's own characters does not
+  match; 1.0.2 without `requests` read `NO_PROXY` against the name as
+  typed. 1.0.2 reached such a host only where the optional `requests`
   package was installed. Without it, a name with a character outside
   Latin-1 failed before anything was sent (`UnicodeEncodeError`), and a
   name within Latin-1 (`bücher.example`) was sent with its `Host` header
@@ -659,6 +666,13 @@ What changes with no route to show it:
   none that way: it requested `bücher%65.example` as
   `xn--bchere-3ya.example` and `例子%65.example` as
   `xn--e-kb7ap09a.example`. Write such a URL with that ASCII name.
+- A tab or a line break inside a URL is dropped, as a browser and the
+  network rules read it, where the URL is rewritten for the request: where
+  it also holds a space or a character outside ASCII, and in a redirect's
+  `Location`. `http://pla<tab>in.example/a b` is requested as
+  `http://plain.example/a%20b`. In a URL that is otherwise plain ASCII it
+  is still refused, as 1.0.2 refused every URL with one in its host
+  (`InvalidURL`).
 - A URL whose port is not written in ASCII digits, or is above 65535, is
   not requested: `web_fetch`, `web_download` and `web_probe` refuse it as
   a URL that names no host and port, with nothing resolved or dialled, and

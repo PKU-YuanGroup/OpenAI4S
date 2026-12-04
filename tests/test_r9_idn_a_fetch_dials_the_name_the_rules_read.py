@@ -284,8 +284,11 @@ def _check_one_rewrite(typed: str, port: str = "") -> bool:
     assert egress.domain_of(written) == name, (typed, written)
     assert webtools._dialled_host(written) == name, (typed, written)
     assert webtools._PLAIN_AUTHORITY.match(written), (typed, written)
-    # As typed it read one way, and the resolver would have been asked for
-    # this very name: the request goes where it would have gone.
+    # As typed it read one way, and a resolver would have been asked for
+    # this name, with a dot after it where one was typed: the rewrite names
+    # no other host. Whether the URL as typed was ever sent is another
+    # matter: a name outside Latin-1 was not, and a dot typed after the name
+    # is not kept.
     host = before[: len(before) - len(port)] if port else before
     assert egress.reads_as(typed, webtools._dialled_host(typed)), typed
     asked = _asked_of_a_resolver(host)
@@ -575,6 +578,128 @@ def test_a_probe_reaches_it_too(scene, typed, name):
     assert scene.names_asked() == [name]
     assert scene.dialled == [(_PUBLIC, scene.port)]
     assert scene.hits == [("HEAD", "/page", f"{name}:{scene.port}")]
+
+
+def test_a_dot_after_a_name_in_ascii_is_left_as_it_was_typed(scene):
+    """The dot after an international name is not kept
+    (``REACHED["a_dot_after_the_name"]``): the name is written as the rules
+    read it. A URL in ASCII is not rewritten at all, so its dot stays."""
+
+    scene.names["plain.example."] = _PUBLIC
+
+    _body, final, _ctype = webtools._http_get(
+        f"http://plain.example.:{scene.port}/page", timeout=5
+    )
+
+    assert scene.names_asked() == ["plain.example."]
+    assert scene.hits == [("GET", "/page", f"plain.example.:{scene.port}")]
+    assert final == f"http://plain.example.:{scene.port}/page"
+
+
+#: A tab or a line break in the host, and beside it what has the URL
+#: rewritten for the request: a space, a character outside ASCII.
+REWRITTEN_WITH_A_TAB = {
+    "a_tab_and_a_space": "http://pla\tin.example:{port}/p q",
+    "a_line_feed_and_a_space": "http://pla\nin.example:{port}/p q",
+    "a_carriage_return_and_a_letter_outside_ascii": (
+        "http://plain\r.example:{port}/p" + chr(0xE9)
+    ),
+}
+
+#: The same in a URL that is otherwise plain ASCII, an escape included.
+LEFT_WITH_A_TAB = {
+    "a_tab": "http://pla\tin.example:{port}/p",
+    "a_tab_and_an_escape": "http://pla\tin.example:{port}/p%20q",
+    "a_line_feed": "http://pla\nin.example:{port}/p",
+}
+
+
+@pytest.mark.parametrize("call", ["fetch", "probe"])
+@pytest.mark.parametrize("form", list(REWRITTEN_WITH_A_TAB))
+def test_a_tab_in_a_url_that_is_rewritten_is_dropped(scene, form, call):
+    """``urlsplit`` drops a tab and a line break wherever they stand, as a
+    browser does, and the rules read a URL through it. So where a URL is
+    put together again for the request, it goes out without them, under the
+    name the rules read. `_http_get` did this since R1-NET-8; a probe has
+    since this change. 1.0.2 refused every such URL."""
+
+    url = REWRITTEN_WITH_A_TAB[form].format(port=scene.port)
+    assert egress.domain_of(url) == "plain.example"
+
+    if call == "fetch":
+        webtools._http_get(url, timeout=5)
+    else:
+        webtools.web_probe(url, timeout=5)
+
+    assert scene.names_asked() == ["plain.example"]
+    assert [host for _method, _path, host in scene.hits] == [
+        f"plain.example:{scene.port}"
+    ]
+
+
+@pytest.mark.parametrize("call", ["fetch", "probe"])
+@pytest.mark.parametrize("form", list(LEFT_WITH_A_TAB))
+def test_a_tab_in_a_url_left_as_typed_is_refused(scene, form, call):
+    """Not a rule anyone chose: a URL in plain ASCII is handed on as it was
+    typed, and the client reads no host in an authority with a tab in it."""
+
+    url = LEFT_WITH_A_TAB[form].format(port=scene.port)
+
+    with pytest.raises(webtools.UnsupportedURL):
+        if call == "fetch":
+            webtools._http_get(url, timeout=5)
+        else:
+            webtools.web_probe(url, timeout=5)
+
+    assert scene.asked == []
+    assert scene.dialled == []
+    assert scene.hits == []
+
+
+def test_a_tab_in_a_redirects_location_is_dropped():
+    assert (
+        webtools._redirect_target("http://a.example/x", "http://pla\tin.example/y")
+        == "http://plain.example/y"
+    )
+
+
+#: ``NO_PROXY`` -> whether the request for ``LIZI.example`` goes out directly.
+NO_PROXY_READS = {
+    "the_name_in_its_own_characters": (f"{LIZI}.example", False),
+    "the_ascii_name": ("xn--fsqu00a.example", True),
+    "a_suffix_of_the_ascii_name": ("example", True),
+}
+
+
+@pytest.mark.parametrize(
+    "listed, direct", list(NO_PROXY_READS.values()), ids=list(NO_PROXY_READS)
+)
+def test_no_proxy_is_read_against_the_ascii_name(scene, monkeypatch, listed, direct):
+    """The proxy is chosen for the URL as it is written for the request, so
+    an entry of ``NO_PROXY`` exempts an international host where it is that
+    host's ASCII name, or a suffix of it. The stand-in is the proxy too: a
+    request it is sent as a proxy names the whole URL in its request line."""
+
+    scene.names["proxy.example"] = _PUBLIC
+    for name in ("HTTP_PROXY", "http_proxy"):
+        monkeypatch.setenv(name, f"http://proxy.example:{scene.port}")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, listed)
+
+    body, final, _ctype = webtools._http_get(
+        f"http://{LIZI}.example:{scene.port}/page", timeout=5
+    )
+
+    assert body == PAGE
+    there = f"xn--fsqu00a.example:{scene.port}"
+    assert final == f"http://{there}/page"
+    if direct:
+        assert scene.names_asked() == ["xn--fsqu00a.example"]
+        assert scene.hits == [("GET", "/page", there)]
+    else:
+        # Checked under its own name, then handed to the proxy.
+        assert scene.names_asked() == ["xn--fsqu00a.example", "proxy.example"]
+        assert scene.hits == [("GET", f"http://{there}/page", there)]
 
 
 @pytest.mark.parametrize("kind", ["keeps", "lowers"])
