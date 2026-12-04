@@ -155,7 +155,10 @@ def _full_json_text(v: Any) -> str:
 
 
 def _domain(url: str) -> str:
-    return re.sub(r"^https?://(www\.)?", "", url or "").split("/")[0]
+    # R9-RULE-1: the host a request for it goes to, as the web tools read it.
+    from openai4s import webtools
+
+    return webtools.rule_target(url or "")
 
 
 def _configured_bash_allowed_roots() -> list[str]:
@@ -663,6 +666,21 @@ _MCP_SERVER_METHODS = frozenset(
         "mcp_prompt_get",
     }
 )
+
+
+#: The tools a rule is asked about by the host of the URL they request.
+_FETCH_TOOLS = frozenset({"web_fetch", "web_download"})
+
+
+def _also_asked(method: str, args: list) -> tuple[str, ...]:
+    """What a deny or an ask for a fetch is asked about besides its target
+    (R9-RULE-3, ``webtools.also_asked``); nothing for another call."""
+    from openai4s import webtools
+
+    if method not in _FETCH_TOOLS:
+        return ()
+    spec = args[0] if args and isinstance(args[0], dict) else {}
+    return webtools.also_asked(str(spec.get("url") or ""))
 
 
 def _gate_target(method: str, args: list) -> str:
@@ -2883,6 +2901,8 @@ class HostDispatcher:
                         }
                         ok = False
                         return result
+            # R9-RULE-2: what refuses a redirect hop the tool's own rule denies.
+            redirect_refuser: Callable[[str], None] | None = None
             requires_approval = (
                 (
                     control_tool.requires_approval
@@ -2998,7 +3018,37 @@ class HostDispatcher:
                         }
                         ok = False
                         return result
-                gate = permission_broker.gate(**gate_arguments)
+                if permission_method in _FETCH_TOOLS:
+                    from openai4s import egress as _egress
+
+                    # R9-RULE-2: the tool's rule was asked about the first URL
+                    # of the call alone, so a server it lets through could
+                    # send the request on to a host it denies. A deny is
+                    # asked of every hop, by the text the first URL is asked
+                    # by and in the scope it is; an ask is for the call, and
+                    # is not asked again.
+                    def redirect_refuser(url: str) -> None:
+                        hop_target = _gate_target(permission_method, [{"url": url}])
+                        scope = self.store.resolve_frame_scope(self.frame_id)
+                        hop_decision = self.store.resolve_permission(
+                            root_frame_id=scope.get("root_frame_id"),
+                            project_id=scope.get("project_id") or "default",
+                            tool=permission_method,
+                            pattern_input=hop_target,
+                            also_asked=_also_asked(permission_method, [{"url": url}]),
+                        )
+                        if hop_decision == "deny":
+                            raise _egress.EgressBlocked(
+                                f"Permission denied: the request was redirected "
+                                f"to {hop_target!r}, which was not followed: "
+                                f"{permission_method} to it is blocked by a "
+                                "standing 'deny' permission rule"
+                            )
+
+                gate = permission_broker.gate(
+                    **gate_arguments,
+                    also_asked=_also_asked(permission_method, args),
+                )
                 # Keep an alias approval when the main gate decided by rule.
                 permission_decision_id = (
                     gate.get("decision_id")
@@ -3013,7 +3063,10 @@ class HostDispatcher:
             # RL lifecycle starts only after all child/file/approval gates pass;
             # denied credential calls must not leave RL evidence behind.
             rl_handle = self._rl_call_begin(method, args)
-            result = handler(*args)
+            from openai4s import egress as _hop_egress
+
+            with _hop_egress.redirect_hops_refused_by(redirect_refuser):
+                result = handler(*args)
             if method in NATIVE_ARTIFACT_RECEIPT_METHODS:
                 result = self._commit_or_queue_artifact_receipt(result)
             if (
