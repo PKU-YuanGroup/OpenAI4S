@@ -54,7 +54,12 @@ _STORED_JUDGE_TEMPLATE = re.compile(
 
 
 def _bounded_audit_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)[:500]
+    text = json.dumps(value, ensure_ascii=False)
+    # R9-LOG-1: a lone surrogate (half an emoji from a model cut off
+    # mid-character) is a character to Python and to JSON and no text to
+    # SQLite, so the row's INSERT raised out of the dispatcher's `finally`.
+    # Written as the escape JSON has for it; every other character is kept.
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")[:500]
 
 
 def _registered_judge_template(template_id: str) -> bool:
