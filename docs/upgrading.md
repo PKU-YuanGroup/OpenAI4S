@@ -89,15 +89,16 @@ Check these in the daemon's environment before you upgrade:
   `web_search` `POST` with it. A SOCKS proxy in any of the three makes
   `web_fetch`, `web_download` and `web_probe` fail with a sentence naming
   the variable, and `web_search` come back with no results: set an
-  `http://` proxy, or list the host in `NO_PROXY`. The daemon's other
-  clients do not read `ALL_PROXY`, as before, among them the model client,
-  the endpoint probe, an HTTP MCP connector (and so the Parallel search
-  engine), the Ollama web tools, the Doubao search and `share import`.
+  `http://` proxy, or list the host in `NO_PROXY`. The daemon's own other
+  HTTP clients do not read `ALL_PROXY`, as before, among them the model
+  client, the endpoint probe, an HTTP MCP connector (and so the Parallel
+  search engine), the Ollama web tools, the Doubao search and `share import`.
 - **A proxy whose URL begins with `https://`.** Through such a proxy, a
   checked request (every one, unless the address check is opted out) to an
   `https://` URL now begins with a `CONNECT` sent to the proxy in the clear,
-  and where the proxy's URL holds both a user name and a password, they go
-  with it in a `Proxy-Authorization` header. So does a checked request to an
+  and so does an opted-out request that `requests` no longer carries (above);
+  where the proxy's URL holds both a user name and a password, they go with the
+  `CONNECT` in a `Proxy-Authorization` header. So does a checked request to an
   `http://` URL where that proxy is also named for `https://` URLs and
   `NO_PROXY` does not name the proxy's own host. 1.0.2 beside `requests`
   2.34.2 (`urllib3` 2.8.0) spoke TLS to such a proxy from the first byte for
@@ -111,10 +112,11 @@ Check these in the daemon's environment before you upgrade:
   1.0.2 connected directly wherever the standard library carried the
   request, and `requests` spoke TLS to the proxy, so the `CONNECT` in the
   clear is new on every install. Where `HTTP_PROXY` and `HTTPS_PROXY` name
-  the proxy this was tried with a stand-in proxy on loopback: `web_fetch`
-  with and without `requests`, and `web_download`, `web_probe` and the
-  `POST` with `requests` and an `https://` URL. The rest was read from the
-  code. This is not fixed in 1.0.3.
+  the proxy this was tried with a stand-in proxy on loopback: the `GET`
+  `web_fetch` makes, with and without `requests`, and `web_download`,
+  `web_probe` and the keyed `POST` with `requests` and an `https://` URL,
+  each called directly. The rest was read from the code. This is not fixed
+  in 1.0.3.
 - **A proxy and the address check.** Through a proxy, the address check is
   made on what this machine's resolver answers, and the proxy then looks the
   name up for itself. A name the two answer differently is fetched from
@@ -282,12 +284,14 @@ What else changes:
   that begins with `::` was read as no host and passed the allowlist with no
   grant. With the allowlist on and 1.1.1.1 not on it, a `web_fetch` of
   `http://[::ffff:1.1.1.1]/` dialled `::ffff:1.1.1.1` in each of those
-  releases, and on macOS, where this was tried, such a connection goes out
-  to 1.1.1.1 over IPv4. From 0.3.0 on, under every egress mode, the egress
+  releases, and on macOS a connection to `::ffff:127.0.0.1` reached a
+  listener on 127.0.0.1, so such a connection goes out over IPv4 (nothing
+  was sent to 1.1.1.1). From 0.3.0 on, under every egress mode, the egress
   check also holds requests to the domains a bound `host_only` Skill
   declares (through 1.0.1 every request the Host made for the frame the
   Skill was bound to, from 1.0.2 on only those its own helper code asks
-  for), and a host read as no host passed that limit as well. That was
+  for), and a host read as no host passed that limit as well. Which requests
+  it holds was read from the code; that a host read as no host passed it was
   tried by asking the check alone, with the domains set by hand rather than
   by a bound Skill. A permission rule was asked about the address as typed,
   brackets included.
@@ -323,10 +327,12 @@ What else changes:
   stored with a blank before or after it (`' *'`) is read without the
   blank. The Permissions tab and the approval card trim a blank typed
   there; a rule sent to `POST /permissions` or `POST /frames/<id>/decision`,
-  or brought in with an imported session, keeps it. In 1.0.2 such a rule
-  matched only where the text it was asked about had the same blank at the
-  same end (`' *'` matched `https:// plain.example/x`); now it matches what
-  its text does.
+  or brought in with an imported session, keeps it, and in 1.0.2 a decision
+  sent without a rule stored the call's target as it was cut from the URL,
+  blank included (`' plain.example'`). In 1.0.2 such a rule matched only
+  where the text it was asked about had the same blank at the same end
+  (`' *'` matched `https:// plain.example/x`); now it matches what its text
+  does.
 - An allow of `web_fetch` or `web_download` for an IPv6 address with a port
   answers for that address alone. The card of such a URL holds
   `[2001:db8::1]:8443`, and "always allow" stores it. A rule's text is a
