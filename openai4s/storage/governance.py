@@ -526,13 +526,16 @@ class GovernanceRepository:
         price) and ``unpriced_calls`` (calls of a model without a price, or
         without reported usage).
 
-        H-57: the model calls that are not agent calls (``llm_usage_calls``:
-        titles, reviews, memory capture, side questions, the summarizer, the
-        screeners, ``host.llm``) are read too, and ``purposes`` splits every
-        call by what it was spent on. The day, session and model tables count
-        the same calls, so all four add up to the same total. An agent call
-        recorded before purposes existed is ``unattributed``; a call that
-        reached the meter without a purpose is ``other``.
+        H-57: ``llm_usage_calls`` is read too: one row per model call that is
+        not an agent call (titles, reviews, memory capture, side questions,
+        the summarizer, the screeners, ``host.llm``), and one with unknown
+        usage per send that any call abandoned unanswered and asked again, an
+        agent or a delegation call's included, which no Action Ledger row
+        stands for. ``purposes`` splits every call by what it was spent on.
+        The day, session and model tables count the same calls, so all four
+        add up to the same total. An agent call recorded before purposes
+        existed is ``unattributed``; a call that reached the meter without a
+        purpose is ``other``.
         """
         until = self._clock_ms() if until_ms is None else int(until_ms)
         params: list[Any] = []
