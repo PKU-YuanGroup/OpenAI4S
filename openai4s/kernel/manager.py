@@ -433,6 +433,10 @@ class Kernel:
         failure: BaseException | None = None
         timed_out = False
         finished = False
+        # What came back instead of the answer, for the failure's message: an
+        # answer that never came is otherwise indistinguishable from a worker
+        # that exited at start, sent some other frame, or only logged.
+        received: str | None = None
         timer_state_lock = threading.Lock()
 
         def _expire_initialization() -> None:
@@ -467,6 +471,7 @@ class Kernel:
             while diagnostic_frames <= 8:
                 frame = self._readline()
                 if not isinstance(frame, dict):
+                    received = "eof" if frame is None else type(frame).__name__
                     break
                 if frame.get("type") == "log":
                     diagnostic_frames += 1
@@ -475,7 +480,11 @@ class Kernel:
                     frame.get("type") == "initialized"
                     and frame.get("id") == initialization_id
                 )
+                if not initialized:
+                    received = f"a {frame.get('type')!r} frame"
                 break
+            else:
+                received = f"{diagnostic_frames} log frames"
         except BaseException as exc:  # cleanup also covers cancellation/exit
             failure = exc
         finally:
@@ -497,6 +506,26 @@ class Kernel:
         message = "kernel worker attestation initialization failed"
         if timed_out:
             message += f" after {_SKILL_SIDECAR_INITIALIZATION_TIMEOUT_S:g}s deadline"
+        elif failure is not None:
+            message += f": {type(failure).__name__}: {failure}"
+        elif received == "eof":
+            # The worker closed its stdout before it answered, so it is
+            # exiting: name its status and the end of its stderr, as a Cell's
+            # unexpected exit does (and, like that, `public_exception` keeps
+            # the stderr from a user).
+            import time as _time
+
+            _time.sleep(0.05)  # let the drain thread flush the last lines
+            err = "".join(getattr(self, "_stderr_tail", None) or []).strip()
+            code = self._exit_code_after_eof()
+            message += (
+                f": the worker exited (exit code "
+                f"{'unknown' if code is None else code}) before it answered"
+            )
+            if err:
+                message += f"; its stderr ended: {err[-2000:]}"
+        elif received is not None:
+            message += f": the worker sent {received} instead of its answer"
         if failure is not None:
             raise RuntimeError(message) from failure
         raise RuntimeError(message)
