@@ -1307,19 +1307,27 @@ def _step_end_view(
         parts = [_count_part(n, "result")]
         if src:
             parts.append({"key": "text", "text": str(src)})
-        return (
-            # R2-6: the note first. A reader of a bounded copy of this (the
-            # Reviewer) keeps it; after the rows it was the part cut off.
-            # R1-REV-10: and whether this was only a page of the hits.
-            {
-                "note": note,
-                "source": src,
-                **({"more_results": True} if r.get("next_cursor") else {}),
-                "results": items,
-            },
-            _plural(n, "result") + (f" · {src}" if src else ""),
-            parts,
-        )
+        # R2-6: the note first. A reader of a bounded copy of this (the
+        # Reviewer) keeps it; after the rows it was the part cut off.
+        # R1-REV-10: and whether this was only a page of the hits.
+        searched: dict[str, Any] = {
+            "note": note,
+            "source": src,
+            **({"more_results": True} if r.get("next_cursor") else {}),
+            "results": items,
+        }
+        if method == "verify_dois" and isinstance(raw, list):
+            # Item 15: every DOI the check found no such DOI for, the card's
+            # rows or not, which the wrap-up step holds an answer to
+            # (server/cited_dois.py).
+            unregistered = [
+                str(row.get("doi"))
+                for row in raw
+                if isinstance(row, dict) and row.get("registered") is False
+            ]
+            if unregistered:
+                searched["not_registered"] = unregistered
+        return (searched, _plural(n, "result") + (f" · {src}" if src else ""), parts)
     if method == "web_download":
         # A download returns no text: counted as characters it read
         # "0 chars" for a file of any size. The result's path is the resolved

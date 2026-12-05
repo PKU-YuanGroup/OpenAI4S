@@ -102,16 +102,19 @@ That refusal exists from 0.3.0 on. It does not protect a downgrade to a release 
 
 The [pre-upgrade snapshot design](pre-upgrade-snapshot-design.md) fixes a future
 one-copy retention and independent-directory restore acceptance contract. It is
-P2 preparation only: successful migrations still attempt to remove their `.bak`
-file, no retained-snapshot feature is enabled, and DB-only recovery does not
-restore workspace bytes, external/keychain/environment-injected credentials or
-external job state. Legacy plaintext credentials stored in SQLite can be present
-in the database copy.
+P2 preparation only. A successful upgrade keeps one copy of the database,
+`openai4s.db.pre-upgrade.bak`, which the next successful upgrade replaces (an
+upgrade across schema 33 keeps none); it is not the verified snapshot the design
+specifies. DB-only recovery does not restore workspace bytes,
+external/keychain/environment-injected credentials or external job state.
+Legacy plaintext credentials stored in SQLite can be present in the database
+copy.
 
 [预升级快照约定](pre-upgrade-snapshot-design_zh.md) 仅完成 P2 保留及独立目录恢复
-的验收准备；当前成功迁移仍尝试删除 `.bak`，未启用快照保留。DB 恢复不包含
-完整工作区字节、外部／钥匙串／环境注入凭据或外部任务状态；SQLite 中的遗留
-明文凭据仍可能存在于数据库副本中。
+的验收准备。升级成功后会保留一份数据库副本 `openai4s.db.pre-upgrade.bak`，
+下一次升级成功时替换它（跨过 schema 33 的升级不保留副本）；它不是该约定所规定
+的、经过校验的快照。DB 恢复不包含完整工作区字节、外部／钥匙串／环境注入凭据
+或外部任务状态；SQLite 中的遗留明文凭据仍可能存在于数据库副本中。
 
 The [inbound connection design](inbound-connection-design.md) is also P2
 preparation: separate header/body/upload/WS budgets, capacity refusal, status

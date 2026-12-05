@@ -50,14 +50,20 @@ an interrupted upgrade recoverable by simply running again.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 # Bump when adding a numbered migration below.
 SCHEMA_VERSION = 51
+
+#: What the copy of the database from before the most recent successful
+#: upgrade is called, beside the database (``openai4s.db.pre-upgrade.bak``).
+#: There is at most one: the next successful upgrade replaces it.
+PRE_UPGRADE_SUFFIX = ".pre-upgrade.bak"
 
 _MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -265,18 +271,36 @@ def backup_database(db_path: Path, version: int) -> Path | None:
     return target
 
 
+def pre_upgrade_copy_path(db_path: Path) -> Path:
+    """Where a successful upgrade keeps the database as it was before it."""
+
+    return db_path.with_name(db_path.name + PRE_UPGRADE_SUFFIX)
+
+
 def run_migrations(
     conn: sqlite3.Connection,
     db_path: Path,
     steps: dict[int, tuple[str, Callable[[sqlite3.Connection], None]]],
     *,
     target: int = SCHEMA_VERSION,
+    created: bool = False,
+    scrubs: Collection[int] = (),
 ) -> dict:
     """Bring the database from its current version up to ``target``.
 
     ``steps`` maps version -> (name, apply_fn). Each apply_fn receives the
     connection and must be a pure schema/data transform; it runs inside a
     transaction this function owns.
+
+    The copy :func:`backup_database` takes first is kept when the upgrade
+    succeeds, as :func:`pre_upgrade_copy_path`, in place of the copy an
+    earlier upgrade kept. Not when ``created`` (this open created the
+    database: there was nothing before it, and a copy kept beside the path
+    belongs to the database that was there before), and not when the upgrade
+    applied a version listed in ``scrubs``: such a step removes data a copy
+    from before it would still hold, so that upgrade also deletes the copy an
+    earlier upgrade kept. A failed upgrade keeps its own copy, as before, and
+    leaves the kept one alone.
 
     Returns a report. Raises MigrationError if a step fails, having rolled the
     database back — the caller gets an unchanged database, not a half-migrated
@@ -337,14 +361,30 @@ def run_migrations(
             + (f" A pre-upgrade backup is at {backup}." if backup else "")
         ) from e
 
-    # Only now that the upgrade is committed is the pre-upgrade copy redundant.
-    # Kept on failure, deliberately: it is the operator's escape hatch if the
-    # migration was wrong rather than merely failed.
+    # Only now that the upgrade is committed does the copy stop being this
+    # attempt's own. It is kept, under the one name a person looks for, as the
+    # way back if the migration was wrong rather than merely failed; renaming
+    # it over the copy an earlier upgrade kept leaves one copy at every moment.
+    # An upgrade that scrubbed data keeps no copy, and removes the earlier one,
+    # which holds that data too.
     if backup is not None:
-        try:
-            backup.unlink()
-        except OSError:
-            pass
+        kept = pre_upgrade_copy_path(db_path)
+        if created:
+            removed = [backup]
+        elif any(number in scrubs for number in applied):
+            removed = [backup, kept]
+        else:
+            removed = []
+            try:
+                os.replace(backup, kept)
+            except OSError:
+                pass
+        # One at a time: a copy that cannot be removed does not keep the other.
+        for path in removed:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     return {"migrated": True, "from": version, "to": target, "applied": applied}
 
@@ -354,11 +394,13 @@ __all__ = [
     "FutureSchemaError",
     "preflight_schema",
     "require_supported_schema",
+    "PRE_UPGRADE_SUFFIX",
     "SCHEMA_VERSION",
     "applied_migrations",
     "backup_database",
     "current_version",
     "integrity_ok",
+    "pre_upgrade_copy_path",
     "run_migrations",
     "_is_duplicate_column",
 ]

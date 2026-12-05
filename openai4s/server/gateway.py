@@ -5640,8 +5640,14 @@ class SessionRunner:
         self,
         root_frame_id: str,
         project_id: str,
+        *,
+        include_all_memories: bool = False,
     ) -> dict[str, Any]:
-        """Serialize an HTTP package read with all session workspace writers."""
+        """Serialize an HTTP package read with all session workspace writers.
+
+        ``include_all_memories``: keep the text of memories from outside the
+        session's project (``?memories=all``), which is left out by default.
+        """
 
         frame = self.store.get_frame(root_frame_id) or {}
         if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
@@ -5670,7 +5676,9 @@ class SessionRunner:
             reason="session package export",
         ):
             return self.session_domain.session_export(
-                root_frame_id, runtime_facts=runtime_facts
+                root_frame_id,
+                runtime_facts=runtime_facts,
+                include_all_memories=include_all_memories,
             )
 
     def _prepare_revert_unlock(
@@ -21773,11 +21781,19 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             m = re.fullmatch(r"/frames/([^/]+)/session/export", sub)
             if m and method == "GET":
                 fid = m.group(1)
+                # Item 2: the text of memories from outside the session's
+                # project stays out of the package unless asked for.
+                memories = str((q.get("memories") or ["project"])[0]).lower()
+                if memories not in {"project", "all"}:
+                    raise GatewayError(
+                        400, "memories must be project or all", "invalid_memories"
+                    )
                 frame = store.get_frame(fid) or {}
                 try:
                     exported = runner.export_session_package(
                         fid,
                         str(frame.get("project_id") or "default"),
+                        include_all_memories=memories == "all",
                     )
                 except SessionPackageError as error:
                     # The package boundary refusing, on purpose, to publish

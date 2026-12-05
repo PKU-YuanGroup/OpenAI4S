@@ -50,12 +50,32 @@ and no row that 1.0.2 stored is rewritten or removed:
 | 51 | `memory_replaces`: a nullable `memories.replaces`, the memory a proposed correction would take the place of. Only a proposal that automatic capture makes from a correction carries it; every memory stored before the upgrade keeps NULL |
 
 As in every upgrade, the migration first copies the database to a file named
-for the schema it is leaving (`openai4s.db.v45.bak` for a 1.0.2 database) and
-deletes that copy once it succeeds, so it is not a way back. Downgrade is
-unsupported: 1.0.2 refuses a schema 51 database with `future_schema` before it
-writes anything. To go back to 1.0.2, stop the new daemon, move the upgraded
-directory aside (keep it: it is the only copy of anything created after the
-upgrade) and restore the copy you made:
+for the schema it is leaving (`openai4s.db.v45.bak` for a 1.0.2 database). Up
+to 1.0.2 a successful upgrade deleted that copy; from this release on it is
+kept. Once the upgrade succeeds, the copy is renamed
+`openai4s.db.pre-upgrade.bak`, beside `openai4s.db` in the data directory
+(`~/.openai4s/openai4s.db.pre-upgrade.bak` by default), and the next
+successful upgrade replaces it, so there is one at most. It is the database as
+1.0.2 left it: it takes as much disk space as the database and holds
+everything the database held, credentials stored in it included. Because it
+holds what the database held before the upgrade, what you delete or revoke
+after the upgrade stays in it until the next successful upgrade replaces it
+or you delete it: sessions, memories, credentials stored in plaintext, and
+the telemetry consent with its `install_id`. Restoring the copy brings them
+back, telemetry consent included. As with the database, only your account
+can read it and a Cell cannot; Settings → Storage counts it under Other.
+Delete it once you no longer need it. It is the
+database alone, not the rest of the data directory, so it does not replace
+the copy you made above. An upgrade that fails keeps its `openai4s.db.v45.bak`
+as before and leaves `openai4s.db.pre-upgrade.bak` as it was. An upgrade from
+schema 32 or older (0.3.0 and earlier) keeps no copy and deletes the kept one,
+because it rewrites stored `judge` rows that a copy would still hold (see
+"Upgrading to 0.3.1").
+
+Downgrade is unsupported: 1.0.2 refuses a schema 51 database with
+`future_schema` before it writes anything. To go back to 1.0.2, stop the new
+daemon, move the upgraded directory aside (keep it: it is the only copy of
+anything created after the upgrade) and restore the copy you made:
 
 ```bash
 mv ~/.openai4s ~/.openai4s-after-upgrade
@@ -200,14 +220,45 @@ What an API client sees change:
 - Stored step outputs carry `note` where a reader should know something
   the rows do not say: a page that was cut, a file that was not read whole,
   how a DOI check came out. A search step's output starts with `note` and
-  `source` and carries `more_results`. `GET /frames/{fid}/plan` and the
-  `plan_ready` event carry `unmarked_steps` in `plan`.
+  `source` and carries `more_results`; a DOI check's step output also
+  carries `not_registered`, every DOI it found not registered, when there
+  is one. `GET /frames/{fid}/plan` and the `plan_ready` event carry
+  `unmarked_steps` in `plan`.
 - `GET /memory/auto` carries `refused_today`: today's refused memory
   lines, counted by reason. `GET /memory/pending` rows and the
   `memory_proposed` event carry `replaces`, and `POST /memory/{id}/confirm`
   answers `replaced` when the memory kept took another's place.
   `GET /memory/search` matches any word of the query and ranks what it
   finds, where every word had to match.
+- `GET /frames/{fid}/session/export` leaves out the text of memories from
+  outside the session's project (the global tier, another project, one
+  since deleted), as a share does. The memory tool calls in `ledger.json`,
+  the memories applied to a user message in `session.json`, the
+  checkpoints' memory snapshots in `snapshots.json`, and the memory steps
+  and host-call previews under `runtime/` keep their records and memory
+  ids, with
+  `[withheld: a memory from outside this session's project]` in place of
+  the text; the memory step of such a memory has `undo: null` in
+  `output.memory`, and a checkpoint state with text withheld has its
+  `state_sha256` taken again over what the package carries. Text that
+  begins with `{` or `[` but cannot be read as JSON, such as a tool result
+  or a host-call preview cut at its length limit, is replaced by that line
+  when it names the id of such a memory (a tool result keeps its
+  `[Tool: …]` line). A cut `memory_update` or `memory_forget` host-call
+  preview is replaced by that line unless the memory the call names is one
+  of the project's; when the cut took the id, the row's `memory:` resource
+  key names it. A word that only begins with `mem_`, such as `mem_mb`, is
+  not a memory id.
+  `?memories=all` keeps every memory's text, as 1.0.2 did, and a value
+  other than `all` or `project` answers 400 `invalid_memories`.
+  `memory.json` still lists only the project's own memories. In the
+  workbench, the session menu's "Export session package with all memories"
+  asks for `?memories=all`.
+- An imported session offers no Undo for a memory change: the import
+  restores each memory step with `undo: null` in `output.memory`. The
+  memory ids those steps name are the exporting installation's; imported
+  back into it, an Undo would change that installation's memory from a
+  view-only copy.
 - Tools. `verify_dois` takes `references` and no longer requires `dois`; a
   row may carry `verified_by`, `registry` and `datacite_error`, and the
   result carries `note`. `load_skill` answers `helpers`, one line for each
@@ -344,9 +395,12 @@ What changes with no route to show it:
   output. A sub-agent's background jobs stop when the sub-agent ends.
 - A completion is refused while its inline `main_table` has a row that
   does not fit its columns, and is sent back once when it cites a DOI that
-  nothing in the turn checked. A run gets one such closing reminder in all
-  (the pipeline script, the project's facts, an unchecked DOI), not one for
-  each. The reminder to run the pipeline script once as a whole asks for
+  nothing in the turn checked, or one that every check of it found is not
+  registered (doi.org has no such DOI: a typo or an invented one), to be
+  corrected or dropped. A DOI the check found registered but whose record
+  differs from the reference given passes as before. A run gets one such
+  closing reminder in all (the pipeline script, the project's facts, a DOI), not
+  one for each. The reminder to run the pipeline script once as a whole asks for
   that run as a background job when the turn itself used one, instead of a
   Cell that blocks until it ends; starting a background job is not that
   run.

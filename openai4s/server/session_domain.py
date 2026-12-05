@@ -964,6 +964,7 @@ class SessionDomainService:
         root_frame_id: str,
         *,
         runtime_facts: Mapping[str, Any] | None = None,
+        include_all_memories: bool = False,
     ) -> dict[str, Any]:
         """Return one deterministic, versioned Session package.
 
@@ -971,9 +972,15 @@ class SessionDomainService:
         configuration the session resolves to and the loop limits -- and lands
         in ``runtime/environment.json``; without it that file still records the
         exporting process's version, platform and posture.
+        ``include_all_memories`` keeps the text of memories from outside the
+        session's project, which the package otherwise leaves out (item 2).
         """
 
-        return self.packages.export(root_frame_id, runtime_facts=runtime_facts)
+        return self.packages.export(
+            root_frame_id,
+            runtime_facts=runtime_facts,
+            include_all_memories=include_all_memories,
+        )
 
     def session_import(self, data: bytes) -> dict[str, Any]:
         """Validate an untrusted package and create a new view-only Session."""

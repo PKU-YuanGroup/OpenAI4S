@@ -8,7 +8,7 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 
 | 文件 | 职责 |
 | --- | --- |
-| [`actions.ts`](actions.ts) | 会话菜单、导入导出、标题、取消。app.js:7411-7793。会话选项菜单里有运行环境选择（`notebook/envmenu.ts`）。 G-37：会话菜单的“置顶 / 取消置顶”。 R1-UIC-13：对子智能体的帧，上下文用量对话框不读取 `/context`。 |
+| [`actions.ts`](actions.ts) | 会话菜单、导入导出、标题、取消。app.js:7411-7793。会话选项菜单里有运行环境选择（`notebook/envmenu.ts`）。 G-37：会话菜单的“置顶 / 取消置顶”。 R1-UIC-13：对子智能体的帧，上下文用量对话框不读取 `/context`。 条目 2：「导出会话包」下面的「导出会话包（含全部记忆）」请求 `?memories=all`。 |
 | [`api.ts`](api.ts) | `API`、`ApiError`、`api()`、`apiErrorText`。app.js:84-119。 |
 | [`binds.ts`](binds.ts) | 迟绑定，避免 dashboard 与 conversation 互相 import。 |
 | [`boot.ts`](boot.ts) | window 导出、`setLoadSessionsImpl`、工作台点击接线。Shell 的事件立即绑定，但首个视图要等语言分块加载完成（或加载失败、或超过 `I18N_ROUTE_WAIT_MS`）才路由：仪表盘列表、侧栏和打开的会话经 `t()` 渲染，字典到达后不会重绘。若等待超时，这些列表（仪表盘、侧栏、空会话）会在字典真正到达时重绘一次。切换语言时（app.js `rerenderI18n`）用已有数据重绘仪表盘列表、项目菜单、侧栏、未命名标题、空会话、输入框占位符（运行中的回合保留排队文案）、排队条、转录中的文件条和右侧面板，不发新请求。 G-38：绑定阅读游标（`bindReadCursor`）。 G-42：启动通知（`bootNotifications`）；G-37：读取置顶。 |
@@ -23,6 +23,7 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`conversation.identity.test.ts`](conversation.identity.test.ts) | 断言这些 re-export 与拥有车道装上的是同一个函数对象。 |
 | [`conversation.newsession.test.ts`](conversation.newsession.test.ts) | `newSession` 在发布新 id 之前先释放上一个对话（取消订阅、Notebook 缓存）；共享路径只在对话真正打开后才 resolve；只有 `reuseEmpty` 请求才会让服务器复用未使用的会话。 |
 | [`actions.menu.test.ts`](actions.menu.test.ts) | M-9：「+」菜单只负责附加或选择文件；请求审核、另存为技能、上下文用量在当前会话的会话菜单里。菜单项都接到真实实现：「存为技能」以当前对话为种子打开设置里的技能编辑器，「运行位置」打开运行位置对话框，项目研究视图的时间线把各会话的动作组画成卡片，上下文用量卡片用当前语言标注。「另存为技能」读取执行日志，用真正跑过的单元（跳过失败的尝试）生成 Procedure，并附上其中函数的 kernel.py 草稿（M-84）。 |
+| [`actions.memories.test.ts`](actions.memories.test.ts) | 条目 2：普通会话的菜单保留「导出会话包」，并紧接着提供「导出会话包（含全部记忆）」，附一行说明它多带了什么；前者导出默认会话包，后者请求全部记忆的文本。 |
 | [`actions.r1.test.ts`](actions.r1.test.ts) | R1-UIC-1：在子智能体的只读页面上，顶栏的会话菜单只提供「导出为 Markdown」和「下载产物」；普通会话保留完整菜单。 |
 | [`actions.directory.test.ts`](actions.directory.test.ts) | 会话菜单操作让侧栏目录保持真实：「新建文件夹并移入」建的文件夹会被列出，而不是被缓存的文件夹列表挡掉；删除当前会话后即使随后的列表刷新失败，也不会重新打开被删的会话。 |
 | [`actions.cancel.test.ts`](actions.cancel.test.ts) | 取消回执只有在它命名的执行仍是本客户端正在运行的那个时，才切换到「正在停止…」。 |
@@ -57,8 +58,8 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`load.replace.test.ts`](load.replace.test.ts) | 防抖搜索还在等回复时点击「加载更多」会被拒绝：此前它会拿到更新的代号却带着**旧**查询和旧游标发请求，搜索回复因此被当作过期丢弃，旧筛选的第二页落在了新输入的搜索框下面。 |
 | [`load.projects.test.ts`](load.projects.test.ts) | 项目列表查询串不含 `offset`；合并/去重；空态 / 重试 / 加载更多的视图状态。 |
 | [`messages.ts`](messages.ts) | `fetchRecentMessages` / `fetchOlderMessages` / `fetchAllMessages` / 更早消息条。 |
-| [`package.ts`](package.ts) | 会话包导入对话框（文件、校验、校验结果、导入，然后打开会话或给出导入器拒绝的原因；TEAM-20），以及会话包 / 产物 zip 的导出：先取回字节，被拒绝时显示原因，完成时说明保存了什么（TEAM-13）。`flash` 是会自动消失的状态行。 |
-| [`package.test.ts`](package.test.ts) | 导入被拒绝时在对话框里显示（而不只写进隐藏的输入框提示），校验失败不会导入，校验通过则打开会话；导出会话包报告大小，409 会被报告而不是被下载。 |
+| [`package.ts`](package.ts) | 会话包导入对话框（文件、校验、校验结果、导入，然后打开会话或给出导入器拒绝的原因；TEAM-20），以及会话包 / 产物 zip 的导出：先取回字节，被拒绝时显示原因，完成时说明保存了什么（TEAM-13）。`flash` 是会自动消失的状态行。 条目 2：会话包导出接收 `allMemories`，它会加上 `?memories=all`。 |
+| [`package.test.ts`](package.test.ts) | 导入被拒绝时在对话框里显示（而不只写进隐藏的输入框提示），校验失败不会导入，校验通过则打开会话；导出会话包报告大小，409 会被报告而不是被下载；只有要求全部记忆的文本时才发送 `?memories=all`（条目 2）。 |
 | [`markdown-export.ts`](markdown-export.ts) | “导出为 Markdown”（TEAM-12）：每个回合一节，按执行顺序附上每个单元的源码和截断后的输出，图片产物以 data URI 内嵌在产生它的单元下，站内链接只保留文字。H-10：审核跟进行（REST 的 `review_followup`）导出为“自动审核”一节，只有标签行和发现，从不导出提示原文。 R1-UIC-7：发现说明的后续各行缩进在它的列表项下，行首的 Markdown 标记（`#`、`-`、`1.`、`---`、代码围栏、`>` 等）被转义，保持为文字（以前一个代码围栏会吞掉导出的剩余部分）；标题合为一行；严重程度用“溯源 → 审核”里的词（高/中/低，英文 High/Medium/Low），不认识的值原样保留。 |
 | [`markdown-export.test.ts`](markdown-export.test.ts) | 每个回合一个标题、代码与输出按顺序且不含完成调用、图片内嵌在其单元下且不留 `/api/` 链接、长输出被截断、只在预算内内嵌图片。 |
 | [`markdown-export.h10.test.ts`](markdown-export.h10.test.ts) | H-10：审核跟进行在两种界面语言下都导出为自动审核一节（标签行，以及带严重程度、标题和说明的发现），没有协议词，也没有用户标题；H-10 之前存的行只显示标签行；看起来相似的用户消息仍是用户自己的。 |

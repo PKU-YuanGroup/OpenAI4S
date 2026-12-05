@@ -11,10 +11,16 @@ below are requirements for a later implementation, not test results.
 
 [`run_migrations`](../openai4s/storage/migrations.py) checks integrity, uses
 SQLite's backup API to create `<database>.v<version>.bak`, and applies numbered
-migrations inside an explicit transaction. Failure retains the backup; success
-attempts to remove it (unlink failure is ignored). `test_successful_migration_cleans_up_its_backup` continues to require
-that cleanup. A current database takes the no-migration fast path, and
-`FutureSchemaError` refuses a newer schema without downgrading its version.
+migrations inside an explicit transaction. Failure retains the backup. Success
+renames it to `<database>.pre-upgrade.bak`, in place of the copy an earlier
+successful upgrade kept (a failed rename is ignored), except after an open that
+created the database or an upgrade that applied version 33: those delete it, and
+the version-33 upgrade deletes the kept copy too
+(`tests/test_pre_upgrade_copy_kept.py`). That one copy at a fixed path is not the
+retained snapshot proposed here: it comes from the late hook described below,
+with none of the verification, manifest or ownership rules. A current database
+takes the no-migration fast path, and `FutureSchemaError` refuses a newer schema
+without downgrading its version.
 
 The current backup is not a snapshot from before all application initialization:
 [`Store.__init__`](../openai4s/store.py) executes and commits `_SCHEMA` before

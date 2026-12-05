@@ -10,9 +10,12 @@
 
 [`run_migrations`](../openai4s/storage/migrations.py) 先检查完整性，再使用 SQLite
 备份 API 创建 `<数据库>.v<版本>.bak`，并在显式事务内执行编号迁移。失败保留
-备份，成功后尝试删除（unlink 失败被忽略）；现有 `test_successful_migration_cleans_up_its_backup` 继续约束
-这一清理行为。当前版本数据库走不迁移的快速路径；`FutureSchemaError` 拒绝
-较新 schema，不能降低其版本号。
+备份。成功后把它改名为 `<数据库>.pre-upgrade.bak`，替换此前一次成功升级保留的
+副本（改名失败被忽略）；例外是本次打开新建了数据库，或升级执行了版本 33：这两种
+情况删除它，版本 33 的升级还会删除已保留的副本
+（`tests/test_pre_upgrade_copy_kept.py`）。这份固定路径的副本不是本文提议的保留
+快照：它来自下文所述较晚的备份位置，没有任何校验、清单或独占规则。当前版本
+数据库走不迁移的快速路径；`FutureSchemaError` 拒绝较新 schema，不能降低其版本号。
 
 当前备份并非全部应用初始化之前的快照：
 [`Store.__init__`](../openai4s/store.py) 先执行并提交 `_SCHEMA`，再调用 `_migrate`。

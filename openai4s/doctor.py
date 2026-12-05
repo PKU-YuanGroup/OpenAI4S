@@ -182,9 +182,10 @@ def unopened_database(cfg: Any) -> dict[str, Any] | None:
     """Why a diagnosis must leave the database closed, or None when it may open it.
 
     Opening the Store is not a read. On a database older than this release it
-    *is* the upgrade: a backup, the migrations, and the deletion of that backup
-    once they commit -- irreversible by reinstalling the release that wrote the
-    data, and meant to happen after the operator has made a copy. doctor used
+    *is* the upgrade: a backup, the migrations, and, once they commit, that
+    backup taking the place of the copy an earlier upgrade kept -- not undone
+    by reinstalling the release that wrote the data, and meant to happen
+    after the operator has made a copy. doctor used
     to open it from the model and connectors checks, so a diagnosis migrated a
     healthy older database in place, and an upgrade that failed was attempted,
     rolled back and reported as `[ok] data` with the error left in connector
@@ -968,9 +969,10 @@ def _data_dir(cfg: Any) -> Check:
             upgrade_pending=True,
         )
         db = Path(db_path)
-        # `backup_database` names the copy this way, and the migration deletes
-        # it once the upgrade commits: a copy still beside a database at the
-        # same old version is an attempt that did not complete.
+        # `backup_database` names the copy this way, and the migration renames
+        # it (`openai4s.db.pre-upgrade.bak`) or deletes it once the upgrade
+        # commits: a copy still beside a database at the same old version is
+        # an attempt that did not complete.
         backup = db.with_name(f"{db.name}.v{version}.bak")
         if backup.exists():
             facts["kept_backup"] = str(backup)
