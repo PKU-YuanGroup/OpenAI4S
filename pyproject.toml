@@ -240,7 +240,8 @@ markers = [
 # not confused: this block changes no output. `--check` is clean under 23.3.0
 # with it, and the 26.5.1 reformat is byte-identical across autodetect@3.12,
 # autodetect@3.14, and target-version py310. line-length is black's own default
-# and is restated here for the same reason as the target.
+# and is restated here for the same reason as the target. Moving the target to
+# py311 with the floor changed no output either.
 target-version = ["py311"]
 line-length = 88
 
