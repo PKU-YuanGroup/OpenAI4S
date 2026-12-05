@@ -978,13 +978,18 @@ def _no_redirect_opener() -> urllib.request.OpenerDirector:
     )
 
 
-def _would_go_out(url: str) -> bool:
+def _would_go_out(url: str, headers: dict | None = None) -> bool:
     """Whether the network switch and the egress allowlist let ``url`` go out.
 
     H-60: nobody is asked for a contact address for a request that is about
-    to be refused anyway.
+    to be refused anyway. R10-REV-5: a request whose caller's ``headers``
+    hold a line break is one (`_require_headers_of_one_line`).
     """
     if not network_allowed():
+        return False
+    try:
+        _require_headers_of_one_line(headers or {})
+    except ValueError:  # refused here, refused again when sent
         return False
     from openai4s import egress
 
@@ -1320,7 +1325,7 @@ def _open_http_response(
         # under its ASCII name (R9-IDN-1), and as it was typed it named no
         # service that takes a contact address: nobody was asked.
         written = _ascii_url(url)
-        if network_prefs.asks_for_contact(written) and _would_go_out(written):
+        if network_prefs.asks_for_contact(written) and _would_go_out(written, headers):
             contact = network_prefs.prompt_for_contact()
     try:
         with _open_guarded_response(

@@ -251,6 +251,19 @@ def test_no_card_for_a_request_that_would_not_carry_it_or_not_go_out(
     assert s.cards() == []
 
 
+def test_no_card_for_a_request_refused_for_a_header_of_more_than_one_line(env, sent):
+    """R10-REV-5: a ``user_agent`` folded over two lines is refused before
+    anything is sent, and nobody is asked for an address for it."""
+    cfg, _store, session = env
+    s = session()
+    result = HostDispatcher(cfg=cfg, frame_id=s.root)(
+        "web_fetch", [{"url": EUTILS, "user_agent": "agent\r\n\tX-Injected: 1"}]
+    )
+    assert "line break" in str(result)
+    assert s.cards() == []
+    assert sent == []
+
+
 def test_a_saved_address_is_used_without_asking(env, sent):
     _cfg, store, session = env
     network_prefs.update(store, {"contact_email": EMAIL})
