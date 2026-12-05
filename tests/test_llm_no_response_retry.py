@@ -61,6 +61,21 @@ _SSE_REPLY = (
 )
 
 
+def _roomy(pair: tuple[socket.socket, socket.socket]) -> tuple[socket.socket, ...]:
+    """Ask for buffers an Agent's whole request fits in, where the OS allows.
+
+    The client's write is bounded by the same short read timeout the tests
+    time: it must never wait on the drain thread below being scheduled.
+    """
+    for sock in pair:
+        for option in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, option, 1 << 21)
+            except OSError:
+                pass
+    return pair
+
+
 def _drain(server: socket.socket) -> None:
     """Read and drop what the client writes, so no request waits on a full
     socket buffer (an Agent's request is far larger than one)."""
@@ -80,7 +95,7 @@ class _Peers:
     """
 
     def __init__(self, *script: bytes) -> None:
-        self.pairs = [socket.socketpair() for _ in script]
+        self.pairs = [_roomy(socket.socketpair()) for _ in script]
         self.drains = []
         for (_client, server), written in zip(self.pairs, script):
             if written:

@@ -60,15 +60,20 @@ _ANSWER = (
 )
 
 
-def _cfg() -> LLMConfig:
+def _cfg(timeout_s: float = 0.1) -> LLMConfig:
     return LLMConfig(
         provider="chatgpt",
         base_url="http://model.invalid/v1",
         model="stand-in-model",
         api_key="test-key",
-        timeout_s=0.1,
+        timeout_s=timeout_s,
         retry_max_delay_s=1,
     )
+
+
+#: An Agent's request is large, and the read timeout also bounds writing it;
+#: the silence under test lasts this long instead of 0.1 s.
+_AGENT_TIMEOUT_S = 0.5
 
 
 def _chat(state):
@@ -231,7 +236,7 @@ def test_an_agent_turn_records_its_abandoned_send_beside_its_ledger_row(
     from openai4s.agent.loop import Agent
 
     base = get_config()
-    cfg = dataclasses.replace(base, llm=_cfg())
+    cfg = dataclasses.replace(base, llm=_cfg(_AGENT_TIMEOUT_S))
     store = get_store(base.db_path)
     root, user = _owned_session(store)
     started = int(time.time() * 1000)
@@ -280,7 +285,7 @@ def test_a_send_abandoned_before_a_reply_without_counters_is_still_a_call(
         b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body.encode()
     )
     base = get_config()
-    cfg = dataclasses.replace(base, llm=_cfg())
+    cfg = dataclasses.replace(base, llm=_cfg(_AGENT_TIMEOUT_S))
     store = get_store(base.db_path)
     root, user = _owned_session(store)
     started = int(time.time() * 1000)
