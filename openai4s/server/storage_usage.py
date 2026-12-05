@@ -14,7 +14,7 @@ category:
 * ``cache``        -- regenerable caches (the kernel font list);
 * ``logs``         -- the daemon's and orchestration logs;
 * ``history``      -- archived conversation slices and spilled tool output;
-* ``database``     -- ``openai4s.db`` and its WAL/SHM;
+* ``database``     -- ``openai4s.db`` and its journal, WAL and SHM;
 * ``other``        -- everything else at the top level.
 
 The walk never follows a symlink, counts a hard-linked file once (a managed
@@ -55,7 +55,10 @@ CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cache", ("cache",)),
     ("logs", ("logs", "orchestration-logs")),
     ("history", ("compaction-history", "tool-results")),
-    ("database", ("openai4s.db", "openai4s.db-wal", "openai4s.db-shm")),
+    (
+        "database",
+        ("openai4s.db", "openai4s.db-journal", "openai4s.db-wal", "openai4s.db-shm"),
+    ),
 )
 CATEGORY_IDS: tuple[str, ...] = tuple(name for name, _ in CATEGORIES) + ("other",)
 CLEARABLE = "cache"
