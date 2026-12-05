@@ -7,9 +7,9 @@ copy with ``ignore_errors``), the copy stayed in the Skill directory for
 good: it is no longer read as a Skill (R6-LEAD-6), and nothing removed it.
 
 Now a daemon start removes each such copy that is over a day old, in the
-personal Skill directory and in each project's. A copy is removed whole or
-not at all; one that cannot be removed stays as it was, and ``openai4s
-doctor`` lists it under its ``skills`` check, whose verdict the
+personal Skill directory and in each project's. A copy whose permissions
+refuse its removal stays as it was, and ``openai4s doctor`` lists it
+under its ``skills`` check, whose verdict the
 ``openai4s diagnostics`` bundle carries and which Settings -> Diagnostics
 runs. Nothing else in a Skill directory is touched: a copy younger than a
 day, any other name, a file, and a symlink are left alone.

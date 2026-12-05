@@ -450,11 +450,20 @@ What changes with no route to show it:
   that stopped in between, or a removal that failed, left the copy there
   for good. Nothing else in those directories is touched: not a younger
   copy, not a `.<name>.stage-<id>` directory, not a symlink or a file, and
-  not a symlinked project directory. A copy is removed whole or not at all.
-  One that could not be removed stays, and `openai4s doctor` reports it
-  under a new `skills` check as a warning, so the doctor exits 1 while it
-  is there; Settings → Diagnostics shows it when you run the checks, and
-  `openai4s diagnostics` carries the verdict.
+  not a symlinked project directory. Before removing a copy the daemon
+  checks its permissions: that each directory in the copy can be listed,
+  and that the copy, each directory in it and the directory holding it
+  allow their entries to be removed. A copy that fails that check is left
+  as it was. What the check does not see, such as a file with an
+  immutable flag or a change made after the check, can stop a removal
+  part way and leave the copy part removed. `openai4s doctor` reports a
+  copy that is still there and over a day old under a new `skills` check
+  as a warning, so the doctor exits 1 while it is there; Settings →
+  Diagnostics shows it when you run the checks, and
+  `openai4s diagnostics` carries the verdict. A removal that stopped part
+  way after taking an entry out of the copy's own directory changed that
+  directory, which the copy's age is read from, so the doctor lists that
+  copy only a day later.
 - A `kernel.py` larger than 2,000,000 bytes is reported as broken for its
   Skill, as the kernel refuses to import one. Publishing a Skill, and
   importing one from GitHub, accept a `kernel.py` that starts with a UTF-8

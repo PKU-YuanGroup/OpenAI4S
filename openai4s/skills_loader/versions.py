@@ -174,9 +174,14 @@ def remove_leftover_copies(
 ) -> list[dict[str, str]]:
     """Remove each of :func:`leftover_copies`; answer those that stay, and why.
 
-    The daemon runs it when it starts. A copy is removed whole or not at all
-    (``removal_blocker``, as a delete asks): one that cannot be is left as it
-    was, so it stays a day old and ``openai4s doctor`` lists it.
+    The daemon runs it when it starts and keeps no record of the answer. A
+    copy whose permissions refuse its removal (``removal_blocker``, as a
+    delete asks) is left as it was, so it stays a day old and ``openai4s
+    doctor`` lists it. That is a permission check, not a promise: a removal
+    stopped by anything else (an immutable flag, a change after the check)
+    leaves the copy part removed, and if it took an entry out of the copy's
+    own directory the copy counts as new again, so the doctor lists it a day
+    later.
     """
 
     kept: list[dict[str, str]] = []
