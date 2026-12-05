@@ -104,7 +104,7 @@ def llm_retry_notice(error: Any, attempt: int, language: str = "en") -> str:
     there for the backoff and the second attempt. Built from the error's
     class and status only, never from its text.
     """
-    from openai4s.llm.models import llm_failure_code
+    from openai4s.llm.models import ResponseHeaderTimeoutError, llm_failure_code
 
     zh = language == "zh"
     count = max(2, int(attempt))
@@ -113,6 +113,15 @@ def llm_retry_notice(error: Any, attempt: int, language: str = "en") -> str:
             f"_模型长时间没有返回数据，正在重新请求（第 {count} 次）…_"
             if zh
             else f"_The model sent nothing for too long; asking again (attempt {count})…_"
+        )
+    if isinstance(error, ResponseHeaderTimeoutError):
+        # Sent again once only: the provider may already be working on the
+        # first request, which is why this is not retried like a busy service.
+        return (
+            f"_模型服务收到请求后长时间没有响应，正在重新发送一次（第 {count} 次）…_"
+            if zh
+            else "_The model service has not answered the request for too long; "
+            f"sending it once more (attempt {count})…_"
         )
     if getattr(error, "status", None) is not None:
         return (

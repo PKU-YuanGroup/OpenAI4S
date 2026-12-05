@@ -803,7 +803,14 @@ What changes with no route to show it:
   whose usage is unknown: `GET /usage` counts it under `unknown_calls`,
   and in team mode it writes the same `llm_*_unknown` rows as a call
   whose usage the provider did not report, which a token quota refuses
-  the rest of its window on.
+  the rest of its window on. While the second request is out the turn
+  says so: the status row reads "Retrying (attempt 2 of 3)" beside "the
+  model service sent no response for too long", from a `model_wait`
+  event whose `reason` is the new `header_timeout`, and a line in the
+  turn's text says the request is being sent once more. The call's
+  `model_call` record names it in `retried_after` (`header_timeout`),
+  and a turn that the second request ends says that the one automatic
+  retry got no response either.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

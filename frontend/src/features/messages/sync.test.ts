@@ -2030,6 +2030,26 @@ describe("a long model wait", () => {
     expect(note()).toBe("");
   });
 
+  it("says a request that got no response at all is being sent once more", async () => {
+    running.value = true;
+    onEvent({ type: "text_reset", root_frame_id: "f-1" });
+    onEvent(retrying({ reason: "header_timeout", status: undefined }));
+    expect(label()).toBe("Retrying (attempt 2 of 3)");
+    expect(note()).toBe("the model service sent no response for too long");
+    // The server's notice for it (`completions.llm_retry_notice`) is read as
+    // that same retry, so the row keeps the reason the event gave.
+    onEvent(
+      chunk("\n\n_The model service has not answered the request for too long; sending it once more (attempt 2)…_\n\n"),
+    );
+    expect(label()).toBe("Retrying (attempt 2 of 3)");
+    expect(note()).toBe("the model service sent no response for too long");
+    await setLang("zh");
+    expect(note()).toBe("模型服务长时间没有响应");
+    onEvent(chunk("\n\n_模型服务收到请求后长时间没有响应，正在重新发送一次（第 2 次）…_\n\n"));
+    expect(label()).toBe("正在重试（第 2 次，共 3 次）");
+    expect(note()).toBe("模型服务长时间没有响应");
+  });
+
   it("ignores another session's model_wait", () => {
     running.value = true;
     onEvent(retrying({ root_frame_id: "f-2", frame_id: "f-2" }));

@@ -447,3 +447,104 @@ def test_headers_that_come_late_but_in_time_are_read_without_a_retry():
         assert len(requests) == 1
         assert state.header_timeout_replayed is False
         assert state.unanswered_sends == 0
+
+
+# --------------------------------------------------------------------------
+# what the turn shows
+# --------------------------------------------------------------------------
+
+_STREAMED_ANSWER = (
+    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+    b'data: {"choices": [{"index": 0, "delta": {"content": "fresh"}, '
+    b'"finish_reason": "stop"}]}\n\n'
+    b'data: {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 1, '
+    b'"total_tokens": 4}}\n\n'
+    b"data: [DONE]\n\n"
+)
+
+
+@pytest.mark.parametrize("language", ["en", "zh"])
+def test_the_live_turn_and_its_ledger_say_the_request_was_sent_again(
+    monkeypatch, language
+):
+    """A Web turn's model call: the status row's event, the prose notice and
+    the call's telemetry all name this retry, never the error's text."""
+    from openai4s import llm
+    from openai4s.agent.models import CALL_TELEMETRY_KEY
+    from openai4s.agent.runtime import ChatModel
+    from openai4s.config import LLMConfig
+    from openai4s.server import agent_run
+
+    sent: list[dict] = []
+
+    def chat_fn(messages, cfg, **kwargs):
+        # What the gateway's model port does before every call (M-36, G-59).
+        agent_run.announce_llm_retries(
+            kwargs.get("should_cancel"), sent.append, "frame-1", language
+        )
+        return llm.chat(messages, cfg, **kwargs)
+
+    cfg = LLMConfig(
+        provider="chatgpt",
+        base_url="http://model.invalid/v1",
+        model="stand-in-model",
+        api_key="test-key",
+        timeout_s=0.1,
+        retry_max_delay_s=1,
+    )
+    deltas: list[str] = []
+    with peers(monkeypatch, b"", _STREAMED_ANSWER) as scripted:
+        reply = ChatModel(cfg, chat_fn, stream=True).complete(
+            [{"role": "user", "content": "hi"}], deltas.append
+        )
+    assert scripted.used == 2
+    assert reply["content"] == "fresh"
+
+    waits = [event for event in sent if event["type"] == "model_wait"]
+    assert waits == [
+        {
+            "type": "model_wait",
+            "frame_id": "frame-1",
+            "state": "retrying",
+            "attempt": 2,
+            "attempts": 3,
+            "reason": "header_timeout",
+        }
+    ]
+    notices = [event["chunk"] for event in sent if event["type"] == "text_chunk"]
+    assert len(notices) == 1
+    if language == "zh":
+        assert "长时间没有响应，正在重新发送一次（第 2 次）…_" in notices[0]
+    else:
+        assert "sending it once more (attempt 2)…_" in notices[0]
+    assert "LLM response headers" not in notices[0]
+
+    telemetry = reply[CALL_TELEMETRY_KEY]
+    assert telemetry["attempts"] == 2
+    assert telemetry["retried_after"] == "header_timeout"
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_a_turn_that_ended_on_it_says_whether_the_retry_happened(language):
+    from openai4s.server.gateway import SessionRunner
+
+    claim = "自动重发的那一次也没有响应" if language == "zh" else "one automatic retry"
+    cause = "读超时内没有任何响应" if language == "zh" else "sent no response"
+
+    # Ended by the second silence, after the one retry.
+    second = ResponseHeaderTimeoutError("private upstream detail", retryable=False)
+    second.retries_attempted = 1
+    friendly = SessionRunner._friendly_error(second, language=language)
+    assert cause in friendly and claim in friendly
+    assert "private" not in friendly
+
+    # Retries off, or no room left for the wait: no retry is claimed.
+    unreplayed = ResponseHeaderTimeoutError("private upstream detail", retryable=True)
+    unreplayed.retries_attempted = 0
+    friendly = SessionRunner._friendly_error(unreplayed, language=language)
+    assert cause in friendly and claim not in friendly
+
+    # A retry of something else came first: still not this one's retry.
+    other_retry = ResponseHeaderTimeoutError("detail", retryable=True)
+    other_retry.retries_attempted = 1
+    assert claim not in SessionRunner._friendly_error(other_retry, language=language)
