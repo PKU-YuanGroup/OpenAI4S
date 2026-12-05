@@ -1,0 +1,62 @@
+# 真实模型评测
+
+[English](README.md)
+
+十六个小任务，由真实模型经过一个真实的 daemon 来完成，每个任务都由不需要主观判断的检查打分。它找出过脚本化测试找不出的问题。它要花真实的 token，所以只在发布前手动运行，默认测试套件和 CI 都不会跑它。
+
+这些任务覆盖：两组数据的统计并画图、一张用中文粘贴的表格、关于一段 DNA 序列的精确答案、一个数据回答不了的问题、一次拟合以及在第二轮里重画同一张图、一个后台任务和一次等待、两个子 Agent、在任何东西运行之前先批准的计划、一条记到下一个会话里的偏好、带 DOI 核验的文献（这一项需要联网）、在回合中途死掉的 kernel、一个被用户拒绝的出站请求、请求里点名的 Skill，以及 R kernel 可能不可用时的 R。
+
+运行器扮演用户。它按固定策略回答审批卡片：允许普通请求；拒绝安装软件包以及任何命中破坏性模式的请求；只在文献任务上、且只对学术站点允许联网；在拒绝任务上一律拒绝。它回答提问时从不输入电子邮件地址，任务要求时批准计划，任务要求时保留记忆提议。结果从 daemon 的数据库里只读地读取。
+
+运行器只用标准库，不从 `openai4s` 导入任何东西：daemon 作为单独的进程运行。
+
+## 文件
+
+| 文件 | 职责 |
+| --- | --- |
+| [`__init__.py`](__init__.py) | 标记这是需要显式启用的包；导入它不会运行任何东西。 |
+| [`tasks.py`](tasks.py) | 十六个任务：发出去的话、参考答案（在这里用标准库算出），以及检查。每个检查返回 `(name, passed, detail)`，`detail` 说明原因。 |
+| [`bench.py`](bench.py) | 运行器：启动一个隔离的 daemon（或驱动你自己启动的 daemon），逐个发送任务，扮演用户直到回合结束，收集检查要读的东西，每个任务写一条记录，另写 `results.json`。达到 token 预算后不再开始新任务，单个任务超过自己的上限就取消。 |
+| [`daemon.py`](daemon.py) | 用自己的数据目录、一个空闲的回环端口和当前环境启动 `openai4s serve`，等到 `/health` 应答，结束后停止它。演练时它构造一份环境：用脚本化 provider 代替模型，且不带 key。 |
+| [`mock_dump.py`](mock_dump.py) | 演练用的脚本化 OpenAI 兼容 provider：按消息里的 `SCN-<NAME>` 标记作答。设置 `MOCK_DUMP_DIR` 时还会保存每个请求体，用来查看 daemon 发出了什么。 |
+| [`rescore.py`](rescore.py) | 检查改动之后，不启动 daemon，直接从已完成运行的数据库重新打分。 |
+| [`summary.py`](summary.py) | 一次运行一张表；或者把两次运行并排列出，并给出每个任务的差值。 |
+| [`test_live_eval.py`](test_live_eval.py) | 发布前那次运行的 pytest 入口，标记为 `live_llm`。只有评测本身没跑起来时它才失败，从不因为分数失败。 |
+
+## 发布前运行
+
+```bash
+uv run pytest harness/live_eval -m live_llm -s
+```
+
+路径和 `-m live_llm` 两者都要给：默认收集只读 `tests/`，而 `pyproject.toml` 会排除 `live_llm`。
+
+完整跑一次大约花 300 万到 400 万输入 token，并且需要一个真实的 API key。按 `openai4s serve` 读取的方式提供模型：导出 `OPENAI4S_LLM_PROVIDER`、`OPENAI4S_LLM_MODEL` 和 `OPENAI4S_LLM_API_KEY`（或该 provider 自己的 key 变量），或者写进仓库里被 git 忽略的 `.env`。key 由 daemon 读取；这里没有任何代码读取、打印或传递它。daemon 用一个全新的数据目录启动，所以你日常那个 daemon 存在它自己数据目录里的设置，这里一项都没有；它监听一个空闲的回环端口，从不用 8760。
+
+运行用掉 4,000,000 输入 token 后就不再开始新任务，单个任务自己超过 900,000 时会被取消。它会打印结果所在的位置：每个任务一个 `T*.json`、`results.json`、`run.log`、daemon 的 `daemon.out` 和它的 `data/`，都在 pytest 临时目录下的一个目录里，pytest 保留最近三次运行。要自己选目录、预算或任务：
+
+```bash
+uv run python -m harness.live_eval.bench --out <dir> --budget 4000000 --only T01,T05
+```
+
+## 不用模型的演练
+
+```bash
+uv run python -m harness.live_eval.bench --mock --out <dir> --only T03,T13 \
+  --suffix-map T03=SCN-REVIEW,T13=SCN-NETASK --tail 0
+```
+
+回答的是脚本化 provider 而不是模型，所以分数没有意义：它检查的是运行器、daemon 的启动和结果收集。daemon 的模型变量被换成脚本化 provider 的，不传任何 key，也不读 `.env`。它经由 `localtest.me`（一个解析到 127.0.0.1 的公共域名）访问 provider，所以需要一次域名解析：如果给的是回环地址，daemon 会把它当作本地模型服务器，不给它发送任何工具。改用 `--port` 和 `--data-dir`，则驱动你自己启动的 daemon。
+
+## 查看与重新打分
+
+```bash
+uv run python -m harness.live_eval.summary <dir> [<上一次运行的目录>]
+uv run python -m harness.live_eval.rescore <dir>/data <dir> [T01,T05]
+```
+
+把这次运行和上一个版本发布前的那次比较。改了 `tasks.py` 里的某个检查之后，对已有的运行重新打分，而不是再花一次钱。
+
+## 默认测试套件检查什么
+
+[`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) 离线运行：任务列表能加载；每个检查对正确结果给满分、对错误结果判失败；收集器能从带有本代码树 schema 的数据库里读出一个已完成的回合；脚本化 provider 能应答；发给 daemon 的请求绕开任何已配置的代理；启动的 daemon 只用它自己的端口和数据目录，结束后会被停止；演练用的 daemon 拿不到任何 key；实时入口只有在 `-m live_llm` 下才会被收集。

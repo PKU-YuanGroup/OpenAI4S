@@ -777,6 +777,20 @@ separately protected OIDC environment above. The other operations require an
 explicit identity, network service, or hardware and remain outside the
 secret-free default gate.
 
+Before a release, run the real-model evaluation in
+[`harness/live_eval/`](../harness/live_eval/README.md) by hand:
+
+```bash
+uv run pytest harness/live_eval -m live_llm -s
+```
+
+It drives sixteen scored tasks through an isolated daemon with a real model.
+It needs a real API key, which the daemon reads from the `OPENAI4S_*`
+variables or the git-ignored `.env`, and it spends about 3 to 4 million input
+tokens, so neither the default suite nor CI runs it. A person reads its scores
+and compares them with the previous release's run; they gate nothing on their
+own.
+
 
 ## Draft-first (from v0.2)
 

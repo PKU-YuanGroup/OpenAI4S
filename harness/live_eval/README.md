@@ -1,0 +1,102 @@
+# Live model evaluation
+
+[中文说明](README_zh.md)
+
+Sixteen small tasks driven through a real daemon by a real model, each scored
+by checks that need no judgement. It has found problems that scripted tests
+could not. It costs real tokens, so it is run by hand before a release and
+never by the default suite or CI.
+
+The tasks cover two-group statistics with a figure, a table pasted in Chinese,
+exact answers about a DNA sequence, a question the data cannot answer, a fit
+and then the same figure redrawn in a second turn, a background job and a wait,
+two sub-agents, a plan approved before anything runs, a preference remembered
+into the next session, literature with checked DOIs (this one needs the
+network), a kernel that dies mid-turn, an outbound request the user refuses, a
+Skill named in the request, and R where the R kernel may not be usable.
+
+The runner plays the user. It answers approval cards by a fixed policy: it
+allows an ordinary request, refuses a package install or anything that matches
+a destructive pattern, allows network access only to scholarly hosts and only
+on the literature task, and refuses everything on the refusal task. It answers
+questions without ever typing an e-mail address, approves a plan when the task
+says so, and keeps memory proposals when the task says so. Results are read
+from the daemon's database, read-only.
+
+The runner is stdlib-only and imports nothing from `openai4s`: the daemon runs
+as a separate process.
+
+## Files
+
+| File | Responsibility |
+| --- | --- |
+| [`__init__.py`](__init__.py) | Marks the opt-in package; importing it runs nothing. |
+| [`tasks.py`](tasks.py) | The sixteen tasks: the words sent, the reference answers (computed here with the standard library), and the checks. A check returns `(name, passed, detail)`, and `detail` says why. |
+| [`bench.py`](bench.py) | The runner: starts an isolated daemon (or drives one you started), sends each task, plays the user until the turn ends, collects what the checks read and writes one record per task plus `results.json`. It stops starting tasks at a token budget and cancels a task over its own cap. |
+| [`daemon.py`](daemon.py) | Starts `openai4s serve` on a free loopback port with its own data directory and this environment, waits for `/health`, and stops it. For a dry run it builds an environment with the scripted provider in place of the model and no key. |
+| [`mock_dump.py`](mock_dump.py) | A scripted OpenAI-compatible provider for dry runs: it answers by a `SCN-<NAME>` marker in the message. `MOCK_DUMP_DIR` also saves each request body, to read what the daemon sent. |
+| [`rescore.py`](rescore.py) | Scores a finished run again from its database, without a daemon, after a check changed. |
+| [`summary.py`](summary.py) | One table for a run, or two runs side by side with the difference per task. |
+| [`test_live_eval.py`](test_live_eval.py) | The pytest entry point for the run before a release, marked `live_llm`. It fails only when the evaluation itself did not run, never on a score. |
+
+## Run it before a release
+
+```bash
+uv run pytest harness/live_eval -m live_llm -s
+```
+
+Both the path and `-m live_llm` are needed: the default collection reads only
+`tests/`, and `pyproject.toml` deselects `live_llm`.
+
+A full run spends about 3 to 4 million input tokens and needs a real API key.
+Give the model the way `openai4s serve` reads it: `OPENAI4S_LLM_PROVIDER`,
+`OPENAI4S_LLM_MODEL` and `OPENAI4S_LLM_API_KEY` (or the provider's own key
+variable) exported, or in the repository's git-ignored `.env`. The daemon reads
+the key; nothing here reads, prints or passes it. The daemon starts with a
+fresh data directory, so it has none of the settings your everyday daemon keeps
+in its own, and it listens on a free loopback port, never 8760.
+
+The run stops starting tasks once it has used 4,000,000 input tokens and
+cancels a task that passes 900,000 on its own. It prints where it left one
+`T*.json` per task, `results.json`, `run.log`, the daemon's `daemon.out` and
+its `data/`: a directory under pytest's temporary directory, which keeps the
+last three runs. To choose the directory, the budget or the tasks:
+
+```bash
+uv run python -m harness.live_eval.bench --out <dir> --budget 4000000 --only T01,T05
+```
+
+## A dry run with no model
+
+```bash
+uv run python -m harness.live_eval.bench --mock --out <dir> --only T03,T13 \
+  --suffix-map T03=SCN-REVIEW,T13=SCN-NETASK --tail 0
+```
+
+The scripted provider answers instead of a model, so the scores mean nothing:
+this checks the runner, the daemon start and the collection. The daemon's model
+variables are replaced by the scripted provider's, no key is passed and `.env`
+is not read. It reaches the provider at `localtest.me`, a public name for
+127.0.0.1, so a name lookup is needed: given a loopback address, the daemon
+assumes a local model server and sends it no tools. `--port` and `--data-dir`
+drive a daemon you started yourself instead.
+
+## Reading and rescoring a run
+
+```bash
+uv run python -m harness.live_eval.summary <dir> [<the previous run's dir>]
+uv run python -m harness.live_eval.rescore <dir>/data <dir> [T01,T05]
+```
+
+Compare a run with the one before the last release. After changing a check in
+`tasks.py`, rescore the run you have instead of paying for another.
+
+## What the default suite checks
+
+[`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) runs
+offline: the task list loads, every check gives full marks to a right result
+and fails a wrong one, the collector reads a finished turn from a database with
+this tree's schema, the scripted provider answers, requests to the daemon skip
+any configured proxy, a launched daemon keeps to its own port and data directory
+and is stopped afterwards, the dry run's daemon gets no key, and the live entry
+point is collected only under `-m live_llm`.
