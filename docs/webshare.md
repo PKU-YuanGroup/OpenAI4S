@@ -159,7 +159,9 @@ then continue or fork. Imported package code is never replayed.
   client followed redirects on its own, so only the link that was typed was
   checked). An address that is private, loopback, link-local, site-local or
   otherwise not globally routable (100.64.0.0/10 included) is refused, and
-  the download dials the address that was checked. The loopback exemption
+  the download dials the address that was checked, unless a proxy carries the
+  request: the proxy then resolves the name itself. A proxy from the system's
+  network settings (macOS, Windows) counts as one. The loopback exemption
   of `OPENAI4S_SHARE_ALLOW_INSECURE=1` is not handed on to a redirect that
   a public server sends. A redirect whose `Location` names a host outside
   ASCII is not followed, and one whose `Location` is no URL ends the

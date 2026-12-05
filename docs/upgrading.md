@@ -359,12 +359,13 @@ What else changes:
   `ftp://`, or on a loopback, private or metadata address, and the import
   went there (every release that has the command, through 1.0.2). The
   import also dials the address it checked, so a name that answers a public
-  address to the check and another one to the client is not followed there.
-  The loopback exemption of `OPENAI4S_SHARE_ALLOW_INSECURE=1` is for the
-  link that was typed and for a redirect a loopback server sends; a redirect
-  from a public server into this machine is refused. A redirect keeps the
-  path it names; one whose `Location` names a host outside ASCII is not
-  followed, and one whose `Location` is no URL ends the import.
+  address to the check and another one to the client is not followed there,
+  unless a proxy carries the request: the proxy then resolves the name
+  itself (above). The loopback exemption of `OPENAI4S_SHARE_ALLOW_INSECURE=1`
+  is for the link that was typed and for a redirect a loopback server sends;
+  a redirect from a public server into this machine is refused. A redirect
+  keeps the path it names; one whose `Location` names a host outside ASCII
+  is not followed, and one whose `Location` is no URL ends the import.
 - A response that ends before the length it declared is an error
   (`ResponseCutShort`), not a shorter page. The standard library hands back
   what arrived, so without `requests` 1.0.2 returned half a file as the
