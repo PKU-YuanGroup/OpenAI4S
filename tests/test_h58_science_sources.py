@@ -352,6 +352,12 @@ def test_geo_searches_series_and_reads_their_summaries():
             "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE1nnn/GSE1000/",
         ),
         ("https://ftp.ncbi.nlm.nih.gov/geo/x/", "https://ftp.ncbi.nlm.nih.gov/geo/x/"),
+        # What is kept is the parsed URL, so it always begins with https://.
+        ("HTTPS://ftp.ncbi.nlm.nih.gov/geo/x/", "https://ftp.ncbi.nlm.nih.gov/geo/x/"),
+        (
+            "\x01https://ftp.ncbi.nlm.nih.gov/geo/x/",
+            "https://ftp.ncbi.nlm.nih.gov/geo/x/",
+        ),
         ("ftp://mirror.example.org/ftp.ncbi.nlm.nih.gov/geo/", ""),
         ("ftp://ftp.ncbi.nlm.nih.gov.example.org/geo/", ""),
         ("ftp://ftp.ncbi.nlm.nih.gov@example.org/geo/", ""),

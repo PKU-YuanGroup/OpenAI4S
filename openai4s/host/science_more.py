@@ -717,7 +717,13 @@ def _geo_files_url(link: str) -> str:
     if parts.scheme == "ftp" and parts.netloc == "ftp.ncbi.nlm.nih.gov":
         # NCBI serves the same tree over HTTPS, the only scheme a fetch takes.
         return urllib.parse.urlunsplit(parts._replace(scheme="https"))
-    return link if parts.scheme == "https" and parts.netloc else ""
+    # The parsed form, so what is kept always begins with https:// (urlsplit drops
+    # leading control characters and lowers the scheme; the text as given keeps them).
+    return (
+        urllib.parse.urlunsplit(parts)
+        if parts.scheme == "https" and parts.netloc
+        else ""
+    )
 
 
 def _geo_record(row: Mapping[str, Any]) -> dict[str, Any] | None:

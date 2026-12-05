@@ -1355,6 +1355,15 @@ def test_installs_packages_answers_as_the_pattern_it_replaced():
         for second in _INSTALL_WORDS
         for separator in _INSTALL_SEPARATORS
     ]
+    # A manager followed by two subcommand words, which pairs and short random runs
+    # need not contain (a second env or tool must not keep the subcommand state).
+    corpus += [
+        f"{manager} {first} {second} {verb}"
+        for manager in ("conda", "uv", "pip", "mamba")
+        for first in ("env", "tool")
+        for second in ("env", "tool")
+        for verb in ("install", "create", "add", "sync", "list")
+    ]
     rng = random.Random(1204)
     for _ in range(20_000):
         words = rng.choices(_INSTALL_WORDS, k=rng.randint(1, 6))
