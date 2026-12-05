@@ -568,9 +568,14 @@ def _ask_keeps_its_rank(
     name matches, with its text as kept and as rewritten; one for that tool
     by name, in the same scope, whose rewritten text is ``stored`` becomes
     one rule with this ask, and is no rival.
+
+    An ask is asked about a host in each spelling of its name as well
+    (``egress.asked_readings``): stored as ``strasse.de``, it answers a
+    request for ``xn--strae-oqa.de``, which an allow of that text answers
+    too. So an allow is compared in each spelling the name it holds has.
     """
 
-    from openai4s.egress import deny_readings, may_both_match
+    from openai4s.egress import asked_readings, deny_readings, may_both_match
 
     before = _rank(_NETWORK_TOOL, ask["pattern"], ask["scope"], updated_at)
     after = _rank(_NETWORK_TOOL, stored, ask["scope"], updated_at)
@@ -587,7 +592,9 @@ def _ask_keeps_its_rank(
         for text in {allow["was"], allow["becomes"]}:
             rank = _rank(allow["tool"], text, allow["scope"], allow["updated_at"])
             if after <= rank <= before and any(
-                may_both_match(reading, text or "*") for reading in read
+                may_both_match(reading, spelled)
+                for reading in read
+                for spelled in asked_readings(text or "*")
             ):
                 return False
     return True

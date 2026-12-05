@@ -666,6 +666,9 @@ RANKED_ASKS = [
     "*.Example.ORG:443",
     "HTTPS://A.Example.NET:8443/x",
     "[A-C]x.example:443",
+    # Stored as ``strasse.de``, the name in IDNA 2003, which a request for
+    # its IDNA 2008 form is asked about as well (``egress.asked_readings``).
+    "https://stra\u00dfe.de/x",
 ]
 #: Allows as they are stored today, which the rewrite leaves as they are.
 RIVALS = [
@@ -678,6 +681,8 @@ RIVALS = [
     "ax.example",
     "[a-c]x.example",
     "*example*",
+    "xn--strae-oqa.de",
+    "*.xn--strae-oqa.de",
 ]
 RIVAL_TOOLS = [TOOL, "request_*", "*"]
 RANK_HOSTS = [
@@ -689,6 +694,9 @@ RANK_HOSTS = [
     "bx.example",
     "x.org",
     "evil.example",
+    "xn--strae-oqa.de",
+    "strasse.de",
+    "a.xn--strae-oqa.de",
 ]
 WHERE = {
     "global": ("global", ""),
