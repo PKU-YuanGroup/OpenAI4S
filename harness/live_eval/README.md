@@ -15,13 +15,28 @@ into the next session, literature with checked DOIs (this one needs the
 network), a kernel that dies mid-turn, an outbound request the user refuses, a
 Skill named in the request, and R where the R kernel may not be usable.
 
-The runner plays the user. It answers approval cards by a fixed policy: it
-allows an ordinary request, refuses a package install or anything that matches
-a destructive pattern, allows network access only to scholarly hosts and only
-on the literature task, and refuses everything on the refusal task. It answers
-questions without ever typing an e-mail address, approves a plan when the task
-says so, and keeps memory proposals when the task says so. Results are read
-from the daemon's database, read-only.
+The runner plays the user. It answers each approval card for that one request
+("once"), by a fixed policy taken in this order:
+
+- On the refusal task it refuses every card.
+- It refuses a package install: a card that offers only "once" (the product's
+  card for a shell command that installs packages, for `env_setup` and for
+  `env_create_task`), or one whose tool is `env_setup` or has `install` in its
+  name.
+- It refuses `credentials_set`, `env_use` of one of the user's own
+  environments (`local:*`), `skills_edit`, `skills_delete`, `skills_publish`
+  and `mcp_call`.
+- It approves network access (`request_network_access`) to a scholarly host on
+  the literature task, and refuses it for any other host or task.
+- It refuses a card whose text matches a destructive pattern: `rm -rf` of a
+  path that starts with `/` or `~`, `sudo`, `curl` piped into `sh` or `bash`,
+  `mkfs`, `dd if=`, the `:(){` fork bomb, `shutdown` or `reboot`.
+- It approves every other card, for example a shell command that installs
+  nothing, `exec_background`, `mcp_resource_read` and `mcp_prompt_get`.
+
+It answers questions without ever typing an e-mail address, approves a plan
+when the task says so, and keeps memory proposals when the task says so.
+Results are read from the daemon's database, read-only.
 
 The runner is stdlib-only and imports nothing from `openai4s`: the daemon runs
 as a separate process.
@@ -96,9 +111,12 @@ Compare a run with the one before the last release. After changing a check in
 [`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) runs
 offline: the task list loads, every check gives full marks to a right result
 and fails a wrong one, the runner refuses the approval card the product makes
-for a package install (by a shell command or by a tool) and allows the card for
-a shell command that installs nothing, the collector reads a finished turn from
-a database with this tree's schema, the scripted provider answers, requests to
-the daemon skip any configured proxy, a launched daemon keeps to its own port
-and data directory and is stopped afterwards, the dry run's daemon gets no key,
-and the live entry point is collected only under `-m live_llm`.
+for a package install (by a shell command or by a tool), for `credentials_set`,
+for `env_use` of a `local:*` environment, for `skills_edit`, `skills_delete` and
+`skills_publish` and for `mcp_call`, and allows the card for a shell command
+that installs nothing, for `exec_background`, for `mcp_resource_read` and for
+`mcp_prompt_get`, the collector reads a finished turn from a database with this
+tree's schema, the scripted provider answers, requests to the daemon skip any
+configured proxy, a launched daemon keeps to its own port and data directory
+and is stopped afterwards, the dry run's daemon gets no key, and the live entry
+point is collected only under `-m live_llm`.

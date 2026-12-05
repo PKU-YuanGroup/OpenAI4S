@@ -6,7 +6,16 @@
 
 这些任务覆盖：两组数据的统计并画图、一张用中文粘贴的表格、关于一段 DNA 序列的精确答案、一个数据回答不了的问题、一次拟合以及在第二轮里重画同一张图、一个后台任务和一次等待、两个子 Agent、在任何东西运行之前先批准的计划、一条记到下一个会话里的偏好、带 DOI 核验的文献（这一项需要联网）、在回合中途死掉的 kernel、一个被用户拒绝的出站请求、请求里点名的 Skill，以及 R kernel 可能不可用时的 R。
 
-运行器扮演用户。它按固定策略回答审批卡片：允许普通请求；拒绝安装软件包以及任何命中破坏性模式的请求；只在文献任务上、且只对学术站点允许联网；在拒绝任务上一律拒绝。它回答提问时从不输入电子邮件地址，任务要求时批准计划，任务要求时保留记忆提议。结果从 daemon 的数据库里只读地读取。
+运行器扮演用户。它对每张审批卡片的答复只管这一次请求（"once"），按固定策略、依下列顺序判断：
+
+- 在拒绝任务上，它拒绝每一张卡片。
+- 它拒绝安装软件包：只提供"once"的卡片（产品为安装软件包的 shell 命令、为 `env_setup` 和为 `env_create_task` 生成的卡片），或者工具是 `env_setup`、或工具名里含 `install` 的卡片。
+- 它拒绝 `credentials_set`、对用户自己的环境（`local:*`）的 `env_use`、`skills_edit`、`skills_delete`、`skills_publish` 和 `mcp_call`。
+- 只在文献任务上、且只对学术站点批准联网（`request_network_access`）；其他站点或其他任务一律拒绝。
+- 它拒绝文本命中破坏性模式的卡片：对以 `/` 或 `~` 开头的路径执行 `rm -rf`、`sudo`、把 `curl` 用管道接到 `sh` 或 `bash`、`mkfs`、`dd if=`、`:(){` fork 炸弹、`shutdown` 或 `reboot`。
+- 其余卡片一律批准，例如不安装任何东西的 shell 命令、`exec_background`、`mcp_resource_read` 和 `mcp_prompt_get`。
+
+它回答提问时从不输入电子邮件地址，任务要求时批准计划，任务要求时保留记忆提议。结果从 daemon 的数据库里只读地读取。
 
 运行器只用标准库，不从 `openai4s` 导入任何东西：daemon 作为单独的进程运行。
 
@@ -59,4 +68,4 @@ uv run python -m harness.live_eval.rescore <dir>/data <dir> [T01,T05]
 
 ## 默认测试套件检查什么
 
-[`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) 离线运行：任务列表能加载；每个检查对正确结果给满分、对错误结果判失败；运行器拒绝产品为安装软件包生成的审批卡片（无论经由 shell 命令还是工具），允许不安装任何东西的 shell 命令的卡片；收集器能从带有本代码树 schema 的数据库里读出一个已完成的回合；脚本化 provider 能应答；发给 daemon 的请求绕开任何已配置的代理；启动的 daemon 只用它自己的端口和数据目录，结束后会被停止；演练用的 daemon 拿不到任何 key；实时入口只有在 `-m live_llm` 下才会被收集。
+[`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) 离线运行：任务列表能加载；每个检查对正确结果给满分、对错误结果判失败；运行器拒绝产品为安装软件包（无论经由 shell 命令还是工具）、为 `credentials_set`、为对 `local:*` 环境的 `env_use`、为 `skills_edit`、`skills_delete` 和 `skills_publish` 以及为 `mcp_call` 生成的审批卡片，允许不安装任何东西的 shell 命令、`exec_background`、`mcp_resource_read` 和 `mcp_prompt_get` 的卡片；收集器能从带有本代码树 schema 的数据库里读出一个已完成的回合；脚本化 provider 能应答；发给 daemon 的请求绕开任何已配置的代理；启动的 daemon 只用它自己的端口和数据目录，结束后会被停止；演练用的 daemon 拿不到任何 key；实时入口只有在 `-m live_llm` 下才会被收集。

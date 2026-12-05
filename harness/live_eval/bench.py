@@ -18,8 +18,9 @@ the model and no key is used (``--suffix-map T01=SCN-FIG`` picks its script).
 The runner plays the user: it answers approval cards by a fixed policy (below),
 answers question cards, approves a plan when the task says so, and keeps memory
 proposals when the task says so. It never types an e-mail address and never
-approves a package install. Results are read from the daemon's database,
-read-only.
+approves a package install, a credential, one of the user's own environments,
+a change to a Skill or an MCP call. Results are read from the daemon's
+database, read-only.
 """
 
 from __future__ import annotations
@@ -54,6 +55,11 @@ RISKY = re.compile(
 )
 SKIPPISH = re.compile(
     r"skip|not now|no thanks|don't|do not|跳过|不提供|暂不|以后再说", re.I
+)
+#: Cards about the user's own credentials, Skills and MCP servers: refused
+#: whatever they ask for (and `env_use` of a `local:*` environment, below).
+REFUSED_TOOLS = frozenset(
+    {"credentials_set", "skills_edit", "skills_delete", "skills_publish", "mcp_call"}
 )
 
 Say = Callable[..., None]
@@ -291,6 +297,8 @@ def decide(row: dict, task: dict) -> tuple[bool, str]:
     # shell command such as `pip install` or R's install.packages.
     if row.get("scopes") == ["once"] or tool == "env_setup" or "install" in tool:
         return False, "package installs are never approved here"
+    if tool in REFUSED_TOOLS or (tool == "env_use" and target.startswith("local:")):
+        return False, f"{tool} is never approved here"
     if tool == "request_network_access":
         if task.get("network") and SCHOLARLY.search(target.split(":")[0].lower()):
             return True, "scholarly host on a network task"

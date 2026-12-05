@@ -5,9 +5,10 @@ The evaluation itself needs a real model and runs by hand before a release
 contributor that a refactor broke it until someone spends 3 to 4 million input
 tokens finding out. These checks run offline: the task list loads, every check
 awards full marks to a right result and fails a wrong one, the runner refuses
-the approval card the product makes for a package install, the collector reads
-a finished turn from a database with the real schema, and the dry run's daemon
-gets no key.
+the approval card the product makes for a package install, a credential, one
+of the user's own environments, a Skill change or an MCP call, the collector
+reads a finished turn from a database with the real schema, and the dry run's
+daemon gets no key.
 """
 
 from __future__ import annotations
@@ -430,6 +431,34 @@ def test_the_runner_refuses_a_card_exactly_when_it_is_a_package_install(
     card = _pending_card(tmp_path, tool, target)
     allow, why = bench.decide(card, BY_ID["T01"])
     assert allow is not installs, (why, card)
+
+
+#: Cards the product puts to the user by default that install nothing, and
+#: whether the runner refuses each: the user's own credentials, environments,
+#: Skills and MCP servers are refused; the rest are approved once.
+OTHER_CARDS = [
+    ("credentials_set", "OPENAI_API_KEY", True),
+    ("env_use", "local:my-research-env", True),
+    ("skills_edit", "plot-style", True),
+    ("skills_delete", "plot-style", True),
+    ("skills_publish", "plot-style", True),
+    ("mcp_call", "github/create_issue", True),
+    ("exec_background", "import time; time.sleep(30)", False),
+    ("mcp_resource_read", "github/repo://README.md", False),
+    ("mcp_prompt_get", "github/summarise", False),
+]
+
+
+@pytest.mark.parametrize(("tool", "target", "refused"), OTHER_CARDS)
+def test_the_runner_refuses_the_users_credentials_environments_skills_and_mcp(
+    tmp_path, tool, target, refused
+):
+    from openai4s.storage.permissions import installs_packages
+
+    assert not installs_packages(tool, target)
+    card = _pending_card(tmp_path, tool, target)
+    allow, why = bench.decide(card, BY_ID["T01"])
+    assert allow is not refused, (why, card)
 
 
 def test_the_summary_reads_the_records_a_run_wrote(tmp_path, capsys):
