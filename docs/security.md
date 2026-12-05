@@ -740,7 +740,9 @@ decision is none of the three; rows of one scope that would hold one text
 become one rule with the strictest of their decisions, and what was done with
 each row is listed in the setting `network_rules_v52`, a global rule's texts
 by their host and port alone (no user name, password, path, query or
-fragment it was pasted with). For the card, the
+fragment it was pasted with). A checkpoint holds its conversation's rules as
+they stood when it was taken, and activating one (a branch switch, a revert
+or its undo) stores each network rule it holds the same way. For the card, the
 gate reads such a pattern both ways, as it is stored and as a network rule
 would be stored (R7-REV-3). A deny or an ask applies where either reading
 matches the host: typed `Example.ORG`, as a URL or with a port it denied no

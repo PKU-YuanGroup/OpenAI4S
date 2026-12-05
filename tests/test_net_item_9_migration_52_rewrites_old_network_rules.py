@@ -41,7 +41,10 @@ every request, or every request for a dotted name, without a card. Such an
 allow is kept as typed (``any_name``). The line on stderr counts each rule
 once, and the report keeps of a global rule's texts the host and port they
 name: a rule pasted as a URL kept its user name and password, its path and
-its query there, where no page shows or deletes them.
+its query there, where no page shows or deletes them. And activating a
+checkpoint stores the network rules of its conversation as the migration
+stores them: one taken before the upgrade holds them as they were typed,
+and they came back so.
 
 Offline: nothing here is looked up or dialled.
 """
@@ -1199,6 +1202,138 @@ def test_an_ask_that_cannot_be_ranked_with_an_older_row_is_kept(tmp_path, monkey
         ] == [(asked, "error: ValueError")]
     finally:
         store.close()
+
+
+# -- a checkpoint's rules, activated -------------------------------------------
+
+#: Owner decision 9, after a third review: a conversation's rules as a
+#: checkpoint taken before the upgrade holds them, as an earlier release kept
+#: them, with a rule for another tool and one stored as today.
+CHECKPOINTED = [
+    ("Example.ORG:443", "allow"),
+    ("https://Blocked.Example/x", "deny"),
+    ("*.Asked.Example:443", "ask"),
+    # Kept as typed: it names no host; it would answer every request; as
+    # typed the class denies the hosts 1 and :, which ::1 does not.
+    ("10.0.0.0/8", "allow"),
+    ("\uff0a", "allow"),
+    ("[::1]", "deny"),
+    # One rule once rewritten: the deny.
+    ("Example.NET", "allow"),
+    ("example.net.", "deny"),
+    # Kept for its rank, beside the allow after it.
+    ("https://example.com/some/path", "ask"),
+    ("example.co[m]", "allow"),
+    ("*.stored.example", "deny"),
+]
+
+
+def _conversation_rules(store, root: str) -> list[tuple[str, str, str]]:
+    with store._lock:
+        found = store._conn.execute(
+            "SELECT tool, pattern, decision FROM permission_rules "
+            "WHERE scope='conversation' AND scope_id=?",
+            (root,),
+        ).fetchall()
+    return sorted(tuple(row) for row in found)
+
+
+def test_activating_a_checkpoint_stores_its_network_rules_as_migration_52_does(
+    tmp_path,
+):
+    """A checkpoint holds a conversation's rules as they stood when it was
+    taken, and activating it put them back verbatim: a checkpoint taken
+    before the upgrade brought back ``Example.ORG:443``, an allow that opens
+    nothing, and the rules migration 52 rewrote. Each network rule is
+    stored as the migration stores a saved one."""
+
+    rules_held = [
+        {"tool": TOOL, "pattern": typed, "decision": decision}
+        for typed, decision in CHECKPOINTED
+    ] + [{"tool": "bash", "pattern": "ls *", "decision": "allow"}]
+
+    store = get_store(Config(data_dir=tmp_path / "checkpoint").db_path)
+    try:
+        root = store.new_frame(project_id="default", status="ready")
+        checkpoint = store.create_session_checkpoint(
+            root_frame_id=root,
+            branch_id=root,
+            reason="taken before the upgrade",
+            workspace_tree_id=None,
+            capability_state={"version": 1, "states": []},
+            permission_state={
+                "conversation": [{**rule, "scope_id": root} for rule in rules_held]
+            },
+        )
+        store.activate_session_branch_checkpoint(
+            root_frame_id=root,
+            branch_id=root,
+            checkpoint_id=checkpoint["checkpoint_id"],
+        )
+        restored = _conversation_rules(store, root)
+        decided = {
+            host: _decides(store, host, root)
+            for host in (
+                "example.org",
+                "blocked.example",
+                "a.asked.example",
+                "1",
+                "evil.example",
+                "example.net",
+                "example.com",
+                "a.stored.example",
+            )
+        }
+    finally:
+        store.close()
+
+    # Migration 52, on the same rows saved in one conversation at 51.
+    db = _at_51_with(
+        tmp_path / "migrated",
+        [
+            (
+                f"perm_c{number}",
+                "conversation",
+                "root-c",
+                rule["tool"],
+                rule["pattern"],
+                rule["decision"],
+            )
+            for number, rule in enumerate(rules_held)
+        ],
+    )
+    migrated_store = get_store(db)
+    try:
+        migrated = _conversation_rules(migrated_store, "root-c")
+    finally:
+        migrated_store.close()
+
+    assert restored == migrated
+    assert restored == sorted(
+        [
+            (TOOL, "example.org", "allow"),
+            (TOOL, "blocked.example", "deny"),
+            (TOOL, "*.asked.example", "ask"),
+            (TOOL, "10.0.0.0/8", "allow"),
+            (TOOL, "\uff0a", "allow"),
+            (TOOL, "[::1]", "deny"),
+            (TOOL, "example.net", "deny"),
+            (TOOL, "https://example.com/some/path", "ask"),
+            (TOOL, "example.co[m]", "allow"),
+            (TOOL, "*.stored.example", "deny"),
+            ("bash", "ls *", "allow"),
+        ]
+    )
+    assert decided == {
+        "example.org": "allow",
+        "blocked.example": "deny",
+        "a.asked.example": "ask",
+        "1": "deny",
+        "evil.example": "ask",
+        "example.net": "deny",
+        "example.com": "ask",
+        "a.stored.example": "deny",
+    }
 
 
 # -- the copy taken first ------------------------------------------------------

@@ -697,7 +697,9 @@ def _rewritten_as(text: str, decision: str) -> tuple[str, str | None]:
     return stored, None
 
 
-def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def normalise_network_rules(
+    conn: sqlite3.Connection, *, only: tuple[str, str] | None = None
+) -> list[dict[str, Any]]:
     """Rewrite each saved rule for ``request_network_access`` as one is stored today.
 
     Item 9, migration 52. Since R3-NET-6 a rule typed for the network card
@@ -737,6 +739,13 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     part of any host's name; and every row ends at a text no other row of
     its scope holds (``ux_perm``).
 
+    Owner decision 9: ``only`` (a scope and its id) rewrites the rules of
+    that one scope, and reads every other rule as it stands, as an allow an
+    ask is ranked against. Activating a checkpoint puts its conversation's
+    rules back as they stood when it was taken, and one taken before this
+    migration holds them as an earlier release kept them
+    (``storage.activation``).
+
     Runs inside the transaction ``run_migrations`` owns; it must not commit.
     Returns one entry per row it rewrote, merged or kept for a reason.
     """
@@ -764,14 +773,17 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             "decision": str(decision),
         }
         becomes = text
-        if tool == _NETWORK_TOOL and row["decision"] != "ask":
+        mine = tool == _NETWORK_TOOL and (
+            only is None or (row["scope"], row["scope_id"]) == only
+        )
+        if mine and row["decision"] != "ask":
             try:
                 becomes, reason = _rewritten_as(text, row["decision"])
             except Exception as error:  # noqa: BLE001 - kept, never dropped
                 reason = f"error: {type(error).__name__}"
             if reason is not None:
                 why[row["rule_id"]] = reason
-        if tool == _NETWORK_TOOL:
+        if mine:
             rows.append(row)
             final[row["rule_id"]] = becomes
             updated[row["rule_id"]] = updated_at
