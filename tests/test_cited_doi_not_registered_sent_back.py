@@ -180,6 +180,25 @@ def test_one_check_that_did_not_find_it_unregistered_is_enough(tmp_path):
     assert wrapup.check(_answer(f"doi:{_MADE_UP}"), {}) is None
 
 
+def test_a_later_check_that_lists_it_does_not_outweigh_an_earlier_one(tmp_path):
+    """Every check counts, not the last one: the older step that says nothing
+    comes first here, and the check that lists the DOI after it."""
+
+    store, root = _session(tmp_path)
+    step_id = f"s-{root}-old"
+    store.add_step(
+        step_id=step_id, frame_id=root, kind="search", input={"dois": [_MADE_UP]}
+    )
+    store.update_step(step_id, status="done", output={"results": []})
+    _checked(store, root, dois=[_MADE_UP])
+
+    checked, unregistered = cited_dois.check_outcomes(store, root)
+
+    assert _MADE_UP in checked and unregistered == set()
+    wrapup = cited_dois.CitedDoiWrapup(store=store, root_frame_id=root)
+    assert wrapup.check(_answer(f"doi:{_MADE_UP}"), {}) is None
+
+
 def test_a_sub_agents_check_counts_and_the_cited_spelling_need_not_match(tmp_path):
     store, root = _session(tmp_path)
     child = store.new_frame(parent_id=root, kind="delegate", depth=1, status="done")
