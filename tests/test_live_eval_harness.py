@@ -7,7 +7,10 @@ tokens finding out. These checks run offline: the task list loads, every check
 awards full marks to a right result and fails a wrong one, the runner refuses
 the approval card the product makes for a package install, a credential, one
 of the user's own environments, a Skill change or an MCP call, the collector
-reads a finished turn from a database with the real schema, and the dry run's
+reads a finished turn from a database with the real schema and does not count
+the daemon's note on a failed turn as an answer, the runner refuses to start
+when the daemon has no model it can call, the live entry point fails a run in
+which no model answered and keeps its run where it was told, and the dry run's
 daemon gets no key.
 """
 
@@ -19,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import textwrap
 import threading
 from pathlib import Path
 
@@ -69,6 +73,7 @@ def _ctx(tmp_path: Path, files: dict[str, str] | None = None, **fields) -> dict:
         "answer": "",
         "last_answer": "",
         "answers_n": 1,
+        "model_answers": 1,
         "bounces": [],
         "messages": [],
         "cells": [],
@@ -343,6 +348,7 @@ def test_the_collector_reads_a_finished_turn_from_the_real_schema(tmp_path):
         ctx = bench.collect(d, fid, pid, seen)
         assert ctx["status"] == "done"
         assert ctx["answer"] == RIGHT["T03"]["answer"]
+        assert ctx["model_answers"] == 1
         assert all(ok for _, ok, _ in BY_ID["T03"]["check"](ctx))
         assert bench.usage(d, fid)["in"] == 0
         assert bench.total_input(d) == 0
@@ -602,6 +608,61 @@ def test_the_isolated_daemon_keeps_to_its_own_port_and_data(tmp_path):
     assert not daemon._healthy(port)
 
 
+@pytest.fixture(scope="module")
+def keyless(tmp_path_factory):
+    """A daemon with the default cloud model and no key for it anywhere."""
+    environ = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("OPENAI4S_LLM_") and not key.upper().endswith("_API_KEY")
+    }
+    # The daemon does not know the suite's provider (deepseek) and reports no
+    # missing key for it; the default provider needs one.
+    environ.update(OPENAI4S_LLM_PROVIDER="ark", OPENAI4S_SKIP_DOTENV="1")
+    run = tmp_path_factory.mktemp("keyless")
+    with daemon.isolated_daemon(run, environ=environ) as (port, data_dir):
+        yield bench.Daemon(port, data_dir)
+
+
+def _frames(d: bench.Daemon) -> int:
+    return int(d.q("select count(*) as n from frames")[0]["n"])
+
+
+def test_the_runner_refuses_to_start_without_a_model(keyless, tmp_path):
+    before = _frames(keyless)
+    with pytest.raises(RuntimeError, match="no model it can call"):
+        bench.run(keyless, tmp_path, tasks=[dict(BY_ID["T03"], timeout=15)], tail=0)
+    assert _frames(keyless) == before
+    assert not (tmp_path / "T03.json").exists()
+
+
+def test_the_runner_starts_when_the_daemon_reports_no_missing_key(tmp_path):
+    # Under the suite's environment the daemon reports no missing key. With no
+    # task, no model is called.
+    with daemon.isolated_daemon(tmp_path / "run") as (port, data_dir):
+        document = bench.run(
+            bench.Daemon(port, data_dir), tmp_path / "out", tasks=[], tail=0
+        )
+    assert document["summary"]["tasks"] == 0
+
+
+def test_the_note_on_a_failed_turn_is_no_answer_from_the_model(keyless):
+    """With no key the turn fails at once, and the daemon writes why."""
+    code, made = keyless.api("/projects", "POST", {"name": "bench-note"})
+    assert code == 200, made
+    pid = made["project_id"]
+    code, frame = keyless.api("/frames", "POST", {"project_id": pid})
+    assert code == 200, frame
+    fid = frame["id"]
+    code, ended = keyless.api(f"/frames/{fid}/message", "POST", {"request": "2 + 2?"})
+    assert code == 200 and ended["status"] == "failed", ended
+
+    seen = {"questions": 0, "plan": {"seen": False, "cells_before": 0}}
+    ctx = bench.collect(keyless, fid, pid, seen)
+    assert ctx["answers_n"] == 1, ctx["messages"]
+    assert ctx["model_answers"] == 0, ctx["messages"]
+
+
 def _collect_live(*extra: str) -> str:
     env = {
         key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")
@@ -631,3 +692,117 @@ def _collect_live(*extra: str) -> str:
 def test_the_live_entry_point_runs_only_when_asked_for():
     assert "1 deselected" in _collect_live()
     assert "test_the_real_model_evaluation" in _collect_live("-m", "live_llm")
+
+
+#: A plugin for the entry point's own pytest process that stands in for the
+#: run: `bench.evaluate` writes and returns the document the test names.
+FAKE_RUN = textwrap.dedent("""
+    import json
+    import os
+    from pathlib import Path
+
+    from harness.live_eval import bench
+
+
+    def evaluate(out, **options):
+        path = Path(os.environ["FAKE_LIVE_EVAL_DOCUMENT"])
+        document = json.loads(path.read_text("utf-8"))
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / "results.json").write_text(json.dumps(document), "utf-8")
+        return document
+
+
+    bench.evaluate = evaluate
+    """)
+
+
+def _run_live_entry(
+    tmp_path: Path, tokens: int, answered: set[str]
+) -> subprocess.CompletedProcess:
+    """Run the entry point as pytest does, on a run that recorded `tokens`."""
+    document = {
+        "summary": {"tokens_in": tokens},
+        "results": [
+            {
+                "id": task["id"],
+                "title": task["title"],
+                "checks": [],
+                "model_answers": 1 if task["id"] in answered else 0,
+            }
+            for task in TASKS
+        ],
+    }
+    (tmp_path / "document.json").write_text(json.dumps(document), "utf-8")
+    (tmp_path / "fake_live_run.py").write_text(FAKE_RUN, "utf-8")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("PYTEST_") and key != "OPENAI4S_LIVE_EVAL_DIR"
+    }
+    env.update(
+        OPENAI4S_LIVE_EVAL_DIR=str(tmp_path / "runs"),
+        FAKE_LIVE_EVAL_DOCUMENT=str(tmp_path / "document.json"),
+        PYTHONPATH=os.pathsep.join(
+            filter(None, [str(tmp_path), env.get("PYTHONPATH")])
+        ),
+    )
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "fake_live_run",
+            "-p",
+            "no:cacheprovider",
+            "--basetemp",
+            str(tmp_path / "basetemp"),
+            "-m",
+            "live_llm",
+            "-s",
+            "harness/live_eval/test_live_eval.py",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+@pytest.mark.parametrize(
+    ("tokens", "answered", "reason"),
+    [
+        (0, set(), "the run recorded no model tokens"),
+        (0, {"T03"}, "the run recorded no model tokens"),
+        (52_000, set(), "no task got an answer from the model"),
+    ],
+)
+def test_the_live_entry_point_fails_a_run_no_model_answered(
+    tmp_path, tokens, answered, reason
+):
+    proc = _run_live_entry(tmp_path, tokens, answered)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert reason in proc.stdout, proc.stdout
+
+
+def test_the_live_entry_point_keeps_its_run_where_it_was_told(tmp_path):
+    proc = _run_live_entry(tmp_path, 52_000, {"T03"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # In a new directory of its own under the one named, and not under
+    # pytest's temporary directory, which pytest deletes after later sessions.
+    written = sorted(tmp_path.rglob("results.json"))
+    assert [path.parent.parent for path in written] == [tmp_path / "runs"], written
+    assert f"live evaluation written to {written[0].parent}" in proc.stdout
+
+
+def test_the_live_entry_point_keeps_its_runs_in_the_repository_out_of_git():
+    from harness.live_eval import test_live_eval as entry
+
+    run = entry.run_directory({})
+    assert run.parent == ROOT / "live-eval-runs"
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--no-index", "-q", str(run / "results.json")],
+        cwd=ROOT,
+    )
+    assert ignored.returncode == 0

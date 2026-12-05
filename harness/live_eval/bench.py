@@ -20,7 +20,8 @@ answers question cards, approves a plan when the task says so, and keeps memory
 proposals when the task says so. It never types an e-mail address and never
 approves a package install, a credential, one of the user's own environments,
 a change to a Skill or an MCP call. Results are read from the daemon's
-database, read-only.
+database, read-only. It refuses to start the tasks when the daemon has no
+model it can call.
 """
 
 from __future__ import annotations
@@ -60,6 +61,15 @@ SKIPPISH = re.compile(
 #: whatever they ask for (and `env_use` of a `local:*` environment, below).
 REFUSED_TOOLS = frozenset(
     {"credentials_set", "skills_edit", "skills_delete", "skills_publish", "mcp_call"}
+)
+#: Assistant messages the daemon writes itself, about a turn that failed, was
+#: cancelled or was cut short by a restart. None of them is the model's answer.
+DAEMON_NOTES = ("failure", "cancelled", "interrupted")
+#: What to check when no model answered.
+NO_MODEL = (
+    "give the daemon a model the way `openai4s serve` reads it: "
+    "OPENAI4S_LLM_PROVIDER, OPENAI4S_LLM_MODEL and OPENAI4S_LLM_API_KEY (or the "
+    "provider's own key variable), exported or in the repository's .env"
 )
 
 Say = Callable[..., None]
@@ -347,6 +357,15 @@ def bounces(d: Daemon, ids: list[str]) -> list[str]:
     return out
 
 
+def _daemon_note(metadata: str | None) -> bool:
+    """Whether an assistant message is the daemon's own note (`DAEMON_NOTES`)."""
+    try:
+        meta = json.loads(metadata or "{}")
+    except ValueError:
+        return False
+    return isinstance(meta, dict) and any(key in meta for key in DAEMON_NOTES)
+
+
 def collect(d: Daemon, fid: str, pid: str, seen: dict) -> dict:
     """What the task's checks read, from the database and the workspace."""
     ids = family(d, fid)
@@ -358,6 +377,7 @@ def collect(d: Daemon, fid: str, pid: str, seen: dict) -> dict:
         (fid,),
     )
     assistant = [m for m in messages if m["role"] == "assistant"]
+    model_answers = sum(1 for m in assistant if not _daemon_note(m["metadata"]))
     answer = "\n\n".join(str(m["content"] or "") for m in assistant)
     last_answer = str(assistant[-1]["content"] or "") if assistant else ""
     cells = d.q(
@@ -435,6 +455,7 @@ def collect(d: Daemon, fid: str, pid: str, seen: dict) -> dict:
         "answer": answer or "",
         "last_answer": last_answer,
         "answers_n": len(assistant),
+        "model_answers": model_answers,
         "bounces": bounces(d, ids),
         "messages": messages,
         "cells": cells,
@@ -608,6 +629,27 @@ def drive(
     return seen, elapsed, ended
 
 
+def require_model(d: Daemon) -> None:
+    """Refuse to start when the daemon has no model it can call.
+
+    `GET /models` answers `credential_missing` by the rule the daemon's own
+    model call applies, so a missing key stops the run here instead of failing
+    every task.
+    """
+    code, body = d.api("/models")
+    if (
+        code == 200
+        and isinstance(body, dict)
+        and body.get("credential_missing") is False
+    ):
+        return
+    missing = body.get("credential_missing") if isinstance(body, dict) else body
+    raise RuntimeError(
+        f"the daemon on :{d.port} has no model it can call "
+        f"(GET /models -> {code}, credential_missing: {missing}); {NO_MODEL}"
+    )
+
+
 def run(
     d: Daemon,
     out_dir: pathlib.Path,
@@ -646,6 +688,7 @@ def _run(
     suffix_map: Mapping[str, str] | None,
     tasks: list[dict],
 ) -> dict:
+    require_model(d)
     projects: dict[str, str] = {}
     sessions: dict[str, tuple[str, str]] = {}
     results: list[dict] = []
@@ -740,6 +783,7 @@ def _run(
             "answer": ctx["answer"][:9000],
             "last_answer": ctx["last_answer"][:3000],
             "answers_n": ctx["answers_n"],
+            "model_answers": ctx["model_answers"],
             "bounces": ctx["bounces"],
             "plan": seen["plan"],
             "failed_cells": [

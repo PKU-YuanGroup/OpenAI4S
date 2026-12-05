@@ -47,12 +47,12 @@ as a separate process.
 | --- | --- |
 | [`__init__.py`](__init__.py) | Marks the opt-in package; importing it runs nothing. |
 | [`tasks.py`](tasks.py) | The sixteen tasks: the words sent, the reference answers (computed here with the standard library), and the checks. A check returns `(name, passed, detail)`, and `detail` says why. |
-| [`bench.py`](bench.py) | The runner: starts an isolated daemon (or drives one you started), sends each task, plays the user until the turn ends, collects what the checks read and writes one record per task plus `results.json`. It stops starting tasks at a token budget and cancels a task over its own cap. |
+| [`bench.py`](bench.py) | The runner: starts an isolated daemon (or drives one you started), sends each task, plays the user until the turn ends, collects what the checks read and writes one record per task plus `results.json`. It refuses to start the tasks when the daemon has no model it can call, stops starting tasks at a token budget and cancels a task over its own cap. |
 | [`daemon.py`](daemon.py) | Starts `openai4s serve` on a free loopback port with its own data directory and this environment, waits for `/health`, and stops it. For a dry run it builds an environment with the scripted provider in place of the model and no key. |
 | [`mock_dump.py`](mock_dump.py) | A scripted OpenAI-compatible provider for dry runs: it answers by a `SCN-<NAME>` marker in the message. `MOCK_DUMP_DIR` also saves each request body, to read what the daemon sent. |
 | [`rescore.py`](rescore.py) | Scores a finished run again from its database, without a daemon, after a check changed. |
 | [`summary.py`](summary.py) | One table for a run, or two runs side by side with the difference per task. |
-| [`test_live_eval.py`](test_live_eval.py) | The pytest entry point for the run before a release, marked `live_llm`. It fails only when the evaluation itself did not run, never on a score. |
+| [`test_live_eval.py`](test_live_eval.py) | The pytest entry point for the run before a release, marked `live_llm`. It writes each run to a new directory under `live-eval-runs/` or `OPENAI4S_LIVE_EVAL_DIR`, and fails when the evaluation itself did not run, when the run recorded no model tokens or when no task got an answer from the model, never on a score. |
 
 ## Run it before a release
 
@@ -71,11 +71,20 @@ the key; nothing here reads, prints or passes it. The daemon starts with a
 fresh data directory, so it has none of the settings your everyday daemon keeps
 in its own, and it listens on a free loopback port, never 8760.
 
+The runner refuses to start the tasks when the daemon has no model it can call
+(`GET /models` reports `credential_missing`). The entry point fails when the
+run recorded no model tokens or no task got an answer from the model, as with a
+wrong key, an endpoint nobody answers, or a run together with `tests/`, whose
+conftest puts in a fake key.
+
 The run stops starting tasks once it has used 4,000,000 input tokens and
 cancels a task that passes 900,000 on its own. It prints where it left one
 `T*.json` per task, `results.json`, `run.log`, the daemon's `daemon.out` and
-its `data/`: a directory under pytest's temporary directory, which keeps the
-last three runs. To choose the directory, the budget or the tasks:
+its `data/`: a new directory named by the time the run started, under
+`live-eval-runs/` at the repository root, which git ignores, or under the
+directory `OPENAI4S_LIVE_EVAL_DIR` names; not under pytest's temporary
+directory, which pytest deletes after three later sessions. To choose the
+directory, the budget or the tasks:
 
 ```bash
 uv run python -m harness.live_eval.bench --out <dir> --budget 4000000 --only T01,T05
@@ -118,8 +127,12 @@ for `env_use` of a `local:*` environment, for `skills_edit`, `skills_delete` and
 `skills_publish` and for `mcp_call`, and allows the card for a shell command
 that installs nothing, for `exec_background`, for `mcp_resource_read` and for
 `mcp_prompt_get`, the collector reads a finished turn from a database with this
-tree's schema, the scripted provider answers, requests to the daemon skip any
-configured proxy, a launched daemon keeps to its own port and data directory
-and is stopped afterwards, the dry run's daemon gets no variable the product
-reads a credential from, and the live entry point is collected only under
-`-m live_llm`.
+tree's schema and does not count the daemon's note on a failed turn as an
+answer, the runner refuses to start on a daemon with no model it can call, the
+scripted provider answers, requests to the daemon skip any configured proxy, a
+launched daemon keeps to its own port and data directory and is stopped
+afterwards, the dry run's daemon gets no variable the product reads a
+credential from, and the live entry point is collected only under
+`-m live_llm`, fails a run with no model tokens or no answer, and writes its run
+under `OPENAI4S_LIVE_EVAL_DIR`, or by default under the git-ignored
+`live-eval-runs/`.
