@@ -42,6 +42,10 @@ def _validate_url(url: str, *, allow_insecure: bool) -> tuple[bool, _Pin | None]
     """
     try:
         parsed = urlparse(url)
+        # Raises for a port that is no number or is above 65535. Unread, a
+        # port above was dialled, and glibc's resolver takes it modulo 65536
+        # (webtools' R9-PORT-1).
+        parsed.port
     except ValueError as error:
         raise BundleFetchError(f"share URL is not valid ({error})") from error
     scheme = (parsed.scheme or "").lower()

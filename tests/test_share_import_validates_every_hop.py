@@ -356,10 +356,32 @@ def test_a_redirect_to_a_port_that_is_no_number_is_one_too(stand_in, answers, di
     relay.routes["/bundle"] = (302, "https://relay.example:x/", b"")
     answers({"relay.example": [PUBLIC]})
 
-    with pytest.raises(BundleFetchError, match="download failed"):
+    with pytest.raises(BundleFetchError, match="not valid"):
         fetch_bundle(relay.url(), allow_insecure=True, timeout=3)
 
     assert dialled == [("127.0.0.1", relay.port)]
+
+
+@pytest.mark.parametrize("how", ["the link", "a redirect"])
+@pytest.mark.parametrize("port", [65536, 65979])
+def test_a_port_above_65535_is_not_looked_up_or_dialled(
+    stand_in, answers, dialled, how, port
+):
+    """No port is above 65535. Such a port was dialled, and glibc's resolver
+    takes it modulo 65536: 65979 is 443 there (webtools' R9-PORT-1)."""
+    link, relayed = f"https://relay.example:{port}/bundle", []
+    if how == "a redirect":
+        relay = stand_in()
+        relay.routes["/bundle"] = (302, link, b"")
+        link, relayed = relay.url(), [("127.0.0.1", relay.port)]
+    asked = answers({"relay.example": [PUBLIC]})
+
+    with pytest.raises(BundleFetchError) as refused:
+        fetch_bundle(link, allow_insecure=True, timeout=3)
+
+    assert dialled == relayed
+    assert asked == []
+    assert "not valid" in str(refused.value)
 
 
 # --------------------------------------------------------------------------
