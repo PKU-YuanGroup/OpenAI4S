@@ -324,8 +324,7 @@ with `Location: http://127.0.0.1:<port>/` turned the probe's yes-or-no into
 whether that loopback port answers. The daemon's own endpoint, whose URL is
 exempt from the check, could send the probe the same way.
 
-A host longer than a name can be is not read, kept or requested
-(R10-REV-1): 253 characters for the host, and 63 for a label under `xn--`.
+A host longer than a name can be, 253 characters, is refused (R10-REV-1).
 The IDNA and Punycode codecs that spell a host take time that grows with the
 square of a label's length, and a call reads its host several times over:
 for its rule, for each text a deny is asked about, for the card and for the
@@ -333,7 +332,9 @@ request. A cell's own URL, or any server's `Location`, could hold a call for
 many seconds that way, and each host a deny for a fetch was asked about
 stayed in a cache at whatever length it came. Such a host is refused before
 a rule or a resolver is asked, a rule for a fetch reads it as it is written,
-and no codec is handed it.
+and no codec is handed it. A label under `xn--` longer than 63 is not
+decoded, and a host of 253 characters or fewer that holds one is still
+requested.
 
 Nor does a request header carry a line break (R10-REV-5). `user_agent` is
 the caller's text, and `http.client` refuses a bare line break in a header
