@@ -52,7 +52,7 @@ function OwnRow({
       <input
         id={id}
         class="cust-input"
-        type={proxy ? "url" : "password"}
+        {...(proxy ? { type: "url" } : { type: "password" })}
         autocomplete="off"
         spellcheck={false}
         value={value}
