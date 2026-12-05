@@ -503,7 +503,10 @@ What changes with no route to show it:
   the check refuse whatever the proxy refuses, and so does `openai4s share
   import`. To reach an address there on purpose, an endpoint or an MCP
   server on a mesh VPN for one, set `OPENAI4S_ALLOW_PRIVATE_FETCH=1`, as
-  for any other private address; `share import` has no such switch.
+  for any other private address; `share import` has no such switch. The
+  check, and the kernel's egress proxy whose question it asks, also refuse
+  `fec0::/10`, the site-local IPv6 range that was retired in 2004 and that
+  `ipaddress` still counts as global; 1.0.2 let it through.
 - A checked request dials the address that was checked. The address check
   looks a host name up once, and the client that then opened the URL
   looked it up again: a name that answered a public address, or nothing,
@@ -679,15 +682,16 @@ What changes with no route to show it:
   `xn--e-kb7ap09a.example`. Write such a URL with that ASCII name.
 - A tab or a line break inside a URL is dropped, as a browser and the
   network rules read it, where the URL is rewritten for the request: where
-  it also holds a space or a character outside ASCII, where its host is an
-  international name written in escapes (`b%C3%BCcher.example`), and in a
-  redirect's `Location`. `http://pla<tab>in.example/a b` is requested as
+  it also holds a space, a character outside ASCII or one of
+  ``"<>\^`{|}`` (below), where its host is an international name written
+  in escapes (`b%C3%BCcher.example`), and in a redirect's `Location`.
+  `http://pla<tab>in.example/a b` is requested as
   `http://plain.example/a%20b`. A URL rewritten this way is put together
   again from its parts, so its scheme is also sent in lower case and a `?`
   or a `#` with nothing after it is dropped; the port is kept as typed. In
-  a URL that is plain ASCII with no space, whose host is not rewritten, a
-  tab or a line break is still refused, as 1.0.2 refused every URL with
-  one in its host (`InvalidURL`).
+  a URL that is plain ASCII with none of those, whose host is not
+  rewritten, a tab or a line break is still refused, as 1.0.2 refused every
+  URL with one in its host (`InvalidURL`).
 - A URL whose port is not written in ASCII digits, or is above 65535, is
   not requested: `web_fetch`, `web_download` and `web_probe` refuse it as
   a URL that names no host and port, with nothing resolved or dialled, and
@@ -805,6 +809,30 @@ What changes with no route to show it:
   from a public server into this machine is refused. A redirect keeps the
   path it names; one whose `Location` names a host outside ASCII is not
   followed, and one whose `Location` is no URL ends the import.
+- A URL whose host is longer than a host's name can be, 253 characters, is
+  not requested. `web_fetch`, `web_download` and `web_probe` refuse it
+  before the network rules are asked or anything is resolved, a redirect
+  to such a host is not followed, and an endpoint at one reads as not
+  ready. 1.0.2 handed such a host to the resolver, which answers for none.
+- A URL with a space, a character outside ASCII, or any of ``"<>\^`{|}``
+  in its path or query is requested with those written as percent-escapes:
+  `https://zh.wikipedia.org/wiki/蛋白质`, an old DOI
+  (`...35:4<425::AID-JBM3>3.0.CO;2-G`), a query with `{a,b}` or `a|b`.
+  `requests` sent all of them escaped. Where the standard library carried
+  the request in 1.0.2, which is every install without `requests` and
+  `web_probe` on every install, a space or a character outside ASCII
+  failed before anything was sent, and the nine others went out as they
+  are, which some servers answer with a 400.
+- A response that ends before the length it declared is an error
+  (`ResponseCutShort`), not a shorter page. The standard library hands back
+  what arrived, so without `requests` 1.0.2 returned half a file as the
+  whole of it, and `web_download` put it in place of the file that was
+  there; with `requests` 1.0.2 failed on it, as every install does now. A
+  body sent in chunks, or with no declared length, is read as before.
+- A `user_agent` with a line break in it is refused before anything is
+  sent, and so is a line break in any other header of these requests. The
+  standard library refuses a bare line break and lets one followed by a
+  space or a tab through, which goes out as a second line.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

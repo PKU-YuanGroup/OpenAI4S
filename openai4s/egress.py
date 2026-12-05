@@ -538,6 +538,21 @@ def _asked_address(text: str) -> str:
 #: never holds one (:func:`rule_matches_nothing` counts on it).
 _NO_HOST_HAS = "/]@#?["
 
+#: R10-REV-1: the longest name a host has, and the longest label in one (RFC
+#: 1035: 253 characters as a name is written, 63 between two dots). The IDNA
+#: and Punycode codecs take time that grows with the square of a label's
+#: length, and nothing here bounded what they were handed. Measured on this
+#: branch before the bound (macOS, Python 3.13): a ``web_fetch`` of a URL
+#: whose host is one label of 4000 distinct characters outside ASCII (12 KB)
+#: took 4.8 seconds, and ``webtools.rule_target`` and ``also_asked``, the
+#: texts a rule for that fetch is asked about, 1.9 seconds each; reading an
+#: ``xn--`` host of 59,000 characters (one label that stands for 20,000) for
+#: a deny or an ask (:func:`asked_readings`) took 24 seconds. No resolver
+#: answers for a longer name, so one is read as it is written and is not
+#: requested (``webtools._require_one_reading``).
+LONGEST_HOST_NAME = 253
+_LONGEST_LABEL = 63
+
 
 def _norm(host: str) -> str:
     """Lowercase a bare hostname and strip a trailing dot / :port.
@@ -573,6 +588,10 @@ def _norm(host: str) -> str:
     h = h.rstrip(".")
     if not h.isascii():
         try:
+            if len(h) > LONGEST_HOST_NAME:
+                # R10-REV-1: not handed to the codec. Kept as written, like
+                # a name the codec refuses.
+                raise UnicodeError("longer than a host's name")
             # Stripped again: the codec drops a soft hyphen or a zero-width
             # space, and what stood behind one may be a space.
             spelled = h.encode("idna").decode("ascii").strip().rstrip(".")
@@ -1248,6 +1267,11 @@ def asked_readings(host: str) -> tuple[str, ...]:
     name in ASCII, which neither standard writes that way (``xn--abc-`` is
     not ``abc``, and ``xn--`` alone is not a label with nothing in it), and
     one with a stop in what it stands for.
+
+    R10-REV-1: and one longer than a label can be, which is not decoded.
+    What is kept in the cache is the host that was asked about: whoever
+    asks keeps to :data:`LONGEST_HOST_NAME`
+    (``storage.permissions._names_the_host_of``).
     """
 
     if "xn--" not in host:
@@ -1259,7 +1283,7 @@ def asked_readings(host: str) -> tuple[str, ...]:
 def _label_in_idna_2003(label: str) -> str:
     """A label as IDNA 2003 spells the name it stands for, or the label (R9-REV-3)."""
 
-    if not label.startswith("xn--"):
+    if not label.startswith("xn--") or len(label) > _LONGEST_LABEL:
         return label
     try:
         name = label[4:].encode("ascii").decode("punycode")

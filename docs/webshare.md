@@ -160,10 +160,10 @@ then continue or fork. Imported package code is never replayed.
   and a hard 128 MiB streamed cap. Every redirect hop is validated by the
   import itself before it is opened, three at most (through 1.0.2 the HTTP
   client followed redirects on its own, so only the link that was typed was
-  checked). An address that is private, loopback, link-local or otherwise
-  not globally routable (the shared address space 100.64.0.0/10 included,
-  as the kernel's egress proxy refuses it) is refused, and the download
-  dials the address that was checked. The loopback exemption of
+  checked). An address that is private, loopback, link-local, site-local or
+  otherwise not globally routable (the shared address space 100.64.0.0/10
+  included, as the kernel's egress proxy refuses it) is refused, and the
+  download dials the address that was checked. The loopback exemption of
   `OPENAI4S_SHARE_ALLOW_INSECURE=1` is not handed on to a redirect that a
   public server sends. A redirect whose `Location` names a host outside
   ASCII is not followed, and one whose `Location` is no URL ends the

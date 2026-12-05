@@ -105,7 +105,8 @@ def test_a_url_with_non_ascii_or_a_space_is_requested_percent_encoded(
 
 def test_what_is_already_encoded_or_reserved_is_left_as_written(server):
     # An existing escape is not encoded twice; reserved characters keep
-    # their meaning; an ASCII URL without a space is not touched at all.
+    # their meaning; an ASCII URL with no space, and none of the characters a
+    # URL has no use for, is not touched at all.
     assert (
         webtools._ascii_url("https://example.org/a%20b/%E8%9B%8B?x=1&y=a+b#frag")
         == "https://example.org/a%20b/%E8%9B%8B?x=1&y=a+b#frag"
@@ -114,8 +115,14 @@ def test_what_is_already_encoded_or_reserved_is_left_as_written(server):
         webtools._ascii_url("https://example.org/蛋%20白?x=质&y=a+b;c=(1)#节 1")
         == "https://example.org/%E8%9B%8B%20%E7%99%BD?x=%E8%B4%A8&y=a+b;c=(1)#%E8%8A%82%201"
     )
-    odd = "https://example.org/a|b{c}"
-    assert webtools._ascii_url(odd) == odd
+    plain = "https://example.org/a;b(c)?d=[e]&f=g*h"
+    assert webtools._ascii_url(plain) == plain
+    # R10-REV-6: the characters a URL has no use for are escaped as a space
+    # is, the way `requests` sent them, and the reserved ones stay.
+    assert (
+        webtools._ascii_url("https://example.org/a|b{c}?d=[e]")
+        == "https://example.org/a%7Cb%7Bc%7D?d=[e]"
+    )
 
 
 def test_an_international_host_is_written_in_ascii_as_well(server):

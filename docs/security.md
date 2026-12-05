@@ -179,8 +179,9 @@ asking, and the answer never passes through the model.
 `web_fetch` rejects loopback and private-network targets by default to reduce
 SSRF risk. An address is such a target when `ipaddress` calls it private,
 loopback, link-local, reserved, multicast or unspecified, or when the kernel's
-egress proxy would refuse it as not globally routable (R8-REV-5), so the
-Host's tools are never laxer than the proxy. None of the six flags is set for
+egress proxy would refuse it: as not globally routable (R8-REV-5), or as
+site-local (`fec0::/10`, which `ipaddress` counts as global; R10-REV-3). So
+the Host's tools are never laxer than the proxy. None of the six flags is set for
 100.64.0.0/10, the shared address space where a carrier-grade NAT, one
 cloud's metadata service (100.100.100.200) and the peers of a mesh VPN live;
 every release from 0.1.0 to 1.0.2 asked the flags alone and fetched from it.
@@ -309,6 +310,28 @@ redirect wherever it pointed, so an endpoint that answered its live route
 with `Location: http://127.0.0.1:<port>/` turned the probe's yes-or-no into
 whether that loopback port answers. The daemon's own endpoint, whose URL is
 exempt from the check, could send the probe the same way.
+
+A host longer than a name can be is not read, kept or requested
+(R10-REV-1): 253 characters for the host, and 63 for a label under `xn--`.
+The IDNA and Punycode codecs that spell a host take time that grows with the
+square of a label's length, and a call reads its host several times over:
+for its rule, for each text a deny is asked about, for the card and for the
+request. A cell's own URL, or any server's `Location`, could hold a call for
+many seconds that way, and each host a deny for a fetch was asked about
+stayed in a cache at whatever length it came. Such a host is refused before
+a rule or a resolver is asked, a rule for a fetch reads it as it is written,
+and no codec is handed it.
+
+Nor does a request header carry a line break (R10-REV-5). `user_agent` is
+the caller's text, and `http.client` refuses a bare line break in a header
+while it lets one through that a space or a tab follows: the folded form of
+a header, which goes out as a second line. A header with either character
+in its name or value is refused before anything is sent.
+
+A response that ends before the `Content-Length` it declared is an error,
+not a body (R10-REV-2). `http.client` hands back what arrived, and a
+download cut in half would otherwise take the place of the file that was
+there.
 
 Settings -> Compute's connection test follows no redirect at all (R7-LEAD-7).
 It carries a provider's saved key in `Authorization`, and `urlopen` re-sent a

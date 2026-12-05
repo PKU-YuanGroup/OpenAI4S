@@ -242,14 +242,20 @@ def test_a_redirect_to_a_name_in_raw_utf_8_is_handed_on_as_the_rules_read_it(
 
 
 def test_what_follows_the_authority_does_not_decide(opted_out):
-    """A backslash or an escape in the path is no reason to change client."""
+    """A backslash or an escape in the path is no reason to change client.
+
+    R10-REV-6: the backslash is handed on as its escape, which is how
+    ``requests`` sent it when it was handed the URL as typed.
+    """
 
     handed, _dialled = opted_out
     url = "http://inner.example/a\\b%2Fc?d=%40e"
 
     webtools._http_get(url, timeout=5)
 
-    assert [sent for sent, _headers in handed] == [url]
+    assert [sent for sent, _headers in handed] == [
+        "http://inner.example/a%5Cb%2Fc?d=%40e"
+    ]
 
 
 @pytest.mark.parametrize(

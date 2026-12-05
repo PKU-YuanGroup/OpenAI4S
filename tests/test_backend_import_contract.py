@@ -206,6 +206,8 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "reads_as",
             # R7-LEAD-6: a host written as numbers is asked about by nobody.
             "numbers_for_an_address",
+            # R10-REV-1: nor is a host longer than a name can be.
+            "LONGEST_HOST_NAME",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

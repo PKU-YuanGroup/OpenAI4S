@@ -1172,6 +1172,40 @@ def test_the_next_section_names_the_skill_and_depth_changes_as_the_code_does():
     named("<unserializable>", "host_call_log", "host.*")
 
 
+def test_the_next_section_says_what_the_fetch_checks_refuse_as_the_code_does():
+    """The fetch-path changes the section names, read from the code that
+    makes them true (the 1.0.x hotfix asks the same of its own section): how
+    many redirects `share import` follows, the ranges the address check
+    refuses, the longest host that is requested, the error a body cut short
+    raises, and the characters a URL is rewritten for besides a space."""
+    from openai4s import egress, webtools
+    from openai4s.security import egress_proxy
+    from openai4s.share import fetch as share_fetch
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    for text in (english, chinese):
+        assert "OPENAI4S_ALLOW_PRIVATE_FETCH=1" in text
+        assert "OPENAI4S_SHARE_ALLOW_INSECURE=1" in text
+        assert "100.64.0.0/10" in text
+        assert "100.100.100.200" in text
+        assert "fec0::/10" in text
+        assert "ResponseCutShort" in text
+    for address in ("100.64.0.1", "100.100.100.200", "100.127.255.254", "fec0::1"):
+        assert not egress_proxy.address_is_public(address), address
+    assert issubclass(webtools.ResponseCutShort, RuntimeError)
+    # The longest host that is asked about, and the characters a request is
+    # rewritten for, as the section spells them.
+    assert f"{egress.LONGEST_HOST_NAME} characters" in english
+    assert f"{egress.LONGEST_HOST_NAME} 个字符" in chinese
+    rewritten_for = "".join(sorted(webtools._NEVER_IN_A_URL - {" "}))
+    assert f"``{rewritten_for}``" in english
+    assert f"``{rewritten_for}``" in chinese
+    cap_en, cap_zh = {3: ("three", "三")}[share_fetch._MAX_REDIRECTS]
+    assert f"follows {cap_en} at most" in english
+    assert f"最多跟{cap_zh}次" in chinese
+
+
 # -- what each platform can actually download ----------------------------------
 
 WORKFLOWS = ROOT / ".github" / "workflows"

@@ -108,9 +108,17 @@ def test_the_rest_of_a_url_in_ascii_is_left_as_it_was_typed(folding):
     after it is not written again."""
 
     assert webtools._ascii_url(
+        "https://b%C3%BCcher.example:8443/a%2Fb/%E4%BE%8B?q=%20a+b(c)&r=b%C3%BC#f%41"
+    ) == (
+        "https://xn--bcher-kva.example:8443/a%2Fb/%E4%BE%8B?q=%20a+b(c)&r=b%C3%BC#f%41"
+    )
+    # R10-REV-6: a character a URL has no use for is written as its escape
+    # there too, and the escapes that were typed stay as they are.
+    assert webtools._ascii_url(
         "https://b%C3%BCcher.example:8443/a%2Fb/%E4%BE%8B?q=%20a|b{c}&r=b%C3%BC#f%41"
     ) == (
-        "https://xn--bcher-kva.example:8443/a%2Fb/%E4%BE%8B?q=%20a|b{c}&r=b%C3%BC#f%41"
+        "https://xn--bcher-kva.example:8443/a%2Fb/%E4%BE%8B"
+        "?q=%20a%7Cb%7Bc%7D&r=b%C3%BC#f%41"
     )
 
 

@@ -347,6 +347,14 @@ def _require_one_reading(url: str, host: str) -> None:
         )
     from openai4s import egress
 
+    if len(host) > egress.LONGEST_HOST_NAME:
+        # R10-REV-1: before the rules read it. No resolver answers for it,
+        # and the codecs that spell a name take time that grows with the
+        # square of its length.
+        raise UnsupportedURL(
+            "this URL's host is longer than a host's name can be "
+            f"({egress.LONGEST_HOST_NAME} characters). Nothing was asked or sent"
+        )
     if not egress.reads_as(url, host):
         raise SSRFBlocked(
             "refusing a URL whose host reads two ways: the network rules read "
@@ -615,6 +623,29 @@ class ResponseTooLarge(RuntimeError):
     """A body exceeded the byte ceiling and was abandoned mid-read."""
 
 
+class ResponseCutShort(RuntimeError):
+    """A body ended before the length its response declared."""
+
+
+def _require_a_whole_body(reader: Any, received: int) -> None:
+    """Refuse a body that ended before its ``Content-Length`` (R10-REV-2).
+
+    ``http.client`` hands back what arrived and says nothing when the
+    connection closes early ("it might break compatibility", its source
+    says), where ``requests`` raised. Every checked request is sent by the
+    standard library now (R1-NET-4), so beside ``requests`` a download cut
+    in half came back as a success and replaced the file that was there.
+    ``length`` is what the response still expected when it ended: ``None``
+    where it declared none, or the body is chunked, which the client checks.
+    """
+    left = getattr(reader, "length", None)
+    if isinstance(left, int) and not isinstance(left, bool) and left > 0:
+        raise ResponseCutShort(
+            f"response ended after {received} bytes; its Content-Length "
+            f"declared {received + left}"
+        )
+
+
 class DownloadIntegrityError(ValueError):
     """Downloaded bytes do not match an explicitly selected input declaration."""
 
@@ -669,6 +700,7 @@ def _read_capped(reader: Any, limit: int) -> bytes:
     while True:
         chunk = reader.read(64 * 1024)
         if not chunk:
+            _require_a_whole_body(reader, total)
             return b"".join(chunks)
         total += len(chunk)
         if total > limit:
@@ -709,6 +741,7 @@ def _copy_capped(
                     raise DownloadIntegrityError(
                         "download checksum does not match source declaration"
                     )
+            _require_a_whole_body(reader, total)
             return total, digest.hexdigest()
         total += len(chunk)
         if total > limit:
@@ -815,6 +848,25 @@ def _retry_after_429(status: int, headers: Any, retried: bool) -> float | None:
         asked = None
     wait = RETRY_AFTER_DEFAULT_S if asked is None else asked
     return wait if wait <= RETRY_AFTER_MAX_S else None
+
+
+def _require_headers_of_one_line(headers: dict) -> None:
+    """Refuse a request header written over more than one line (R10-REV-5).
+
+    ``user_agent`` is the caller's text. ``http.client`` sends a line break
+    that a space or a tab follows as it stands, the old way of folding a
+    header, and what stood after it went out as a line of its own:
+    ``agent\\r\\n\\tX-Injected: 1``. ``requests`` refused any line break, and
+    carried these requests until every checked one went to the standard
+    library (R1-NET-4). The same fold in ``Host`` is refused where the port
+    is read (R9-PORT-1).
+    """
+    for name, value in headers.items():
+        if any(ch in f"{name}{value}" for ch in "\r\n"):
+            raise ValueError(
+                f"the request header {str(name)[:40]!r} holds a line break; "
+                "a header is one line"
+            )
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -949,6 +1001,15 @@ _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 #: reserved characters, and ``%`` so an existing escape is not encoded twice.
 _URL_KEEP = "%/:?#[]@!$&'()*+,;=~"
 
+#: R10-REV-6: what a URL in ASCII is rewritten for: a space, and the other
+#: characters RFC 3986 gives a URL no use for. ``requests`` wrote each as its
+#: escape before it sent a request, and urllib sends a URL as it is. So where
+#: ``requests`` is installed these went out escaped, until every checked
+#: request moved to urllib (R1-NET-4) and they went out raw: to a server that
+#: answers 400 for one (Tomcat does), a URL that was fetched and then was not.
+#: An old DOI is written with two of them (``...35:4<425::AID-JBM3>3.0.CO;2-G``).
+_NEVER_IN_A_URL = frozenset(' "<>\\^`{|}')
+
 
 #: R9-IDN-1: the port an authority ends with, in the digits every client reads.
 _PORT_AT_THE_END = re.compile(r":[0-9]*\Z")
@@ -1020,6 +1081,10 @@ def _ascii_authority(url: str, authority: str) -> str:
     host = text[: port.start()] if port else text
     from openai4s import egress
 
+    if len(host) > egress.LONGEST_HOST_NAME:
+        # R10-REV-1: longer than a name can be. Left as written, and refused
+        # for it (`_require_ascii_host`), before the codec is handed it.
+        return authority
     name = egress.domain_of(url)
     try:
         asked = host.lower().encode("idna").decode("ascii")
@@ -1042,17 +1107,19 @@ def _ascii_url(url: str) -> str:
     R9-IDN-1), whether the URL holds its characters or their escapes
     (R9-IDN-2).
 
-    A URL that is already ASCII without a space is returned as it is where
-    its host is not rewritten: its scheme in the case it was typed in, a
-    ``?`` or a ``#`` with nothing after it, and a tab or a line break, with
-    which it is then refused. Any other URL is put together again from the
+    A URL that is already ASCII, with no space and none of the other
+    characters a URL has no use for (`_NEVER_IN_A_URL`, R10-REV-6), is
+    returned as it is where its host is not rewritten: its scheme in the case
+    it was typed in, a ``?`` or a ``#`` with nothing after it, and a tab or a
+    line break, with which it is then refused. A ``%`` that begins no escape
+    is left as typed too. Any other URL is put together again from the
     parts ``urlsplit`` reads in it, and more than its host or the escaped
     character changes: the scheme is in lower case, a tab or a line break is
     gone wherever it stood, and a ``?`` or a ``#`` with nothing after it is
     dropped. The port is kept as written.
     """
     url = url.strip()
-    as_it_is = url.isascii() and " " not in url
+    as_it_is = url.isascii() and _NEVER_IN_A_URL.isdisjoint(url)
     if as_it_is and "%" not in url:
         return url
     try:
@@ -1329,6 +1396,7 @@ def _open_guarded_response(
     hdrs = {"User-Agent": _UA, "Accept": "*/*", "Accept-Encoding": "identity"}
     if headers:
         hdrs.update(headers)
+    _require_headers_of_one_line(hdrs)
     try:
         import requests  # type: ignore
     except ImportError:
@@ -1800,6 +1868,7 @@ def web_probe(
     pin = _pin_for(target, _guard_url(target))
 
     hdrs = {"User-Agent": user_agent or _UA, "Accept": "*/*"}
+    _require_headers_of_one_line(hdrs)
 
     request = urllib.request.Request(target, headers=hdrs, method="HEAD")
     with _pinned(pin):

@@ -223,7 +223,12 @@ def _names_the_host_of(pattern: str, target: str) -> bool:
     typed with 80 or 443 is one for it too.
     """
 
-    from openai4s.egress import asked_readings, deny_readings, domain_of
+    from openai4s.egress import (
+        LONGEST_HOST_NAME,
+        asked_readings,
+        deny_readings,
+        domain_of,
+    )
 
     named, port = _before_a_port(pattern)
     asked, asked_port = _before_a_port(target)
@@ -240,13 +245,15 @@ def _names_the_host_of(pattern: str, target: str) -> bool:
         for read in readings
         if read[:4].lower() == "www." and _is_literal_pattern(read[4:])
     ]
+    # R10-REV-1: a text longer than a host's name is asked about as it is
+    # written. Its other spelling is never worked out, and it is not kept
+    # in the cache of those: a redirect chooses the text, and each one held
+    # there stayed in memory at whatever length it came.
+    spellings = asked_readings(host) if len(host) <= LONGEST_HOST_NAME else (host,)
     # A reading with nothing in it names no host (``www.`` alone): `perm_match`
     # reads no pattern as every target.
     return any(
-        perm_match(spelled, read)
-        for spelled in asked_readings(host)
-        for read in readings
-        if read
+        perm_match(spelled, read) for spelled in spellings for read in readings if read
     )
 
 

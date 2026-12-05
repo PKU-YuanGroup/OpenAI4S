@@ -177,15 +177,16 @@ def test_a_redirect_urllib_would_unwrap_is_not_followed_to_loopback(site):
 
 @pytest.mark.parametrize("path", ["/file-angled", "/angled-http"])
 def test_a_location_in_angle_brackets_is_a_path_on_the_host_that_sent_it(site, path):
-    """``<...>`` is no scheme to ``urljoin``: it stays on the host, as before."""
+    """``<...>`` is no scheme to ``urljoin``: it stays on the host, as before.
+    The bracket is asked for as its escape (R10-REV-6)."""
 
     base, hits, _file_url = site
 
     body, final, _content_type = webtools._http_get(base + path, timeout=5)
 
     assert body == b"inner-page" and SECRET not in final
-    assert final.startswith(base + "/<")
-    assert len(hits) == 2 and hits[1].startswith("/<")
+    assert final.startswith(base + "/%3C")
+    assert len(hits) == 2 and hits[1].startswith("/%3C")
 
 
 def test_a_redirect_to_http_is_followed_as_before(site):

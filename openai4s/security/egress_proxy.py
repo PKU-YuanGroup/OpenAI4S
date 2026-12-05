@@ -457,10 +457,11 @@ def address_is_public(
     Refuses everything that is not globally routable: loopback, RFC 1918,
     link-local (the 169.254.169.254 metadata service included), CGNAT
     (another cloud's metadata), multicast, reserved and documentation
-    ranges, and an IPv4 address smuggled inside IPv6 (mapped, NAT64, 6to4).
-    Teredo is refused outright. The one exception is the Fake-IP DNS bridge
-    (``OPENAI4S_ALLOW_FAKE_IP_DNS``), on the same terms as the Host's web
-    tools: a 198.18.0.0/15 answer for an allowlisted host *name*.
+    ranges, the retired site-local space, and an IPv4 address smuggled
+    inside IPv6 (mapped, NAT64, 6to4). Teredo is refused outright. The one
+    exception is the Fake-IP DNS bridge (``OPENAI4S_ALLOW_FAKE_IP_DNS``), on
+    the same terms as the Host's web tools: a 198.18.0.0/15 answer for an
+    allowlisted host *name*.
     """
 
     try:
@@ -480,6 +481,12 @@ def address_is_public(
                 and _fake_ip_allowed(host, frame_id)
             ):
                 continue
+            return False
+        if getattr(candidate, "is_site_local", False):
+            # R10-REV-3: fec0::/10, the site-local space RFC 3879 retired.
+            # ``ipaddress`` still calls it global, and a network that kept
+            # it routes it inward. The Host's web tools and `share import`
+            # ask this question too (R8-REV-5), so all three refuse it.
             return False
     return True
 
