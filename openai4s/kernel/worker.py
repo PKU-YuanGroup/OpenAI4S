@@ -346,7 +346,9 @@ def _watch_manager(parent: int, interval: float = 1.0) -> None:
       runs this worker as its one child and makes no session of its own. In
       the second case ``parent`` is bubblewrap, which ``--die-with-parent``
       takes down with the manager, and this worker is only a member of the
-      group (PR #317: on Linux CI the Cell's child outlived its worker).
+      group (PR #317: on Linux CI the Cell's child outlived its worker). A
+      parent that leads this worker's group but not its session did not get
+      that group from the manager, so the group is left alone.
     """
     if os.name != "posix" or parent <= 1:
         return  # no parent to compare against: already orphaned, or pid 1

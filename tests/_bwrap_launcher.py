@@ -20,6 +20,13 @@ sets ``PR_SET_PDEATHSIG`` (SIGKILL) on the command, and exec keeps that. The
 outlives its launcher only if it clears the signal. It is Linux only, as
 ``prctl`` is.
 
+The ``group`` variant puts an intermediate between the launcher and the
+worker. It leads a process group of its own inside the launcher's session,
+starts a sibling ``sleep`` in that group before the worker, writes the
+sibling's pid to ``sibling.pid`` beside the launcher, and goes when the
+launcher goes. The worker's parent then leads the worker's group but not its
+session, which no product path does.
+
 :func:`bwrap_shaped_sandbox` is a real ``KernelSandbox`` that reports enforced
 bubblewrap and starts the worker through this launcher, so the Linux branches
 run on macOS. It proves nothing about bubblewrap itself: namespaces, mounts
@@ -42,7 +49,7 @@ LAUNCHER_SOURCE = textwrap.dedent("""
 
     variant = sys.argv[1]
     command = sys.argv[sys.argv.index("--") + 1 :]
-    manager = os.getppid()
+    parent = os.getppid()
     options = {}
     if variant == "pdeathsig":
         import ctypes
@@ -55,12 +62,26 @@ LAUNCHER_SOURCE = textwrap.dedent("""
                 raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG)")
 
         options["preexec_fn"] = die_with_launcher
-    # No session or group of its own: the worker joins the launcher's.
+    elif variant == "group":
+        command = [sys.executable, "-I", __file__, "intermediate", "--", *command]
+        options["preexec_fn"] = os.setpgrp  # the intermediate's own group
+    elif variant == "intermediate":
+        sibling = subprocess.Popen(
+            ["sleep", "600"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        pid_file = os.path.join(os.path.dirname(__file__), "sibling.pid")
+        with open(pid_file, "w") as out:
+            out.write(str(sibling.pid))
+    # No session of its own, and no group but in the group variant: the child
+    # joins the launcher's.
     child = subprocess.Popen(command, **options)
 
 
     def die_with_parent():
-        while os.getppid() == manager:
+        while os.getppid() == parent:
             time.sleep(0.1)
         os.kill(os.getpid(), signal.SIGKILL)
 
@@ -83,7 +104,8 @@ def bwrap_shaped_sandbox(
 ):
     """An enforced-bubblewrap ``KernelSandbox`` whose launcher is the stand-in.
 
-    ``variant`` is ``"plain"``, or ``"pdeathsig"`` on Linux (see above).
+    ``variant`` is ``"plain"``, ``"group"``, or ``"pdeathsig"`` on Linux (see
+    above).
     """
     from openai4s.security.sandbox import KernelSandbox, SandboxStatus
 

@@ -33,6 +33,10 @@ Under bubblewrap, and behind the stand-in, ``kernel.pid`` is the launcher's,
 and the launcher dies with the manager whatever the worker does. So the first
 Cell reports the worker's own pid, and every state in every shape watches it
 as well as ``kernel.pid``.
+
+The watch kills only the group the manager made for the kernel. Behind the
+launcher's ``group`` variant the worker's parent leads the worker's group but
+not its session, and a sibling in that group must outlive the watch.
 """
 
 from __future__ import annotations
@@ -227,6 +231,77 @@ def test_a_worker_whose_manager_was_killed_exits_with_its_work(tmp_path, state, 
             # (PR #317's `sleep 600`) must not outlive a failed assertion.
             try:
                 os.killpg(next(iter(watched)), signal.SIGKILL)
+            except OSError:
+                pass
+
+
+_BUSY = (
+    "import json, os, time\n"
+    "sibling = int(open('../sibling.pid').read())\n"
+    "shape = {'parent': os.getppid(), 'group': os.getpgrp(), 'session': os.getsid(0),"
+    " 'sibling': sibling, 'sibling_group': os.getpgid(sibling)}\n"
+    "open('shape.json', 'w').write(json.dumps(shape))\n"
+    "open('ready', 'w').write('busy')\n"
+    "time.sleep(600)\n"
+)
+
+
+def test_a_worker_leaves_alone_a_group_its_manager_did_not_make(tmp_path):
+    """The watch kills its parent's group only if that parent leads its session.
+
+    That is the group the manager made for the kernel: Popen starts its child
+    in a new session. Behind the launcher's ``group`` variant the worker's
+    parent leads the worker's group but not its session, and a sibling
+    ``sleep`` shares that group. It is not the kernel's group, so the sibling
+    outlives the watch that ends the worker.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    script = tmp_path / "manager.py"
+    script.write_text(_MANAGER)
+    manager = subprocess.Popen(
+        [sys.executable, str(script), "busy", str(workspace), "group", _REPOSITORY],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    pids: dict[str, int] = {}
+    shape: dict[str, int] = {}
+    try:
+        line = manager.stdout.readline()
+        assert line, "the manager process did not start a kernel"
+        pids = json.loads(line)
+        manager.stdin.write(_BUSY)
+        manager.stdin.close()
+        assert _wait_for(workspace / "ready", _READY_BOUND_S)
+        shape = json.loads((workspace / "shape.json").read_text())
+        # The intermediate leads the worker's group and the sibling's, inside
+        # the session of the process the manager started.
+        assert shape["group"] == shape["parent"] == shape["sibling_group"]
+        assert shape["session"] == pids["started"] != shape["parent"]
+
+        manager.kill()  # SIGKILL: no shutdown frame, no group signal
+        manager.wait(timeout=30)
+
+        # The launcher, then the intermediate, then (by its watch) the worker.
+        gone = [pids["started"], shape["parent"], pids["worker"]]
+        assert _survivors(gone, _EXIT_BOUND_S) == []
+        time.sleep(1.0)  # a sibling killed with the worker is reaped by now
+        assert _alive(shape["sibling"]), "the watch killed a group not the kernel's"
+    finally:
+        if manager.poll() is None:
+            manager.kill()
+            manager.wait(timeout=30)
+        for pid in (shape.get("sibling"), pids.get("worker")):
+            try:
+                if pid:
+                    os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        for group in (shape.get("group"), pids.get("started")):
+            try:
+                if group:
+                    os.killpg(group, signal.SIGKILL)
             except OSError:
                 pass
 
