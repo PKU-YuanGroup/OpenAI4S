@@ -197,6 +197,7 @@ def _frozen_policy(
         "_o4s_catalog_namespace": "skills",
         "_o4s_denied_skills": set(),
         "_o4s_disabled_skills": set(),
+        "_o4s_licence_refused_skills": {},
         "_o4s_skill_load_order": [0],
     }
 

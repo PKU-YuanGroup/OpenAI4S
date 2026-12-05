@@ -13,8 +13,10 @@ and the only way to confirm it was to know the name and ``PUT`` it by hand.
 
 Now the page lists the restricted Skills of each project the reader may
 read: every project outside team mode and for an administrator, the reader's
-own projects for a team member. A row is a name, since a confirmation is
-recorded for a name: a Skill found in more than one place has one row.
+own projects for a team member. A row is a document, since a confirmation is
+recorded for a name and the digest of the Skill's ``SKILL.md``: the same
+Skill found in more than one place has one row, and two Skills that share a
+name and differ in their document have one each.
 
 Offline: nothing here is loaded into a kernel or dials out.
 """
@@ -113,11 +115,18 @@ def test_a_project_skill_the_gate_refuses_has_a_row_and_confirming_it_loads_it(
     assert "Settings -> Licensing" in refused["error"]
 
     rows = licensing_routes.payload(store, config)["restricted_skills"]
+    installed = project_skills_root(config, project) / "lab-fold" / "SKILL.md"
     assert rows == [
-        {"name": "lab-fold", "note": NOTE, "license": "", "confirmed": False}
+        {
+            "name": "lab-fold",
+            "digest": licensing.document_digest(installed.read_text("utf-8")),
+            "note": NOTE,
+            "license": "",
+            "confirmed": False,
+        }
     ]
 
-    licensing.set_confirmed(store, rows[0]["name"], True)
+    licensing.set_confirmed(store, rows[0]["name"], rows[0]["digest"], True)
     assert (
         "Recipe of lab-fold."
         in _in_project(config, project).load("lab-fold")["content"]
@@ -127,7 +136,7 @@ def test_a_project_skill_the_gate_refuses_has_a_row_and_confirming_it_loads_it(
 
 
 def test_a_skill_found_in_more_than_one_place_has_one_row(daemon):
-    """A row is a name: that is what is confirmed, and what the page keys by."""
+    """A row is a document: that is what is confirmed, and what the page keys by."""
 
     config, store = daemon
     first, second = _project(store, "One"), _project(store, "Two")
@@ -141,7 +150,7 @@ def test_a_skill_found_in_more_than_one_place_has_one_row(daemon):
     assert _names(rows) == ["lab-fold", "other-fold"]
     # One confirmation, and it holds wherever the Skill is loaded.
     licensing.set_use_intent(store, "commercial")
-    licensing.set_confirmed(store, "lab-fold", True)
+    licensing.set_confirmed(store, "lab-fold", rows[0]["digest"], True)
     for project in (first, second):
         assert "content" in _in_project(config, project).load("lab-fold")
     assert "content" in SkillService(config).load("lab-fold")
@@ -166,8 +175,12 @@ def test_two_personal_directories_that_declare_one_name_are_one_row(daemon):
     assert _names(rows) == ["lab-fold"]
 
 
-def test_one_name_with_two_notes_shows_the_one_found_first(daemon):
-    """In the loader's order: a project's Skill before the personal one."""
+def test_one_name_with_two_documents_has_a_row_for_each(daemon):
+    """In the loader's order: a project's Skill before the personal one.
+
+    It was one row, the first found, with that Skill's note, and confirming
+    it confirmed the other Skill too.
+    """
 
     config, store = daemon
     project = _project(store, "Folding")
@@ -177,11 +190,16 @@ def test_one_name_with_two_notes_shows_the_one_found_first(daemon):
     rows = licensing_routes.payload(store, config)["restricted_skills"]
 
     assert [(row["name"], row["note"]) for row in rows] == [
-        ("lab-fold", "The project note.")
+        ("lab-fold", "The project note."),
+        ("lab-fold", "The personal note."),
     ]
-    # It is the one a session of that project is handed.
+    assert rows[0]["digest"] != rows[1]["digest"]
+    # Each is the one its session is handed, and each is confirmed alone.
+    licensing.set_use_intent(store, "commercial")
+    licensing.set_confirmed(store, "lab-fold", rows[0]["digest"], True)
     loaded = _in_project(config, project).load("lab-fold")
     assert "The project note." in loaded["license_notice"]
+    assert "Settings -> Licensing" in SkillService(config).load("lab-fold")["error"]
 
 
 def test_a_team_member_reads_the_rows_of_their_own_projects_only(daemon):
@@ -210,9 +228,14 @@ def test_the_put_answers_with_the_rows_its_caller_may_read(daemon):
     config, store = daemon
     theirs = _project(store, "Theirs")
     _install(config, _document("their-secret-assay"), theirs)
+    (row,) = licensing_routes.payload(store, config)["restricted_skills"]
     reader = _Reader(None)
     reader._body = lambda: {
-        "confirm": {"name": "their-secret-assay", "confirmed": True}
+        "confirm": {
+            "name": "their-secret-assay",
+            "digest": row["digest"],
+            "confirmed": True,
+        }
     }
 
     assert licensing_routes.handle(reader, "PUT", "/licensing", store=store, cfg=config)

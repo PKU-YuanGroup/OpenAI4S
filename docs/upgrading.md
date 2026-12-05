@@ -312,8 +312,17 @@ What an API client sees change:
   `host.skills.publish` raise the same from a Cell. Each of these used to
   answer success and leave the Skill without that subdirectory's files,
   which stayed beside it in a hidden `.<name>.backup-<id>` directory. One
-  left there by an earlier save may hold files a Skill lost: nothing lists
-  it and nothing removes it.
+  left there by an earlier save may hold files a Skill lost, and the first
+  start of this release removes it once it is over a day old (see below):
+  copy out anything you want to keep from such a directory before you
+  upgrade.
+- `openai4s doctor --json` and `POST /diagnostics/checks` carry a
+  `skills` check, with `facts.leftover_copies`; see below.
+- `GET /licensing` rows carry `digest`, the SHA-256 of the Skill's
+  `SKILL.md` as read, and there is a row for each document: Skills that
+  share a name but whose `SKILL.md` differ are a row each. `PUT /licensing`
+  takes `{confirm: {name, digest, confirmed}}`, and answers 400 when
+  `digest` is missing or is not 64 lowercase hexadecimal characters.
 
 What changes with no route to show it:
 
@@ -493,8 +502,67 @@ What changes with no route to show it:
   Under a commercial use intent such a Skill was refused and sent the user
   to that page, which had no row for it; it could be confirmed only by a
   `PUT /licensing` naming it. In team mode a member reads the rows of their
-  own projects, an administrator every project's. A name now has one row
-  however many Skills go by it.
+  own projects, an administrator every project's. The same Skill installed
+  in several places is one row.
+- Under a commercial use intent a session's Python kernel does not import
+  a Skill that is refused for its licence: not its `kernel.py`, and no
+  other module in its directory, by any spelling. Such a Skill was already
+  neither loaded nor read out, and its helper code could still be imported
+  and run. Under that intent a Skill whose `SKILL.md` cannot be read is
+  refused the same way, restricted or not. A kernel reads the licence when
+  it starts, so a confirmation given
+  or withdrawn on Settings → Licensing reaches a running kernel when it is
+  restarted, respawned after a crash, or recovered. A recovery from a
+  checkpoint judges the licence as it stands when the recovery runs; one
+  that would install a refused Skill's frozen `kernel.py` fails and names
+  the Skill. Under that intent a recovered kernel also refuses a Skill that
+  its checkpoint imports from another directory than the Skill now
+  installed under that name, which is the one whose licence was judged (a
+  project Skill added after the checkpoint under a personal Skill's name,
+  say), or that no Skill is now installed under; a restart imports the
+  Skill installed now. Under that intent, too, a recovery from a checkpoint
+  that names no directory for each Skill, as one taken by 0.1.0 does,
+  fails. This licence gate is part of the Skill bootstrap the session's
+  kernel runs: at its first start, a restart, a respawn and a recovery. A
+  background kernel (`host.exec_background`) and a kernel the Jupyter
+  bridge starts run no Skill bootstrap, and have no licence gate.
+- A licence confirmation on Settings → Licensing names the Skill's
+  `SKILL.md` as well as its name. Two different restricted Skills of one
+  name, say one in each of two projects, used to be confirmed by one tick,
+  and the page showed the note of one of them; a Skill whose `SKILL.md`
+  changed after its confirmation stayed confirmed. Now each document is
+  confirmed apart, and under a commercial use intent a changed one is
+  refused until it is confirmed again. Confirmations recorded before the
+  upgrade are not read: under a commercial use intent every restricted
+  Skill is refused until someone confirms it again, once. A Skill whose
+  `SKILL.md` cannot be read has no document to name, so it can no longer be
+  confirmed: under a commercial use intent its files stay refused to
+  `host.skills.read` and `read_skill_file`, where confirming its name used
+  to let them out. A Skill whose
+  frontmatter says `commercial_use: no` or `commercial_use: non-commercial`
+  is restricted as one that says `restricted` is; such a Skill used to load
+  with no notice under any intent.
+- When the daemon starts it removes each `.<name>.backup-<id>` and
+  `.<name>.delete-<id>` directory that is over a day old from the personal
+  Skill directory and from each project's. A save and a delete move a
+  Skill's directory aside under those names and then remove it; a daemon
+  that stopped in between, or a removal that failed, left the copy there
+  for good. Nothing else in those directories is touched: not a younger
+  copy, not a `.<name>.stage-<id>` directory, not a symlink or a file, and
+  not a symlinked project directory. Before removing a copy the daemon
+  checks its permissions: that each directory in the copy can be listed,
+  and that the copy, each directory in it and the directory holding it
+  allow their entries to be removed. A copy that fails that check is left
+  as it was. What the check does not see, such as a file with an
+  immutable flag or a change made after the check, can stop a removal
+  part way and leave the copy part removed. `openai4s doctor` reports a
+  copy that is still there and over a day old under a new `skills` check
+  as a warning, so the doctor exits 1 while it is there; Settings →
+  Diagnostics shows it when you run the checks, and
+  `openai4s diagnostics` carries the verdict. A removal that stopped part
+  way after taking an entry out of the copy's own directory changed that
+  directory, which the copy's age is read from, so the doctor lists that
+  copy only a day later.
 - A `kernel.py` larger than 2,000,000 bytes is reported as broken for its
   Skill, as the kernel refuses to import one. Publishing a Skill, and
   importing one from GitHub, accept a `kernel.py` that starts with a UTF-8

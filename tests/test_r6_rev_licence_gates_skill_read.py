@@ -13,9 +13,8 @@ path, until the licence is confirmed. Under a commercial intent a Skill
 whose ``SKILL.md`` cannot be read has none of its files read out either:
 what it declares cannot be known.
 
-What this does not cover: a kernel can still import the Skill's ``kernel.py``
-sidecar. That gate is built when the kernel starts and does not see the
-licence.
+What this does not cover: a kernel's import of the Skill's ``kernel.py``
+sidecar, which ``tests/test_skill_licence_kernel_import.py`` covers.
 
 Offline: nothing here starts a kernel or dials out.
 """
@@ -51,6 +50,8 @@ FILES = {
 }
 #: The default path is the recipe itself.
 PATHS = [None, "SKILL.md", "kernel.py", "references/terms.md"]
+#: What a confirmation of this Skill names beside its name.
+DIGEST = licensing.document_digest(RESTRICTED)
 
 
 @pytest.fixture
@@ -99,7 +100,7 @@ def test_a_skill_refused_for_its_licence_has_no_file_read_out(workspace, path):
 def test_a_confirmed_licence_reads_each_file(workspace, path):
     config, store, _root = workspace
     licensing.set_use_intent(store, "commercial")
-    licensing.set_confirmed(store, "weights-nc", True)
+    licensing.set_confirmed(store, "weights-nc", DIGEST, True)
 
     assert SkillService(config).read(_spec(path)) == FILES[path or "SKILL.md"]
 
@@ -127,10 +128,10 @@ def test_withdrawing_the_confirmation_refuses_the_read_again(workspace):
     config, store, _root = workspace
     licensing.set_use_intent(store, "commercial")
     skills = SkillService(config)
-    licensing.set_confirmed(store, "weights-nc", True)
+    licensing.set_confirmed(store, "weights-nc", DIGEST, True)
     assert skills.read({"name": "weights-nc"}) == RESTRICTED
 
-    licensing.set_confirmed(store, "weights-nc", False)
+    licensing.set_confirmed(store, "weights-nc", DIGEST, False)
 
     with pytest.raises(PermissionError):
         skills.read({"name": "weights-nc"})
@@ -164,9 +165,11 @@ def test_a_document_that_cannot_be_read_keeps_the_other_files_in(workspace, odd)
             assert "cannot read SKILL.md" in str(refused.value)
             assert "licence" in str(refused.value)
 
-        # A confirmation is for the Skill by name: it covers this one too.
-        licensing.set_confirmed(store, "weights-nc", True)
-        assert "MARKER-SIDECAR-7d10" in _within(lambda: skills.read(sidecar))
+        # A confirmation names a document; one that cannot be read cannot be
+        # named, and the confirmation of the readable one does not cover it.
+        licensing.set_confirmed(store, "weights-nc", DIGEST, True)
+        with pytest.raises(PermissionError, match="cannot read SKILL.md"):
+            _within(lambda: skills.read(sidecar))
     finally:
         if odd == "fifo":
             _release(document)
@@ -225,7 +228,7 @@ def test_the_tool_plane_is_refused_the_recipe_too(workspace):
         assert "Settings -> Licensing" in text
         assert "MARKER-" not in text
 
-    licensing.set_confirmed(store, "weights-nc", True)
+    licensing.set_confirmed(store, "weights-nc", DIGEST, True)
     text, ok = execute_tool_call(
         dispatcher,
         {"name": "read_skill_file", "arguments": {"name": "weights-nc"}},
@@ -251,14 +254,14 @@ def test_a_read_refused_for_its_licence_binds_nothing(tmp_path):
     reset_bindings()
     skills = tmp_path / "skills"
     (skills / "weights-nc").mkdir(parents=True)
-    (skills / "weights-nc" / "SKILL.md").write_text(
+    bundled = (
         "---\nname: weights-nc\ndescription: d\norigin: openai4s\n"
         "commercial_use: restricted\n"
         "capabilities:\n  network:\n    mode: host_only\n"
         "    domains:\n      - api.openalex.org\n"
-        "---\n" + RECIPE + "\n",
-        "utf-8",
+        "---\n" + RECIPE + "\n"
     )
+    (skills / "weights-nc" / "SKILL.md").write_text(bundled, "utf-8")
     config = Config(data_dir=tmp_path / "data", skills_dir=skills)
     store = get_store(config.db_path)
     licensing.set_use_intent(store, "commercial")
@@ -279,7 +282,9 @@ def test_a_read_refused_for_its_licence_binds_nothing(tmp_path):
             assert bindings_for(frame) == ()
 
             # Confirmed, the same read is answered and bound like any other.
-            licensing.set_confirmed(store, "weights-nc", True)
+            licensing.set_confirmed(
+                store, "weights-nc", licensing.document_digest(bundled), True
+            )
             assert RECIPE in dispatcher._m_skills_read({"name": "weights-nc"})
             assert [item.skill_id for item in bindings_for(frame)] == ["weights-nc"]
     finally:
