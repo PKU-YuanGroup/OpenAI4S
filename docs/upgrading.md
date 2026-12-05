@@ -302,7 +302,14 @@ What changes with no route to show it:
   already approved. The approval used to stay in effect, for the Host tools
   and for code in the kernel, until the daemon stopped. An approval of a
   name with no dot in it opens that name alone; it used to open every name
-  under it. An approval of any other name still covers the names below it.
+  under it. So does an approval of a shared suffix on a short built-in list:
+  two-level country suffixes such as `co.uk` and `ac.jp`, and hosting
+  platforms such as `github.io` and `amazonaws.com`, under which unrelated
+  parties each register a site. An approval of `github.io` used to open
+  every GitHub Pages site; it now opens `github.io`, and a site below it
+  (`lab.github.io`) is approved by its own name. The list is deliberately
+  short, a few dozen names, and is not the Public Suffix List. An approval
+  of any other name still covers the names below it.
 - A Python worker whose daemon has died stops itself and the shell
   commands it started, instead of running on with nothing to read its
   output. A sub-agent's background jobs stop when the sub-agent ends.

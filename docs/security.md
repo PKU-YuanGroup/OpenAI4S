@@ -685,7 +685,15 @@ reading it as a host in effect. A host in a switched-on category is never
 marked: the catalog answers it before any rule is read, so a deny does not
 close it (R4-GATE-2). A grant covers the names below
 it the way such a rule does (R3-NET-4): from a name below the top label (a
-grant of `com` opens `com` alone), and an address only whole. A grant and
+grant of `com` opens `com` alone), and an address only whole. Nor does either
+reach below a shared suffix (item 7): a name on a short built-in list
+(`egress.SHARED_SUFFIXES`) under which unrelated parties each register a site
+-- two-level country suffixes such as `co.uk` and `ac.jp`, hosting platforms
+such as `github.io` and `amazonaws.com` -- is approved for itself alone. As an
+ordinary domain, `github.io` opened every GitHub Pages site. The list is
+deliberately short, a few dozen names kept in that one place: the Public
+Suffix List has tens of thousands of entries and changes every week, and a
+suffix it lists and this does not is approved as any other name is. A grant and
 a saved rule are kept under the host as a client dials it: lower case, without
 a trailing dot or port, and an international name in its ASCII (IDNA) form, so
 `Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one

@@ -34,6 +34,8 @@ Matching is suffix-based by default: an allowlist entry ``ncbi.nlm.nih.gov`` als
 authorizes ``eutils.ncbi.nlm.nih.gov`` and ``sra-download.ncbi.nlm.nih.gov``
 (subdomains), but never ``evilncbi.nlm.nih.gov`` (the boundary dot is required).
 Credential-bearing managed integrations opt into exact-host matching instead.
+An approved host covers the names below it the same way, except a name with no
+dot and a shared suffix (:data:`SHARED_SUFFIXES`), each approved for itself.
 """
 
 from __future__ import annotations
@@ -234,6 +236,80 @@ EGRESS_GROUPS: list[dict] = [
 EGRESS_CATEGORY_IDS: tuple[str, ...] = tuple(group["id"] for group in EGRESS_GROUPS)
 #: Settings-store key: the categories switched off on the Network page (JSON list).
 EGRESS_CATEGORIES_SETTING = "egress_categories_disabled"
+
+#: Item 7: names under which unrelated parties each register a site of their
+#: own. An approval of a name -- a grant, or a saved allow rule that names a
+#: host -- covers the names below it (`_approved_by_rule`, `_grant_answers`);
+#: an approval of one of these covers that exact name alone, as an approval of
+#: a name with no dot does. Approved as an ordinary domain, ``github.io``
+#: opened every GitHub Pages site and ``co.uk`` every company in the United
+#: Kingdom, to the session's Host tools and to its kernel.
+#:
+#: Deliberately short: the most common two-level country suffixes and hosting
+#: platforms, a few dozen names, kept here and nowhere else. The full Public
+#: Suffix List has tens of thousands of entries and changes every week; a
+#: suffix it lists and this does not is approved as any other name is. A glob
+#: (``*.github.io``) is not an approval of a name, and matches what it did.
+SHARED_SUFFIXES: frozenset[str] = frozenset(
+    {
+        # Two-level country suffixes.
+        "co.uk",
+        "org.uk",
+        "ac.uk",
+        "gov.uk",
+        "com.au",
+        "net.au",
+        "org.au",
+        "edu.au",
+        "co.jp",
+        "ne.jp",
+        "or.jp",
+        "ac.jp",
+        "co.kr",
+        "ac.kr",
+        "com.cn",
+        "net.cn",
+        "org.cn",
+        "edu.cn",
+        "ac.cn",
+        "com.hk",
+        "com.tw",
+        "com.sg",
+        "co.in",
+        "ac.in",
+        "co.nz",
+        "co.za",
+        "com.br",
+        "com.mx",
+        "com.ar",
+        "com.tr",
+        "co.il",
+        "co.id",
+        # Hosting platforms.
+        "github.io",
+        "gitlab.io",
+        "readthedocs.io",
+        "shinyapps.io",
+        "hf.space",
+        "streamlit.app",
+        "netlify.app",
+        "vercel.app",
+        "pages.dev",
+        "workers.dev",
+        "web.app",
+        "firebaseapp.com",
+        "appspot.com",
+        "herokuapp.com",
+        "onrender.com",
+        "azurewebsites.net",
+        "cloudfront.net",
+        "amazonaws.com",
+        "blogspot.com",
+        "ngrok.io",
+        "ngrok-free.app",
+        "trycloudflare.com",
+    }
+)
 
 
 class EgressBlocked(RuntimeError):
@@ -732,6 +808,17 @@ def _host_matches(host: str, allowed: str) -> bool:
     """True if `host` equals `allowed` or is a subdomain of it. The leading dot on
     the suffix check keeps `evilncbi.nlm.nih.gov` from matching `ncbi.nlm.nih.gov`."""
     return host == allowed or host.endswith("." + allowed)
+
+
+def _approval_reaches(approved: str, host: str) -> bool:
+    """Whether an approval of ``approved`` answers ``host``, a name at or below it.
+
+    Item 7: the name itself always, a name below it unless ``approved`` is a
+    shared suffix (:data:`SHARED_SUFFIXES`), which is approved for itself
+    alone.
+    """
+
+    return approved == host or approved not in SHARED_SUFFIXES
 
 
 def _read_disabled(store: Any) -> set[str]:
@@ -1651,6 +1738,9 @@ def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
     an exact built-in entry, which never extends to its children. The gate
     must answer ``allow`` *and* a rule must name the host (R2-13,
     :func:`_named_by_rule`): a wildcard rule alone opens nothing here.
+
+    Item 7: a rule naming a shared suffix (:data:`SHARED_SUFFIXES`) answers
+    that name alone. A deny is still asked about it on the way up.
     """
 
     store = settings_store()
@@ -1687,7 +1777,11 @@ def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
             return False
         if decision == "deny":
             return False
-        if decision == "allow" and candidate in named:
+        if (
+            decision == "allow"
+            and candidate in named
+            and _approval_reaches(candidate, host)
+        ):
             return True
     return False
 
@@ -1769,6 +1863,9 @@ def _grant_answers(host: str, root: str, project: str | None) -> bool:
     every name under it, which the same card answered "always" does not, and
     a grant of ``8.8.8`` let the Host tools reach ``1.8.8.8``, which the
     kernel egress proxy refuses.
+
+    Item 7: and a grant of a shared suffix (:data:`SHARED_SUFFIXES`) answers
+    that name alone, as the same card answered "always" does.
     """
 
     grants = _granted_to(root) - exact_builtin_domains()
@@ -1785,7 +1882,7 @@ def _grant_answers(host: str, root: str, project: str | None) -> bool:
     for candidate in candidates:
         if _denied_by_rule(candidate, root, project):
             return False
-        if candidate in grants:
+        if candidate in grants and _approval_reaches(candidate, host):
             return True
     return False
 
