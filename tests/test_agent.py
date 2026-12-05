@@ -1361,7 +1361,8 @@ def test_delegate_single_and_list(monkeypatch):
 
 def test_delegate_output_schema_uses_shared_completion_validation(monkeypatch):
     def fake_run(self, task):
-        output = {"x": 1} if task == "valid" else {"y": 1}
+        # The brief goes on to list the required fields (Item 12).
+        output = {"x": 1} if task.split("\n", 1)[0] == "valid" else {"y": 1}
         return {
             "stop_reason": "submitted",
             "submitted_output": {

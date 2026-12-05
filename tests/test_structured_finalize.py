@@ -174,6 +174,8 @@ def test_finalize_spec_is_closed_host_strict_and_outside_control_registry():
         "entry_points",
         "architecture_summary",
         "test_evidence",
+        # Item 12: the fields a delegating parent named in its output_schema.
+        "fields",
     }
     # There is deliberately no field for a test's OUTPUT text: pass/fail is
     # read off the stored stdout of the named cell, so "the tests passed"

@@ -1468,6 +1468,8 @@ class LocalActionExecutor:
                 evidence=execution_evidence(state.metadata),
                 code_evidence=getattr(self.dispatcher, "verify_code_evidence", None),
                 reply_content=reply.content,
+                # Item 12: a delegated child's parent-named fields.
+                output_fields=getattr(self.dispatcher, "verify_output_fields", None),
             )
         if isinstance(action, NativeToolBatch):
             return self._execute_native(action, state)

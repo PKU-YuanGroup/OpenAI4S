@@ -66,6 +66,7 @@ from openai4s.host.delegation_view import (
     title_of,
     titles_for,
 )
+from openai4s.host.output_fields import delegated_output, output_fields_brief
 from openai4s.observability import carry_context, delegate_step
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.storage.delegation import project_browser_artifact_evidence
@@ -1768,6 +1769,11 @@ class DelegationRunner:
                 )
             agent = Agent(**agent_kwargs)
             agent.dispatcher.set_child_execution_policy(execution_policy)
+            # Item 12: both completion doors send a result short of the
+            # parent's fields back to the child once, before it is final.
+            set_required_output = getattr(agent.dispatcher, "set_required_output", None)
+            if callable(set_required_output):
+                set_required_output(spec.get("output_schema"))
             step_sink = self._tree.child_step_sink
             if step_sink is not None:
                 # D8: relay the child's meaningful semantic steps (bounded,
@@ -1894,6 +1900,9 @@ class DelegationRunner:
         if schema is not None:
             from openai4s.host.completion import validate_output_schema
 
+            # A ``finalize_response`` hands the named fields over in its
+            # ``fields`` object; the parent reads them where it asked for them.
+            out["output"] = delegated_output(out["output"], schema)
             violation = validate_output_schema(out["output"], schema)
             if violation:
                 error = f"output_schema violation: {violation}"
@@ -3291,6 +3300,10 @@ def _background_stopped_field(stopped: list[str]) -> dict[str, Any]:
 
 def _spec_to_task(spec: dict[str, Any]) -> str:
     task = _spec_to_task_text(spec)
+    # Item 12: the fields the parent asked for, and how to hand them back.
+    fields = output_fields_brief(spec.get("output_schema"))
+    if fields:
+        task = task + "\n\n" + fields
     attached = spec.get("_inputs")
     if isinstance(attached, list) and attached:
         # H-77: the attached files, by hash, and the rule for using them.

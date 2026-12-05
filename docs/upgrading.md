@@ -811,6 +811,17 @@ What changes with no route to show it:
   `model_call` record names it in `retried_after` (`header_timeout`),
   and a turn that the second request ends says that the one automatic
   retry got no response either.
+- A sub-agent given `output_schema` is told the fields it must return:
+  its brief lists them, with the type and description `properties`
+  gives each, and says how to return them. `finalize_response` takes an
+  optional `fields` object for them, which the parent reads lifted into
+  the child's `output`, as it reads the keys of a `host.submit_output`
+  dict. A result missing a field is sent back to the child once, saying
+  what is missing and how to return it, where it used to end the child
+  as failed at once; the next result is accepted, or failed as before
+  when it is still short. A child that declares its task `partial`,
+  `blocked` or `failed` is not sent back. The system prompt, the
+  `delegate_task` tool and `help(host.delegate)` describe the parameter.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

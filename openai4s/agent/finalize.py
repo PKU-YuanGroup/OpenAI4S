@@ -429,6 +429,15 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "dressing an incomplete task as done."
             ),
         },
+        "fields": {
+            "type": "object",
+            "additionalProperties": True,
+            "description": (
+                "Only for a delegated task whose brief lists required output "
+                "fields: those fields by name with their values, e.g. "
+                '{"gene": "TP53", "n_rows": 1500}. Leave it out otherwise.'
+            ),
+        },
     },
     "required": ["summary", "completion_bullets"],
     "additionalProperties": False,
@@ -567,6 +576,7 @@ def execute_finalize_action(
     evidence: Mapping[str, Any] | None = None,
     code_evidence: Callable[[Mapping[str, Any]], str | None] | None = None,
     reply_content: str | None = None,
+    output_fields: Callable[[Mapping[str, Any]], str | None] | None = None,
 ) -> ExecutionOutcome:
     """Close the provider call, then optionally accept structured completion.
 
@@ -588,6 +598,11 @@ def execute_finalize_action(
     ``reply_content`` is the text of the reply that carried the call; when it
     also holds a complete code cell, the completion is refused
     (``displaced_cell_refusal``).
+
+    ``output_fields`` is a delegated child's check of the fields its parent
+    asked for (``HostDispatcher.verify_output_fields``): it runs last, so only
+    an otherwise accepted completion can use up its one reminder. Omitted, as
+    for every turn that is not such a child, nothing changes.
     """
 
     call = action.call
@@ -603,6 +618,9 @@ def execute_finalize_action(
     if error is None and code_evidence is not None:
         assert call.arguments is not None
         error = code_evidence(call.arguments)
+    if error is None and output_fields is not None:
+        assert call.arguments is not None
+        error = output_fields(call.arguments)
     if error is None:
         assert call.arguments is not None
         record = _completion_record(call.arguments)

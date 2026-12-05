@@ -15,6 +15,7 @@ from openai4s.host.code_evidence import (
     requires_code_evidence,
     validate_code_evidence,
 )
+from openai4s.host.output_fields import delegated_output, output_fields_reminder
 
 #: Irregular past forms spelled differently from their base verb. Besides being
 #: accepted as they stand, these are the only stems a re-/over-/un-/mis-/out-/
@@ -900,6 +901,36 @@ class CompletionService:
         self._task_mode = task_mode
         self._code_evidence = code_evidence
         self._last_output_file_seal: dict[str, str] | None = None
+        #: Item 12: the delegating parent's ``output_schema`` (a child only),
+        #: and whether a result short of it was already sent back: once in
+        #: all, whichever completion door it came through.
+        self._required_output: Mapping[str, Any] | None = None
+        self._required_output_sent_back = False
+
+    def set_required_output(self, schema: Any) -> None:
+        """Bind the fields a delegating parent asked this child for."""
+        self._required_output = schema if isinstance(schema, Mapping) else None
+
+    def required_output_reminder(
+        self, output: Any, task_status: Any = None
+    ) -> str | None:
+        """Send a result short of the parent's fields back to the child, once.
+
+        Shared by both completion doors, like the code-mode check: ``submit``
+        reads it for ``host.submit_output``, and the dispatcher's
+        ``verify_output_fields`` for ``finalize_response``. The result after
+        the one reminder is accepted as it is; the delegation runner then
+        records it failed if it is still short.
+        """
+        schema = self._required_output
+        if schema is None or self._required_output_sent_back:
+            return None
+        reminder = output_fields_reminder(
+            delegated_output(output, schema), schema, task_status
+        )
+        if reminder is not None:
+            self._required_output_sent_back = True
+        return reminder
 
     def _verify_code_claims_with_seal(
         self, payload: dict
@@ -1003,6 +1034,12 @@ class CompletionService:
                 error = reconcile_submission_claims(spec, evidence)
                 if error:
                     return {"error": error}
+
+        # Last, so a submission refused for another reason does not use up
+        # the one reminder.
+        reminder = self.required_output_reminder(spec.get("output"), task_status)
+        if reminder is not None:
+            return {"error": reminder}
 
         self.last_output = {
             "output": spec.get("output"),
