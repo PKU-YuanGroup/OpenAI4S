@@ -144,10 +144,16 @@ def reconcile_completion_claims(
 
     The check is conservative on purpose: any recorded cell or tool call
     satisfies it, and CJK bullets (no tense morphology) are never flagged.
+
+    ``artifacts`` and ``metrics`` inside the ``fields`` object are claims too:
+    a delegating parent reads that object lifted to the top of the child's
+    output (Item 12), where the same values would have been refused.
     """
 
     if _count(evidence.get("cells")) > 0 or _count(evidence.get("tool_calls")) > 0:
         return None
+    fields = arguments.get("fields")
+    nested: Mapping[str, Any] = fields if isinstance(fields, Mapping) else {}
     claims: list[str] = []
     bullets = arguments.get("completion_bullets")
     if isinstance(bullets, list):
@@ -167,8 +173,12 @@ def reconcile_completion_claims(
             )
     if arguments.get("artifacts"):
         claims.append("'artifacts' names produced files")
+    elif nested.get("artifacts"):
+        claims.append("'fields.artifacts' names produced files")
     if arguments.get("metrics"):
         claims.append("'metrics' reports measured values")
+    elif nested.get("metrics"):
+        claims.append("'fields.metrics' reports measured values")
     if not claims:
         return None
     return (
@@ -429,6 +439,15 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "dressing an incomplete task as done."
             ),
         },
+        "fields": {
+            "type": "object",
+            "additionalProperties": True,
+            "description": (
+                "Only for a delegated task whose brief lists required output "
+                "fields: those fields by name with their values, e.g. "
+                '{"gene": "TP53", "n_rows": 1500}. Leave it out otherwise.'
+            ),
+        },
     },
     "required": ["summary", "completion_bullets"],
     "additionalProperties": False,
@@ -502,25 +521,35 @@ def validate_finalize_arguments(arguments: Any) -> str | None:
     bullet_error = validate_completion_bullets(arguments["completion_bullets"])
     if bullet_error is not None:
         return str(bullet_error)
-    return _main_table_error(arguments.get("main_table"))
+    error = _main_table_error(arguments.get("main_table"))
+    fields = arguments.get("fields")
+    nested = fields.get("main_table") if isinstance(fields, Mapping) else None
+    if error is None and isinstance(nested, Mapping):
+        # Item 12: a parent reads ``fields`` lifted to the top of the child's
+        # output, so a table there answers to the same rule.
+        error = _main_table_error(nested, parent="fields.")
+    return error
 
 
-def _main_table_error(table: Any) -> str | None:
-    """H-18: a main table needs rows to show -- inline, or a file's."""
+def _main_table_error(table: Any, parent: str = "") -> str | None:
+    """H-18: a main table needs rows to show -- inline, or a file's.
+
+    ``parent`` is the path to the object holding the table, for the error.
+    """
 
     if table is None:
         return None
     rows = table.get("rows")
     if rows:
         if not table.get("columns"):
-            return "invalid arguments: $.main_table: `rows` need `columns`"
+            return f"invalid arguments: $.{parent}main_table: `rows` need `columns`"
         shape = main_table_shape_error(table)
-        return f"invalid arguments: $.{shape}" if shape else None
+        return f"invalid arguments: $.{parent}{shape}" if shape else None
     if table.get("path"):
         return None
     return (
-        "invalid arguments: $.main_table: give `columns` + `rows`, or the "
-        "`path` of the CSV/TSV this run wrote"
+        f"invalid arguments: $.{parent}main_table: give `columns` + `rows`, or "
+        "the `path` of the CSV/TSV this run wrote"
     )
 
 
@@ -567,6 +596,7 @@ def execute_finalize_action(
     evidence: Mapping[str, Any] | None = None,
     code_evidence: Callable[[Mapping[str, Any]], str | None] | None = None,
     reply_content: str | None = None,
+    output_fields: Callable[[Mapping[str, Any]], str | None] | None = None,
 ) -> ExecutionOutcome:
     """Close the provider call, then optionally accept structured completion.
 
@@ -588,6 +618,11 @@ def execute_finalize_action(
     ``reply_content`` is the text of the reply that carried the call; when it
     also holds a complete code cell, the completion is refused
     (``displaced_cell_refusal``).
+
+    ``output_fields`` is a delegated child's check of the fields its parent
+    asked for (``HostDispatcher.verify_output_fields``): it runs last, so only
+    an otherwise accepted completion can use up its one reminder. Omitted, as
+    for every turn that is not such a child, nothing changes.
     """
 
     call = action.call
@@ -603,6 +638,9 @@ def execute_finalize_action(
     if error is None and code_evidence is not None:
         assert call.arguments is not None
         error = code_evidence(call.arguments)
+    if error is None and output_fields is not None:
+        assert call.arguments is not None
+        error = output_fields(call.arguments)
     if error is None:
         assert call.arguments is not None
         record = _completion_record(call.arguments)

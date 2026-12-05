@@ -153,6 +153,13 @@ one thing to do (exact commands), `output_format` the fields or files to return 
 and the check that proves them (e.g. a row count), `constraints` what not to do \
 (e.g. "Do not make figures or reports."), and `title` a short name, distinct per \
 child. A fan-out item (dict) may carry its own fields.
+- When your code reads named values from a child's result, also pass \
+`output_schema={"type": "object", "required": ["n_rows", "path"]}` (`properties` \
+may give each field a type and a description). The child is told the fields and \
+returns them in `finalize_response`'s `fields` or in its `host.submit_output` \
+dict; a result missing one is sent back to it once; then read them from \
+`result["output"]`, and check `task_status`: a child that still omits one is \
+`failed`.
 - For ANY task touching external facts, datasets, accession numbers, sequences, or \
 literature, you MUST use science_search when a supported structured database fits, \
 or the native web tools (host.science/web_search/web_fetch from a cell), BEFORE \

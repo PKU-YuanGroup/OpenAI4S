@@ -38,6 +38,9 @@ docs/nextgen-progress.md
 # subtrees carry no bilingual README pairs, so one stray `git add -A` would
 # fail the directory-docs CI gate.
 epibench_eval/
+# The real-model evaluation's runs (harness/live_eval/test_live_eval.py):
+# per-task records, results.json and each run's daemon data.
+/live-eval-runs/
 # Local manuscript drafts and the per-run daemon scratch dir. Neither is
 # a maintained source directory, so both would fail the bilingual
 # per-directory README gate on a stray `git add -A`.

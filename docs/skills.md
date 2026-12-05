@@ -126,7 +126,7 @@ nothing. `OPENAI4S_EXPERIMENTAL_JUDGMENT=0` is the kill switch.
    `python scripts/render_skill_install_sections.py` to stamp the pair's
    Install section; `tests/test_skills_installer_contract.py` fails until you do.
 4. That's it — the loader discovers it on the next run and surfaces its one-line summary to the agent. Bundled skills (`origin: openai4s`) are read-only; skills you author or import are editable from the UI (**Settings → Skills**).
-   A directory whose name starts with a dot is not a Skill: saves and deletes stage their own copies beside a Skill under such names (`.<name>.stage-<id>`, `.<name>.backup-<id>`, `.<name>.delete-<id>`), and one left behind by a daemon that stopped mid-save can be removed by hand.
+   A directory whose name starts with a dot is not a Skill: saves and deletes stage their own copies beside a Skill under such names (`.<name>.stage-<id>`, `.<name>.backup-<id>`, `.<name>.delete-<id>`). When the daemon starts it removes each `.backup-` and `.delete-` copy that is over a day old, in the personal Skill directory and in each project's. A copy whose permissions refuse the removal is left as it was; a removal that something else stops part way (a file with an immutable flag, say) leaves the copy part removed. `openai4s doctor` lists under its `skills` check each copy still there and over a day old; a removal that stopped part way can make the copy new again, so the doctor may list it only a day later. A `.stage-` copy left behind by a daemon that stopped mid-save can be removed by hand.
 
 GPU/model Skills (`requirements: [gpu]`) run their heavy step on a remote GPU through [`host.compute`](compute.md); everything else runs directly in the kernel.
 
@@ -140,7 +140,8 @@ commercial_use: restricted
 commercial_use_note: The model weights are released for non-commercial research only.
 ```
 
-Loading it then always carries a `license_notice`. When Settings → Licensing
+`commercial_use: no` and `commercial_use: non-commercial` say the same.
+Loading such a Skill always carries a `license_notice`. When Settings → Licensing
 records the intended use as commercial, the Skill is not loaded, and none of
 its files is read out through `host.skills.read` or the `read_skill_file`
 tool, until someone confirms there that they hold a licence allowing that
@@ -151,16 +152,41 @@ Settings → Licensing lists the restricted Skills by the name each goes by:
 the bundled ones, the members of a collection, the personal ones, and those
 installed for a project. In team mode a member reads the rows of their own
 projects; an administrator reads every project's, and is the one who
-confirms. A confirmation is recorded for a name, so a name has one row, and
-confirming it holds for every Skill that goes by that name.
+confirms. A confirmation is recorded for the name and the SHA-256 of the
+Skill's `SKILL.md` (`digest`), so a row is one document: the same Skill
+installed in several places is one row, two Skills that share a name but
+whose `SKILL.md` differ are a row each and are confirmed apart, and a Skill
+whose `SKILL.md` changes is refused again until its new row is confirmed.
 
 The declaration is read the way the rest of the frontmatter is read: the key
 in any case, the value quoted or not, with a comment after it, or written as
-a block scalar. `restricted` is the one value that restricts; any other value
-(`no` and `non-commercial` included) declares nothing. The gate covers the
-recipe and the files beside it. It does not stop a kernel from importing the
-Skill's `kernel.py`: that import gate is built when the kernel starts and does
-not read the licence.
+a block scalar. `restricted`, `no` and `non-commercial` restrict, in any case;
+any other value declares nothing. The gate covers the
+recipe and the files beside it, and the imports of a session's kernel: a
+Python kernel a session starts while the Skill is refused cannot import its
+`kernel.py` or any other
+module in its directory, by any spelling (`<dir>.kernel`, `skills.<dir>.kernel`,
+`<collection>.<dir>.kernel`). A kernel reads the licence when it starts, so a
+confirmation, or its withdrawal, reaches a kernel already running at its next
+start: a restart, a respawn after a crash, and a recovery. A recovery replays
+its checkpoint's bootstrap and then judges the licence as it stands when the
+recovery runs, so a confirmation given after the checkpoint holds in the
+recovered kernel; a recovery that would install a refused Skill's frozen
+`kernel.py` fails and says why. The bootstrap a recovery replays imports each
+Skill from the directory it named when the checkpointed kernel started, so
+under a commercial use intent the recovered kernel also refuses a Skill that
+bootstrap imports from another directory than the Skill now installed under
+that name, which is the one whose licence was judged (a project Skill added
+after the checkpoint under a personal Skill's name, say), or that no Skill is
+now installed under, by each spelling that bootstrap imports it under; a
+restart imports the Skill installed now. Under that intent a recovery from a
+checkpoint whose bootstrap names no directory for each Skill, as 0.1.0's did,
+fails. The licence gate is part of the Skill bootstrap a session's kernel
+runs: at its first start, a restart, a respawn and a recovery. A background
+kernel (`host.exec_background`) and a kernel the Jupyter bridge starts run
+no Skill bootstrap, and have no licence gate. A Cell can still read the
+Skill's files from disk where its sandbox allows it; what is refused is the
+import.
 
 ### Network manifest
 

@@ -34,6 +34,8 @@ Matching is suffix-based by default: an allowlist entry ``ncbi.nlm.nih.gov`` als
 authorizes ``eutils.ncbi.nlm.nih.gov`` and ``sra-download.ncbi.nlm.nih.gov``
 (subdomains), but never ``evilncbi.nlm.nih.gov`` (the boundary dot is required).
 Credential-bearing managed integrations opt into exact-host matching instead.
+An approved host covers the names below it the same way, except a name with no
+dot and a shared suffix (:data:`SHARED_SUFFIXES`), each approved for itself.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ import contextlib
 import contextvars
 import fnmatch
 import functools
+import itertools
 import os
 import re
 import threading
@@ -234,6 +237,80 @@ EGRESS_GROUPS: list[dict] = [
 EGRESS_CATEGORY_IDS: tuple[str, ...] = tuple(group["id"] for group in EGRESS_GROUPS)
 #: Settings-store key: the categories switched off on the Network page (JSON list).
 EGRESS_CATEGORIES_SETTING = "egress_categories_disabled"
+
+#: Item 7: names under which unrelated parties each register a site of their
+#: own. An approval of a name -- a grant, or a saved allow rule that names a
+#: host -- covers the names below it (`_approved_by_rule`, `_grant_answers`);
+#: an approval of one of these covers that exact name alone, as an approval of
+#: a name with no dot does. Approved as an ordinary domain, ``github.io``
+#: opened every GitHub Pages site and ``co.uk`` every company in the United
+#: Kingdom, to the session's Host tools and to its kernel.
+#:
+#: Deliberately short: the most common two-level country suffixes and hosting
+#: platforms, a few dozen names, kept here and nowhere else. The full Public
+#: Suffix List has tens of thousands of entries and changes every week; a
+#: suffix it lists and this does not is approved as any other name is. A glob
+#: (``*.github.io``) is not an approval of a name, and matches what it did.
+SHARED_SUFFIXES: frozenset[str] = frozenset(
+    {
+        # Two-level country suffixes.
+        "co.uk",
+        "org.uk",
+        "ac.uk",
+        "gov.uk",
+        "com.au",
+        "net.au",
+        "org.au",
+        "edu.au",
+        "co.jp",
+        "ne.jp",
+        "or.jp",
+        "ac.jp",
+        "co.kr",
+        "ac.kr",
+        "com.cn",
+        "net.cn",
+        "org.cn",
+        "edu.cn",
+        "ac.cn",
+        "com.hk",
+        "com.tw",
+        "com.sg",
+        "co.in",
+        "ac.in",
+        "co.nz",
+        "co.za",
+        "com.br",
+        "com.mx",
+        "com.ar",
+        "com.tr",
+        "co.il",
+        "co.id",
+        # Hosting platforms.
+        "github.io",
+        "gitlab.io",
+        "readthedocs.io",
+        "shinyapps.io",
+        "hf.space",
+        "streamlit.app",
+        "netlify.app",
+        "vercel.app",
+        "pages.dev",
+        "workers.dev",
+        "web.app",
+        "firebaseapp.com",
+        "appspot.com",
+        "herokuapp.com",
+        "onrender.com",
+        "azurewebsites.net",
+        "cloudfront.net",
+        "amazonaws.com",
+        "blogspot.com",
+        "ngrok.io",
+        "ngrok-free.app",
+        "trycloudflare.com",
+    }
+)
 
 
 class EgressBlocked(RuntimeError):
@@ -753,6 +830,17 @@ def _host_matches(host: str, allowed: str) -> bool:
     return host == allowed or host.endswith("." + allowed)
 
 
+def _approval_reaches(approved: str, host: str) -> bool:
+    """Whether an approval of ``approved`` answers ``host``, a name at or below it.
+
+    Item 7: the name itself always, a name below it unless ``approved`` is a
+    shared suffix (:data:`SHARED_SUFFIXES`), which is approved for itself
+    alone.
+    """
+
+    return approved == host or approved not in SHARED_SUFFIXES
+
+
 def _read_disabled(store: Any) -> set[str]:
     """The switched-off category ids stored in ``store`` (unknown ids dropped)."""
 
@@ -1233,6 +1321,76 @@ def deny_readings(pattern: str) -> tuple[str, ...]:
     return tuple(read)
 
 
+def deny_matches_nothing(pattern: str) -> bool:
+    """Whether a deny or an ask for the card with ``pattern`` matches no request.
+
+    Item 14: the gate answers a deny or an ask where the pattern as it is
+    stored, or any of its other readings (:func:`deny_readings`), matches the
+    host asked about (R7-REV-3), so it matches none only where every reading
+    matches none. Each reading is judged as :func:`rule_matches_nothing`
+    judges a pattern written that way, which says "none" only where that is
+    certain. So ``10.0.0.0/8`` and a text of only spaces match none, and
+    ``[::1]*``, which an allow stores as a literal bracket that no host
+    begins with, is a deny of every host that begins with ``1`` or ``:``.
+    """
+
+    return all(
+        _matches_nothing_as_written(read)
+        for read in dict.fromkeys((pattern, *deny_readings(pattern)))
+    )
+
+
+def deny_reads_no_less(kept: str, stored: str) -> bool:
+    """Whether a deny or an ask stored as ``stored`` matches every host ``kept`` does.
+
+    Item 9: migration 52 rewrites a row an earlier release kept as typed
+    into the text the save path stores. The gate reads a deny or an ask as
+    written and in each of its other readings (:func:`deny_readings`), and
+    answers where any of them matches. Every reading ``kept`` has and
+    ``stored`` does not must match no host, judged where that is certain
+    (as :func:`rule_matches_nothing` judges one reading), or the rewritten
+    rule would answer for less. ``[::1]`` kept as typed is a class that
+    denies the hosts ``1`` and ``:``, which ``::1`` does not.
+    """
+
+    before = {kept, *deny_readings(kept)}
+    after = {stored, *deny_readings(stored)}
+    return all(_matches_nothing_as_written(read) for read in before - after)
+
+
+def may_both_match(one: str, other: str) -> bool:
+    """Whether some host may match both patterns, as far as can be told.
+
+    Item 9: False only where the two begin or end with literal text that
+    differs (:func:`_cannot_both_match`); anything else may.
+    """
+
+    return not _cannot_both_match(one, other)
+
+
+def names_no_part_of_a_name(pattern: str) -> bool:
+    """Whether a glob for the card holds no text of a host's name (owner decision 9).
+
+    What the matcher takes literally in it (:func:`_glob_tokens`) is dots
+    alone: ``*``, ``*.*``, ``?*``, ``[a-z]*``. Such a glob matches a host by
+    the shape of its name, whatever the name is: every host, every host with
+    a dot in it, every host that begins with a letter. A host's name, a
+    pattern of only spaces and the empty pattern (the matcher's ``*``) are
+    no glob here.
+
+    Item 9: migration 52 keeps an allow as typed that it would store as such
+    a glob. Kept as a full-width star, as ``* `` or as ``*.*:*`` by an
+    earlier release, the allow matched no host; stored as ``*`` or ``*.*``
+    it would answer every request, or every request for a dotted name,
+    without a card.
+    """
+
+    text = str(pattern or "")
+    if not text.strip() or rule_names_host(text):
+        return False
+    return all(value == "." for kind, value in _glob_tokens(text) if kind == "literal")
+
+
 @functools.lru_cache(maxsize=1024)
 def asked_readings(host: str) -> tuple[str, ...]:
     """The spellings of its name a host is asked about for a deny or an ask (R9-REV-3).
@@ -1295,6 +1453,89 @@ def _label_in_idna_2003(label: str) -> str:
     return label if name.isascii() or "." in spelled else spelled
 
 
+@functools.lru_cache(maxsize=1024)
+def idna_spellings(name: str) -> tuple[str, ...]:
+    """``name``, and its spellings in IDNA 2008 where they differ (owner decision 9).
+
+    A deny or an ask stored as ``strasse.de``, the name IDNA 2003 spells, is
+    asked about a request for ``xn--strae-oqa.de``, the name in IDNA 2008,
+    as well (:func:`asked_readings`). Migration 52's rank guard compared an
+    allow with the ask's name as stored, and with the name each literal
+    ``xn--`` label of the allow stands for; a glob around the 2008 name
+    (``*xn--strae-oqa.de``, ``*strae-oqa.de``, ``xn--strae-*.de``) holds no
+    such label, and matched that name unseen. So the guard compares each
+    allow with each spelling given here as well.
+
+    A label is spelled another way where IDNA 2008 may write one of its
+    ``ss`` as a sharp s: each such spelling is given in full, in its ``xn--``
+    form. One that is an international name already may take a final sigma
+    or a joiner IDNA 2003 drops, which adds no ASCII letter: it is given as
+    the glob of the ``xn--`` labels whose ASCII letters begin as its own do,
+    up to a sharp s. So is a label in ASCII with more than 16 such
+    spellings. A label holding a wildcard (but a lone ``*``, which matches
+    every spelling) may stand for any of them, and is given as ``*``. Each
+    choice of labels is a spelling, up to 64; past that, every label spelled
+    another way is ``*``.
+    """
+
+    labels = name.split(".")
+    other = [_label_in_idna_2008(label) for label in labels]
+    if not any(other):
+        return (name,)
+    choices = [(label, *spelled) for label, spelled in zip(labels, other)]
+    if functools.reduce(lambda count, choice: count * len(choice), choices, 1) > 64:
+        return (
+            name,
+            ".".join(
+                "*" if spelled else label for label, spelled in zip(labels, other)
+            ),
+        )
+    return tuple(
+        dict.fromkeys(".".join(choice) for choice in itertools.product(*choices))
+    )
+
+
+def _label_in_idna_2008(label: str) -> tuple[str, ...]:
+    """The other spellings :func:`idna_spellings` gives a label, or ``()``."""
+
+    if not label.strip("*"):
+        return ()
+    if any(ch in label for ch in "*?["):
+        return ("*",)
+    name = label
+    if label.startswith("xn--"):
+        try:
+            name = label[4:].encode("ascii").decode("punycode")
+        except ValueError:
+            return ()
+    cut = name.find("ss")
+    if name.isascii():
+        if cut < 0:
+            return ()
+        spelled = _with_a_sharp_s(name)
+        if spelled is not None:
+            return tuple("xn--" + text.encode("punycode").decode() for text in spelled)
+    head = name if cut < 0 else name[:cut]
+    return ("xn--" + "".join(ch for ch in head if ch.isascii()) + "*",)
+
+
+def _with_a_sharp_s(name: str) -> list[str] | None:
+    """``name`` with a sharp s for one or more of its ``ss``; None past 16."""
+
+    found: list[str] = []
+
+    def walk(at: int, built: str) -> bool:
+        if at >= len(name):
+            if built != name:
+                found.append(built)
+            return len(found) <= 16
+        if name.startswith("ss", at) and not walk(at + 2, built + "\u00df"):
+            return False
+        return walk(at + 1, built + name[at])
+
+    return found if walk(0, "") else None
+
+
 def _ascii_spelling(text: str) -> str:
     """A rule's pattern as it reads on the screen it was typed on (R6-REV-7).
 
@@ -1307,6 +1548,17 @@ def _ascii_spelling(text: str) -> str:
     """
 
     return text.translate(_FULLWIDTH_ASCII).translate(_UNSEEN)
+
+
+def spelled_in_ascii(text: str) -> str:
+    """``text`` in the spelling :func:`rule_pattern` reads a rule's text in.
+
+    Its ASCII spelling (:func:`_ascii_spelling`, R6-REV-7), with an input
+    method's stops as dots (R5-REV-1). Owner decision 9: migration 52's
+    report finds a rule's host and port in this spelling.
+    """
+
+    return _ascii_spelling(text).translate(_IDEOGRAPHIC_STOPS)
 
 
 def _is_port(text: str) -> bool:
@@ -1572,22 +1824,31 @@ def _cannot_both_match(one: str, other: str) -> bool:
     begins with.
     """
 
-    def ends(pattern: str) -> tuple[str, str]:
-        tokens = _glob_tokens(pattern)
-        head = tail = 0
-        while head < len(tokens) and tokens[head][0] == "literal":
-            head += 1
-        while tail < len(tokens) and tokens[-1 - tail][0] == "literal":
-            tail += 1
-        return (
-            "".join(value for _kind, value in tokens[:head]),
-            "".join(value for _kind, value in tokens[len(tokens) - tail :]),
-        )
-
-    (head_a, tail_a), (head_b, tail_b) = ends(one), ends(other)
+    (head_a, tail_a), (head_b, tail_b) = _literal_ends(one), _literal_ends(other)
     if not (head_a.startswith(head_b) or head_b.startswith(head_a)):
         return True
     return not (tail_a.endswith(tail_b) or tail_b.endswith(tail_a))
+
+
+@functools.lru_cache(maxsize=8192)
+def _literal_ends(pattern: str) -> tuple[str, str]:
+    """The literal text a glob begins with, and the text it ends with.
+
+    For :func:`_cannot_both_match`, which migration 52 asks about each ask
+    and each allow beside it, in each spelling of the ask's name (owner
+    decision 9): kept here, a glob is read once.
+    """
+
+    tokens = _glob_tokens(pattern)
+    head = tail = 0
+    while head < len(tokens) and tokens[head][0] == "literal":
+        head += 1
+    while tail < len(tokens) and tokens[-1 - tail][0] == "literal":
+        tail += 1
+    return (
+        "".join(value for _kind, value in tokens[:head]),
+        "".join(value for _kind, value in tokens[len(tokens) - tail :]),
+    )
 
 
 #: What a request's host holds before its last colon, when it has a colon at
@@ -1675,6 +1936,9 @@ def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
     an exact built-in entry, which never extends to its children. The gate
     must answer ``allow`` *and* a rule must name the host (R2-13,
     :func:`_named_by_rule`): a wildcard rule alone opens nothing here.
+
+    Item 7: a rule naming a shared suffix (:data:`SHARED_SUFFIXES`) answers
+    that name alone. A deny is still asked about it on the way up.
     """
 
     store = settings_store()
@@ -1711,7 +1975,11 @@ def _approved_by_rule(host: str, root: str, project: str | None) -> bool:
             return False
         if decision == "deny":
             return False
-        if decision == "allow" and candidate in named:
+        if (
+            decision == "allow"
+            and candidate in named
+            and _approval_reaches(candidate, host)
+        ):
             return True
     return False
 
@@ -1793,6 +2061,9 @@ def _grant_answers(host: str, root: str, project: str | None) -> bool:
     every name under it, which the same card answered "always" does not, and
     a grant of ``8.8.8`` let the Host tools reach ``1.8.8.8``, which the
     kernel egress proxy refuses.
+
+    Item 7: and a grant of a shared suffix (:data:`SHARED_SUFFIXES`) answers
+    that name alone, as the same card answered "always" does.
     """
 
     grants = _granted_to(root) - exact_builtin_domains()
@@ -1809,7 +2080,7 @@ def _grant_answers(host: str, root: str, project: str | None) -> bool:
     for candidate in candidates:
         if _denied_by_rule(candidate, root, project):
             return False
-        if candidate in grants:
+        if candidate in grants and _approval_reaches(candidate, host):
             return True
     return False
 

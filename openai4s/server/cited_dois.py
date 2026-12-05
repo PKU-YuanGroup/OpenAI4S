@@ -13,6 +13,14 @@ whatever it says. Checked means a recorded ``verify_dois`` step that
 finished, in this session or in a sub-agent of it. A DOI a search returned,
 or one whose page was fetched, was not read for a retraction notice and does
 not count.
+
+Item 15: what the check found counts too. A cited DOI that every check of it
+found is not registered (doi.org has no such DOI: a typo or an invented one)
+is sent back the same way, to be corrected or dropped. One that is
+registered but whose record differs from the reference given is not: the
+answer may correct it or say how it differs, as in the real-model run where
+the model fixed the authors itself and said so. A DOI that could not be
+checked is held to nothing more than before.
 """
 
 from __future__ import annotations
@@ -35,6 +43,9 @@ MAX_NAMED = 10
 MAX_CITED = 200
 #: The recorded step inputs a ``verify_dois`` call leaves its DOIs under.
 INPUT_KEYS = ("dois", "references")
+#: Where a finished ``verify_dois`` step's output lists the DOIs it found not
+#: registered (``host_dispatch``'s step view; absent when there were none).
+NOT_REGISTERED_KEY = "not_registered"
 
 _MAX_FRAMES = 400
 _PAGE = 800
@@ -84,14 +95,19 @@ def cited_dois(completion: Any) -> list[str]:
     return list(found.values())
 
 
-def checked_dois(store: Any, root_frame_id: str) -> set[str]:
-    """The DOIs a finished ``verify_dois`` step of this session was given.
+def check_outcomes(store: Any, root_frame_id: str) -> tuple[set[str], set[str]]:
+    """(checked, not registered): the DOIs a finished ``verify_dois`` step of
+    this session was given, and those every such step found not registered.
 
     Lower case. Steps of delegated children count: a sub-agent that checked
-    the references it handed back checked them.
+    the references it handed back checked them. One check that found a DOI
+    registered, or could not tell, is enough for it not to be called
+    unregistered; a step recorded before steps listed ``not_registered``
+    found none.
     """
 
     checked: set[str] = set()
+    unregistered: dict[str, bool] = {}
     frames = store.list_session_frames(root_frame_id) or [{"frame_id": root_frame_id}]
     for frame in frames[:_MAX_FRAMES]:
         frame_id = str(frame.get("frame_id") or "")
@@ -106,6 +122,17 @@ def checked_dois(store: Any, root_frame_id: str) -> set[str]:
                     or not isinstance(data, Mapping)
                 ):
                     continue
+                output = step.get("output")
+                listed = (
+                    output.get(NOT_REGISTERED_KEY)
+                    if isinstance(output, Mapping)
+                    else None
+                )
+                found_missing = {
+                    doi.lower()
+                    for item in (listed if isinstance(listed, list) else ())
+                    if (doi := normalize_doi(item)) is not None
+                }
                 for key in INPUT_KEYS:
                     items = data.get(key)
                     for item in items if isinstance(items, list) else ():
@@ -113,36 +140,53 @@ def checked_dois(store: Any, root_frame_id: str) -> set[str]:
                             item.get("doi") if isinstance(item, Mapping) else item
                         )
                         if doi is not None:
-                            checked.add(doi.lower())
+                            low = doi.lower()
+                            checked.add(low)
+                            unregistered[low] = (
+                                unregistered.get(low, True) and low in found_missing
+                            )
             if len(page) < _PAGE:
                 break
             start += len(page)
-    return checked
+    return checked, {doi for doi, missing in unregistered.items() if missing}
+
+
+def checked_dois(store: Any, root_frame_id: str) -> set[str]:
+    """The DOIs a finished ``verify_dois`` step of this session was given."""
+
+    return check_outcomes(store, root_frame_id)[0]
+
+
+def _matched(doi: str, checked: set[str]) -> str | None:
+    """The checked DOI a cited one is, or None when it is none of them."""
+
+    low = doi.lower()
+    if low in checked:
+        return low
+    # Read from prose up to a character a DOI may hold: the DOI that was
+    # checked goes on with exactly that character.
+    for full in checked:
+        if len(full) > len(low) and full.startswith(low) and full[len(low)] in _BREAKS:
+            return full
+    # R3-CMP-5: a checked DOI linked through its landing page.
+    for full in checked:
+        if low.startswith(full) and _PAGE_TAIL.fullmatch(low[len(full) :]):
+            return full
+    return None
 
 
 def unchecked(cited: Iterable[str], checked: set[str]) -> list[str]:
     """The cited DOIs no check was given, in the order cited."""
 
-    missing = []
-    for doi in cited:
-        low = doi.lower()
-        if low in checked:
-            continue
-        # Read from prose up to a character a DOI may hold: the DOI that was
-        # checked goes on with exactly that character.
-        if any(
-            len(full) > len(low) and full.startswith(low) and full[len(low)] in _BREAKS
-            for full in checked
-        ):
-            continue
-        # R3-CMP-5: a checked DOI linked through its landing page.
-        if any(
-            low.startswith(full) and _PAGE_TAIL.fullmatch(low[len(full) :])
-            for full in checked
-        ):
-            continue
-        missing.append(doi)
-    return missing
+    return [doi for doi in cited if _matched(doi, checked) is None]
+
+
+def not_registered(
+    cited: Iterable[str], checked: set[str], unregistered: set[str]
+) -> list[str]:
+    """The cited DOIs whose checks found no such DOI, in the order cited."""
+
+    return [doi for doi in cited if _matched(doi, checked) in unregistered]
 
 
 def _ask(missing: list[str]) -> str:
@@ -157,6 +201,19 @@ def _ask(missing: list[str]) -> str:
         "registered, under which title, and whether it was retracted -- and "
         f"correct or drop {'it if it fails' if one else 'any that fail'}; or "
         f"take {'it' if one else 'them'} out of the answer"
+    )
+
+
+def _ask_unregistered(found: list[str]) -> str:
+    named = ", ".join(found[:MAX_NAMED])
+    if len(found) > MAX_NAMED:
+        named += f" and {len(found) - MAX_NAMED} more"
+    one = len(found) == 1
+    return (
+        f"correct or drop the {'one DOI' if one else f'{len(found)} DOIs'} the "
+        f"answer cites that `verify_dois` found {'is' if one else 'are'} not "
+        f"registered ({named}): doi.org has no such DOI, so "
+        f"{'it is' if one else 'each is'} a typo or an invented DOI"
     )
 
 
@@ -182,23 +239,30 @@ class CitedDoiWrapup:
         self.inner = inner
         self.applies = applies
 
-    def _missing(self, payload: Any, metadata: MutableMapping[str, Any]) -> list[str]:
+    def _held(
+        self, payload: Any, metadata: MutableMapping[str, Any]
+    ) -> tuple[list[str], list[str]]:
+        """(cited and never checked, cited and found not registered)."""
+
         if not self.applies or metadata.get(NUDGED_KEY):
-            return []
+            return [], []
         if not isinstance(payload, Mapping):
-            return []
+            return [], []
         if payload.get("task_status") in _NOT_DONE:
-            return []
+            return [], []
         if _output_of(payload).get("task_status") in _NOT_DONE:
-            return []
+            return [], []
         cited = cited_dois(payload)
         if not cited:
-            return []
+            return [], []
         try:
-            checked = checked_dois(self.store, self.root_frame_id)
+            checked, unregistered = check_outcomes(self.store, self.root_frame_id)
         except Exception:  # noqa: BLE001 - an unreadable record holds nothing
-            return []
-        return unchecked(cited, checked)
+            return [], []
+        return (
+            unchecked(cited, checked),
+            not_registered(cited, checked, unregistered),
+        )
 
     def check(self, payload: Any, metadata: MutableMapping[str, Any]) -> str | None:
         """The other steps' reminder (asking for this too), else this one."""
@@ -210,11 +274,14 @@ class CitedDoiWrapup:
             # reminder is not repeated".
             return None
         note = self.inner(payload, metadata) if self.inner is not None else None
-        missing = self._missing(payload, metadata)
-        if not missing:
+        missing, unregistered = self._held(payload, metadata)
+        if not missing and not unregistered:
             return note
         metadata[NUDGED_KEY] = True
-        ask = _ask(missing)
+        asks = [_ask(missing)] if missing else []
+        if unregistered:
+            asks.append(_ask_unregistered(unregistered))
+        ask = "; and ".join(asks)
         if note is not None:
             return note + " Also " + ask + "."
         return _NOTE.format(ask=ask)
@@ -225,8 +292,11 @@ __all__ = [
     "INPUT_KEYS",
     "MAX_CITED",
     "MAX_NAMED",
+    "NOT_REGISTERED_KEY",
     "NUDGED_KEY",
+    "check_outcomes",
     "checked_dois",
     "cited_dois",
+    "not_registered",
     "unchecked",
 ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from collections import deque
@@ -15,6 +16,7 @@ from openai4s.host.code_evidence import (
     requires_code_evidence,
     validate_code_evidence,
 )
+from openai4s.host.output_fields import delegated_output, output_fields_reminder
 
 #: Irregular past forms spelled differently from their base verb. Besides being
 #: accepted as they stand, these are the only stems a re-/over-/un-/mis-/out-/
@@ -900,6 +902,60 @@ class CompletionService:
         self._task_mode = task_mode
         self._code_evidence = code_evidence
         self._last_output_file_seal: dict[str, str] | None = None
+        #: Item 12: the delegating parent's ``output_schema`` (a child only),
+        #: and whether a result short of it was already sent back: once in
+        #: all, whichever completion door it came through.
+        self._required_output: Mapping[str, Any] | None = None
+        self._required_output_sent_back = False
+        #: The completion record that reminder sent back, until a later
+        #: result is accepted (``sent_back_result``).
+        self._sent_back: dict[str, Any] | None = None
+
+    def set_required_output(self, schema: Any) -> None:
+        """Bind the fields a delegating parent asked this child for."""
+        self._required_output = schema if isinstance(schema, Mapping) else None
+
+    def required_output_reminder(
+        self,
+        output: Any,
+        task_status: Any = None,
+        *,
+        record: Mapping[str, Any] | None = None,
+    ) -> str | None:
+        """Send a result short of the parent's fields back to the child, once.
+
+        Shared by both completion doors, like the code-mode check: ``submit``
+        reads it for ``host.submit_output``, and the dispatcher's
+        ``verify_output_fields`` for ``finalize_response``. The result after
+        the one reminder is accepted as it is; the delegation runner then
+        records it failed if it is still short.
+
+        Both doors ask last, so an answer of None accepts the result. The
+        ``record`` a reminder sends back is kept until then: a child can stop
+        before it finishes again (the reminder came on its last turn), and
+        the runner then reports that result.
+        """
+        schema = self._required_output
+        if schema is None:
+            return None
+        reminder = None
+        if not self._required_output_sent_back:
+            reminder = output_fields_reminder(
+                delegated_output(output, schema), schema, task_status
+            )
+        if reminder is None:
+            self._sent_back = None
+            return None
+        self._required_output_sent_back = True
+        self._sent_back = copy.deepcopy(
+            dict(record) if record is not None else {"output": output}
+        )
+        return reminder
+
+    def sent_back_result(self) -> dict[str, Any] | None:
+        """The result the one reminder sent back, while no later one was
+        accepted; None otherwise."""
+        return copy.deepcopy(self._sent_back)
 
     def _verify_code_claims_with_seal(
         self, payload: dict
@@ -1004,7 +1060,7 @@ class CompletionService:
                 if error:
                     return {"error": error}
 
-        self.last_output = {
+        record: dict[str, Any] = {
             "output": spec.get("output"),
             "completion_bullets": bullets,
         }
@@ -1013,14 +1069,24 @@ class CompletionService:
             # no status is declared, so every existing consumer keeps its
             # contract; a declared status rides alongside for the delegation
             # envelope's single-writer derivation.
-            self.last_output["task_status"] = task_status
+            record["task_status"] = task_status
         for key in CODE_EVIDENCE_KEYS:
             # Same additive rule: a code-mode submission carries its verified
             # source/entry-point/architecture/test declarations forward so the
             # completion projection and the reviewer see what was checked,
             # while an analysis submission's envelope is unchanged.
             if spec.get(key) is not None:
-                self.last_output[key] = spec[key]
+                record[key] = spec[key]
+
+        # Last, so a submission refused for another reason does not use up
+        # the one reminder.
+        reminder = self.required_output_reminder(
+            spec.get("output"), task_status, record=record
+        )
+        if reminder is not None:
+            return {"error": reminder}
+
+        self.last_output = record
         self._last_output_file_seal = dict(file_seal)
         return {"status": "ok"}
 

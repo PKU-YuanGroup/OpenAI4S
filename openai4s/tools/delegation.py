@@ -77,7 +77,18 @@ class DelegateTaskTool(Tool):
                 ),
             },
             "context_summary": {"type": "string", "maxLength": 20000},
-            "output_schema": {"type": "object", "additionalProperties": True},
+            "output_schema": {
+                "type": "object",
+                "additionalProperties": True,
+                "description": (
+                    'Fields the result must carry, e.g. {"type": "object", '
+                    '"required": ["n_rows", "path"]} (properties may '
+                    "give each a type and a description). The child is told "
+                    "them, a result missing one is sent back to it once, and "
+                    "the result's output then holds them; a child that still "
+                    "omits one is failed."
+                ),
+            },
             "steps": {"type": "integer", "minimum": 1, "maximum": 1000},
             "max_steps": {"type": "integer", "minimum": 1, "maximum": 1000},
             "max_turns": {"type": "integer", "minimum": 1, "maximum": 1000},

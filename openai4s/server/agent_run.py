@@ -141,14 +141,18 @@ def model_wait_retry_event(
 
     ``attempts`` is how many sends this logical call may make in all, from
     its retry policy. ``reason`` is a fixed word, never the error's text:
-    ``stream_timeout`` (the stream went silent), ``rate_limited`` (HTTP 429),
-    ``busy`` (any other HTTP status) or ``connection`` (no response at all).
+    ``stream_timeout`` (the stream went silent), ``header_timeout`` (the
+    request got no byte of a response before the read timeout; asked again
+    once), ``rate_limited`` (HTTP 429), ``busy`` (any other HTTP status) or
+    ``connection`` (no response at all).
     """
-    from openai4s.llm.models import llm_failure_code
+    from openai4s.llm.models import ResponseHeaderTimeoutError, llm_failure_code
 
     status = getattr(error, "status", None)
     if llm_failure_code(error) == "llm_stream_timeout":
         reason = "stream_timeout"
+    elif isinstance(error, ResponseHeaderTimeoutError):
+        reason = "header_timeout"
     elif status == 429:
         reason = "rate_limited"
     elif status is not None:

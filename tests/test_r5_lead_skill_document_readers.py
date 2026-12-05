@@ -153,6 +153,7 @@ def test_the_licence_reader_answers_and_still_lists_the_readable_skill(tree, rea
     assert _within(lambda: licensing.restricted_skills([root, good])) == [
         {
             "name": "good",
+            "digest": licensing.document_digest(GOOD_DOC),
             "note": "Weights are released for research only.",
             "license": "",
         }

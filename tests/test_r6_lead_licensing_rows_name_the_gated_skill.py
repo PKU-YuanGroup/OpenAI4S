@@ -1,7 +1,7 @@
 """R6-LEAD-2: Settings -> Licensing lists a restricted Skill under the name the gate asks for.
 
-The licence gate refuses a restricted Skill until its name is among the
-confirmed ones, and the name it asks about is the Skill's own: the ``name``
+The licence gate refuses a restricted Skill until a confirmation names it,
+and the name it asks about is the Skill's own: the ``name``
 its frontmatter declares, or its directory's when it declares none.
 ``GET /licensing`` listed each restricted Skill under its directory's name,
 always. For a Skill whose two names differ -- an import whose folder is named
@@ -114,10 +114,10 @@ def test_confirming_the_listed_row_is_what_loads_the_skill(world, directory):
     document, name = USER_SKILLS[directory]
     assert "Settings -> Licensing" in skills.load(name)["error"]
 
-    # What the page does: confirm the row by the name it shows.
+    # What the page does: confirm the row by the name and digest it carries.
     row = _rows(store, config)[name]
     assert row["confirmed"] is False
-    licensing.set_confirmed(store, row["name"], True)
+    licensing.set_confirmed(store, row["name"], row["digest"], True)
 
     assert _rows(store, config)[name]["confirmed"] is True
     loaded = skills.load(name)
@@ -131,14 +131,16 @@ def test_a_restricted_member_of_a_collection_has_a_row_to_confirm(world):
 
     rows = _rows(store, config)
     assert "member-nc" in rows and "member-free" not in rows
-    licensing.set_confirmed(store, rows["member-nc"]["name"], True)
+    member = rows["member-nc"]
+    licensing.set_confirmed(store, member["name"], member["digest"], True)
 
     assert "content" in skills.load("member-nc")
 
 
 def test_a_row_confirmed_is_the_only_one_that_loads(world):
     config, store, skills = world
-    licensing.set_confirmed(store, "weights-nc", True)
+    row = _rows(store, config)["weights-nc"]
+    licensing.set_confirmed(store, row["name"], row["digest"], True)
 
     assert "content" in skills.load("weights-nc")
     for other in ("same-name", "quoted-weights", "member-nc"):

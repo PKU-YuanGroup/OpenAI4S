@@ -45,17 +45,18 @@ export function LicensingBody({
       {data.restricted_skills.length ? (
         <ul class="lic-skills">
           {data.restricted_skills.map((skill) => (
-            <li key={skill.name} data-restricted-skill={skill.name}>
+            <li key={skill.name + ":" + skill.digest} data-restricted-skill={skill.name} data-restricted-digest={skill.digest}>
               <div>
                 <strong>{skill.name}</strong> — {skill.note}
               </div>
+              <div class="usage-note">{licT("lic.document", skill.digest.slice(0, 12))}</div>
               <label class="lic-choice">
                 <input
                   type="checkbox"
                   checked={skill.confirmed}
                   disabled={readOnly}
                   onChange={(e) =>
-                    onChange(() => confirmSkill(skill.name, (e.currentTarget as HTMLInputElement).checked))
+                    onChange(() => confirmSkill(skill.name, skill.digest, (e.currentTarget as HTMLInputElement).checked))
                   }
                 />{" "}
                 {licT("lic.confirm", skill.name)}

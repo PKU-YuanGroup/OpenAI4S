@@ -48,6 +48,7 @@ import {
   exportSessionPackage as exportPackageBytes,
   flash,
   importSessionPackage as importPackageWithDialog,
+  packageT,
 } from "./package";
 import {
   buildSessionMarkdown,
@@ -564,6 +565,13 @@ export function sessionMenu(anchor: Element, fid: string): void {
     // EXP-3: the same read-only view as one self-contained file, no relay.
     { label: sessionCopy("exportWebPage"), icon: "download", onClick: () => exportSessionWebPage(fid, frame) },
     { label: t("sessionPackage.export"), icon: "archive", onClick: () => void exportSessionPackage(fid, frame) },
+    // Item 2: the package above leaves out other projects' memory text.
+    {
+      label: packageT("exportAllMemories"),
+      desc: packageT("exportAllMemoriesDesc"),
+      icon: "archive",
+      onClick: () => void exportSessionPackage(fid, frame, true),
+    },
     {
       label: t("sessionMenu.downloadArtifacts"),
       icon: "files",
@@ -616,8 +624,8 @@ export function sessionMenu(anchor: Element, fid: string): void {
   openMenu(anchor, items);
 }
 
-export function exportSessionPackage(fid: string, frame: SessionLike = {}): Promise<void> {
-  return exportPackageBytes(fid, frame.name || frame.task_summary || "session");
+export function exportSessionPackage(fid: string, frame: SessionLike = {}, allMemories = false): Promise<void> {
+  return exportPackageBytes(fid, frame.name || frame.task_summary || "session", allMemories);
 }
 
 /** One self-contained `.html` of the session, in the UI language (EXP-3). */

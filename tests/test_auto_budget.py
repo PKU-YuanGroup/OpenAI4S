@@ -1688,3 +1688,190 @@ def test_an_adapter_without_a_retry_policy_keeps_the_default_attempt_bound():
         {"input_token_upper_bound": 10, "max_tokens": 5}, max_tokens=5
     )
     assert parts == (10, 5, DEFAULT_MAX_ATTEMPTS)
+
+
+# --------------------------------------------------------------------------
+# Item 11: a send that got no byte of an answer, made again
+# --------------------------------------------------------------------------
+
+
+def _answered_after(abandoned: int, prompt: int = 20, completion: int = 10):
+    """The answering send's measured counters, after ``abandoned`` sends that
+    got no byte back, as ``llm.chat`` hands them on."""
+    from openai4s.llm.usage import with_unanswered_sends
+
+    return with_unanswered_sends(_attested_usage(prompt, completion), abandoned)
+
+
+def _token_phase_runner(store):
+    store.freeze_auto_mode_budget_initial_tokens(
+        "auto-run-1", 1_000_000, extra_token_multiplier=1
+    )
+    runner = object.__new__(gateway_mod.SessionRunner)
+    runner.store = store
+    runner.cfg = Config()
+    state = SimpleNamespace(
+        active_auto_mode_run_id="auto-run-1",
+        active_action_group_id=None,
+        cell_index=1,
+        auto_budget_terminal_reason=None,
+        cancel=threading.Event(),
+    )
+    return runner, state
+
+
+def _rows_by_group(store):
+    return {
+        row["action_group_id"]: row
+        for row in store.list_auto_mode_budget_reservations("auto-run-1")
+    }
+
+
+@pytest.mark.stubbed_backend
+def test_a_call_that_abandoned_a_send_is_charged_its_whole_token_reservation(
+    tmp_path,
+):
+    """The provider may have billed the send it never answered, for an amount
+    nobody will learn. Committing only the answer's tokens charged it nothing,
+    where the failure that send used to end the call with charged the whole
+    reservation; that reservation is priced for every send the retry policy
+    allows. One model call is counted for each send."""
+    store = _store(tmp_path)
+    try:
+        _start(store)
+        runner, state = _token_phase_runner(store)
+        for group, abandoned in (("answered", 0), ("replayed", 1)):
+            usage = _answered_after(abandoned)
+            runner._invoke_model_with_auto_budget(
+                state,
+                [{"role": "user", "content": "hi"}],
+                _llm("agent"),
+                lambda *_a, _usage=usage, **_k: {"usage": _usage},
+                run_id="auto-run-1",
+                action_group_id=group,
+                extra=True,
+            )
+        rows = _rows_by_group(store)
+        # Paired negative: nothing abandoned, the measured tokens are the spend.
+        assert rows["answered:token"]["state"] == "committed"
+        assert rows["answered:token"]["committed_amount"] == 30
+        assert rows["answered"]["committed_amount"] == 1
+        replayed = rows["replayed:token"]
+        assert replayed["state"] == "unknown"
+        assert replayed["committed_amount"] == replayed["reserved_amount"] > 30
+        assert rows["replayed"]["state"] == "committed"
+        assert rows["replayed"]["committed_amount"] == 2
+        meter = AutoBudgetAdmission(store).project_usage("auto-run-1")["budget_usage"][
+            "extra_token_multiplier"
+        ]
+        assert meter["used"] == 30 + replayed["reserved_amount"]
+    finally:
+        store.close()
+
+
+@pytest.mark.stubbed_backend
+def test_a_failed_call_that_abandoned_a_send_is_charged_its_whole_reservation(
+    tmp_path,
+):
+    from openai4s.llm.models import LLMError
+
+    store = _store(tmp_path)
+    try:
+        _start(store)
+        runner, state = _token_phase_runner(store)
+        for group, abandoned in (("measured", 0), ("replayed", 1)):
+
+            def failed(*_args, _abandoned=abandoned, **_kwargs):
+                error = LLMError("failed after billing")
+                error.usage = _answered_after(_abandoned, 80, 1)
+                raise error
+
+            with pytest.raises(LLMError):
+                runner._invoke_model_with_auto_budget(
+                    state,
+                    [{"role": "user", "content": "hi"}],
+                    _llm("agent"),
+                    failed,
+                    run_id="auto-run-1",
+                    action_group_id=group,
+                    extra=True,
+                )
+        rows = _rows_by_group(store)
+        assert rows["measured:token"]["state"] == "committed"
+        assert rows["measured:token"]["committed_amount"] == 81
+        assert rows["measured"]["committed_amount"] == 1
+        replayed = rows["replayed:token"]
+        assert replayed["state"] == "unknown"
+        assert replayed["committed_amount"] == replayed["reserved_amount"] > 81
+        assert rows["replayed"]["committed_amount"] == 2
+    finally:
+        store.close()
+
+
+def _reviewer(store, chat):
+    return ScientificReviewService(
+        store=store,
+        config=Config(
+            auto_mode=AutoModeConfig(result_review_mode="review_only"),
+            roadmap_features=RoadmapFeatureFlags(stage3_scientific_review_shadow=True),
+        ),
+        chat_call=chat,
+    )
+
+
+def _review_token_states(store, chat) -> list[str]:
+    _reviewer(store, chat).evaluate(
+        _snapshot(),
+        result_review_mode="review_only",
+        agent_cfg=_llm("agent"),
+        reviewer_cfg=_llm("reviewer"),
+        chat_call=chat,
+        run_id="auto-run-1",
+    )
+    return [
+        row["state"]
+        for row in store.list_auto_mode_budget_reservations("auto-run-1")
+        if row["consumer"] == "token"
+    ]
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize(("abandoned", "state"), [(0, "committed"), (1, "unknown")])
+def test_a_review_that_abandoned_a_send_is_charged_its_whole_token_reservation(
+    tmp_path, abandoned, state
+):
+    def chat(messages, cfg, **kwargs):
+        reply = _pass_chat(messages, cfg, **kwargs)
+        reply["usage"] = _answered_after(abandoned)
+        return reply
+
+    store = _store(tmp_path)
+    try:
+        _start(store)
+        assert _review_token_states(store, chat) == [state]
+    finally:
+        store.close()
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize(("abandoned", "state"), [(0, "committed"), (1, "unknown")])
+def test_a_failed_review_that_abandoned_a_send_is_charged_its_whole_reservation(
+    tmp_path, abandoned, state
+):
+    """The answer came back measured and unusable, so the round is asked
+    again; the first attempt's tokens settle by the same rule."""
+    calls = {"n": 0}
+
+    def chat(messages, cfg, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"content": "not json", "usage": _answered_after(abandoned)}
+        return _pass_chat(messages, cfg, **kwargs)
+
+    store = _store(tmp_path)
+    try:
+        _start(store, budgets=_budgets(max_review_rounds=2))
+        assert _review_token_states(store, chat) == [state, "committed"]
+        assert calls["n"] == 2
+    finally:
+        store.close()

@@ -117,6 +117,19 @@ class StreamTimeoutError(StreamReadError):
     """The upstream stopped sending bytes for the configured read timeout."""
 
 
+class ResponseHeaderTimeoutError(TransportError):
+    """The request was written and no byte of a response came back in time.
+
+    The provider has the whole request and may already be generating -- and
+    billing -- the reply, so the transport asks again at most once per
+    logical call (``CallState.header_timeout_replayed``). A timeout after the
+    first response byte is not this class. It has no failure code of its own:
+    ``llm_failure_code`` answers ``None`` and ``llm_error_kind``
+    ``llm_network``, as for this failure before it was told apart; what shows
+    the retry reads the class.
+    """
+
+
 # Provider error codes are untrusted strings, not a public protocol.  Only
 # exact values named here may influence a user-facing classification; the raw
 # value remains on ``TransportError.error_code`` for private diagnostics.
@@ -312,6 +325,27 @@ _TLS_NOTE = (
     "proxy, point `SSL_CERT_FILE` at a PEM bundle containing its root and "
     "restart.",
 )
+#: A request that got no byte of a response (``ResponseHeaderTimeoutError``):
+#: still ``llm_network`` to every reader of the kind, but the service was
+#: reached, so the sentence says what did happen, and whether the one
+#: automatic retry already happened.
+_NO_RESPONSE = (
+    (
+        "**请求已发出，但模型服务在读超时内没有任何响应{retried}。** 这通常是提供方"
+        "繁忙或过慢：请稍后重新发送。如果一直这样，请查看提供方的服务状态；回答前要"
+        "长时间思考的模型，可以调大 `OPENAI4S_LLM_TIMEOUT`。",
+        "，自动重发的那一次也没有响应",
+    ),
+    (
+        "**The request was sent, but the model service sent no response within "
+        "the read timeout{retried}.** This is usually the provider being slow "
+        "or overloaded: send the message again in a moment. If it keeps "
+        "happening, check the provider's status, or raise "
+        "`OPENAI4S_LLM_TIMEOUT` for a model that thinks for a long time before "
+        "it answers.",
+        ", and the one automatic retry got no response either",
+    ),
+)
 
 
 def llm_setup_message(exc: BaseException, *, zh: bool) -> str | None:
@@ -321,6 +355,12 @@ def llm_setup_message(exc: BaseException, *, zh: bool) -> str | None:
     if pair is None:
         return None
     text = pair[0 if zh else 1]
+    if isinstance(exc, ResponseHeaderTimeoutError):
+        sentence, retried = _NO_RESPONSE[0 if zh else 1]
+        # The replay already happened when the error ending the call is the
+        # one no longer retryable after a recorded retry, as for M-30.
+        replayed = exc.retryable is False and llm_retry_outcome(exc) == "retried"
+        return sentence.format(retried=retried if replayed else "")
     if llm_error_kind(exc) == "llm_network":
         from openai4s.tls_trust import certificate_failure
 

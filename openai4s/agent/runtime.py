@@ -367,10 +367,19 @@ class _CallProbe:
             prior = state.last_error
             if prior is not None and state.attempts > 1:
                 # Why an earlier attempt was retried: a closed code and the
-                # HTTP status, never the provider's text.
-                from openai4s.llm.models import llm_failure_code
+                # HTTP status, never the provider's text. A request that got
+                # no byte of a response has no failure code, but its retry is
+                # its own kind: once only, and possibly billed twice.
+                from openai4s.llm.models import (
+                    ResponseHeaderTimeoutError,
+                    llm_failure_code,
+                )
 
-                record["retried_after"] = llm_failure_code(prior) or "transport_error"
+                record["retried_after"] = llm_failure_code(prior) or (
+                    "header_timeout"
+                    if isinstance(prior, ResponseHeaderTimeoutError)
+                    else "transport_error"
+                )
                 if isinstance(prior.status, int):
                     record["retried_status"] = prior.status
         if reply is not None:
@@ -1459,6 +1468,8 @@ class LocalActionExecutor:
                 evidence=execution_evidence(state.metadata),
                 code_evidence=getattr(self.dispatcher, "verify_code_evidence", None),
                 reply_content=reply.content,
+                # Item 12: a delegated child's parent-named fields.
+                output_fields=getattr(self.dispatcher, "verify_output_fields", None),
             )
         if isinstance(action, NativeToolBatch):
             return self._execute_native(action, state)

@@ -1056,8 +1056,12 @@ class _Host:
         child for the user.
 
         wait=True (default) blocks for the result(s); wait=False returns child
-        handle(s) immediately for later host.collect. output_schema, when
-        given, forces each child to submit_output matching that schema.
+        handle(s) immediately for later host.collect. output_schema
+        ({"type": "object", "required": [...]}, with optional "properties"
+        giving each field a type and a description) names the fields each
+        child's result must carry: the child's brief lists them, a result
+        missing one is sent back to the child once, and result["output"]
+        then holds them; a child that still omits one is failed.
         require_artifacts names artifact files (exact names or trailing-star
         globs) the child must have produced — missing ones downgrade its
         task_status to at most partial. retries (0-2, clamped; wait=True only)

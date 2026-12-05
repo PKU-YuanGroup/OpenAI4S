@@ -433,9 +433,36 @@ def _require_a_hop_as_written(url: str) -> None:
     the rules read in it and was refused once that was approved, and under
     the allowlist such a URL was answered with the list's refusal for that
     host, which says to ask for it to be approved.
+
+    Item 22: and a third, a host with a ``*`` in it (`_require_one_host`).
     """
     _require_ascii_host(url)  # R9-IDN-3
-    _require_one_reading(url, _dialled_host(url))
+    host = _dialled_host(url)
+    _require_one_reading(url, host)
+    _require_one_host(host)  # item 22
+
+
+def _require_one_host(host: str) -> None:
+    """Refuse a hop whose host, as the client dials it, has a ``*`` in it.
+
+    Item 22: a rule for ``web_fetch`` or ``web_download`` is a glob, and the
+    approval card offers the host of a call (``rule_target``) as the rule to
+    remember. A URL was not refused for a ``*`` in its host:
+    ``http://*.example/x`` was a call for the host ``*.example`` and
+    ``https://*/x`` one for ``*``, and the domain card and the tool's card
+    named that text, so "always allow" saved a rule for every host it
+    matches. A request is sent to one host, and such a name stands for many.
+    So it is refused here, before anything is asked or resolved, written
+    in escapes too (``%2A``: the client reads the host decoded). The
+    message repeats nothing of the URL.
+    """
+    if "*" in host:
+        raise UnsupportedURL(
+            "this URL's host has a '*' in it, and a request is sent to one "
+            "host. Nothing was asked or sent. Name the host itself; a rule "
+            "for several hosts is written by a person in Settings -> "
+            "Permissions"
+        )
 
 
 #: R7-LEAD-5: an authority every client splits the same way: a name or a

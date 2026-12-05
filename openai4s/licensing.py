@@ -8,9 +8,13 @@
       commercial_use: restricted
       commercial_use_note: Model weights are released for non-commercial research only.
 
-  Loading one always carries a ``license_notice``. With the intent set to
-  commercial it is refused until someone confirms on Settings -> Licensing
-  that they hold a licence allowing it (`licensing_confirmed_skills`).
+  (``no`` and ``non-commercial`` restrict as ``restricted`` does.) Loading one
+  always carries a ``license_notice``. With the intent set to commercial it
+  is refused until someone confirms on Settings -> Licensing that they hold a
+  licence allowing it (`licensing_confirmed_skill_documents`): not loaded, no
+  file read out, and not imported by a kernel that starts before the
+  confirmation. A confirmation names the Skill and the digest of its
+  SKILL.md, so a changed document is confirmed again.
   Today no bundled skill declares a restriction; the field is for skills a
   user imports or writes, and for bundled ones as their upstream terms say.
 * **Third-party notices** are read from what ships: the vendored web
@@ -20,7 +24,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -31,8 +37,14 @@ from openai4s.skills_loader.loader import (
 )
 
 INTENT_SETTING = "use_intent"
-CONFIRMED_SETTING = "licensing_confirmed_skills"
+#: ``[{"name", "digest"}]``. The confirmations made before a confirmation
+#: named the document were names alone, under ``licensing_confirmed_skills``;
+#: that row is not read, so each restricted Skill is confirmed again, once.
+CONFIRMED_SETTING = "licensing_confirmed_skill_documents"
 INTENTS = ("non_commercial", "commercial")
+#: The ``commercial_use`` values that restrict commercial use, in lower case.
+RESTRICTED_VALUES = ("restricted", "no", "non-commercial")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 _ROOT = Path(__file__).resolve().parent
 _WEBUI_VENDOR = _ROOT / "server" / "webui" / "vendor"
@@ -54,23 +66,63 @@ def set_use_intent(store: Any, value: Any) -> str:
     return text
 
 
-def confirmed_skills(store: Any) -> list[str]:
+def document_digest(text: str) -> str:
+    """The SHA-256 of a SKILL.md as ``document_text`` reads it.
+
+    What a confirmation names beside the Skill's name, and the loader's
+    ``document_sha256`` of the same document.
+    """
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def confirmed_documents(store: Any) -> set[tuple[str, str]]:
+    """Each ``(name, digest)`` someone confirmed a licence for.
+
+    A confirmation was recorded for a name alone, and held for every Skill
+    that went by it: two different restricted Skills of one name, in two
+    projects, were confirmed together, and Settings -> Licensing showed the
+    note of one of them. It now names the document too.
+    """
     raw = store.get_setting(CONFIRMED_SETTING)
     try:
-        names = json.loads(raw) if raw else []
+        rows = json.loads(raw) if raw else []
     except (TypeError, ValueError):
-        names = []
-    return sorted({n for n in names if isinstance(n, str) and n})
+        rows = []
+    if not isinstance(rows, list):
+        return set()
+    return {
+        (row["name"], row["digest"])
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("name"), str)
+        and row["name"]
+        and isinstance(row.get("digest"), str)
+        and _DIGEST.fullmatch(row["digest"])
+    }
 
 
-def set_confirmed(store: Any, name: Any, confirmed: Any) -> list[str]:
+def set_confirmed(
+    store: Any, name: Any, digest: Any, confirmed: Any
+) -> set[tuple[str, str]]:
     skill = str(name or "").strip()
-    if not skill or len(skill) > 200 or not isinstance(confirmed, bool):
-        raise ValueError("confirm needs a skill name and confirmed true or false")
-    names = set(confirmed_skills(store))
-    (names.add if confirmed else names.discard)(skill)
-    store.set_setting(CONFIRMED_SETTING, json.dumps(sorted(names)))
-    return sorted(names)
+    if (
+        not skill
+        or len(skill) > 200
+        or not isinstance(digest, str)
+        or not _DIGEST.fullmatch(digest)
+        or not isinstance(confirmed, bool)
+    ):
+        raise ValueError(
+            "confirm needs a skill name, the digest of its SKILL.md and "
+            "confirmed true or false"
+        )
+    documents = confirmed_documents(store)
+    (documents.add if confirmed else documents.discard)((skill, digest))
+    store.set_setting(
+        CONFIRMED_SETTING,
+        json.dumps([{"name": n, "digest": d} for n, d in sorted(documents)]),
+    )
+    return documents
 
 
 def _frontmatter(text: str) -> dict[str, str]:
@@ -111,7 +163,7 @@ def skill_restriction(
     if text is None:
         text, _unreadable = document_text(Path(skill_root) / "SKILL.md")
     meta = _frontmatter(text)
-    if meta.get("commercial_use", "").lower() != "restricted":
+    if meta.get("commercial_use", "").lower() not in RESTRICTED_VALUES:
         return None
     return {
         "note": meta.get("commercial_use_note")
@@ -129,11 +181,13 @@ def restricted_skills(skill_roots: Iterable[Path]) -> list[dict[str, str]]:
     differ, the confirmation recorded from the row was never the one the gate
     asked for: Settings read "confirmed" and every load was still refused.
 
-    One row for a name, the first found (R6-LEAD-8): a confirmation is
-    recorded for a name, and holds for every Skill that goes by it. The same
-    Skill installed in two projects is one thing to confirm.
+    One row for a document, the first found: a confirmation is recorded for
+    a name and the digest of a SKILL.md. The same Skill installed in two
+    projects is one thing to confirm; two Skills that go by one name with
+    different documents are two rows, each with its own note, in the order
+    found.
     """
-    rows: dict[str, dict[str, str]] = {}
+    rows: dict[tuple[str, str], dict[str, str]] = {}
     for root in skill_roots:
         text, _unreadable = document_text(Path(root) / "SKILL.md")
         restriction = skill_restriction(root, text)
@@ -141,7 +195,10 @@ def restricted_skills(skill_roots: Iterable[Path]) -> list[dict[str, str]]:
             # The loader's expression, on the loader's reading of the block.
             meta, _body = _parse_frontmatter(text)
             name = str(meta.get("name") or Path(root).name)
-            rows.setdefault(name, {"name": name, **restriction})
+            digest = document_digest(text)
+            rows.setdefault(
+                (name, digest), {"name": name, "digest": digest, **restriction}
+            )
     return sorted(rows.values(), key=lambda row: row["name"])
 
 
@@ -152,9 +209,12 @@ def gate(
 
     None for an unrestricted skill; ``{"license_notice": ...}`` to attach to
     the load; ``{"error": ...}`` when the intent is commercial and nobody
-    confirmed a licence for it. ``text`` is the document being loaded
-    (R5-REV-3, :func:`skill_restriction`).
+    confirmed a licence for this document of it. ``text`` is the document
+    being loaded (R5-REV-3, :func:`skill_restriction`), and the one whose
+    digest the confirmation must name.
     """
+    if text is None:
+        text, _unreadable = document_text(Path(skill_root) / "SKILL.md")
     restriction = skill_restriction(skill_root, text)
     if restriction is None:
         return None
@@ -162,12 +222,16 @@ def gate(
         f"Licence notice for {name}: {restriction['note']} "
         "Settings -> Licensing records the intended use."
     )
-    if use_intent(store) == "commercial" and name not in confirmed_skills(store):
+    if use_intent(store) == "commercial" and (
+        name,
+        document_digest(text),
+    ) not in confirmed_documents(store):
         return {
             "error": notice
             + " The use intent is commercial and no one has confirmed a licence "
-            "that allows this use, so the skill was not loaded. Tell the user; "
-            "they can confirm it in Settings -> Licensing."
+            "that allows this use for the skill's SKILL.md as it is now, so the "
+            "skill was not loaded. Tell the user; they can confirm it in "
+            "Settings -> Licensing."
         }
     return {"license_notice": notice}
 
@@ -182,9 +246,10 @@ def read_refusal(store: Any, name: str, skill_root: Path) -> str | None:
     the refusal applies: a commercial intent with no licence confirmed.
 
     Under that intent a document that cannot be read keeps the Skill's other
-    files in too: what it declares cannot be known.
+    files in too: what it declares cannot be known, and no confirmation can
+    name it.
     """
-    if use_intent(store) != "commercial" or name in confirmed_skills(store):
+    if use_intent(store) != "commercial":
         return None
     text, unreadable = document_text(Path(skill_root) / "SKILL.md")
     if unreadable:
@@ -195,6 +260,47 @@ def read_refusal(store: Any, name: str, skill_root: Path) -> str | None:
         )
     answer = gate(store, name, skill_root, text)
     return answer.get("error") if answer else None
+
+
+def kernel_refusals(
+    store: Any, skills: Iterable[tuple[str, str, Path]]
+) -> dict[str, str]:
+    """Each Skill directory a kernel starting now does not import, and why.
+
+    ``skills`` is ``(name, directory, root)`` for each Skill the kernel's
+    bootstrap knows. :func:`read_refusal` stood on the Host's readers alone:
+    the sidecar import gate was built at kernel start from the capability
+    snapshot and never read the licence, so a Skill whose recipe could not be
+    read under a commercial use intent could still be imported and run. The
+    answer is the reads' answer, taken when the kernel starts; a confirmation
+    given later reaches a kernel at its next start.
+    """
+
+    if use_intent(store) != "commercial":
+        return {}
+    confirmed = confirmed_documents(store)
+    refused: dict[str, str] = {}
+    for name, directory, root in skills:
+        text, unreadable = document_text(Path(root) / "SKILL.md")
+        if unreadable:
+            refused[directory] = (
+                f"skill {name!r} is not available in this kernel: {unreadable}. "
+                "Its licence terms cannot be read and the use intent is "
+                "commercial. Tell the user."
+            )
+        elif (
+            skill_restriction(root, text) is not None
+            and (name, document_digest(text)) not in confirmed
+        ):
+            refused[directory] = (
+                f"skill {name!r} is not available in this kernel: its model or "
+                "data licence restricts commercial use, the use intent is "
+                "commercial, and no licence that allows this use was confirmed "
+                "for its SKILL.md when the kernel started. Tell the user; they "
+                "can confirm it in Settings -> Licensing, and a kernel takes a "
+                "confirmation when it next starts."
+            )
+    return refused
 
 
 # --- third-party notices ------------------------------------------------------
@@ -293,8 +399,11 @@ def third_party(skills_dir: Path | str | None = None) -> list[dict[str, Any]]:
 
 __all__ = [
     "INTENTS",
-    "confirmed_skills",
+    "RESTRICTED_VALUES",
+    "confirmed_documents",
+    "document_digest",
     "gate",
+    "kernel_refusals",
     "restricted_skills",
     "set_confirmed",
     "set_use_intent",

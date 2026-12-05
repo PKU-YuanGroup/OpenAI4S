@@ -149,7 +149,7 @@ def test_the_licence_page_has_one_row_for_the_skill(saved_twice):
     # And confirming that row is what loads it.
     licensing.set_use_intent(store, "commercial")
     assert "Settings -> Licensing" in SkillService(config).load("odd")["error"]
-    licensing.set_confirmed(store, rows[0]["name"], True)
+    licensing.set_confirmed(store, rows[0]["name"], rows[0]["digest"], True)
     assert "NEW body." in SkillService(config).load("odd")["content"]
 
 

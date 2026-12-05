@@ -203,6 +203,7 @@ from openai4s.server.artifacts import (
 from openai4s.server.auto_budget import (
     AutoBudgetAdmission,
     AutoBudgetDenied,
+    abandoned_sends,
     canonical_action_fingerprint,
     execution_action_group,
     token_upper_bound,
@@ -376,7 +377,11 @@ from openai4s.storage.governance import QuotaExceeded, record_session_llm_usage
 from openai4s.storage.memories import ALL_PROJECTS as MEMORY_ALL_PROJECTS
 from openai4s.storage.memories import GLOBAL_SCOPE as MEMORY_GLOBAL_SCOPE
 from openai4s.storage.memories import MemoryLimitError
-from openai4s.storage.permissions import InstallRuleRefused, RuleChangeRefused
+from openai4s.storage.permissions import (
+    InstallRuleRefused,
+    NetworkRuleRefused,
+    RuleChangeRefused,
+)
 from openai4s.storage.snapshots import revert_recovery_setting_key
 from openai4s.store import Store, get_store
 from openai4s.tools import control_tool_specs, get_tool
@@ -5640,8 +5645,14 @@ class SessionRunner:
         self,
         root_frame_id: str,
         project_id: str,
+        *,
+        include_all_memories: bool = False,
     ) -> dict[str, Any]:
-        """Serialize an HTTP package read with all session workspace writers."""
+        """Serialize an HTTP package read with all session workspace writers.
+
+        ``include_all_memories``: keep the text of memories from outside the
+        session's project (``?memories=all``), which is left out by default.
+        """
 
         frame = self.store.get_frame(root_frame_id) or {}
         if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
@@ -5670,7 +5681,9 @@ class SessionRunner:
             reason="session package export",
         ):
             return self.session_domain.session_export(
-                root_frame_id, runtime_facts=runtime_facts
+                root_frame_id,
+                runtime_facts=runtime_facts,
+                include_all_memories=include_all_memories,
             )
 
     def _prepare_revert_unlock(
@@ -6105,6 +6118,13 @@ class SessionRunner:
             dispatcher.background_kernel_factory = factory
             self._persist_env(st.root_frame_id, name)
 
+        def licence_code() -> str:
+            # Not `_maybe_call`: an error it swallowed left the recovered
+            # kernel with the licence its checkpoint's hooks hold. Raised, it
+            # fails the recovery ("Skill licence gate failed").
+            gate = getattr(self._skills_for(st), "licence_gate_code", "")
+            return str((gate() if callable(gate) else gate) or "")
+
         return SessionRecoveryRuntime(
             RecoveryRuntimePorts(
                 root_frame_id=st.root_frame_id,
@@ -6119,6 +6139,7 @@ class SessionRunner:
                 bootstrap_code=lambda: _maybe_call(
                     getattr(self._skills_for(st), "bootstrap_code", "")
                 ),
+                licence_code=licence_code,
                 python_published=python_published,
                 r_published=lambda key: setattr(st, "r_env_name", key),
                 bind_candidate=lambda candidate, interrupt: (
@@ -7322,14 +7343,20 @@ class SessionRunner:
         except Exception as error:
             started = not getattr(error, "llm_not_started", False)
             known = verifiable_token_usage(getattr(error, "usage", None))
+            # Item 11: a send abandoned unanswered is a call of unknown spend
+            # (``abandoned_sends``).
+            abandoned = abandoned_sends(getattr(error, "usage", None))
             try:
                 self._settle_auto_budget(
-                    admission, started=started, unknown=started and known is None
+                    admission,
+                    started=started,
+                    unknown=started and known is None,
+                    committed_amount=1 + abandoned,
                 )
                 self._settle_auto_budget(
                     token_admission,
                     started=started,
-                    unknown=started and known is None,
+                    unknown=started and (known is None or abandoned > 0),
                     committed_amount=known,
                 )
             except AutoBudgetDenied as denied:
@@ -7339,10 +7366,13 @@ class SessionRunner:
                 raise
             raise
         usage_total = None
+        abandoned = 0
         if admission is not None:
-            usage_total = verifiable_token_usage(
-                result.get("usage") if isinstance(result, Mapping) else None
-            )
+            usage = result.get("usage") if isinstance(result, Mapping) else None
+            usage_total = verifiable_token_usage(usage)
+            # Item 11: a send abandoned unanswered before the one that answered
+            # may have been billed too, for an amount nobody will learn.
+            abandoned = abandoned_sends(usage)
             if usage_total is None:
                 self._settle_auto_budget(admission, started=True, unknown=True)
                 self._settle_auto_budget(token_admission, started=True, unknown=True)
@@ -7362,11 +7392,14 @@ class SessionRunner:
                 self._note_auto_budget_trip(st, denied, run_id=run_id, cancel=False)
                 raise denied
         try:
-            self._settle_auto_budget(admission, started=True)
+            self._settle_auto_budget(
+                admission, started=True, committed_amount=1 + abandoned
+            )
             if token_admission is not None and usage_total is not None:
                 self._settle_auto_budget(
                     token_admission,
                     started=True,
+                    unknown=abandoned > 0,
                     committed_amount=usage_total,
                 )
         except AutoBudgetDenied as denied:
@@ -20811,6 +20844,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # R9-LOOK-2: nothing was written; the message says what
                     # stands in the way, and the page shows it.
                     raise GatewayError(409, str(exc), RuleChangeRefused.code) from exc
+                except NetworkRuleRefused as exc:
+                    # Item 14: a network rule that would match no request is
+                    # not saved; the message names the forms that are.
+                    raise GatewayError(400, str(exc), NetworkRuleRefused.code) from exc
                 self._json({"ok": True, "rule_id": rid})
                 return
             if sub == "/permissions/reset" and method == "POST":
@@ -21773,11 +21810,19 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             m = re.fullmatch(r"/frames/([^/]+)/session/export", sub)
             if m and method == "GET":
                 fid = m.group(1)
+                # Item 2: the text of memories from outside the session's
+                # project stays out of the package unless asked for.
+                memories = str((q.get("memories") or ["project"])[0]).lower()
+                if memories not in {"project", "all"}:
+                    raise GatewayError(
+                        400, "memories must be project or all", "invalid_memories"
+                    )
                 frame = store.get_frame(fid) or {}
                 try:
                     exported = runner.export_session_package(
                         fid,
                         str(frame.get("project_id") or "default"),
+                        include_all_memories=memories == "all",
                     )
                 except SessionPackageError as error:
                     # The package boundary refusing, on purpose, to publish
@@ -24702,6 +24747,15 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
             )
         else:
             traceback.print_exc()
+    # Copies of a Skill's directory that a save or a delete left behind over a
+    # day ago. One that cannot be removed stays, and `openai4s doctor` (and so
+    # `openai4s diagnostics`) lists it.
+    try:
+        from openai4s.skills_loader.versions import remove_leftover_copies
+
+        remove_leftover_copies(cfg)
+    except Exception:  # noqa: BLE001 - never block startup on this
+        traceback.print_exc()
     hub = WSHub()
     runner = SessionRunner(cfg, hub)
     # Seed the security-first permission defaults once (idempotent).

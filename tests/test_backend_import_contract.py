@@ -202,6 +202,21 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "closed_by_deny",
             # R4-LEAD-2: the Network page leaves out a rule no request can match.
             "rule_matches_nothing",
+            # Item 14: and the Store refuses to save one, a deny as the gate
+            # reads a deny.
+            "deny_matches_nothing",
+            # Item 9: migration 52 rewrites a kept deny or ask only where it
+            # matches no less, and an ask only where no allow may outrank it.
+            "deny_reads_no_less",
+            "may_both_match",
+            # Owner decision 9: and keeps an allow it would store as a glob
+            # with no text of a name in it, and compares an allow with the
+            # names an ask is asked about in IDNA 2008.
+            "names_no_part_of_a_name",
+            "idna_spellings",
+            # Owner decision 9, after a fourth review: and its report reads a
+            # rule's text in the spelling the save path reads it in.
+            "spelled_in_ascii",
             # R7-REV-1: a fetch is sent only to the host the rules read in its URL.
             "reads_as",
             # R7-LEAD-6: a host written as numbers is asked about by nobody.

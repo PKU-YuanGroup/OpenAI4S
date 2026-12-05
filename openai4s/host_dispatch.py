@@ -1307,19 +1307,27 @@ def _step_end_view(
         parts = [_count_part(n, "result")]
         if src:
             parts.append({"key": "text", "text": str(src)})
-        return (
-            # R2-6: the note first. A reader of a bounded copy of this (the
-            # Reviewer) keeps it; after the rows it was the part cut off.
-            # R1-REV-10: and whether this was only a page of the hits.
-            {
-                "note": note,
-                "source": src,
-                **({"more_results": True} if r.get("next_cursor") else {}),
-                "results": items,
-            },
-            _plural(n, "result") + (f" · {src}" if src else ""),
-            parts,
-        )
+        # R2-6: the note first. A reader of a bounded copy of this (the
+        # Reviewer) keeps it; after the rows it was the part cut off.
+        # R1-REV-10: and whether this was only a page of the hits.
+        searched: dict[str, Any] = {
+            "note": note,
+            "source": src,
+            **({"more_results": True} if r.get("next_cursor") else {}),
+            "results": items,
+        }
+        if method == "verify_dois" and isinstance(raw, list):
+            # Item 15: every DOI the check found no such DOI for, the card's
+            # rows or not, which the wrap-up step holds an answer to
+            # (server/cited_dois.py).
+            unregistered = [
+                str(row.get("doi"))
+                for row in raw
+                if isinstance(row, dict) and row.get("registered") is False
+            ]
+            if unregistered:
+                searched["not_registered"] = unregistered
+        return (searched, _plural(n, "result") + (f" · {src}" if src else ""), parts)
     if method == "web_download":
         # A download returns no text: counted as characters it read
         # "0 chars" for a file of any size. The result's path is the resolved
@@ -2509,6 +2517,39 @@ class HostDispatcher:
         """
         return self._completion_service.verify_code_claims(dict(payload))
 
+    def set_required_output(self, schema: Any) -> None:
+        """Item 12: bind the fields a delegating parent asked this child for."""
+        self._completion_service.set_required_output(schema)
+
+    def verify_output_fields(self, payload: Mapping[str, Any]) -> str | None:
+        """Item 12: a ``finalize_response`` against the parent's fields.
+
+        The output the parent would read is the payload without its bullets,
+        as the Engine records it; ``host.submit_output`` reaches the same
+        check inside ``CompletionService.submit``, so the one reminder is
+        shared by both doors.
+        """
+        output = {
+            key: value
+            for key, value in dict(payload).items()
+            if key != "completion_bullets"
+        }
+        # The completion record the Engine would keep, in case the child stops
+        # before it finalizes again.
+        record = {
+            "output": output,
+            "completion_bullets": list(payload.get("completion_bullets") or []),
+        }
+        return self._completion_service.required_output_reminder(
+            output, payload.get("task_status"), record=record
+        )
+
+    def sent_back_result(self) -> dict[str, Any] | None:
+        """Item 12: the result the one output-fields reminder sent back, while
+        no later one was accepted. The delegation runner reports it when the
+        child stopped before it finished again."""
+        return self._completion_service.sent_back_result()
+
     def revalidate_pending_completion(self) -> str | None:
         """Recheck a mid-cell completion against post-capture file bytes."""
 
@@ -2750,6 +2791,38 @@ class HostDispatcher:
 
         return credentials_inventory.headers_for_fetch(self.store, url)
 
+    def _every_hop_is_checked_here(self) -> bool:
+        """Item 23: whether a page is fetched by the daemon, never by Ollama.
+
+        The Ollama web tools follow a redirect on their own side, where
+        neither the network rules nor the tool's deny is asked about the
+        hop (R9-RULE-2 asks them for a fetch the daemon makes). So where
+        the egress mode is ``ask`` or ``allowlist``, or a deny rule for
+        ``web_fetch`` or for ``request_network_access`` stands in this
+        call's scopes (owner decision 23), the daemon fetches the page
+        itself and every hop is checked as one of its own fetches is. Under
+        the mode ``off`` nothing asks a deny for ``request_network_access``
+        about the page or a hop of it (only the deny for ``web_fetch`` is
+        asked of each hop), so there that deny changes only who fetches the
+        page. A rule that cannot be read is no proof that none denies.
+        """
+        from openai4s import egress
+
+        if egress.egress_mode() in ("ask", "allowlist"):
+            return True
+        try:
+            scope = self.store.resolve_frame_scope(self.frame_id)
+            return any(
+                self.store.permission_denies_any(
+                    tool=tool,
+                    root_frame_id=scope.get("root_frame_id"),
+                    project_id=scope.get("project_id") or "default",
+                )
+                for tool in ("web_fetch", "request_network_access")
+            )
+        except Exception:  # noqa: BLE001 - unread rules: check every hop
+            return True
+
     def _fetch_web(self, url: str, **options: Any) -> dict[str, Any]:
         from openai4s import credentials_inventory, webtools
 
@@ -2764,6 +2837,7 @@ class HostDispatcher:
             and options.get("fmt", "markdown") in ("markdown", "text")
             and str(options.get("method", "GET")).upper() == "GET"
             and not options.get("user_agent")
+            and not self._every_hop_is_checked_here()
         ):
             return self._ollama_web_service.fetch(
                 url,
@@ -3901,6 +3975,13 @@ class HostDispatcher:
         unsent = egress.unsent_for_call(method, args)
         if unsent is not None:
             return unsent
+        if method == "request_network_access":
+            # Item 18: a wildcard or an empty name is no host to ask about.
+            from openai4s.tools.network_access import requested_host_refusal
+
+            refusal = requested_host_refusal(spec)
+            if refusal is not None:
+                return refusal
         try:
             if method == "authorize_bash":
                 return self._bash_authorization.policy_refusal(spec)

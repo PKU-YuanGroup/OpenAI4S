@@ -668,6 +668,18 @@ def _bwrap_read_masks(deny_read: Sequence[tuple[str, str]]) -> list[str]:
         targets = [path]
         if kind == "prefix":
             targets = [path, path + "-wal", path + "-shm", path + "-journal"]
+            # Seatbelt's `prefix` denies every name that starts with it, and so
+            # must this: the copies an upgrade leaves beside the database
+            # (`openai4s.db.pre-upgrade.bak`, `openai4s.db.v45.bak`) hold all
+            # of it. A mask covers only a name that exists, so list them.
+            parent, stem = os.path.split(path)
+            try:
+                siblings = sorted(os.listdir(parent))
+            except OSError:
+                siblings = []
+            targets += [
+                os.path.join(parent, name) for name in siblings if name.startswith(stem)
+            ]
         for target in targets:
             if target in seen:
                 continue

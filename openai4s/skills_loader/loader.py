@@ -1349,6 +1349,160 @@ def _bootstrap_runtime_code(
     )
 
 
+#: Why a recovered kernel does not import a Skill its replayed import gate
+#: takes from another directory than the Skill judged, or that no Skill was
+#: judged for, and why the recovery fails when that gate names no directory for
+#: each Skill (``_licence_gate_runtime_code``). ``{directory}`` is the Skill's
+#: directory, quoted.
+_LICENCE_SERVED_ELSEWHERE = (
+    "skill {directory} is not available in this kernel: the kernel was "
+    "recovered from a checkpoint that imports it from another directory than "
+    "the Skill installed under that name now, which is the one whose licence "
+    "was judged, and the use intent is commercial. Tell the user; a restart of "
+    "the kernel imports the Skill installed now."
+)
+_LICENCE_SERVED_UNJUDGED = (
+    "skill {directory} is not available in this kernel: the kernel was "
+    "recovered from a checkpoint that imports it, no Skill is installed under "
+    "that name now whose licence could be judged, and the use intent is "
+    "commercial. Tell the user; a restart of the kernel imports the Skills "
+    "installed now."
+)
+_LICENCE_SERVED_UNKNOWN = (
+    "the Skill import gate this kernel was recovered with does not say which "
+    "directory it imports each Skill from, so the licences of the Skills it "
+    "imports cannot be judged, and the use intent is commercial. Restart the "
+    "kernel instead of recovering it."
+)
+#: Why a kernel does not import a Skill when the licence gate of its start
+#: could not be computed (``SkillLoader.bootstrap_code``): the settings could
+#: not be read, say. ``{name}`` is the Skill's name, quoted; ``{error}`` is
+#: what stopped it.
+_LICENCE_GATE_FAILED = (
+    "skill {name} is not available in this kernel: the Skill licence gate "
+    "failed when the kernel started ({error}), so no Skill's modules are "
+    "imported. Tell the user; a restart of the kernel judges the licences again."
+)
+
+
+def _licence_gate_runtime_code(
+    refused: dict[str, str],
+    prefixes: frozenset[str],
+    judged_roots: dict[str, str] | None = None,
+) -> str:
+    """Generate the in-kernel licence gate for one kernel start.
+
+    ``refused`` maps a Skill directory to why a kernel starting now does not
+    import it (``licensing.kernel_refusals``); ``prefixes`` are the catalog
+    namespace and the collection roots, the spellings under which a Skill's
+    directory is the second part of a module name. It is a finder of its own,
+    in front of the capability gate, and not a part of that gate's snapshot:
+    recovery replays a checkpoint's stored hooks and then runs this one again,
+    so a licence confirmed or withdrawn since the checkpoint is the one the
+    recovered kernel imports by. Each run first removes the gate an earlier
+    one installed. ``_o4s_licence_refused_skills`` is what a frozen sidecar's
+    recovery checks (``kernel.recovery.frozen_sidecar_bootstrap_code``).
+
+    ``judged_roots`` is given when a recovery judges under a commercial use
+    intent: the root of each Skill judged, by its directory. The capability
+    gate a recovery replays imports each Skill from the root it named when
+    the checkpointed kernel started (``_o4s_skill_paths``), and the Skill
+    judged now under that directory can be another one: when a project Skill
+    was added since under a personal Skill's name, the project Skill is
+    judged and the replayed gate imports the personal Skill's files. So a
+    Skill the replayed gate imports from any other root than the judged one,
+    or that no Skill was judged for, is refused as well, with a reason saying
+    so, and under each spelling the replayed gate imports it by. A replayed
+    gate that names no root for each Skill cannot be judged (0.1.0's put the
+    Skills' parent directories on ``sys.path``), and the code raises.
+    """
+
+    binding = ""
+    if judged_roots is not None:
+        binding = (
+            f"_o4s_licence_judged_roots = {dict(sorted(judged_roots.items()))!r}\n"
+            "_o4s_licence_served = globals().get('_o4s_skill_paths')\n"
+            "if not isinstance(_o4s_licence_served, dict):\n"
+            "    if any(\n"
+            "        getattr(_o4s_finder, '_openai4s_skill_gate', False)\n"
+            "        for _o4s_finder in _o4s_licence_sys.meta_path\n"
+            "    ):\n"
+            f"        raise RuntimeError({_LICENCE_SERVED_UNKNOWN!r})\n"
+            "    _o4s_licence_served = {}\n"
+            "for _o4s_licence_directory, _o4s_licence_root in list(\n"
+            "    _o4s_licence_served.items()\n"
+            "):\n"
+            "    _o4s_licence_judged = _o4s_licence_judged_roots.get(\n"
+            "        _o4s_licence_directory\n"
+            "    )\n"
+            "    if _o4s_licence_judged is None:\n"
+            f"        _o4s_licence_reason = {_LICENCE_SERVED_UNJUDGED!r}\n"
+            "    elif _o4s_licence_judged != _o4s_licence_root:\n"
+            f"        _o4s_licence_reason = {_LICENCE_SERVED_ELSEWHERE!r}\n"
+            "    else:\n"
+            "        continue\n"
+            "    _o4s_licence_refused_skills[_o4s_licence_directory] = (\n"
+            "        _o4s_licence_reason.format(\n"
+            "            directory=repr(_o4s_licence_directory)\n"
+            "        )\n"
+            "    )\n"
+            "_o4s_licence_served_prefixes = globals().get(\n"
+            "    '_o4s_collection_prefixes'\n"
+            ")\n"
+            "if isinstance(_o4s_licence_served_prefixes, (set, frozenset)):\n"
+            "    _o4s_licence_prefixes.update(\n"
+            "        _o4s_prefix\n"
+            "        for _o4s_prefix in _o4s_licence_served_prefixes\n"
+            "        if isinstance(_o4s_prefix, str)\n"
+            "    )\n"
+            "_o4s_licence_served_catalog = globals().get('_o4s_catalog_namespace')\n"
+            "if isinstance(_o4s_licence_served_catalog, str):\n"
+            "    _o4s_licence_prefixes.add(_o4s_licence_served_catalog)\n"
+        )
+    return (
+        "import importlib.abc as _o4s_licence_abc\n"
+        "import sys as _o4s_licence_sys\n"
+        "import types as _o4s_licence_types\n"
+        f"_o4s_licence_refused_skills = {dict(sorted(refused.items()))!r}\n"
+        f"_o4s_licence_prefixes = set({sorted(prefixes)!r})\n"
+        + binding
+        + "_o4s_licence_sys.meta_path[:] = [\n"
+        "    _o4s_finder for _o4s_finder in _o4s_licence_sys.meta_path\n"
+        "    if not getattr(_o4s_finder, '_openai4s_licence_gate', False)\n"
+        "]\n"
+        "class _OpenAI4SLicenceGate(_o4s_licence_abc.MetaPathFinder):\n"
+        "    _openai4s_licence_gate = True\n"
+        "    __slots__ = ('_refused', '_prefixes', '_sealed')\n"
+        "    def __init__(self, refused, prefixes):\n"
+        "        self._refused = _o4s_licence_types.MappingProxyType(dict(refused))\n"
+        "        self._prefixes = frozenset(prefixes)\n"
+        "        self._sealed = True\n"
+        "    def __setattr__(\n"
+        "        self, name, value, _getattr=getattr,\n"
+        "        _setattr=object.__setattr__, _AttributeError=AttributeError,\n"
+        "    ):\n"
+        "        if _getattr(self, '_sealed', False):\n"
+        "            raise _AttributeError('Skill licence snapshot is sealed')\n"
+        "        _setattr(self, name, value)\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        head, _o4s_dot, rest = fullname.partition('.')\n"
+        "        top = head\n"
+        "        if rest and head in self._prefixes:\n"
+        "            top = rest.partition('.')[0]\n"
+        "        reason = self._refused.get(top)\n"
+        "        if reason is not None:\n"
+        "            raise ModuleNotFoundError(reason, name=fullname)\n"
+        "        return None\n"
+        "if _o4s_licence_refused_skills:\n"
+        "    _o4s_licence_sys.meta_path.insert(\n"
+        "        0,\n"
+        "        _OpenAI4SLicenceGate(\n"
+        "            _o4s_licence_refused_skills, _o4s_licence_prefixes\n"
+        "        ),\n"
+        "    )\n"
+    )
+
+
 @dataclass(frozen=True, eq=False)
 class _SearchIndex:
     """Corpus statistics for exactly one discovered Skill map.
@@ -1891,6 +2045,11 @@ class SkillLoader:
         in the generator. `None` means unrestricted and yields the previous
         bytes exactly -- `bootstrap_manifest_id` is a durable recovery key, so
         the manifest itself must not move.
+
+        The licence gate (`licence_gate_code`) follows the capability gate,
+        judged over the same Skills. When it cannot be computed (the settings
+        cannot be read, say), it refuses every one of those Skills and says
+        why, and the capability gate stays.
         """
 
         manifest = self.bootstrap_manifest()
@@ -1928,17 +2087,81 @@ class SkillLoader:
             for skill in skills.values()
             if skill.root.parent == self.skills_dir
         )
-        return _bootstrap_runtime_code(
-            manifest,
-            denied,
-            collection_prefixes,
-            skill_paths,
-            collection_paths,
-            collection_members,
-            self.skills_dir.name,
-            catalog_path,
-            direct_skill_dirs,
+        prefixes = collection_prefixes | {self.skills_dir.name}
+        try:
+            licence = self._licence_gate_code(skills, prefixes)
+        except Exception as error:  # noqa: BLE001 - fails closed, below
+            # A session's start answered "" for the whole bootstrap when this
+            # raised (`_maybe_call`): a kernel with no import gate at all.
+            why = f"{type(error).__name__}: {error}"
+            licence = _licence_gate_runtime_code(
+                {
+                    directory: _LICENCE_GATE_FAILED.format(
+                        name=repr(skill.name), error=why
+                    )
+                    for directory, skill in skills.items()
+                },
+                prefixes,
+            )
+        return (
+            _bootstrap_runtime_code(
+                manifest,
+                denied,
+                collection_prefixes,
+                skill_paths,
+                collection_paths,
+                collection_members,
+                self.skills_dir.name,
+                catalog_path,
+                direct_skill_dirs,
+            )
+            + licence
         )
+
+    def licence_gate_code(self) -> str:
+        """The licence gate for a kernel starting now, over the Skills on disk.
+
+        Recovery runs it after a checkpoint's stored bootstrap hooks, whose own
+        copy of it is from when that kernel started. The capability gate those
+        hooks replay imports each Skill from the root it named then, so under a
+        commercial use intent this gate is bound to the root of each Skill it
+        judged and refuses a Skill imported from any other
+        (``_licence_gate_runtime_code``).
+        """
+
+        prefixes = {self.skills_dir.name} | {
+            root.name for root, collection in self.bundled_roots() if collection
+        }
+        return self._licence_gate_code(
+            self.discover(), frozenset(prefixes), bind_roots=True
+        )
+
+    def _licence_gate_code(
+        self,
+        skills: dict[str, Skill],
+        prefixes: frozenset[str],
+        *,
+        bind_roots: bool = False,
+    ) -> str:
+        from openai4s import licensing
+        from openai4s.store import get_store
+
+        store = get_store(self.cfg.db_path)
+        refused = licensing.kernel_refusals(
+            store,
+            (
+                (skill.name, directory, skill.root)
+                for directory, skill in skills.items()
+            ),
+        )
+        # Under any other intent the licence refuses nothing, whichever Skill
+        # a directory holds.
+        judged_roots = (
+            {directory: str(skill.root) for directory, skill in skills.items()}
+            if bind_roots and licensing.use_intent(store) == "commercial"
+            else None
+        )
+        return _licence_gate_runtime_code(refused, prefixes, judged_roots)
 
     def record_sidecar_loaded(
         self,

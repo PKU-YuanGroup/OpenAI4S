@@ -34,7 +34,7 @@ from __future__ import annotations
 import pytest
 
 from openai4s import egress
-from openai4s.storage.permissions import perm_match
+from openai4s.storage.permissions import NetworkRuleRefused, perm_match
 from tests import test_r1_net_approval_scope as _scope
 from tests import test_r1_net_grant_lifecycle as _lifecycle
 
@@ -264,7 +264,10 @@ def test_a_rule_for_the_tool_by_name_is_read_as_before(daemon):
     config, store, _handler = daemon
     a, _b, _frame_a, _frame_b = _sessions(config, store)
     _rule(store, TOOL, "Listed.Example", "allow")
-    _rule(store, TOOL, "[::1]*", "allow")
+    # Item 14: stored as ``[[]::1]*``, which no host begins with, it is not
+    # saved at all.
+    with pytest.raises(NetworkRuleRefused):
+        _rule(store, TOOL, "[::1]*", "allow")
 
     assert a(TOOL, [{"domain": HOST}]).get("ok") is True
     assert a(TOOL, [{"domain": "1evil.example"}]).get("ok") is not True

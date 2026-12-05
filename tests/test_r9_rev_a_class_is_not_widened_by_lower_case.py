@@ -373,6 +373,15 @@ def test_an_allow_typed_with_a_class_opens_what_it_names(
     daemon, typed, stored, opened, closed
 ):
     _config, store, _handler = daemon
+    if typed == "[" + DOTTED_I + "]x.example":
+        # Item 14: a class of one letter is that letter, and a host is never
+        # written with this capital, so the allow matches no request and is
+        # not saved.
+        with pytest.raises(permissions.NetworkRuleRefused):
+            _rule(store, typed, "allow")
+        assert egress.rule_pattern(typed) == stored
+        assert _stored(store) == set()
+        return
     _rule(store, typed, "allow")
 
     for host in opened:

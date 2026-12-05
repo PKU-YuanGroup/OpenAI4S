@@ -10,6 +10,10 @@ said it had, while every address in the range was still refused.
 
 Seen in a real browser against a test daemon with 130 rules before it was
 reproduced here. Offline: nothing here dials out.
+
+Item 14: neither is saved for ``request_network_access`` any more
+(``400 network_rule_refused``). The rows of that tool here are put in as a
+release before that saved them, and are left out as before.
 """
 
 from __future__ import annotations
@@ -40,7 +44,10 @@ def _allow(store, pattern: str, tool: str = TOOL, scope: str = "global") -> None
 @pytest.mark.parametrize("blank", ["   ", "\t", "\u3000", "\xa0 "])
 def test_a_rule_of_only_spaces_is_not_a_row(daemon, tool, blank):
     _config, store, handler = daemon
-    _allow(store, blank, tool=tool)
+    if tool == TOOL:
+        _legacy(store, blank)
+    else:
+        _allow(store, blank, tool=tool)
 
     assert [g for g in _rows(handler) if not str(g["host"]).strip()] == []
 
@@ -49,7 +56,7 @@ def test_a_rule_of_only_spaces_is_not_a_row(daemon, tool, blank):
 def test_a_path_with_no_scheme_is_not_listed_as_a_reachable_host(daemon, pattern):
     config, store, handler = daemon
     _a, _b, frame_a, _frame_b = _sessions(config, store)
-    _allow(store, pattern)
+    _legacy(store, pattern)
 
     # It opens nothing: not an address in the range, not the host before the "/".
     assert _reach(frame_a, "10.1.2.3") == (False, False)

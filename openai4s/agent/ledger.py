@@ -410,7 +410,9 @@ class RuntimeActionLedger:
         reply = self._reply
         message, wire_state = _sanitize_reply(reply, self.tool_resolver)
         usage, cost_usd = self._reply_accounting(reply)
-        self._record_team_usage(usage)
+        # Not ``usage``: that is None for a reply without counters, and the
+        # meter must still see the sends abandoned unanswered before it.
+        self._record_team_usage(self._canonical_usage(reply.usage))
         self._action = action
         if isinstance(action, FinalizeAction):
             call = action.call
@@ -610,11 +612,15 @@ class RuntimeActionLedger:
         which of the two hand-written coercions folded the OpenAI aliases.
         One rule: allow-listed keys, non-negative ints, aliases folded into the
         canonical names when those are absent.
+
+        A verdict without counters is still kept when it says the call also
+        abandoned a send unanswered: that send is a call the meter records.
         """
 
-        from openai4s.llm.usage import measured_usage
+        from openai4s.llm.usage import measured_usage, unanswered_sends
 
-        return measured_usage(source) or None
+        measured = measured_usage(source)
+        return measured if measured or unanswered_sends(measured) else None
 
     def _reply_accounting(
         self, reply: ModelReply

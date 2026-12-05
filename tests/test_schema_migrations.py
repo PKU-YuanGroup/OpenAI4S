@@ -201,6 +201,9 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # R1-MEM-12 (51): the memory a proposed correction would replace.
         # One nullable column; existing rows stay NULL.
         "memory_replaces",
+        # Item 9 (52): saved network rules rewritten as a rule is stored
+        # today; a rule that cannot be is kept and reported.
+        "network_rules_stored_form",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0
@@ -1376,6 +1379,9 @@ def test_an_upgrade_repairs_bad_rows_before_stamping_the_version(tmp_path):
 
 
 def test_successful_migration_cleans_up_its_backup(tmp_path):
+    """An unversioned database crosses version 33, whose judge redaction a
+    copy from before it would undo, so this upgrade keeps no copy. Any other
+    successful upgrade keeps one: tests/test_pre_upgrade_copy_kept.py."""
     db = _make_legacy_db(tmp_path)
     store = Store(db)
     try:

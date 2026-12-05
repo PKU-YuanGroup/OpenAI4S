@@ -127,7 +127,18 @@ Ollama fetch handles GET requests for markdown/text. Requests for raw HTML,
 JSON, HEAD, or a custom User-Agent retain the direct fetch path. The requested
 target and Ollama API origin must pass network, egress and SSRF checks.
 Ollama performs the remote page retrieval; OpenAI4S cannot attest its internal
-redirect hops or original-page bytes. Results carry `source: "ollama"`, and
+redirect hops or original-page bytes. So where the egress mode is `ask` (the
+default) or `allowlist`, or a deny rule for `web_fetch` or for
+`request_network_access` applies to the session (its conversation, its
+project or global, a rule written for every tool included), the daemon
+fetches the page itself instead and checks every redirect hop as it checks
+its own fetches: against the `web_fetch` deny, and under `ask` or
+`allowlist` against the network rules. Under the mode `off` nothing asks a
+`request_network_access` deny about the page or its redirects (the network
+rules are asked about no fetch in that mode, and of each hop only the
+`web_fetch` deny is asked), so there that deny changes only who fetches the
+page. Ollama fetches a page only under the mode `off` with no such deny. A page the daemon fetches is converted to
+markdown by OpenAI4S, not by Ollama. Results from Ollama carry `source: "ollama"`, and
 `raw_sha256` / `raw_bytes` describe the Ollama API response. All returned
 page prose stays inside the existing untrusted-content screening boundary.
 The provider accepts automatic function calls but does not support forcing
@@ -161,7 +172,14 @@ Ollama API key，Base URL 和模型留空时使用 `https://ollama.com/v1` 与
 内置引擎，每次最多返回 10 条；鉴权、额度或服务错误直接报告。
 Ollama 抓取负责 markdown/text 的 GET，HTML、JSON、HEAD 和自定义
 User-Agent 保留直接抓取。目标 URL 与 API 均遵守网络、egress 和 SSRF
-检查；服务商内部跳转及原站字节无法由本地确认。结果标记 `source: "ollama"`，
+检查；服务商内部跳转及原站字节无法由本地确认。因此，出网模式为 `ask`（默认）或
+`allowlist` 时，或会话适用 `web_fetch` 或 `request_network_access` 的拒绝规则时
+（本对话、本项目或全局的，包括为所有工具写的规则），改由守护进程自己抓取网页，
+每一跳重定向都按它检查自己抓取的方式检查：对照 `web_fetch` 的拒绝规则，`ask` 或
+`allowlist` 模式下还对照联网规则。出网模式为 `off` 时，没有任何检查会拿
+`request_network_access` 的拒绝规则去问这个网页或它的重定向（这个模式下联网规则不问
+任何抓取，每一跳只问 `web_fetch` 的拒绝规则），所以那条拒绝规则在这里只改变由谁去抓取。
+只有出网模式为 `off` 且没有这样的拒绝规则时，才由 Ollama 抓取网页。守护进程自己抓取的网页由 OpenAI4S 而不是 Ollama 转成 markdown。来自 Ollama 的结果标记 `source: "ollama"`，
 哈希与字节数描述 API 响应，全部网页正文进入现有不可信内容筛查。
 支持自动函数调用，不支持强制 `tool_choice`；探测通过提示请求工具并校验
 实际返回。核心仍为纯标准库。
@@ -179,7 +197,7 @@ JSON bodies are capped at 32 MiB and error bodies at 64 KiB. SSE limits are 1 Mi
 
 ### Retries / 重试
 
-A failure is replayed only when it is retryable (HTTP 408/425/429/500/502/503/504, a structured capacity error inside a stream before any output, or a connect, including a TLS handshake the peer dropped, that failed before the request was sent) **and** nothing has reached the caller yet. One more case is replayed, once per call: a stream that opened and then delivered no event for the whole `OPENAI4S_LLM_TIMEOUT`. Three settings shape that replay; like the timeouts they are read at startup, so restart the daemon after changing them:
+A failure is replayed only when it is retryable (HTTP 408/425/429/500/502/503/504, a structured capacity error inside a stream before any output, or a connect, including a TLS handshake the peer dropped, that failed before the request was sent) **and** nothing has reached the caller yet. Two more cases are replayed, each at most once per call: a request that got no byte of a response, not even a status line, within `OPENAI4S_LLM_TIMEOUT`, and a stream that opened and then delivered no event for that whole time. A response that stalls after its first byte is not asked again: the provider has started to answer, and a second request would buy that answer again. The provider may have worked on a request that got no byte back as well, so such an abandoned request is metered as a model call of its own whose usage is unknown, beside the call that answered: the Usage page counts it under `unknown_calls`, and in team mode it writes the meter's unknown rows (`llm_*_unknown` for the agent's own calls) as a call whose usage the provider did not report does. Three settings shape every replay, these two included (`OPENAI4S_LLM_MAX_RETRIES=0` turns them off too); like the timeouts they are read at startup, so restart the daemon after changing them:
 
 | env | default | range | meaning |
 |---|---|---|---|
@@ -189,7 +207,7 @@ A failure is replayed only when it is retryable (HTTP 408/425/429/500/502/503/50
 
 A positive server-sent `Retry-After` is honoured exactly: it is never shortened to the per-wait ceiling, because re-sending inside the window the server just named only spends an attempt. On a 429, `Retry-After: 0` (or a date already past) is treated as absent. When it does not fit in the retry budget, or the next wait does not fit in what is left of `OPENAI4S_LLM_TOTAL_TIMEOUT`, the call gives up immediately with the provider's error (`llm_rate_limited` for a 429) instead of sleeping, and the message names the setting that stopped it. Otherwise a 429 waits `U(b/2, b)` with `b = min(RETRY_MAX_DELAY, 4 × 2^(n−1))` seconds — about 2–4 s, then 4–8 s by default — and other failures wait `U(0, min(RETRY_MAX_DELAY, 0.5 × 2^(n−1)))`. Behind a relay with a requests-per-minute limit, `6 / 180 / 60` lets one call ride out a whole minute window. Auto Mode budgets and team quotas reserve one full request per possible send, so a larger `MAX_RETRIES` reserves proportionally more. A per-request attempt limit (including the one-shot compatibility POST) is reported separately from the configured retry limit. For a relay that refuses streaming, set `OPENAI4S_LLM_STREAM=0` to let blocking calls use the full retry policy. The TypeSafe judgment backend keeps its own retry policy.
 
-仅当失败可重试（HTTP 408/425/429/500/502/503/504、尚无输出时的流内结构化容量错误，或请求发出前的连接失败，含对端中断的 TLS 握手）**且**尚未向调用方交付任何内容时才会重发。另有一种情况每次调用只重发一次：流已建立，但在整个 `OPENAI4S_LLM_TIMEOUT` 内没有收到任何事件。三项设置决定重发方式；与超时设置一样在启动时读取，修改后需重启守护进程：`OPENAI4S_LLM_MAX_RETRIES`（默认 2，整数 0–20，发送失败后的重试次数，0 表示不重试；流式请求被直接拒绝时仍会发出那一次兼容请求）、`OPENAI4S_LLM_RETRY_BUDGET`（默认 30，0–3600 秒，一次逻辑调用在各次发送之间累计等待的上限）、`OPENAI4S_LLM_RETRY_MAX_DELAY`（默认 8，1–600 秒，单次计算退避的上限）。服务端给出的正数 `Retry-After` 原样遵守、不会被截短到单次上限（429 上的 `Retry-After: 0` 或已过去的日期视为未给出）；若它超出重试预算，或下一次等待超出 `OPENAI4S_LLM_TOTAL_TIMEOUT` 的剩余时间，调用会立即以供应商错误结束（429 对应 `llm_rate_limited`），而不是先睡到期限，提示中会指明是哪项设置限制了它。其余情况下，429 按 `U(b/2, b)`、`b = min(RETRY_MAX_DELAY, 4 × 2^(n−1))` 秒退避（默认约 2–4 秒、再 4–8 秒），其他失败按 `U(0, min(RETRY_MAX_DELAY, 0.5 × 2^(n−1)))` 退避。使用限制 RPM 的中转或公益服务时，可设为 `6 / 180 / 60`，让一次调用撑过完整的一分钟窗口。Auto Mode 预算与团队配额按每次可能的发送预留一次完整请求，因此 `MAX_RETRIES` 越大预留越多。单次请求的发送上限（包括仅发送一次的兼容 POST）与配置的重试次数上限分别报告。若中转服务拒绝流式响应，可设置 `OPENAI4S_LLM_STREAM=0`，让非流式调用使用完整重试策略。TypeSafe 判定后端保留自己的重试策略。
+仅当失败可重试（HTTP 408/425/429/500/502/503/504、尚无输出时的流内结构化容量错误，或请求发出前的连接失败，含对端中断的 TLS 握手）**且**尚未向调用方交付任何内容时才会重发。另有两种情况每次调用各至多重发一次：请求发出后在 `OPENAI4S_LLM_TIMEOUT` 内连一个字节的响应（包括状态行）都没有收到；流已建立，但在这整段时间内没有收到任何事件。响应在第一个字节之后才停住的不会重发：提供方已经开始回答，再发一次只会再买一次同样的回答。提供方也可能处理了那次一个字节都没有返回的请求，所以这样被放弃的请求会和得到回答的那次分开，单独计为一次用量未知的模型调用：用量页把它计入 `unknown_calls`，团队模式下它像提供方没有报告用量的调用一样写入该计量的未知记录（智能体自己的调用是 `llm_*_unknown`）。三项设置决定所有重发方式，这两种也不例外（`OPENAI4S_LLM_MAX_RETRIES=0` 同样会关闭它们）；与超时设置一样在启动时读取，修改后需重启守护进程：`OPENAI4S_LLM_MAX_RETRIES`（默认 2，整数 0–20，发送失败后的重试次数，0 表示不重试；流式请求被直接拒绝时仍会发出那一次兼容请求）、`OPENAI4S_LLM_RETRY_BUDGET`（默认 30，0–3600 秒，一次逻辑调用在各次发送之间累计等待的上限）、`OPENAI4S_LLM_RETRY_MAX_DELAY`（默认 8，1–600 秒，单次计算退避的上限）。服务端给出的正数 `Retry-After` 原样遵守、不会被截短到单次上限（429 上的 `Retry-After: 0` 或已过去的日期视为未给出）；若它超出重试预算，或下一次等待超出 `OPENAI4S_LLM_TOTAL_TIMEOUT` 的剩余时间，调用会立即以供应商错误结束（429 对应 `llm_rate_limited`），而不是先睡到期限，提示中会指明是哪项设置限制了它。其余情况下，429 按 `U(b/2, b)`、`b = min(RETRY_MAX_DELAY, 4 × 2^(n−1))` 秒退避（默认约 2–4 秒、再 4–8 秒），其他失败按 `U(0, min(RETRY_MAX_DELAY, 0.5 × 2^(n−1)))` 退避。使用限制 RPM 的中转或公益服务时，可设为 `6 / 180 / 60`，让一次调用撑过完整的一分钟窗口。Auto Mode 预算与团队配额按每次可能的发送预留一次完整请求，因此 `MAX_RETRIES` 越大预留越多。单次请求的发送上限（包括仅发送一次的兼容 POST）与配置的重试次数上限分别报告。若中转服务拒绝流式响应，可设置 `OPENAI4S_LLM_STREAM=0`，让非流式调用使用完整重试策略。TypeSafe 判定后端保留自己的重试策略。
 
 JSON / 错误体分别上限 32 MiB / 64 KiB；SSE 单行 / 单事件 / 总输入分别为 1 MiB / 4 MiB / 64 MiB，心跳也计入总输入；文本队列最多 1 MiB UTF-8 字节。错误码分别为 `llm_deadline_exceeded` 与 `llm_response_too_large`。原始完整用量独立于显示补零保留，缺失或畸形计量按未知处理。Auto Mode 保留未知预算预留；现有接入团队 token 配额的调用路径记录未知调用，受影响的配额窗口到期前拒绝继续调用。未启用团队配额的安装不受这一配额限制影响。停止后的计费排空仍受原期限限制，晚到用量只记一次且归属原调用。
 

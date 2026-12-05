@@ -27,6 +27,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from openai4s.agent.ledger import branch_action_groups
+from openai4s.host.memory import STEP_KIND as MEMORY_STEP_KIND
 from openai4s.server import message_origin
 from openai4s.server.auto_mode_portability import (
     AutoModePortabilityError,
@@ -65,8 +66,68 @@ _VIEW_STREAM_CAP = 256 * 1024
 
 #: What a share says in place of a memory's text from outside its project.
 WITHHELD_MEMORY = "[withheld: a memory from outside this session's project]"
-_MEMORY_ID = re.compile(r"\bmem_[A-Za-z0-9_]+")
+#: A memory id in a shape the store writes: ``mem_`` and 12 hex digits (a row
+#: from before sources were recorded), ``mem_u_``, ``mem_g_`` or ``mem_a_``
+#: and 12 (``storage/memories.py``), or ``mem_i_`` and 20 (a memory an
+#: imported checkpoint brought, ``storage/checkpoint_state.py``). A word that
+#: only starts with ``mem_`` -- Snakemake's ``mem_mb``, SGE's ``mem_free`` --
+#: names no memory.
+_MEMORY_ID = re.compile(r"\bmem_(?:(?:[uga]_)?[0-9a-f]{12}|i_[0-9a-f]{20})\b")
 _TOOL_HEADER = re.compile(r"\[Tool: [^\]\n]*\]\n")
+#: Where a record naming a memory keeps its words: a search row's or a call's
+#: ``content``, an applied memory's ``preview`` (a user message's metadata),
+#: and the ``content`` a change keeps before and after it.
+_MEMORY_TEXT_KEYS = frozenset({"content", "preview"})
+#: Host calls whose arguments name a memory by ``memory_id`` (``tools/memory.py``).
+_MEMORY_CALLS = frozenset({"memory_update", "memory_forget"})
+
+
+def _without_memory_text(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: (
+                WITHHELD_MEMORY
+                if key in _MEMORY_TEXT_KEYS and item is not None
+                else _without_memory_text(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_without_memory_text(item) for item in value]
+    return value
+
+
+def _names_outside(value: Any, own: frozenset[str]) -> bool:
+    memory_id = value.get("memory_id") if isinstance(value, Mapping) else None
+    return isinstance(memory_id, str) and memory_id not in own
+
+
+def _cut_call_of_unseen_memory(row: Mapping[str, Any], own: frozenset[str]) -> bool:
+    """A memory call's cut arguments preview, about no memory of the project.
+
+    A host call's ``args_preview`` is its arguments cut at 500 characters, in
+    the order the model wrote them: new wording given before ``memory_id``
+    can keep the words and lose the id. The memory such a preview is about is
+    read from what is left of it and from the row's ``memory:`` resource key;
+    one the project does not hold, or none found, withholds it.
+    """
+
+    method, preview = row.get("method"), row.get("args_preview")
+    if not (isinstance(method, str) and method in _MEMORY_CALLS):
+        return False
+    if not isinstance(preview, str):
+        return False
+    try:
+        json.loads(preview)
+    except ValueError:
+        named = set(_MEMORY_ID.findall(preview))
+        named.update(
+            key.partition(":")[2]
+            for key in row.get("resource_keys") or ()
+            if isinstance(key, str) and key.startswith("memory:")
+        )
+        return not named or not named <= own
+    return False
 
 
 def withhold_outside_memories(value: Any, own: frozenset[str]) -> Any:
@@ -77,18 +138,36 @@ def withhold_outside_memories(value: Any, own: frozenset[str]) -> Any:
     ``memory_search`` result listing a global "about you" memory word for
     word, a ``memory_update`` call's new wording -- in several encodings at
     once. Every record naming a ``memory_id`` the project does not hold
-    (``own``) keeps its keys and loses its ``content``. Text holding JSON
-    (raw arguments, a provider's wire arguments) or a tool observation (a
-    ``[Tool: …]`` line, then JSON) is read and written back; such text that
-    names one of those memories and cannot be read (a cut-off observation)
-    is withheld whole. Prose is left alone.
+    (``own``) keeps its keys and loses its text: ``content`` and ``preview``,
+    also where it nests them (a change's ``before`` and ``after``). Its
+    ``undo`` is null: an update's would write the withheld line over the
+    memory's words.
+    A ``memory`` step about such a memory loses its ``summary``, which
+    quotes it. A session package carries those last shapes (item 2): the
+    applied memories of a user message, and the steps. Text holding JSON
+    (raw arguments, a provider's wire arguments, a host call's arguments
+    preview) or a tool observation (a ``[Tool: …]`` line, then JSON) is read
+    and written back; such text that names one of those memories and cannot
+    be read (a cut-off observation) is withheld whole. Prose is left alone.
+    A ``memory_update`` or ``memory_forget`` call's cut arguments preview is
+    withheld whole unless the memory it is about is one the project holds
+    (``_cut_call_of_unseen_memory``).
     """
 
     if isinstance(value, Mapping):
         out = {key: withhold_outside_memories(item, own) for key, item in value.items()}
-        memory_id = out.get("memory_id")
-        if isinstance(memory_id, str) and memory_id not in own and "content" in out:
-            out["content"] = WITHHELD_MEMORY
+        if _names_outside(out, own):
+            out = _without_memory_text(out)
+            if "undo" in out:
+                out["undo"] = None
+        elif (
+            out.get("kind") == MEMORY_STEP_KIND
+            and "summary" in out
+            and _names_outside(out.get("input"), own)
+        ):
+            out["summary"] = WITHHELD_MEMORY
+        if _cut_call_of_unseen_memory(out, own):
+            out["args_preview"] = WITHHELD_MEMORY
         return out
     if isinstance(value, list):
         return [withhold_outside_memories(item, own) for item in value]

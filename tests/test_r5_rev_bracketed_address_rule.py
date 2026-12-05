@@ -23,6 +23,10 @@ group as a character class, and ``[::1]evil.example`` answered
 (``[[]::1]evil.example``); ``tests/test_r6_rev_network_rule_reading.py``
 holds the cases.
 
+Item 14: stored that way an allow matches no host, so it is not saved at all
+(``400 network_rule_refused``); one typed with a stop after the bracket is
+the address and is saved as before.
+
 Offline: nothing here dials out.
 """
 
@@ -35,6 +39,7 @@ import pytest
 from openai4s import egress
 from openai4s.storage.permissions import perm_match
 from tests import test_r1_net_approval_scope as _scope
+from tests import test_r9_look_changing_a_network_rule_changes_that_rule as look
 from tests.test_r3_net_deny_vetoes_grant import _approve_once
 from tests.test_r3_net_rule_spellings import _post_rule
 from tests.test_r3_net_top_label_grant import _reach
@@ -139,11 +144,20 @@ def test_nothing_without_a_star_is_stored_as_every_host():
 def test_an_allow_typed_that_way_approves_no_other_host(daemon, after):
     config, store, handler = daemon
     a, _b, frame_a, _frame_b = _sessions(config, store)
-    rule_id = _post_rule(
-        handler, scope="global", tool=TOOL, pattern="[::1]" + after, decision="allow"
-    )
-
-    assert store.get_permission_rule(rule_id)["pattern"] not in ("", "*")
+    typed = "[::1]" + after
+    if after in STOPS:
+        rule_id = _post_rule(
+            handler, scope="global", tool=TOOL, pattern=typed, decision="allow"
+        )
+        assert store.get_permission_rule(rule_id)["pattern"] not in ("", "*")
+    else:
+        # Item 14: stored with a literal bracket it matches no host, so it is
+        # not saved.
+        refused = look._refused(
+            handler, scope="global", tool=TOOL, pattern=typed, decision="allow"
+        )
+        assert refused.error_code == "network_rule_refused"
+        assert store.get_permission_rules_for_tool(TOOL) == []
     # No one attends this daemon (unattended approval is `deny`), so a request
     # passes only when a rule answers it.
     result = a("request_network_access", [{"domain": OTHER}])

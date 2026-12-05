@@ -36,6 +36,11 @@ export const packageT = copyLookup({
     exportedPackageLeft:
       "Session package saved ({0}). No API keys are included, but messages and cell output still contain {1} path(s) of this computer (they are kept exactly as written so the package verifies); check before you share it.",
     exportedArtifacts: "Artifacts saved ({0}).",
+    // Item 2: the default package leaves out the text of memories from
+    // outside the session's project; this item asks for all of it.
+    exportAllMemories: "Export session package with all memories",
+    exportAllMemoriesDesc:
+      "Also keeps the text of the global and other projects' memories this session used, which a package otherwise leaves out.",
   },
   zh: {
     title: "导入会话",
@@ -51,6 +56,8 @@ export const packageT = copyLookup({
     exportedPackageLeft:
       "会话包已保存（{0}），不含 API 密钥；但消息和单元输出里还留有 {1} 处本机路径（这些内容按原样保留，包才能通过校验），分享前请检查。",
     exportedArtifacts: "产物已保存（{0}）。",
+    exportAllMemories: "导出会话包（含全部记忆）",
+    exportAllMemoriesDesc: "同时保留本会话用到的全局记忆和其他项目记忆的文本；默认导出的会话包不含这些文本。",
   },
 });
 
@@ -237,10 +244,10 @@ export async function saveExport(
   }
 }
 
-export async function exportSessionPackage(fid: string, label: string): Promise<void> {
+export async function exportSessionPackage(fid: string, label: string, allMemories = false): Promise<void> {
   let left = 0;
   const size = await saveExport(
-    `${API}/frames/${encodeURIComponent(fid)}/session/export`,
+    `${API}/frames/${encodeURIComponent(fid)}/session/export${allMemories ? "?memories=all" : ""}`,
     label.replace(/[^\w一-龥-]+/g, "_") + ".openai4s-session.zip",
     // EXP-1: message text and cell output are kept byte-exact so the package
     // verifies; the server says how many local paths that left in.
