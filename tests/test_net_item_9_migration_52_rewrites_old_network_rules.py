@@ -619,6 +619,27 @@ def test_a_row_held_at_its_text_is_the_rule_a_row_given_that_text_becomes(tmp_pa
         store.close()
 
 
+def test_the_line_on_stderr_counts_each_rule_once(tmp_path, capsys):
+    """Owner decision 9, after a third review: the report lists the held
+    allow as kept and again as rewritten, once the deny's decision became
+    its, and the line counted entries: three rules were one rewritten, one
+    merged and two kept."""
+
+    db = _at_51_with(tmp_path, HELD)
+    store = get_store(db)
+    try:
+        outcomes = [entry["outcome"] for entry in _report(store)]
+        assert sorted(outcomes) == ["kept", "kept", "merged", "rewritten"]
+    finally:
+        store.close()
+    said = capsys.readouterr().err
+    assert (
+        "schema 52 rewrote 1 saved network rule(s) as a rule is stored today, "
+        "merged 1 into a rule beside them with the strictest decision, and kept "
+        "1 as typed;"
+    ) in said, said
+
+
 #: Texts that become one another once rewritten, family by family: a class
 #: in either case with and without a port (an allow is stored with the class
 #: in lower case, a deny or an ask as typed without the port, so one row may

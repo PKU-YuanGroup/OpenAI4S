@@ -1959,15 +1959,21 @@ class Store:
         keep_network_rules_report(conn, report, now_ms=_now_ms())
 
     def _say_what_network_rules_became(self) -> None:
-        """One line on stderr for what migration 52 did, when it did anything."""
+        """One line on stderr for what migration 52 did, when it did anything.
+
+        Each rule is counted once, by what became of it last (owner decision
+        9): the report lists a row held at its own text as kept, and again
+        as rewritten where another row's stricter decision then became its.
+        """
 
         report = getattr(self, "_network_rules_report", None) or []
         if not report:
             return
         from openai4s.storage.permissions import NETWORK_RULES_REPORT_SETTING
 
+        became = {entry["rule_id"]: entry["outcome"] for entry in report}
         counts = {
-            outcome: sum(1 for entry in report if entry["outcome"] == outcome)
+            outcome: sum(1 for last in became.values() if last == outcome)
             for outcome in ("rewritten", "merged", "kept")
         }
         print(
