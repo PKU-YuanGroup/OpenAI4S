@@ -704,6 +704,22 @@ search_medrxiv = _preprint_searcher("medrxiv", "medRxiv")
 # --------------------------------------------------------------------------- #
 #  GEO (NCBI E-utilities, db=gds)
 # --------------------------------------------------------------------------- #
+def _geo_files_url(link: str) -> str:
+    """GEO's link to a record's files as an https URL, or ``""``.
+
+    Judged by the parsed scheme and host, not by how the text begins.
+    """
+
+    try:
+        parts = urllib.parse.urlsplit(link)
+    except ValueError:  # e.g. an unclosed `[` in the host
+        return ""
+    if parts.scheme == "ftp" and parts.netloc == "ftp.ncbi.nlm.nih.gov":
+        # NCBI serves the same tree over HTTPS, the only scheme a fetch takes.
+        return urllib.parse.urlunsplit(parts._replace(scheme="https"))
+    return link if parts.scheme == "https" and parts.netloc else ""
+
+
 def _geo_record(row: Mapping[str, Any]) -> dict[str, Any] | None:
     accession = _string(row.get("accession"), 40).upper()
     if not accession:
@@ -713,12 +729,7 @@ def _geo_record(row: Mapping[str, Any]) -> dict[str, Any] | None:
         for item in str(row.get("gpl") or "").split(";")
         if item.strip().isdigit()
     ]
-    files_url = _string(row.get("ftplink"), 500)
-    if files_url.startswith("ftp://ftp.ncbi.nlm.nih.gov/"):
-        # NCBI serves the same tree over HTTPS, the only scheme a fetch takes.
-        files_url = "https://" + files_url[len("ftp://") :]
-    elif not files_url.startswith("https://"):
-        files_url = ""
+    files_url = _geo_files_url(_string(row.get("ftplink"), 500))
     samples = row.get("n_samples")
     entry_type = _string(row.get("entrytype"), 20)
     organism = _string(row.get("taxon"), 300)

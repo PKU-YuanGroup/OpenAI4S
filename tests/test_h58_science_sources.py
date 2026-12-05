@@ -20,7 +20,7 @@ import urllib.parse
 import pytest
 
 from openai4s import host_dispatch
-from openai4s.host import science_sources
+from openai4s.host import science_more, science_sources
 from openai4s.host.science import ScienceConnectorError, ScienceConnectorService
 from openai4s.tools.science import ScienceListDatabasesTool, ScienceSearchTool
 from tests import literature_recorded as lit
@@ -342,6 +342,34 @@ def test_geo_searches_series_and_reads_their_summaries():
     assert result["next_cursor"] == "3"
     assert "1 sample ·" in result["results"][1]["snippet"]
     _card_ready(result)
+
+
+@pytest.mark.parametrize(
+    ("ftplink", "files_url"),
+    [
+        (
+            "ftp://ftp.ncbi.nlm.nih.gov/geo/series/GSE1nnn/GSE1000/",
+            "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE1nnn/GSE1000/",
+        ),
+        ("https://ftp.ncbi.nlm.nih.gov/geo/x/", "https://ftp.ncbi.nlm.nih.gov/geo/x/"),
+        ("ftp://mirror.example.org/ftp.ncbi.nlm.nih.gov/geo/", ""),
+        ("ftp://ftp.ncbi.nlm.nih.gov.example.org/geo/", ""),
+        ("ftp://ftp.ncbi.nlm.nih.gov@example.org/geo/", ""),
+        ("ftp://user@ftp.ncbi.nlm.nih.gov/geo/", ""),
+        ("ftp://ftp.ncbi.nlm.nih.gov:2121/geo/", ""),
+        ("http://ftp.ncbi.nlm.nih.gov/geo/", ""),
+        ("https://", ""),
+        ("ftp://[::1/geo/", ""),
+        ("", ""),
+    ],
+)
+def test_a_geo_files_link_is_judged_by_its_scheme_and_host(ftplink, files_url):
+    """Only NCBI's own FTP host becomes its HTTPS twin; an https link stays as
+    it is; anything else, NCBI's name elsewhere in it included, is dropped."""
+    record = science_more._geo_record({"accession": "GSE1000", "ftplink": ftplink})
+    assert record is not None
+    # An empty attribute is left out of a record.
+    assert record["attributes"].get("files_url", "") == files_url
 
 
 def test_a_geo_accession_finds_only_its_own_record_or_says_it_is_absent():
