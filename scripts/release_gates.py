@@ -68,7 +68,7 @@ RELEASE_REEXECUTION_STATUSES = frozenset({"executed", "unproven"})
 #: gate's argv, which the manifest digest covers. The consumer requires an exact
 #: match rather than `>=`: an older producer cannot know about a gate added
 #: later, so accepting its receipt would silently drop that gate.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 RECEIPT_FORMAT = "openai4s-quality-receipt"
 
@@ -166,7 +166,7 @@ CHECK_SUITE_GATES: tuple[Gate, ...] = (
         CHECK_SUITE_KIND,
         check_name="Build and install wheel/sdist",
     ),
-    Gate("ci-tests-py3.10", CHECK_SUITE_KIND, check_name="Offline tests (py3.10)"),
+    Gate("ci-tests-py3.11", CHECK_SUITE_KIND, check_name="Offline tests (py3.11)"),
     Gate("ci-tests-py3.12", CHECK_SUITE_KIND, check_name="Offline tests (py3.12)"),
     Gate("ci-tests-py3.13", CHECK_SUITE_KIND, check_name="Offline tests (py3.13)"),
     Gate("ci-tests-py3.14", CHECK_SUITE_KIND, check_name="Offline tests (py3.14)"),

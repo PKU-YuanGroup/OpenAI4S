@@ -14,7 +14,7 @@
 
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-d97706.svg"></a>
-  <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3fb950.svg">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3fb950.svg">
   <img alt="Core deps" src="https://img.shields.io/badge/core-pure%20stdlib-58a6ff.svg">
   <img alt="Paradigm" src="https://img.shields.io/badge/paradigm-Code--as--Action-bc8cff.svg">
   <img alt="Tests" src="https://img.shields.io/badge/tests-offline%20suite-3fb950.svg">
@@ -360,7 +360,7 @@ OpenAI4S 是一个让 **Code-as-Action** 范式保持开源的社区项目。
 
 ### 开发环境配置
 
-贡献者工具需要 **Python ≥ 3.11** 与 [**uv**](https://docs.astral.sh/uv/)。核心与数值计算科学包仍支持 Python 3.10；matplotlib、RDKit 和 pre-commit 仅在 Python 3.11 及以上版本安装。
+需要 **Python ≥ 3.11** 与 [**uv**](https://docs.astral.sh/uv/)。
 
 ```bash
 git clone https://github.com/PKU-YuanGroup/OpenAI4S && cd OpenAI4S
@@ -370,7 +370,7 @@ uv run pytest                       # 离线测试套件(LLM 被 mock)
 uv run pre-commit run --all-files   # 全量格式化 + lint
 ```
 
-代码风格由 **pre-commit** 强制执行 —— `black`、`isort`(`--profile black`)、`ruff`(版本锁定在 [`.pre-commit-config.yaml`](.pre-commit-config.yaml))。运行时依赖:核心**零依赖**(纯标准库);可选 `science` extra 锁定 `numpy>=1.24 · pandas>=2.0 · matplotlib>=3.7`（matplotlib 需要 Python 3.11 及以上，因为当前 Pillow 安全版本不支持 3.10）。
+代码风格由 **pre-commit** 强制执行 —— `black`、`isort`(`--profile black`)、`ruff`(版本锁定在 [`.pre-commit-config.yaml`](.pre-commit-config.yaml))。运行时依赖:核心**零依赖**(纯标准库);可选 `science` extra 锁定 `numpy>=1.24 · pandas>=2.0 · matplotlib>=3.7`。
 
 ### 欢迎的贡献
 

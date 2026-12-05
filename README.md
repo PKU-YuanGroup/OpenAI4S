@@ -14,7 +14,7 @@
 
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-d97706.svg"></a>
-  <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3fb950.svg">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3fb950.svg">
   <img alt="Core deps" src="https://img.shields.io/badge/core-pure%20stdlib-58a6ff.svg">
   <img alt="Paradigm" src="https://img.shields.io/badge/paradigm-Code--as--Action-bc8cff.svg">
   <img alt="Tests" src="https://img.shields.io/badge/tests-offline%20suite-3fb950.svg">
@@ -381,7 +381,7 @@ Before opening a PR, please read [`.github/CONTRIBUTING.md`](.github/CONTRIBUTIN
 
 ### Development setup
 
-Contributor tooling requires **Python ≥ 3.11** and [**uv**](https://docs.astral.sh/uv/). The core and numeric science packages still support Python 3.10; matplotlib, RDKit, and pre-commit are installed only on Python 3.11+.
+Requires **Python ≥ 3.11** and [**uv**](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/PKU-YuanGroup/OpenAI4S && cd OpenAI4S
@@ -391,7 +391,7 @@ uv run pytest                       # offline test suite (LLM mocked)
 uv run pre-commit run --all-files   # format + lint everything
 ```
 
-Style is enforced by **pre-commit** — `black`, `isort` (`--profile black`), and `ruff`, pinned in [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Runtime deps: the core is **zero-dependency** (pure stdlib); the optional `science` extra pins `numpy>=1.24 · pandas>=2.0 · matplotlib>=3.7` (matplotlib on Python 3.11+, because current Pillow security releases require it).
+Style is enforced by **pre-commit** — `black`, `isort` (`--profile black`), and `ruff`, pinned in [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Runtime deps: the core is **zero-dependency** (pure stdlib); the optional `science` extra pins `numpy>=1.24 · pandas>=2.0 · matplotlib>=3.7`.
 
 ### What we welcome
 

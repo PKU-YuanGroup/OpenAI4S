@@ -32,7 +32,7 @@ Strict discovery (`allow_single_witness=False`) always fetches fresh witnesses, 
 
 Archive validation resolves tar link chains and treats hardlink targets as archive-root-relative. Duplicate paths, link cycles and members beneath links are refused. Extraction requires an empty staging directory; wheel extraction enforces that requirement itself. Wheel metadata must name the requested version, and dependency markers must require a nonempty extra even through boolean expressions.
 
-The execution probe supports Python 3.10 and later, excludes the caller's working directory and user site, and checks that an explicitly staged package was actually imported. It uses a keyless loopback model configuration with networking disabled. Doctor's expected offline/optional-runtime warnings are accepted only with a valid diagnostic report; failed checks and scratch database errors still refuse the payload.
+The execution probe supports Python 3.11 and later, excludes the caller's working directory and user site, and checks that an explicitly staged package was actually imported. It uses a keyless loopback model configuration with networking disabled. Doctor's expected offline/optional-runtime warnings are accepted only with a valid diagnostic report; failed checks and scratch database errors still refuse the payload.
 
 ## Planned follow-up modules (not shipped here)
 

@@ -382,7 +382,7 @@ The release jobs in `.github/workflows/ci.yml` run on pull requests, pushes to
 - no credential-shaped token or private-key material in release sources;
 - exactly one wheel and one sdist with safe archive paths;
 - no `.env`, VCS metadata, cache directories, or bytecode in either archive;
-- `Requires-Python >=3.10`, a `py3-none-any` wheel, and the `openai4s` console
+- `Requires-Python >=3.11`, a `py3-none-any` wheel, and the `openai4s` console
   entry point;
 - no non-extra `Requires-Dist` metadata (the core remains zero-dependency);
 - presence of Web UI, R, compute, Skills, environment, provider SDK, and worker
@@ -727,7 +727,7 @@ unreadable once it holds a character outside ASCII, such as a Chinese Windows
 edition name; that is what Windows PowerShell 5.1's `Set-Content` and
 `Add-Content` write when no `-Encoding` is given.
 
-**Verify, then approve.** From any checkout of `main` with Python 3.10 or
+**Verify, then approve.** From any checkout of `main` with Python 3.11 or
 newer, save the summary's block as `candidate.json` and run:
 
 ```bash

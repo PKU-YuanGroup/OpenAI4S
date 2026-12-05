@@ -665,9 +665,9 @@ def test_a_multi_node_session_launches_one_ranked_worker_per_node():
 
 
 def test_example_config_parses_on_every_supported_python():
-    """The floor is 3.10 and tomllib is 3.11+, so this is the case a
-    tomllib-only reader would have failed on the interpreter CI actually
-    runs."""
+    """Through 1.0.2 the floor was 3.10 and tomllib is 3.11+, so this was the
+    case a tomllib-only reader would have failed on an interpreter CI
+    actually ran."""
     cfg = parse_cluster_config(EXAMPLE_CLUSTER_TOML)
     assert sorted(cfg.profiles) == ["cpu-interactive", "gpu-batch", "gpu-interactive"]
     batch = cfg.profile("gpu-batch")
