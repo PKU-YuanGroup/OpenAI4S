@@ -1,0 +1,431 @@
+"""A request whose response never started is asked again, once.
+
+A real-model run lost a whole turn because the provider sent no response
+header within the 120-second read timeout, and a timeout was never replayed:
+the provider may already have the request, and a resend can be billed twice.
+Now exactly one more request goes out, and only when no byte of a response
+arrived before the timeout. A status line or a body that stalls after its
+first byte, a reset and every other failure keep their single attempt; the
+retry policy (``OPENAI4S_LLM_MAX_RETRIES`` and its budget) still decides
+whether the one replay happens; and the abandoned send is counted, as a call
+of its own, only once the replay's request was written.
+
+The deterministic cases run over socketpairs whose server side is written, or
+left silent, before the call, so no server thread has to answer in time. The
+end-to-end cases run against a real local HTTP server.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import http.client
+import json
+import socket
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from openai4s.http_deadline import (
+    HTTPExchangeDeadline,
+    ResponseHeaderTimeout,
+    _DeadlineHTTPConnection,
+)
+from openai4s.llm import transport
+from openai4s.llm.models import (
+    ResponseHeaderTimeoutError,
+    StreamTimeoutError,
+    TransportError,
+    llm_error_kind,
+    llm_failure_code,
+)
+
+pytestmark = pytest.mark.stubbed_backend
+
+URL = "http://model.invalid/v1/chat/completions"
+#: Long enough that only the client's own read timeout ends a silent wait.
+_HOLD_S = 10
+_BACK_WITHIN_S = 5
+
+_JSON_BODY = b'{"choices": [{"message": {"content": "fresh"}}]}'
+_JSON_REPLY = (
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+    b"Content-Length: " + str(len(_JSON_BODY)).encode() + b"\r\n\r\n" + _JSON_BODY
+)
+_SSE_REPLY = (
+    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+    b'data: {"delta": "fresh"}\n\ndata: [DONE]\n\n'
+)
+
+
+class _Peers:
+    """Pre-made connections, one per request, whose server side is scripted.
+
+    ``script`` holds the bytes each server side has written before the call
+    (``b""`` for one that stays silent). ``used`` counts the connections the
+    client opened, which is the number of requests it wrote.
+    """
+
+    def __init__(self, *script: bytes) -> None:
+        self.pairs = [socket.socketpair() for _ in script]
+        for (_client, server), written in zip(self.pairs, script):
+            if written:
+                server.sendall(written)
+        self.used = 0
+
+    def urlopen(self, request, *, timeout, exchange):
+        del timeout
+        peers = self
+
+        class _Connection(_DeadlineHTTPConnection):
+            def connect(self) -> None:
+                client, _server = peers.pairs[peers.used]
+                peers.used += 1
+                self.sock = client
+                self._absolute_deadline._register_socket(client)
+                client.settimeout(self._absolute_deadline.io_timeout())
+
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), exchange.http_handler(_Connection)
+        )
+        return exchange.open(opener, request)
+
+    def close(self) -> None:
+        for client, server in self.pairs:
+            client.close()
+            server.close()
+
+
+@contextlib.contextmanager
+def peers(monkeypatch, *script: bytes):
+    scripted = _Peers(*script)
+    monkeypatch.setattr(transport, "_urlopen", scripted.urlopen)
+    try:
+        yield scripted
+    finally:
+        scripted.close()
+
+
+def _call(stream: bool, state: transport.CallState, timeout: float = 0.1):
+    if stream:
+        events: list[dict] = []
+        transport.post_sse(URL, {}, {}, timeout, events.append, call_state=state)
+        return events
+    return transport.post_json(URL, {}, {}, timeout, call_state=state)
+
+
+def _fresh(stream: bool):
+    return [{"delta": "fresh"}] if stream else json.loads(_JSON_BODY)
+
+
+def _reply(stream: bool) -> bytes:
+    return _SSE_REPLY if stream else _JSON_REPLY
+
+
+# --------------------------------------------------------------------------
+# the first byte, told apart where the response is read
+# --------------------------------------------------------------------------
+
+
+def _open_over(written: bytes):
+    client, server = socket.socketpair()
+    if written:
+        server.sendall(written)
+
+    class _Connection(_DeadlineHTTPConnection):
+        def connect(self) -> None:
+            self.sock = client
+            self._absolute_deadline._register_socket(client)
+            client.settimeout(self._absolute_deadline.io_timeout())
+
+    try:
+        with HTTPExchangeDeadline(5, idle_timeout=0.1) as exchange:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), exchange.http_handler(_Connection)
+            )
+            response = exchange.open(opener, urllib.request.Request(URL, data=b"{}"))
+            with response:
+                return response.status, response.read()
+    finally:
+        client.close()
+        server.close()
+
+
+def test_no_byte_of_a_response_is_its_own_timeout():
+    with pytest.raises(ResponseHeaderTimeout):
+        _open_over(b"")
+
+
+def test_a_status_line_that_stalls_is_the_plain_socket_timeout():
+    with pytest.raises(TimeoutError) as caught:
+        _open_over(b"HTTP/1.1 200 OK\r\n")
+    assert not isinstance(caught.value, ResponseHeaderTimeout)
+
+
+def test_a_response_that_started_in_time_is_read_as_before():
+    assert _open_over(_JSON_REPLY) == (200, _JSON_BODY)
+
+
+# --------------------------------------------------------------------------
+# the transport's one replay, and what it counts
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_no_response_header_is_asked_again_once(monkeypatch, stream):
+    told = []
+    state = transport.CallState(max_delay=0.01)
+    state.on_retry = lambda error, attempt: told.append((type(error), attempt))
+    with peers(monkeypatch, b"", _reply(stream)) as scripted:
+        assert _call(stream, state) == _fresh(stream)
+    assert scripted.used == 2
+    assert told == [(ResponseHeaderTimeoutError, 2)]
+    assert state.header_timeout_replayed is True
+    assert state.retries == 1
+    # The abandoned send reached the provider: it is a call of its own.
+    assert state.unanswered_sends == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_second_silence_ends_the_call_after_two_requests(monkeypatch, stream):
+    """Once, never twice: each replay costs a whole read timeout and may be
+    another billed generation, however many retries the policy allows."""
+    state = transport.CallState(max_attempts=6, max_retries=5, max_delay=0.01)
+    with peers(monkeypatch, b"", b"", _reply(stream)) as scripted:
+        with pytest.raises(ResponseHeaderTimeoutError) as caught:
+            _call(stream, state)
+    assert scripted.used == 2
+    error = caught.value
+    assert error.retryable is False
+    assert error.output_committed is False
+    assert error.retries_attempted == 1
+    assert state.unanswered_sends == 1
+    # No failure code of its own: the person reads the network sentence.
+    assert llm_failure_code(error) is None
+    assert llm_error_kind(error) == "llm_network"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_no_replay_when_retries_are_off(monkeypatch, stream):
+    state = transport.CallState(max_attempts=2, max_retries=0, max_delay=0.01)
+    with peers(monkeypatch, b"", _reply(stream)) as scripted:
+        with pytest.raises(ResponseHeaderTimeoutError) as caught:
+            _call(stream, state)
+    assert scripted.used == 1
+    assert caught.value.retries_attempted == 0
+    assert state.unanswered_sends == 0
+
+
+def test_the_retry_budget_still_bounds_the_wait_before_the_replay(monkeypatch):
+    state = transport.CallState(retry_budget=0.0)
+    with peers(monkeypatch, b"", _JSON_REPLY) as scripted:
+        with pytest.raises(ResponseHeaderTimeoutError) as caught:
+            _call(False, state)
+    assert scripted.used == 1
+    assert caught.value.retry_stop == "budget"
+    assert state.unanswered_sends == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_status_line_that_stalls_is_not_asked_again(monkeypatch, stream):
+    """The provider started to answer: a replay would buy that answer again."""
+    state = transport.CallState(max_delay=0.01)
+    with peers(monkeypatch, b"HTTP/1.1 200 OK\r\n", _reply(stream)) as scripted:
+        with pytest.raises(TransportError) as caught:
+            _call(stream, state)
+    assert scripted.used == 1
+    assert not isinstance(caught.value, ResponseHeaderTimeoutError)
+    assert caught.value.retryable is False
+    assert state.unanswered_sends == 0
+
+
+def test_a_body_that_stalls_after_its_headers_is_not_asked_again(monkeypatch):
+    stalled = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        b"Content-Length: 64\r\n\r\n" + b'{"choices": ['
+    )
+    state = transport.CallState(max_delay=0.01)
+    with peers(monkeypatch, stalled, _JSON_REPLY) as scripted:
+        with pytest.raises(StreamTimeoutError) as caught:
+            _call(False, state)
+    assert scripted.used == 1
+    assert caught.value.retryable is False
+    assert state.header_timeout_replayed is False
+
+
+def test_a_stream_that_stalls_after_an_event_is_not_asked_again(monkeypatch):
+    stalled = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+        b'data: {"delta": "partial"}\n\n'
+    )
+    state = transport.CallState(max_delay=0.01)
+    with peers(monkeypatch, stalled, _SSE_REPLY) as scripted:
+        with pytest.raises(StreamTimeoutError) as caught:
+            _call(True, state)
+    assert scripted.used == 1
+    assert caught.value.output_committed is True
+    assert caught.value.retryable is False
+
+
+def test_a_replay_that_is_never_written_adds_no_call(monkeypatch):
+    """The outcome stands for the one send that went out, so nothing is
+    added beside it when the replay fails before writing its request."""
+    attempts = []
+
+    def urlopen(request, *, timeout, exchange):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise ResponseHeaderTimeout("no byte of a response")
+        raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    monkeypatch.setattr(transport, "_urlopen", urlopen)
+    state = transport.CallState(max_delay=0.01)
+    with pytest.raises(TransportError) as caught:
+        _call(False, state)
+    assert len(attempts) == 2
+    assert not isinstance(caught.value, ResponseHeaderTimeoutError)
+    assert state.sent is True
+    assert state.unanswered_sends == 0
+
+
+def test_a_replay_cancelled_in_its_wait_adds_no_call(monkeypatch):
+    cancel = threading.Event()
+    state = transport.CallState(max_delay=0.01, should_cancel=cancel.is_set)
+    state.on_retry = lambda _error, _attempt: cancel.set()
+    with peers(monkeypatch, b"", _JSON_REPLY) as scripted:
+        with pytest.raises(TransportError, match="cancelled before retry"):
+            _call(False, state)
+    assert scripted.used == 1
+    assert state.unanswered_sends == 0
+
+
+# --------------------------------------------------------------------------
+# against a real local HTTP server
+# --------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def server(respond):
+    stopped = threading.Event()
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            requests.append(self.path)
+            try:
+                respond(self, len(requests), stopped)
+            except OSError:
+                pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(
+        target=lambda: httpd.serve_forever(poll_interval=0.01), daemon=True
+    )
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_port}/v1/chat/completions", requests
+    finally:
+        stopped.set()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=2)
+
+
+def patient_after_the_first_request(monkeypatch) -> None:
+    """Give every request after the first a long wait for its headers.
+
+    The first request is the one whose silence is under test; a busy runner
+    may take longer than its 0.1 s to answer the second, which is not.
+    """
+    getresponse = http.client.HTTPConnection.getresponse
+    seen = []
+
+    def getresponse_once_short(connection):
+        seen.append(1)
+        if len(seen) > 1:
+            connection.sock.settimeout(2 * _HOLD_S)
+        return getresponse(connection)
+
+    monkeypatch.setattr(
+        http.client.HTTPConnection, "getresponse", getresponse_once_short
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_provider_that_withholds_its_headers_is_asked_again(monkeypatch, stream):
+    patient_after_the_first_request(monkeypatch)
+
+    def respond(handler, number, stopped):
+        if number == 1:
+            stopped.wait(_HOLD_S)
+            return
+        handler.wfile.write(_reply(stream).replace(b"HTTP/1.1", b"HTTP/1.0", 1))
+
+    with server(respond) as (url, requests):
+        state = transport.CallState(max_delay=0.01)
+        started = time.monotonic()
+        if stream:
+            events: list[dict] = []
+            transport.post_sse(url, {}, {}, 0.1, events.append, call_state=state)
+            assert events == [{"delta": "fresh"}]
+        else:
+            assert transport.post_json(url, {}, {}, 0.1, call_state=state) == (
+                json.loads(_JSON_BODY)
+            )
+        assert time.monotonic() - started < _BACK_WITHIN_S
+        assert len(requests) == 2
+        assert state.unanswered_sends == 1
+
+
+def test_headers_that_come_after_the_timeout_are_never_read(monkeypatch):
+    """The abandoned request's late answer goes to a closed connection: the
+    caller gets the replay's answer, never a mix of the two."""
+    patient_after_the_first_request(monkeypatch)
+    late = b'{"choices": [{"message": {"content": "late"}}]}'
+
+    def respond(handler, number, stopped):
+        if number == 1:
+            stopped.wait(0.5)
+            body = late
+        else:
+            body = _JSON_BODY
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    with server(respond) as (url, requests):
+        state = transport.CallState(max_delay=0.01)
+        assert transport.post_json(url, {}, {}, 0.1, call_state=state) == (
+            json.loads(_JSON_BODY)
+        )
+        assert len(requests) == 2
+
+
+def test_headers_that_come_late_but_in_time_are_read_without_a_retry():
+    def respond(handler, _number, stopped):
+        stopped.wait(0.2)
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(_JSON_BODY)))
+        handler.end_headers()
+        handler.wfile.write(_JSON_BODY)
+
+    with server(respond) as (url, requests):
+        state = transport.CallState(max_delay=0.01)
+        assert transport.post_json(url, {}, {}, 3.0, call_state=state) == (
+            json.loads(_JSON_BODY)
+        )
+        assert len(requests) == 1
+        assert state.header_timeout_replayed is False
+        assert state.unanswered_sends == 0

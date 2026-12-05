@@ -117,6 +117,19 @@ class StreamTimeoutError(StreamReadError):
     """The upstream stopped sending bytes for the configured read timeout."""
 
 
+class ResponseHeaderTimeoutError(TransportError):
+    """The request was written and no byte of a response came back in time.
+
+    The provider has the whole request and may already be generating -- and
+    billing -- the reply, so the transport asks again at most once per
+    logical call (``CallState.header_timeout_replayed``). A timeout after the
+    first response byte is not this class. It has no failure code of its own:
+    ``llm_failure_code`` answers ``None`` and ``llm_error_kind``
+    ``llm_network``, as for this failure before it was told apart; what shows
+    the retry reads the class.
+    """
+
+
 # Provider error codes are untrusted strings, not a public protocol.  Only
 # exact values named here may influence a user-facing classification; the raw
 # value remains on ``TransportError.error_code`` for private diagnostics.

@@ -35,6 +35,36 @@ class HTTPExchangeTimeout(TimeoutError):
     """One HTTP exchange exceeded its absolute wall-clock deadline."""
 
 
+class ResponseHeaderTimeout(TimeoutError):
+    """The whole request was written and no byte of a response came back.
+
+    Raised from ``getresponse()`` on this module's connections when the read
+    timeout ran out before the first byte of the status line. A timeout after
+    that byte (a status line or header that stalls part-way) stays the plain
+    socket timeout. A ``TimeoutError`` like the socket timeout it replaces, so
+    a caller that catches that still does.
+    """
+
+
+class _FirstByteResponse(http.client.HTTPResponse):
+    """An ``HTTPResponse`` that says whether its peer ever started to answer.
+
+    ``peek`` waits for the first byte under the socket's own timeout and
+    consumes nothing, so ``begin`` then parses exactly what it would have.
+    """
+
+    def begin(self) -> None:
+        peek = getattr(self.fp, "peek", None)
+        if self.headers is None and callable(peek):
+            try:
+                peek(1)
+            except TimeoutError as error:
+                raise ResponseHeaderTimeout(
+                    "no byte of a response arrived within the read timeout"
+                ) from error
+        super().begin()
+
+
 def _socket_retired(sock: Any) -> bool:
     """Whether this transport's descriptor is already gone.
 
@@ -697,6 +727,8 @@ class _DeadlineSend:
 
 
 class _DeadlineHTTPConnection(_DeadlineSend, http.client.HTTPConnection):
+    response_class = _FirstByteResponse
+
     def __init__(
         self,
         *args: Any,
@@ -717,6 +749,8 @@ class _DeadlineHTTPConnection(_DeadlineSend, http.client.HTTPConnection):
 
 
 class _DeadlineHTTPSConnection(_DeadlineSend, http.client.HTTPSConnection):
+    response_class = _FirstByteResponse
+
     def __init__(
         self,
         *args: Any,
@@ -794,6 +828,7 @@ class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
 __all__ = [
     "HTTPExchangeDeadline",
     "HTTPExchangeTimeout",
+    "ResponseHeaderTimeout",
     "read_body_capped",
     "response_body_exhausted",
     "socket_timeout_setter",

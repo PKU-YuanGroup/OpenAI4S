@@ -792,6 +792,14 @@ What changes with no route to show it:
   redirects to another host, port or scheme now reads as not ready: point
   `live` at the final URL. An endpoint whose URL is not `http://` or
   `https://` is never ready, the daemon's own included.
+- A model request that got no byte of a response, not even a status
+  line, within `OPENAI4S_LLM_TIMEOUT` (120 seconds by default) is sent
+  once more, where it used to end the turn. Only that case: a response
+  that stalls after its first byte, a reset and every other failure
+  still end the call, the request is sent again at most once per call,
+  and `OPENAI4S_LLM_MAX_RETRIES=0` turns it off as it turns off every
+  retry. The provider may have worked on the first request as well, so
+  it can bill both.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
