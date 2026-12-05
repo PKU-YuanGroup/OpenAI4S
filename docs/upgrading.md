@@ -1066,6 +1066,67 @@ What changes with no route to show it:
   refuses the import. 1.0.2's check did not read such a deny as one for
   `zenodo.org`, and the import went on to its own permission check, which
   asks, or lets the import through where a rule for it allows it.
+- A model request that got no byte of a response, not even a status
+  line, within `OPENAI4S_LLM_TIMEOUT` (120 seconds by default) is sent
+  once more, where it used to end the turn. Only that case is new: the
+  request is sent again at most once per call for it, and
+  `OPENAI4S_LLM_MAX_RETRIES=0` turns it off as it turns off every retry.
+  The failures that were retried still are, as far as the retry policy
+  allows: HTTP 408, 425, 429, 500, 502, 503 and 504; a rate-limit,
+  overload or server error the provider sends inside a stream before any
+  output; before the call wrote a byte of any request, a connect that
+  was refused, dropped or timed out, a host name that did not resolve,
+  or a TLS handshake that failed for a reason other than its
+  certificate; and, once per call, a stream that opened and then sent
+  nothing for the whole read timeout before its first event. Every other
+  failure still ends the call, among them a response that stalls after
+  its first byte in any other way, a connection reset after a request
+  was written, any other HTTP status, and a second request that gets no
+  byte of a response either. The provider may have worked on the first
+  request as well, so it can bill both, and the first is recorded as a
+  model call of its own whose usage is unknown: `GET /usage` counts it
+  under `unknown_calls`, and in team mode it writes the same
+  `llm_*_unknown` rows as a call whose usage the provider did not
+  report, which a token quota refuses the rest of its window on. Auto
+  Mode still charges such a call its whole token reservation, as when
+  the timeout ended the call, although the answer reported its usage:
+  that reservation covers every send the retry policy allows, and what
+  the first request cost is unknown. The call's model reservation counts
+  both requests. While the second request is out the turn says so: the
+  status row reads "Retrying (attempt 2 of 3)" beside "the model service
+  sent no response for too long", from a `model_wait` event whose
+  `reason` is the new `header_timeout`, and a line in the turn's text
+  says the request is being sent once more. The call's `model_call`
+  record names it in `retried_after` (`header_timeout`), and a turn that
+  the second request ends says that the one automatic retry got no
+  response either. In `<data_dir>/logs/events.log` such a request's
+  `llm.call.error` line has `reason` `timeout` and `error`
+  `ResponseHeaderTimeoutError`, where it had `transport` and
+  `TransportError`, and the `llm.call.retry` line before the second
+  request has the same `reason`.
+- A sub-agent given `output_schema` is told the fields it must return:
+  its brief lists them, with the type and description `properties`
+  gives each, and says how to return them. `finalize_response` takes an
+  optional `fields` object for them, which the parent reads lifted into
+  the child's `output`, as it reads the keys of a `host.submit_output`
+  dict. What `fields` holds answers to the checks the top level does: a
+  turn that ran no cell and no tool cannot report `metrics` or
+  `artifacts` there either, and a `main_table` object there needs
+  `columns` and `rows` or a `path`. A result missing a field is sent
+  back to the child once, saying what is missing and how to return it,
+  where it used to end the child as failed at once; the next result is
+  accepted, or failed as before when it is still short. A child that
+  stops before it sends another result, as when the reminder came on its
+  last turn, is reported with the result that was sent back: failed,
+  naming the missing field. An `output_schema` whose `type` is `array`,
+  `string` or `number` is treated the same way: the brief says under
+  "## Required output" that the result must be a list, a string or a
+  number, a result of another kind is sent back once where it too used
+  to fail the child at once, and a child that stops before it sends
+  another result is reported failed with the one sent back. A child that
+  declares its task `partial`, `blocked` or `failed` is not sent back.
+  The system prompt, the `delegate_task` tool and `help(host.delegate)`
+  describe the parameter.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

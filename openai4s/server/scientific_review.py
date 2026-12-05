@@ -26,6 +26,7 @@ from openai4s.server.auto_budget import (
     TERMINAL_USER_TRUTH,
     AutoBudgetAdmission,
     AutoBudgetDenied,
+    abandoned_sends,
     execution_action_group,
     token_upper_bound,
     verifiable_token_usage,
@@ -872,6 +873,10 @@ class ScientificReviewService:
                             # verified, so the reservation stays charged as
                             # `unknown` rather than optimistically returned.
                             budget.mark_unknown(token_admission_id)
+                        elif abandoned_sends((model_result or {}).get("usage")):
+                            # Item 11: measured, but a send abandoned
+                            # unanswered before it may have been billed too.
+                            budget.mark_unknown(token_admission_id)
                         else:
                             budget.commit(
                                 token_admission_id, committed_amount=usage_total
@@ -907,7 +912,9 @@ class ScientificReviewService:
                             known = verifiable_token_usage(getattr(exc, "usage", None))
                             if getattr(exc, "llm_not_started", False):
                                 budget.release(token_admission_id, started=False)
-                            elif known is None:
+                            elif known is None or abandoned_sends(
+                                getattr(exc, "usage", None)
+                            ):
                                 budget.mark_unknown(token_admission_id)
                             else:
                                 budget.commit(

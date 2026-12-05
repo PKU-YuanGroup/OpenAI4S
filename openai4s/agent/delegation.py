@@ -66,6 +66,7 @@ from openai4s.host.delegation_view import (
     title_of,
     titles_for,
 )
+from openai4s.host.output_fields import delegated_output, output_fields_brief
 from openai4s.observability import carry_context, delegate_step
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.storage.delegation import project_browser_artifact_evidence
@@ -1768,6 +1769,11 @@ class DelegationRunner:
                 )
             agent = Agent(**agent_kwargs)
             agent.dispatcher.set_child_execution_policy(execution_policy)
+            # Item 12: both completion doors send a result short of the
+            # parent's fields back to the child once, before it is final.
+            set_required_output = getattr(agent.dispatcher, "set_required_output", None)
+            if callable(set_required_output):
+                set_required_output(spec.get("output_schema"))
             step_sink = self._tree.child_step_sink
             if step_sink is not None:
                 # D8: relay the child's meaningful semantic steps (bounded,
@@ -1865,6 +1871,13 @@ class DelegationRunner:
             return child.stopped_result()
 
         submitted = result.get("submitted_output") or {}
+        sent_back = getattr(agent.dispatcher, "sent_back_result", None)
+        if not submitted and callable(sent_back):
+            # Item 12: the child stopped before it finished again after its
+            # result was sent back for a missing field (the reminder came on
+            # its last turn, for one). The parent reads that result, and the
+            # schema check below names the field it lacks.
+            submitted = sent_back() or {}
         artifact_refs = self._publish_scratch(child, scratch, child_frame_id)
         out = {
             "child_id": child.child_id,
@@ -1894,6 +1907,9 @@ class DelegationRunner:
         if schema is not None:
             from openai4s.host.completion import validate_output_schema
 
+            # A ``finalize_response`` hands the named fields over in its
+            # ``fields`` object; the parent reads them where it asked for them.
+            out["output"] = delegated_output(out["output"], schema)
             violation = validate_output_schema(out["output"], schema)
             if violation:
                 error = f"output_schema violation: {violation}"
@@ -3291,6 +3307,10 @@ def _background_stopped_field(stopped: list[str]) -> dict[str, Any]:
 
 def _spec_to_task(spec: dict[str, Any]) -> str:
     task = _spec_to_task_text(spec)
+    # Item 12: the fields the parent asked for, and how to hand them back.
+    fields = output_fields_brief(spec.get("output_schema"))
+    if fields:
+        task = task + "\n\n" + fields
     attached = spec.get("_inputs")
     if isinstance(attached, list) and attached:
         # H-77: the attached files, by hash, and the rule for using them.

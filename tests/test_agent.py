@@ -1360,8 +1360,16 @@ def test_delegate_single_and_list(monkeypatch):
 
 
 def test_delegate_output_schema_uses_shared_completion_validation(monkeypatch):
+    from openai4s.host.output_fields import output_fields_brief
+
+    schema = {"type": "object", "required": ["x"]}
+    # The whole brief: the request, then the section that names the fields
+    # the parent asked for (Item 12).
+    section = output_fields_brief(schema)
+    assert section is not None
+
     def fake_run(self, task):
-        output = {"x": 1} if task == "valid" else {"y": 1}
+        output = {"x": 1} if task == "valid\n\n" + section else {"y": 1}
         return {
             "stop_reason": "submitted",
             "submitted_output": {
@@ -1373,7 +1381,6 @@ def test_delegate_output_schema_uses_shared_completion_validation(monkeypatch):
 
     monkeypatch.setattr(loop_mod.Agent, "run", fake_run)
     runner = DelegationRunner(get_config())
-    schema = {"type": "object", "required": ["x"]}
 
     invalid = runner({"request": "invalid", "output_schema": schema})
     assert invalid["error"] == (

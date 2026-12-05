@@ -14,7 +14,12 @@ import pytest
 
 from openai4s.config import LLMConfig
 from openai4s.llm import transport
-from openai4s.llm.models import LLMError, TransportError, llm_failure_code
+from openai4s.llm.models import (
+    LLMError,
+    ResponseHeaderTimeoutError,
+    TransportError,
+    llm_failure_code,
+)
 
 pytestmark = pytest.mark.stubbed_backend
 
@@ -103,8 +108,8 @@ def allow_slow_headers(monkeypatch):
     """Keep the wait for response headers out of the idle timeout under test.
 
     The transport gives both waits the same limit, and a header wait that expires
-    is another failure, which is never replayed. A busy runner can take longer to
-    answer a local request than the silence a test wants to time.
+    is another failure, with a replay of its own. A busy runner can take longer
+    to answer a local request than the silence a test wants to time.
     """
     getresponse = http.client.HTTPConnection.getresponse
     # Longer than the peer holds on: a body read left on this limit sees the peer
@@ -120,28 +125,32 @@ def allow_slow_headers(monkeypatch):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_idle_slow_headers_are_typed_and_never_replayed(armed, stream):
-    reached = threading.Event()
+def test_idle_slow_headers_are_typed_and_asked_again_once(armed, stream):
+    """No byte of a response within the idle timeout: one more request, then
+    the call ends (tests/test_llm_no_response_retry.py has the rest)."""
 
     def respond(handler, stopped):
-        reached.set()
         stopped.wait(_HOLD_S)
 
     with peer(respond) as (url, requests):
+        state = transport.CallState(max_delay=0.01)
         started = time.monotonic()
-        with pytest.raises(TransportError) as caught:
+        with pytest.raises(ResponseHeaderTimeoutError) as caught:
             if stream:
-                transport.post_sse(url, {}, {}, 0.1, lambda _: None)
+                transport.post_sse(url, {}, {}, 0.1, lambda _: None, call_state=state)
             else:
-                transport.post_json(url, {}, {}, 0.1)
+                transport.post_json(url, {}, {}, 0.1, call_state=state)
         assert time.monotonic() - started < _BACK_WITHIN_S
         assert armed == {0.1}
         assert not caught.value.retryable
-        assert caught.value.retries_attempted == 0
+        assert caught.value.retries_attempted == 1
         assert llm_failure_code(caught.value) is None
-        # A client on a busy runner can give up before the peer's thread ran.
-        assert reached.wait(_HOLD_S)
-        assert len(requests) == 1
+        # A client on a busy runner can give up before the peer's thread ran;
+        # it has returned, so the count can only grow to what it sent.
+        until = time.monotonic() + _HOLD_S
+        while len(requests) < 2 and time.monotonic() < until:
+            time.sleep(0.01)
+        assert len(requests) == 2
 
 
 def test_a_stream_that_opens_and_goes_silent_is_asked_again_over_a_real_socket(
