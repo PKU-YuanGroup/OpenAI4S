@@ -65,6 +65,8 @@ const COPY: CopyTable = {
     "permrules.installOnce":
       "Package installs ask every time, so an allow rule for them is not saved; approve each install on its own card.",
     "permrules.installIgnored": "Ignored: package installs ask every time.",
+    "permrules.networkRuleRefused":
+      "Not saved: no host is written “{0}”, so this network rule would match no request. Write a host (example.org, which covers the names below it), a glob of hosts (*.example.org), an IP address (192.0.2.1, 2001:db8::1) or a URL, which is saved as its host. A range such as 10.0.0.0/8, or a path, names no host.",
     "permrules.cat.read": "Reading files",
     "permrules.cat.write": "Writing files",
     "permrules.cat.network": "Network",
@@ -135,6 +137,8 @@ const COPY: CopyTable = {
     "permrules.tool.skills_publish": "发布技能",
     "permrules.installOnce": "装包每次都会询问，所以不会保存针对装包的“允许”规则；请在每次安装的卡片上批准。",
     "permrules.installIgnored": "不生效：装包每次都会询问。",
+    "permrules.networkRuleRefused":
+      "未保存：没有哪个主机写作“{0}”，这条联网规则不会匹配任何请求。请写主机名（example.org，同时覆盖它下面的名字）、主机通配（*.example.org）、IP 地址（192.0.2.1、2001:db8::1）或网址（按其主机保存）。10.0.0.0/8 这样的网段、或者路径，都不是主机。",
     "permrules.cat.read": "读文件",
     "permrules.cat.write": "写文件",
     "permrules.cat.network": "联网",
@@ -246,6 +250,17 @@ export function installRule(tool: string, pattern: string): boolean {
 }
 
 export const permT = copyLookup(COPY);
+
+/**
+ * Item 14: the server refuses a network rule that would match no request
+ * (`network_rule_refused`, nothing saved). Said in the page's language, with
+ * the forms a rule takes; null for any other refusal, which is said in the
+ * server's own words.
+ */
+export function ruleRefusalText(e: unknown, pattern: string): string | null {
+  const code = e && typeof e === "object" ? (e as { code?: unknown }).code : undefined;
+  return code === "network_rule_refused" ? permT("permrules.networkRuleRefused", pattern) : null;
+}
 
 /** One line saying what a tool does, or null for a name the table does not know. */
 export function toolDescription(tool: string): string | null {

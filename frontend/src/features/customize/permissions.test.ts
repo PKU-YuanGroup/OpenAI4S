@@ -8,6 +8,7 @@ import {
   installRule,
   ruleCategory,
   ruleCount,
+  ruleRefusalText,
   toolDescription,
   type PermRule,
 } from "./permissions";
@@ -145,5 +146,31 @@ describe("toolDescription", () => {
     for (const r of seeded) expect(toolDescription(r.tool)).toBeTruthy();
     expect(toolDescription("grep")).toBe("Search inside files for text");
     expect(toolDescription("some_plugin_tool")).toBeNull();
+  });
+});
+
+// Item 14: a network rule that would match no request is not saved.
+describe("ruleRefusalText", () => {
+  const refused = { code: "network_rule_refused", message: "Not saved: ..." };
+
+  it("says which forms a network rule takes, in both languages", async () => {
+    const { setLang } = await import("../../i18n/runtime");
+    for (const lang of ["en", "zh"] as const) {
+      await setLang(lang);
+      const said = ruleRefusalText(refused, "10.0.0.0/8")!;
+      expect(said).toContain("“10.0.0.0/8”");
+      for (const form of ["example.org", "*.example.org", "192.0.2.1", "2001:db8::1"]) {
+        expect(said).toContain(form);
+      }
+    }
+    await setLang("en");
+    expect(ruleRefusalText(refused, "   ")).toMatch(/^Not saved: no host is written/);
+  });
+
+  it("leaves any other refusal to the server's own words", () => {
+    expect(ruleRefusalText({ code: "rule_change_refused" }, "x")).toBeNull();
+    expect(ruleRefusalText({ code: "install_rule_refused" }, "x")).toBeNull();
+    expect(ruleRefusalText(new Error("network down"), "x")).toBeNull();
+    expect(ruleRefusalText(null, "x")).toBeNull();
   });
 });

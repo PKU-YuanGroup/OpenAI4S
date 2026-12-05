@@ -12,6 +12,7 @@ import {
   installRule,
   permT,
   ruleCount,
+  ruleRefusalText,
   toolDescription,
   type PermRule,
 } from "../../features/customize/permissions";
@@ -117,7 +118,8 @@ function RuleRow({ g, r, locked }: { g: ScopeMeta; r: Rule; locked: boolean }) {
         // another for a deny, so this row may hold another text now.
         refreshCustTab("permissions");
       },
-      failed: (e) => hint(t("toast.perm.updateFailed", apiErrorText(e)), true),
+      failed: (e) =>
+        hint(ruleRefusalText(e, r.pattern) ?? t("toast.perm.updateFailed", apiErrorText(e)), true),
     },
   );
   const what = toolDescription(r.tool);
@@ -239,7 +241,7 @@ function AddRow({ g }: { g: ScopeMeta }) {
             setDec("ask");
             refreshCustTab("permissions");
           } catch (e) {
-            hint(t("toast.addFailed", apiErrorText(e)), true);
+            hint(ruleRefusalText(e, pat.trim() || "*") ?? t("toast.addFailed", apiErrorText(e)), true);
           }
         }}
       >
