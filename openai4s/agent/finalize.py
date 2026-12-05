@@ -144,10 +144,16 @@ def reconcile_completion_claims(
 
     The check is conservative on purpose: any recorded cell or tool call
     satisfies it, and CJK bullets (no tense morphology) are never flagged.
+
+    ``artifacts`` and ``metrics`` inside the ``fields`` object are claims too:
+    a delegating parent reads that object lifted to the top of the child's
+    output (Item 12), where the same values would have been refused.
     """
 
     if _count(evidence.get("cells")) > 0 or _count(evidence.get("tool_calls")) > 0:
         return None
+    fields = arguments.get("fields")
+    nested: Mapping[str, Any] = fields if isinstance(fields, Mapping) else {}
     claims: list[str] = []
     bullets = arguments.get("completion_bullets")
     if isinstance(bullets, list):
@@ -167,8 +173,12 @@ def reconcile_completion_claims(
             )
     if arguments.get("artifacts"):
         claims.append("'artifacts' names produced files")
+    elif nested.get("artifacts"):
+        claims.append("'fields.artifacts' names produced files")
     if arguments.get("metrics"):
         claims.append("'metrics' reports measured values")
+    elif nested.get("metrics"):
+        claims.append("'fields.metrics' reports measured values")
     if not claims:
         return None
     return (
@@ -511,25 +521,35 @@ def validate_finalize_arguments(arguments: Any) -> str | None:
     bullet_error = validate_completion_bullets(arguments["completion_bullets"])
     if bullet_error is not None:
         return str(bullet_error)
-    return _main_table_error(arguments.get("main_table"))
+    error = _main_table_error(arguments.get("main_table"))
+    fields = arguments.get("fields")
+    nested = fields.get("main_table") if isinstance(fields, Mapping) else None
+    if error is None and isinstance(nested, Mapping):
+        # Item 12: a parent reads ``fields`` lifted to the top of the child's
+        # output, so a table there answers to the same rule.
+        error = _main_table_error(nested, parent="fields.")
+    return error
 
 
-def _main_table_error(table: Any) -> str | None:
-    """H-18: a main table needs rows to show -- inline, or a file's."""
+def _main_table_error(table: Any, parent: str = "") -> str | None:
+    """H-18: a main table needs rows to show -- inline, or a file's.
+
+    ``parent`` is the path to the object holding the table, for the error.
+    """
 
     if table is None:
         return None
     rows = table.get("rows")
     if rows:
         if not table.get("columns"):
-            return "invalid arguments: $.main_table: `rows` need `columns`"
+            return f"invalid arguments: $.{parent}main_table: `rows` need `columns`"
         shape = main_table_shape_error(table)
-        return f"invalid arguments: $.{shape}" if shape else None
+        return f"invalid arguments: $.{parent}{shape}" if shape else None
     if table.get("path"):
         return None
     return (
-        "invalid arguments: $.main_table: give `columns` + `rows`, or the "
-        "`path` of the CSV/TSV this run wrote"
+        f"invalid arguments: $.{parent}main_table: give `columns` + `rows`, or "
+        "the `path` of the CSV/TSV this run wrote"
     )
 
 

@@ -820,15 +820,18 @@ What changes with no route to show it:
   gives each, and says how to return them. `finalize_response` takes an
   optional `fields` object for them, which the parent reads lifted into
   the child's `output`, as it reads the keys of a `host.submit_output`
-  dict. A result missing a field is sent back to the child once, saying
-  what is missing and how to return it, where it used to end the child
-  as failed at once; the next result is accepted, or failed as before
-  when it is still short. A child that stops before it sends another
-  result, as when the reminder came on its last turn, is reported with
-  the result that was sent back: failed, naming the missing field. A
-  child that declares its task `partial`, `blocked` or `failed` is not
-  sent back. The system prompt, the `delegate_task` tool and
-  `help(host.delegate)` describe the parameter.
+  dict. What `fields` holds answers to the checks the top level does: a
+  turn that ran no cell and no tool cannot report `metrics` or
+  `artifacts` there either, and a `main_table` object there needs
+  `columns` and `rows` or a `path`. A result missing a field is sent
+  back to the child once, saying what is missing and how to return it,
+  where it used to end the child as failed at once; the next result is
+  accepted, or failed as before when it is still short. A child that
+  stops before it sends another result, as when the reminder came on its
+  last turn, is reported with the result that was sent back: failed,
+  naming the missing field. A child that declares its task `partial`,
+  `blocked` or `failed` is not sent back. The system prompt, the
+  `delegate_task` tool and `help(host.delegate)` describe the parameter.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

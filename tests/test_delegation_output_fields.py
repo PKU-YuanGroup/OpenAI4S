@@ -5,11 +5,11 @@ carry, and the path stopped at the parent's last check: the system prompt did
 not mention the parameter, the child's brief did not show it, the plain finish
 action (``finalize_response``) had nowhere to put the fields, and a result
 without them was recorded as the child failing. Now the brief lists the fields
-and how to return them, ``finalize_response`` carries them in ``fields``, a
-result short of them is sent back to the child once with what is missing,
-and the next result is accepted or failed. A child that stops before it
-sends another (the reminder came on its last turn) is reported with the
-result that was sent back.
+and how to return them, ``finalize_response`` carries them in ``fields``
+(checked as its top level is), a result short of them is sent back to the
+child once with what is missing, and the next result is accepted or failed. A
+child that stops before it sends another (the reminder came on its last turn)
+is reported with the result that was sent back.
 
 The child is a real ``Agent`` run by the real ``DelegationRunner``; only the
 model is a mock provider, at ``openai4s.llm._post_json`` -- the seam every
@@ -29,6 +29,7 @@ import openai4s.llm as llm_facade
 from openai4s.agent.delegation import DelegationRunner, _spec_to_task
 from openai4s.agent.finalize import (
     execute_finalize_action,
+    reconcile_completion_claims,
     validate_finalize_arguments,
 )
 from openai4s.config import LLMConfig, get_config
@@ -286,6 +287,44 @@ def test_a_child_without_a_schema_is_finished_as_before(monkeypatch, tmp_path):
     assert result["output"]["summary"] == "The table is ready."
 
 
+def test_a_child_that_ran_nothing_cannot_report_measurements_in_fields(
+    monkeypatch, tmp_path
+):
+    """The parent reads ``fields`` at the top of the child's output, where a
+    run that executed nothing may not report measured values or produced
+    files. In ``fields`` it may not either: the claim is refused, and the
+    child that then says it is blocked is failed with nothing invented."""
+    result, provider = _delegate(
+        monkeypatch,
+        tmp_path,
+        [
+            _finalize(
+                fields={"metrics": {"auc": 0.91}, "artifacts": ["model.pkl"]},
+                summary="The model scored 0.91.",
+                completion_bullets=["Reported the score"],
+            ),
+            _finalize(
+                task_status="blocked",
+                summary="No model was trained.",
+                completion_bullets=["Reported the blocker"],
+                limitations=["Nothing was run, so there is no score."],
+            ),
+        ],
+        {
+            "task": "Train the model and report its score.",
+            "output_schema": {"type": "object", "required": ["metrics", "artifacts"]},
+        },
+    )
+    assert len(provider.sent) == 2
+    refusal = _tool_results(provider.sent[1])[-1]
+    assert "not backed by this run's ledger" in refusal
+    assert "'fields.metrics' reports measured values" in refusal
+    assert "'fields.artifacts' names produced files" in refusal
+    assert result["task_status"] == "failed"
+    assert "metrics" not in result["output"]
+    assert "artifacts" not in result["output"]
+
+
 # --------------------------------------------------------------------------
 # end to end, through a Python cell
 # --------------------------------------------------------------------------
@@ -397,6 +436,31 @@ def test_the_finish_action_accepts_the_fields_object():
     }
     assert validate_finalize_arguments(arguments) is None
     assert validate_finalize_arguments({**arguments, "fields": [1]}) is not None
+
+
+def test_the_fields_object_answers_to_the_rules_of_the_top_level():
+    ran_nothing = {"cells": 0, "tool_calls": 0}
+    base = {"summary": "s", "completion_bullets": ["Reported the table"]}
+    claimed = {**base, "fields": {"metrics": {"auc": 0.9}, "artifacts": ["a.csv"]}}
+    refusal = reconcile_completion_claims(claimed, ran_nothing)
+    assert refusal is not None
+    assert "'fields.metrics'" in refusal and "'fields.artifacts'" in refusal
+    # Work that ran backs the same claims, and a field that claims nothing
+    # needs no backing.
+    assert reconcile_completion_claims(claimed, {"cells": 1}) is None
+    plain = {**base, "fields": {"n_rows": 3, "path": "p"}}
+    assert reconcile_completion_claims(plain, ran_nothing) is None
+
+    # A table there needs rows to show, as a top-level one does; a field of
+    # another kind that happens to be called main_table is the parent's own.
+    rows_only = {**base, "fields": {"main_table": {"rows": [["a", "1"]]}}}
+    assert validate_finalize_arguments(rows_only) == (
+        "invalid arguments: $.fields.main_table: `rows` need `columns`"
+    )
+    path_only = {**base, "fields": {"main_table": {"path": "table.csv"}}}
+    assert validate_finalize_arguments(path_only) is None
+    named = {**base, "fields": {"main_table": "table.csv"}}
+    assert validate_finalize_arguments(named) is None
 
 
 def test_a_turn_that_is_not_a_child_finishes_as_before():
