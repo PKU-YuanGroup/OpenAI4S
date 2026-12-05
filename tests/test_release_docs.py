@@ -404,6 +404,61 @@ def test_the_102_section_matches_the_migrations_it_describes():
     assert "不支持降级" in chinese
 
 
+# -- upgrading to 1.0.3 (schema 45 → 45) --------------------------------------
+
+TO_103_EN = "## Upgrading to 1.0.3 (schema 45 → 45)"
+TO_103_ZH = "## 升级到 1.0.3（schema 45 → 45）"
+
+#: The schema the published 1.0.2 wheel creates. A fact about a release that
+#: already exists, so it is a constant rather than something read from the tree.
+V102_SCHEMA = 45
+
+
+def test_the_103_section_matches_the_code_it_describes():
+    """1.0.3 is a security release that migrates nothing, and its heading says
+    so: the schema this tree creates is the one 1.0.2 created. What a reader
+    acts on is read from the code: how many redirects `share import` follows,
+    the range the address check now refuses, and the two switches the section
+    names. The install pins name the release the section is for and the one it
+    goes back to."""
+    from openai4s import egress, webtools
+    from openai4s.share import fetch as share_fetch
+    from openai4s.storage.migrations import SCHEMA_VERSION
+
+    assert SCHEMA_VERSION == V102_SCHEMA, (
+        "this tree migrates the database, so the 1.0.3 heading and its "
+        "'nothing is migrated' are no longer true"
+    )
+    english = " ".join(_section(UPGRADING, TO_103_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_103_ZH).split())
+    for text in (english, chinese):
+        assert "cp -a ~/.openai4s ~/.openai4s-before-1.0.3" in text
+        assert 'python -m pip install --upgrade "openai4s[science]==1.0.3"' in text
+        assert 'python -m pip install "openai4s[science]==1.0.2"' in text
+        assert "OPENAI4S_ALLOW_PRIVATE_FETCH=1" in text
+        assert "OPENAI4S_SHARE_ALLOW_INSECURE=1" in text
+        assert "100.64.0.0/10" in text
+        assert "100.100.100.200" in text
+        assert "fec0::/10" in text
+        assert "ResponseCutShort" in text
+    assert "nothing is migrated" in english
+    assert "没有迁移" in chinese
+    for address in ("100.64.0.1", "100.100.100.200", "100.127.255.254"):
+        assert not webtools.address_is_public(address), address
+    assert not webtools.address_is_public("fec0::1")
+    assert issubclass(webtools.ResponseCutShort, RuntimeError)
+    # The longest host that is asked about, and the characters a request
+    # is rewritten for, as the section spells them.
+    assert f"{egress.LONGEST_HOST_NAME} characters" in english
+    assert f"{egress.LONGEST_HOST_NAME} 个字符" in chinese
+    rewritten_for = "".join(sorted(webtools._NEVER_IN_A_URL - {" "}))
+    assert f"``{rewritten_for}``" in english
+    assert f"``{rewritten_for}``" in chinese
+    cap_en, cap_zh = {3: ("three", "三")}[share_fetch._MAX_REDIRECTS]
+    assert f"follows {cap_en} at most" in english
+    assert f"最多跟{cap_zh}次" in chinese
+
+
 # -- what each platform can actually download ----------------------------------
 
 WORKFLOWS = ROOT / ".github" / "workflows"

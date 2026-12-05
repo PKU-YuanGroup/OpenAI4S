@@ -988,7 +988,11 @@ class PermissionBroker:
         approvals_reviewer: str | None = None,
         timeout: float | None = None,
         choices: list[dict] | None = None,
+        also_asked: tuple[str, ...] = (),
     ) -> dict:
+        # ``also_asked`` (R9-RULE-3): other texts a deny or an ask for this
+        # call is asked about (``webtools.also_asked``); the card, and a rule
+        # remembered from it, are for ``target``.
         # ``choices`` turns the card into "allow, using which one": each entry
         # is {"id", "label"}, the person picks one, and the chosen id is both
         # the returned ``choice`` and the pattern of any remembered rule.
@@ -1001,6 +1005,7 @@ class PermissionBroker:
                 project_id=proj or "default",
                 tool=method,
                 pattern_input=target,
+                also_asked=also_asked,
             )
         except Exception:  # noqa: BLE001
             decision = "ask"

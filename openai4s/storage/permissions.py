@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import ipaddress
 import json
 import re
 import sqlite3
@@ -129,6 +130,133 @@ def perm_match(text: str, pattern: str) -> bool:
         return fnmatch.fnmatchcase(text, pattern)
     except Exception:  # noqa: BLE001
         return False
+
+
+#: The tools whose target is the host of the URL they request
+#: (``webtools.rule_target``).
+_FETCHES = frozenset({"web_fetch", "web_download"})
+
+
+def _before_a_port(text: str) -> tuple[str, int | None]:
+    """``text`` cut at a port written after it: what stands before, and the port.
+
+    A port is digits after the last colon, where that colon follows a name
+    or a bracket. An address written bare has other colons before it, and
+    its last group is no port.
+    """
+
+    head, colon, digits = text.rpartition(":")
+    if not (colon and head and digits.isascii() and digits.isdigit()):
+        return text, None
+    if ":" in head and not head.endswith("]"):
+        return text, None
+    try:
+        return head, int(digits)
+    except ValueError:  # more digits than ``int`` reads
+        return text, None
+
+
+def _address_in_brackets_as_text(pattern: str) -> str:
+    """``pattern`` with an address in brackets at its head read as that text.
+
+    R9-RULE-4: the target of a fetch holds an IPv6 address in brackets where
+    the URL names a port (``[2001:db8::1]:8443``). The approval card offers
+    that text to remember, and brackets in a pattern hold a set of
+    characters. Here the opening bracket matches itself, where what the
+    brackets hold is an address. (A bracket that is never closed is text
+    to a pattern already.)
+    """
+
+    if not pattern.startswith("["):
+        return pattern
+    try:
+        ipaddress.IPv6Address(pattern[1:].partition("]")[0])
+    except ValueError:
+        return pattern
+    return "[[]" + pattern[1:]
+
+
+def _names_the_host_of(pattern: str, target: str) -> bool:
+    """Whether a deny or an ask for a fetch names the host of a call (R9-RULE-1).
+
+    The target of a fetch or a download is the host its request goes to
+    (``webtools.rule_target``). A deny or an ask is read against that host
+    as one for the network card is (R7-REV-3, ``egress.deny_readings``): in
+    whatever spelling it was typed, or stored from the card of a URL in
+    capitals, with a port, with ``www.`` -- which matched the text of that
+    one spelling and now would match no call. So a deny typed the way a
+    person types a host is one for that host. (A rule whose text is no
+    host's name in any spelling, or needs the ``www.`` of the request, is
+    not read here: it is asked about the texts of ``webtools.also_asked``
+    as well, R9-RULE-3.)
+
+    A rule that names no port is one for every port of the host. One that
+    names a port is one for that port: another port is another service. A
+    target holds no port where the URL asks on its scheme's own, so a rule
+    typed with 80 or 443 is one for it too.
+    """
+
+    from openai4s.egress import (
+        LONGEST_HOST_NAME,
+        asked_readings,
+        deny_readings,
+        domain_of,
+    )
+
+    named, port = _before_a_port(pattern)
+    asked, asked_port = _before_a_port(target)
+    if port is not None and port != asked_port:
+        if asked_port is not None or port not in (80, 443):
+            return False
+    host = domain_of(asked)
+    if not host:
+        return False
+    readings = [named, *deny_readings(named)]
+    # The target is a host without ``www.``; a name typed with it is read so.
+    readings += [
+        read[4:]
+        for read in readings
+        if read[:4].lower() == "www." and _is_literal_pattern(read[4:])
+    ]
+    # R10-REV-1: a text longer than a host's name is asked about as it is
+    # written. Its other spelling is never worked out, and it is not kept
+    # in the cache of those: a redirect chooses the text, and each one held
+    # there stayed in memory at whatever length it came.
+    spellings = asked_readings(host) if len(host) <= LONGEST_HOST_NAME else (host,)
+    # A reading with nothing in it names no host (``www.`` alone): `perm_match`
+    # reads no pattern as every target.
+    return any(
+        perm_match(spelled, read) for spelled in spellings for read in readings if read
+    )
+
+
+def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
+    """Whether a rule's pattern matches a call's target, for what the rule decides.
+
+    R9-RULE-1: a deny or an ask written for a fetch or a download is read
+    against the host of the call (:func:`_names_the_host_of`) as well as
+    against the text. An allow for one answers for the text it holds.
+
+    R9-RULE-3: and such a rule is asked about more than one ``text``
+    (:meth:`PermissionRuleRepository.resolve`).
+
+    R9-RULE-4: an allow for one, stored from the card of an address in
+    brackets with a port (``[2001:db8::1]:8443``), answered for a host of
+    one letter on that port too (``d:8443``): the brackets were a set of
+    characters. It is read as the address as well, and answers where both
+    readings match (:func:`_address_in_brackets_as_text`).
+
+    A rule for any other tool matches as it did (:func:`perm_match`).
+    """
+
+    typed = perm_match(text, pattern)
+    if tool not in _FETCHES:
+        return typed
+    if decision != "allow":
+        return typed or _names_the_host_of(pattern, text)
+    # R9-RULE-4: both ways, so never wider than the pattern typed.
+    read = _address_in_brackets_as_text(pattern)
+    return typed and (read == pattern or perm_match(text, read))
 
 
 #: Shell control characters that join, redirect or group commands when they
@@ -482,14 +610,20 @@ class PermissionRuleRepository:
         project_id: str | None = None,
         tool: str,
         pattern_input: str = "",
+        also_asked: tuple[str, ...] = (),
     ) -> str:
         """Resolve a call to ``allow``, ``ask``, or ``deny``.
 
         Any matching deny is an absolute veto.  Otherwise the most specific
         tool and target pattern wins, followed by narrower scope and recency.
         A package install is never answered by an allow rule: it asks.
+
+        R9-RULE-3: ``also_asked`` holds other texts the call is asked about
+        (``webtools.also_asked``). A deny or an ask answers where it matches
+        any of them; an allow answers for ``pattern_input`` alone.
         """
         once_only = installs_packages(tool, pattern_input or "")
+        asked = (pattern_input or "", *also_asked)
         candidates = list(self.get_rules(scope="global", scope_id=""))
         if project_id:
             candidates += self.get_rules(scope="project", scope_id=project_id)
@@ -507,7 +641,10 @@ class PermissionRuleRepository:
             rule_pattern = rule["pattern"] or "*"
             if not perm_match(tool, rule_tool):
                 continue
-            if not perm_match(pattern_input or "", rule_pattern):
+            if not any(
+                _target_matches(tool, rule["decision"], text, rule_pattern)
+                for text in (asked[:1] if rule["decision"] == "allow" else asked)
+            ):
                 continue
             if rule["decision"] == "deny":
                 return "deny"

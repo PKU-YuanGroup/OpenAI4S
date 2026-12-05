@@ -150,9 +150,149 @@ inside the sandbox.
 | **Browser response headers** | always on | the app shell permits only external same-origin scripts; the exact vendored Ketcher editor document additionally needs `unsafe-eval` for its upstream runtime. App-origin Artifact bytes remain script-free. Executable HTML previews require a scoped grant on the other loopback origin, with a response-level sandbox and closed fetch directives. `nosniff`, framing policy, and `Referrer-Policy` apply at the response boundary. `Permissions-Policy` denies camera, geolocation and microphone everywhere except one directive: the workbench document itself (the shell at `/` and its deep links) gets `microphone=(self)` so composer voice input can ask for the microphone; satellite pages, previews, the sandbox origin and the API keep `microphone=()`; see the preview limitations below |
 
 `web_fetch` rejects loopback and private-network targets by default to reduce
-SSRF risk. `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
+SSRF risk. An address is such a target when `ipaddress` calls it private,
+loopback, link-local, reserved, multicast or unspecified, when it is not
+globally routable (R8-REV-5), or when it is site-local (`fec0::/10`, which
+`ipaddress` counts as global; R10-REV-3). None of the six flags is set for
+100.64.0.0/10, the shared address space where a carrier-grade NAT, one
+cloud's metadata service (100.100.100.200) and the peers of a mesh VPN live;
+every release from 0.1.0 to 1.0.2 asked the flags alone and fetched from it.
+`openai4s share import` makes the same two checks. The check resolves each
+hop's host once and the request dials the addresses it checked (R1-NET-4), so
+a resolver whose second answer is loopback gets no second lookup; HTTPS still
+verifies the certificate against the host name, and a name that did not
+resolve at check time is checked again when it is dialled. Through a proxy
+none of that holds: the check is made on what this machine's resolver
+answers and the proxy looks the name up for itself, so a name the two answer
+differently, or one only the proxy resolves, goes where the proxy takes it.
+A proxy from the system's network settings (macOS, Windows) counts as one,
+and refusing private addresses is then the proxy's to do. The endpoint probe
+and an HTTP MCP connector open
+their URL with a client of their own, and each dials the addresses the check
+hands back as well (R9-REV-1). From 0.2.0 to 1.0.2 each looked the name up a
+second time, so a name that answered a public address, or nothing, to the
+check and 169.254.169.254 afterwards was probed, and the connector's first
+POST went there with the headers configured for it; `web_fetch` returned such
+a page's body in every release from 0.1.0 to 1.0.2.
+
+The host that is checked is the one the client dials (R7-LEAD-3): the check
+asks urllib's own client, which decodes the authority before it looks for the
+port and takes a `user@` for part of the name. Read any other way,
+`http://127.0.0.1%3A8760/` was checked as a name no resolver knows and dialled
+by urllib as 127.0.0.1. With no proxy in between, a checked connection dials
+the checked host and no other. A checked hop therefore always takes the
+standard-library transport, and the optional `requests` one only carries a
+request the check is opted out of, and of those only a URL whose authority
+every client reads one way: a name or a bracketed address in ASCII with a port
+in digits (R7-LEAD-5). `requests` ends an authority at a backslash, keeps most
+escapes in a host name and encodes an international name by IDNA 2008. In
+0.2.0 to 1.0.2, where it was installed, it carried every hop of a `web_fetch`
+GET and of `web_download`, and `http://127.0.0.1:8760\@public.example/`
+passed this check as `public.example` and was fetched from 127.0.0.1. In
+those releases `web_probe`, and so a `web_fetch` HEAD, took the standard
+library, and so did the keyed `web_search` POST, which is put to the egress
+check and to this one from 1.0.0 on.
+
+A host that is not ASCII is written in ASCII before any of this (R9-IDN-1),
+as the name the rules read: in lower case, then spelled by the standard
+library's codec (IDNA 2003). urllib sends a host the way the URL writes it,
+so such a name failed where the `Host` header is put together, or went out in
+raw Latin-1 bytes; `requests` spelled it itself, and no longer carries a
+checked hop. So the resolver, `Host`, TLS and the rules are given one name.
+Only a host and a port in digits are rewritten, and only where the name comes
+out as a plain one and is what a resolver is asked for the host in lower
+case. A host in the percent-escapes of its UTF-8 bytes is read as that text
+first, and a redirect's `Location` is written the same way (R9-IDN-2), so a
+later hop is checked, resolved and greeted under one name as the first is. A
+hop that is still not in ASCII after that is not requested (R9-IDN-3): it is
+refused before the rules are asked or anything is resolved, and the refusal
+says to write the host in ASCII. The host is rewritten, and refused, where
+`web_fetch`, `web_download` and `web_probe` open a URL and where the web
+tools make their other requests by GET. An endpoint's readiness probe and an
+HTTP MCP connector check a URL with the same guard, `share import` checks one
+with its own, and each hands the URL to its client as it was configured: none
+of them rewrites the host.
+
+Nor is a port read where it is not written as one (R9-PORT-1). `http.client`
+reads a port with `int`, which takes white space around the digits, a sign
+before them and an underscore between them, and the client named the server
+by the text that was typed: `plain.example:%208080` was dialled on 8080 under
+`Host: plain.example: 8080`, `:+8080` and `:8_080` as they stand, and
+`:%0D%0A%098080` under a `Host` header folded over two lines. A port above
+65535 was the resolver's to read: glibc takes it modulo 65536, so a URL that
+named a port 65536 above the one a server listens on reached that server and
+named it by the number written, while the macOS resolver answers nothing for
+such a port. The guard now reads a host only where what follows it is
+nothing, or a colon and a port in ASCII digits no greater than 65535. Any
+other URL names no host and port a request can be sent to, as one with a port
+that is no number already did, and nothing is resolved or dialled for it; an
+endpoint's readiness probe, which asks the same guard, reports it as not
+ready (R9-PORT-2). 1.0.2 sent these the same way from `web_probe`, and from
+`web_fetch` where `requests` is not installed; where it is, `requests`
+refused them itself.
+
+The egress allowlist reads that same host (R7-REV-1): a URL host's
+percent-escapes are decoded before the allowlist sees it, so
+`http://gr%61nted.example/` is checked as `granted.example`, the host it is
+fetched from. A URL the rules and the client still read differently is not
+requested at all, and nothing is resolved for it: one with a user name before
+the host, one whose escapes decode to a `/`, an `@` or a space in the host,
+one the client has no host for, one the rules read no host in. Nor is one
+whose host is written as numbers and is not an address in dotted form
+(R7-LEAD-6): a resolver dials `16843009`, `0x01010101` and `1.1.257` as
+1.1.1.1, and `2130706433` and `127.1` as loopback, while the rules read the
+text (0.2.0 to 1.0.2 read and dial it the same way). Which numbers a resolver
+takes differs by platform, so none is read as its address: write `a.b.c.d`.
+That refusal comes before the override below.
+`OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
 override (useful for testing a service on `127.0.0.1`); it does not weaken the
 kernel OS sandbox or authorize arbitrary worker networking.
+
+Every hop of a Host-side web request is an `http://` or `https://` URL,
+written as one (R7-LEAD-2). A redirect to anything else -- `file:`, `data:`,
+`ftp:`, or a URL in the `URL:` wrapper that only urllib strips -- is refused
+before anything is asked, resolved or opened, and the opener these requests go
+through has no handler for a file, an FTP server or a `data:` URL. Redirects
+are followed by hand so that every hop is checked, and a hop used to be opened
+like a first URL: `Location: file:///...` returned a file of the daemon's
+machine as the page, under every egress mode, wherever the standard library
+carried the request (`requests`, where it was installed, has no adapter for
+another scheme and stopped there).
+
+A managed endpoint's readiness probe is checked the same way before it is
+sent, and it stays on the origin it was sent to (R7-LEAD-4): a redirect is
+followed only to the same scheme, host and port, as urllib reads them and
+as they are written (`host:443` and `host` are two), and the probe is sent
+to an `http(s)` URL or not at all. `urlopen` followed a
+redirect wherever it pointed, so an endpoint that answered its live route
+with `Location: http://127.0.0.1:<port>/` turned the probe's yes-or-no into
+whether that loopback port answers. The daemon's own endpoint, whose URL is
+exempt from the check, could send the probe the same way. An endpoint is the
+daemon's own where its URL is on loopback at the port recorded for it, and a
+registration may name that port: to whoever registers one, the probe still
+answers whether a loopback port serves the live route it was given.
+
+A host longer than a name can be, 253 characters, is refused, and a label
+under `xn--` longer than 63 characters is not decoded (R10-REV-1). The IDNA
+and Punycode codecs that spell a host take time that grows with the
+square of a label's length, and a call reads its host several times over:
+for its rule, for each text a deny is asked about, for the card and for the
+request. A cell's own URL, or any server's `Location`, could hold a call for
+tens of seconds that way, and each host a deny was asked about stayed in a
+cache at whatever length it came. Such a host is refused before a rule or a
+resolver is asked, a rule reads it as it is written, and no codec is handed
+it.
+
+Nor does a request header carry a line break (R10-REV-5). `user_agent` is
+the caller's text, and `http.client` refuses a bare line break in a header
+while it lets one through that a space or a tab follows: the folded form of
+a header, which goes out as a second line. A header with either character
+in its name or value is refused before anything is sent.
+
+A response that ends before the `Content-Length` it declared is an error,
+not a body (R10-REV-2). `http.client` hands back what arrived, and a
+download cut in half would otherwise take the place of the file that was
+there.
 
 The Windows launcher separately detects Clash-style Fake-IP DNS inside WSL and
 sets the narrower `OPENAI4S_ALLOW_FAKE_IP_DNS=1` process flag. This is not a
@@ -285,6 +425,42 @@ authorizes only a target that is one simple command: `git *` allows
 it out exactly. The explicit allow-everything `*`, every `deny` rule and every
 wildcard `ask` rule keep their full reach, so `rm *` → ask still asks for
 `rm -rf x; echo y` even under an allow-everything rule.
+
+A rule for `web_fetch` or `web_download` is asked about the host the request
+goes to (R9-RULE-1), as the egress allowlist reads it: in lower case and in
+ASCII, without a leading `www.`, and with the port where the URL names one
+that is not its scheme's own (`plain.example`, `plain.example:8443`,
+`[::1]:8080`). That is the target on the approval card and what a wider
+scope stores. It was the URL as typed, cut at the first slash after
+`http://` or `https://`: a deny answered for one spelling of a host, and a
+URL written after `HTTPS://` was asked about, and remembered, as `HTTPS:`.
+A deny or an ask is matched against the host in whatever spelling the rule
+holds, short of percent-escapes in a rule written without a scheme
+(`pl%61in.example`) and of a host written as numbers that is not an address
+in dotted form (`16843009`), for every port where it names none and for its
+own where it names one. It is asked about two more texts as well
+(R9-RULE-3), so that it never
+answers for less than it did: the host with the `www.` the request names,
+which a pattern such as `*.plain.example` needs, and the text every release
+asked by, which a deny remembered from an earlier card holds
+(`pl%61in.example`, `HTTP:`). An allow answers for the text it holds, and is
+asked about the host alone. Where that text begins with an IPv6 address in
+brackets (`[2001:db8::1]:8443`, as the card of such a URL stores it), it must
+match with the brackets read as text as well (R9-RULE-4): read as a set of
+characters alone, the allow also answered for a host named by one character
+of the address on that port (`d:8443`).
+
+A deny of the tool is asked about every redirect of the call as well
+(R9-RULE-2), by the same texts: a redirect to a host it denies is not
+followed, whatever the egress allowlist says of that host. The rule was
+asked about the first URL alone, so a server it let through could send the
+request on to a host it denies. An ask is for the call: it is asked about
+the first URL and not again for a redirect. Only a call of the two tools is
+asked this way; a fetch the daemon makes for another tool (a paper by its
+DOI, a dataset import) follows redirects as before. So does a page fetched
+by the Ollama web tools, where those are configured: that service is handed
+the URL of the call and follows a redirect on its own side, where neither
+the egress allowlist nor this deny is asked about it.
 
 ### Egress allowlist requires a proven kernel boundary
 

@@ -18,9 +18,12 @@ from __future__ import annotations
 import base64
 import collections
 import contextlib
+import contextvars
 import errno
+import functools
 import hashlib
 import html as _html
+import http.client
 import ipaddress
 import json
 import os
@@ -67,6 +70,39 @@ class SSRFBlocked(RuntimeError):
     pass
 
 
+class UnsupportedURL(ValueError):
+    """A URL these tools do not request: it is not ``http(s)://`` (R7-LEAD-2)."""
+
+
+#: R7-LEAD-2: how every hop of a request made here is written.
+_HTTP_URL = re.compile(r"https?://", re.I)
+
+
+def _require_http(url: str) -> None:
+    """Refuse a URL that is not written as ``http://`` or ``https://``.
+
+    R7-LEAD-2: a redirect's ``Location`` is whatever the server wrote, and a
+    hop followed by hand is opened like a first URL. ``file:///...`` was
+    read from this machine's disk and handed back as the page under every
+    egress mode, since a URL with no host gives the egress check and the
+    guard nothing to ask about. With the egress allowlist off, ``data:``
+    came back as a page too, and ``ftp://`` was dialled by a client the
+    guard does not pin; the allowlist read ``data`` as a host and refused
+    it, and asked about an ``ftp://`` hop's own host.
+
+    Read as text, from its first character: ``urllib.request.Request`` strips
+    a ``<...>`` or ``URL:`` wrapper before it reads the scheme, and
+    ``urlsplit`` reads no host in a wrapped URL, so one written that way was
+    checked as nothing and dialled as what stood inside.
+    """
+    if not _HTTP_URL.match(url):
+        scheme = url.split(":", 1)[0][:24] if ":" in url[:25] else url[:24]
+        raise UnsupportedURL(
+            "web requests are made to http:// and https:// URLs only; this "
+            f"one begins {scheme!r} (a redirect to another scheme is not followed)"
+        )
+
+
 def _require_network() -> None:
     if not network_allowed():
         raise NetworkDisabled(
@@ -107,20 +143,72 @@ def _fake_ip_host_allowed(host: str) -> bool:
     return egress.domain_in_allowlist(host)
 
 
-def _host_is_private(host: str) -> bool:
-    """True if `host` resolves to a loopback / private / link-local (incl. cloud
-    metadata 169.254.169.254) / reserved address — anything an agent-controlled
-    URL should not be able to reach (SSRF guard)."""
-    if not host:
-        return False
+#: The NAT64 well-known prefix: an IPv4 address rides in its last 32 bits.
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _embedded_ipv4(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return addr.ipv4_mapped
+        if addr in _NAT64:
+            return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+        if addr.sixtofour is not None:
+            return addr.sixtofour
+    return addr
+
+
+def address_is_public(address: str) -> bool:
+    """Whether a resolved address is one of the public internet (R8-REV-5).
+
+    False for everything that is not globally routable: loopback, RFC 1918,
+    link-local (the 169.254.169.254 metadata service included), the shared
+    address space of RFC 6598 (100.64.0.0/10: a carrier-grade NAT, another
+    cloud's metadata, the peers of a mesh VPN), multicast, reserved and
+    documentation ranges, and an IPv4 address carried inside IPv6 (mapped,
+    NAT64, 6to4). Teredo is refused outright. Public because ``share
+    import`` asks it too.
+    """
+
     try:
-        infos = socket.getaddrinfo(host, None)
-    except (socket.gaierror, UnicodeError):
-        return False  # let the request itself fail normally
+        addr = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.teredo is not None:
+        return False
+    inner = _embedded_ipv4(addr)
+    for candidate in {addr, inner}:
+        if candidate.is_multicast or candidate.is_unspecified:
+            return False
+        if not candidate.is_global:
+            return False
+        if getattr(candidate, "is_site_local", False):
+            # R10-REV-3: fec0::/10, the site-local space RFC 3879 retired.
+            # ``ipaddress`` still calls it global, and a network that kept
+            # it routes it inward.
+            return False
+    return True
+
+
+def _public_addresses(host: str, infos: Sequence[Any]) -> tuple[str, ...] | None:
+    """The addresses in ``infos`` (a ``getaddrinfo`` answer for ``host``), or
+    ``None`` when any of them is one an agent-controlled URL must not reach.
+
+    R8-REV-5: that is the six flags below and whatever is not globally
+    routable (`address_is_public`). The flags alone are not the public
+    internet: ``ipaddress`` sets none of them for 100.64.0.0/10, the shared
+    address space where a carrier-grade NAT, one cloud's metadata service
+    (100.100.100.200) and the peers of a mesh VPN live. The Fake-IP
+    exception below is the only one.
+    """
     fake_ip_host: bool | None = None
+    addresses: list[str] = []
     for info in infos:
+        raw = str(info[4][0])
         try:
-            addr = ipaddress.ip_address(info[4][0])
+            addr = ipaddress.ip_address(raw)
         except ValueError:
             continue
         if (
@@ -130,17 +218,51 @@ def _host_is_private(host: str) -> bool:
             or addr.is_reserved
             or addr.is_multicast
             or addr.is_unspecified
+            or not address_is_public(raw)
         ):
             if addr.version == 4 and addr in _FAKE_IP_NETWORK:
                 if fake_ip_host is None:
                     fake_ip_host = _fake_ip_host_allowed(host)
                 if fake_ip_host:
+                    addresses.append(raw)
                     continue
-            return True
-    return False
+            return None
+        addresses.append(raw)
+    return tuple(dict.fromkeys(addresses))
 
 
-def guard_url(url: str) -> None:
+def _resolve_checked(host: str) -> tuple[bool, tuple[str, ...]]:
+    """``(private, addresses)`` for one lookup of ``host``.
+
+    ``addresses`` are the answers that were checked (R1-NET-4: the ones a
+    guarded request then dials); empty when the name did not resolve.
+    """
+    if not host:
+        return False, ()
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError):
+        return False, ()  # let the request itself fail normally
+    addresses = _public_addresses(host, infos)
+    return addresses is None, addresses or ()
+
+
+def _host_is_private(host: str) -> bool:
+    """True if `host` resolves to a loopback / private / link-local (incl. cloud
+    metadata 169.254.169.254) / reserved address — anything an agent-controlled
+    URL should not be able to reach (SSRF guard)."""
+    return _resolve_checked(host)[0]
+
+
+def _ssrf_refusal(host: str) -> SSRFBlocked:
+    return SSRFBlocked(
+        f"refusing to fetch a private/loopback/metadata address: {host!r} "
+        "(the Windows launcher auto-detects trusted Fake-IP DNS; set "
+        "OPENAI4S_ALLOW_PRIVATE_FETCH=1 only for a trusted local target)"
+    )
+
+
+def guard_url(url: str) -> _Pin | None:
     """Refuse a URL that resolves to a private, loopback or metadata address.
 
     Public because more than one module needs it: `_http_get` applies it per
@@ -148,25 +270,391 @@ def guard_url(url: str) -> None:
     endpoint URL before probing. Reaching for `_guard_url` across a package
     boundary is what `test_backend_import_contract` refuses, and rightly — a
     guard two subsystems depend on is surface, not an internal.
+
+    R9-REV-1: returns what was checked, for a caller that opens the URL with
+    a client of its own. A client that resolves the name again dials whatever
+    the second answer is, and whoever answers for a name answers both times:
+    nothing the first time (which passes here, see `_resolve_checked`) and an
+    inner address the second, or a public address and then an inner one. So
+    the caller's client dials the pin: `pinned_handlers` for a urllib opener,
+    `pinned_records` for a connection that asks for address rows. ``None``
+    when no check was made (the guard is opted out), and the client dials as
+    it always did.
     """
-    return _guard_url(url)
+    return _pin_for(url, _guard_url(url))
 
 
-def _guard_url(url: str) -> None:
+def _guard_url(url: str) -> tuple[str, ...] | None:
+    """Refuse a private target; return the addresses that were checked.
+
+    R1-NET-4: the answer is what a guarded request then dials (`_pin_for`),
+    so a second lookup cannot hand the client a different address. ``None``
+    when the guard is opted out; ``()`` when the name did not resolve, in
+    which case the connection checks it again when it dials.
+    """
+    _require_http(url)
+    # The host the client dials (`_dialled_host`). Guarding any other reading
+    # guards a host nobody dials -- `http://169%2e254%2e169%2e254/` read
+    # without its escapes decoded, or `http://127.0.0.1%3A8760/` read with
+    # the port cut off first, yields a `gaierror` here (fail-open) and the
+    # metadata or loopback address in the client.
+    host = _dialled_host(url)
+    _require_one_reading(url, host)
     if os.environ.get("OPENAI4S_ALLOW_PRIVATE_FETCH", "") in ("1", "true", "yes"):
-        return  # explicit opt-in (e.g. fetching a local model endpoint)
-    # Percent-decoded, because both clients that actually connect decode the
-    # authority first: `urllib.request.Request._parse` does `unquote(self.host)`
-    # and `requests` normalizes the same way. Guarding the encoded spelling
-    # guards a host nobody dials -- `http://169%2e254%2e169%2e254/` yields a
-    # `gaierror` here (fail-open) and the metadata address in the client.
-    host = urllib.parse.unquote(urllib.parse.urlparse(url).hostname or "")
-    if _host_is_private(host):
-        raise SSRFBlocked(
-            f"refusing to fetch a private/loopback/metadata address: {host!r} "
-            "(the Windows launcher auto-detects trusted Fake-IP DNS; set "
-            "OPENAI4S_ALLOW_PRIVATE_FETCH=1 only for a trusted local target)"
+        return None  # explicit opt-in (e.g. fetching a local model endpoint)
+    private, addresses = _resolve_checked(host)
+    if private:
+        raise _ssrf_refusal(host)
+    return addresses
+
+
+#: R9-PORT-1: what may follow the host in an authority.
+_PORT_AS_WRITTEN = re.compile(r"(?::[0-9]*)?")
+
+
+def _dialled_host(url: str) -> str:
+    """The host urllib's client connects to for ``url``; "" when it dials none.
+
+    R7-LEAD-3: asked of the client, not worked out beside it. ``Request``
+    percent-decodes the whole authority, and ``HTTPConnection`` then takes
+    what follows the last colon for the port; neither knows a ``user@``.
+    ``urlparse(url).hostname`` cuts the port and the user off first. For
+    ``http://127.0.0.1%3A8760/`` it gave ``127.0.0.1%3a8760``, decoded to a
+    "host" no resolver knows, so the guard found nothing to refuse and the
+    client dialled 127.0.0.1. For ``http://a@inner.example/`` the guard
+    checked ``inner.example`` and the client resolved ``a@inner.example``,
+    whose address is whatever the owner of that zone answers. ``""`` is a
+    URL the client refuses to dial (a port that is no number, a control
+    character or a space in the host) or one with no host.
+
+    R9-PORT-1: and one whose port is not written as a port. The client reads
+    it with ``int``, which takes white space around the digits, a sign and an
+    underscore between them, and the text that was typed is what goes in
+    ``Host``: ``plain.example:%0D%0A%098080`` was dialled on 8080 and named
+    to the server in a header folded over two lines, and ``:+8080``,
+    ``:8_080`` and a space or a tab beside the digits went out as typed. A
+    port above 65535 is the resolver's to read: glibc's takes it modulo
+    65536, so a URL that named a port 65536 above the one a server listens
+    on reached that server and named it by the number written, and macOS's
+    answers nothing for it. So what follows the host the client took is
+    nothing, or a colon and a port in ASCII digits that a socket has.
+    """
+    try:
+        authority = urllib.request.Request(url).host or ""
+        connection = http.client.HTTPConnection(authority)
+    except (ValueError, http.client.InvalidURL):
+        return ""
+    host = str(connection.host or "")
+    # The client takes the brackets off an address.
+    shown = host if authority.startswith(host) else f"[{host}]"
+    if not _PORT_AS_WRITTEN.fullmatch(authority, len(shown)):
+        return ""
+    if connection.port > 65535:
+        return ""
+    return host
+
+
+def _port_as_written(url: str) -> int | None:
+    """The port ``url`` names to the client that dials it, or ``None`` for none.
+
+    For a URL `_dialled_host` has a host for: what follows that host in the
+    authority the client took is nothing, or a colon and digits. Asked of the
+    client as the host is: it reads the port with the authority's escapes
+    decoded, so ``plain.example:%38080`` is port 8080.
+    """
+    authority = urllib.request.Request(url).host or ""
+    host = str(http.client.HTTPConnection(authority).host or "")
+    shown = host if authority.startswith(host) else f"[{host}]"
+    digits = authority[len(shown) + 1 :]
+    return int(digits) if digits else None
+
+
+def _require_one_reading(url: str, host: str) -> None:
+    """Refuse ``url`` unless the network rules checked it as ``host``.
+
+    R7-REV-1: ``host`` is what the client dials (`_dialled_host`). The egress
+    check, the approval card and a saved rule read the URL with
+    ``egress.domain_of``, and where the two differ the rules were asked about
+    a host the request does not go to. Such a URL is not requested: one with
+    a ``user@`` (urllib takes it for part of the name), an escape that
+    decodes to a character no host has, or a form one parser reads and the
+    other refuses. Nor is one the client has no host for, or the rules read
+    no host in: the egress check asks nothing about a URL it reads no host in.
+
+    R7-LEAD-6: nor is a host written as numbers that is not an address in
+    dotted form (``16843009``, ``0x7f.1``, ``127.1``). The resolver dials the
+    address the numbers add up to, and the rules were asked about the text.
+
+    No message repeats the text before an ``@``: it may be a password.
+    """
+    if not host:
+        raise UnsupportedURL(
+            "this URL names no host and port a request can be sent to (a user "
+            "name and password before '@' are not supported: send them in a "
+            "header)"
         )
+    from openai4s import egress
+
+    if len(host) > egress.LONGEST_HOST_NAME:
+        # R10-REV-1: before the rules read it. No resolver answers for it,
+        # and the codecs that spell a name take time that grows with the
+        # square of its length.
+        raise UnsupportedURL(
+            "this URL's host is longer than a host's name can be "
+            f"({egress.LONGEST_HOST_NAME} characters). Nothing was asked or sent"
+        )
+    if not egress.reads_as(url, host):
+        raise SSRFBlocked(
+            "refusing a URL whose host reads two ways: the network rules read "
+            f"{egress.domain_of(url)!r}, and the client that sends the request "
+            "reads another host (a user name before '@', or an escaped "
+            "character, is part of the name to it)"
+        )
+    # The rules' reading, which is the client's by now: full-width digits
+    # are those digits to the resolver, as they are to ``domain_of``.
+    read = egress.domain_of(url)
+    if egress.numbers_for_an_address(read):
+        raise SSRFBlocked(
+            f"refusing the host {read!r}: it is written as "
+            "numbers and is not an address in a.b.c.d form. A resolver dials "
+            "such a number as the address it adds up to, which the network "
+            "rules were not asked about; write the address as a.b.c.d"
+        )
+
+
+#: R9-IDN-3: where urllib's client ends an authority (`_splithost`).
+_TYPED_AUTHORITY = re.compile(r"https?://([^/?#]*)", re.I)
+
+
+def _require_ascii_host(url: str) -> None:
+    """Refuse a hop the client would name in characters that are not ASCII.
+
+    R9-IDN-3: `_ascii_url` writes a host that is not ASCII as the network
+    rules read it, where the host is a plain name and a port. Any other such
+    authority was handed on as it was typed, and what became of it was
+    decided further down, after the rules and the resolver had been asked
+    about it. Most were refused by the guard for reading two ways, or failed
+    where the ``Host`` header is put together (``http.client`` writes it in
+    Latin-1). The rest, all within Latin-1, were dialled and named to the
+    server in raw bytes no server is called by: a name with an escape, a
+    no-break space or a character like ``!`` in it, and a name in ASCII with
+    a no-break space beside its port, which ``int`` reads past.
+
+    So such a hop is refused here, before anything is asked or resolved.
+    What is judged is the authority the client puts in ``Host``: the host it
+    dials, with a user name before it and the port after it, its escapes
+    decoded (`urllib.request.Request.host`). ``Request`` refuses some of
+    these URLs outright (a bracket around a name, a full-width solidus), so
+    the authority is read off the URL as well, where the client would cut
+    it, and those are refused here like the rest.
+
+    The message repeats nothing of the URL: the text before an ``@`` may be
+    a password.
+    """
+    typed = _TYPED_AUTHORITY.match(url)
+    named = urllib.parse.unquote(typed.group(1)) if typed else ""
+    try:
+        named += urllib.request.Request(url).host or ""
+    except ValueError:
+        pass  # the client reads no host out of it; what was typed is judged
+    if named.isascii():
+        return
+    raise UnsupportedURL(
+        "this URL's host and port are not written in ASCII, and are not a "
+        "plain name and port that could be written as the ASCII name the "
+        "network rules read. Nothing was asked or sent. Write the host in "
+        "ASCII (an international name in its xn-- form) and the port in "
+        "ASCII digits, and send a user name or password in a header, not "
+        "before '@'"
+    )
+
+
+def _require_a_hop_as_written(url: str) -> None:
+    """Refuse a hop for the way it is written, before anyone is asked.
+
+    The two checks of a hop that look at nothing but its text, run before
+    the network rules are asked about it. With the guard's reading
+    (`_require_one_reading`) after them, a redirect to
+    ``http://a@second.example/`` would be answered under the allowlist with
+    the list's refusal for the host the rules read in it, which says to ask
+    for that host to be approved.
+    """
+    _require_ascii_host(url)  # R9-IDN-3
+    _require_one_reading(url, _dialled_host(url))
+
+
+#: R7-LEAD-5: an authority every client splits the same way: a name or a
+#: bracketed address in ASCII, with a port in digits or none.
+_PLAIN_AUTHORITY = re.compile(
+    r"https?://(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]*)?(?=[/?#]|\Z)", re.I
+)
+
+#: R1-NET-4: (host name, checked addresses) for one guarded hop.
+_Pin = tuple[str, tuple[str, ...]]
+
+
+def _pin_for(url: str, checked: tuple[str, ...] | None) -> _Pin | None:
+    """The pin a guarded hop to ``url`` connects with (``None``: no guard ran)."""
+    if checked is None:
+        return None
+    return (_dialled_host(url).lower(), tuple(checked))
+
+
+def _dial_pinned(
+    pin: _Pin, proxied: Any, address: tuple, *args: Any, **kwargs: Any
+) -> socket.socket:
+    """Dial ``address`` at the addresses the guard checked for its host.
+
+    Through a proxy (``proxied``: urllib sends the request to another host,
+    or opens a CONNECT tunnel) the proxy resolves the name, so nothing is
+    pinned. A name that did not resolve when it was checked is resolved and
+    checked here, once, and that answer is dialled.
+
+    R7-LEAD-3: with no proxy in between, the checked host is the only one
+    this connection dials. Any other host used to be taken for a proxy and
+    dialled as it was, so wherever the guard and the client read different
+    hosts in one URL, the client's went out unchecked.
+    """
+    host, port = str(address[0]), address[1]
+    if proxied:
+        return socket.create_connection(address, *args, **kwargs)
+    error: OSError | None = None
+    for ip in _checked_addresses(pin, host, port):
+        try:
+            return socket.create_connection((ip, port), *args, **kwargs)
+        except OSError as exc:
+            error = exc
+    raise error or OSError(f"no address to connect to for {host!r}")
+
+
+def _checked_addresses(pin: _Pin, host: str, port: Any) -> tuple[str, ...]:
+    """The addresses a connection to ``host`` itself may dial under ``pin``."""
+    if host.lower() != pin[0]:
+        raise SSRFBlocked(
+            f"refusing to connect to {host!r}: the address check for this "
+            f"request was made for {pin[0]!r}"
+        )
+    if pin[1]:
+        return pin[1]
+    found = _public_addresses(
+        host, socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    )
+    if found is None:
+        raise _ssrf_refusal(host)
+    return found
+
+
+def pinned_records(pin: _Pin, host: str, port: int) -> list[tuple[Any, ...]]:
+    """``getaddrinfo`` rows for what a connection to ``host`` may dial.
+
+    R9-REV-1: for a client that makes its own sockets (the deadline
+    connection the HTTP MCP connector uses). The rows are the addresses
+    `guard_url` checked, or, for a name it got no answer for, the answer
+    looked up and checked here. Refuses a host the check was not made for.
+    """
+    rows: list[tuple[Any, ...]] = []
+    for ip in _checked_addresses(pin, host, port):
+        if ":" in ip:
+            family, sockaddr = socket.AF_INET6, (ip, port, 0, 0)
+        else:
+            family, sockaddr = socket.AF_INET, (ip, port)
+        rows.append((family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr))
+    return rows
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """An HTTP connection that dials the addresses the SSRF guard checked.
+
+    ``proxied``: urllib addressed this connection to a proxy, not to the
+    URL's own host (``Request.has_proxy()``).
+    """
+
+    def __init__(
+        self, *args: Any, pin: _Pin, proxied: bool = False, **kwargs: Any
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._pin = pin
+        self._proxied = proxied
+        self._create_connection = self._dial  # type: ignore[assignment]
+
+    def _dial(self, address: tuple, *args: Any, **kwargs: Any) -> socket.socket:
+        proxied = self._proxied or self._tunnel_host
+        return _dial_pinned(self._pin, proxied, address, *args, **kwargs)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """The HTTPS form: the pinned address is dialled, and TLS still gets the
+    original host name for SNI and certificate verification."""
+
+    def __init__(
+        self, *args: Any, pin: _Pin, proxied: bool = False, **kwargs: Any
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._pin = pin
+        self._proxied = proxied
+        self._create_connection = self._dial  # type: ignore[assignment]
+
+    def _dial(self, address: tuple, *args: Any, **kwargs: Any) -> socket.socket:
+        proxied = self._proxied or self._tunnel_host
+        return _dial_pinned(self._pin, proxied, address, *args, **kwargs)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, pin: _Pin) -> None:
+        super().__init__()
+        self._pin = pin
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(
+            functools.partial(
+                _PinnedHTTPConnection, pin=self._pin, proxied=req.has_proxy()
+            ),
+            req,
+        )
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pin: _Pin) -> None:
+        super().__init__(context=tls_trust.https_context())
+        self._pin = pin
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(
+            functools.partial(
+                _PinnedHTTPSConnection, pin=self._pin, proxied=req.has_proxy()
+            ),
+            req,
+            context=self._context,
+        )
+
+
+def pinned_handlers(pin: _Pin) -> tuple[Any, Any]:
+    """The HTTP and HTTPS handlers with which a urllib opener dials ``pin``.
+
+    R9-REV-1: for a caller that builds its own opener (the endpoint probe).
+    """
+    return (_PinnedHTTPHandler(pin), _PinnedHTTPSHandler(pin))
+
+
+class _HTTPOnly(
+    urllib.request.FileHandler, urllib.request.FTPHandler, urllib.request.DataHandler
+):
+    """Stands where urllib's file, FTP and ``data:`` handlers would (R7-LEAD-2).
+
+    ``build_opener`` puts those three into every opener it builds unless it
+    is handed a subclass of each. With them, whatever URL reached the opener
+    was served: a file of this machine, an FTP server dialled without the
+    pin. This refuses all three, so no request built anywhere in this module
+    can be answered from anything but HTTP.
+    """
+
+    def _refuse(self, req: urllib.request.Request) -> Any:
+        raise UnsupportedURL(
+            "web requests are made to http:// and https:// URLs only; this "
+            f"one is {str(req.type)[:24]!r}"
+        )
+
+    file_open = ftp_open = data_open = _refuse
 
 
 # --------------------------------------------------------------------------- #
@@ -180,6 +668,29 @@ MAX_FETCH_BYTES = 32 * 1024 * 1024
 
 class ResponseTooLarge(RuntimeError):
     """A body exceeded the byte ceiling and was abandoned mid-read."""
+
+
+class ResponseCutShort(RuntimeError):
+    """A body ended before the length its response declared."""
+
+
+def _require_a_whole_body(reader: Any, received: int) -> None:
+    """Refuse a body that ended before its ``Content-Length`` (R10-REV-2).
+
+    ``http.client`` hands back what arrived and says nothing when the
+    connection closes early ("it might break compatibility", its source
+    says), where ``requests`` raised. Every checked request is sent by the
+    standard library now (R1-NET-4), so beside ``requests`` a download cut
+    in half came back as a success and replaced the file that was there.
+    ``length`` is what the response still expected when it ended: ``None``
+    where it declared none, or the body is chunked, which the client checks.
+    """
+    left = getattr(reader, "length", None)
+    if isinstance(left, int) and not isinstance(left, bool) and left > 0:
+        raise ResponseCutShort(
+            f"response ended after {received} bytes; its Content-Length "
+            f"declared {received + left}"
+        )
 
 
 class DownloadIntegrityError(ValueError):
@@ -236,6 +747,7 @@ def _read_capped(reader: Any, limit: int) -> bytes:
     while True:
         chunk = reader.read(64 * 1024)
         if not chunk:
+            _require_a_whole_body(reader, total)
             return b"".join(chunks)
         total += len(chunk)
         if total > limit:
@@ -276,6 +788,7 @@ def _copy_capped(
                     raise DownloadIntegrityError(
                         "download checksum does not match source declaration"
                     )
+            _require_a_whole_body(reader, total)
             return total, digest.hexdigest()
         total += len(chunk)
         if total > limit:
@@ -384,6 +897,25 @@ def _retry_after_429(status: int, headers: Any, retried: bool) -> float | None:
     return wait if wait <= RETRY_AFTER_MAX_S else None
 
 
+def _require_headers_of_one_line(headers: dict) -> None:
+    """Refuse a request header written over more than one line (R10-REV-5).
+
+    ``user_agent`` is the caller's text. ``http.client`` sends a line break
+    that a space or a tab follows as it stands, the old way of folding a
+    header, and what stood after it went out as a line of its own:
+    ``agent\\r\\n\\tX-Injected: 1``. ``requests`` refused any line break, and
+    carried these requests until every checked one went to the standard
+    library (R1-NET-4). The same fold in ``Host`` is refused where the port
+    is read (R9-PORT-1).
+    """
+    for name, value in headers.items():
+        if any(ch in f"{name}{value}" for ch in "\r\n"):
+            raise ValueError(
+                f"the request header {str(name)[:40]!r} holds a line break; "
+                "a header is one line"
+            )
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Surface a 3xx as an HTTPError instead of quietly following it.
 
@@ -397,6 +929,74 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class ProxyUnsupported(RuntimeError):
+    """The proxy configured for a request is one this client cannot speak."""
+
+
+def _proxy_variable(kind: str, value: str) -> str:
+    """The environment variable that set ``kind``'s proxy (lowercase wins, as
+    in urllib)."""
+    for name in (f"{kind}_proxy", f"{kind.upper()}_PROXY"):
+        if os.environ.get(name) == value:
+            return name
+    return f"{kind.upper()}_PROXY"
+
+
+class _ProxyHandler(urllib.request.ProxyHandler):
+    """urllib's proxy selection, with what it silently got wrong put right.
+
+    R1-NET-10: urllib reads ``HTTP_PROXY`` / ``HTTPS_PROXY`` and ignores
+    ``ALL_PROXY``, so a fetch the user meant to send through a proxy went
+    out directly. ``ALL_PROXY`` now carries a scheme with no proxy of its
+    own, as it does for curl and ``requests``. urllib cannot speak SOCKS: a
+    ``socks5://`` proxy got an HTTP ``CONNECT`` (answered by nothing) or
+    "unknown url type". A request a SOCKS proxy would carry is refused
+    instead, naming the variable. The proxy URL is not repeated: it may
+    hold a password.
+    """
+
+    def __init__(self) -> None:
+        proxies = urllib.request.getproxies()
+        self._sources = {kind: kind for kind in proxies}
+        fallback = proxies.get("all")
+        for scheme in ("http", "https"):
+            if fallback and scheme not in proxies:
+                proxies[scheme] = fallback
+                self._sources[scheme] = "all"
+        super().__init__(proxies)
+
+    def proxy_open(self, req: urllib.request.Request, proxy: str, type: str) -> Any:
+        scheme = proxy.split("://", 1)[0].lower() if "://" in proxy else "http"
+        if scheme not in ("http", "https") and not (
+            req.host and urllib.request.proxy_bypass(req.host)
+        ):
+            kind = self._sources.get(type, type)
+            variable = _proxy_variable(kind, proxy)
+            raise ProxyUnsupported(
+                f"{variable} names a {scheme}:// proxy, which web_fetch, "
+                "web_download and web_search cannot use (they speak HTTP "
+                f"proxies only): set {variable} to an http:// proxy, or add "
+                f"{req.host} to NO_PROXY to reach it directly."
+            )
+        return super().proxy_open(req, proxy, type)
+
+
+#: R1-NET-4: the pin of the guarded request being opened (see `_pinned`).
+_PIN: contextvars.ContextVar[_Pin | None] = contextvars.ContextVar(
+    "openai4s_fetch_pin", default=None
+)
+
+
+@contextlib.contextmanager
+def _pinned(pin: _Pin | None) -> Iterator[None]:
+    """Open requests in this block at ``pin``'s checked addresses."""
+    token = _PIN.set(pin)
+    try:
+        yield
+    finally:
+        _PIN.reset(token)
+
+
 def _no_redirect_opener() -> urllib.request.OpenerDirector:
     """Build the opener per call rather than once at import.
 
@@ -405,13 +1005,313 @@ def _no_redirect_opener() -> urllib.request.OpenerDirector:
     an HTTP request, and an opener created at import time cannot be replaced by
     a test that patches `urllib.request.build_opener` -- which is exactly how
     `web_probe`'s own test drives this code.
+
+    R1-NET-4: inside `_pinned(pin)` (a pin from `_guard_url`) the connection
+    dials the addresses that were checked instead of resolving the name again.
     """
-    return urllib.request.build_opener(_NoRedirect, tls_trust.https_handler())
+    pin = _PIN.get()
+    if pin is None:
+        return urllib.request.build_opener(
+            _NoRedirect, _ProxyHandler(), tls_trust.https_handler(), _HTTPOnly
+        )
+    return urllib.request.build_opener(
+        _NoRedirect,
+        _ProxyHandler(),
+        _PinnedHTTPHandler(pin),
+        _PinnedHTTPSHandler(pin),
+        _HTTPOnly,
+    )
 
 
 #: The 3xx codes a redirect-following client would act on. 304 is deliberately
 #: absent -- it is a cache answer, not a redirect, and has no Location.
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
+
+#: R1-NET-8: left as written when a URL is made fit for a request line: the
+#: reserved characters, and ``%`` so an existing escape is not encoded twice.
+_URL_KEEP = "%/:?#[]@!$&'()*+,;=~"
+
+#: R10-REV-6: what a URL in ASCII is rewritten for: a space, and the other
+#: characters RFC 3986 gives a URL no use for. ``requests`` wrote each as its
+#: escape before it sent a request, and urllib sends a URL as it is. So where
+#: ``requests`` is installed these went out escaped, until every checked
+#: request moved to urllib (R1-NET-4) and they went out raw: to a server that
+#: answers 400 for one (Tomcat does), a URL that was fetched and then was not.
+#: An old DOI is written with two of them (``...35:4<425::AID-JBM3>3.0.CO;2-G``).
+_NEVER_IN_A_URL = frozenset(' "<>\\^`{|}')
+
+
+#: R9-IDN-1: the port an authority ends with, in the digits every client reads.
+_PORT_AT_THE_END = re.compile(r":[0-9]*\Z")
+#: What a host name is written with once it is in ASCII (`_PLAIN_AUTHORITY`).
+_PLAIN_NAME = re.compile(r"[a-z0-9._-]+")
+#: R9-IDN-2: the escape of one byte of a character that is not ASCII.
+_ESCAPED_HIGH_BYTE = re.compile(r"%[89A-Fa-f][0-9A-Fa-f]")
+
+
+def _escapes_as_text(authority: str) -> str:
+    """``authority`` with escapes that spell text in UTF-8 read as that text.
+
+    R9-IDN-2: urllib decodes an authority's escapes before it dials, and the
+    rules read them decoded (R7-REV-1), so ``b%C3%BCcher.example`` is the
+    host ``bücher.example`` to both, and went out as that host did before
+    R9-IDN-1: named in raw bytes, or not at all. A redirect arrives in this
+    form: a ``Location`` in raw UTF-8 is escaped when it is read
+    (`_redirect_target`), and a server may send the escapes itself.
+
+    Only where every escape is a byte of a character outside ASCII and the
+    bytes are UTF-8. An escaped colon, slash, at-sign, letter or percent
+    sign is left where it stands, and so is the rest of that authority: how
+    such a one reads is the guard's question (R7-LEAD-3), not answered here.
+    Nor is text ``urlsplit`` refuses as an authority in characters: one
+    with a compatibility form of a colon, a slash or a question mark in it,
+    which the codec spells into a name and another reader may cut at. So
+    an authority in escapes is rewritten where the same authority in its
+    characters is, and nowhere else.
+    """
+    if "%" not in authority or "%" in _ESCAPED_HIGH_BYTE.sub("", authority):
+        return authority
+    try:
+        text = urllib.parse.unquote(authority, errors="strict")
+        urllib.parse.urlsplit("//" + text)
+    except ValueError:  # not UTF-8 (`UnicodeDecodeError`), or refused
+        return authority
+    return text
+
+
+def _ascii_authority(url: str, authority: str) -> str:
+    """``authority`` with a host that is not ASCII written as the rules read it.
+
+    R9-IDN-1: urllib sends a host as the URL writes it, and ``http.client``
+    puts the ``Host`` header together in Latin-1 before it connects. A name
+    with a character outside Latin-1 raised ``UnicodeEncodeError`` and
+    nothing was dialled; one within Latin-1 was dialled and named in raw
+    bytes no server is called. ``requests`` spells such a name itself, and
+    carried these hops until R1-NET-4 moved every guarded hop to urllib.
+
+    The name written here is ``egress.domain_of(url)``: what the approval
+    card shows and a rule is stored with, so the resolver, ``Host`` and TLS
+    are given the name that was checked. That is IDNA 2003 on the name in
+    lower case; a sharp s is ``ss``, where ``requests`` dialled the 2008
+    name.
+
+    Rewritten only where nothing is left to read two ways: the name comes
+    out in the characters of `_PLAIN_AUTHORITY`, and it is what the codec
+    makes of the host in lower case with a dot at its end dropped, which is
+    the name a resolver is asked for. A ``user@``, an escape that is not a
+    byte of such a character (`_escapes_as_text`), a bracket, a port that is
+    not ASCII digits, a space, or more dots at the end than one fail one of
+    the two, and the authority is left as it was written. A hop whose host
+    is left so is not requested (`_require_ascii_host`, R9-IDN-3).
+    """
+    text = _escapes_as_text(authority)
+    if text.isascii():
+        return authority
+    port = _PORT_AT_THE_END.search(text)
+    host = text[: port.start()] if port else text
+    from openai4s import egress
+
+    if len(host) > egress.LONGEST_HOST_NAME:
+        # R10-REV-1: longer than a name can be. Left as written, and refused
+        # for it (`_require_ascii_host`), before the codec is handed it.
+        return authority
+    name = egress.domain_of(url)
+    try:
+        asked = host.lower().encode("idna").decode("ascii")
+    except UnicodeError:
+        return authority
+    if not _PLAIN_NAME.fullmatch(name) or asked.rstrip(".") != name:
+        return authority
+    return name + (port.group() if port else "")
+
+
+def _ascii_url(url: str) -> str:
+    """``url`` with what a request cannot carry written in ASCII.
+
+    ``http.client`` refuses a space and any non-ASCII character in a request
+    target, so ``https://zh.wikipedia.org/wiki/蛋白质`` or a query with a
+    space failed (``UnicodeEncodeError`` / ``InvalidURL``) before any request
+    was made (R1-NET-8). Encoded the way an address bar does it: UTF-8, with
+    existing escapes and reserved characters left as written. A host that is
+    not ASCII is written as the network rules read it (`_ascii_authority`,
+    R9-IDN-1), whether the URL holds its characters or their escapes
+    (R9-IDN-2).
+
+    A URL that is already ASCII, with no space and none of the other
+    characters a URL has no use for (`_NEVER_IN_A_URL`, R10-REV-6), is
+    returned as it is where its host is not rewritten: its scheme in the case
+    it was typed in, a ``?`` or a ``#`` with nothing after it, and a tab or a
+    line break, with which it is then refused. A ``%`` that begins no escape
+    is left as typed too. Any other URL is put together again from the
+    parts ``urlsplit`` reads in it, and more than its host or the escaped
+    character changes: the scheme is in lower case, a tab or a line break is
+    gone wherever it stood, and a ``?`` or a ``#`` with nothing after it is
+    dropped. The port is kept as written.
+    """
+    url = url.strip()
+    as_it_is = url.isascii() and _NEVER_IN_A_URL.isdisjoint(url)
+    if as_it_is and "%" not in url:
+        return url
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url  # the request fails naming the URL as it was written
+    authority = _ascii_authority(url, parts.netloc)
+    if as_it_is:
+        if authority == parts.netloc:
+            return url
+        return urllib.parse.urlunsplit(parts._replace(netloc=authority))
+    return urllib.parse.urlunsplit(
+        (
+            parts.scheme,
+            authority,
+            urllib.parse.quote(parts.path, safe=_URL_KEEP),
+            urllib.parse.quote(parts.query, safe=_URL_KEEP),
+            urllib.parse.quote(parts.fragment, safe=_URL_KEEP),
+        )
+    )
+
+
+def _with_scheme(url: str) -> str:
+    """``url`` as the web tools read it: text that does not begin ``http://``
+    or ``https://`` is a host's name, asked for over https."""
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    return url
+
+
+def first_request(url: str) -> str:
+    """The URL a fetch, a probe or a download of ``url`` asks for first.
+
+    For whoever decides about a request before it is made (`rule_target`).
+    This is the tools' reading: the scheme rule the three of them apply
+    (`_with_scheme`) and the rewrite every first hop gets (`_ascii_url`).
+    The guard lets a hop out only where the rules read the host that is
+    dialled (`_require_one_reading`), so the host read in this URL is the
+    one a request goes to.
+    """
+    url = _with_scheme(url)
+    try:
+        return _ascii_url(url)
+    except ValueError:
+        # A lone surrogate, which no request is made for: read as typed.
+        return url
+
+
+def refuse_as_written(url: str) -> None:
+    """Refuse ``url`` where no request is made for it, whatever is decided.
+
+    For whoever asks about a request before it is made (`rule_target`). A
+    fetch, a probe and a download refuse some URLs for the way they are
+    written, before a rule or an address is looked at: an authority that is
+    not ASCII and could not be rewritten (`_require_ascii_host`), and a host
+    the client and the rules read two ways, or neither reads, or that is
+    written as numbers (`_require_one_reading`).
+
+    This raises what the tools raise for the first URL of a request, in their
+    order: a ``ValueError`` of the codec's where the URL cannot be written at
+    all (a lone surrogate in its path), `UnsupportedURL`, or `SSRFBlocked`.
+    It returns for every URL they go on to ask the rules about.
+    """
+    _require_a_hop_as_written(_ascii_url(_with_scheme(url)))
+
+
+#: The port a URL names no port for.
+_OWN_PORT = {"http": 80, "https": 443}
+
+
+def rule_target(url: str) -> str:
+    """The text a rule for a fetch or a download is asked about for ``url``.
+
+    R9-RULE-1: the host the request goes to. The text was cut out of the URL
+    as it was typed, what follows a lower-case ``http://`` or ``https://``
+    (and a ``www.``) up to the first slash, and the request reads a URL
+    another way. A deny of ``plain.example`` let the host through written
+    with ``:443``, in capitals, with a dot after it, with ``?x`` and no
+    slash, or with an escaped letter. After ``HTTPS://`` the text was
+    ``HTTPS:``, which was the target on the approval card: an "always allow"
+    stored it, and the rule allowed every URL written that way.
+
+    Now it is the host of the first request (`first_request`) as the network
+    rules read it (``egress.domain_of``), which the guard holds to be the
+    one dialled: in lower case and in ASCII. Without a ``www.`` before it,
+    as the text was: a rule for a site is one for both names. With the port
+    where that is not the scheme's own, so a rule for one service of a host
+    is not one for another.
+
+    A URL no request is made for (`refuse_as_written`) names no such host,
+    and is asked about under the text it was.
+    """
+    return _rule_texts(url)[0]
+
+
+def also_asked(url: str) -> tuple[str, ...]:
+    """What a deny or an ask for a fetch of ``url`` is asked about besides
+    its target (`rule_target`).
+
+    R9-RULE-3: a deny or an ask asked about the target alone was narrower
+    than it had been. The target holds no ``www.``, so ``*.plain.example``
+    let ``http://WWW.plain.example/`` through, which it denied before, and
+    ``https://www.plain.example/``, which it never denied. And a deny an
+    earlier build stored from the card of a URL holds the text that build
+    asked by: ``pl%61in.example``, ``plain.example?x``, ``HTTP:``, or one
+    with a pattern in its port (``plain.example:4*`` for ``:443``). None of
+    those is the host's name in any spelling, and each stopped denying the
+    URL it was stored for.
+
+    So such a rule is asked about two more texts: the host with the ``www.``
+    the request names, and the text the rule was asked by before. Whatever
+    it matched then it matches now. An allow is asked about neither: it
+    answers for the text it holds.
+    """
+    return tuple(text for text in _rule_texts(url)[1:] if text)
+
+
+def _rule_texts(url: str) -> tuple[str, ...]:
+    """The target of a rule for ``url``, then the other texts of `also_asked`."""
+    typed = re.sub(r"^https?://(www\.)?", "", url or "").split("/")[0]
+    try:
+        refuse_as_written(url)
+        first = first_request(url)
+        port = _port_as_written(first)
+        scheme = urllib.parse.urlsplit(first).scheme
+    except (ValueError, SSRFBlocked):
+        return (typed,)
+    from openai4s import egress
+
+    # A host: a URL the rules read none in is refused as written.
+    host = egress.domain_of(first)
+    named = [host[4:], host] if host.startswith("www.") else [host]
+    if port is not None and port != _OWN_PORT.get(scheme):
+        named = [
+            f"[{name}]:{port}" if ":" in name else f"{name}:{port}" for name in named
+        ]
+    return tuple(dict.fromkeys([*named, typed]))
+
+
+def _redirect_target(base: str, location: str) -> str:
+    """Where a ``Location`` header points, as a URL the next hop can request.
+
+    The HTTP clients hand header bytes back as Latin-1, so a server that puts
+    raw UTF-8 in ``Location`` is read back as the bytes it sent and those are
+    percent-encoded (R1-NET-8); text that is not Latin-1 is already decoded.
+    An ASCII location without a space is joined as it was sent.
+
+    R9-IDN-2: a host those escapes spell, or the server's own do, is then
+    written as a first URL's is (`_ascii_url`), so the hop is checked, dialled
+    and named under the one name the rules read. Left in escapes, the hop
+    went out as such a host did before R9-IDN-1.
+    """
+    location = location.strip()
+    if location.isascii() and " " not in location:
+        return _ascii_url(urllib.parse.urljoin(base, location))
+    try:
+        raw = location.encode("latin-1")
+    except UnicodeEncodeError:
+        raw = location.encode("utf-8")
+    return _ascii_url(
+        urllib.parse.urljoin(base, urllib.parse.quote(raw, safe=_URL_KEEP))
+    )
 
 
 @contextlib.contextmanager
@@ -438,22 +1338,42 @@ def _open_http_response(
     hdrs = {"User-Agent": _UA, "Accept": "*/*", "Accept-Encoding": "identity"}
     if headers:
         hdrs.update(headers)
+    _require_headers_of_one_line(hdrs)
     try:
         import requests  # type: ignore
     except ImportError:
         requests = None  # type: ignore
 
-    cur = url
+    cur = _ascii_url(url)
     from openai4s import egress
 
+    redirected = False
     # The one 429 retry is not a redirect and does not spend a hop.
     retried = False
     hops = 0
     while hops <= _max_redirects:
-        egress.check_url(cur)
-        _guard_url(cur)
+        # R7-LEAD-2: before anything is asked, resolved or opened for the hop.
+        _require_http(cur)
+        # R9-IDN-3: nor a hop refused for the way it is written.
+        _require_a_hop_as_written(cur)
+        if redirected:
+            # R9-RULE-2: and what the call being served refuses of a hop.
+            # Asked here, after the redirect's own response is closed.
+            egress.check_redirect_hop(cur)
+            redirected = False
+        else:
+            egress.check_url(cur)
+        pin = _pin_for(cur, _guard_url(cur))
         _throttle.wait(cur)
-        if requests is not None:
+        # R1-NET-4: `requests` resolves the name again on its own, so a hop
+        # the guard checked goes through the stdlib branch, which dials the
+        # checked address.
+        # R7-LEAD-5: and it reads a URL its own way. urllib3 ends an
+        # authority at a backslash, keeps most escapes in a host, and
+        # encodes an international name by IDNA 2008; the rules and the
+        # check above read the host urllib dials. So `requests` carries a
+        # hop only where every client reads one host in it.
+        if requests is not None and pin is None and _PLAIN_AUTHORITY.match(cur):
             response = requests.request(
                 method,
                 cur,
@@ -464,8 +1384,9 @@ def _open_http_response(
             )
             try:
                 if response.is_redirect and response.headers.get("Location"):
-                    cur = urllib.parse.urljoin(cur, response.headers["Location"])
+                    cur = _redirect_target(cur, response.headers["Location"])
                     hops += 1
+                    redirected = True
                     continue
                 status_code = int(response.status_code)
                 wait = _retry_after_429(status_code, response.headers, retried)
@@ -488,13 +1409,17 @@ def _open_http_response(
         try:
             # NOT `urlopen`. The stdlib opener follows redirects internally, so
             # every hop would not pass through the guards above.
-            response = _no_redirect_opener().open(req, timeout=timeout)  # noqa: S310
+            with _pinned(pin):
+                response = _no_redirect_opener().open(
+                    req, timeout=timeout
+                )  # noqa: S310
         except urllib.error.HTTPError as error:
             location = (error.headers or {}).get("Location") if error.headers else None
             if error.code in _REDIRECT_CODES and location:
                 error.close()
-                cur = urllib.parse.urljoin(cur, location)
+                cur = _redirect_target(cur, location)
                 hops += 1
+                redirected = True
                 continue
             wait = _retry_after_429(error.code, error.headers, retried)
             if wait is not None:
@@ -748,8 +1673,7 @@ def web_fetch(
     the converted document (``content_window``); a cut one carries
     ``next_offset`` and a one-line ``note`` saying how to read on.
     """
-    if not re.match(r"^https?://", url, re.I):
-        url = "https://" + url
+    url = _with_scheme(url)
     if str(method or "GET").upper() == "HEAD":
         # Delegated, and deliberately does not follow redirects -- see
         # `web_probe`. Two spellings of "does this exist" that disagree about
@@ -821,21 +1745,25 @@ def web_probe(
     judgement callers actually want; ``status`` is there for the ones that need
     to tell 401 from 404.
     """
-    if not re.match(r"^https?://", url, re.I):
-        url = "https://" + url
+    url = _with_scheme(url)
     _require_network()
     from openai4s import egress
 
-    egress.check_url(url)
-    _guard_url(url)
+    # R9-IDN-1: written for the request first, so what is checked and
+    # pinned is the URL that is sent.
+    target = _ascii_url(url)
+    _require_a_hop_as_written(target)  # R9-IDN-3
+    egress.check_url(target)
+    pin = _pin_for(target, _guard_url(target))
 
     hdrs = {"User-Agent": user_agent or _UA, "Accept": "*/*"}
+    _require_headers_of_one_line(hdrs)
 
-    request = urllib.request.Request(url, headers=hdrs, method="HEAD")
+    request = urllib.request.Request(target, headers=hdrs, method="HEAD")
+    with _pinned(pin):
+        opener = _no_redirect_opener()
     try:
-        with _no_redirect_opener().open(
-            request, timeout=timeout
-        ) as response:  # noqa: S310
+        with opener.open(request, timeout=timeout) as response:  # noqa: S310
             status = int(getattr(response, "status", 0) or 200)
             location = response.headers.get("Location") or ""
     except urllib.error.HTTPError as error:
@@ -851,7 +1779,9 @@ def web_probe(
             "status": 0,
             "location": "",
             "exists": False,
-            "error": str(tls_trust.untrusted_certificate(error, url) or error.reason),
+            "error": str(
+                tls_trust.untrusted_certificate(error, target) or error.reason
+            ),
         }
     return {
         "url": url,
@@ -889,8 +1819,7 @@ def web_download(
     first, because a capability that writes wherever it is told is a capability
     that writes outside the session.
     """
-    if not re.match(r"^https?://", url, re.I):
-        url = "https://" + url
+    url = _with_scheme(url)
     headers = {"User-Agent": user_agent} if user_agent else None
     limit = int(max_bytes)
     if limit < 0:
@@ -1006,14 +1935,16 @@ def _post_json(url: str, body: dict, *, headers: dict, timeout: float) -> bytes:
     from openai4s import egress
 
     egress.check_url(url)
-    _guard_url(url)
+    pin = _pin_for(url, _guard_url(url))
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json", **headers},
     )
-    with _no_redirect_opener().open(req, timeout=timeout) as resp:  # noqa: S310
+    with _pinned(pin):
+        opener = _no_redirect_opener()
+    with opener.open(req, timeout=timeout) as resp:  # noqa: S310
         return _read_capped(resp, MAX_FETCH_BYTES)
 
 

@@ -93,6 +93,27 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # alternative was `host/endpoints.py` reaching for `_guard_url`
             # across a package boundary, which this test refused.
             "guard_url",
+            # R9-REV-1: what a caller of `guard_url` dials with. The guard
+            # hands back the addresses it checked, and a caller that opens the
+            # URL with a client of its own must dial those: the endpoint probe
+            # builds a urllib opener (`pinned_handlers`), the HTTP MCP
+            # connector a deadline connection that asks for address rows
+            # (`pinned_records`). Without them each client resolved the name a
+            # second time and dialled that answer unchecked.
+            "pinned_handlers",
+            "pinned_records",
+            # R8-REV-5: whether a resolved address is one of the public
+            # internet. `share import` checks the addresses of a share
+            # link's host itself, and asks the one reading there is.
+            "address_is_public",
+            # R9-RULE-1: the text a rule for a fetch or a download is asked
+            # about, read once for the two tools, the gate and the step
+            # titles: the host the request goes to, not the URL as typed.
+            "rule_target",
+            # R9-RULE-3: what a deny or an ask for one is asked about besides
+            # that: the host with the ``www.`` the request names, and the
+            # text every release asked by. An allow is asked about neither.
+            "also_asked",
             "network_allowed",
             # Shared transfer preflight and cancellation are consumed by both
             # the URL downloader and the exact dataset importer.
@@ -132,6 +153,21 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "EGRESS_GROUPS",
             "EgressBlocked",
             "EgressBoundaryUnavailable",
+            # R9-RULE-2: a redirect hop is refused where the rule of the tool
+            # the call is for denies its host; the dispatcher binds that rule
+            # for the call it serves.
+            "check_redirect_hop",
+            "redirect_hops_refused_by",
+            # R9-REV-5: the gate reads a deny or an ask each way it may be meant.
+            "deny_readings",
+            # R9-REV-3: and is asked about a host in each spelling of its name.
+            "asked_readings",
+            # R7-REV-1: a fetch is sent only to the host the rules read in its URL.
+            "reads_as",
+            # R7-LEAD-6: a host written as numbers is asked about by nobody.
+            "numbers_for_an_address",
+            # R10-REV-1: nor is a host longer than a name can be.
+            "LONGEST_HOST_NAME",
             "blocked_error",
             "blocked_message",
             "boundary_refusal_decision",

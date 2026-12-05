@@ -4809,12 +4809,14 @@ class Store:
         project_id: str | None = None,
         tool: str,
         pattern_input: str = "",
+        also_asked: tuple[str, ...] = (),
     ) -> str:
         return self._permissions.resolve(
             root_frame_id=root_frame_id,
             project_id=project_id,
             tool=tool,
             pattern_input=pattern_input,
+            also_asked=also_asked,
         )
 
     def seed_default_permission_rules(self, *, force: bool = False) -> None:
