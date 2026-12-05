@@ -217,15 +217,23 @@ class SkillVersionService:
         anything in it is listed or read.
         """
         root = Path(root)
-        if root.is_symlink() or not root.is_dir():
-            raise ValueError("unsafe or missing Skill directory")
         # Spelled as realpath + prefix (as `SkillCustomizationService` does),
-        # and every read below starts from the checked string.
+        # and asked before anything is asked of the path itself: a path outside
+        # the scope is refused the same way whether or not it exists, and every
+        # filesystem call below starts from the checked string.
         base = os.path.realpath(os.fspath(within))
         root_text = os.path.realpath(os.fspath(root))
         if root_text == base or not root_text.startswith(base + os.sep):
             raise ValueError("unsafe Skill directory: not inside its scope")
+        # A root that is itself a symlink resolves to something other than its
+        # own name in its resolved parent. Compared as text, so the path as
+        # given reaches no filesystem call except through realpath.
+        parent, name = os.path.split(os.fspath(root))
+        if root_text != os.path.join(os.path.realpath(parent or os.curdir), name):
+            raise ValueError("unsafe or missing Skill directory")
         root = Path(root_text)
+        if not root.is_dir():
+            raise ValueError("unsafe or missing Skill directory")
         resolved_root = root
         files: dict[str, bytes] = {}
 
