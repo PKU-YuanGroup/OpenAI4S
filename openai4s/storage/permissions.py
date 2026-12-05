@@ -556,6 +556,21 @@ def _ask_keeps_its_rank(
     return True
 
 
+def _entry(row: dict[str, Any], **what: str) -> dict[str, Any]:
+    """One line of migration 52's report for ``row``.
+
+    Without the id of a conversation: the report is one setting that
+    outlives every session, and a deleted session's id is not kept in it
+    (``tests/test_r1_mem_deletion_inventory.py``). The rule's id, its scope,
+    its text and its decision say which rule it was.
+    """
+
+    entry = dict(row)
+    if entry["scope"] == "conversation":
+        entry.pop("scope_id", None)
+    return {**entry, **what}
+
+
 def _rewritten_as(text: str, decision: str) -> tuple[str, str | None]:
     """The text a kept row is rewritten as, or the row's text and why not."""
 
@@ -662,7 +677,7 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             why[row["rule_id"]] = reason
     for row in rows:
         if row["rule_id"] in why:
-            report.append({**row, "outcome": "kept", "reason": why[row["rule_id"]]})
+            report.append(_entry(row, outcome="kept", reason=why[row["rule_id"]]))
 
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for row in rows:
@@ -676,7 +691,7 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             continue
         if any(row["decision"] not in _STRICTER for row in members):
             for row in moved:
-                report.append({**row, "outcome": "kept", "reason": "held"})
+                report.append(_entry(row, outcome="kept", reason="held"))
             continue
         holder = next((row for row in members if row["pattern"] == text), members[0])
         decision = max(
@@ -685,11 +700,11 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         for row in members:
             if row is not holder:
                 deleted.append(row["rule_id"])
-                report.append({**row, "outcome": "merged", "into": holder["rule_id"]})
+                report.append(_entry(row, outcome="merged", into=holder["rule_id"]))
         if holder["pattern"] != text or holder["decision"] != decision:
             changed[holder["rule_id"]] = (text, decision)
             report.append(
-                {**holder, "outcome": "rewritten", "stored": text, "now": decision}
+                _entry(holder, outcome="rewritten", stored=text, now=decision)
             )
 
     for rule_id in deleted:

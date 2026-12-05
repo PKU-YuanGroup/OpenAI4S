@@ -135,6 +135,22 @@ def test_an_old_spelling_is_stored_as_a_rule_is_stored_today(tmp_path, capsys):
     assert "network_rules_v52" in said
 
 
+def test_the_report_keeps_no_session_id(tmp_path):
+    """It outlives every session, and a deleted one is not named in it."""
+
+    db = _at_51_with(tmp_path, OLD_SPELLINGS)
+    store = get_store(db)
+    try:
+        raw = store.get_setting(rules.NETWORK_RULES_REPORT_SETTING, None)
+        assert "root-9" not in raw
+        (entry,) = [e for e in _report(store) if e["rule_id"] == "perm_e"]
+        assert entry["scope"] == "conversation" and "scope_id" not in entry
+        (project,) = [e for e in _report(store) if e["rule_id"] == "perm_c"]
+        assert project["scope_id"] == "default"
+    finally:
+        store.close()
+
+
 def test_before_the_migration_the_allow_opened_nothing(tmp_path):
     """The rows as they stood at 51, read by this build's gate."""
 
