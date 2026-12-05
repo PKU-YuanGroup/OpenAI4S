@@ -223,6 +223,18 @@ What an API client sees change:
   answers `replaced` when the memory kept took another's place.
   `GET /memory/search` matches any word of the query and ranks what it
   finds, where every word had to match.
+- `GET /frames/{fid}/session/export` leaves out the text of memories from
+  outside the session's project (the global tier, another project, one
+  since deleted), as a share does. The memory tool calls in `ledger.json`,
+  the memories applied to a user message in `session.json`, and the memory
+  steps and host-call previews under `runtime/` keep their records and
+  memory ids, with
+  `[withheld: a memory from outside this session's project]` in place of
+  the text. `?memories=all` keeps every memory's text, as 1.0.2 did, and a
+  value other than `all` or `project` answers 400 `invalid_memories`.
+  `memory.json` still lists only the project's own memories. In the
+  workbench, the session menu's "Export session package with all memories"
+  asks for `?memories=all`.
 - Tools. `verify_dois` takes `references` and no longer requires `dois`; a
   row may carry `verified_by`, `registry` and `datacite_error`, and the
   result carries `note`. `load_skill` answers `helpers`, one line for each

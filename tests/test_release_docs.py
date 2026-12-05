@@ -937,6 +937,33 @@ def test_the_next_section_tells_an_api_client_what_the_code_answers():
     named("question", "finished", "answer", "open", "conversation")
 
 
+def test_the_next_section_says_what_a_session_package_leaves_out():
+    """Item 2: what the export leaves out by default and how to keep it, named
+    as the code names it -- the route in the routable contract, the error
+    code as the gateway spells it, the marker as the projection writes it."""
+    import json
+
+    from openai4s.server.share_projection import WITHHELD_MEMORY
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    contract = json.loads(
+        (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
+    )["routes"]
+    assert r"/frames/([^/]+)/session/export" in contract
+    gateway = _string_literals(ROOT / "openai4s" / "server" / "gateway.py")
+    assert {"invalid_memories", "memories must be project or all"} <= gateway
+    for text in (english, chinese):
+        for name in (
+            "GET /frames/{fid}/session/export",
+            "?memories=all",
+            "invalid_memories",
+            WITHHELD_MEMORY,
+            "memory.json",
+        ):
+            assert f"`{name}`" in text, name
+
+
 def test_the_next_section_names_the_later_changes_as_the_code_does():
     """The rest of that list -- network grants, artifact ranges, a sub-agent's
     execution log, how a step or a turn ended, memory, the tools -- and the
