@@ -127,12 +127,15 @@ Ollama fetch handles GET requests for markdown/text. Requests for raw HTML,
 JSON, HEAD, or a custom User-Agent retain the direct fetch path. The requested
 target and Ollama API origin must pass network, egress and SSRF checks.
 Ollama performs the remote page retrieval; OpenAI4S cannot attest its internal
-redirect hops or original-page bytes. So where a deny rule for `web_fetch`
-applies to the session (its conversation, its project or global, a rule
-written for every tool included), or the egress mode is `allowlist`, the
-daemon fetches the page itself instead and checks every redirect hop against
-the network rules and that deny; such a page is converted to markdown by
-OpenAI4S, not by Ollama. Results from Ollama carry `source: "ollama"`, and
+redirect hops or original-page bytes. So where the egress mode is `ask` (the
+default) or `allowlist`, or a deny rule for `web_fetch` or for
+`request_network_access` applies to the session (its conversation, its
+project or global, a rule written for every tool included), the daemon
+fetches the page itself instead and checks every redirect hop as it checks
+its own fetches: against the `web_fetch` deny, and under `ask` or
+`allowlist` against the network rules. Ollama fetches a page only under the
+mode `off` with no such deny. A page the daemon fetches is converted to
+markdown by OpenAI4S, not by Ollama. Results from Ollama carry `source: "ollama"`, and
 `raw_sha256` / `raw_bytes` describe the Ollama API response. All returned
 page prose stays inside the existing untrusted-content screening boundary.
 The provider accepts automatic function calls but does not support forcing
@@ -166,10 +169,12 @@ Ollama API key，Base URL 和模型留空时使用 `https://ollama.com/v1` 与
 内置引擎，每次最多返回 10 条；鉴权、额度或服务错误直接报告。
 Ollama 抓取负责 markdown/text 的 GET，HTML、JSON、HEAD 和自定义
 User-Agent 保留直接抓取。目标 URL 与 API 均遵守网络、egress 和 SSRF
-检查；服务商内部跳转及原站字节无法由本地确认。因此，会话适用 `web_fetch`
-的拒绝规则时（本对话、本项目或全局的，包括为所有工具写的规则），或出网模式为
-`allowlist` 时，改由守护进程自己抓取网页，每一跳重定向都按联网规则和那条拒绝规则
-检查；这样的网页由 OpenAI4S 而不是 Ollama 转成 markdown。来自 Ollama 的结果标记 `source: "ollama"`，
+检查；服务商内部跳转及原站字节无法由本地确认。因此，出网模式为 `ask`（默认）或
+`allowlist` 时，或会话适用 `web_fetch` 或 `request_network_access` 的拒绝规则时
+（本对话、本项目或全局的，包括为所有工具写的规则），改由守护进程自己抓取网页，
+每一跳重定向都按它检查自己抓取的方式检查：对照 `web_fetch` 的拒绝规则，`ask` 或
+`allowlist` 模式下还对照联网规则。只有出网模式为 `off` 且没有这样的拒绝规则时，才由
+Ollama 抓取网页。守护进程自己抓取的网页由 OpenAI4S 而不是 Ollama 转成 markdown。来自 Ollama 的结果标记 `source: "ollama"`，
 哈希与字节数描述 API 响应，全部网页正文进入现有不可信内容筛查。
 支持自动函数调用，不支持强制 `tool_choice`；探测通过提示请求工具并校验
 实际返回。核心仍为纯标准库。

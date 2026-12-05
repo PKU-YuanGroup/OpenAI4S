@@ -2755,24 +2755,26 @@ class HostDispatcher:
 
         The Ollama web tools follow a redirect on their own side, where
         neither the network rules nor the tool's deny is asked about the
-        hop (R9-RULE-2 asks them for a fetch the daemon makes). So where a
-        deny rule for ``web_fetch`` stands in this call's scopes, or the
-        egress mode is ``allowlist``, the daemon fetches the page itself and
-        every hop is checked. A rule that cannot be read is no proof that
-        none denies.
+        hop (R9-RULE-2 asks them for a fetch the daemon makes). So where
+        the egress mode is ``ask`` or ``allowlist``, or a deny rule for
+        ``web_fetch`` or for ``request_network_access`` stands in this
+        call's scopes (owner decision 23), the daemon fetches the page
+        itself and every hop is checked as one of its own fetches is. A
+        rule that cannot be read is no proof that none denies.
         """
         from openai4s import egress
 
-        if egress.egress_mode() == "allowlist":
+        if egress.egress_mode() in ("ask", "allowlist"):
             return True
         try:
             scope = self.store.resolve_frame_scope(self.frame_id)
-            return bool(
+            return any(
                 self.store.permission_denies_any(
-                    tool="web_fetch",
+                    tool=tool,
                     root_frame_id=scope.get("root_frame_id"),
                     project_id=scope.get("project_id") or "default",
                 )
+                for tool in ("web_fetch", "request_network_access")
             )
         except Exception:  # noqa: BLE001 - unread rules: check every hop
             return True

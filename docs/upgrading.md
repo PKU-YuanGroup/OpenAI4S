@@ -792,8 +792,9 @@ What changes with no route to show it:
   for another tool follow redirects as before. So does a page fetched by
   the Ollama web tools, where those are configured: that service follows
   a redirect on its own side, and neither the network rules nor the tool's
-  deny is asked about it. That route is not taken where a deny of
-  `web_fetch` applies or the egress mode is `allowlist` (below).
+  deny is asked about it. That route is not taken under the egress mode
+  `ask` or `allowlist`, or where a deny of `web_fetch` or of
+  `request_network_access` applies (below).
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with
@@ -843,15 +844,18 @@ What changes with no route to show it:
   such a URL, but under `ask` the domain card, and a download's own card,
   named `*.example` or `*`, and "always allow" saved a rule for every host
   it matches. A `*` in a path or a query is sent as before.
-- Where a deny rule for `web_fetch` applies to the session (in its
-  conversation, its project or globally, a rule written for every tool
-  included), or the egress mode is `allowlist`, `web_fetch` no longer
-  hands a page to the Ollama web tools, even where those are configured:
-  the daemon fetches the page itself, so that every redirect is asked
-  about the network rules and that deny. The cost is the conversion: such
-  a page is turned into markdown by the daemon's own converter, not by
-  that service, and its result carries no `source: "ollama"`. With
-  neither, a markdown or text page is handed to the service as before.
+- Where the egress mode is `ask` or `allowlist`, or a deny rule for
+  `web_fetch` or for `request_network_access` applies to the session (in
+  its conversation, its project or globally, a rule written for every tool
+  included), `web_fetch` no longer hands a page to the Ollama web tools,
+  even where those are configured: the daemon fetches the page itself, so
+  that every redirect is checked as one of its own fetches is, against the
+  `web_fetch` deny and, under `ask` or `allowlist`, against the network
+  rules. `ask` is the default mode, so with the defaults the daemon fetches
+  every such page itself. The cost is the conversion: such a page is turned
+  into markdown by the daemon's own converter, not by that service, and its
+  result carries no `source: "ollama"`. Under the mode `off` with no such
+  deny, a markdown or text page is handed to the service as before.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
