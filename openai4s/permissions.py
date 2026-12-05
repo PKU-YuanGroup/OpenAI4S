@@ -29,8 +29,10 @@ import uuid
 from typing import Any, Callable
 
 from openai4s.storage.permissions import (
+    NetworkRuleRefused,
     RuleChangeRefused,
     installs_packages,
+    network_rule_refusal,
     network_rule_text,
 )
 
@@ -51,6 +53,27 @@ ABANDONED_MESSAGE = "the request that asked stopped waiting"
 
 def _scope(value: str | None) -> str:
     return value if value in _SCOPES else "once"
+
+
+def _remembered_rule_refusal(
+    *, tool: str, scope: str, pattern: str | None, target: str, allow: bool
+) -> str | None:
+    """Why the rule a card's answer would be remembered as is not saved, or None.
+
+    Item 14: the Store refuses a network rule that would match no request
+    (``NetworkRuleRefused``). A card remembers its answer under the text
+    typed on it, or under the host it asks about (:func:`_remember_rule`),
+    and that text is asked about before the answer is taken: refused, the
+    answer is not recorded, the card stays up, and the message says which
+    forms a rule takes. Taken first, the call went ahead on the answer and
+    nothing was remembered -- on the live path without a word, after a
+    restart with "unknown or expired decision" -- and storing the host the
+    card asked about instead would make an allow wider than what was typed.
+    """
+
+    if scope == "once" or tool != "request_network_access":
+        return None
+    return network_rule_refusal(pattern or target or "*", "allow" if allow else "deny")
 
 
 def _remember_rule(
@@ -1798,6 +1821,19 @@ class PermissionBroker:
                         "error": "decision is already resolving",
                         "code": "decision_in_flight",
                     }
+                refusal = _remembered_rule_refusal(
+                    tool=str(pend.payload.get("tool") or ""),
+                    scope=normalized_scope,
+                    pattern=pattern,
+                    target=str(pend.payload.get("target") or ""),
+                    allow=bool(allow),
+                )
+                if refusal is not None:
+                    return {
+                        "ok": False,
+                        "error": refusal,
+                        "code": NetworkRuleRefused.code,
+                    }
                 pend.allow = bool(allow)
                 pend.scope = normalized_scope
                 pend.pattern = pattern
@@ -1907,6 +1943,19 @@ class PermissionBroker:
                             "ok": False,
                             "error": "approval request expired",
                             "code": "decision_expired",
+                        }
+                    refusal = _remembered_rule_refusal(
+                        tool=str(request.get("tool") or ""),
+                        scope=normalized_scope,
+                        pattern=pattern,
+                        target=str(request.get("target") or ""),
+                        allow=bool(allow),
+                    )
+                    if refusal is not None:
+                        return {
+                            "ok": False,
+                            "error": refusal,
+                            "code": NetworkRuleRefused.code,
                         }
                     request = durable_store.resolve_permission_request(
                         decision_id,

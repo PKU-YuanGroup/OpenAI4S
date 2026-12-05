@@ -202,6 +202,9 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "closed_by_deny",
             # R4-LEAD-2: the Network page leaves out a rule no request can match.
             "rule_matches_nothing",
+            # Item 14: and the Store refuses to save one, a deny as the gate
+            # reads a deny.
+            "deny_matches_nothing",
             # R7-REV-1: a fetch is sent only to the host the rules read in its URL.
             "reads_as",
             # R7-LEAD-6: a host written as numbers is asked about by nobody.

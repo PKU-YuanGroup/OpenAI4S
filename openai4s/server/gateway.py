@@ -376,7 +376,11 @@ from openai4s.storage.governance import QuotaExceeded, record_session_llm_usage
 from openai4s.storage.memories import ALL_PROJECTS as MEMORY_ALL_PROJECTS
 from openai4s.storage.memories import GLOBAL_SCOPE as MEMORY_GLOBAL_SCOPE
 from openai4s.storage.memories import MemoryLimitError
-from openai4s.storage.permissions import InstallRuleRefused, RuleChangeRefused
+from openai4s.storage.permissions import (
+    InstallRuleRefused,
+    NetworkRuleRefused,
+    RuleChangeRefused,
+)
 from openai4s.storage.snapshots import revert_recovery_setting_key
 from openai4s.store import Store, get_store
 from openai4s.tools import control_tool_specs, get_tool
@@ -20811,6 +20815,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # R9-LOOK-2: nothing was written; the message says what
                     # stands in the way, and the page shows it.
                     raise GatewayError(409, str(exc), RuleChangeRefused.code) from exc
+                except NetworkRuleRefused as exc:
+                    # Item 14: a network rule that would match no request is
+                    # not saved; the message names the forms that are.
+                    raise GatewayError(400, str(exc), NetworkRuleRefused.code) from exc
                 self._json({"ok": True, "rule_id": rid})
                 return
             if sub == "/permissions/reset" and method == "POST":

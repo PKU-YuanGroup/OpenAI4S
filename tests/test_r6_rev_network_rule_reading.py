@@ -44,6 +44,11 @@ and that every host a request can name has what that judgement goes by.
 The same reading on every interpreter: nothing here asks ``unicodedata`` or
 leaves a scheme to ``urlsplit``.
 
+Item 14: an allow stored with such a literal bracket, and a rule of only
+invisible characters, match no request and are not saved for
+``request_network_access`` any more; where a test needs such a row it is
+put in as the release before that saved it.
+
 Offline: nothing here dials out.
 """
 
@@ -56,12 +61,13 @@ import random
 import pytest
 
 from openai4s import egress
-from openai4s.storage.permissions import perm_match
+from openai4s.storage.permissions import NetworkRuleRefused, perm_match
 from tests import test_r1_net_approval_scope as _scope
+from tests import test_r9_look_changing_a_network_rule_changes_that_rule as look
 from tests.test_r3_net_deny_vetoes_grant import _approve_once
 from tests.test_r3_net_rule_spellings import _post_rule
 from tests.test_r3_net_top_label_grant import _reach
-from tests.test_r4_lead_network_list_inert_rules import _allow
+from tests.test_r4_lead_network_list_inert_rules import _allow, _legacy
 
 daemon = _scope.daemon
 _rows = _scope._rows
@@ -299,12 +305,14 @@ def test_an_allow_typed_that_way_answers_no_host(daemon, typed):
     config, store, handler = daemon
     a, _b, frame_a, _frame_b = _sessions(config, store)
 
-    rule_id = _post_rule(
+    refused = look._refused(
         handler, scope="global", tool=TOOL, pattern=typed, decision="allow"
     )
-
-    stored = store.get_permission_rule(rule_id)["pattern"]
+    assert refused.error_code == "network_rule_refused"
+    stored = egress.rule_pattern(typed)
     assert stored.startswith("[[]")
+    # Saved by the release before item 14, it is the row read here.
+    _legacy(store, stored)
     for host in ("10.0.0.5", "1evil.example", "eexample.com"):
         result = a("request_network_access", [{"domain": host}])
         assert result.get("ok") is not True, (host, result)
@@ -395,7 +403,9 @@ def test_a_rule_of_only_invisible_characters_is_no_row_and_answers_no_card(daemo
     config, store, handler = daemon
     a, _b, frame_a, _frame_b = _sessions(config, store)
     _allow(store, ZWSP, tool="*")
-    _allow(store, LRM + BOM)
+    with pytest.raises(NetworkRuleRefused):
+        _allow(store, LRM + BOM)
+    _legacy(store, LRM + BOM)
 
     assert not {ZWSP, LRM + BOM} & set(_listed(handler))
     for asked in (ZWSP, LRM + BOM):

@@ -43,6 +43,7 @@ from openai4s.server.urls import artifact_version_url
 from openai4s.storage.annotations import settle_restored_annotation
 from openai4s.storage.delivery import json_sha256 as delivery_json_sha256
 from openai4s.storage.memories import MemoryLimitError
+from openai4s.storage.permissions import NetworkRuleRefused
 from openai4s.storage.plans import PLAN_STATUSES
 from openai4s.storage.snapshots import WorkspaceCAS
 
@@ -4713,13 +4714,18 @@ class SessionPackageService:
                 ),
             ):
                 decision = _import_permission_decision(item.get("decision"))
-                self.store.set_permission_rule(
-                    scope=scope,
-                    scope_id=scope_id,
-                    tool=str(item.get("tool") or "*"),
-                    pattern=str(item.get("pattern") or "*"),
-                    decision=decision,
-                )
+                try:
+                    self.store.set_permission_rule(
+                        scope=scope,
+                        scope_id=scope_id,
+                        tool=str(item.get("tool") or "*"),
+                        pattern=str(item.get("pattern") or "*"),
+                        decision=decision,
+                    )
+                except NetworkRuleRefused:
+                    # Item 14: a network rule that matches no request is not
+                    # saved. Imported as a deny or an ask, it decided nothing.
+                    continue
         for item in capabilities.get("states") or []:
             source_scope = str(item.get("scope") or "")
             if source_scope not in {"project", "session"}:

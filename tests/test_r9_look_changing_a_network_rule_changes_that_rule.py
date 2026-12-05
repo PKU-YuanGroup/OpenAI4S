@@ -52,6 +52,7 @@ import pytest
 
 from openai4s import egress
 from openai4s.server.errors import GatewayError
+from openai4s.storage.permissions import network_rule_refusal
 from tests import test_r1_net_approval_scope as _scope
 from tests.test_r3_net_rule_spellings import _post_rule
 
@@ -608,16 +609,29 @@ def _set(store, pattern: str, decision: str) -> str | None:
         return None
 
 
+def _names_no_host(text: str, decision: str) -> bool:
+    """Item 14: whether a rule typed ``text`` with ``decision`` is refused
+    for matching no request (``tests/test_net_item_14_*`` holds its cases)."""
+
+    return network_rule_refusal(text, decision) is not None
+
+
 def test_a_stored_rule_is_changed_where_it_is_or_not_at_all(daemon):
     """And changed back, it is the rule it was: the same text, the same answers."""
 
     _config, store, _handler = daemon
-    changed = refused = 0
+    changed = refused = not_saved = 0
     for typed, (was, to) in itertools.product(
         TYPED + [text for text, _denied, _allow in CLASSES],
         itertools.permutations(DECISIONS, 2),
     ):
         case = ascii((typed, was, to))
+        if _names_no_host(typed, was):
+            # Item 14: no rule is saved to be changed.
+            assert _set(store, typed, was) is None, case
+            assert _rows(store) == [], case
+            not_saved += 1
+            continue
         rule_id = store.set_permission_rule(
             scope="global", tool=TOOL, pattern=typed, decision=was
         )
@@ -645,8 +659,12 @@ def test_a_stored_rule_is_changed_where_it_is_or_not_at_all(daemon):
         assert _rows(store) == []
 
     # Both are tried. A refusal is a deny or an ask typed with a class that
-    # is made an allow; every other change is made.
+    # is made an allow; every other change is made. Item 14: no rule is
+    # saved to be changed for an allow of the four texts that begin with a
+    # class holding a colon, nor for the URL with a wildcard host and a path
+    # under any decision: 4 * 2 + 1 * 3 * 2 cases.
     assert changed > 150 and refused >= 8, (changed, refused)
+    assert not_saved == 14, not_saved
 
 
 def test_a_kept_row_is_changed_where_it_is_or_not_at_all(daemon):
@@ -657,7 +675,7 @@ def test_a_kept_row_is_changed_where_it_is_or_not_at_all(daemon):
     """
 
     _config, store, _handler = daemon
-    moved = refused = back_again = 0
+    moved = refused = back_again = not_saved = 0
     for typed, (was, to) in itertools.product(
         TYPED + [text for text, _denied, _allow in CLASSES],
         itertools.permutations(DECISIONS, 2),
@@ -671,7 +689,10 @@ def test_a_kept_row_is_changed_where_it_is_or_not_at_all(daemon):
 
         if again is None:
             assert _rows(store) == [row], case
-            assert _stored_as(typed, to) != typed, case
+            if _stored_as(typed, to) == typed:
+                # Item 14: refused only for matching no request.
+                assert _names_no_host(typed, to), case
+                not_saved += 1
             refused += 1
         else:
             assert again == "perm_kept", case
@@ -693,6 +714,10 @@ def test_a_kept_row_is_changed_where_it_is_or_not_at_all(daemon):
         refused,
         back_again,
     )
+    # Item 14: the URL with a wildcard host and a path, which every decision
+    # stores as typed and which matches no request, changed to each other
+    # decision.
+    assert not_saved == 6, not_saved
 
 
 # -- what the route takes for a rule --------------------------------------------

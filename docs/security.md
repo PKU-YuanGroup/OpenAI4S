@@ -766,7 +766,14 @@ pattern of only spaces or of only invisible characters, a path with no scheme
 such as `10.0.0.0/8`, a spelling saved before R3-NET-6 and never written again,
 or in a rule for every tool a file path -- is in effect for nothing here and is
 not a row of the list (R4-LEAD-2); Settings -> Permissions still shows and
-removes it. A glob is judged the same way where it is certain (R5-REV-7,
+removes it. Such a rule for `request_network_access` is not saved any more
+(item 14): `POST /permissions` and the remembered answer of an approval card
+are refused with `400 network_rule_refused` and a message naming the forms a
+network rule takes (a host, a glob of hosts, an IP address, a URL), and the
+card stays up. It is judged as the gate reads its decision -- an allow where
+both of its readings must match, a deny or an ask where any reading may -- so
+no rule that matches a request is refused. A row saved before that stays as
+it was. A glob is judged the same way where it is certain (R5-REV-7,
 R6-REV-9). A request names a host in lower case that does not begin with a
 bracket, holds none of `/` `]` `@` `#` `?` and no input method's stop, and has
 no dot at its end; a glob that asks for one of those literally matches none

@@ -20,6 +20,9 @@ the gate reads a deny a third way, as it would be stored today, so that row
 denies what the same text saved again denies. The fifth independent review
 found it.
 
+Item 14: a text that, saved, would match no request is refused; the allow
+of a class with a colon in it is one.
+
 Offline: nothing here is fetched.
 """
 
@@ -28,6 +31,7 @@ from __future__ import annotations
 import pytest
 
 from openai4s import egress
+from openai4s.storage.permissions import NetworkRuleRefused
 from tests import test_r1_net_approval_scope as _scope
 
 daemon = _scope.daemon
@@ -262,9 +266,12 @@ def test_an_allow_typed_that_way_still_opens_nothing(daemon):
     """R6-REV-4: a bracket group with a colon that is no address is no class to an allow."""
 
     _config, store, _handler = daemon
-    _rule(store, "[a:b]*.example:443", "allow")
+    # Item 14: stored that way it would match no request, so it is not saved.
+    with pytest.raises(NetworkRuleRefused):
+        _rule(store, "[a:b]*.example:443", "allow")
 
-    assert _stored(store) == {("[[]a:b]*.example:443", "allow")}
+    assert _stored(store) == set()
+    assert egress.rule_pattern("[a:b]*.example:443") == "[[]a:b]*.example:443"
     assert _decides(store, "a.example") != "allow"
     assert egress.rule_matches_nothing("[[]a:b]*.example:443")
 
@@ -343,7 +350,13 @@ def test_a_kept_deny_denies_what_it_denies_saved_again(daemon):
         with store._lock:
             store._conn.execute("DELETE FROM permission_rules WHERE decision='deny'")
             store._conn.commit()
-        rule_id = _rule(store, typed, "deny")
+        try:
+            rule_id = _rule(store, typed, "deny")
+        except NetworkRuleRefused:
+            # Item 14: refused only for a text that denies nothing; kept as
+            # typed by an earlier build it denied none of these either.
+            assert kept == set(), (typed, sorted(kept))
+            continue
         saved = {host for host in ASKED if _decides(store, host) == "deny"}
         store.delete_permission_rule(rule_id)
 

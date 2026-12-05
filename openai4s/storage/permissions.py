@@ -475,6 +475,48 @@ def network_rule_text(text: str, decision: str) -> str:
     return deny_rule_pattern(text)
 
 
+#: Item 14: why a network rule that would match no request is not saved,
+#: with the forms that are.
+NETWORK_RULE_REFUSAL = (
+    "Not saved: a network rule is matched against the host a request goes "
+    "to, and no host is written {typed!r}, so this rule would match no "
+    "request. Write a host (example.org, which covers the names below it), "
+    "a glob of hosts (*.example.org), an IP address (192.0.2.1 or "
+    "2001:db8::1) or a URL, which is stored as its host "
+    "(https://example.org/data is example.org). A range such as "
+    "10.0.0.0/8, a path, or a text of only spaces names no host."
+)
+
+
+class NetworkRuleRefused(ValueError):
+    """A rule for ``request_network_access`` that would match no request."""
+
+    code = "network_rule_refused"
+
+
+def network_rule_refusal(text: str, decision: str) -> str | None:
+    """Why a network rule typed ``text`` is not saved with ``decision``, or None.
+
+    Item 14: a rule that matches no request -- ``10.0.0.0/8``, a text of
+    only spaces, a name with a path -- was saved, and since R4-LEAD-2 it is
+    left out of the grants Settings -> Network lists, so whoever wrote it
+    never learned that it does nothing. It is judged as it would be stored
+    (:func:`network_rule_text`) and as the gate reads it: an allow where
+    both of its readings must match (``egress.rule_matches_nothing``), a
+    deny or an ask where any reading may (``egress.deny_matches_nothing``),
+    so no rule that matches a request is refused.
+    """
+
+    from openai4s.egress import deny_matches_nothing, rule_matches_nothing
+
+    stored = network_rule_text(text, decision)
+    if decision == "allow":
+        nothing = rule_matches_nothing(stored)
+    else:
+        nothing = deny_matches_nothing(stored)
+    return NETWORK_RULE_REFUSAL.format(typed=text) if nothing else None
+
+
 def installs_packages(tool: str, target: str = "") -> bool:
     """True when a call (or a rule's pattern) installs packages.
 
@@ -650,10 +692,16 @@ class PermissionRuleRepository:
           ``example.org``): a deny or an ask answers as it did, and an
           allow as one typed today does, which can open a host the kept
           row did not (kept as ``Example.ORG`` it matched no host).
+
+        Item 14: a network rule that would match no request is refused
+        (`NetworkRuleRefused`, :func:`network_rule_refusal`), with nothing
+        written. A change of a row that is refused for one of the two reasons
+        above is refused for that reason first.
         """
         scope_id = scope_id or ""
         pattern = pattern or "*"
         sent = pattern
+        refusal = None
         if tool == "request_network_access":
             # R3-NET-6: under the host it names, as the card and the Host
             # tools ask about it; typed otherwise it matched no request.
@@ -664,6 +712,7 @@ class PermissionRuleRepository:
             # "5", and to Python it is not: the row holding "5" was both the
             # rule being changed and the one in its way.
             sent = str(pattern)
+            refusal = network_rule_refusal(sent, decision)
             pattern = stored(sent, decision)
         if decision == "allow" and installs_packages(tool, pattern):
             raise InstallRuleRefused(INSTALL_RULE_REFUSAL)
@@ -696,6 +745,9 @@ class PermissionRuleRepository:
                             was=was, to=decision, stored=pattern
                         )
                     )
+            if refusal is not None:
+                raise NetworkRuleRefused(refusal)
+            if changed:
                 rule_id = changed["rule_id"]
                 self._connection.execute(
                     "UPDATE permission_rules SET pattern=?, decision=?, "
@@ -1496,6 +1548,8 @@ __all__ = [
     "DEFAULT_PERMISSION_RULES",
     "permission_action_digest",
     "literal_permission_pattern",
+    "NetworkRuleRefused",
+    "network_rule_refusal",
     "PermissionRuleRepository",
     "perm_match",
 ]

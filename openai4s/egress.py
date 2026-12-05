@@ -1301,6 +1301,25 @@ def deny_readings(pattern: str) -> tuple[str, ...]:
     return tuple(read)
 
 
+def deny_matches_nothing(pattern: str) -> bool:
+    """Whether a deny or an ask for the card with ``pattern`` matches no request.
+
+    Item 14: the gate answers a deny or an ask where the pattern as it is
+    stored, or any of its other readings (:func:`deny_readings`), matches the
+    host asked about (R7-REV-3), so it matches none only where every reading
+    matches none. Each reading is judged as :func:`rule_matches_nothing`
+    judges a pattern written that way, which says "none" only where that is
+    certain. So ``10.0.0.0/8`` and a text of only spaces match none, and
+    ``[::1]*``, which an allow stores as a literal bracket that no host
+    begins with, is a deny of every host that begins with ``1`` or ``:``.
+    """
+
+    return all(
+        _matches_nothing_as_written(read)
+        for read in dict.fromkeys((pattern, *deny_readings(pattern)))
+    )
+
+
 @functools.lru_cache(maxsize=1024)
 def asked_readings(host: str) -> tuple[str, ...]:
     """The spellings of its name a host is asked about for a deny or an ask (R9-REV-3).

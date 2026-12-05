@@ -799,6 +799,26 @@ What changes with no route to show it:
   redirects to another host, port or scheme now reads as not ready: point
   `live` at the final URL. An endpoint whose URL is not `http://` or
   `https://` is never ready, the daemon's own included.
+- A network rule that would match no request is not saved. `10.0.0.0/8`,
+  a text of only spaces, a name with a path (`example.org/data`), and an
+  allow that begins with a bracket that opens no address (`[::1]*`, which
+  is stored with a literal bracket no host begins with) were saved and
+  matched nothing; Settings -> Network left them out of what is in effect,
+  and nothing told whoever wrote them. Settings -> Permissions and
+  `POST /permissions` now refuse such a rule with `400
+  network_rule_refused` and a message naming the forms a network rule
+  takes: a host (`example.org`, which covers the names below it), a glob
+  of hosts (`*.example.org`), an IP address, or a URL, which is stored as
+  its host. A rule is judged the way the gate reads its decision, so a
+  deny typed with a character class that matches hosts (`[::1]*` denies
+  every host that begins with `1` or `:`) is saved as before. An approval
+  card answered for the session, the project or always, with such a text
+  in its box, is not taken: `POST /frames/{fid}/decision` answers `400
+  network_rule_refused`, nothing is recorded, and the card stays up to be
+  answered again. A rule saved before the upgrade stays; changing its
+  decision to one under which it would match nothing is refused, and it
+  can still be deleted. A session package whose network rule matches
+  nothing is imported without that rule.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
