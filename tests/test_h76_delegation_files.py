@@ -122,6 +122,22 @@ def test_files_three_children_wrote_become_each_childs_artifacts(monkeypatch, tm
     finally:
         runner.close()
 
+    for result in results:
+        # PR #317's CI saw one child with no submitted output, and the log
+        # could not say whether its run raised or stopped: say it here, as a
+        # string, which pytest prints whole (a dict it cuts at 240 characters).
+        ended = (
+            "child_id",
+            "stop_reason",
+            "task_status",
+            "error",
+            "turns",
+            "max_turns",
+            "final_message",
+        )
+        assert isinstance(result.get("output"), dict), str(
+            {key: result.get(key) for key in ended}
+        )
     by_seed = {result["output"]["seed"]: result for result in results}
     assert sorted(by_seed) == [1, 2, 3]
     for seed, result in by_seed.items():

@@ -13,18 +13,26 @@ The run now ends as a failed run:
 - --json prints the error and its code (`kernel_execution_failed`).
 The real Agent runs real Cells here: each SIGKILLs its own worker, and the
 next Cell spawns a new one.
+
+`shape` runs both checks again behind `tests/_bwrap_launcher.py`, Linux's
+process shape: there the kernel's process is bubblewrap, which reports the
+SIGKILLed worker as 137, and CI printed "exit code 137" (PR #317).
 """
 
 from __future__ import annotations
 
 import importlib
 import json
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import openai4s.agent.loop as loop_mod
+import openai4s.kernel.manager as manager_module
 from openai4s.config import Config, LLMConfig
+from tests._bwrap_launcher import bwrap_shaped_sandbox, write_launcher
 
 # The module, not the `main` function `openai4s.cli` re-exports under that name.
 cli_main = importlib.import_module("openai4s.cli.main")
@@ -61,8 +69,21 @@ def _run(tmp_path, monkeypatch, **flags):
     return cli_main.cmd_run(SimpleNamespace(**args)), cfg
 
 
+@pytest.fixture(params=["platform", "bwrap"])
+def shape(request, tmp_path, monkeypatch):
+    if request.param == "bwrap":
+        launcher = write_launcher(tmp_path)
+
+        def create(workspace, **_options):
+            temp = Path(tempfile.mkdtemp(dir=tmp_path))
+            return bwrap_shaped_sandbox(launcher, Path(workspace), temp)
+
+        monkeypatch.setattr(manager_module, "create_kernel_sandbox", create)
+    return request.param
+
+
 def test_the_third_kernel_death_ends_a_failed_run_in_one_line(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, shape
 ):
     monkeypatch.setenv("OPENAI4S_LANG", "en")
     status, cfg = _run(tmp_path, monkeypatch)
@@ -91,7 +112,7 @@ def test_verbose_adds_the_traceback_and_chinese_reads_chinese(
     assert "错误：内核进程已连续退出 3 次，最后一次在单元运行时退出" in err
 
 
-def test_json_prints_the_error_and_its_code(tmp_path, monkeypatch, capsys):
+def test_json_prints_the_error_and_its_code(tmp_path, monkeypatch, capsys, shape):
     status, _cfg = _run(tmp_path, monkeypatch, json=True)
     out, err = capsys.readouterr()
 

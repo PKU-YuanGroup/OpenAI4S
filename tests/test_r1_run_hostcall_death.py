@@ -11,6 +11,7 @@ never applied.
 
 from __future__ import annotations
 
+import signal
 import time
 
 import pytest
@@ -38,8 +39,9 @@ def test_a_worker_killed_during_a_host_call_raises_kernel_worker_exited():
         assert kernel.execute("x = 1")["error"] is None
         with pytest.raises(KernelWorkerExited) as raised:
             kernel.execute(_KILL_DURING_HOST_CALL)
-        # The exit status the H-4 sentence is built from.
-        assert raised.value.exit_code in (-9, 137)
+        # The exit status the H-4 sentence is built from: -9 under bubblewrap
+        # too, whose 137 the sandbox reads back as the signal.
+        assert raised.value.exit_code == -signal.SIGKILL
 
 
 @pytest.mark.stubbed_backend

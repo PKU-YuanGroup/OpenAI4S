@@ -433,6 +433,10 @@ class Kernel:
         failure: BaseException | None = None
         timed_out = False
         finished = False
+        # What came back instead of the answer, for the failure's message: an
+        # answer that never came is otherwise indistinguishable from a worker
+        # that exited at start, sent some other frame, or only logged.
+        received: str | None = None
         timer_state_lock = threading.Lock()
 
         def _expire_initialization() -> None:
@@ -467,6 +471,7 @@ class Kernel:
             while diagnostic_frames <= 8:
                 frame = self._readline()
                 if not isinstance(frame, dict):
+                    received = "eof" if frame is None else type(frame).__name__
                     break
                 if frame.get("type") == "log":
                     diagnostic_frames += 1
@@ -475,7 +480,11 @@ class Kernel:
                     frame.get("type") == "initialized"
                     and frame.get("id") == initialization_id
                 )
+                if not initialized:
+                    received = f"a {frame.get('type')!r} frame"
                 break
+            else:
+                received = f"{diagnostic_frames} log frames"
         except BaseException as exc:  # cleanup also covers cancellation/exit
             failure = exc
         finally:
@@ -497,9 +506,38 @@ class Kernel:
         message = "kernel worker attestation initialization failed"
         if timed_out:
             message += f" after {_SKILL_SIDECAR_INITIALIZATION_TIMEOUT_S:g}s deadline"
+        elif failure is not None:
+            message += f": {type(failure).__name__}: {failure}"
+            if isinstance(failure, (BrokenPipeError, ConnectionResetError)):
+                # The pipe closed under the initialize frame: the worker (or
+                # what starts it) has already gone, so say how, as below.
+                message += "; " + self._early_exit_detail()
+        elif received == "eof":
+            message += ": " + self._early_exit_detail(" before it answered")
+        elif received is not None:
+            message += f": the worker sent {received} instead of its answer"
         if failure is not None:
             raise RuntimeError(message) from failure
         raise RuntimeError(message)
+
+    def _early_exit_detail(self, when: str = "") -> str:
+        """How a worker that went away during its handshake exited.
+
+        Its status and the end of its stderr, as a Cell's unexpected exit
+        reports them (and, like that, ``public_exception`` keeps the stderr
+        from a user). ``when`` follows the status, before the stderr.
+        """
+        import time as _time
+
+        _time.sleep(0.05)  # let the drain thread flush the last lines
+        err = "".join(getattr(self, "_stderr_tail", None) or []).strip()
+        code = self._exit_code_after_eof()
+        detail = (
+            f"the worker exited (exit code {'unknown' if code is None else code}){when}"
+        )
+        if err:
+            detail += f"; its stderr ended: {err[-2000:]}"
+        return detail
 
     def _child_env(self) -> dict:
         # Build from a strict runtime allowlist: daemon LLM/provider keys,
@@ -1196,7 +1234,9 @@ class Kernel:
 
         Bounded: EOF normally means the process is exiting, but one that closed
         stdout and kept running must not hold up the cell's failure. A remote
-        worker has no local process, so its status is unknown.
+        worker has no local process, so its status is unknown. Under Linux
+        bubblewrap ``process`` is bwrap, not the worker; the sandbox reads
+        bwrap's 128 + N back to the worker's -N.
         """
         process = getattr(self._transport, "process", None)
         if process is None or not callable(getattr(process, "wait", None)):
@@ -1206,7 +1246,10 @@ class Kernel:
         except Exception:  # noqa: BLE001 - still running, or not ours to reap
             return None
         _kernel_event("kernel.exit", self, reason="eof", returncode=code)
-        return code if isinstance(code, int) else None
+        if not isinstance(code, int):
+            return None
+        worker_exit_status = getattr(self._sandbox, "worker_exit_status", None)
+        return worker_exit_status(code) if callable(worker_exit_status) else code
 
     def shutdown(self) -> None:
         _kernel_event("kernel.exit", self, reason="shutdown")

@@ -609,3 +609,93 @@ def test_a_package_is_read_only_from_inside_its_scope(tmp_path, monkeypatch):
             versions.read_package(door / "outside", within=scope)
     finally:
         store.close()
+
+
+def test_a_skill_directory_that_is_a_symlink_is_refused_inside_its_scope(
+    tmp_path, monkeypatch
+):
+    """The scope is checked first now, so a root that is itself a symlink is
+    told by its realpath alone: a link in the scope to another Skill there
+    resolves inside the scope, but not to its own name, and is refused, as
+    `is_symlink()` refused it before. Spelled relative to the working
+    directory, the same holds."""
+    cfg = _config(tmp_path)
+    store = Store(cfg.db_path)
+    versions = SkillVersionService(cfg, repository=store.skill_versions())
+    try:
+        scope = cfg.data_dir / "user-skills"
+        installed = versions.install(
+            "Inside", {"SKILL.md": _document("Inside", "mine")}
+        )
+        package = {"SKILL.md": _document("Inside", "mine").encode("utf-8")}
+        alias = scope / "alias"
+        alias.symlink_to(scope / installed["slug"], target_is_directory=True)
+
+        read: list[Path] = []
+        read_bytes = Path.read_bytes
+
+        def recorded(path: Path) -> bytes:
+            read.append(path)
+            return read_bytes(path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", recorded)
+            with pytest.raises(ValueError, match="unsafe or missing Skill directory"):
+                versions.read_package(alias, within=scope)
+            patch.chdir(scope)
+            with pytest.raises(ValueError, match="unsafe or missing Skill directory"):
+                versions.read_package(Path("alias"), within=Path("."))
+        assert read == []
+
+        assert versions.read_package(scope / installed["slug"], within=scope) == package
+        monkeypatch.chdir(scope)
+        assert (
+            versions.read_package(Path(installed["slug"]), within=Path(".")) == package
+        )
+    finally:
+        store.close()
+
+
+def test_a_path_outside_the_scope_is_refused_alike_whether_or_not_it_exists(
+    tmp_path, monkeypatch
+):
+    """`is_symlink()` and `is_dir()` were asked of the path as given, before
+    the scope check: a missing path outside the scope was "unsafe or missing
+    Skill directory" and an existing one "not inside its scope", so the answer
+    told which of them existed. The scope is asked first now, and nothing is
+    asked of a path outside it, named directly or through a link in the
+    scope."""
+    cfg = _config(tmp_path)
+    scope = cfg.data_dir / "user-skills"
+    scope.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text(_document("Outside", "not yours"), "utf-8")
+    (scope / "away").symlink_to(outside, target_is_directory=True)
+    (scope / "gone").symlink_to(tmp_path / "missing", target_is_directory=True)
+    asked: list[Path] = []
+    for method in ("is_dir", "is_symlink", "exists", "stat", "lstat"):
+        original = getattr(Path, method)
+
+        def recorded(path: Path, *args, _original=original, **kwargs):
+            asked.append(path)
+            return _original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, recorded)
+
+    answers: dict[str, str] = {}
+    for label, path in (
+        ("outside", outside),
+        ("missing", tmp_path / "missing"),
+        ("outside, from the scope", scope / ".." / ".." / "outside"),
+        ("missing, from the scope", scope / ".." / ".." / "missing"),
+        ("outside, through a link", scope / "away"),
+        ("missing, through a link", scope / "gone"),
+    ):
+        with pytest.raises(ValueError) as refused:
+            SkillVersionService.read_package(path, within=scope)
+        answers[label] = str(refused.value)
+    assert answers == dict.fromkeys(
+        answers, "unsafe Skill directory: not inside its scope"
+    )
+    assert asked == []

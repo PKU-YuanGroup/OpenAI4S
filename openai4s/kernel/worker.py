@@ -294,6 +294,31 @@ def _setup_protocol_channels() -> None:
     sys._openai4s_host_call_lock = threading.Lock()  # type: ignore[attr-defined]
 
 
+def _clear_parent_death_signal() -> None:
+    """Clear a parent-death signal this worker inherited, on Linux.
+
+    bubblewrap's ``--die-with-parent`` sets ``PR_SET_PDEATHSIG`` (SIGKILL) on
+    the command it runs, and exec keeps it. On a host where it reaches this
+    worker, bwrap's death with the manager kills this worker before its watch
+    can run, and the Cell's children and ``host.bash`` commands outlive both.
+    Cleared, ``_watch_manager`` stops those within about a second, then this
+    worker. The cost: a Cell holding the GIL in native code holds off the
+    watch until it lets go; the signal would have ended this worker at once,
+    though not its children. Best effort: if ``prctl`` fails, the inherited
+    signal still applies.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        PR_SET_PDEATHSIG = 1
+        libc.prctl(PR_SET_PDEATHSIG, 0, 0, 0, 0)
+    except Exception:  # noqa: BLE001 - the inherited signal then still applies
+        pass
+
+
 def _watch_manager(parent: int, interval: float = 1.0) -> None:
     """Exit, with the work this worker started, once its manager is gone.
 
@@ -306,28 +331,40 @@ def _watch_manager(parent: int, interval: float = 1.0) -> None:
     nothing else: the frame reader, the id-routed ``host_response`` and the
     host-call lock are not touched. It is not ``PR_SET_PDEATHSIG``. On Linux
     that follows the spawning thread, and the direct spawn path runs on a
-    request thread (kernel/transport.py).
+    request thread (kernel/transport.py). And that signal would end only this
+    worker, not the work it started, so on Linux the watch first clears one
+    this worker inherited (``_clear_parent_death_signal``).
 
     On exit it kills, with SIGKILL:
     - the ``host.bash`` groups still running (sdk/bash.py gives each command
       a session of its own);
-    - this worker's own group, when the manager made it its leader. That
-      group holds whatever a Cell started without a session of its own, as
-      the manager's ``kill()`` would.
+    - the group the manager made for this kernel. That group holds whatever
+      a Cell started without a session of its own, as the manager's
+      ``kill()`` would. The manager starts its child in a new session, so the
+      group is that session, and its leader is the process Popen started:
+      this worker (macOS, or no sandbox), or single-user bubblewrap, which
+      runs this worker as its one child and makes no session of its own. In
+      the second case ``parent`` is bubblewrap, which ``--die-with-parent``
+      takes down with the manager, and this worker is only a member of the
+      group (PR #317: on Linux CI the Cell's child outlived its worker). A
+      parent that leads this worker's group but not its session did not get
+      that group from the manager, so the group is left alone.
     """
     if os.name != "posix" or parent <= 1:
         return  # no parent to compare against: already orphaned, or pid 1
+    _clear_parent_death_signal()
     # Bound now, so a Cell that rebinds these names cannot blind the watch.
     getppid, getpid, getpgrp, killpg = os.getppid, os.getpid, os.getpgrp, os.killpg
-    exit_now, sleep, sigkill = os._exit, time.sleep, signal.SIGKILL
+    getsid, exit_now, sleep, sigkill = os.getsid, os._exit, time.sleep, signal.SIGKILL
 
     def watch() -> None:
         while getppid() == parent:
             sleep(interval)
         bash = sys.modules.get("openai4s.sdk.bash")
         groups = list(getattr(bash, "LIVE_GROUPS", ()))
-        if getpgrp() == getpid():
-            groups.append(getpid())
+        group = getpgrp()
+        if group == getpid() or (group == parent and getsid(0) == parent):
+            groups.append(group)
         for pgid in groups:
             try:
                 killpg(pgid, sigkill)
