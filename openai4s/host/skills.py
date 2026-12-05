@@ -500,7 +500,12 @@ class SkillService:
                 "The files it holds could not be read to be kept, so nothing "
                 "was written."
             )
-        files = self.versions.read_package(root) if document_present else {}
+        scope_root = self.versions.scope_root(scope=scope, project_id=project_id)
+        files = (
+            self.versions.read_package(root, within=scope_root)
+            if document_present
+            else {}
+        )
         if "SKILL.md" not in files and relative != "SKILL.md":
             files["SKILL.md"] = (
                 f"---\nname: {name}\ndescription: (draft)\norigin: draft\n---\n"

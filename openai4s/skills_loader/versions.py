@@ -208,11 +208,25 @@ class SkillVersionService:
         return output
 
     @staticmethod
-    def read_package(root: Path) -> dict[str, bytes]:
+    def read_package(root: Path, *, within: Path) -> dict[str, bytes]:
+        """The files of the Skill directory ``root``, which lies in ``within``.
+
+        ``within`` is the directory the caller means to read from: a Skill
+        scope's root, or the one a stage was made in. A ``root`` that resolves
+        anywhere else (a name such as ``../elsewhere``) is refused before
+        anything in it is listed or read.
+        """
         root = Path(root)
         if root.is_symlink() or not root.is_dir():
             raise ValueError("unsafe or missing Skill directory")
-        resolved_root = root.resolve()
+        # Spelled as realpath + prefix (as `SkillCustomizationService` does),
+        # and every read below starts from the checked string.
+        base = os.path.realpath(os.fspath(within))
+        root_text = os.path.realpath(os.fspath(root))
+        if root_text == base or not root_text.startswith(base + os.sep):
+            raise ValueError("unsafe Skill directory: not inside its scope")
+        root = Path(root_text)
+        resolved_root = root
         files: dict[str, bytes] = {}
 
         def unlistable(path: str | os.PathLike, error: OSError) -> OSError:
@@ -339,7 +353,7 @@ class SkillVersionService:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
             # Verify the materialized package before it can become active.
-            verified = SkillVersionService.read_package(stage)
+            verified = SkillVersionService.read_package(stage, within=base)
             if dict(verified) != dict(files):
                 raise OSError("materialized Skill package verification failed")
             return stage
@@ -489,7 +503,9 @@ class SkillVersionService:
         root: Path,
         **kwargs,
     ) -> dict:
-        return self.install(name, self.read_package(root), **kwargs)
+        # The directory the caller names, wherever it is, and not one above it.
+        files = self.read_package(root, within=Path(root).parent)
+        return self.install(name, files, **kwargs)
 
     def upgrade(self, name: str, files: Mapping[str, bytes | str], **kwargs) -> dict:
         return self.install(name, files, event="upgraded", **kwargs)
@@ -509,8 +525,8 @@ class SkillVersionService:
             scope_id=str(project_id or "") if scope == "project" else "",
         )
         slug = installation["slug"] if installation else (slug or _slug(name))
-        root = self.scope_root(scope=scope, project_id=project_id) / slug
-        files = self.read_package(root)
+        base = self.scope_root(scope=scope, project_id=project_id)
+        files = self.read_package(base / slug, within=base)
         metadata, text = self._document_metadata(files["SKILL.md"])
         if scope == "personal":
             if text.startswith("---"):

@@ -371,7 +371,11 @@ class SkillCustomizationService:
                 return _fail("skill_capability_invalid", str(error))
         if self.versions is not None:
             try:
-                files = self.versions.read_package(root) if document_exists else {}
+                files = (
+                    self.versions.read_package(root, within=user_directory)
+                    if document_exists
+                    else {}
+                )
                 files["SKILL.md"] = content.encode("utf-8")
                 self.versions.install(
                     document_name,

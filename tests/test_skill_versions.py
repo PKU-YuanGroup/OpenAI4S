@@ -562,3 +562,50 @@ def test_failed_pointer_switch_restores_previous_runtime_directory(tmp_path):
         )
     finally:
         store.close()
+
+
+def test_a_package_is_read_only_from_inside_its_scope(tmp_path, monkeypatch):
+    """`publish` joined a caller's `slug` to the scope root as given, so
+    `slug="../../outside"` read a directory outside every Skill root into a
+    package before `install` refused the name. The read refuses first now,
+    as it does a directory reached through a symlinked one."""
+    cfg = _config(tmp_path)
+    store = Store(cfg.db_path)
+    versions = SkillVersionService(cfg, repository=store.skill_versions())
+    try:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text(_document("Outside", "not yours"), "utf-8")
+        scope = cfg.data_dir / "user-skills"
+        installed = versions.install(
+            "Inside", {"SKILL.md": _document("Inside", "mine")}
+        )
+        assert versions.read_package(scope / installed["slug"], within=scope) == {
+            "SKILL.md": _document("Inside", "mine").encode("utf-8")
+        }
+
+        read: list[Path] = []
+        read_bytes = Path.read_bytes
+
+        def recorded(path: Path) -> bytes:
+            read.append(path)
+            return read_bytes(path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", recorded)
+            with pytest.raises(ValueError, match="not inside its scope"):
+                versions.publish("Outside", slug="../../outside")
+        assert read == []
+        assert versions.status("Outside")["installed"] is False
+        assert [entry.name for entry in scope.iterdir()] == ["inside"]
+
+        for escape in (scope / ".." / ".." / "outside", scope):
+            with pytest.raises(ValueError, match="not inside its scope"):
+                versions.read_package(escape, within=scope)
+
+        door = scope / "door"
+        door.symlink_to(tmp_path, target_is_directory=True)
+        with pytest.raises(ValueError, match="not inside its scope"):
+            versions.read_package(door / "outside", within=scope)
+    finally:
+        store.close()
