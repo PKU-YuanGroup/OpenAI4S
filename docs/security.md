@@ -189,9 +189,17 @@ every release from 0.1.0 to 1.0.2 asked the flags alone and fetched from it.
 and the request dials the
 addresses it checked (R1-NET-4), so a resolver whose second answer is
 loopback gets no second lookup; HTTPS still verifies the certificate against
-the host name, a name that did not resolve at check time is checked again
-when it is dialled, and through a proxy the proxy resolves the name. The
-endpoint probe and an HTTP MCP connector open their URL with a client of
+the host name, and a name that did not resolve at check time is checked
+again when it is dialled. Through a proxy none of that holds: the check is
+made on what this machine's resolver answers and the proxy looks the name
+up for itself, so a name the two answer differently, or one only the proxy
+resolves, goes where the proxy takes it. A proxy from the system's network
+settings (macOS, Windows) counts as one, and refusing private addresses is
+then the proxy's to do. A proxy written `https://` is not spoken to over
+TLS by a checked request to an `https://` URL: the request starts with a
+`CONNECT` in the clear, which carries the user name and password from the
+proxy's URL where it holds both (the upgrade notes say when that is new).
+The endpoint probe and an HTTP MCP connector open their URL with a client of
 their own, and each dials the addresses the check hands back as well
 (R9-REV-1). From 0.2.0 to 1.0.2 each looked the name up a second time, so a
 name that answered a public address, or nothing, to the check and
@@ -210,8 +218,11 @@ optional `requests` one only carries a request the guard does not check, and
 of those only a URL whose authority every client reads one way: a name or a
 bracketed address in ASCII with a port in digits (R7-LEAD-5). `requests`
 ends an authority at a backslash, keeps most escapes in a host name and
-encodes an international name by IDNA 2008. In 0.2.0 to 1.0.2 it carried
-every hop when it was installed, and `http://127.0.0.1:8760\@public.example/`
+encodes an international name by IDNA 2008. In 0.2.0 to 1.0.2, where it
+was installed, it carried every hop of a `GET` through this client (a
+`web_fetch`, a `web_download`, the daemon's other such requests), while
+`web_probe`, a `HEAD` `web_fetch` and a keyed `web_search` `POST` went
+through the standard library; `http://127.0.0.1:8760\@public.example/`
 passed this check as `public.example` and was fetched from 127.0.0.1.
 A host that is not ASCII is written in ASCII before any of this (R9-IDN-1),
 as the name the rules read: in lower case, then spelled by the standard
@@ -300,12 +311,14 @@ before anything is asked, resolved or opened, and the opener these requests go
 through has no handler for a file, an FTP server or a `data:` URL. Redirects
 are followed by hand so that every hop is checked, and a hop used to be opened
 like a first URL: `Location: file:///...` returned a file of the daemon's
-machine as the page, under every egress mode.
+machine as the page wherever the standard library carried the hop, under
+every egress mode (`requests` has no adapter for another scheme).
 
 A managed endpoint's readiness probe is checked the same way before it is
 sent, and it stays on the origin it was sent to (R7-LEAD-4): a redirect is
-followed only to the same scheme, host and port, as urllib reads them, and
-the probe is sent to an `http(s)` URL or not at all. `urlopen` followed a
+followed only to the same scheme, host and port, as urllib reads them and
+as they are written (`host:443` and `host` are two), and the probe is sent
+to an `http(s)` URL or not at all. `urlopen` followed a
 redirect wherever it pointed, so an endpoint that answered its live route
 with `Location: http://127.0.0.1:<port>/` turned the probe's yes-or-no into
 whether that loopback port answers. The daemon's own endpoint, whose URL is
@@ -495,9 +508,12 @@ scope stores. It was the URL as typed, cut at the first slash after
 `http://` or `https://`: a deny answered for one spelling of a host, and a
 URL written after `HTTPS://` was asked about, and remembered, as `HTTPS:`.
 A deny or an ask is matched against the host in whatever spelling the rule
-holds, for every port where it names none and for its own where it names
-one. It is asked about two more texts as well (R9-RULE-3), so that it never
-answers for less than it did: the host with the `www.` the request names,
+holds, short of percent-escapes in a rule typed without a scheme and of
+numbers that are not an address in dotted form (a deny of `pl%61in.example`
+or of `16843009` answers only for a URL written so), for every port where
+it names none and for its own where it names one. It is asked about two
+more texts as well (R9-RULE-3), so that it never answers for less than it
+did: the host with the `www.` the request names,
 which a pattern such as `*.plain.example` needs, and the text every release
 asked by, which a deny remembered from an earlier card holds
 (`pl%61in.example`, `HTTP:`). An allow answers for the text it holds, and is

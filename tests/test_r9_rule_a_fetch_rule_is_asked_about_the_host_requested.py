@@ -17,8 +17,10 @@ Now the text is the host the request goes to, as the network rules read it
 (``webtools.rule_target``): in lower case and in ASCII, without ``www.``, and
 with its port where that is not the scheme's own. A deny or an ask is read as
 one for the network card is, against that host: in whatever spelling it was
-typed or stored, for every port where it names none and for its own where it
-names one. An allow answers for the text it holds, as before.
+typed or stored, short of percent-escapes in a rule typed without a scheme
+and of numbers that are not an address in dotted form, for every port where
+it names none and for its own where it names one. An allow answers for the
+text it holds, as before.
 
 Offline, on the stand-in of
 ``tests/test_r9_idn_a_fetch_dials_the_name_the_rules_read.py``: every name is

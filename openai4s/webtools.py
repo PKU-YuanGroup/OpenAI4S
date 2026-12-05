@@ -85,8 +85,10 @@ def _require_http(url: str) -> None:
     hop followed by hand is opened like a first URL. ``file:///...`` was
     read from this machine's disk and handed back as the page, ``data:``
     came back as one, and ``ftp://`` was dialled by a client the guard does
-    not pin -- under every egress mode, since a URL with no host gives the
-    egress check and the guard nothing to ask about.
+    not pin. The egress check reads no host in ``file:///...``, so that one
+    went through under every egress mode; the allowlist refused ``data:``,
+    which it reads as the host ``data``, and asked about an ``ftp://`` hop's
+    host as about any other.
 
     Read as text, from its first character: ``urllib.request.Request`` strips
     a ``<...>`` or ``URL:`` wrapper before it reads the scheme, and

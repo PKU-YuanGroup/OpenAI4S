@@ -274,16 +274,52 @@ What changes with no route to show it:
   covers what its scope says and goes when the rule is removed. A saved
   rule whose pattern is a glob keeps approving requests without a card,
   and no longer opens anything until a request is made.
-- Proxy and certificate variables apply to every request the daemon makes.
-  `ALL_PROXY` is honoured by `web_fetch`, `web_download`, `web_search` and
-  the Host's other guarded requests. A SOCKS proxy in any proxy variable
-  makes those requests fail with a sentence naming the variable, where they
-  used to ignore it and connect directly. `REQUESTS_CA_BUNDLE` and
-  `CURL_CA_BUNDLE` set the trust store for all Host HTTPS, the model client
-  included. A path in one of them, or in `SSL_CERT_FILE` or `SSL_CERT_DIR`,
-  that cannot be read fails every HTTPS request with a sentence naming it;
-  such a path was skipped without a word. Check these variables in the
-  daemon's environment before upgrading a machine behind a proxy.
+- Proxy and certificate variables. `ALL_PROXY` is honoured where
+  `HTTP_PROXY` or `HTTPS_PROXY` names no proxy for the scheme, by
+  `web_fetch`, `web_download`, `web_probe`, `web_search` and the daemon's
+  other requests through the same client (the search engines, Crossref and
+  arXiv lookups, the science databases, dataset imports and the update
+  check). 1.0.2 ignored it and connected directly wherever the standard
+  library carried the request: everywhere without the optional `requests`
+  package, and for `web_probe` and a keyed `web_search` POST with it. The
+  model client, the endpoint probe, an HTTP MCP connector (and with it the
+  Parallel search engine), the Ollama web tools, the Doubao search and
+  `share import` do not read `ALL_PROXY`, as before. A SOCKS proxy in any of
+  the three variables makes `web_fetch`, `web_download` and `web_probe`
+  fail with a sentence naming the variable, and `web_search` come back with
+  no results: set an `http://` proxy, or list the host in `NO_PROXY`.
+  `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` set the trust store for all
+  Host HTTPS, the model client included. A path in one of them, or in
+  `SSL_CERT_FILE` or `SSL_CERT_DIR`, that cannot be read fails every HTTPS
+  request with a sentence naming it; such a path was skipped without a
+  word. Check these variables in the daemon's environment before upgrading
+  a machine behind a proxy.
+- A proxy whose URL begins with `https://`. A request the address check is
+  made for goes through the standard library, and through such a proxy one
+  to an `https://` URL now starts with a `CONNECT` request in the clear,
+  which carries the user name and password from the proxy's URL where that
+  URL holds both. So does one to an `http://` URL where that proxy is named
+  for `https://` URLs as well and `NO_PROXY` does not name the proxy's own
+  host. Where the optional `requests` package is installed, 1.0.2 handed
+  it the `GET` requests of `web_fetch`, `web_download` and the daemon's
+  other requests through the same client, and `requests` spoke TLS to such
+  a proxy first. Where `HTTP_PROXY` and `HTTPS_PROXY` name the proxy,
+  1.0.2 sent that `CONNECT` in the clear as well wherever the standard
+  library carried the request: on every install without `requests`, and
+  for `web_probe` and a keyed `web_search` POST with it. Where `ALL_PROXY`
+  names such a proxy and neither `HTTP_PROXY` nor `HTTPS_PROXY` names one
+  for the scheme, the `CONNECT` in the clear is new on every install: 1.0.2
+  connected directly wherever it used the standard library, and `requests`
+  spoke TLS to that proxy. This is not fixed in this release.
+- A proxy and the address check. Through a proxy, the address check is
+  made on what this machine's resolver answers, and the proxy then looks
+  the name up for itself. A name the two answer differently is fetched
+  from where the proxy goes, and a name only the proxy can resolve is not
+  checked at all (`share import` refuses that one). That is so in every
+  release, this one included, and a proxy set in the system's network
+  settings (macOS, Windows) counts as one. Where the daemon must not reach
+  private addresses through its proxy, the proxy is the place to refuse
+  them.
 - Under the `ask` network mode a redirect to a host outside the lists asks,
   or is refused when nobody can answer; it was followed.
 - `verify_dois` asks `api.datacite.org` about each DOI that Crossref does
@@ -440,9 +476,15 @@ What changes with no route to show it:
   returned that file of the daemon's machine as the page: to the model, the
   transcript and the model's provider. `data:` came back as a page,
   `ftp://` was dialled, and `Location: URL:http://127.0.0.1:8760/...`
-  was followed to loopback. That was so under every egress mode, and in
-  every release from 0.2.0 to 1.0.2 that was tried (0.2.0, 0.3.0, 1.0.2).
-  An endpoint registered with a URL of another scheme is never ready.
+  was followed to loopback. That was so wherever the standard library
+  carried the request, which is every install without the optional
+  `requests` package (the `science` extra installs none, `singlecell`
+  brings it in), in every release from 0.2.0 to 1.0.2 that was tried
+  (0.2.0, 0.3.0, 1.0.2). `file:` and the `URL:` form were followed under
+  every egress mode; the allowlist stopped `data:` and asked about the host
+  of an `ftp://` hop. `requests` has no adapter for another scheme: 1.0.2
+  beside `requests` 2.34.2 stopped at such a redirect. An endpoint
+  registered with a URL of another scheme is never ready.
 - The check that keeps `web_fetch` away from loopback, private and
   metadata addresses is made for the host the request dials. A port
   written with an escaped colon (`http://127.0.0.1%3A8760/`) used to be
@@ -479,6 +521,28 @@ What changes with no route to show it:
   bracketed address with a port in digits; a host with an escape in it
   goes through the standard library, and an international name is
   written in its ASCII form first (below).
+- Where `requests` is installed, what it read on its own is not read for a
+  checked request, which now goes through the standard library: its own
+  `certifi` bundle (with none of `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+  `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` set, an `https://` URL is
+  verified against the roots OpenSSL finds by default and, on macOS,
+  Apple's, as on an install without `requests`), credentials for the host
+  from a netrc file (the file `NETRC` names, else `~/.netrc`, else
+  `~/_netrc`; its `default` entry where the host has none), and entries of
+  `NO_PROXY` that only `requests` matched: an IPv4 network range such as
+  `10.0.0.0/8`, and an IPv6 address written without brackets. Entries
+  that only the standard library matches now take effect: an IPv6 address
+  in brackets and, for a URL that writes its port, an IPv4 address written
+  with that port. So list a host in `NO_PROXY` by name or by address, an
+  IPv6 address in brackets (`[2001:db8::5]`); with the address check opted
+  out keep the address without them too, since `requests` still carries
+  such a request (above) and reads `NO_PROXY` its own way. Four more things
+  read differently there: an `https://` URL whose host is written with a
+  dot at its end fails to verify, a time-out is a `TimeoutError` and an
+  error status a `urllib.error.HTTPError` whose text names no URL, the URL
+  handed back keeps the case it was typed in, and a `%` that begins no
+  escape is sent as typed, where `requests` wrote every `%` of such a URL
+  as `%25`.
 - A host written as numbers is fetched only as an address in dotted form.
   A resolver reads `16843009`, `0x01010101`, `1.1.257` and `01.01.01.01`
   as 1.1.1.1 (and `2130706433` or `127.1` as loopback) and dials that
@@ -498,12 +562,17 @@ What changes with no route to show it:
   an address, resolved to one or redirected to one was fetched and its
   body returned to the model; every release from 0.1.0 to 1.0.2 answers
   that way (all seven were tried), while the kernel's egress proxy
-  already refused the same address to a cell. The check now also asks the proxy's question, so `web_fetch`, the
-  endpoint probe, an HTTP MCP connector and the search tools that share
-  the check refuse whatever the proxy refuses, and so does `openai4s share
-  import`. To reach an address there on purpose, an endpoint or an MCP
-  server on a mesh VPN for one, set `OPENAI4S_ALLOW_PRIVATE_FETCH=1`, as
-  for any other private address; `share import` has no such switch. The
+  already refused the same address to a cell. The check now also asks the
+  proxy's question, so `web_fetch`, `web_download`, `web_probe`,
+  `web_search` and the daemon's other requests through the same client,
+  the endpoint probe, an HTTP MCP connector (and with it the Parallel
+  search engine), the Ollama web tools and the Doubao search refuse
+  whatever the proxy refuses, and so does `openai4s share import`. To reach
+  an address there on purpose, set `OPENAI4S_ALLOW_PRIVATE_FETCH=1`, as for
+  any other private address: an MCP server on a mesh VPN needs it, and so
+  does an endpoint there with an `http://` URL for the probe to report it
+  ready (one with an `https://` URL is reported ready without a probe, as
+  before). `share import` has no such switch. The
   check, and the kernel's egress proxy whose question it asks, also refuse
   `fec0::/10`, the site-local IPv6 range that was retired in 2004 and that
   `ipaddress` still counts as global; 1.0.2 let it through.
@@ -519,8 +588,9 @@ What changes with no route to show it:
   connector, and its probe makes no address check.) `web_fetch`, the
   endpoint probe and the connector now dial the addresses the check
   returned, and a name with no answer at check time is checked when it is
-  dialled. HTTPS still verifies the certificate against the name, and
-  through a proxy the proxy resolves the name, as before. The search
+  dialled. HTTPS still verifies the certificate against the name. Through
+  a proxy none of this applies: the proxy resolves the name, as before
+  (above). The search
   tools that share the check call a fixed vendor address and are
   unchanged.
 - An IPv6 address is one host in every spelling. `2606:4700:4700::1111`,
@@ -530,8 +600,15 @@ What changes with no route to show it:
   rule allowing every host, a deny for one spelling let a request for
   another through, to the denied address. An IPv4-mapped address
   (`[::ffff:1.1.1.1]`), which the system dials as the IPv4 address, was
-  not covered by a deny for `1.1.1.1` either. (0.2.0, 0.3.0 and 1.0.2
-  read no IPv6 address at all: each was the text before its first colon.)
+  not covered by a deny for `1.1.1.1` either. Every release from 0.1.0 to
+  1.0.2 read no IPv6 address at all: each was the text before its first
+  colon, and one that begins with `::`, such as `[::ffff:1.1.1.1]`, was
+  read as no host, which the egress allowlist let through without asking
+  the list. With the allowlist on and 1.1.1.1 not on it, a `web_fetch` of
+  `http://[::ffff:1.1.1.1]/` dialled `::ffff:1.1.1.1` on each of the seven
+  release tags (tried on macOS, where such a connection goes out over
+  IPv4). From 0.3.0 on, the domains a bound `host_only` Skill declares let
+  such a host through as well, in every egress mode.
   A request, a rule, a grant and the kernel's egress proxy now read an
   address in one spelling, the compressed lower-case form, and a mapped
   one as its IPv4 address; a zone id stays only on a link-local or
@@ -630,9 +707,10 @@ What changes with no route to show it:
   changes, the answer is stored as a rule typed anew is, in the rule
   that holds the stored text or in a new one, and the rule that was not
   changed stays as it was.
-- A URL whose host is an international name is requested under the
-  name's ASCII form, the one the network rules read and the approval card
-  shows: `https://例子.example/` is requested as
+- `web_fetch`, `web_download` and `web_probe` request a URL whose host is
+  an international name under the name's ASCII form, the one the network
+  rules read and the approval card shows: `https://例子.example/` is
+  requested as
   `https://xn--fsqu00a.example/`, and that is the URL a fetch hands
   back. A `HEAD` (`web_fetch` with `method="HEAD"`, which is `web_probe`)
   is sent to that name too and hands back the URL it was asked about, as
@@ -658,7 +736,9 @@ What changes with no route to show it:
   within Latin-1 written in escapes (`b%C3%BCcher.example`), typed or in
   a `Location`, and only without `requests`, with the `Host` header in
   raw bytes; the others failed, with `requests` or without it (measured
-  for `例子.example` and `bücher.example`).
+  for `例子.example` and `bücher.example`). The endpoint probe, an HTTP MCP
+  connector and `share import` send a host as it is written: write theirs
+  in ASCII.
 - A URL whose host and port are not in ASCII, and cannot be written as
   the ASCII name above, is not requested. `web_fetch`, `web_download` and
   `web_probe` refuse it before the network rules are asked or anything is
@@ -743,9 +823,14 @@ What changes with no route to show it:
   with the port where the URL names one that is not its scheme's own
   (`plain.example`, `plain.example:8443`, `[::1]:8080`). The card shows
   it and a wider scope stores it. A deny or an ask is matched against
-  that host in whatever spelling the rule holds, for every port where the
-  rule names none and for its own where it names one; a rule typed with
-  80 or 443 is also one for a URL that names no port. So that no deny or
+  that host in whatever spelling the rule holds, short of percent-escapes
+  in a rule typed without a scheme and of numbers that are not an address
+  in dotted form (a deny of `pl%61in.example` or of `16843009` still
+  answers only for a URL written so), for every port where the rule names
+  none and for its own where it names one; a rule typed with 80 or 443 is
+  also one for a URL that names no port, and one typed with `www.` is one
+  for the host without it (`www.plain.example` denies
+  `https://plain.example/`). So that no deny or
   ask answers for less than it did, it is asked about two more texts: the
   host with the `www.` the request names, and the text every release
   asked by. A deny of `*.plain.example` therefore answers for
@@ -753,12 +838,26 @@ What changes with no route to show it:
   `WWW.` or with no scheme, and a deny kept from an earlier card
   (`pl%61in.example`, `plain.example?x`, `HTTP:`), or one with a pattern
   in its port (`plain.example:4*` for a URL typed with `:443`), still
-  answers for the URL it answered for. A deny or an ask typed with a
-  blank before or after it (`' *'`) is read without the blank: it matched
-  no call, and now matches what its text does. An allow answers
-  for the text it holds, so one stored under another spelling
-  (`Plain.Example`, `plain.example:443`, `HTTPS:`) answers for nothing
-  and the call is asked about again: delete it in Settings → Permissions.
+  answers for the URL it answered for. A deny or an ask stored with a
+  blank before or after it (`' *'`) is read without the blank. Neither the
+  Permissions page nor an approval card stores one, since both trim what
+  is typed: `POST /permissions` and `POST /frames/{fid}/decision` keep the
+  text they are given, in 1.0.2 the latter, given none, stored the call's
+  target as it was cut from the URL (`https:// plain.example/x` as
+  `' plain.example'`), and an imported session brings its rules as they
+  are. In 1.0.2 such a rule matched only where the text it was asked about
+  had the same blank at the same end (`' *'` matched
+  `https:// plain.example/x`); now it matches what its text does, every
+  host for `' *'`. An allow answers for the text it holds, so one stored
+  under another spelling stops answering for the URLs it was stored for:
+  `Plain.Example` and `HTTPS:` answer for no request that is sent,
+  `plain.example:443` only for a URL that names port 443 over `http://`,
+  and an IPv6 address in brackets with no port (`[2606:4700:4700::1111]`,
+  as an earlier card stored it) for none. Where no other allow answers,
+  the call is asked about again, and refused where nobody is there to
+  answer: that is `web_download`, and `web_fetch` where its shipped allow
+  of `*` was removed. Delete such a rule in Settings → Permissions and
+  allow the host again.
 - An allow of `web_fetch` or `web_download` for an IPv6 address with a
   port answers for that address alone. The card of such a URL holds
   `[2001:db8::1]:8443`, and "always allow" stores it. A rule's text is a
@@ -771,8 +870,11 @@ What changes with no route to show it:
   address (`[::1]:*`) it answered for no address before and answers for
   none now. To allow an address on every port a URL names, write the
   opening bracket as text, `[[]::1]:*`; on its scheme's own port the text
-  is the address without brackets, `::1`. A deny or an ask is read as
-  before.
+  is the address without brackets, `::1`: an allow stored as
+  `[2606:4700:4700::1111]` by an earlier card, for a URL with no port,
+  answers for nothing now. A deny or an ask still reads brackets as a set
+  and is read as the address as well, so a deny of `[::1]:*` now answers
+  for `http://[::1]:8080/` and for `http://[::1]/`.
 - A redirect to a host that a deny of `web_fetch` or `web_download` names
   is not followed. The tool's rule was asked about the first URL of a call
   and about no other, so a server the rule let through could answer with a
@@ -794,8 +896,11 @@ What changes with no route to show it:
   that loopback port answers, which is the scan the probe's address check
   exists to stop (0.3.0 and 1.0.2 answer that way). A live route that
   redirects to another host, port or scheme now reads as not ready: point
-  `live` at the final URL. An endpoint whose URL is not `http://` or
-  `https://` is never ready, the daemon's own included.
+  `live` at the final URL. The three are compared as they are written, so
+  a `Location` that spells out the scheme's own port (`https://host:443/...`)
+  where the endpoint's URL does not, or the reverse, is another origin
+  too. An endpoint whose URL is not `http://` or `https://` is never
+  ready, the daemon's own included.
 - `openai4s share import` checks every redirect of the download itself, and
   follows three at most. Until now the download was handed to a client that
   follows redirects on its own, so only the link that was typed was checked:
@@ -833,6 +938,12 @@ What changes with no route to show it:
   sent, and so is a line break in any other header of these requests. The
   standard library refuses a bare line break and lets one followed by a
   space or a tab through, which goes out as a second line.
+- `science_import_dataset` reads a deny of `web_download` the way the tool
+  does before it starts: a deny of the repository's host written
+  `ZENODO.ORG`, `zenodo.org:443`, `www.zenodo.org` or `zenodo.org.` now
+  refuses the import. 1.0.2's check did not read such a deny as one for
+  `zenodo.org`, and the import went on to its own permission check, which
+  asks, or lets the import through where a rule for it allows it.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
