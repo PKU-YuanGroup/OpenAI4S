@@ -437,10 +437,10 @@ def test_a_rule_that_cannot_be_rewritten_is_kept_and_reported(tmp_path, capsys):
 #: space after it, a zero-width space after it), ``*.*`` (a port after it)
 #: and ``[a-z]*``.
 WHATEVER_THE_NAME = [
-    "＊",
-    "＊­",
+    "\uff0a",
+    "\uff0a\u00ad",
     "* ",
-    "*​",
+    "*\u200b",
     "*.*:*",
     "*.*:443",
     "[A-Z]*",
