@@ -171,7 +171,16 @@ start: a restart, a respawn after a crash, and a recovery. A recovery replays
 its checkpoint's bootstrap and then judges the licence as it stands when the
 recovery runs, so a confirmation given after the checkpoint holds in the
 recovered kernel; a recovery that would install a refused Skill's frozen
-`kernel.py` fails and says why. A Cell can still read the Skill's files from
+`kernel.py` fails and says why. The bootstrap a recovery replays imports each
+Skill from the directory it named when the checkpointed kernel started, so
+under a commercial use intent the recovered kernel also refuses a Skill that
+bootstrap imports from another directory than the Skill now installed under
+that name, which is the one whose licence was judged (a project Skill added
+after the checkpoint under a personal Skill's name, say), or that no Skill is
+now installed under, by each spelling that bootstrap imports it under; a
+restart imports the Skill installed now. Under that intent a recovery from a
+checkpoint whose bootstrap names no directory for each Skill, as 0.1.0's did,
+fails. A Cell can still read the Skill's files from
 disk where its sandbox allows it; what is refused is the import.
 
 ### Network manifest

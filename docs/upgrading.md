@@ -423,7 +423,14 @@ What changes with no route to show it:
   restarted, respawned after a crash, or recovered. A recovery from a
   checkpoint judges the licence as it stands when the recovery runs; one
   that would install a refused Skill's frozen `kernel.py` fails and names
-  the Skill.
+  the Skill. Under that intent a recovered kernel also refuses a Skill that
+  its checkpoint imports from another directory than the Skill now
+  installed under that name, which is the one whose licence was judged (a
+  project Skill added after the checkpoint under a personal Skill's name,
+  say), or that no Skill is now installed under; a restart imports the
+  Skill installed now. Under that intent, too, a recovery from a checkpoint
+  that names no directory for each Skill, as one taken by 0.1.0 does,
+  fails.
 - A licence confirmation on Settings → Licensing names the Skill's
   `SKILL.md` as well as its name. Two different restricted Skills of one
   name, say one in each of two projects, used to be confirmed by one tick,
