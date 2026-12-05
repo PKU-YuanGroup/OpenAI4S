@@ -100,6 +100,36 @@ _STDERR_TAIL_BYTES = 64 * 1024
 #: the transport to wake the existing (and only) frame reader; it never starts
 #: a competing reader.
 _SKILL_SIDECAR_INITIALIZATION_TIMEOUT_S = 15.0
+#: Starts of one local worker while bubblewrap keeps exiting at a file its
+#: command masked that was gone by the time it mounted (`_vanished_mask_target`).
+_VANISHED_MASK_SPAWN_ATTEMPTS = 3
+
+
+def _vanished_mask_target(wrapped_command: list[str], stderr: str) -> str | None:
+    """The file this command masked that bubblewrap exited at, if it did.
+
+    `_bwrap_read_masks` masks a secret file with ``--ro-bind /dev/null
+    <file>`` only if the file exists when the command is built. A SQLite
+    rollback journal exists only while a write transaction is open, so it can
+    be there then and gone when bubblewrap mounts. bubblewrap then has to
+    create the mount point under the read-only root, cannot, and exits before
+    the worker starts; its last line is ``bwrap: Can't create file at <file>:
+    Read-only file system``. Any other ending, or a file this command did not
+    mask, gives None.
+    """
+    lines = stderr.strip().splitlines()
+    prefix, suffix = "bwrap: Can't create file at ", ": Read-only file system"
+    if not lines or not (lines[-1].startswith(prefix) and lines[-1].endswith(suffix)):
+        return None
+    named = lines[-1][len(prefix) : -len(suffix)]
+    # bubblewrap's own options only: what follows `--` is the worker's argv.
+    options = list(wrapped_command)
+    if "--" in options:
+        options = options[: options.index("--")]
+    for index in range(len(options) - 2):
+        if options[index : index + 3] == ["--ro-bind", "/dev/null", named]:
+            return named
+    return None
 
 
 class _StderrTail:
@@ -389,27 +419,53 @@ class Kernel:
 
         command = self.argv or [self.python, "-u", str(_WORKER)]
         child_environment = self._child_env()
-        wrapped_command = self._sandbox.wrap_command(command)
-        pass_fds_for = getattr(self._sandbox, "popen_pass_fds", None)
-        adopt_process = getattr(self._sandbox, "adopt_process", None)
-        pass_fds = tuple(pass_fds_for()) if callable(pass_fds_for) else ()
-        self._transport = PipeTransport(
-            wrapped_command,
-            cwd=self.cwd,
-            env=self._sandbox.apply_environment(child_environment),
-            stderr_tail_factory=lambda: _StderrTail(_STDERR_TAIL_BYTES),
-            pass_fds=pass_fds,
-            # The process-adoption callback exists solely for the inherited
-            # bubblewrap ``--info-fd`` channel. Keeping it off the ordinary
-            # Seatbelt/single-user path preserves the historical Popen
-            # contract (including lightweight process fakes in embedders).
-            process_started=(
-                adopt_process if pass_fds and callable(adopt_process) else None
-            ),
-        )
-        self._stderr_tail = self._transport.stderr_tail
-        if is_python_worker:
-            self._initialize_skill_sidecar_attestation()
+        for attempt in range(1, _VANISHED_MASK_SPAWN_ATTEMPTS + 1):
+            wrapped_command = self._sandbox.wrap_command(command)
+            pass_fds_for = getattr(self._sandbox, "popen_pass_fds", None)
+            adopt_process = getattr(self._sandbox, "adopt_process", None)
+            pass_fds = tuple(pass_fds_for()) if callable(pass_fds_for) else ()
+            self._transport = PipeTransport(
+                wrapped_command,
+                cwd=self.cwd,
+                env=self._sandbox.apply_environment(child_environment),
+                stderr_tail_factory=lambda: _StderrTail(_STDERR_TAIL_BYTES),
+                pass_fds=pass_fds,
+                # The process-adoption callback exists solely for the inherited
+                # bubblewrap ``--info-fd`` channel. Keeping it off the ordinary
+                # Seatbelt/single-user path preserves the historical Popen
+                # contract (including lightweight process fakes in embedders).
+                process_started=(
+                    adopt_process if pass_fds and callable(adopt_process) else None
+                ),
+            )
+            self._stderr_tail = self._transport.stderr_tail
+            if is_python_worker:
+                try:
+                    self._initialize_skill_sidecar_attestation()
+                except RuntimeError:
+                    # bubblewrap exited before the worker started, at a file
+                    # this command masked that was gone when it mounted (see
+                    # `_vanished_mask_target`). Nothing ran, so build the
+                    # command again, which recomputes its masks, and start it
+                    # again. Any other failure, and the last attempt, fail as
+                    # they always have.
+                    if (
+                        attempt == _VANISHED_MASK_SPAWN_ATTEMPTS
+                        or _vanished_mask_target(
+                            wrapped_command, "".join(self._stderr_tail or [])
+                        )
+                        is None
+                    ):
+                        raise
+                    _kernel_event(
+                        "kernel.spawn.retry",
+                        self,
+                        is_python_worker=is_python_worker,
+                        attempt=attempt + 1,
+                        reason="mask_target_vanished",
+                    )
+                    continue
+            break
         _kernel_event("kernel.spawn", self, is_python_worker=is_python_worker)
         return self._transport.process
 
