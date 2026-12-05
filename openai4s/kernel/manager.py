@@ -1196,7 +1196,9 @@ class Kernel:
 
         Bounded: EOF normally means the process is exiting, but one that closed
         stdout and kept running must not hold up the cell's failure. A remote
-        worker has no local process, so its status is unknown.
+        worker has no local process, so its status is unknown. Under Linux
+        bubblewrap ``process`` is bwrap, not the worker; the sandbox reads
+        bwrap's 128 + N back to the worker's -N.
         """
         process = getattr(self._transport, "process", None)
         if process is None or not callable(getattr(process, "wait", None)):
@@ -1206,7 +1208,10 @@ class Kernel:
         except Exception:  # noqa: BLE001 - still running, or not ours to reap
             return None
         _kernel_event("kernel.exit", self, reason="eof", returncode=code)
-        return code if isinstance(code, int) else None
+        if not isinstance(code, int):
+            return None
+        worker_exit_status = getattr(self._sandbox, "worker_exit_status", None)
+        return worker_exit_status(code) if callable(worker_exit_status) else code
 
     def shutdown(self) -> None:
         _kernel_event("kernel.exit", self, reason="shutdown")

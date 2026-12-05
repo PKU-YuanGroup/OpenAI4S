@@ -8,6 +8,11 @@ Cell in a fresh kernel. ``LocalActionExecutor`` now does the same: the Web
 Cell service's result (``KERNEL_EXITED_MESSAGE`` with the exit status), the
 same note, the same limit of three deaths in a row with no Cell finishing
 between them, and the next Cell spawns a new worker.
+
+The exit status reads the same on every platform. On Linux the kernel's
+process is bubblewrap, which reports a worker killed by signal N as 128 + N:
+CI read "exit code 137" where macOS reads -9 (PR #317). The last two tests
+run the Linux shape on any host through ``tests/_bwrap_launcher.py``.
 """
 
 from __future__ import annotations
@@ -23,7 +28,9 @@ from openai4s.agent.runtime import LocalActionExecutor
 from openai4s.kernel.errors import KernelWorkerExited
 from openai4s.kernel.lazy import LazyKernel
 from openai4s.kernel.manager import Kernel
+from openai4s.security.sandbox import KernelSandbox, SandboxStatus
 from openai4s.server.agent_run import KERNEL_DIED_NOTE
+from tests._bwrap_launcher import bwrap_shaped_sandbox, write_launcher
 
 KILL = "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
 
@@ -126,6 +133,74 @@ def test_a_killed_cli_kernel_is_a_failed_cell_and_the_next_cell_runs_fresh():
     # The next Cell ran in a new worker: the old namespace is gone.
     assert "after False" in after.observation
     assert len(workers) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is a POSIX signal")
+def test_a_kernel_killed_behind_bubblewrap_reads_the_signal(tmp_path):
+    launcher = write_launcher(tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    workers: list[Kernel] = []
+
+    def spawn() -> Kernel:
+        temp = tmp_path / f"kernel-temp-{len(workers)}"
+        temp.mkdir()
+        sandbox = bwrap_shaped_sandbox(launcher, workspace, temp)
+        workers.append(
+            Kernel(
+                dispatcher=lambda method, args: {"ok": True},
+                cwd=str(workspace),
+                sandbox=sandbox,
+            )
+        )
+        return workers[-1]
+
+    lazy = LazyKernel(spawn)
+    state = RunState([])
+    try:
+        # The launcher, not the worker, is the process the Kernel waits on.
+        assert lazy.execute("import os\nprint(os.getppid())\n")["stdout"].strip() == (
+            str(workers[0].pid)
+        )
+        died = _run(_executor(lazy), "print('dying')\n" + KILL, state)
+    finally:
+        lazy.shutdown()
+        for worker in workers:
+            worker.shutdown()
+
+    assert f"exit code {-signal.SIGKILL}: killed with SIGKILL" in died.observation
+    assert "exit code 137" not in died.observation
+
+
+def _status(backend: str | None, *, enforced: bool) -> SandboxStatus:
+    return SandboxStatus(
+        mode="auto",
+        state="enabled" if enforced else "unavailable",
+        backend=backend,
+        enforced=enforced,
+        self_test_passed=enforced,
+        network_policy="blocked" if enforced else "not_enforced",
+        workspace="/workspace",
+        temp_dir=None,
+        detail="forced",
+    )
+
+
+def test_only_bubblewraps_status_is_read_back_as_a_signal():
+    bwrap = KernelSandbox(status=_status("bubblewrap", enforced=True))
+    # 128 + N for N in 1..64 (Linux's signals) is a signal; the rest stand.
+    assert [
+        bwrap.worker_exit_status(code)
+        for code in (137, 139, 129, 192, 193, 128, 1, 0, -9)
+    ] == [-9, -11, -1, -64, 193, 128, 1, 0, -9]
+    # Seatbelt execs in place and an unenforced kernel is Popen's own child:
+    # their status already is the worker's.
+    for other in (
+        KernelSandbox(status=_status("seatbelt", enforced=True)),
+        KernelSandbox(status=_status("bubblewrap", enforced=False)),
+        KernelSandbox(status=_status(None, enforced=False)),
+    ):
+        assert other.worker_exit_status(137) == 137
 
 
 class _Worker:
