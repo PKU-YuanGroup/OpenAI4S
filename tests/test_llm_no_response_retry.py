@@ -12,7 +12,9 @@ of its own, only once the replay's request was written.
 
 The deterministic cases run over socketpairs whose server side is written, or
 left silent, before the call, so no server thread has to answer in time. The
-end-to-end cases run against a real local HTTP server.
+end-to-end cases run against a real local HTTP server, and over TLS with a
+certificate from a throwaway CA the openssl CLI mints, since every real
+provider is reached over HTTPS through a connection class of its own.
 """
 
 from __future__ import annotations
@@ -20,15 +22,21 @@ from __future__ import annotations
 import contextlib
 import http.client
 import json
+import os
+import shutil
 import socket
+import ssl
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
+from openai4s import tls_trust
 from openai4s.http_deadline import (
     HTTPExchangeDeadline,
     ResponseHeaderTimeout,
@@ -341,7 +349,9 @@ def test_a_replay_cancelled_in_its_wait_adds_no_call(monkeypatch):
 
 
 @contextlib.contextmanager
-def server(respond):
+def server(respond, tls: ssl.SSLContext | None = None):
+    """A local server whose ``respond`` answers each request; over TLS with a
+    server context, the way a real provider is reached."""
     stopped = threading.Event()
     requests: list[str] = []
 
@@ -360,12 +370,15 @@ def server(respond):
                 pass
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    if tls is not None:
+        httpd.socket = tls.wrap_socket(httpd.socket, server_side=True)
+    scheme = "http" if tls is None else "https"
     thread = threading.Thread(
         target=lambda: httpd.serve_forever(poll_interval=0.01), daemon=True
     )
     thread.start()
     try:
-        yield f"http://127.0.0.1:{httpd.server_port}/v1/chat/completions", requests
+        yield f"{scheme}://127.0.0.1:{httpd.server_port}/v1/chat/completions", requests
     finally:
         stopped.set()
         httpd.shutdown()
@@ -504,6 +517,151 @@ def test_a_body_that_stalls_over_a_real_socket_is_not_asked_again(monkeypatch, s
         assert events == ([{"delta": "partial"}] if stream else [])
         assert len(requests) == 1
         assert state.header_timeout_replayed is False
+        assert state.unanswered_sends == 0
+
+
+# --------------------------------------------------------------------------
+# over TLS, the way every real provider is reached
+# --------------------------------------------------------------------------
+
+#: The HTTPS connection class is not the plain one every test above drives,
+#: so it tells the first byte apart only if it reads responses the same way.
+#: A TLS handshake must also fit in each read timeout on a busy runner.
+_TLS_TIMEOUT = 1.0
+
+# The extensions Python's default context insists on since 3.13
+# (VERIFY_X509_STRICT), as in tests/test_r1_net_ca_bundle_vars.py.
+_CA_CNF = """[req]
+distinguished_name = dn
+x509_extensions = ca
+prompt = no
+[dn]
+CN = openai4s no-response retry throwaway CA
+[ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+"""
+
+_LEAF_CNF = """[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = 127.0.0.1
+[leaf]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = IP:127.0.0.1
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid, issuer
+"""
+
+
+@pytest.fixture(scope="module")
+def throwaway_pki(tmp_path_factory):
+    """A CA and a certificate for 127.0.0.1 it signed, minted for this run."""
+    if shutil.which("openssl") is None:
+        pytest.skip("mints its throwaway certificate with the openssl CLI")
+    directory = tmp_path_factory.mktemp("pki")
+    (directory / "ca.cnf").write_text(_CA_CNF, encoding="utf-8")
+    (directory / "leaf.cnf").write_text(_LEAF_CNF, encoding="utf-8")
+
+    def run(*args: str) -> None:
+        subprocess.run(
+            ["openssl", *args],
+            check=True,
+            capture_output=True,
+            cwd=directory,
+            timeout=60,
+        )
+
+    run(
+        *("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"),
+        *("-config", "ca.cnf", "-keyout", "ca-key.pem", "-out", "ca.pem"),
+    )
+    run(
+        *("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", "leaf.cnf"),
+        *("-keyout", "leaf-key.pem", "-out", "leaf.csr"),
+    )
+    run(
+        *("x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca-key.pem"),
+        *("-set_serial", "2", "-days", "2", "-extfile", "leaf.cnf"),
+        *("-extensions", "leaf", "-out", "leaf.pem"),
+    )
+    return {
+        "ca": directory / "ca.pem",
+        "cert": directory / "leaf.pem",
+        "key": directory / "leaf-key.pem",
+    }
+
+
+@pytest.fixture
+def tls(monkeypatch, throwaway_pki) -> ssl.SSLContext:
+    """The server's context; the transport trusts the throwaway CA alone.
+
+    Trust goes through ``tls_trust.https_context``, the one context every
+    deadline HTTPS handler is built with, and no proxy is in the way.
+    """
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
+    ca = str(throwaway_pki["ca"])
+
+    def trusting_the_throwaway_ca() -> ssl.SSLContext:
+        context = ssl.create_default_context(cafile=ca)
+        context.set_alpn_protocols(["http/1.1"])
+        return context
+
+    monkeypatch.setattr(tls_trust, "https_context", trusting_the_throwaway_ca)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(throwaway_pki["cert"], throwaway_pki["key"])
+    return context
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_provider_reached_over_tls_that_withholds_its_headers_is_asked_again(
+    monkeypatch, tls, stream
+):
+    patient_after_the_first_request(monkeypatch)
+
+    def respond(handler, number, stopped):
+        if number == 1:
+            stopped.wait(_HOLD_S)
+            return
+        handler.wfile.write(_reply(stream).replace(b"HTTP/1.1", b"HTTP/1.0", 1))
+
+    with server(respond, tls) as (url, requests):
+        assert url.startswith("https://")
+        state = transport.CallState(max_delay=0.01)
+        if stream:
+            events: list[dict] = []
+            transport.post_sse(
+                url, {}, {}, _TLS_TIMEOUT, events.append, call_state=state
+            )
+            assert events == [{"delta": "fresh"}]
+        else:
+            assert transport.post_json(
+                url, {}, {}, _TLS_TIMEOUT, call_state=state
+            ) == json.loads(_JSON_BODY)
+        assert len(requests) == 2
+        assert state.unanswered_sends == 1
+
+
+def test_a_status_line_that_stalls_over_tls_is_not_asked_again(tls):
+    def respond(handler, _number, stopped):
+        handler.wfile.write(b"HTTP/1.0 200 OK\r\n")
+        handler.wfile.flush()
+        stopped.wait(_HOLD_S)
+
+    with server(respond, tls) as (url, requests):
+        state = transport.CallState(max_delay=0.01)
+        with pytest.raises(TransportError) as caught:
+            transport.post_json(url, {}, {}, _TLS_TIMEOUT, call_state=state)
+        assert not isinstance(caught.value, ResponseHeaderTimeoutError)
+        assert caught.value.retryable is False
+        assert len(requests) == 1
         assert state.unanswered_sends == 0
 
 
