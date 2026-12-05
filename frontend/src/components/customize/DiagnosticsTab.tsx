@@ -34,6 +34,9 @@ const COPY = {
     failed: "The diagnostics request failed.", timeout: "The diagnostics request timed out. Run checks again.",
     noChecks: "No check items were returned.",
     sandbox: "Kernel sandbox", egress: "Network egress", secrets: "Credential store", knobs: "Environment variables",
+    // H-55: the daemon's own Python, moved here from Compute (where it read
+    // as the Python sessions run).
+    service: "OpenAI4S service", serviceDetail: "version {0} · its own Python {1} · {2}",
   },
   zh: {
     title: "诊断",
@@ -47,6 +50,8 @@ const COPY = {
     invalid: "诊断响应不完整或格式错误，请重新检查。", failed: "诊断请求失败。",
     timeout: "诊断请求超时，请重新检查。", noChecks: "没有返回检查项。",
     sandbox: "内核沙箱", egress: "网络出口", secrets: "凭证存储", knobs: "环境变量",
+    // H-55
+    service: "OpenAI4S 服务", serviceDetail: "版本 {0} · 服务自身的 Python {1} · {2}",
   },
 } as const;
 
@@ -160,6 +165,18 @@ function factLine(security: Record<string, unknown>): string {
     }).join(" · ");
 }
 
+/** H-55: the service's own version, Python and platform, from the passive read. */
+export function serviceLine(environment: Record<string, unknown> | null, lang: "en" | "zh"): string {
+  if (!environment || typeof environment.python !== "string" || !environment.python) return "";
+  const text = lang === "zh" ? COPY.zh : COPY.en;
+  const word = (value: unknown) => (typeof value === "string" ? clip(value) : "");
+  const platform = [word(environment.platform), word(environment.machine)].filter(Boolean).join(" ");
+  return text.serviceDetail
+    .replace("{0}", word(environment.openai4s) || "—")
+    .replace("{1}", clip(environment.python))
+    .replace("{2}", platform || "—");
+}
+
 function factText(value: unknown): string {
   return clip(typeof value === "string" ? value : JSON.stringify(value) ?? "");
 }
@@ -175,6 +192,7 @@ export function DiagnosticsTab() {
   const [copied, setCopied] = useState(false);
   // SET-3: the passive read's `security`, for the resolved posture rows.
   const [security, setSecurity] = useState<Record<string, unknown> | null>(null);
+  const [service, setService] = useState("");
   const current = () => alive() && generation.current === customizeGeneration.value;
   const snapshot = diagnosticsResult.value;
   const busy = diagnosticsRequest.value?.kind;
@@ -196,6 +214,7 @@ export function DiagnosticsTab() {
         setPassiveId(status.request_id);
         setPosture(factLine(status.security));
         setSecurity(status.security);
+        setService(serviceLine(status.environment, LANG === "zh" ? "zh" : "en"));
         setPassiveError(null);
       } catch (err) {
         if (active && current()) setPassiveError(failure(err));
@@ -262,6 +281,14 @@ export function DiagnosticsTab() {
           </div>
         </div>
       )) : null}
+      {service ? (
+        <div class="cust-row" data-diagnostics-service="1">
+          <div class="info">
+            <div class="nm">{text.service}</div>
+            <div class="ds">{service}</div>
+          </div>
+        </div>
+      ) : null}
       {posture ? (
         <div class="cust-row" data-diagnostics-knobs="1">
           <div class="info">

@@ -1,0 +1,238 @@
+/*
+ * G-114: a finished answer's delivered files as thumbnail cards (answerFiles.ts).
+ * The list stays a list; each item is a card: a thumbnail above the file's
+ * link and description. Cards fill the column two or more to a row and never
+ * widen it: names cut with an ellipsis, descriptions at two lines.
+ */
+.md ul.answer-files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 6px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+/* The server's kind group ("Figures"), on each card of it. */
+.af-card .af-kind {
+  display: block;
+  color: var(--text-400);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.md li.af-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-000);
+}
+
+.md li.af-card:focus-within {
+  border-color: var(--accent-line);
+}
+
+/* R1-UIA-20: "+N more" after the first cards; it adds the next ones in place. */
+.md ul.answer-files > li.af-more-item {
+  display: flex;
+  margin: 0;
+}
+
+.answer-files .af-more-files {
+  flex: 1;
+  min-height: 44px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-100);
+  color: var(--text-200);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.answer-files .af-more-files:hover {
+  background: var(--bg-200);
+}
+
+.answer-files .af-more-files:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+.af-card .af-thumb {
+  position: relative;
+  box-sizing: border-box;
+  height: 112px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-100);
+  cursor: pointer;
+}
+
+/* A fade where the excerpt is cut. */
+.af-card .af-thumb:not(.af-plain):not(.af-loading)::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 28px;
+  background: linear-gradient(to bottom, transparent, var(--bg-100));
+  pointer-events: none;
+}
+
+.af-card.af-image .af-thumb::after {
+  display: none;
+}
+
+.af-card .af-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--bg-000);
+}
+
+.af-card .af-md,
+.af-card .af-code,
+.af-card .af-table {
+  pointer-events: none;
+}
+
+.md .af-card .af-md {
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.md .af-card .af-md :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.md .af-card .af-md :is(p, ul, ol, table, blockquote, pre) {
+  margin: 0 0 4px;
+}
+
+.md .af-card .af-md :is(ul, ol) {
+  padding-left: 14px;
+}
+
+/* A script reads as the conversation's code blocks do: light on dark. */
+.af-card .af-thumb.af-dark {
+  background: var(--dark-soft);
+}
+
+.af-card .af-thumb.af-dark::after {
+  background: linear-gradient(to bottom, transparent, var(--dark-soft));
+}
+
+.md .af-card pre.af-code code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--on-dark);
+  font: inherit;
+}
+
+.md .af-card pre.af-code {
+  margin: 0;
+  padding: 8px 10px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  /* A one-line JSON or a long call still shows more than its first words. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.af-card .af-table {
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.af-card .af-shape {
+  margin-bottom: 4px;
+  color: var(--text-000);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.af-card .af-col {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.af-card .af-col-name {
+  overflow: hidden;
+  color: var(--text-200);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.af-card .af-col-type,
+.af-card .af-more {
+  flex: none;
+  color: var(--text-400);
+}
+
+.af-card .af-plain {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--text-400);
+}
+
+.af-card .af-ext {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.af-card .af-body {
+  min-width: 0;
+  padding: 8px 10px 10px;
+}
+
+.md .af-card a.af-name {
+  display: block;
+  overflow: hidden;
+  border-bottom: 0;
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md .af-card a.af-name:hover {
+  text-decoration: underline;
+}
+
+.md .af-card a.af-name:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.af-card .af-desc {
+  display: -webkit-box;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--text-200);
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}

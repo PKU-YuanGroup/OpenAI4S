@@ -111,8 +111,8 @@ class CodeEvidenceContext:
     # A ``default_factory``, not a shared ``MappingProxyType({})`` default:
     # CPython 3.11 rejects the latter at class creation ("mutable default
     # ... use default_factory") because a mappingproxy was unhashable there,
-    # and that ValueError made the whole agent package unimportable on the
-    # one supported interpreter the CI matrix does not run.
+    # and that ValueError made the whole agent package unimportable on 3.11,
+    # which the CI matrix did not run then.
     artifact_checksums: Mapping[str, frozenset[str]] = field(
         default_factory=lambda: MappingProxyType({})
     )
@@ -403,7 +403,10 @@ def _check_entry_points(
             # compile(), never exec(): verifying an entry point must not be a
             # way to run agent-authored code inside the daemon process.
             compile(data, str(resolved), "exec", dont_inherit=True)
-        except (SyntaxError, ValueError) as error:
+        except (SyntaxError, ValueError, MemoryError, RecursionError) as error:
+            # R4-DEEP-2: a long operator chain is too deep for the compiler
+            # (RecursionError; 3.14 says "Stack overflow"). It is the model's
+            # file to fix, not a reason for the finalize door to fail the turn.
             problems.append(f"entry point {claim!r} does not compile: {error}")
             continue
         if verified_files is not None:

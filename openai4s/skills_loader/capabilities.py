@@ -545,8 +545,15 @@ def compose_readiness(
     network: NetworkCapability | None,
     *,
     sandbox_hint: Mapping[str, Any] | None = None,
+    document_error: str = "",
 ) -> dict[str, Any]:
-    """Merge hardware readiness with locally observable network posture."""
+    """Merge hardware readiness with locally observable network posture.
+
+    R7-LEAD-1: ``document_error`` is why the Skill's SKILL.md could not be
+    read (``Skill.document_error``). Such a Skill is listed and not loaded
+    (R5-ROB-1), and what it needs is not known: read from the nothing it
+    declares, it was "ready".
+    """
 
     from openai4s.skills_loader.loader import (
         NEEDS_SETUP,
@@ -567,6 +574,9 @@ def compose_readiness(
             blocked_on.append("sandbox_not_enforced")
         if hint.get("raw_network_env"):
             blocked_on.append("raw_network_allowed")
+
+    if document_error:
+        blocked_on.append("document_unreadable")
 
     blocked_on = sorted(set(str(item) for item in blocked_on if item))
     state = str(base.get("state") or UNKNOWN)

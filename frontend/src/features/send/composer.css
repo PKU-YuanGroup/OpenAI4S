@@ -1,0 +1,24 @@
+/* G-60: "Wrap up now" beside the amber token chip (progress.ts). */
+.usage-wrapup{flex:none;height:28px;padding:0 10px;border:1px solid var(--warn);border-radius:999px;background:transparent;color:var(--warn-text);font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer}
+.usage-wrapup:hover:not(:disabled){background:var(--warn-bg)}
+.usage-wrapup:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.usage-wrapup:disabled{opacity:.55;cursor:default}
+/* The chip is hidden on a phone, and its action with it. */
+@media (max-width:480px){.usage-wrapup{display:none}}
+/* G-47: the side question's card, above the queue strip (sideQuestion.ts). */
+.side-card{width:min(var(--col),calc(100% - 48px));margin:0 auto 6px;padding:8px 10px;border:.5px solid var(--border-btn);border-radius:var(--radius-card);background:var(--bg-000);font-size:13px;box-sizing:border-box}
+.side-card-head{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.side-card-title{flex:1 1 auto;min-width:0;font-size:11px;color:var(--text-400)}
+.side-card-close{flex:none;width:24px;height:24px;line-height:1}
+.side-card-close:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.side-card-q{color:var(--text-300);font-style:italic;overflow-wrap:anywhere;margin-bottom:4px}
+.side-card-a{color:var(--text-100);white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow-y:auto}
+.side-card[data-state="thinking"] .side-card-a{color:var(--text-400)}
+.side-card[data-state="error"] .side-card-a{color:var(--warn-text)}
+@media (max-width:480px){.side-card{width:calc(100% - 32px)}}
+/* G-46: the narrow menu button beside Send (sendMenu.ts). */
+.nb-right>.nb-send-more{order:2}
+.nb-send-more{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:34px;margin-left:-4px;padding:0;border:0;border-radius:var(--radius);background:transparent;color:var(--text-400);cursor:pointer}
+.nb-send-more:hover{background:var(--bg-100);color:var(--text-000)}
+.nb-send-more:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:900px){.nb-send-more{height:40px}}

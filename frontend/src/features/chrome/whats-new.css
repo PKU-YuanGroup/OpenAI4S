@@ -1,0 +1,84 @@
+/* G-7: the what's-new sheet, the moved-control pointer and the home page's
+   update line (whats-new.ts). */
+.whats-new-modal {
+  z-index: 1100;
+}
+
+.whats-new-modal .modal-box {
+  height: auto;
+  max-height: 86vh;
+  overflow: auto;
+}
+
+.whats-new-body {
+  padding: 4px 20px 20px;
+}
+
+.whats-new-list {
+  margin: 8px 0 16px;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-000);
+}
+
+.whats-new-list li + li {
+  margin-top: 8px;
+}
+
+.coach-pointer {
+  position: fixed;
+  z-index: 1050;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(280px, calc(100vw - 32px));
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-000);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-200);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.coach-pointer-text {
+  flex: 1 1 100%;
+}
+
+.update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 12px 0 0;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-100);
+  color: var(--text-200);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.update-banner-text {
+  flex: 1 1 18em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.update-banner-text strong {
+  color: var(--text-000);
+  font-weight: 500;
+}
+
+.update-banner-cmd {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--bg-200);
+  font: 12px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}

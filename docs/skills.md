@@ -10,9 +10,9 @@ skills/example_stats/
 
 Skills are consumed by **writing code**. The loader surfaces each `SKILL.md` to the model via *progressive disclosure* (only a one-line summary up front; the full doc is fetched on demand with `host.search_skills(query)`), the kernel bootstrap finder binds each permitted Skill package to its exact discovered directory, and the agent runs e.g. `from example_stats.kernel import summary`. A Skill's capability lands as **callable Python inside the kernel** — the same principle as the core paradigm, not another tool schema.
 
-## Bundled Skills (612)
+## Bundled Skills (614)
 
-The catalog has two maintenance tiers: 51 curated OpenAI4S Skills and a pinned,
+The catalog has two maintenance tiers: 53 curated OpenAI4S Skills and a pinned,
 read-only import of all 561 MIT-licensed
 [GPTomics/bioSkills](../skills/bioskills/) recipes. Every imported recipe is
 individually searchable and loadable, but the system prompt represents the
@@ -32,7 +32,7 @@ source commit, conversion rules, license, complete inventory, and per-file
 hashes live at its linked boundary; importing it installs no scientific
 packages and does not imply that every optional tool is ready locally.
 
-### Curated OpenAI4S Skills (51)
+### Curated OpenAI4S Skills (53)
 
 | category | Skills |
 |---|---|
@@ -48,7 +48,7 @@ packages and does not imply that every optional tool is ready locally.
 | **Reaction chemistry** | `reaction-atom-mapping` · `reaction-condition-recommendation` · `reaction-forward-prediction` · `reaction-yield-estimation` · `single-step-retrosynthesis` |
 | **Research workflow** | `literature-review` · `pdf-explore` · `paper-narrative` · `figure-composer` · `figure-style` · `indication-dossier` · `evidence-walkthrough` · `retrosynthesis_planning` · `mineral_spectra_analysis` · `admet_genetic` · `protein-mutation-enhancement` · `target_druggability_screening` |
 | **ML methodology / benchmarks** | `plan-ml-experiment` · `audit-dataset` · `evaluate-model` · `bioprobench` · `text-features` |
-| **Platform** | `remote-compute-nvidia` · `remote-compute-ssh` · `using-model-endpoint` · `volcengine-datapro` |
+| **Platform** | `remote-compute-modal` · `remote-compute-nvidia` · `remote-compute-ssh` · `skill-authoring` · `using-model-endpoint` · `volcengine-datapro` |
 
 `example_stats` is the reference example Skill (pure-stdlib descriptive-statistics helpers).
 
@@ -116,7 +116,7 @@ nothing. `OPENAI4S_EXPERIMENTAL_JUDGMENT=0` is the kill switch.
 
 ## Writing a Skill
 
-1. Create `skills/<name>/SKILL.md` with a short YAML frontmatter (`name`, `description`, optional `origin`, `category`, `requirements: [gpu]`) followed by a body of **runnable code examples**.
+1. Create `skills/<name>/SKILL.md` with a short YAML frontmatter (`name`, `description`, optional `title`, `origin`, `category`, `requirements: [gpu]`) followed by a body of **runnable code examples**. `title` is the name Settings → Skills shows; without it the page shows a name made from the id (`did-analysis` → "DiD analysis"), and the id stays visible beside it and remains the key.
 2. Optionally add a `kernel.py` with importable helper functions.
    Skill directories are loaded as pinned namespace packages: executable
    `__init__.py` files are intentionally not run. Put all executable sidecar
@@ -126,8 +126,67 @@ nothing. `OPENAI4S_EXPERIMENTAL_JUDGMENT=0` is the kill switch.
    `python scripts/render_skill_install_sections.py` to stamp the pair's
    Install section; `tests/test_skills_installer_contract.py` fails until you do.
 4. That's it — the loader discovers it on the next run and surfaces its one-line summary to the agent. Bundled skills (`origin: openai4s`) are read-only; skills you author or import are editable from the UI (**Settings → Skills**).
+   A directory whose name starts with a dot is not a Skill: saves and deletes stage their own copies beside a Skill under such names (`.<name>.stage-<id>`, `.<name>.backup-<id>`, `.<name>.delete-<id>`). When the daemon starts it removes each `.backup-` and `.delete-` copy that is over a day old, in the personal Skill directory and in each project's. A copy whose permissions refuse the removal is left as it was; a removal that something else stops part way (a file with an immutable flag, say) leaves the copy part removed. `openai4s doctor` lists under its `skills` check each copy still there and over a day old; a removal that stopped part way can make the copy new again, so the doctor may list it only a day later. A `.stage-` copy left behind by a daemon that stopped mid-save can be removed by hand.
 
 GPU/model Skills (`requirements: [gpu]`) run their heavy step on a remote GPU through [`host.compute`](compute.md); everything else runs directly in the kernel.
+
+### Commercial-use restrictions (G-97)
+
+A Skill whose model weights or data are licensed for non-commercial use only
+says so in its frontmatter:
+
+```yaml
+commercial_use: restricted
+commercial_use_note: The model weights are released for non-commercial research only.
+```
+
+`commercial_use: no` and `commercial_use: non-commercial` say the same.
+Loading such a Skill always carries a `license_notice`. When Settings → Licensing
+records the intended use as commercial, the Skill is not loaded, and none of
+its files is read out through `host.skills.read` or the `read_skill_file`
+tool, until someone confirms there that they hold a licence allowing that
+use. No bundled Skill declares a restriction today; the field is for Skills
+you import or write, and for bundled ones whose upstream terms call for it.
+
+Settings → Licensing lists the restricted Skills by the name each goes by:
+the bundled ones, the members of a collection, the personal ones, and those
+installed for a project. In team mode a member reads the rows of their own
+projects; an administrator reads every project's, and is the one who
+confirms. A confirmation is recorded for the name and the SHA-256 of the
+Skill's `SKILL.md` (`digest`), so a row is one document: the same Skill
+installed in several places is one row, two Skills that share a name but
+whose `SKILL.md` differ are a row each and are confirmed apart, and a Skill
+whose `SKILL.md` changes is refused again until its new row is confirmed.
+
+The declaration is read the way the rest of the frontmatter is read: the key
+in any case, the value quoted or not, with a comment after it, or written as
+a block scalar. `restricted`, `no` and `non-commercial` restrict, in any case;
+any other value declares nothing. The gate covers the
+recipe and the files beside it, and the imports of a session's kernel: a
+Python kernel a session starts while the Skill is refused cannot import its
+`kernel.py` or any other
+module in its directory, by any spelling (`<dir>.kernel`, `skills.<dir>.kernel`,
+`<collection>.<dir>.kernel`). A kernel reads the licence when it starts, so a
+confirmation, or its withdrawal, reaches a kernel already running at its next
+start: a restart, a respawn after a crash, and a recovery. A recovery replays
+its checkpoint's bootstrap and then judges the licence as it stands when the
+recovery runs, so a confirmation given after the checkpoint holds in the
+recovered kernel; a recovery that would install a refused Skill's frozen
+`kernel.py` fails and says why. The bootstrap a recovery replays imports each
+Skill from the directory it named when the checkpointed kernel started, so
+under a commercial use intent the recovered kernel also refuses a Skill that
+bootstrap imports from another directory than the Skill now installed under
+that name, which is the one whose licence was judged (a project Skill added
+after the checkpoint under a personal Skill's name, say), or that no Skill is
+now installed under, by each spelling that bootstrap imports it under; a
+restart imports the Skill installed now. Under that intent a recovery from a
+checkpoint whose bootstrap names no directory for each Skill, as 0.1.0's did,
+fails. The licence gate is part of the Skill bootstrap a session's kernel
+runs: at its first start, a restart, a respawn and a recovery. A background
+kernel (`host.exec_background`) and a kernel the Jupyter bridge starts run
+no Skill bootstrap, and have no licence gate. A Cell can still read the
+Skill's files from disk where its sandbox allows it; what is refused is the
+import.
 
 ### Network manifest
 
@@ -248,6 +307,25 @@ project-local state uses
 `/api/v1/projects/<project_id>/skills/<name>/versions` and `.../rollback`. Project IDs are path-scoped and checked against the Store;
 bundled Skills never expose a rollback action.
 
+## Importing Skills from GitHub
+
+Settings → Skills → **Import from GitHub** takes `owner/repo[@ref][/path]`
+(G-121). The daemon downloads the repository archive through the shared
+guarded download (network switch, egress allowlist, SSRF guard on each
+redirect; at most 32 MiB) and reads it in memory with the installer's
+extraction rules before anything is written: an absolute path, a `..` segment,
+a drive letter or a NUL refuses the archive, a link member aborts it, and
+member count and file sizes are capped. Every directory holding `SKILL.md` is
+offered (plugin-marketplace layouts such as `plugins/*/skills/*` included); you
+pick which to import. Each picked Skill is installed as a personal Skill through
+the version store with `imported_from: github:owner/repo@<commit>/<dir>` in its
+frontmatter and the repository, commit and path in its version metadata, so the
+Skills page lists it under **Imported** with its source. A `kernel.py` sidecar
+is compile-checked by the install gate and never imported or run; one that does
+not compile is refused. A bundled Skill's name or directory wins: that import
+is refused. The routes are `POST /api/v1/skills/import/github/scan` and
+`.../install` (admin-only in team mode).
+
 ## Installing the Skill library elsewhere (`npx`)
 
 A Skill is a recipe, not an OpenAI4S API object, so the library is useful to
@@ -266,11 +344,11 @@ npx @pku-yuangroup/openai4s-skills@0.3.0 uninstall --all
 ```
 
 `npx @pku-yuangroup/openai4s-skills <command>` selects the latest npm release. The GitHub form
-follows the repository's default branch, whose current catalog contains 612
-Skills (51 curated + 561 pinned bioSkills):
+follows the repository's default branch, whose current catalog contains 614
+Skills (53 curated + 561 pinned bioSkills):
 
 ```bash
-npx github:PKU-YuanGroup/OpenAI4S install --all                  # the 51 curated Skills
+npx github:PKU-YuanGroup/OpenAI4S install --all                  # the 53 curated Skills
 npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # the 561 pinned recipes
 ```
 
@@ -309,7 +387,7 @@ absolute paths, `..`, drive letters and NUL are rejected, and a link member
 aborts the extraction rather than being skipped.
 
 **For an OpenAI4S user this is mostly redundant.** A wheel built from this
-checkout ships all 612 Skills and a bundled Skill takes precedence over a same-named one in
+checkout ships all 614 Skills and a bundled Skill takes precedence over a same-named one in
 `<data_dir>/user-skills`. The command exists to put these recipes in front of
 an agent that is not OpenAI4S.
 

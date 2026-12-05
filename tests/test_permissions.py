@@ -2,8 +2,11 @@
 (store) + the blocking broker round-trip."""
 
 import json
+import random
+import re
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -1311,6 +1314,90 @@ def test_installs_packages_recognises_install_commands():
     assert installs_packages("env_setup", "numpy")
     assert installs_packages("env_setup", "")
     assert not installs_packages("web_fetch", "pip install x")
+
+
+_INSTALL_WORDS = (
+    *("pip", "pip3", "pip3.11", "pip.", "pip\u0663", "pipx", "pipe", "uv", "uvx"),
+    *("poetry", "conda", "mamba", "micromamba", "npm", "pnpm", "yarn", "gem"),
+    *("cargo", "apt", "apt-get", "brew", "python3", "python3.12", "-m", "-q"),
+    *("--quiet", "-", "--", "-x/pip", "env", "tool", "install", "add", "sync"),
+    *("create", "ci", "i", "ins", "Install", "x", "/usr/bin/pip", "./npm", "a/"),
+    *(";pip", "(pip", "`npm", "x&&uv", "pip;", "install;", "i)", "R", "-e"),
+    *("'install.packages(\"x\")'", "BiocManager::install(", "install.packages"),
+    *("remotes::install_github", "devtools::install_local", "*", "?", "[ab]"),
+)
+_INSTALL_SEPARATORS = (" ", "\t", "\n", "\x1c", "\xa0", "", ";", "&&", "|", "(", "/")
+
+
+def test_installs_packages_answers_as_the_pattern_it_replaced():
+    """The word-by-word reading gives the replaced pattern's answer on every
+    command and rule text of a generated corpus: the examples above, the
+    default rules, each pair of words under each separator (Unicode
+    whitespace included), and seeded random runs of words."""
+    from openai4s.storage.permissions import DEFAULT_PERMISSION_RULES, installs_packages
+
+    fixture = Path(__file__).parent / "fixtures" / "package_install_pattern.json"
+    replaced = re.compile(json.loads(fixture.read_text("utf-8"))["pattern"])
+    corpus = [
+        "pip install pydeseq2",
+        "python -m pip --quiet install x",
+        "conda env create -f env.yml",
+        "cd x && pip install y",
+        "Rscript -e 'install.packages(\"DESeq2\")'",
+        "pip uninstall -y x",
+        "conda env -q create",
+        "(pip install x)",
+        *(pattern for _tool, pattern, _decision in DEFAULT_PERMISSION_RULES),
+    ]
+    corpus += [
+        first + separator + second
+        for first in _INSTALL_WORDS
+        for second in _INSTALL_WORDS
+        for separator in _INSTALL_SEPARATORS
+    ]
+    # A manager followed by two subcommand words, which pairs and short random runs
+    # need not contain (a second env or tool must not keep the subcommand state).
+    corpus += [
+        f"{manager} {first} {second} {verb}"
+        for manager in ("conda", "uv", "pip", "mamba")
+        for first in ("env", "tool")
+        for second in ("env", "tool")
+        for verb in ("install", "create", "add", "sync", "list")
+    ]
+    rng = random.Random(1204)
+    for _ in range(20_000):
+        words = rng.choices(_INSTALL_WORDS, k=rng.randint(1, 6))
+        corpus.append("".join(word + rng.choice(_INSTALL_SEPARATORS) for word in words))
+    disagree = [
+        text
+        for text in corpus
+        if installs_packages("bash", text) != (replaced.search(text) is not None)
+    ]
+    assert disagree == []
+    installs = sum(installs_packages("bash", text) for text in corpus)
+    assert 0 < installs < len(corpus), "the corpus needs both answers"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ";" * 200_000,
+        "(" * 200_000,
+        "npm" + " -x/npm" * 30_000,
+        "\tnpm\t-" + "!\x7f-" * 50_000,
+        "\tnpm" + "\t-!\x7f" * 50_000,
+    ],
+    ids=["semicolons", "parentheses", "options-naming-a-manager", "flag", "flags"],
+)
+def test_installs_packages_reads_a_long_command_in_linear_time(command):
+    """The replaced pattern took time quadratic in a run of `;` or `(` (37 s
+    for 200 000 of them when it was replaced), and the text can come from a
+    request."""
+    from openai4s.storage.permissions import installs_packages
+
+    started = time.perf_counter()
+    assert installs_packages("bash", command) is False
+    assert time.perf_counter() - started < 2.0
 
 
 def test_standing_allow_never_answers_for_a_package_install(tmp_path):

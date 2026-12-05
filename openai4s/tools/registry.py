@@ -24,11 +24,13 @@ from openai4s.tools.artifacts import (
     RestoreArtifactVersionTool,
     SaveArtifactTool,
 )
+from openai4s.tools.ask_user import AskUserTool
 from openai4s.tools.background import (
     InterruptBackgroundExecTool,
     ListBackgroundExecsTool,
     PeekBackgroundExecTool,
     SubmitBackgroundExecTool,
+    WaitBackgroundExecTool,
 )
 from openai4s.tools.base import Tool
 from openai4s.tools.capabilities import SearchCapabilitiesTool
@@ -58,10 +60,12 @@ from openai4s.tools.dynamic_control import (
 )
 from openai4s.tools.edit import EditFileTool
 from openai4s.tools.env_create import EnvCreateTool
+from openai4s.tools.env_create_task import EnvCreateTaskTool
 from openai4s.tools.env_list import EnvListTool
 from openai4s.tools.env_use import EnvUseTool
 from openai4s.tools.glob_files import GlobFilesTool
 from openai4s.tools.list_directory import ListDirectoryTool
+from openai4s.tools.literature import VerifyDoisTool, WebFetchManyTool
 from openai4s.tools.mcp import (
     CallMCPTool,
     GetMCPPromptTool,
@@ -70,6 +74,11 @@ from openai4s.tools.mcp import (
     ListMCPServersTool,
     ListMCPToolsTool,
     ReadMCPResourceTool,
+)
+from openai4s.tools.memory import (
+    MemoryForgetTool,
+    MemorySearchTool,
+    MemoryUpdateTool,
 )
 from openai4s.tools.model_assets import StageModelAssetTool
 from openai4s.tools.network_access import RequestNetworkAccessTool
@@ -143,9 +152,12 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     EnvListTool,
     EnvUseTool,
     EnvCreateTool,
+    EnvCreateTaskTool,
     WebSearchTool,
     WebDownloadTool,
     WebFetchTool,
+    VerifyDoisTool,
+    WebFetchManyTool,
     ScienceListDatabasesTool,
     ScienceSearchTool,
     ScienceImportDatasetTool,
@@ -157,6 +169,9 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     SkillStatusTool,
     SkillHistoryTool,
     RollbackSkillVersionTool,
+    MemorySearchTool,
+    MemoryUpdateTool,
+    MemoryForgetTool,
     ListArtifactsTool,
     GetArtifactMetadataTool,
     ListArtifactVersionsTool,
@@ -172,6 +187,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     ReadPlanTool,
     ReviewStatusTool,
     UpdatePlanStepTool,
+    AskUserTool,
     SessionStatusTool,
     CreateCheckpointTool,
     ForkSessionTool,
@@ -185,6 +201,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     SubmitBackgroundExecTool,
     ListBackgroundExecsTool,
     PeekBackgroundExecTool,
+    WaitBackgroundExecTool,
     InterruptBackgroundExecTool,
     ListMCPServersTool,
     ListMCPToolsTool,
@@ -769,6 +786,27 @@ def tool_validation_error(
 
 
 def execute_tool_call(
+    dispatcher: Any,
+    call: Any,
+    catalog: Any = None,
+) -> tuple[str, bool]:
+    """`_run_tool_call`, plus a `tool.error` event when it did not succeed.
+
+    G-4: the event log records which tool failed, how (a closed reason code)
+    and how long it took -- never the observation text.
+    """
+    import time
+
+    from openai4s.observability import tool_error_event
+
+    started = time.monotonic()
+    text, ok = _run_tool_call(dispatcher, call, catalog)
+    if not ok:
+        tool_error_event(call, text, started)
+    return text, ok
+
+
+def _run_tool_call(
     dispatcher: Any,
     call: Any,
     catalog: Any = None,

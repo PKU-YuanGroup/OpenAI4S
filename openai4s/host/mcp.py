@@ -583,7 +583,9 @@ def call_step_output(result: Any) -> tuple[dict[str, Any], str]:
     text = result["text"].strip()
     line = " ".join(text.split())
     summary = line if 0 < len(line) <= 80 else "done"
-    return ({"result": text[:2000], "is_error": bool(result.get("is_error"))}, summary)
+    # R1-REV-16: whether the connector reported an error, ahead of its text;
+    # after 2,000 characters of it, a bounded reader never saw the flag.
+    return ({"is_error": bool(result.get("is_error")), "result": text[:2000]}, summary)
 
 
 def _clip(value: Any, limit: int) -> str:

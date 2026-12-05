@@ -47,6 +47,20 @@ const memoryT = copyLookup({
     "memory.applied.inherited": "其中 {0} 条来自全局",
     "memory.applied.overridden": "{0} 条全局记忆被本项目的同类记忆取代",
     "memory.applied.sep": "；",
+    "memory.source.user": "你",
+    "memory.source.agent": "智能体",
+    "memory.source.auto": "自动",
+    "memory.search": "搜索记忆",
+    "memory.searchNone": "没有匹配「{0}」的记忆",
+    "memory.clear": "全部清空",
+    "memory.clearAsk": "删除所有范围内的全部 {0} 条记忆？此操作无法撤销。",
+    "memory.clearConfirm": "全部删除",
+    "memory.clearCancel": "取消",
+    "memory.cleared": "已删除 {0} 条记忆。",
+    "memory.auto.name": "自动记忆",
+    "memory.auto.desc":
+      "每轮完成后，用一次小的模型调用从你的消息里记下长期有效的偏好或事实（从不记录密钥或文件内容），每天最多 {0} 次。这些记忆标为“自动”。",
+    "memory.auto.serverOff": "本服务器已关闭自动记忆。",
   },
   en: {
     "memory.block.user": "About you",
@@ -64,8 +78,40 @@ const memoryT = copyLookup({
     "memory.applied.inherited": "{0} of them from Global",
     "memory.applied.overridden": "{0} Global memories replaced by this project's own of the same type",
     "memory.applied.sep": "; ",
+    "memory.source.user": "you",
+    "memory.source.agent": "agent",
+    "memory.source.auto": "auto",
+    "memory.search": "Search memories",
+    "memory.searchNone": "No memory matches “{0}”",
+    "memory.clear": "Clear all",
+    "memory.clearAsk": "Delete all {0} memories in every scope? This cannot be undone.",
+    "memory.clearConfirm": "Delete all",
+    "memory.clearCancel": "Cancel",
+    "memory.cleared": "Deleted {0} memories.",
+    "memory.auto.name": "Remember automatically",
+    "memory.auto.desc":
+      "After a finished turn, one small model call keeps lasting preferences or facts from your message (never secrets or file contents), at most {0} calls a day. Those memories are marked auto.",
+    "memory.auto.serverOff": "Turned off for this server.",
   },
 });
+
+export const memoryPageT = memoryT;
+
+/** G-125: who wrote a memory, or null for one saved before sources were kept. */
+export function memorySourceLabel(source: unknown): string | null {
+  if (source !== "user" && source !== "agent" && source !== "auto") return null;
+  return memoryT("memory.source." + source);
+}
+
+/** G-125: the rows whose text holds every word of the query (case-insensitive). */
+export function filterMemories<T extends Record<string, unknown>>(rows: T[], query: string): T[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return rows;
+  return rows.filter((row) => {
+    const text = `${String(row.content ?? "")} ${String(row.block ?? "")}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
 
 /** A memory type's name; an unknown stored value is shown as it is. */
 export function memoryBlockLabel(block: string): string {

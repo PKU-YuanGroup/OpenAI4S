@@ -452,18 +452,34 @@ class _InitializationFailureTransport:
     def __init__(self, failure: str) -> None:
         self.failure = failure
         self.process = None
-        self.stderr_tail = None
+        # "eof" and "brokenpipe": a worker that wrote this to stderr and exited
+        # at start (before or after it read the initialize frame).
+        self.stderr_tail = (
+            ["bwrap: Creating new namespace failed: Resource temporarily unavailable\n"]
+            if failure in ("eof", "brokenpipe")
+            else None
+        )
         self.closed = False
         self.killed = False
         self._released = threading.Event()
+        self._log_frames = 0
 
     def write_line(self, _line: str) -> None:
         if self.failure == "write":
             raise OSError("initialization write failed")
+        if self.failure == "brokenpipe":
+            raise BrokenPipeError(32, "Broken pipe")
 
     def read_line(self) -> str:
         if self.failure == "read":
             raise OSError("initialization read failed")
+        if self.failure == "eof":
+            return ""
+        if self.failure == "other":
+            return '{"type": "response", "id": "not-the-initialization"}\n'
+        if self.failure == "logs":
+            self._log_frames += 1
+            return '{"type": "log", "msg": "still starting"}\n'
         self._released.wait(timeout=5)
         return ""
 
@@ -499,6 +515,43 @@ def test_attestation_initialization_deadline_kills_the_blocked_transport(
     with pytest.raises(RuntimeError, match="deadline"):
         Kernel(transport_factory=lambda: transport)
     assert transport.killed is True
+    assert transport.closed is True
+
+
+@pytest.mark.parametrize(
+    ("failure", "says"),
+    [
+        # The worker exited at start: its status (unknown for a transport with
+        # no local process) and the end of its stderr.
+        (
+            "eof",
+            "the worker exited (exit code unknown) before it answered; its stderr "
+            "ended: bwrap: Creating new namespace failed: Resource temporarily "
+            "unavailable",
+        ),
+        ("other", "the worker sent a 'response' frame instead of its answer"),
+        ("logs", "the worker sent 9 log frames instead of its answer"),
+        ("read", "OSError: initialization read failed"),
+        # The pipe closed under the initialize frame: the worker had gone, so
+        # its status and stderr follow the error (as on Linux CI's H-77 child).
+        (
+            "brokenpipe",
+            "BrokenPipeError: [Errno 32] Broken pipe; the worker exited (exit code "
+            "unknown); its stderr ended: bwrap: Creating new namespace failed: "
+            "Resource temporarily unavailable",
+        ),
+    ],
+)
+def test_attestation_initialization_failure_says_what_came_back(failure, says):
+    """A failed handshake names why, so a failure on a busy CI runner (H-76 and
+    H-77 children, kernel worker attestation initialization failed) can be
+    told apart: an early exit, another frame, only logs, or a transport error."""
+    transport = _InitializationFailureTransport(failure)
+    with pytest.raises(RuntimeError) as caught:
+        Kernel(transport_factory=lambda: transport)
+    assert (
+        str(caught.value) == f"kernel worker attestation initialization failed: {says}"
+    )
     assert transport.closed is True
 
 
@@ -914,8 +967,9 @@ def test_response_frame_shape():
     `cwd` is a host-side annotation added by the manager, not a field the
     worker produces: the observation formatter needs a workspace-relative place
     to spill an oversized stdout, and the manager is the only layer that knows
-    where that is. ``files_read`` is worker-observed response metadata; older
-    managers ignore unknown response fields and remain wire-compatible.
+    where that is. ``files_read`` and ``files_written`` (H-76) are
+    worker-observed response metadata; older managers ignore unknown response
+    fields and remain wire-compatible.
     """
     with Kernel(dispatcher=_echo_dispatcher) as k:
         r = k.execute("print('shape')")
@@ -929,6 +983,7 @@ def test_response_frame_shape():
             "trace",
             "guards",
             "files_read",
+            "files_written",
             "usage",
             "cwd",
         }

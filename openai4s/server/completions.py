@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import ast
+import csv
+import io
 import json
+import os
+import posixpath
 import re
+import stat
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -15,8 +20,10 @@ from openai4s.agent.actions import (
     is_completion_only_cell,
 )
 from openai4s.artifact_paths import artifact_role
+from openai4s.server.pipeline_wrapup import PIPELINE_KEY, declared_script
+from openai4s.server.project_facts import FACTS_KEY
 from openai4s.server.urls import artifact_version_url, completion_artifact_url
-from openai4s.storage.artifacts import ARTIFACT_KINDS
+from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES, kind_by_name
 
 _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _SUMMARY_KEYS = (
@@ -33,8 +40,22 @@ _FINDING_KEYS = ("findings", "key_findings", "发现", "关键发现")
 _METRIC_KEYS = ("metrics", "measurements", "指标", "测量结果")
 _LIMITATION_KEYS = ("limitations", "caveats", "限制", "局限性")
 _ARTIFACT_KEYS = {"artifact", "artifacts", "report_file", "file", "files"}
+#: H-18: the table the user asked for, shown in the answer body.
+_MAIN_TABLE_KEY = "main_table"
+#: Reads a delimited table by workspace path: ``(rows, cut)``, where ``rows``
+#: starts with the header and ``cut`` says the file was longer than was read.
+TableReader = Callable[[str], "tuple[list[list[str]], bool] | None"]
 _STRUCTURED_KEYS = set(
-    (*_SUMMARY_KEYS, *_FINDING_KEYS, *_METRIC_KEYS, *_LIMITATION_KEYS)
+    (
+        *_SUMMARY_KEYS,
+        *_FINDING_KEYS,
+        *_METRIC_KEYS,
+        *_LIMITATION_KEYS,
+        _MAIN_TABLE_KEY,
+        PIPELINE_KEY,
+        # H-46: saved as memories and shown as `memory` steps, not here.
+        FACTS_KEY,
+    )
 )
 _ERROR_SECTION = re.compile(
     r"(?:^|\n)ERROR(?P<annotated> \(cell line \d+\))?:\n"
@@ -83,7 +104,7 @@ def llm_retry_notice(error: Any, attempt: int, language: str = "en") -> str:
     there for the backoff and the second attempt. Built from the error's
     class and status only, never from its text.
     """
-    from openai4s.llm.models import llm_failure_code
+    from openai4s.llm.models import ResponseHeaderTimeoutError, llm_failure_code
 
     zh = language == "zh"
     count = max(2, int(attempt))
@@ -92,6 +113,15 @@ def llm_retry_notice(error: Any, attempt: int, language: str = "en") -> str:
             f"_模型长时间没有返回数据，正在重新请求（第 {count} 次）…_"
             if zh
             else f"_The model sent nothing for too long; asking again (attempt {count})…_"
+        )
+    if isinstance(error, ResponseHeaderTimeoutError):
+        # Sent again once only: the provider may already be working on the
+        # first request, which is why this is not retried like a busy service.
+        return (
+            f"_模型服务收到请求后长时间没有响应，正在重新发送一次（第 {count} 次）…_"
+            if zh
+            else "_The model service has not answered the request for too long; "
+            f"sending it once more (attempt {count})…_"
         )
     if getattr(error, "status", None) is not None:
         return (
@@ -258,10 +288,10 @@ def outcome_narration(
                 if zh
                 else f"This cell failed: `{error}`. {missing}"
             )
+        # H-29: the fact only. Whether the agent tries again is for the
+        # narration after it to say; an intended error is not retried.
         return (
-            f"这个单元运行出错：`{error}`。智能体会根据这条报错修正后重试。"
-            if zh
-            else f"This cell failed: `{error}`. The agent will correct it from this error and try again."
+            f"这个单元运行出错：`{error}`。" if zh else f"This cell failed: `{error}`."
         )
     if getattr(outcome, "completion", None) is not None:
         return ""
@@ -394,13 +424,28 @@ def _missing_package_hint(error: str, zh: bool) -> str:
     match = _MISSING_R_PACKAGE.search(error)
     if match:
         package = match.group("package")
+        # G-20: say whether the managed R environment would have it, and how
+        # to build that (G-25: one button in Settings → Compute).
+        from openai4s.kernel.environments import managed_r_provides
+
+        if managed_r_provides(package):
+            return (
+                f"当前 R 环境没有 `{package}` 包。托管的 R 环境自带它：在 设置 → 计算 里点"
+                "「构建托管的 R 环境」（会话里不安装 R 包）。"
+                if zh
+                else f"This R environment does not have the `{package}` package. The "
+                "managed R environment includes it: build it with “Build managed R "
+                "environment” in Settings → Compute (R packages are not installed from "
+                "a session)."
+            )
         return (
-            f"当前 R 环境没有 `{package}` 包。会话里不能安装 R 包：运行 `openai4s setup` "
-            "构建托管的 R 环境，或在本机 R 里安装后选用它。"
+            f"当前 R 环境没有 `{package}` 包，托管的 R 环境里也没有它。会话里不安装 R 包："
+            "在本机 R 里安装后，在会话选项的「运行环境」里选用那个 R。"
             if zh
-            else f"This R environment does not have the `{package}` package. R packages "
-            "cannot be installed from a session: run `openai4s setup` to build the "
-            "managed R environment, or install it in your own R and select that."
+            else f"This R environment does not have the `{package}` package, and the "
+            "managed R environment does not include it either. R packages are not "
+            "installed from a session: install it in your own R and select that R "
+            "under Runtime environment in the session options."
         )
     return ""
 
@@ -507,8 +552,8 @@ def bookkeeping_calls(code: str) -> tuple[str, ...]:
 def _only_host_calls(code: str, allowed: frozenset[str]) -> tuple[str, ...]:
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError):
-        return ()
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return ()  # R3-RUN-5: too deep to read is unparsed, not a crash
     calls: list[str] = []
     held: set[str] = set()
     for statement in tree.body:
@@ -708,6 +753,9 @@ def completion_message(
     trusted_delivery: bool = False,
     role_marks: Mapping[str, str] | None = None,
     answered_in_reply: bool = False,
+    read_table: TableReader | None = None,
+    review_findings: Iterable[Mapping[str, Any]] | None = None,
+    ran_nothing: bool = False,
 ) -> str:
     """Render a submitted result into a durable, human-facing final message.
 
@@ -718,6 +766,14 @@ def completion_message(
     call) already streamed its own user-visible answer. Its summary and bullets
     can then only restate that answer, so nothing is rendered unless the
     completion carries findings, metrics, limitations or artifacts.
+
+    ``read_table`` (`workspace_table_reader`) reads the CSV/TSV a
+    ``main_table`` names by ``path``; without it only inline rows are shown.
+
+    ``review_findings`` are the findings a review follow-up turn answers
+    (``id``/``title``); such a turn ends with a correction note instead of
+    the layout. ``ran_nothing`` (`turn_ran_nothing`) says the turn executed
+    no cell and wrote no file: only its summary and main table are shown.
     """
     spec = completion if isinstance(completion, dict) else {}
     output = spec.get("output", completion)
@@ -730,17 +786,65 @@ def completion_message(
     if summary and not _summary_already_visible(output, summary, previous):
         parts.append(summary)
 
-    structured = False
+    # H-18: the table the user asked for is the body of the answer, right
+    # under its conclusion; the sections below only supplement it.
+    table = _main_table(
+        output.get(_MAIN_TABLE_KEY) if isinstance(output, dict) else None,
+        read_table,
+        zh,
+    )
+    if table and _normalized(table) not in previous:
+        parts.append(table)
+
+    findings_answered = [f for f in review_findings or () if isinstance(f, Mapping)]
+    if findings_answered or ran_nothing:
+        # H-20: a review follow-up said what changed with a second complete
+        # "findings / metrics / limitations / completed / artifacts" layout,
+        # and a plan or a formula answer -- nothing run, no file -- got a
+        # completion summary appended under it. The former ends with a
+        # correction note; the latter is its own reply, plus summary and
+        # table when the reply had no text of its own.
+        kept = [] if answered_in_reply else parts[: 1 if summary in parts else 0]
+        if findings_answered:
+            lines = _artifact_lines(
+                artifacts,
+                trusted_delivery=trusted_delivery,
+                role_marks=role_marks,
+                zh=zh,
+            )
+            kept.append(_correction_note(output, findings_answered, lines, zh))
+        elif table and table in parts:
+            kept.append(table)
+        if kept:
+            return "\n\n".join(kept)
+        if previous or not require_fallback:
+            return ""
+        return "任务已完成。" if zh else "The task is complete."
+
+    # G-104: an answer the model organised itself (paragraphs, headings, a
+    # table) is the answer; the structured fields only add what it left out.
+    organised = has_markdown_structure(summary) or bool(table)
+    summary_said = _content_tokens(summary) if organised else set()
+    structured = bool(table)
     for heading_en, heading_zh, keys in (
         ("Key findings:", "关键发现：", _FINDING_KEYS),
         ("Metrics:", "指标：", _METRIC_KEYS),
         ("Limitations:", "限制与局限：", _LIMITATION_KEYS),
     ):
         value = _first_value(output, keys)
-        body = _structured_body(value)
+        if organised and isinstance(value, (list, tuple)):
+            value = [
+                item
+                for item in value
+                if not _already_said(_compact_value(item), summary_said)
+            ]
+        # G-104: metrics are a table (never folded, owner rule).
+        as_table = keys is _METRIC_KEYS and isinstance(value, dict)
+        body = _metrics_table(value, zh) if as_table else _structured_body(value)
         structured = structured or bool(body)
         if body and _normalized(body) not in previous:
-            parts.append((heading_zh if zh else heading_en) + "\n" + body)
+            heading = heading_zh if zh else heading_en
+            parts.append(heading + ("\n\n" if as_table else "\n") + body)
 
     if not parts:
         fallback = _fallback_output_text(output)
@@ -760,10 +864,28 @@ def completion_message(
     ]
     bullets_at = len(parts)  # the list goes here, once the artifacts are known
 
+    # H-22: the script that reruns the whole analysis gets a line of its own
+    # instead of sitting among the working files.
+    artifacts = [item for item in artifacts if isinstance(item, dict)]
+    script = declared_script(output)
+    script_name = posixpath.basename(script.replace("\\", "/")) if script else ""
+    is_pipeline = [
+        bool(script_name)
+        and posixpath.basename(str(item.get("filename") or "").replace("\\", "/"))
+        == script_name
+        for item in artifacts
+    ]
+    pipeline_lines = _artifact_lines(
+        [item for item, hit in zip(artifacts, is_pipeline) if hit],
+        trusted_delivery=trusted_delivery,
+        role_marks=role_marks,
+        zh=zh,
+    )[:1]
+    artifacts = [item for item, hit in zip(artifacts, is_pipeline) if not hit]
     artifact_lines = _artifact_lines(
         artifacts, trusted_delivery=trusted_delivery, role_marks=role_marks, zh=zh
     )
-    if answered_in_reply and not structured and not artifact_lines:
+    if answered_in_reply and not structured and not artifact_lines + pipeline_lines:
         # CHAT-1: "你好，你是谁？" was answered in 819 characters and then
         # followed by a second message, "向用户介绍了 openai4s ...": the
         # summary paraphrased the reply in the third person, so no substring
@@ -774,6 +896,9 @@ def completion_message(
     # deliverables. They stay linked, on one line after the deliverables.
     deliverables = [item for item in artifact_lines if item[0] != "process"]
     process = [line for kind, line in artifact_lines if kind == "process"]
+    # G-106: twelve files, ten of them CSVs, were listed flat. The primary
+    # deliverables stay in the list; the rest fold under "Other files (n)".
+    deliverables, others = _primary_split(deliverables, artifacts)
     if deliverables:
         heading = "产物：" if zh else "Artifacts:"
         # ART-1: the list was flat and newest-first, so the report sat among
@@ -794,6 +919,20 @@ def completion_message(
         else:
             body = "\n".join(f"- {link}" for _kind, link in deliverables)
         parts.append(heading + "\n" + body)
+    for _kind, line in pipeline_lines:
+        parts.append(
+            (
+                "流程脚本（可整套重跑）："
+                if zh
+                else "Pipeline script (reruns the whole analysis): "
+            )
+            + line
+        )
+    if others:
+        heading = (
+            f"其他文件（{len(others)} 个）：" if zh else f"Other files ({len(others)}):"
+        )
+        parts.append(heading + "\n" + "\n".join(f"- {link}" for _k, link in others))
     if process:
         heading = (
             f"过程文件（脚本、日志、输入副本，{len(process)} 个）："
@@ -801,6 +940,14 @@ def completion_message(
             else f"Working files (scripts, logs, input copies; {len(process)}):"
         )
         parts.append(heading + " " + ("、" if zh else ", ").join(process))
+    if others or process:
+        # H-27: 33 files were written and no number on the screen was 33.
+        # The rows above add up to this total.
+        parts.append(
+            _files_total(
+                len(deliverables) + len(pipeline_lines), len(others), len(process), zh
+            )
+        )
 
     # CHAT-5: a direct answer -- one paragraph, nothing structured, no files --
     # is not followed by a "Completed work" list that only restates it. The
@@ -808,9 +955,9 @@ def completion_message(
     direct = (
         bool(summary)
         and not structured
-        and not artifact_lines
+        and not artifact_lines + pipeline_lines
         and sum(len(item) for item in fresh_bullets) <= len(summary)
-    )
+    ) or organised
     if fresh_bullets and not direct:
         heading = "完成内容：" if zh else "Completed work:"
         parts.insert(
@@ -858,9 +1005,10 @@ def unfinished_turns_since(messages: Iterable[dict]) -> int | None:
 
     ``messages`` are a session's stored rows from before the current turn's
     user message. A turn is a user row and the assistant rows after it; it did
-    not finish when one of them carries ``failure`` or ``cancelled`` metadata,
-    or when nothing answered it at all. The answer is the ``created_at`` of the
-    first user row of the trailing unfinished turns.
+    not finish when one of them carries ``failure``, ``cancelled`` or
+    ``interrupted`` metadata (R2-21: the closing line of a turn the daemon's
+    restart ended), or when nothing answered it at all. The answer is the
+    ``created_at`` of the first user row of the trailing unfinished turns.
 
     M-59: a task cut into three turns by two failures ended with a summary
     whose artifact list held only the third turn's files; the survival curve
@@ -886,7 +1034,9 @@ def unfinished_turns_since(messages: Iterable[dict]) -> int | None:
             except ValueError:
                 metadata = None
         if isinstance(metadata, dict) and (
-            metadata.get("failure") or metadata.get("cancelled")
+            metadata.get("failure")
+            or metadata.get("cancelled")
+            or metadata.get("interrupted")
         ):
             turns[-1][2] = True
     since: int | None = None
@@ -937,6 +1087,436 @@ def _first_value(output: Any, keys: tuple[str, ...]) -> Any:
         if value not in (None, "", [], {}):
             return value
     return None
+
+
+_MARKDOWN_BLOCK = re.compile(r"^\s*(?:#{1,6}\s|\|.*\||[-*+]\s|\d+[.)]\s|>\s)", re.M)
+
+
+def has_markdown_structure(text: str) -> bool:
+    """Whether ``text`` is organised Markdown: headings, lists, a table, a
+    quote or more than one paragraph -- not one block of prose."""
+
+    value = str(text or "").strip()
+    return bool(value) and ("\n\n" in value or bool(_MARKDOWN_BLOCK.search(value)))
+
+
+#: H-18: rows of a main table shown by default, and at most.
+_MAIN_TABLE_ROWS = 20
+_MAIN_TABLE_MAX_ROWS = 50
+_MAIN_TABLE_MAX_COLUMNS = 12
+_MAIN_TABLE_CELL_CHARS = 300
+#: How much of a table file is read to project its first rows.
+_TABLE_READ_BYTES = 1 << 20
+_TABLE_DELIMITERS = {".csv": ",", ".tsv": "\t", ".tab": "\t"}
+
+
+def _table_cell(value: Any) -> str:
+    text = value if isinstance(value, str) else _compact_value(value)
+    text = " ".join(str(text).split()).replace("|", "/")
+    return text[:_MAIN_TABLE_CELL_CHARS] or " "
+
+
+def _main_table(value: Any, read_table: TableReader | None, zh: bool) -> str:
+    """H-18: ``main_table`` as a Markdown table, or "" when there is none.
+
+    Inline ``columns`` + ``rows`` are shown as given (at most 50 rows); a
+    ``path`` alone is read through ``read_table`` and its first ``max_rows``
+    rows (default 20) are shown, with a line saying how many there are and
+    where the rest is.
+    """
+    if not isinstance(value, Mapping):
+        return ""
+    limit = value.get("max_rows")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        limit = _MAIN_TABLE_ROWS
+    limit = min(limit, _MAIN_TABLE_MAX_ROWS)
+    path = value.get("path")
+    path = path.strip() if isinstance(path, str) and path.strip() else ""
+    name = "`" + path.replace("`", "'")[:200] + "`" if path else ""
+    columns = value.get("columns")
+    header = (
+        [_table_cell(item) for item in columns]
+        if isinstance(columns, list) and columns
+        else []
+    )
+    rows = [row for row in value.get("rows") or [] if isinstance(row, list)]
+    total: int | None = None
+    cut = False
+    if rows:
+        limit = _MAIN_TABLE_MAX_ROWS
+        total = len(rows)
+    elif path and read_table is not None:
+        try:
+            read = read_table(path)
+        except Exception:  # noqa: BLE001 - an unreadable file shows its name
+            read = None
+        if read and read[0]:
+            table_rows, cut = read
+            header = header or [_table_cell(item) for item in table_rows[0]]
+            rows = table_rows[1:]
+            total = len(rows)
+    if not header and rows:
+        header, rows = [_table_cell(item) for item in rows[0]], rows[1:]
+        total = len(rows)
+    if not header or not rows:
+        if not path:
+            return ""
+        return f"表格见 {name}。" if zh else f"The table is in {name}."
+    header = header[:_MAIN_TABLE_MAX_COLUMNS]
+    width = len(header)
+    lines: list[str] = []
+    title = value.get("title")
+    if isinstance(title, str) and title.strip():
+        lines.append("**" + " ".join(title.split()).replace("*", "")[:200] + "**\n")
+    lines.append("| " + " | ".join(header) + " |")
+    lines.append("|" + " --- |" * width)
+    shown = rows[:limit]
+    for row in shown:
+        cells = [_table_cell(item) for item in row[:width]]
+        cells += ["—"] * (width - len(cells))
+        lines.append("| " + " | ".join(cells) + " |")
+    note = ""
+    if cut and name:
+        note = (
+            f"（这里显示前 {len(shown)} 行，完整表格见 {name}。）"
+            if zh
+            else f"(The first {len(shown)} rows; the full table is in {name}.)"
+        )
+    elif total is not None and len(shown) < total:
+        where = (
+            (f"，完整表格见 {name}" if zh else f"; the full table is in {name}")
+            if name
+            else ""
+        )
+        note = (
+            f"（共 {total} 行，这里显示前 {len(shown)} 行{where}。）"
+            if zh
+            else f"({total} rows; the first {len(shown)} are shown{where}.)"
+        )
+    elif name and value.get("rows"):
+        note = f"（完整表格见 {name}。）" if zh else f"(The full table is in {name}.)"
+    text = "\n".join(lines)
+    return text + ("\n\n" + note if note else "")
+
+
+#: H-20: how a review follow-up reports each finding, by ``review_outcomes``.
+_OUTCOME_LABELS = {
+    "fixed": ("fixed", "已修正"),
+    "not_reproduced": ("did not reproduce", "未能复现"),
+    "unresolved": ("unresolved", "未解决"),
+}
+
+
+def _correction_note(
+    output: Any,
+    findings: list[Mapping[str, Any]],
+    artifact_lines: list[tuple[str, str]],
+    zh: bool,
+) -> str:
+    """H-20: finding -> what was done -> files changed, nothing else."""
+
+    reported: dict[int, Mapping[str, Any]] = {}
+    raw = output.get("review_outcomes") if isinstance(output, Mapping) else None
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, Mapping) and isinstance(item.get("finding"), int):
+            reported.setdefault(item["finding"], item)
+    lines = ["对上一个回答的更正：" if zh else "Corrections to the previous answer:"]
+    for finding in findings:
+        number = finding.get("id")
+        title = " ".join(str(finding.get("title") or "").split())[:200]
+        given = reported.get(number) if isinstance(number, int) else None
+        outcome = str((given or {}).get("outcome") or "").strip().lower()
+        label = _OUTCOME_LABELS.get(outcome)
+        what = (
+            (label[1] if zh else label[0])
+            if label
+            else ("没有报告处理结果" if zh else "no outcome reported")
+        )
+        note = " ".join(str((given or {}).get("note") or "").split())[:500]
+        if zh:
+            head = f"- 发现 {number}" + (f"（{title}）" if title else "")
+            lines.append(f"{head}：{what}" + (f"——{note}" if note else ""))
+        else:
+            head = f"- Finding {number}" + (f" ({title})" if title else "")
+            lines.append(f"{head}: {what}" + (f" — {note}" if note else ""))
+    files = [line for _kind, line in artifact_lines]
+    if files:
+        lines.append("")
+        lines.append("改动的文件：" if zh else "Files changed:")
+        lines.extend(f"- {line}" for line in files)
+    else:
+        lines.append("")
+        lines.append("没有改动文件。" if zh else "No file was changed.")
+    return "\n".join(lines)
+
+
+def turn_ran_nothing(evidence: Any, produced_artifacts: Iterable[Any]) -> bool:
+    """H-20: the turn executed no code cell and wrote no file.
+
+    ``evidence`` is the run's execution ledger
+    (`openai4s.agent.finalize.execution_evidence`); without one nothing is
+    assumed. Native tool calls (a search, a read) are not code.
+    """
+
+    if not isinstance(evidence, Mapping):
+        return False
+    cells = evidence.get("cells")
+    return not (isinstance(cells, int) and cells > 0) and not any(
+        True for _ in produced_artifacts
+    )
+
+
+def workspace_table_reader(workspace: str | Path | None) -> TableReader:
+    """Read a CSV/TSV inside ``workspace`` for a ``main_table`` (H-18).
+
+    Only a regular file under the workspace, by a ``.csv``/``.tsv``/``.tab``
+    name, and only its first MiB; anything else reads as ``None``.
+    """
+
+    def read(path: str) -> tuple[list[list[str]], bool] | None:
+        if not workspace:
+            return None
+        try:
+            root = Path(workspace).expanduser().resolve()
+            candidate = Path(path).expanduser()
+            target = (
+                candidate if candidate.is_absolute() else root / candidate
+            ).resolve()
+            delimiter = _TABLE_DELIMITERS.get(target.suffix.lower())
+            if delimiter is None or not target.is_relative_to(root):
+                return None
+            # Non-blocking, then fstat: a FIFO named like a table must not hang
+            # the final answer, and only a regular file is read.
+            fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    return None
+                raw = handle.read(_TABLE_READ_BYTES + 1)
+        except (OSError, ValueError):
+            return None
+        cut = len(raw) > _TABLE_READ_BYTES
+        text = raw[:_TABLE_READ_BYTES].decode("utf-8-sig", errors="replace")
+        if cut:
+            text = text[: text.rfind("\n")] if "\n" in text else ""
+        try:
+            rows = [
+                row
+                for row in csv.reader(io.StringIO(text), delimiter=delimiter)
+                if any(cell.strip() for cell in row)
+            ]
+        except csv.Error:
+            return None
+        return (rows, cut) if rows else None
+
+    return read
+
+
+def _metrics_table(value: dict, zh: bool) -> str:
+    """G-104: metrics as a two-column Markdown table, values as submitted."""
+
+    def cell(text: str) -> str:
+        return " ".join(str(text).split()).replace("|", "/")
+
+    # H-19: counts of the work's own bookkeeping ("papers included: 11",
+    # "DOIs verified: 11", "year covered from: 2019") are not metrics; a
+    # table of nothing else is not shown at all.
+    items = [
+        (_readable_key(str(key))[:120], item)
+        for key, item in list(value.items())[:40]
+        if not _bookkeeping_metric(_readable_key(str(key)), item)
+    ][:20]
+    if not items:
+        return ""
+    # H-19: several quantities of one object (IL6 FC, IL6 CI low, IL6 CI
+    # high, IL6 p) are one row with a column per quantity.
+    pivot, items = _metric_pivot(items)
+    tables: list[str] = []
+    if pivot is not None:
+        columns, rows = pivot
+        first = "对象" if zh else "Item"
+        tables.append(
+            "\n".join(
+                [
+                    "| " + " | ".join(cell(c) for c in (first, *columns)) + " |",
+                    "|" + " --- |" * (len(columns) + 1),
+                    *(
+                        "| " + " | ".join(cell(item) for item in row) + " |"
+                        for row in rows
+                    ),
+                ]
+            )
+        )
+    rows_2 = [
+        f"| {cell(label)} | {cell(_compact_value(item))} |"
+        for label, item in _merged_ranges(items)
+    ]
+    if rows_2:
+        head = "| 指标 | 数值 |" if zh else "| Metric | Value |"
+        tables.append("\n".join([head, "| --- | --- |", *rows_2]))
+    return "\n\n".join(tables)[:4000]
+
+
+#: H-19: what the work itself counted -- papers, DOIs, files, sources, checks.
+_BOOKKEEPING_NOUN = re.compile(
+    r"(?i)\b(?:papers?|articles?|studies|publications?|references?|citations?"
+    r"|dois?|records?|files?|figures?|tables?|sources?|urls?|links?|queries"
+    r"|searches|checks?|verified|unverified|checked)\b"
+    r"|论文|文献|文章|篇|引用|参考|核实|核验|验证通过|文件|条目|检索|来源"
+)
+_YEAR_WORD = re.compile(r"(?i)\byears?\b|年份")
+
+
+def _bookkeeping_metric(label: str, value: Any) -> bool:
+    """A whole-number count of the work's own bookkeeping, or a year bound."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, float) and not value.is_integer():
+        return False
+    if _BOOKKEEPING_NOUN.search(label):
+        return True
+    return bool(_YEAR_WORD.search(label)) and 1800 <= value <= 2200
+
+
+#: The two ends of a range, as a metric label's last word (H-19).
+_RANGE_ENDS = (
+    ("low", "high"),
+    ("lower", "upper"),
+    ("lo", "hi"),
+    ("下限", "上限"),
+)
+
+
+def _range_pairs(labels: Iterable[str]) -> dict[str, tuple[str, str]]:
+    """``{"CI": ("CI low", "CI high")}`` for each label pair that is a range."""
+
+    present = list(dict.fromkeys(labels))
+    pairs: dict[str, tuple[str, str]] = {}
+    for low, high in _RANGE_ENDS:
+        for label in present:
+            words = label.split()
+            if not words or words[-1].casefold() != low:
+                continue
+            stem = " ".join(words[:-1])
+            partner = next(
+                (
+                    other
+                    for other in present
+                    if other.split()
+                    and other.split()[-1].casefold() == high
+                    and " ".join(other.split()[:-1]) == stem
+                ),
+                None,
+            )
+            if partner is not None and stem not in present:
+                pairs[stem or ("区间" if _CJK.search(low) else "range")] = (
+                    label,
+                    partner,
+                )
+    return pairs
+
+
+def _range_text(low: Any, high: Any) -> str:
+    def end(value: Any) -> str:
+        return "—" if value is None else _compact_value(value)
+
+    return f"[{end(low)}, {end(high)}]"
+
+
+def _merged_ranges(items: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
+    """``CI low`` and ``CI high`` as one ``CI`` row reading ``[low, high]``."""
+
+    values = dict(items)
+    pairs = _range_pairs(label for label, _ in items)
+    ends = {label: stem for stem, both in pairs.items() for label in both}
+    merged: list[tuple[str, Any]] = []
+    for label, item in items:
+        stem = ends.get(label)
+        if stem is None:
+            merged.append((label, item))
+        elif label == pairs[stem][0]:
+            low, high = pairs[stem]
+            merged.append((stem, _range_text(values[low], values[high])))
+    return merged
+
+
+def _metric_pivot(
+    items: list[tuple[str, Any]],
+) -> tuple[tuple[list[str], list[list[Any]]] | None, list[tuple[str, Any]]]:
+    """``((columns, rows), rest)`` when objects share quantities, else ``(None, items)``.
+
+    A label's first word is the object, the rest the quantity (``IL6 CI
+    low``). Quantities two or more objects share become columns; an object
+    with two or more of them becomes a row. It takes two such objects, so one
+    object's few metrics stay a two-column table. A value that is itself a
+    mapping (``{"IL6": {"FC": 2.1, "p": 0.003}}``) is a row as it stands.
+    """
+
+    nested = [
+        (label, item)
+        for label, item in items
+        if isinstance(item, Mapping)
+        and item
+        and all(not isinstance(v, (Mapping, list)) for v in item.values())
+    ]
+    by_object: dict[str, dict[str, Any]] = {}
+    origin: dict[str, list[str]] = {}
+    for label, item in nested:
+        by_object[label] = {_readable_key(str(k))[:120]: v for k, v in item.items()}
+        origin[label] = [label]
+    if not nested:
+        candidates: dict[str, dict[str, Any]] = {}
+        sources: dict[str, list[str]] = {}
+        for label, item in items:
+            words = label.split()
+            if len(words) < 2 or isinstance(item, (Mapping, list)):
+                continue
+            candidates.setdefault(words[0], {})[" ".join(words[1:])] = item
+            sources.setdefault(words[0], []).append(label)
+        counts: dict[str, int] = {}
+        for quantities in candidates.values():
+            for quantity in quantities:
+                counts[quantity] = counts.get(quantity, 0) + 1
+        for subject, quantities in candidates.items():
+            shared = {q: v for q, v in quantities.items() if counts[q] >= 2}
+            if len(shared) >= 2:
+                by_object[subject] = shared
+                origin[subject] = [
+                    label
+                    for label in sources[subject]
+                    if " ".join(label.split()[1:]) in shared
+                ]
+        if len(by_object) < 2:
+            return None, items
+    columns = list(
+        dict.fromkeys(q for quantities in by_object.values() for q in quantities)
+    )
+    pairs = _range_pairs(columns)
+    ends = {label: stem for stem, both in pairs.items() for label in both}
+    shown: list[str] = []
+    for column in columns:
+        stem = ends.get(column)
+        if stem is None:
+            shown.append(column)
+        elif column == pairs[stem][0]:
+            shown.append(stem)
+    rows: list[list[Any]] = []
+    for subject, quantities in by_object.items():
+        row: list[Any] = [subject]
+        for column in shown:
+            if column in pairs:
+                low, high = pairs[column]
+                if low in quantities or high in quantities:
+                    row.append(_range_text(quantities.get(low), quantities.get(high)))
+                else:
+                    row.append("—")
+            elif column in quantities:
+                row.append(_compact_value(quantities[column]))
+            else:
+                row.append("—")
+        rows.append(row)
+    used = {label for labels in origin.values() for label in labels}
+    return (shown, rows), [(label, item) for label, item in items if label not in used]
 
 
 def _structured_body(value: Any) -> str:
@@ -1132,17 +1712,87 @@ _DELIVERABLE_GROUPS = (
     ("report", "Reports", "报告"),
     ("image", "Figures", "图"),
     ("table", "Tables and data", "表与数据"),
+    # H-28: a script or notebook the answer cites or the user asked for.
+    ("code", "Code", "代码"),
     ("other", "Other", "其他"),
 )
 
 
-def _deliverable_group(name: str) -> str:
-    """The Files panel's own category for this filename (``ARTIFACT_KINDS``)."""
-    suffix = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    for kind, extensions, _content_types in ARTIFACT_KINDS:
-        if suffix in extensions:
-            return kind if kind in {"report", "image", "table"} else "other"
-    return "other"
+def _files_total(listed: int, other: int, working: int, zh: bool) -> str:
+    """H-27: the answer's file count, split into the rows it shows."""
+
+    total = listed + other + working
+    if zh:
+        pieces = [
+            f"{label} {count} 个"
+            for label, count in (
+                ("结果", listed),
+                ("其他文件", other),
+                ("过程文件", working),
+            )
+            if count
+        ]
+        return f"共 {total} 个文件：" + "、".join(pieces) + "。"
+    pieces = [
+        f"{count} {label}"
+        for label, count in (
+            ("listed above", listed),
+            ("other", other),
+            ("working", working),
+        )
+        if count
+    ]
+    return f"{total} files in all: " + ", ".join(pieces) + "."
+
+
+#: G-106: with at most this many deliverables nothing is folded away.
+_FOLD_ABOVE = 5
+
+
+def _primary_split(
+    deliverables: list[tuple[str, str]], artifacts: Iterable[dict]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """``(primary, other)``: the files the answer leads with, and the rest.
+
+    Primary is what the model marked (``deliverables[].primary``, carried on
+    the rows as ``primary``), else the reports and figures. Nothing is folded
+    when that leaves no primary, no other, or at most :data:`_FOLD_ABOVE`
+    files in all.
+    """
+
+    if len(deliverables) <= _FOLD_ABOVE:
+        return deliverables, []
+    marks: dict[str, bool] = {}
+    for artifact in artifacts:
+        if isinstance(artifact, dict) and isinstance(artifact.get("primary"), bool):
+            label = str(artifact.get("filename") or "artifact")
+            marks[label.replace("[", "\\[").replace("]", "\\]")] = artifact["primary"]
+
+    def named(line: str) -> str:
+        return (
+            line[1 : line.index("]")] if line.startswith("[") and "]" in line else line
+        )
+
+    if any(marks.values()):
+        primary = [item for item in deliverables if marks.get(named(item[1])) is True]
+    else:
+        primary = [item for item in deliverables if item[0] in {"report", "image"}]
+    other = [item for item in deliverables if item not in primary]
+    if not primary or not other:
+        return deliverables, []
+    return primary, other
+
+
+def _deliverable_group(name: str, kind: Any = None) -> str:
+    """The Files panel's own category for this filename (``ARTIFACT_KINDS``).
+
+    H-28: ``kind`` is the category decided from the file's content
+    (`storage.artifacts.file_kind`: a one-page plot PDF is a figure, an empty
+    file is not a report) and wins over the name.
+    """
+    if kind not in ARTIFACT_KIND_NAMES:
+        kind = kind_by_name(name)
+    return kind if kind in {"report", "image", "table", "code"} else "other"
 
 
 def without_removed_files(
@@ -1289,7 +1939,15 @@ def _artifact_lines(
         if key in seen:
             continue
         seen.add(key)
-        kind = role if role == "process" else _deliverable_group(name)
+        note = artifact.get("description")
+        if isinstance(note, str) and note.strip() and role != "process":
+            # G-105: what the file holds, in the model's own words.
+            line += " — " + " ".join(note.split())[:200]
+        kind = (
+            role
+            if role == "process"
+            else _deliverable_group(name, artifact.get("kind"))
+        )
         lines.append((kind, line))
     return lines
 
@@ -1381,4 +2039,6 @@ __all__ = [
     "narration_paths",
     "outcome_narration",
     "response_language",
+    "turn_ran_nothing",
+    "workspace_table_reader",
 ]

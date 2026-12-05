@@ -1,0 +1,34 @@
+/* G-113: a file tab being dragged, and where it would land. */
+.dock-tab.dragging {
+  opacity: 0.5;
+}
+
+.dock-tab.drop-before {
+  box-shadow: inset 2px 0 0 var(--accent-fill, #cc785c);
+}
+
+.dock-tab.drop-after {
+  box-shadow: inset -2px 0 0 var(--accent-fill, #cc785c);
+}
+
+/* H-95: a tab pinned to one version (or holding an earlier one) says so with
+   a small icon after the file name; the words are its tooltip. */
+.dock-tab .t-ver {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-400, #6c6a64);
+}
+
+/* R1-UIB-15: the folder that tells apart two open files of the same name,
+   smaller and quieter than the name, cut off before the name is. */
+.dock-tab .t-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 12em;
+  margin-inline-start: 2px;
+  overflow: hidden;
+  color: var(--text-400, #6c6a64);
+  font-size: 0.85em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

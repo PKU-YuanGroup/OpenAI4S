@@ -43,6 +43,7 @@ from openai4s.server.urls import artifact_version_url
 from openai4s.storage.annotations import settle_restored_annotation
 from openai4s.storage.delivery import json_sha256 as delivery_json_sha256
 from openai4s.storage.memories import MemoryLimitError
+from openai4s.storage.permissions import NetworkRuleRefused
 from openai4s.storage.plans import PLAN_STATUSES
 from openai4s.storage.snapshots import WorkspaceCAS
 
@@ -231,6 +232,21 @@ def _imported_step_status(raw: Any) -> str:
     if value == "warning":
         return "warning"
     return "stopped"
+
+
+def _imported_memory_change(output: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A ``memory`` card's output with no undo for the change it records.
+
+    The memory id the change names is the exporting installation's. Imported
+    back into that installation, the conversation's Undo would change the
+    memory from a view-only copy; anywhere else the id names nothing. The
+    card still says what changed.
+    """
+
+    change = output.get("memory") if output else None
+    if not isinstance(change, Mapping) or change.get("undo") is None:
+        return output
+    return {**output, "memory": {**change, "undo": None}}
 
 
 def package_annotation(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -577,6 +593,27 @@ def _reinstall_command(snapshots: list[Any]) -> str:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _read_regular(path: Path, limit: int) -> bytes | None:
+    """At most ``limit + 1`` bytes of ``path`` if it is a regular file.
+
+    R1-ART-11: a version without a snapshot is read at its workspace path,
+    where a Cell can leave a FIFO (``read_bytes`` waited forever for a
+    writer) or a link to a device that never ends.
+    """
+
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read(limit + 1)
+    except OSError:
+        return None
 
 
 def _fsync_directory(path: Path) -> None:
@@ -1008,7 +1045,19 @@ class SessionPackageService:
         root_frame_id: str,
         *,
         runtime_facts: Mapping[str, Any] | None = None,
+        include_all_memories: bool = False,
     ) -> dict[str, Any]:
+        """One deterministic, versioned package of ``root_frame_id``.
+
+        Item 2: the text of a memory from outside the session's project (the
+        global tier, another project, one since deleted) is left out, as a
+        share leaves it out (``withhold_outside_memories``): the ledger's
+        memory tool calls, the applied memories of a user message, the
+        checkpoints' memory snapshots, and the ``memory`` steps and host-call
+        previews of the runtime evidence keep their records and ids without
+        it. ``include_all_memories`` keeps it.
+        ``memory.json`` lists the project's own memories either way.
+        """
         frame = self.store.get_frame(root_frame_id)
         if frame is None:
             raise KeyError(f"unknown session {root_frame_id!r}")
@@ -1044,7 +1093,8 @@ class SessionPackageService:
         if active_branch not in branch_ids:
             raise SessionPackageError("active session branch metadata is incomplete")
 
-        messages = self._export_messages(root_frame_id)
+        withhold = self._memory_withholding(project_id, include_all_memories)
+        messages = withhold(self._export_messages(root_frame_id))
         cell_frames: dict[str, str] = {}
         cells = self._export_cells(root_frame_id, cell_frames=cell_frames)
         groups: list[dict[str, Any]] = []
@@ -1058,7 +1108,7 @@ class SessionPackageService:
                 group_id = str(group.get("group_id") or "")
                 if group_id and group_id not in seen_groups:
                     seen_groups.add(group_id)
-                    groups.append(self._safe_group(group))
+                    groups.append(withhold(self._safe_group(group)))
             for attempt in self.store.list_execution_attempts(
                 root_frame_id=root_frame_id, branch_id=branch_id
             ):
@@ -1096,6 +1146,16 @@ class SessionPackageService:
                 is not None
             ],
         )
+        # A checkpoint's memory snapshot holds the project's memories as they
+        # were then, one since moved to another project or deleted included.
+        # A state the projection changes gets its digest again: the import
+        # checks the state it reads against ``state_sha256``.
+        for record in checkpoint_states:
+            state = record.get("state")
+            projected = withhold(state)
+            if projected != state:
+                record["state"] = projected
+                record["state_sha256"] = _sha256(_canonical_json(projected))
         operations = self._bounded_records(
             "operations",
             self.store.list_snapshot_operations(
@@ -1389,6 +1449,7 @@ class SessionPackageService:
                 runtime_facts=runtime_facts,
                 cell_frames=cell_frames,
                 branches=(root_frame_id, active_branch),
+                withhold=withhold,
             )
         )
         files = self._redact_local_paths(
@@ -1438,6 +1499,24 @@ class SessionPackageService:
             "immutable": True,
             "local_paths_left": local_paths_left,
         }
+
+    def _memory_withholding(
+        self, project_id: str, include_all: bool
+    ) -> Callable[[Any], Any]:
+        """The export's memory projection (item 2): unchanged when every
+        memory was asked for, else the share's, over the memories the
+        session's project holds in any state."""
+
+        if include_all:
+            return lambda value: value
+        # Imported here: share_projection builds on this module.
+        from openai4s.server.share_projection import withhold_outside_memories
+
+        own = frozenset(
+            str(row.get("memory_id"))
+            for row in self.store.memories.candidates([project_id])
+        )
+        return lambda value: withhold_outside_memories(value, own)
 
     def _note_local_paths_left(self, files: dict[str, bytes]) -> int:
         """Count this machine's paths redaction left as written, and say so.
@@ -1701,6 +1780,7 @@ class SessionPackageService:
         runtime_facts: Mapping[str, Any] | None,
         cell_frames: Mapping[str, str],
         branches: tuple[str, ...] = (),
+        withhold: Callable[[Any], Any] = lambda value: value,
     ) -> dict[str, bytes]:
         """``runtime/*.json``, ``runtime/diagnosis.json`` and ``DIAGNOSTICS.md``.
 
@@ -1708,9 +1788,12 @@ class SessionPackageService:
         rest, secret-scanned by any importer, and ignored by one that predates
         it. A member that would still carry secret material after redaction is
         dropped and the drop is recorded, instead of failing the export.
+        ``withhold`` is the export's memory projection (item 2), applied to
+        each collected document before it is scrubbed.
         """
 
         scrub = self._runtime_scrubber(_recorded_working_directories(files))
+
         workspaces: set[str] = set()
         for branch_id in dict.fromkeys(branches):
             try:
@@ -1722,7 +1805,7 @@ class SessionPackageService:
             self.store,
             root_frame_id,
             facts=runtime_facts,
-            scrub=scrub,
+            scrub=lambda document: scrub(withhold(document)),
             safe_group=self._safe_group,
             cell_frames=cell_frames,
             workspaces=sorted(workspaces),
@@ -2115,10 +2198,7 @@ class SessionPackageService:
                 record["filename"] = filename
                 data: bytes | None = None
                 if candidate:
-                    try:
-                        data = Path(str(candidate)).read_bytes()
-                    except OSError:
-                        data = None
+                    data = _read_regular(Path(str(candidate)), MAX_ENTRY_BYTES)
                 if (
                     data is None
                     or len(data) > MAX_ENTRY_BYTES
@@ -2485,6 +2565,9 @@ class SessionPackageService:
                 task_summary=source_summary or "Imported scientific Session",
                 runtime_env=session.get("frame", {}).get("runtime_env"),
                 status="done",
+                # H-89: an import is not a turn that ended here; stamping it
+                # would list every imported session as finished and unread.
+                ended_at=None,
             )
             import_root = self.data_dir / "session-imports" / new_root
             _mkdir_durable(import_root, exist_ok=False)
@@ -4061,6 +4144,9 @@ class SessionPackageService:
                     if isinstance(path, str) and not _is_secret_path(path)
                 ],
                 generation_id=generation_id,
+                # H-64: the recorded count, kept like the usage above; the
+                # store keeps only a positive integer.
+                egress_blocked=item.get("egress_blocked"),
             )
         return mapping, revision_map
 
@@ -4678,15 +4764,29 @@ class SessionPackageService:
             ("project", new_project, permissions.get("project") or []),
             ("conversation", new_root, permissions.get("conversation") or []),
         ):
-            for item in rows:
+            # R9-IMP-1: a deny is written last. Two rows of a package can be
+            # one rule here (`*.example.org` and `*.example.org:443`), and
+            # the row written later gave it its decision: an allow, which
+            # is imported as an ask, made the deny before it an ask.
+            for item in sorted(
+                rows,
+                key=lambda item: (
+                    _import_permission_decision(item.get("decision")) == "deny"
+                ),
+            ):
                 decision = _import_permission_decision(item.get("decision"))
-                self.store.set_permission_rule(
-                    scope=scope,
-                    scope_id=scope_id,
-                    tool=str(item.get("tool") or "*"),
-                    pattern=str(item.get("pattern") or "*"),
-                    decision=decision,
-                )
+                try:
+                    self.store.set_permission_rule(
+                        scope=scope,
+                        scope_id=scope_id,
+                        tool=str(item.get("tool") or "*"),
+                        pattern=str(item.get("pattern") or "*"),
+                        decision=decision,
+                    )
+                except NetworkRuleRefused:
+                    # Item 14: a network rule that matches no request is not
+                    # saved. Imported as a deny or an ask, it decided nothing.
+                    continue
         for item in capabilities.get("states") or []:
             source_scope = str(item.get("scope") or "")
             if source_scope not in {"project", "session"}:
@@ -4721,8 +4821,11 @@ class SessionPackageService:
 
         Only the source root's cards are kept: delegated children's cards were
         already relayed into the root's own rows at the time, and the root is
-        the only frame an imported session has.
+        the only frame an imported session has. A memory change's card keeps
+        no undo (``_imported_memory_change``).
         """
+
+        from openai4s.host.memory import STEP_KIND as MEMORY_STEP_KIND
 
         name = package_runtime.ACTIVITY_FILE
         if name not in files:
@@ -4760,6 +4863,8 @@ class SessionPackageService:
             kind = str(item.get("kind") or "")
             if not _STEP_KIND.fullmatch(kind):
                 kind = "imported"
+            if kind == MEMORY_STEP_KIND:
+                payloads["output"] = _imported_memory_change(payloads["output"])
             stamps: list[int | None] = []
             for key in ("created_at", "updated_at"):
                 value = item.get(key)
@@ -4855,12 +4960,28 @@ class SessionPackageService:
                 self.store.update_plan(
                     plan["plan_id"], step_status=dict(item["step_status"])
                 )
+        # R1-MEM-29: a memory forgotten on this installation is not brought
+        # back in effect by importing a package exported before the forget.
+        from openai4s.server.memory_capture import closest
+        from openai4s.storage.memories import FORGOTTEN, GLOBAL_SCOPE
+
+        scopes = [str(p.get("project_id")) for p in self.store.list_projects()]
+        forgotten = [
+            row
+            for row in self.store.memories.candidates(
+                list(dict.fromkeys([*scopes, "default", GLOBAL_SCOPE]))
+            )
+            if row.get("status") == FORGOTTEN
+        ]
         for item in memories.get("memories") or []:
+            content = str(item.get("content") or "")
+            if forgotten and closest(content, forgotten) is not None:
+                continue
             try:
                 self.store.add_memory(
                     project_id=new_project,
                     block=str(item.get("block") or "general"),
-                    content=str(item.get("content") or ""),
+                    content=content,
                 )
             except MemoryLimitError:
                 # An imported package is someone else's data and may carry rows

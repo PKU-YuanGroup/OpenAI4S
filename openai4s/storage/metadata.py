@@ -54,7 +54,12 @@ _STORED_JUDGE_TEMPLATE = re.compile(
 
 
 def _bounded_audit_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)[:500]
+    text = json.dumps(value, ensure_ascii=False)
+    # R9-LOG-1: a lone surrogate (half an emoji from a model cut off
+    # mid-character) is a character to Python and to JSON and no text to
+    # SQLite, so the row's INSERT raised out of the dispatcher's `finally`.
+    # Written as the escape JSON has for it; every other character is kept.
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")[:500]
 
 
 def _registered_judge_template(template_id: str) -> bool:
@@ -525,7 +530,10 @@ class HostCallRepository:
             payload = project(args) if project is not None else args
             try:
                 preview = _bounded_audit_json(payload)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, RecursionError):
+                # R5-ROB-4: this runs in `HostDispatcher.__call__`'s
+                # `finally`; arguments the manager could decode can still be
+                # too deep to encode there, a few stack levels further down.
                 preview = "<unserializable>"
         result_preview, result_digest = self._result_audit(method, result)
         self._execute(
@@ -708,8 +716,13 @@ class HostCallRepository:
             )
             digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
         except Exception:  # noqa: BLE001 - audit must never break execution
-            encoded = repr(result)
-            digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+            try:
+                encoded = repr(result)
+                digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+            except Exception:  # noqa: BLE001 - R5-ROB-4: nor may its fallback
+                # `repr` recurses as `json.dumps` does. No digest rather than
+                # the digest of a placeholder every such result would share.
+                digest = None
         if isinstance(result, dict):
             shape = {
                 "type": "object",

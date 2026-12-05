@@ -2,7 +2,16 @@ import { useState } from "preact/hooks";
 import { t } from "../../i18n";
 import { api, apiErrorText } from "../../features/customize/api";
 import { refreshCustTab } from "../../features/customize/actions";
-import { settingsT, specialistBadge, specialistDescription, specialistName } from "../../features/customize/copy";
+import {
+  settingsT,
+  specialistBadge,
+  specialistDescription,
+  specialistDetailsT,
+  specialistHasDetails,
+  specialistSummary,
+  specialistTitle,
+} from "../../features/customize/copy";
+import "./specialists-tab.css";
 import { nestedEditor } from "../../features/customize/state";
 import {
   asList,
@@ -98,11 +107,14 @@ export function BuiltinRow({ ag }: { ag: Record<string, unknown> }) {
       body: JSON.stringify({ enabled: on }),
     }),
   );
+  // G-127: a name and one sentence a person reads; the role id the agent uses
+  // and the description of its tools sit in the row's details.
+  const title = specialistTitle(ag);
   return (
     <div class="cust-row">
       <div class="info">
         <div class="nm">
-          <span>{specialistName(ag)}</span> <Pill>{specialistBadge(asString(ag.mode, "agent"))}</Pill>
+          <span>{title}</span> <Pill>{specialistBadge(asString(ag.mode, "agent"))}</Pill>
           {ag.supportsPlanMode ? (
             <>
               {" "}
@@ -110,9 +122,18 @@ export function BuiltinRow({ ag }: { ag: Record<string, unknown> }) {
             </>
           ) : null}
         </div>
-        <div class="ds">{specialistDescription(ag)}</div>
+        <div class="ds">{specialistSummary(ag)}</div>
+        {specialistHasDetails(ag) ? (
+          <details class="spec-more">
+            <summary>{specialistDetailsT("spec.details")}</summary>
+            <div class="ds">
+              {specialistDetailsT("spec.agentName")} <code>{asString(ag.name)}</code>
+            </div>
+            <div class="ds">{specialistDescription(ag)}</div>
+          </details>
+        ) : null}
       </div>
-      <Toggle on={enabled.on} label={asString(ag.name)} onClick={enabled.toggle} />
+      <Toggle on={enabled.on} label={title} onClick={enabled.toggle} />
     </div>
   );
 }

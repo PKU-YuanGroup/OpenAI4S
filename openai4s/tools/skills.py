@@ -459,6 +459,10 @@ class LoadSkillTool(Tool):
         return "\n".join(notes) + "\n\n" + _render_result_body(result)
 
 
+#: R2-4: how many helper signatures a load's note lists.
+HELPERS_SHOWN = 40
+
+
 def load_notes(result: Any) -> list[str]:
     """Model-facing lines a Skill load result carries beside its recipe."""
 
@@ -485,12 +489,26 @@ def load_notes(result: Any) -> list[str]:
         # The loader's hint ends in a "# why" comment; the statement is what
         # the model runs.
         statement = import_hint.split(" # ", 1)[0].strip()
-        notes.append(
+        note = (
             "[helpers] This Skill's helper functions live in its kernel.py and "
             "are not in the kernel until you import them. In a ```python cell, "
             f"run: {statement} -- then use its functions. Do not read or exec "
             "kernel.py by hand."
         )
+        helpers = result.get("helpers")
+        if isinstance(helpers, list) and helpers:
+            # R2-4: the signatures as written, so a call is not a guess.
+            shown = [str(line) for line in helpers[:HELPERS_SHOWN]]
+            note += (
+                " Call them with the arguments written here (signature -- "
+                "what it does):\n" + "\n".join("  " + line for line in shown)
+            )
+            if len(helpers) > len(shown):
+                note += (
+                    f"\n  (+{len(helpers) - len(shown)} more: read_skill_file "
+                    "with path kernel.py shows them)"
+                )
+        notes.append(note)
     return notes
 
 

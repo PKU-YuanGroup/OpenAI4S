@@ -3,6 +3,7 @@ import {
   installOutcome,
   readRuntimes,
   rDefaultLabel,
+  rManagedBuild,
   rPackagesNote,
   runtimeSummary,
   type RuntimeRow,
@@ -32,14 +33,15 @@ describe("runtime rows", () => {
     expect(runtimeSummary("r", { ...r, environment: "" })).toBe(
       "R installed on this computer · local · R 4.4.1",
     );
-    expect(runtimeSummary("r", noR)).toContain("No R was found. Run `openai4s setup`");
+    // G-25: the fix is the Settings action, not a terminal command.
+    expect(runtimeSummary("r", noR)).toContain("No R was found. “Build managed R environment”");
   });
 
   it("says which key R packages load and where a missing one comes from", () => {
     const note = rPackagesNote(r);
     expect(note).toContain("ggplot2 is not available");
     expect(note).toContain("dplyr loads");
-    expect(note).toContain("`openai4s setup`");
+    expect(note).toContain("“Build managed R environment” below");
     const complete = { ...r, packages: r.packages!.map((p) => ({ ...p, available: true })) };
     expect(rPackagesNote(complete)).toBe("Key packages: ggplot2 loads · dplyr loads · jsonlite loads.");
     expect(rPackagesNote({ ...r, checked: false })).toBe("Could not check which R packages load.");
@@ -109,5 +111,21 @@ describe("installOutcome", () => {
     expect(installOutcome({ ok: true, installed: ["./local.whl"] }, context).lines[0]).toBe(
       "Installed into the built-in environment (base): ./local.whl (version not reported).",
     );
+  });
+});
+
+// G-25: Settings said "ggplot2 is not available · dplyr is not available" and
+// offered nothing to do about it.
+describe("Build managed R environment on the R row", () => {
+  it("is offered when R is missing or lacks a key package, and rebuilds a managed one", () => {
+    expect(rManagedBuild(noR)).toEqual({ build: true, repair: false });
+    expect(rManagedBuild(r)).toEqual({ build: true, repair: false });
+    expect(rManagedBuild({ ...r, kind: "managed" })).toEqual({ build: true, repair: true });
+  });
+
+  it("is not offered when every key package loads or nothing could be checked", () => {
+    const complete = { ...r, packages: r.packages!.map((p) => ({ ...p, available: true })) };
+    expect(rManagedBuild(complete)).toEqual({ build: false, repair: false });
+    expect(rManagedBuild({ ...r, checked: false })).toEqual({ build: false, repair: false });
   });
 });

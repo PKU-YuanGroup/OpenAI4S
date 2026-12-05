@@ -1821,6 +1821,31 @@ def drive_process_config(config) -> Iterator[None]:
             os.environ["OPENAI4S_DATA_DIR"] = previous_env
 
 
+@contextmanager
+def _daemon_builds_off() -> Iterator[None]:
+    """Keep a drive from starting a real environment build.
+
+    A probe asks every route for *an* answer, and ``POST
+    /environments/provision`` answered by starting a real package-manager
+    build: gigabytes downloaded into the machine's package cache on every
+    capture and every suite run, and a temp dir the capture could no longer
+    remove. The drive turns daemon-started builds off for its own duration,
+    whatever the caller's environment says, and restores it on the way out.
+    """
+    from openai4s.kernel.env_provision import DAEMON_BUILDS_ENV
+
+    previous = os.environ.get(DAEMON_BUILDS_ENV)
+    os.environ[DAEMON_BUILDS_ENV] = "off"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(DAEMON_BUILDS_ENV, None)
+        else:
+            os.environ[DAEMON_BUILDS_ENV] = previous
+
+
+@_daemon_builds_off()
 def drive_all_routes(
     recorder: "Recorder",
     make_handler,

@@ -1,0 +1,30 @@
+/* G-38: "N new since you were here" above the transcript (read-cursor.ts).
+   Wraps on a narrow screen; never wider than the transcript column. */
+.read-cursor {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(var(--col, 760px), calc(100% - 32px));
+  margin: 8px auto 0;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-100);
+  color: var(--text-200);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.read-cursor-text {
+  flex: 1 1 12em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.read-cursor .read-cursor-close {
+  width: 28px;
+  height: 28px;
+}

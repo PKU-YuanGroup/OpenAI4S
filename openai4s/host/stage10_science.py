@@ -44,6 +44,8 @@ STAGE10_DATABASES: tuple[ScienceDatabase, ...] = (
         ("literature", "biology"),
         "article",
         "PubMed query, PMID, author, journal, or MeSH term.",
+        # R2-7: the publication year, as the other literature sources take it.
+        ("year_from", "year_to"),
     ),
     ScienceDatabase(
         "clinicaltrials",
@@ -250,11 +252,17 @@ def search_clinvar(
     if not isinstance(result, dict) or not isinstance(raw_ids, list):
         raise ScienceConnectorError("ClinVar returned an unexpected search schema")
     ids = [str(item) for item in raw_ids[:limit] if item]
+    from openai4s.host.science_more import ncbi_term_notes
+
+    # R1-LIT-10: PubMed's rule (R1-LIT-5) -- name the terms NCBI searched
+    # without, and do not cache a noted answer.
+    cacheable = not ncbi_term_notes(service, result, bool(ids), "ClinVar")
     if not ids:
         normalized = ([], "", search_url)
-        _store_cached_search(
-            cache_key, normalized, _cache_observations(service, before)
-        )
+        if cacheable:
+            _store_cached_search(
+                cache_key, normalized, _cache_observations(service, before)
+            )
         return normalized
     summary_url = _ncbi({"op": "esummary.fcgi", "db": "clinvar", "id": ",".join(ids)})
     summary = _json(service, summary_url, timeout)
@@ -289,7 +297,10 @@ def search_clinvar(
             )
         )
     normalized = (records[:limit], "", search_url)
-    _store_cached_search(cache_key, normalized, _cache_observations(service, before))
+    if cacheable:
+        _store_cached_search(
+            cache_key, normalized, _cache_observations(service, before)
+        )
     return normalized
 
 
@@ -301,17 +312,23 @@ def search_pubmed(
     filters: Mapping[str, Any],
     timeout: float,
 ):
-    del filters
     start = int(cursor or 0)
-    search_url = _ncbi(
-        {
-            "op": "esearch.fcgi",
-            "db": "pubmed",
-            "term": query,
-            "retmax": limit,
-            "retstart": start,
-        }
-    )
+    params: dict[str, Any] = {
+        "op": "esearch.fcgi",
+        "db": "pubmed",
+        "term": query,
+        "retmax": limit,
+        "retstart": start,
+    }
+    if filters.get("year_from") or filters.get("year_to"):
+        # R2-7: by publication date, the parameters GEO's search sends. The
+        # range is part of the URL, so of the cache key too.
+        params.update(
+            datetype="pdat",
+            mindate=str(filters.get("year_from") or 1000),
+            maxdate=str(filters.get("year_to") or 3000),
+        )
+    search_url = _ncbi(params)
     cache_key = f"pubmed:{search_url}"
     cached = _cached_search(service, cache_key)
     if cached is not None:
@@ -330,11 +347,17 @@ def search_pubmed(
         raise ScienceConnectorError(
             "PubMed returned an unexpected search schema"
         ) from error
+    from openai4s.host.science_more import ncbi_term_notes
+
+    # R1-LIT-5: name the terms NCBI searched without. A noted answer is not
+    # cached, so a repeat of the search says it again.
+    cacheable = not ncbi_term_notes(service, result, bool(ids), "PubMed")
     if not ids:
         normalized = ([], "", search_url)
-        _store_cached_search(
-            cache_key, normalized, _cache_observations(service, before)
-        )
+        if cacheable:
+            _store_cached_search(
+                cache_key, normalized, _cache_observations(service, before)
+            )
         return normalized
     summary_url = _ncbi({"op": "esummary.fcgi", "db": "pubmed", "id": ",".join(ids)})
     summary = _json(service, summary_url, timeout)
@@ -347,6 +370,16 @@ def search_pubmed(
         if not isinstance(row, dict):
             continue
         title = _string(row.get("title") or pmid)
+        # R1-LIT-7: the DOI is an article id; older records carry it only
+        # there, with an empty elocationid.
+        doi = next(
+            (
+                _string(item.get("value"))
+                for item in row.get("articleids") or []
+                if isinstance(item, dict) and item.get("idtype") == "doi"
+            ),
+            "",
+        ) or _string((row.get("elocationid") or "").replace("doi: ", ""))
         records.append(
             _record(
                 pmid,
@@ -357,13 +390,16 @@ def search_pubmed(
                     "pmid": pmid,
                     "journal": _string(row.get("fulljournalname") or row.get("source")),
                     "pubdate": _string(row.get("pubdate")),
-                    "doi": _string((row.get("elocationid") or "").replace("doi: ", "")),
+                    "doi": doi,
                 },
             )
         )
     next_cursor = str(start + len(ids)) if start + len(ids) < count else ""
     normalized = (records[:limit], next_cursor, search_url)
-    _store_cached_search(cache_key, normalized, _cache_observations(service, before))
+    if cacheable:
+        _store_cached_search(
+            cache_key, normalized, _cache_observations(service, before)
+        )
     return normalized
 
 

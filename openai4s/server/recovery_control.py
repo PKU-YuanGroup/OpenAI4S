@@ -30,6 +30,12 @@ _STATUSES = frozenset(
     {"started", "completed", "skipped", "partial", "failed", "cancelled"}
 )
 
+#: The projection states of an attempt some process is still running; every
+#: recovery action is disabled while the session's newest attempt is in one.
+RUNNING_STATES = frozenset(
+    {"restoring", "bootstrapping", "hydrating", "replaying", "validating"}
+)
+
 
 class RecoveryActionError(RuntimeError):
     """A requested mutation is unavailable under the current durable state."""
@@ -184,6 +190,17 @@ class RecoveryControlService:
             if current is not None
             else _generation_state(generations.values())
         )
+        kernels = _generation_state(generations.values())
+        finished = state == "active" or (
+            current is not None and current["phase"] == "release"
+        )
+        if finished and kernels != "none":
+            # R1-RUN-13: after a finished recovery the session's state is its
+            # kernel's. The one recovery published may no longer run (it was
+            # stopped, released, or went with a restarted daemon): the next
+            # Cell starts a fresh one, and "active" disabled restore. With no
+            # generation recorded at all there is no evidence either way.
+            state = "active" if kernels == "active" else "ended"
         get_setting = getattr(self.store, "get_setting", None)
         barrier_raw = (
             get_setting(revert_recovery_setting_key(root_frame_id))
@@ -262,13 +279,7 @@ class RecoveryControlService:
             if not tree_exists:
                 restorable = False
                 unavailable = "checkpoint workspace tree is missing or corrupt"
-        busy = status["state"] in {
-            "restoring",
-            "bootstrapping",
-            "hydrating",
-            "replaying",
-            "validating",
-        }
+        busy = status["state"] in RUNNING_STATES
         recoverable_state = status["state"] in {
             "none",
             "ended",
@@ -484,6 +495,11 @@ class RecoveryControlService:
         }
 
 
+def journal_state(rows: list[dict]) -> str:
+    """The projection state of one attempt, read from its ordered events."""
+    return _journal_state(rows)
+
+
 def _journal_state(rows: list[dict]) -> str:
     latest = rows[-1]
     phase = str(latest.get("phase") or "")
@@ -496,6 +512,9 @@ def _journal_state(rows: list[dict]) -> str:
         if status == "failed":
             return "failed"
         return "restoring"
+    if phase == "release":
+        # R1-RUN-13: start-up ends the kernel a finished recovery published.
+        return "ended"
     if phase in {"publish", "session"} and status == "completed":
         return "active"
     if status == "partial":

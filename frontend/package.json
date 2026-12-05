@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@preact/signals": "^2.11.4",
+    "igv": "3.8.10",
     "katex": "^0.19.1",
     "preact": "^11.2.0"
   },

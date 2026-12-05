@@ -11,7 +11,15 @@
  */
 (function () {
   "use strict";
-  var SRC = "/static/favicon_anim_64.gif";
+  // G-10: the path this daemon is served under ("" at the root), named by the
+  // <meta name="openai4s-base"> the gateway writes into this page. The same
+  // rule as frontend/src/base-path.ts: plain path segments, else the root.
+  var BASE = (function () {
+    var meta = document.querySelector('meta[name="openai4s-base"]');
+    var value = meta ? String(meta.getAttribute("content") || "").trim().replace(/\/+$/, "") : "";
+    return /^(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$/.test(value) ? value : "";
+  })();
+  var SRC = BASE + "/static/favicon_anim_64.gif";
   var SIZE = 64;
   var MIN_FRAME_MS = 100;
 

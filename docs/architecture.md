@@ -238,10 +238,11 @@ because sequence matching retains both inputs and matching state.
 
 #### Stage 10 scientific connectors
 
-`OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS=1` adds ClinVar, PubMed, and
-ClinicalTrials.gov to the existing science envelope. Empty results, 429s, and
-schema drift are honest errors. A successful search records query, endpoint,
-retrieved_at, source checksum, and accessions on a versioned Artifact.
+ClinVar, PubMed, and ClinicalTrials.gov are in the science envelope by
+default (G-116); `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS=0` takes them out.
+Empty results, 429s, and schema drift are honest errors. With the variable set
+to `1`, a successful search also records query, endpoint, retrieved_at, source
+checksum, and accessions on a versioned Artifact; that recording stays opt-in.
 
 #### Stage 11 durable remote compute
 
@@ -711,8 +712,9 @@ cannot meet. An `analysis_run` completion is unchanged.
 Scientific database breadth does not expand the model's tool count. The
 registry exposes only `science_list_dbs` and `science_search`; a connector
 service normalizes Zenodo, UniProt, RCSB PDB, Ensembl, ChEMBL, PubChem, arXiv,
-OpenAlex, STRING and BindingDB records behind that pair, plus ClinVar, PubMed
-and ClinicalTrials.gov when the Stage 10 connector flag is on. The same operations are available as
+OpenAlex, STRING, BindingDB, Crossref, Europe PMC, bioRxiv, medRxiv and GEO
+records behind that pair, plus ClinVar, PubMed
+and ClinicalTrials.gov unless `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS=0`. The same operations are available as
 `host.science.*` for loop/join-heavy code cells. Fixed HTTPS endpoints still
 pass through the normal network switch, SSRF and redirect guards, egress
 allowlist, permission/audit envelope, and untrusted-output screening. See

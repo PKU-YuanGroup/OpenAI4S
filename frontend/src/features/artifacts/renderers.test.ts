@@ -1102,7 +1102,8 @@ describe("saved science-search rendering (A5)", () => {
     );
     // The records tab is the default: saved count and the record are visible,
     // the shared raw-source view is not built yet.
-    expect(walk4(container).some((node) => node.textContent === filesT("science.records.saved", "1"))).toBe(true);
+    // R1-UIB-7: one record reads in the singular.
+    expect(walk4(container).some((node) => node.textContent === filesT("science.records.saved.1", "1"))).toBe(true);
     expect(walk4(container).some((node) => node.className === "renderer-source")).toBe(false);
     const jsonTab = walk4(container).find((node) => node.textContent === filesT("science.tab.json"))!;
     jsonTab.onclick?.();

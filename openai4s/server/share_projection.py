@@ -20,16 +20,20 @@ neither serializer re-reads the live Store, workspace, or artifact repository.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from openai4s.agent.ledger import branch_action_groups
+from openai4s.host.memory import STEP_KIND as MEMORY_STEP_KIND
+from openai4s.server import message_origin
 from openai4s.server.auto_mode_portability import (
     AutoModePortabilityError,
     portable_auto_mode_projection,
 )
+from openai4s.server.review_followup import reader_label, reader_text
 
 # Reuse the on-disk package format primitives so a share bundle is byte-for-byte
 # compatible with the existing untrusted importer.  These are intentionally the
@@ -59,6 +63,134 @@ SHARE_VIEW_SCHEMA_VERSION = 1
 # stdout/stderr shown in the read-only viewer are bounded; the full text always
 # remains inside the downloadable bundle's notebook.json.
 _VIEW_STREAM_CAP = 256 * 1024
+
+#: What a share says in place of a memory's text from outside its project.
+WITHHELD_MEMORY = "[withheld: a memory from outside this session's project]"
+#: A memory id in a shape the store writes: ``mem_`` and 12 hex digits (a row
+#: from before sources were recorded), ``mem_u_``, ``mem_g_`` or ``mem_a_``
+#: and 12 (``storage/memories.py``), or ``mem_i_`` and 20 (a memory an
+#: imported checkpoint brought, ``storage/checkpoint_state.py``). A word that
+#: only starts with ``mem_`` -- Snakemake's ``mem_mb``, SGE's ``mem_free`` --
+#: names no memory.
+_MEMORY_ID = re.compile(r"\bmem_(?:(?:[uga]_)?[0-9a-f]{12}|i_[0-9a-f]{20})\b")
+_TOOL_HEADER = re.compile(r"\[Tool: [^\]\n]*\]\n")
+#: Where a record naming a memory keeps its words: a search row's or a call's
+#: ``content``, an applied memory's ``preview`` (a user message's metadata),
+#: and the ``content`` a change keeps before and after it.
+_MEMORY_TEXT_KEYS = frozenset({"content", "preview"})
+#: Host calls whose arguments name a memory by ``memory_id`` (``tools/memory.py``).
+_MEMORY_CALLS = frozenset({"memory_update", "memory_forget"})
+
+
+def _without_memory_text(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: (
+                WITHHELD_MEMORY
+                if key in _MEMORY_TEXT_KEYS and item is not None
+                else _without_memory_text(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_without_memory_text(item) for item in value]
+    return value
+
+
+def _names_outside(value: Any, own: frozenset[str]) -> bool:
+    memory_id = value.get("memory_id") if isinstance(value, Mapping) else None
+    return isinstance(memory_id, str) and memory_id not in own
+
+
+def _cut_call_of_unseen_memory(row: Mapping[str, Any], own: frozenset[str]) -> bool:
+    """A memory call's cut arguments preview, about no memory of the project.
+
+    A host call's ``args_preview`` is its arguments cut at 500 characters, in
+    the order the model wrote them: new wording given before ``memory_id``
+    can keep the words and lose the id. The memory such a preview is about is
+    read from what is left of it and from the row's ``memory:`` resource key;
+    one the project does not hold, or none found, withholds it.
+    """
+
+    method, preview = row.get("method"), row.get("args_preview")
+    if not (isinstance(method, str) and method in _MEMORY_CALLS):
+        return False
+    if not isinstance(preview, str):
+        return False
+    try:
+        json.loads(preview)
+    except ValueError:
+        named = set(_MEMORY_ID.findall(preview))
+        named.update(
+            key.partition(":")[2]
+            for key in row.get("resource_keys") or ()
+            if isinstance(key, str) and key.startswith("memory:")
+        )
+        return not named or not named <= own
+    return False
+
+
+def withhold_outside_memories(value: Any, own: frozenset[str]) -> Any:
+    """``value`` without the text of any memory outside the session's project.
+
+    R1-MEM-14: a share carries one session, and its ``memory.json`` is empty,
+    but the session's memory tool calls ride in the ledger -- a
+    ``memory_search`` result listing a global "about you" memory word for
+    word, a ``memory_update`` call's new wording -- in several encodings at
+    once. Every record naming a ``memory_id`` the project does not hold
+    (``own``) keeps its keys and loses its text: ``content`` and ``preview``,
+    also where it nests them (a change's ``before`` and ``after``). Its
+    ``undo`` is null: an update's would write the withheld line over the
+    memory's words.
+    A ``memory`` step about such a memory loses its ``summary``, which
+    quotes it. A session package carries those last shapes (item 2): the
+    applied memories of a user message, and the steps. Text holding JSON
+    (raw arguments, a provider's wire arguments, a host call's arguments
+    preview) or a tool observation (a ``[Tool: …]`` line, then JSON) is read
+    and written back; such text that names one of those memories and cannot
+    be read (a cut-off observation) is withheld whole. Prose is left alone.
+    A ``memory_update`` or ``memory_forget`` call's cut arguments preview is
+    withheld whole unless the memory it is about is one the project holds
+    (``_cut_call_of_unseen_memory``).
+    """
+
+    if isinstance(value, Mapping):
+        out = {key: withhold_outside_memories(item, own) for key, item in value.items()}
+        if _names_outside(out, own):
+            out = _without_memory_text(out)
+            if "undo" in out:
+                out["undo"] = None
+        elif (
+            out.get("kind") == MEMORY_STEP_KIND
+            and "summary" in out
+            and _names_outside(out.get("input"), own)
+        ):
+            out["summary"] = WITHHELD_MEMORY
+        if _cut_call_of_unseen_memory(out, own):
+            out["args_preview"] = WITHHELD_MEMORY
+        return out
+    if isinstance(value, list):
+        return [withhold_outside_memories(item, own) for item in value]
+    if not isinstance(value, str):
+        return value
+    header = _TOOL_HEADER.match(value)
+    prefix = header.group(0) if header else ""
+    body = value[len(prefix) :]
+    if not body.lstrip().startswith(("{", "[")) or all(
+        found in own for found in _MEMORY_ID.findall(body)
+    ):
+        return value
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return prefix + WITHHELD_MEMORY
+    withheld = withhold_outside_memories(parsed, own)
+    if withheld == parsed:
+        return value
+    if "\n" in body:
+        return prefix + json.dumps(withheld, ensure_ascii=False, indent=2)
+    return prefix + json.dumps(withheld, ensure_ascii=False, separators=(",", ":"))
+
 
 WorkspaceResolver = Callable[[str, str], "str | Path"]
 SecretValueProvider = Callable[[], "tuple[str, ...]"]
@@ -176,7 +308,14 @@ class ShareProjectionBuilder:
 
         # 2. Projected logical history (folds fork inheritance + revert exclusion).
         messages = self._project_messages(root_frame_id, active_branch)
-        groups = self._project_groups(root_frame_id, active_branch)
+        # R1-MEM-14: the memories this project holds, in any state; the text of
+        # any other (the global tier, another project, one since deleted) is
+        # withheld from the ledger's memory tool calls.
+        own_memories = frozenset(
+            str(row.get("memory_id"))
+            for row in self.store.memories.candidates([project_id])
+        )
+        groups = self._project_groups(root_frame_id, active_branch, own_memories)
         cells = self._project_cells(root_frame_id, active_branch)
         _ck()
 
@@ -375,13 +514,24 @@ class ShareProjectionBuilder:
                     truth = raw_meta.get("user_truth")
                     if isinstance(truth, str) and truth:
                         review_status["user_truth"] = truth[:240]
+            # H-10: a review follow-up keeps its label (and the harness
+            # marker) so an import shows the label, not the prompt. Its
+            # content stays the prompt: it is what the model was sent.
+            followup = reader_label(item) if role == "user" else None
             row = {
                 "message_id": item.get("message_id"),
                 "branch_id": root_frame_id,
                 "seq": seq,
                 "role": role,
                 "content": _safe_text(item.get("content") or ""),
-                "metadata": None,
+                "metadata": (
+                    {
+                        message_origin.ORIGIN_KEY: message_origin.REVIEW_FOLLOWUP,
+                        message_origin.REVIEW_FOLLOWUP: _sanitize(followup),
+                    }
+                    if followup
+                    else None
+                ),
                 "created_at": item.get("created_at"),
             }
             if review_status is not None:
@@ -390,7 +540,10 @@ class ShareProjectionBuilder:
         return out
 
     def _project_groups(
-        self, root_frame_id: str, active_branch: str
+        self,
+        root_frame_id: str,
+        active_branch: str,
+        own_memories: frozenset[str],
     ) -> list[dict[str, Any]]:
         projected = branch_action_groups(
             self.store, root_frame_id, branch_id=active_branch
@@ -403,7 +556,9 @@ class ShareProjectionBuilder:
                 continue
             if gid:
                 seen.add(gid)
-            safe = SessionPackageService._safe_group(group)
+            safe = withhold_outside_memories(
+                SessionPackageService._safe_group(group), own_memories
+            )
             safe["root_frame_id"] = root_frame_id
             safe["branch_id"] = root_frame_id
             safe["ordinal"] = len(out)
@@ -927,12 +1082,7 @@ class ShareProjectionBuilder:
                 "updated_at": projection.frame_meta.get("updated_at"),
             },
             "messages": [
-                {
-                    "seq": m.get("seq"),
-                    "role": m.get("role"),
-                    "content": m.get("content"),
-                    "created_at": m.get("created_at"),
-                }
+                self._view_message(m)
                 for m in projection.messages
                 if m.get("role") in {"user", "assistant"}
             ],
@@ -977,6 +1127,31 @@ class ShareProjectionBuilder:
         return document if isinstance(document, dict) else {}
 
     # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _view_message(message: Mapping[str, Any]) -> dict[str, Any]:
+        """One conversation row as the read-only view shows it.
+
+        H-10: a review follow-up is the platform handing findings back to the
+        agent; its prompt is for the agent only. The view shows the label and
+        the findings (``review_followup``: count and items, which the share,
+        replay and exported pages render as the automatic review's line) and
+        a ``content`` that says the same, for a reader that ignores the key.
+        """
+
+        row = {
+            "seq": message.get("seq"),
+            "role": message.get("role"),
+            "content": message.get("content"),
+            "created_at": message.get("created_at"),
+        }
+        label = reader_label(message)
+        if label:
+            row["content"] = _safe_text(reader_text(message))
+            row["review_followup"] = _sanitize(
+                {"findings": label["findings"], "items": label["items"]}
+            )
+        return row
+
     @staticmethod
     def _package_cell(cell: Mapping[str, Any]) -> dict[str, Any]:
         out = {key: value for key, value in cell.items() if key != "figure_refs"}

@@ -1,0 +1,10 @@
+/* G-102: the first automatic review's notice, under the card head. */
+.step .review-first-run{padding:4px 10px 6px;font-size:12px;line-height:1.45;color:var(--text-300)}
+/* H-13: who reviewed the answer, under the card head. */
+.step .review-by{padding:0 10px 6px;font-size:12px;line-height:1.45;color:var(--text-300)}
+/* G-103: how the findings handed back to the agent ended, under the head. */
+.step .review-resolution{display:inline-flex;align-items:center;gap:6px;margin:2px 10px 6px;padding:2px 8px;border-radius:999px;font-size:11px;line-height:1.5;background:var(--bg-200);color:var(--text-200)}
+.step .review-resolution.fixed,.review-outcome.fixed{background:var(--success-bg);color:var(--success-text)}
+.step .review-resolution.unresolved,.review-outcome.unresolved{background:var(--warn-bg);color:var(--warn-text)}
+.review-outcome{font-size:10px;line-height:1;padding:3px 6px;border-radius:999px;background:var(--bg-300);color:var(--text-200)}
+.review-outcome-note{font-size:12px;color:var(--text-300)}

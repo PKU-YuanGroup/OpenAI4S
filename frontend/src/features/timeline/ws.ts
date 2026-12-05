@@ -19,6 +19,7 @@ import {
   scheduleWorkbenchRefresh,
   updateActionTimelineLedger,
 } from "./island";
+import { noteSteeringDelivered } from "./queue";
 import { S } from "./s";
 import {
   branchUndoFromProjection,
@@ -63,6 +64,13 @@ function handleExecutionQueue(m: WsMessage): void {
   rememberExecutionQueue(m);
   if (S.activeTab === "timeline") scheduleActionTimelineRender();
   if (S.activeTab === "notebook") paintNotebook();
+}
+
+/** G-48: a queued message joined the running turn at its next step. */
+function handleSteeringDelivered(m: WsMessage): void {
+  const fid = eventFrameId(m);
+  if (!mine(fid)) return;
+  noteSteeringDelivered(m.execution_id);
 }
 
 function handleExecutionState(m: WsMessage): void {
@@ -173,6 +181,7 @@ export function registerTimelineHandlers(): void {
   registerUnlessPresent("action_timeline", handleActionTimeline);
   registerUnlessPresent("action-timeline", handleActionTimeline);
   registerUnlessPresent("execution_queue", handleExecutionQueue);
+  registerUnlessPresent("steering_delivered", handleSteeringDelivered);
   registerUnlessPresent("execution_state", handleExecutionState);
   registerUnlessPresent("execution_owner", handleExecutionState);
   for (const type of ["recovery", "recovery_state", "recovery_log"]) {

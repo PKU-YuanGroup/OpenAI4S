@@ -1,5 +1,5 @@
-import { el, translate } from "./api";
-import { filesT } from "./copy";
+import { el } from "./api";
+import { countKey, countText, filesT } from "./copy";
 
 /**
  * app.js:8771-8774. Union of every row's keys — not `rows[0]`, which hides
@@ -60,15 +60,16 @@ export function sheetHiddenText(
 ): string {
   const hiddenRows = Math.max(0, shape.rows - shownRows);
   const hiddenColumns = Math.max(0, shape.columns - shownColumns);
+  // R1-UIB-7: "1 row", not "1 rows" (countKey).
   if (hiddenRows && hiddenColumns) {
-    return translate(
-      "nb.table.bothHidden",
-      hiddenRows.toLocaleString(),
-      hiddenColumns.toLocaleString(),
+    return filesT(
+      countKey("nb.table.bothHidden", hiddenRows, hiddenColumns),
+      countText(hiddenRows),
+      countText(hiddenColumns),
     );
   }
-  if (hiddenRows) return translate("nb.table.rowsHidden", hiddenRows.toLocaleString());
-  if (hiddenColumns) return translate("nb.table.colsHidden", hiddenColumns.toLocaleString());
+  if (hiddenRows) return filesT(countKey("nb.table.rowsHidden", hiddenRows), countText(hiddenRows));
+  if (hiddenColumns) return filesT(countKey("nb.table.colsHidden", hiddenColumns), countText(hiddenColumns));
   return "";
 }
 
@@ -78,7 +79,11 @@ export function sheetShapeText(
   shownRows: number,
   shownColumns: number,
 ): string {
-  const text = translate("viewer.table.shape", shape.rows.toLocaleString(), shape.columns.toLocaleString());
+  const text = filesT(
+    countKey("viewer.table.shape", shape.rows, shape.columns),
+    countText(shape.rows),
+    countText(shape.columns),
+  );
   const hidden = sheetHiddenText(shape, shownRows, shownColumns);
   return hidden ? text + " " + hidden : text;
 }
@@ -95,9 +100,50 @@ export type SheetOptions = {
 /** "Show all columns" keeps the drawn table within the default cell budget. */
 export const SHEET_MAX_CELLS = SHEET_MAX_ROWS * SHEET_MAX_COLUMNS;
 
+/** Levels of nesting a table cell writes out; anything deeper is "…". */
+export const SHEET_CELL_DEPTH = 6;
+
+/** How deeply `value` nests arrays and objects, counted without recursion. */
+function nestingDepth(value: unknown): number {
+  let deepest = 0;
+  const stack: Array<[unknown, number]> = [[value, 1]];
+  while (stack.length) {
+    const [item, depth] = stack.pop() as [unknown, number];
+    if (item === null || typeof item !== "object") continue;
+    if (depth > deepest) deepest = depth;
+    const children = Array.isArray(item) ? item : Object.values(item as Record<string, unknown>);
+    for (const child of children) if (child !== null && typeof child === "object") stack.push([child, depth + 1]);
+  }
+  return deepest;
+}
+
+/** Compact JSON, cut to "[…]" / "{…}" at `SHEET_CELL_DEPTH` (so it recurses at most that far). */
+function compactJson(value: unknown, depth: number): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? String(value);
+  const list = Array.isArray(value);
+  if (depth >= SHEET_CELL_DEPTH) return list ? "[…]" : "{…}";
+  if (list) return "[" + (value as unknown[]).map((item) => compactJson(item, depth + 1)).join(",") + "]";
+  const record = value as Record<string, unknown>;
+  return "{" + Object.keys(record).map((key) => JSON.stringify(key) + ":" + compactJson(record[key], depth + 1)).join(",") + "}";
+}
+
+/**
+ * R1-UIB-10: what a table cell shows for one value. A nested array or object
+ * is compact JSON to `SHEET_CELL_DEPTH` levels, then "…" and how deep it goes.
+ * `String(value)` recursed once per level through `Array.prototype.join`, so
+ * a 5000-deep array overflowed the stack and the whole viewer said "The read
+ * failed"; an object only ever said "[object Object]".
+ */
+export function sheetCellText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value !== "object") return String(value);
+  const depth = nestingDepth(value);
+  const text = compactJson(value, 0);
+  return depth > SHEET_CELL_DEPTH ? text + " " + filesT("sheet.cell.nested", countText(depth)) : text;
+}
+
 function cellText(row: Record<string, unknown>, key: string): string {
-  const value = Object.prototype.hasOwnProperty.call(row, key) ? row[key] : "";
-  return String(value ?? "");
+  return sheetCellText(Object.prototype.hasOwnProperty.call(row, key) ? row[key] : "");
 }
 
 const collator =
@@ -218,7 +264,9 @@ export function renderSheet(
       : SHEET_MAX_ROWS;
     const drawn = shown.slice(0, rowLimit);
     const notes: string[] = [];
-    if (state.query.trim()) notes.push(filesT("sheet.filtered", shown.length.toLocaleString(), rows.length.toLocaleString()));
+    if (state.query.trim()) {
+      notes.push(filesT(countKey("sheet.filtered", rows.length), countText(shown.length), countText(rows.length)));
+    }
     if (state.allColumns || state.query.trim() || state.sortKey) {
       if (drawn.length < shown.length) notes.push(filesT("sheet.rowsCapped", drawn.length.toLocaleString()));
     }

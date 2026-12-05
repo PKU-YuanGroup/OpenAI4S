@@ -7,8 +7,9 @@ from typing import Any
 
 from ..messages import _responses_input
 from ..models import LLMError
+from ..reasoning import responses_effort
 from ..tooling import _apply_responses_tools, _assistant_message, _normalized_tool_call
-from ..transport import _BROWSER_UA
+from ..transport import _BROWSER_UA, emit_reasoning
 from ..usage import RawUsage
 
 
@@ -26,6 +27,7 @@ def _chat_responses(
     tools=None,
     tool_choice=None,
     parallel_tool_calls=None,
+    on_reasoning=None,
 ) -> dict:
     """OpenAI Responses API (Codex `wire_api = responses`). Streams SSE:
     text arrives as `response.output_text.delta` events; usage on
@@ -36,7 +38,7 @@ def _chat_responses(
         input_items.append(
             {"role": "user", "content": [{"type": "input_text", "text": ""}]}
         )
-    effort = os.environ.get("OPENAI4S_LLM_REASONING_EFFORT") or "high"
+    effort = responses_effort(cfg)
     payload: dict[str, Any] = {
         "model": model,
         "input": input_items,
@@ -88,6 +90,16 @@ def _chat_responses(
                         Exception
                     ):  # noqa: BLE001 - a UI callback must not kill the stream
                         pass
+        elif t in (
+            "response.reasoning_summary_text.delta",
+            "response.reasoning_text.delta",
+        ):
+            # G-59: a reasoning summary (or an open model's reasoning text)
+            # as it streams. The request is unchanged: a summary arrives only
+            # where the deployment sends one.
+            emit_reasoning(on_reasoning, evt.get("delta"))
+        elif t == "response.reasoning_summary_part.added":
+            emit_reasoning(on_reasoning, "\n")
         elif t in ("response.output_item.added", "response.output_item.done"):
             item = evt.get("item") or {}
             remember_item(evt.get("output_index"), item)

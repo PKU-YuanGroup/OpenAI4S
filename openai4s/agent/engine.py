@@ -45,6 +45,7 @@ from .ports import (
 from .progress_circuit import (
     NO_PROGRESS_STOP_REASON,
     ProgressCircuit,
+    attach_convergence_note,
     attach_progress_circuit,
     circuit_from_state,
 )
@@ -154,7 +155,7 @@ class AgentEngine:
         declarations are copied so a sampler cannot mutate a live catalog.
         It is ``run_cell`` alone for a decision the Engine makes with every
         other tool withheld (see :meth:`_tools_withheld`), and the declarations
-        plus ``run_cell`` once the session has used it (see
+        plus ``run_cell`` while it is on standing offer (see
         :meth:`_run_cell_sticky`), so an external policy samples it as the
         built-in model does.
         """
@@ -291,6 +292,7 @@ class AgentEngine:
         )
         state.last_action = action
         circuit.observe_routed_action(action, reply)
+        circuit.observe_model_call(reply.usage)
         self.event_sink.emit(ActionRouted(action, turn))
         # Stable join key for nested execution telemetry. This is metadata for
         # the runtime boundary, not an additional policy action.
@@ -319,7 +321,7 @@ class AgentEngine:
                     reply.content,
                     action,
                     circuit.announced_cell_streak,
-                    run_cell_on_offer=circuit.run_cell_used,
+                    run_cell_on_offer=self._run_cell_standing(state),
                 )
                 # A cell the user wrote and the reply answered with tools.
                 or user_cell_note(action, state.messages)
@@ -331,6 +333,8 @@ class AgentEngine:
             # so the streak's turn is spent on whichever of them applies.
             or tool_only_streak_note(action, circuit.tool_only_streak),
         )
+        # G-135: the turn's soft budget, never a stop.
+        outcome = attach_convergence_note(circuit, outcome)
         # Counted from the results as noted, which is what the ledger records,
         # so a rebuilt circuit counts the same replies.
         circuit.observe_announced_cell(action, outcome.history_messages)
@@ -444,6 +448,16 @@ class AgentEngine:
             ),
             "is_error": not content,
         }
+        # G-98: the images the cell viewed (references, never bytes) answer
+        # the call with its text; each wire places them beside the result.
+        images = [
+            image
+            for message in history
+            if message.get("role") == "user" and isinstance(message.get("images"), list)
+            for image in message["images"]
+        ]
+        if images:
+            result["images"] = images
         rest = [message for message in history if message.get("role") != "user"]
         return replace(outcome, history_messages=(result, *rest))
 
@@ -460,8 +474,8 @@ class AgentEngine:
         ``ANNOUNCED_CELL_WITHHOLD_AFTER`` replies in a row (see
         ``RUN_CELL_OFFERED_NOTE``). The reply to that call resets or moves the
         count past the threshold, so the other tools come back on the call
-        after it, and ``run_cell`` goes away again unless the session has
-        used it (see :meth:`_run_cell_sticky`).
+        after it, and ``run_cell`` goes away again unless it is on standing
+        offer (see :meth:`_run_cell_sticky`).
         """
         streak = self._circuit(state).announced_cell_streak
         return bool(streak == ANNOUNCED_CELL_WITHHOLD_AFTER)
@@ -469,15 +483,31 @@ class AgentEngine:
     def _run_cell_sticky(self, state: RunState) -> bool:
         """Whether the next model call offers ``run_cell`` beside the tools.
 
+        A withheld call still offers ``run_cell`` alone.
+        """
+        if self._tools_withheld(state):
+            return False
+        return self._run_cell_standing(state)
+
+    def _run_cell_standing(self, state: RunState) -> bool:
+        """Whether ``run_cell`` is on offer on every call of this session.
+
         True once the session has sent a cell through ``run_cell``: a model
         that needed it once learned to send filler tools until the withheld
         call came round, so it keeps it. The circuit's ``run_cell_used`` is
         restored from the whole branch, so this survives a restart, a resumed
-        run and compaction. A withheld call still offers ``run_cell`` alone.
+        run and compaction.
+
+        True from the first call for a model known to need it
+        (``ProviderCapabilities.cell_tool``). Step 5 Preview never earned the
+        withheld call: it announced a cell on some replies and sent filler
+        tools with no text on the ones between, for 32 turns of a two-line
+        computation.
         """
-        if self._tools_withheld(state):
-            return False
-        return bool(self._circuit(state).run_cell_used)
+        return (
+            bool(self._circuit(state).run_cell_used)
+            or getattr(self.model, "offers_run_cell", False) is True
+        )
 
     def _circuit(self, state: RunState) -> ProgressCircuit:
         existing = circuit_from_state(state)

@@ -260,17 +260,27 @@ class PlanRepository:
         step_id: str,
         status: str,
         note: str | None = None,
+        result: str | None = None,
     ) -> dict | None:
-        """Preserve the existing read/merge/write status update semantics."""
+        """Preserve the existing read/merge/write status update semantics.
+
+        G-63: a step's one-line ``result`` is kept across later updates that
+        do not give one (a status tick after the result was written).
+        """
         plan = self.get(plan_id)
         if not plan:
             return None
         step_status = dict(plan.get("step_status") or {})
-        step_status[step_id] = {
+        previous = step_status.get(step_id)
+        entry: dict[str, Any] = {
             "status": status,
             "note": note,
             "updated_at": self._clock_ms(),
         }
+        kept = previous.get("result") if isinstance(previous, dict) else None
+        if result is not None or kept is not None:
+            entry["result"] = result if result is not None else kept
+        step_status[step_id] = entry
         self.update(plan_id, step_status=step_status)
         return self.get(plan_id)
 

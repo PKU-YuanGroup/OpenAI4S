@@ -12,7 +12,7 @@ import pytest
 from openai4s.config import LLMConfig
 from openai4s.llm import normalize_usage
 from openai4s.llm.usage import copy_usage, measured_total
-from openai4s.server.reviews import ReviewPorts, ReviewService
+from openai4s.server.reviews import REVIEW_TIMEOUT_S, ReviewPorts, ReviewService
 
 
 class FakeStore:
@@ -278,7 +278,8 @@ def test_auto_setting_precedence_and_late_model_provider_resolution():
     agent_config = service.llm_config(state)
     assert agent_config.provider == "deepseek"
     assert agent_config.model == "worker-model"
-    assert agent_config.timeout_s == 45
+    # Never more than the session's own limit (60 s here), nor the review cap.
+    assert agent_config.timeout_s == min(60.0, REVIEW_TIMEOUT_S)
 
     store.settings["review:model:frame"] = "remote-reviewer"
     providers["value"] = {
@@ -417,7 +418,11 @@ def test_run_builds_evidence_persists_usage_and_streams_exact_steps(tmp_path):
             "excerpt": "# Report",
         }
     ]
-    assert [cell["cell_index"] for cell in evidence["execution"]] == [2]
+    # H-5: the earlier turn's Cell is in the record too, marked as such.
+    assert [(cell["cell_index"], cell["turn"]) for cell in evidence["execution"]] == [
+        (1, "earlier"),
+        (2, "this"),
+    ]
     assert evidence["tool_evidence"][0]["kind"] == "search"
     assert store.tokens == [("frame", 11, 3)]
     review_step = next(step for step in store.steps if step["kind"] == "review")

@@ -42,7 +42,12 @@ import { ModelsTab } from "./ModelsTab";
 import { NestedEditor } from "./NestedEditor";
 import { ExperimentsTab } from "./ExperimentsTab";
 import { DiagnosticsTab } from "./DiagnosticsTab";
+import { StorageTab } from "./StorageTab";
+import { UsageTab } from "./UsageTab";
+import { CredentialsTab } from "./CredentialsTab";
+import { LicensingTab } from "./LicensingTab";
 import { UpdateCheck } from "./UpdateCheck";
+import { SettingsNav, settingsMaximized } from "./SettingsNav";
 import { a11yT } from "../../features/chrome/a11y-copy";
 import "./customize.css";
 
@@ -78,6 +83,14 @@ function ActiveTab() {
       return <MemoryTab />;
     case "models":
       return <ModelsTab />;
+    case "usage":
+      return <UsageTab />;
+    case "credentials":
+      return <CredentialsTab />;
+    case "storage":
+      return <StorageTab />;
+    case "licensing":
+      return <LicensingTab />;
     case "experiments":
       return (
         <Settled>
@@ -205,20 +218,24 @@ export function Customize() {
         if (backdropClicked(e)) closeCust();
       }}
     >
-      <div class="modal-box cust-box">
+      <div class={"modal-box cust-box" + (settingsMaximized.value ? " maximized" : "")}>
         <div class="modal-head">
           <span data-i18n="common.settings">{t("common.settings")}</span>
-          <button
-            id="cust-close"
-            class="icon-ghost"
-            data-icon="x"
-            data-icon-size="16"
-            aria-label={t("common.close")}
-            type="button"
-            onClick={() => closeCust()}
-          >
-            <Icon name="x" size={16} />
-          </button>
+          {/* G-131: Back / Forward through the sections visited, and Maximise. */}
+          <div class="cust-head-actions">
+            <SettingsNav tab={tab} open={open} />
+            <button
+              id="cust-close"
+              class="icon-ghost"
+              data-icon="x"
+              data-icon-size="16"
+              aria-label={t("common.close")}
+              type="button"
+              onClick={() => closeCust()}
+            >
+              <Icon name="x" size={16} />
+            </button>
+          </div>
         </div>
         <div class="cust-body">
           <nav class="cust-tabs" role="tablist" aria-label={a11yT("a11y.settingsSections")}>

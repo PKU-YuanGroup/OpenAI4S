@@ -31,7 +31,7 @@ export const projectFilesCopy = copyLookup({
     importTargetChanged: "Nothing was imported: the open session changed before the file was sent. Try again in the session you want it in.",
     back: "Back to folder",
     readOnly: "Source data stays read-only. OpenAI4S keeps conversation history and saved file versions in the dedicated .openai4s/ folder.",
-    historyHelp: "History is saved automatically in <project folder>/.openai4s/: conversations, file versions, and project name, description and agent context. API credentials and global model configuration are not copied. Original data files stay unchanged.",
+    historyHelp: "History is saved automatically in <project folder>/.openai4s/: conversations, file versions, and project name, description and instructions. API credentials and global model configuration are not copied. Original data files stay unchanged.",
     bytes: "{0} bytes",
     error: "Could not read this path: {0}",
     retry: "Retry",
@@ -74,7 +74,7 @@ export const projectFilesCopy = copyLookup({
     importTargetChanged: "没有导入：文件发送前，打开的会话已经切换。请在要导入文件的会话里重试。",
     back: "返回文件夹",
     readOnly: "源数据文件保持只读；OpenAI4S 在专用的 .openai4s/ 目录中保留对话历史和已保存的文件版本。",
-    historyHelp: "自动保存到 <项目文件夹>/.openai4s/：对话、文件版本，以及项目名称、描述和智能体上下文。API 凭据及全局模型配置不会复制，也不修改原始数据文件。",
+    historyHelp: "自动保存到 <项目文件夹>/.openai4s/：对话、文件版本，以及项目名称、描述和项目指令。API 凭据及全局模型配置不会复制，也不修改原始数据文件。",
     bytes: "{0} 字节",
     error: "无法读取此路径：{0}",
     retry: "重试",
@@ -91,6 +91,28 @@ export const projectFilesCopy = copyLookup({
   },
 });
 
+/**
+ * G-32: the project field the agent reads at the start of every session. It
+ * was labelled "Agent Context" with a placeholder that said where the text
+ * goes, not what to write; the example below is one a user can adapt. The
+ * description is shown only in the project list and never reaches the agent.
+ */
+export const projectInstructionsCopy = copyLookup({
+  en: {
+    label: "Project instructions for the agent",
+    placeholder:
+      "For example: give units for every number, cite a source for each claim, and say so when a result rests on few samples.",
+    note: "The agent reads these at the start of every session in this project. The description is shown only in the project list and is not part of the instructions.",
+    optional: "Description and instructions (optional)",
+  },
+  zh: {
+    label: "给智能体的项目指令",
+    placeholder: "例如：每个数值都注明单位，每条结论附上来源；结论只基于少量样本时直接说明。",
+    note: "这个项目里的每个会话开始时，智能体都会读取这些指令。描述只显示在项目列表里，不属于指令。",
+    optional: "描述和项目指令（可选）",
+  },
+});
+
 export const projectHistoryCopy = copyLookup({
   en: {
     menu: "Local history", title: "Local history — {0}",
@@ -104,7 +126,7 @@ export const projectHistoryCopy = copyLookup({
     revision: "Saved revision", savedAt: "Saved at {0}", counts: "{0} messages · {1} cells · {2} files",
     messages: "Conversation", cells: "Code and output", files: "File versions", settings: "Project settings",
     noMessages: "No messages in this revision.", noCells: "No code cells in this revision.", noFiles: "No files saved in this revision.",
-    name: "Name", description: "Description", context: "Agent context", settingsHelp: "This view shows project name, description and agent context. API credentials and global model configuration are not copied.",
+    name: "Name", description: "Description", context: "Project instructions", settingsHelp: "This view shows project name, description and instructions for the agent. API credentials and global model configuration are not copied.",
     user: "You", assistant: "Assistant", system: "System", tool: "Tool", other: "Message",
     stdout: "Output", stderr: "Diagnostic output", cellError: "Cell error", download: "Download saved file",
     path: "File", size: "Size", checksum: "SHA-256", bytes: "{0} bytes", revisionId: "Revision: {0}",
@@ -125,7 +147,7 @@ export const projectHistoryCopy = copyLookup({
     revision: "保存版本", savedAt: "保存于 {0}", counts: "{0} 条消息 · {1} 个单元 · {2} 个文件",
     messages: "对话", cells: "代码与输出", files: "文件版本", settings: "项目设置",
     noMessages: "此版本没有消息。", noCells: "此版本没有单元。", noFiles: "此版本未保存文件。",
-    name: "名称", description: "描述", context: "智能体上下文", settingsHelp: "此处展示项目名称、描述与智能体上下文。API 凭据及全局模型配置不会复制。",
+    name: "名称", description: "描述", context: "项目指令", settingsHelp: "此处展示项目名称、描述与给智能体的项目指令。API 凭据及全局模型配置不会复制。",
     user: "你", assistant: "助手", system: "系统", tool: "工具", other: "消息",
     stdout: "输出", stderr: "诊断输出", cellError: "单元错误", download: "下载已保存文件",
     path: "文件", size: "大小", checksum: "SHA-256", bytes: "{0} 字节", revisionId: "版本：{0}",
@@ -152,6 +174,8 @@ export const dashCopy = copyLookup({
     "dash.status.cancelled": "Stopped",
     "dash.status.blocked_by_guardian": "Blocked",
     "dash.status.failed.tip": "The last turn failed",
+    "dash.status.interrupted": "Interrupted",
+    "dash.status.interrupted.tip": "The app restarted while the last turn was running, so it did not finish. Nothing failed: send the request again to continue.",
     "dash.status.cancelled.tip": "The last turn was stopped before it finished",
     "dash.status.blocked_by_guardian.tip": "The last turn was blocked by a safety check",
     "dash.example.project": "Example project",
@@ -159,6 +183,12 @@ export const dashCopy = copyLookup({
     "dash.running.error": "Could not read the running sessions.",
     "dash.running.stale": "Could not refresh the running sessions. Showing the list last confirmed ({0}).",
     "dash.running.countMore": "{0}+ running",
+    // G-35: sessions that wait for a decision, in the header.
+    "dash.count.waiting": "{0} waiting on you",
+    "dash.count.waitingTip": "Sessions waiting for you to approve, answer or restore",
+    // G-41: the `#` picker's groups.
+    "picker.thisProject": "This project",
+    "picker.otherProjects": "Other projects",
   },
   zh: {
     "dash.example.runningNote": "示例分析正在运行，通常不到一分钟即可完成。各步骤会在会话里陆续出现，单元在该会话的 Notebook 里。",
@@ -174,6 +204,8 @@ export const dashCopy = copyLookup({
     "dash.status.cancelled": "已停止",
     "dash.status.blocked_by_guardian": "已拦截",
     "dash.status.failed.tip": "上一轮失败了",
+    "dash.status.interrupted": "已中断",
+    "dash.status.interrupted.tip": "上一轮运行期间应用重启了，所以没有完成。这不是出错：重新发送请求即可继续。",
     "dash.status.cancelled.tip": "上一轮在完成前被停止",
     "dash.status.blocked_by_guardian.tip": "上一轮被安全检查拦截",
     "dash.example.project": "示例项目",
@@ -181,6 +213,10 @@ export const dashCopy = copyLookup({
     "dash.running.error": "无法读取正在运行的会话。",
     "dash.running.stale": "无法刷新正在运行的会话，下面是上次确认的列表（{0}）。",
     "dash.running.countMore": "{0}+ 个运行中",
+    "dash.count.waiting": "{0} 个等你处理",
+    "dash.count.waitingTip": "这些会话在等你批准、回答或恢复",
+    "picker.thisProject": "本项目",
+    "picker.otherProjects": "其他项目",
   },
 });
 
@@ -252,12 +288,13 @@ export function optionsMenuCopy(
     | "groupSession"
     | "groupSettings"
     | "runtimeDesc"
-    | "computeDesc"
     | "delegationDesc"
     | "autoReviewDesc"
     | "reviewerModelDesc"
-    | "memoryDesc"
-    | "specialistDesc",
+    | "reviewFollowup"
+    | "reviewFollowupDesc"
+    | "memoryOffInSettings"
+    | "noSpecialists",
 ): string {
   const copy = LANG === "en" ? {
     groupModes: "How the agent works",
@@ -265,25 +302,28 @@ export function optionsMenuCopy(
     groupSession: "This session",
     groupSettings: "Open Settings",
     runtimeDesc: "Pick the Python / R environment this session's code runs in",
-    computeDesc: "Settings → Compute: environment status, installed packages, remote GPU, background jobs",
     // SCI-34: every row says what it does, not only the two modes.
     delegationDesc: "Hands parts of a task to sub-agents in parallel",
     autoReviewDesc: "A second model checks each answer",
     reviewerModelDesc: "The model that does that check",
-    memoryDesc: "What the agent keeps between sessions",
-    specialistDesc: "Roles the agent can hand work to",
+    reviewFollowup: "Fix review findings",
+    reviewFollowupDesc: "Hands what the review found back to the agent once to verify and fix",
+    // H-59: the session's switch cannot turn on what Settings turned off.
+    memoryOffInSettings: "off in Settings",
+    noSpecialists: "No specialists to choose from",
   } : {
     groupModes: "工作方式",
     groupReview: "审阅",
     groupSession: "本会话",
     groupSettings: "打开设置",
     runtimeDesc: "选择这个会话的代码在哪个 Python / R 环境里运行",
-    computeDesc: "设置 → 计算：环境状态、已装的包、远程 GPU、后台任务",
     delegationDesc: "把任务的一部分交给并行的子智能体",
     autoReviewDesc: "由另一个模型检查每次回答",
     reviewerModelDesc: "做这次检查的模型",
-    memoryDesc: "智能体在会话之间记住的内容",
-    specialistDesc: "智能体可以把工作交给的角色",
+    reviewFollowup: "修复审核发现",
+    reviewFollowupDesc: "把审核发现交回智能体核实并修正一次",
+    memoryOffInSettings: "已在设置中关闭",
+    noSpecialists: "没有可选的专家",
   };
   return copy[key];
 }
@@ -404,9 +444,20 @@ export const branchDeleteCopy = copyLookup({
  */
 export function lastTurnOutcome(
   status: string | null | undefined,
-): { kind: "failed" | "cancelled" | "blocked_by_guardian"; label: string; tip: string; icon: string } | null {
+  reason?: string | null,
+): { kind: "failed" | "cancelled" | "blocked_by_guardian" | "interrupted"; label: string; tip: string; icon: string } | null {
   const icons = { failed: "alert-triangle", cancelled: "stop-square", blocked_by_guardian: "lock" } as const;
   if (status !== "failed" && status !== "cancelled" && status !== "blocked_by_guardian") return null;
+  // R2-21: a turn the app's restart ended is stored `failed`, as a crashed
+  // turn is; the row's `status_reason` tells them apart, and the row says
+  // "Interrupted" rather than the red "Failed" of a real error.
+  if (status === "failed" && reason === "daemon_restart")
+    return {
+      kind: "interrupted",
+      label: dashCopy("dash.status.interrupted"),
+      tip: dashCopy("dash.status.interrupted.tip"),
+      icon: icons.cancelled,
+    };
   return {
     kind: status,
     label: dashCopy("dash.status." + status),

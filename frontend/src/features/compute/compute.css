@@ -1,0 +1,217 @@
+/* G-72: the kernel monitor, a dock pane beside the Notebook. Workbench
+   tokens only (style.css); everything wraps rather than widening the dock. */
+.cm-root {
+  padding: 14px 16px 28px;
+  font-family: var(--sans);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-y: auto;
+  height: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.cm-title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.cm-host {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-100);
+  color: var(--text-200);
+  font-size: 12px;
+}
+.cm-totals {
+  color: var(--text-000);
+  font-weight: 500;
+}
+.cm-note {
+  margin: 10px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.cm-note.err {
+  color: var(--danger);
+}
+.cm-project {
+  margin-top: 14px;
+}
+.cm-project-head {
+  color: var(--text-300);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+.cm-session {
+  margin-top: 8px;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  background: var(--card);
+}
+.cm-session-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.cm-session-title {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+/* H-93: the open session, first and marked. */
+.cm-session.current {
+  margin-top: 14px;
+  border-color: var(--accent-line);
+}
+.cm-current-mark {
+  flex: none;
+  border: 0.5px solid var(--accent-line);
+  border-radius: 999px;
+  padding: 0 7px;
+  background: var(--bg-100);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.cm-session.current .cm-session-head .cm-session-title {
+  flex: 1 1 auto;
+}
+/* H-93: every other session, folded into one row that expands. */
+.cm-others {
+  margin-top: 14px;
+}
+.cm-others > summary {
+  cursor: pointer;
+  padding: 8px 10px;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-100);
+  color: var(--text-200);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.cm-others > summary:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
+}
+.cm-stop {
+  cursor: pointer;
+}
+.cm-stop:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cm-kernel {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--line-soft);
+}
+.cm-kernel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.cm-lang {
+  font-weight: 600;
+}
+.cm-state,
+.cm-growing {
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+.cm-state.idle {
+  background: var(--bg-200);
+  color: var(--text-200);
+}
+.cm-state.busy {
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+.cm-growing {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-weight: 600;
+}
+.cm-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 4px;
+}
+.cm-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.cm-spark {
+  color: var(--accent);
+  flex: none;
+}
+.cm-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-top: 2px;
+  color: var(--text-300);
+  font-size: 12px;
+}
+.cm-last {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.cm-last summary {
+  cursor: pointer;
+  color: var(--text-200);
+  overflow-wrap: anywhere;
+}
+.cm-last summary:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
+}
+.cm-code {
+  margin: 4px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  background: var(--bg-200);
+  font: 11.5px/1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* G-73: the sidebar line. The count and memory sit at the row's end and
+   are cut, not wrapped, when the sidebar is narrow. */
+.compute-summary {
+  min-width: 0;
+}
+.compute-summary-meta {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-300);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compute-summary.growing .compute-summary-meta {
+  color: var(--warn-text);
+}

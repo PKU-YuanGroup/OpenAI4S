@@ -36,6 +36,12 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     title: "(Approval needed) ",
     badge: "Approval",
     badgeTip: "Waiting for your approval. Click to open",
+    "question.waiting": "Waiting for your answer: choose an option on the question card in the conversation",
+    "question.title": "(Answer needed) ",
+    "question.badge": "Your answer",
+    "question.badgeTip": "Waiting for your answer to the agent's question. Click to open",
+    "question.placeholder": "Answer the question card above first. A message sent now waits until the turn ends",
+    "question.reminder": "Still waiting for your answer: in about {0} min the agent decides by itself",
   },
   zh: {
     waiting: "等待你批准：请在对话中的请求卡片上选择「允许」或「拒绝」",
@@ -44,15 +50,43 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     title: "（待批准）",
     badge: "待批准",
     badgeTip: "等待你批准，点击打开",
+    "question.waiting": "等你回答：请在对话中的提问卡上选择一个选项",
+    "question.title": "（待回答）",
+    "question.badge": "待回答",
+    "question.badgeTip": "智能体在等你回答它的问题，点击打开",
+    "question.placeholder": "请先回答上面的提问卡。现在发送的消息会等到本回合结束",
+    "question.reminder": "仍在等你回答：约 {0} 分钟后智能体会自己决定",
   },
 };
 
-export function approvalCopy(key: string): string {
-  return (COPY[LANG === "zh" ? "zh" : "en"] || COPY.en)[key] || key;
+/** H-80: what the open session is waiting on the person for. */
+export type WaitKind = "approval" | "question";
+
+export function approvalCopy(key: string, ...args: Array<string | number>): string {
+  let text = (COPY[LANG === "zh" ? "zh" : "en"] || COPY.en)[key] || key;
+  args.forEach((value, index) => {
+    text = text.split("{" + index + "}").join(String(value));
+  });
+  return text;
 }
 
 /** The session whose open approval card is on screen, or null. */
 export const approvalPendingFor = signal<string | null>(null);
+
+/**
+ * H-80: the session whose open question card (`ask_user`) is on screen, or
+ * null. The turn is blocked on the person exactly as for an approval, and
+ * every surface below says so in the question's words.
+ */
+export const questionPendingFor = signal<string | null>(null);
+
+/** The first open (unanswered) question card in the transcript, or null. */
+export function pendingQuestionCard(): HTMLElement | null {
+  const host = messagesHost();
+  if (!host || typeof host.querySelectorAll !== "function") return null;
+  const cards = Array.from(host.querySelectorAll(".q-wrap")) as HTMLElement[];
+  return cards.find((card) => card.isConnected && !card.classList.contains("settled")) || null;
+}
 
 type Handle = { card?: HTMLElement; resolved?: boolean };
 
@@ -86,7 +120,7 @@ export function approvalCardInView(card: HTMLElement, host: HTMLElement): boolea
  * buttons on screen rather than its top. True when one exists.
  */
 export function revealPendingApproval(): boolean {
-  const card = pendingApprovalCard();
+  const card = pendingApprovalCard() || pendingQuestionCard();
   const host = messagesHost();
   if (!card || !host) return false;
   if (!approvalCardInView(card, host) && typeof card.getBoundingClientRect === "function") {
@@ -101,31 +135,50 @@ export function revealPendingApproval(): boolean {
   return true;
 }
 
-function paintTitle(pending: boolean): void {
+/** The copy key for `kind`: an approval's own key, or its `question.` twin. */
+function waitKey(kind: WaitKind, key: string): string {
+  return kind === "question" ? "question." + key : key;
+}
+
+function paintTitle(kind: WaitKind | null): void {
   if (typeof document === "undefined") return;
   let base = String(document.title || "");
   // Strip either language's prefix, so a language switch never stacks them.
-  for (const prefix of [COPY.en.title || "", COPY.zh.title || ""]) {
+  for (const prefix of [COPY.en.title, COPY.zh.title, COPY.en["question.title"], COPY.zh["question.title"]]) {
     if (prefix && base.startsWith(prefix)) base = base.slice(prefix.length);
   }
-  document.title = pending ? approvalCopy("title") + base : base;
+  document.title = kind ? approvalCopy(waitKey(kind, "title")) + base : base;
+}
+
+/** H-80: the composer says what the turn waits on while a question is open. */
+function paintComposer(kind: WaitKind | null): void {
+  if (typeof document === "undefined" || typeof document.querySelector !== "function") return;
+  const box = document.querySelector("#composer") as HTMLTextAreaElement | null;
+  if (!box) return;
+  if (kind === "question") {
+    box.placeholder = approvalCopy("question.placeholder");
+    box.dataset.waitPlaceholder = "question";
+  } else if (box.dataset.waitPlaceholder) {
+    delete box.dataset.waitPlaceholder;
+    box.placeholder = t(box.classList.contains("queueing") ? "composer.placeholderQueue" : "composer.placeholder");
+  }
 }
 
 /** Badge the open session's sidebar row in place (a full repaint reads the signal). */
-function paintSessionRow(fid: string | null, pending: boolean): void {
-  if (typeof document === "undefined" || !fid) return;
+function paintSessionRow(fid: string | null, kind: WaitKind | null): void {
+  if (typeof document === "undefined" || typeof document.querySelector !== "function" || !fid) return;
   const list = document.querySelector("#session-list");
   const rows = list ? (Array.from(list.querySelectorAll(".session")) as HTMLElement[]) : [];
   const row = rows.find((node) => node.dataset.frameId === fid);
   if (!row) return;
-  row.classList.toggle("awaiting", pending);
-  if (pending) row.classList.add("running");
+  row.classList.toggle("awaiting", !!kind);
+  if (kind) row.classList.add("running");
   const badge = row.querySelector(".s-badge") as HTMLElement | null;
-  if (pending) {
+  if (kind) {
     const node = badge || document.createElement("span");
-    node.className = "s-badge run approval";
-    node.textContent = approvalCopy("badge");
-    node.title = approvalCopy("badgeTip");
+    node.className = "s-badge run approval" + (kind === "question" ? " question" : "");
+    node.textContent = approvalCopy(waitKey(kind, "badge"));
+    node.title = approvalCopy(waitKey(kind, "badgeTip"));
     if (!badge) row.insertBefore(node, row.querySelector(".s-menu"));
   } else if (badge && badge.classList.contains("approval")) {
     // Back to what the row said before: the turn is still running.
@@ -141,7 +194,7 @@ function hint(text: string, spin = false): void {
   if (isReady(fn)) (fn as (m: string, e?: boolean, s?: boolean) => void)(text, false, spin);
 }
 
-let wasPending = false;
+let wasPending: WaitKind | null = null;
 let revealToken = 0;
 let paintPill: () => void = () => {};
 
@@ -156,19 +209,29 @@ export function setApprovalPillPainter(fn: () => void): void {
  * which a pending `down()` scrolls to the newest row.
  */
 export function syncPendingApproval(opts: { reveal?: boolean } = {}): void {
-  const card = pendingApprovalCard();
   const fid = currentId.value || null;
-  const pending = !!card && !!fid;
-  const before = approvalPendingFor.value;
-  approvalPendingFor.value = pending ? fid : null;
-  paintTitle(pending);
-  if (before !== approvalPendingFor.value) {
-    paintSessionRow(before, false);
-    paintSessionRow(approvalPendingFor.value, true);
+  // An approval wins when both are open: it blocks the turn first.
+  const kind: WaitKind | null = !fid
+    ? null
+    : pendingApprovalCard()
+      ? "approval"
+      : pendingQuestionCard()
+        ? "question"
+        : null;
+  const pending = !!kind;
+  const before = approvalPendingFor.value || questionPendingFor.value;
+  const beforeKind: WaitKind | null = approvalPendingFor.value ? "approval" : questionPendingFor.value ? "question" : null;
+  approvalPendingFor.value = kind === "approval" ? fid : null;
+  questionPendingFor.value = kind === "question" ? fid : null;
+  paintTitle(kind);
+  paintComposer(kind);
+  if (before !== (pending ? fid : null) || beforeKind !== kind) {
+    paintSessionRow(before, null);
+    paintSessionRow(pending ? fid : null, kind);
   }
-  if (pending !== wasPending) {
-    wasPending = pending;
-    if (pending) hint(approvalCopy("waiting"));
+  if (kind !== wasPending) {
+    wasPending = kind;
+    if (kind) hint(approvalCopy(waitKey(kind, "waiting")));
     else if (running.value) hint(t("toast.running"), true);
   }
   if (pending && opts.reveal) {
@@ -191,7 +254,7 @@ export function revealApprovalWhenReady(fid: string, timeoutMs = 6000): void {
   const started = Date.now();
   const tick = (): void => {
     if (currentId.value !== fid) return;
-    if (pendingApprovalCard()) {
+    if (pendingApprovalCard() || pendingQuestionCard()) {
       syncPendingApproval({ reveal: true });
       return;
     }
@@ -202,7 +265,8 @@ export function revealApprovalWhenReady(fid: string, timeoutMs = 6000): void {
 
 /** Test seam. */
 export function resetApprovalState(): void {
-  wasPending = false;
+  wasPending = null;
   revealToken += 1;
   approvalPendingFor.value = null;
+  questionPendingFor.value = null;
 }

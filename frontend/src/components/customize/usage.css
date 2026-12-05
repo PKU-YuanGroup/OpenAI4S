@@ -1,0 +1,142 @@
+/* G-128: Settings -> Usage. Wide tables scroll inside their own box, never
+   the page. */
+.usage-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.usage-range .outline-btn.active {
+  border-color: var(--text-000);
+  color: var(--text-000);
+}
+.usage-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.usage-stat {
+  padding: 8px 10px;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+}
+.usage-stat dt {
+  font-size: 12px;
+  color: var(--text-400);
+}
+.usage-stat dd {
+  margin: 2px 0 0;
+  font-size: 18px;
+  color: var(--text-000);
+  font-variant-numeric: tabular-nums;
+}
+.usage-h {
+  margin: 16px 0 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-200);
+}
+.usage-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.usage-scroll:focus-visible,
+.usage-link:focus-visible {
+  outline: 2px solid var(--text-000);
+  outline-offset: 2px;
+}
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.usage-table th,
+.usage-table td {
+  padding: 5px 8px;
+  border-bottom: 0.5px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+.usage-table thead th {
+  font-weight: 500;
+  color: var(--text-400);
+}
+.usage-table .usage-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.usage-table tbody th {
+  font-weight: 400;
+  max-width: 18em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.usage-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-000);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.usage-note,
+.usage-error {
+  margin: 8px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-400);
+}
+.usage-error {
+  color: var(--danger);
+}
+/* G-129: the price editor in Settings -> Models. */
+.model-prices {
+  margin-top: 24px;
+}
+.model-prices-currency {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.model-prices-currency .cust-input {
+  width: 5em;
+}
+.model-prices-table .cust-input {
+  min-width: 6em;
+  box-sizing: border-box;
+}
+.model-prices-table .usage-price {
+  width: 7em;
+}
+.model-prices-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+/* G-97: Settings -> Licensing (reuses the Usage page's tables). */
+.lic-intent {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+.lic-choice {
+  display: block;
+  margin: 4px 0;
+  font-size: 13px;
+  color: var(--text-200);
+}
+.lic-choice input:focus-visible {
+  outline: 2px solid var(--text-000);
+  outline-offset: 2px;
+}
+.lic-skills {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--text-200);
+}

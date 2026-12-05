@@ -792,7 +792,13 @@ The menu item labelled “Auto review” / “自动审核”
 sends `PATCH /frames/{id}/review-settings` with `{auto_review}`. That route
 writes `review:auto:<frame id>` and means the old single-call Reviewer after
 the answer. `inherits_auto_review` true means the scoped key is absent and
-the checkmark may be coming from the global `auto_review_enabled` setting.
+the checkmark may be coming from the global `auto_review_enabled` setting,
+or, when that is absent too, from the default: since G-102 the old Reviewer
+is on unless a session or the instance turned it off
+(`OPENAI4S_AUTO_REVIEW_DEFAULT=off` changes only that last fallback). The
+first automatic review that runs only because of the default carries a
+one-time notice (`input.first_run_notice`, settings key
+`auto_review_notice_shown`) naming its model and this menu item.
 
 Auto Mode reads a different key. `selection.source` becomes
 `legacy_result_review` only when `review:auto:<root_frame_id>` exists, and
@@ -943,7 +949,7 @@ only. The other flags do not change that boolean.
 | `OPENAI4S_STAGE7_GUARDIAN_ENFORCEMENT` | `roadmap_features.stage7_guardian_enforcement` | false |
 | `OPENAI4S_STAGE8_LIVE_NOTEBOOK_LINEAGE` | `roadmap_features.stage8_live_notebook_lineage` | false |
 | `OPENAI4S_STAGE9_ARTIFACT_WORKBENCH` | `roadmap_features.stage9_artifact_workbench` | false |
-| `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` | `roadmap_features.stage10_scientific_connectors` | false |
+| `OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS` | `roadmap_features.stage10_scientific_connectors` | false (Artifact recording); its three sources are offered by default since G-116, and `0` takes them out |
 | `OPENAI4S_STAGE11_DURABLE_REMOTE_COMPUTE` | `roadmap_features.stage11_durable_remote_compute` | false |
 | `OPENAI4S_STAGE12_AUTO_MODE_GA` | `roadmap_features.stage12_auto_mode_ga` | false |
 
@@ -987,7 +993,9 @@ the Audit view, hint composition with the send lane), by
 `tests/test_auto_mode_browser_fixture.py` (SQLite seeds pinned against the
 real `AutoModeService`), and by `tests/browser_auto_mode_status.mjs`, which
 drives a real gateway in English and Chinese and fails on any non-GET the
-surface makes. The service assertions and menu cases below are the contract
+surface makes (the seen mark that opening a session writes,
+`POST /frames/{id}/seen`, is the session list's and is counted apart). The
+service assertions and menu cases below are the contract
 those files check; the rows about PATCH, clear, revision conflict and the
 autonomous confirm belong to the section 4 editor and stay open until it is
 built.

@@ -11,12 +11,14 @@ import { displayProjectName } from "../sessions/copy";
 import { publicText } from "../scrub/scrub";
 import { attentionT } from "./copy";
 import { navigationFromTarget } from "./navigate";
+import { parseStep, stepLabel, stuckLine, waitedFor } from "./step";
 import {
   DOCKS,
   HINT_FOR,
   SEVERITIES,
   SOURCE_KINDS,
   SURFACES,
+  isUnreadEnding,
   type AttentionCardModel,
   type AttentionDock,
   type AttentionItem,
@@ -79,6 +81,16 @@ export function needsDecision(card: AttentionCardModel): boolean {
   return true;
 }
 
+/**
+ * H-89: the board's order. Cards that wait on a decision come first and the
+ * ones that only report how a turn ended (failed, stopped, finished) after
+ * them, each group keeping the page's newest-first order, so a night of
+ * finished runs does not push a pending approval down.
+ */
+export function decisionsFirst(cards: readonly AttentionCardModel[]): AttentionCardModel[] {
+  return [...cards.filter((card) => !isUnreadEnding(card)), ...cards.filter(isUnreadEnding)];
+}
+
 export function projectNameFor(
   projectId: string | null,
   projects: readonly ProjectLike[] | undefined,
@@ -97,7 +109,13 @@ export function actionLabelFor(hint: string): string {
   return labeled !== key ? labeled : raw;
 }
 
-export function kindLabelFor(kind: AttentionSourceKind): string {
+/** The card's status word. An ended session's says how it ended (H-88). */
+export function kindLabelFor(kind: AttentionSourceKind, state = ""): string {
+  if (kind === "failed") {
+    const key = "attention.kind.failed." + state;
+    const label = attentionT(key);
+    return label !== key ? label : attentionT("attention.kind.failed.failed");
+  }
   return attentionT("attention.kind." + kind);
 }
 
@@ -156,6 +174,8 @@ export function parseAttentionItem(value: unknown): AttentionItem | null {
     updated_at: asMs(row.updated_at),
     target,
     action_hint: publicText(hintRaw, 40) || HINT_FOR[kind],
+    // H-87: a waiting question names what it asks, as an approval names its tool.
+    step: kind === "approval" || kind === "question" ? parseStep(row.step) : null,
   };
 }
 
@@ -199,7 +219,12 @@ export function cardFromItem(
     updatedLabel: agoFromMs(item.updated_at, ctx.now),
     actionHint: item.action_hint,
     actionLabel: actionLabelFor(item.action_hint),
-    kindLabel: kindLabelFor(item.source_kind),
+    kindLabel: kindLabelFor(item.source_kind, item.state),
+    stuckLabel: stuckLine(
+      stepLabel(item.source_kind, item.state, item.step),
+      waitedFor(item.updated_at, ctx.now),
+    ),
+    ...(item.source_kind === "question" && item.step?.askedByApp ? { askedByApp: true as const } : {}),
     navigation,
   };
 }

@@ -25,6 +25,8 @@ _ASK_BY_DEFAULT = {
     # Package installs ask since permission seed v7 (they change an
     # interpreter the user owns), so an unattended CLI turn never offers them.
     "env_create",
+    # G-21: creating a task environment asks every time, for the same reason.
+    "env_create_task",
 }
 
 

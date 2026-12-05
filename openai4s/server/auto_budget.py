@@ -165,6 +165,23 @@ def verifiable_token_usage(usage: Any) -> int | None:
     return measured_total(usage)
 
 
+def abandoned_sends(usage: Any) -> int:
+    """Sends a model call abandoned with no byte of an answer and made again.
+
+    Each reached the provider, which may have billed it for an amount nobody
+    will learn. So a call with one is a started call whose spend cannot be
+    verified, even when the send that answered was measured: its token
+    reservation settles ``unknown`` and is charged whole, as on the failure
+    such a send used to end the call with. That reservation was priced for
+    every send the retry policy allows (``token_upper_bound``). Its model
+    reservation commits one call for each send.
+    """
+
+    from openai4s.llm.usage import unanswered_sends
+
+    return unanswered_sends(usage)
+
+
 def token_upper_bound_parts(
     adapter_cfg: Any,
     *,
@@ -770,6 +787,7 @@ __all__ = [
     "TERMINAL_USER_TRUTH",
     "AutoBudgetAdmission",
     "AutoBudgetDenied",
+    "abandoned_sends",
     "canonical_action_fingerprint",
     "finding_set_digest",
     "inspect_budget_wiring",

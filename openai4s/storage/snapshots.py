@@ -28,6 +28,8 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Mapping, TypedDict
 
+from openai4s.security.fsprobe import unlink_file_nofollow, write_file_nofollow
+
 SNAPSHOT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS session_branches (
     branch_id             TEXT PRIMARY KEY,
@@ -616,8 +618,8 @@ class WorkspaceCAS:
             if base not in destination.parents:
                 raise ValueError(f"restore escaped workspace: {relative}")
             entry = target[relative]
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            self._atomic_write(
+            self._write_below(
+                base,
                 destination,
                 self.get_blob(entry["blob"]),
                 mode=entry["mode"],
@@ -627,7 +629,8 @@ class WorkspaceCAS:
             if base not in destination.parents:
                 raise ValueError(f"restore escaped workspace: {relative}")
             try:
-                destination.unlink()
+                # R1-ART-16: removed inside its folder, held and no-follow.
+                unlink_file_nofollow(base, destination.relative_to(base).parts)
             except FileNotFoundError:
                 pass
         return {**preview, "applied": True}
@@ -678,7 +681,8 @@ class WorkspaceCAS:
                 if file_mode is not None
                 else int(entry.get("mode") or 0o600)
             )
-            self._atomic_write(
+            self._write_below(
+                base,
                 target,
                 self.get_blob(str(entry["blob"])),
                 mode=mode & 0o777,
@@ -772,6 +776,27 @@ class WorkspaceCAS:
             "observed_blob": actual["blob"] if actual else None,
             "target_blob": target["blob"] if target else None,
         }
+
+    @staticmethod
+    def _write_below(base: Path, destination: Path, data: bytes, *, mode: int) -> None:
+        """Atomically replace ``destination``, a resolved path inside ``base``.
+
+        R1-ART-16: ``base`` is a workspace a kernel owns. The check that
+        ``destination`` resolves inside it is made by the caller before this
+        runs, so a Cell process could swap a folder for a link in between.
+        The write therefore goes through folders opened below ``base``
+        without following a link and held (missing ones are made there), and
+        the new file is renamed over the name inside the folder it was made
+        in, never by a path that could be redirected.
+        """
+        write_file_nofollow(
+            base,
+            destination.relative_to(base).parts,
+            data,
+            mode=mode & 0o777,
+            create_folders=True,
+            fsync=True,
+        )
 
     @staticmethod
     def _atomic_write(path: Path, data: bytes, *, mode: int) -> None:

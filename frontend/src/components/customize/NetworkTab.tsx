@@ -2,7 +2,6 @@ import { useEffect, useState } from "preact/hooks";
 import { t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
 import { api } from "../../features/customize/api";
-import { copyFailedText, copyText } from "../../features/chrome/clipboard";
 import { asList, asString, hint } from "../../features/customize/host";
 import {
   createTelemetryDrain,
@@ -13,9 +12,20 @@ import { useOptimisticToggle, useTabRead } from "./hooks";
 import { markCustomizeLoaded } from "../../features/customize/load";
 import { roleT, settingsReadOnly } from "../../features/customize/roles";
 import { Hdr, Note, Pill, Toggle } from "./ui";
+import { CredentialsLink } from "./CredentialsTab";
 import { DoubaoSearchCard } from "./vendors/doubao";
 import { OllamaWebCard } from "./vendors/ollama";
 import { SearchEngines } from "./SearchEngines";
+import {
+  CategoryToggle,
+  ContactEmailSetting,
+  EgressModeSetting,
+  InstallSourcesSetting,
+  LearnMore,
+  NetworkGrants,
+  readNetworkSettings,
+  type NetworkSettings,
+} from "./NetworkSettings";
 
 /**
  * The allowlist section's words: what the domain groups are, when they apply,
@@ -25,50 +35,38 @@ const nt = copyLookup({
   zh: {
     "network.desc":
       "应用联网：OpenAI4S 替智能体发出的请求——网页搜索、读取网页、科学数据库、下载数据，由下面的开关和白名单控制；调用模型服务不受影响。内核联网：单元里运行的代码自己上网，默认由沙盒阻止，这里的设置不会放开它。",
+    "network.sub": "控制 OpenAI4S 替智能体发出的联网请求。",
+    "allowlist.sub": "下面已开启的分类里的域名，智能体可以直接访问。",
     "network.allowName": "应用联网",
     "network.enabledDesc": "已开启 — 智能体可以检索文献、查询科学数据库、读取网页和下载数据",
     "network.disabledDesc": "已关闭 — 智能体不再联网检索，只用本地知识和已有文件",
     "allowlist.title": "出网白名单（按用途分组的域名）",
-    "allowlist.off":
-      "这些分组是应用联网的白名单。当前未启用（OPENAI4S_EGRESS=off，默认），所以应用联网的请求不受这些分组限制。设置 OPENAI4S_EGRESS=allowlist 后，只有这些域名和你批准过的域名可以访问，其他域名需要你在审批卡里放行。",
-    "allowlist.on":
-      "出网白名单已启用（OPENAI4S_EGRESS=allowlist）：应用联网的请求只能访问下列分组里的域名，以及你批准过的域名；访问其他域名会弹出审批卡。",
     "allowlist.skills":
       "另外，加载带联网清单的技能（如 literature-review）会把那个会话进一步限定到技能声明的域名，可在「技能」页查看。",
     "allowlist.granted": "已批准的域名：{0}",
     "allowlist.more": "还有 {0} 个",
-    "allowlist.restart":
-      "开关白名单要用 OPENAI4S_EGRESS 重新启动服务器（这里没有运行时开关）：复制下面的命令，在运行 OpenAI4S 的那台机器的终端里执行。",
-    "allowlist.member": "开关白名单需要重新启动服务器，只有管理员可以操作。",
-    "allowlist.copy": "复制启动命令",
-    "allowlist.copied": "已复制启动命令",
-    "group.Scientific databases": "科学数据库",
     "group.Literature & preprints": "文献与预印本",
     "group.Package indexes": "软件包索引",
-    "group.Data repositories": "数据仓库",
     "group.Professional datasets": "专业数据集",
     "group.Web search": "网页搜索",
+    "group.NCBI / NIH": "NCBI / NIH",
+    "group.Genomics": "基因组学",
+    "group.Proteomics & structures": "蛋白质组学与结构",
+    "group.Clinical & pharmacology": "临床与药理",
   },
   en: {
     "network.desc":
       "App networking: requests OpenAI4S makes for the agent — web search, reading web pages, science databases, downloading data — governed by the switch and allowlist below; calls to the model service are not affected. Kernel networking: code running in cells going online itself, blocked by the sandbox by default; nothing here opens it.",
+    "network.sub": "Controls the requests OpenAI4S makes online for the agent.",
+    "allowlist.sub": "The agent reaches hosts in the categories switched on below without asking.",
     "network.allowName": "App networking",
     "network.enabledDesc": "On — the agent can search literature, query science databases, read web pages and download data",
     "network.disabledDesc": "Off — the agent does not search online and uses only local knowledge and existing files",
     "allowlist.title": "Outbound allowlist (domains grouped by purpose)",
-    "allowlist.off":
-      "These groups are the allowlist for app networking. It is not enforced now (OPENAI4S_EGRESS=off, the default), so app networking is not limited to them. With OPENAI4S_EGRESS=allowlist, only these domains and the ones you approved are reachable; any other domain asks you on an approval card.",
-    "allowlist.on":
-      "The outbound allowlist is enforced (OPENAI4S_EGRESS=allowlist): app networking can reach only the domains in these groups and the ones you approved; any other domain asks you on an approval card.",
     "allowlist.skills":
       "A Skill with a network manifest (such as literature-review) further limits the session that loads it to the domains it declares; see the Skills tab.",
     "allowlist.granted": "Approved domains: {0}",
     "allowlist.more": "{0} more",
-    "allowlist.restart":
-      "Turning the allowlist on or off means restarting the server with OPENAI4S_EGRESS (there is no switch while it runs): copy the command below and run it in a terminal on the machine OpenAI4S runs on.",
-    "allowlist.member": "Turning the allowlist on or off restarts the server; only an administrator can do that.",
-    "allowlist.copy": "Copy start command",
-    "allowlist.copied": "Start command copied",
   },
 });
 
@@ -80,50 +78,6 @@ export function allowlistGroupName(name: string): string {
 }
 
 const GROUP_PILLS = 12;
-
-/**
- * The command that restarts the daemon with the other egress mode. The mode is
- * read once at start (M-26, lead decision: no runtime switch), so the page
- * hands over the exact command instead of a variable name to look up.
- */
-export function egressRestartCommand(mode: string): string {
-  const next = mode === "allowlist" ? "off" : "allowlist";
-  return `openai4s stop && OPENAI4S_EGRESS=${next} openai4s serve`;
-}
-
-function EgressRestart({ mode, readOnly }: { mode: string; readOnly: boolean }) {
-  const [copied, setCopied] = useState(false);
-  if (readOnly) {
-    return (
-      <div class="ds" data-egress-restart="member">
-        {nt("allowlist.member")}
-      </div>
-    );
-  }
-  const command = egressRestartCommand(mode);
-  return (
-    <div class="egress-restart" data-egress-restart="">
-      <div class="ds">{nt("allowlist.restart")}</div>
-      <div class="job-submit">
-        <code class="egress-restart-cmd">{command}</code>
-        <button
-          type="button"
-          class="outline-btn small"
-          onClick={async () => {
-            if (await copyText(command)) {
-              setCopied(true);
-              hint(nt("allowlist.copied"));
-            } else {
-              hint(copyFailedText(), true);
-            }
-          }}
-        >
-          {copied ? nt("allowlist.copied") : nt("allowlist.copy")}
-        </button>
-      </div>
-    </div>
-  );
-}
 
 export function NetworkTab() {
   const alive = useAlive();
@@ -143,6 +97,7 @@ export function NetworkTab() {
     error: unknown;
   }>({ config: null, error: null });
   const [search, setSearch] = useState<Record<string, unknown>>({});
+  const [settings, setSettings] = useState<NetworkSettings | null>(null);
   const network = useOptimisticToggle(
     allow.enabled,
     (on) =>
@@ -189,6 +144,14 @@ export function NetworkTab() {
       } catch {
         /* original swallowed */
       }
+      // G-88: the runtime egress setting. An older daemon has no route; the
+      // section is then simply not shown.
+      try {
+        const ns = await api("/network/settings");
+        if (current()) setSettings(readNetworkSettings(ns));
+      } catch {
+        /* no runtime network settings on this daemon */
+      }
     },
     setErr,
   );
@@ -203,7 +166,10 @@ export function NetworkTab() {
       {/* ENV-3: "the agent's web_search / web_fetch / bash and code requests"
           put code in cells under a switch that never reached it: the switch
           governs the app's own requests, the kernel sandbox governs code. */}
-      <Hdr title={t("cust.network.title")} sub={nt("network.desc")} />
+      {/* G-86: one sentence; the app-vs-kernel explanation is one click away. */}
+      <Hdr title={t("cust.network.title")} sub={nt("network.sub")} />
+      <CredentialsLink />
+      <LearnMore>{nt("network.desc")}</LearnMore>
       {readOnly ? (
         <div data-admin-only="">
           <Note>{roleT("role.network.member")}</Note>
@@ -233,26 +199,45 @@ export function NetworkTab() {
       </div>
       <SearchEngines raw={search} onSaved={setSearch} readOnly={readOnly} />
       {allow.groups.length ? (
-        <div class="search-engines-head allowlist-head" data-egress-mode={allow.mode}>
+        <div
+          class="search-engines-head allowlist-head"
+          data-egress-mode={settings ? settings.egress.mode : allow.mode}
+        >
           <div class="nm">{nt("allowlist.title")}</div>
-          <div class="ds">
-            {nt(allow.mode === "allowlist" ? "allowlist.on" : "allowlist.off")}
-          </div>
-          <EgressRestart mode={allow.mode} readOnly={readOnly} />
-          <div class="ds">{nt("allowlist.skills")}</div>
+          <div class="ds">{nt("allowlist.sub")}</div>
+          <LearnMore>{nt("allowlist.skills")}</LearnMore>
           {allow.granted.length ? (
             <div class="ds">{nt("allowlist.granted", allow.granted.join(", "))}</div>
           ) : null}
         </div>
       ) : null}
+      <EgressModeSetting
+        state={settings ? settings.egress : null}
+        readOnly={readOnly}
+        onSaved={setSettings}
+      />
+      <NetworkGrants grants={settings ? settings.grants : null} onSaved={setSettings} />
+      <InstallSourcesSetting
+        state={settings ? settings.install : null}
+        readOnly={readOnly}
+        onSaved={setSettings}
+      />
+      <ContactEmailSetting
+        state={settings ? settings.contact : null}
+        readOnly={readOnly}
+        onSaved={setSettings}
+      />
       {allow.groups.map((g, i) => {
         const domains = asList(g.domains).map((dm) => String(dm));
         const hidden = domains.length - GROUP_PILLS;
+        const name = allowlistGroupName(asString(g.name || g.label));
+        // G-87: each category is a switch, read from the runtime settings.
+        const category = settings?.categories.find((c) => c.id === asString(g.id)) || null;
         return (
-          <div class="cust-row" key={i}>
+          <div class="cust-row" key={i} data-egress-category={asString(g.id)}>
             <div class="info">
               <div class="nm">
-                <span>{allowlistGroupName(asString(g.name || g.label))}</span>
+                <span>{name}</span>
               </div>
               <div class="ds" title={domains.join(", ")}>
                 {domains.slice(0, GROUP_PILLS).map((dm) => (
@@ -261,6 +246,7 @@ export function NetworkTab() {
                 {hidden > 0 ? <Pill>{nt("allowlist.more", hidden)}</Pill> : null}
               </div>
             </div>
+            <CategoryToggle category={category} label={name} readOnly={readOnly} onSaved={setSettings} />
           </div>
         );
       })}

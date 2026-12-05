@@ -8,17 +8,25 @@ Runs the offline suite with the capture installed and records what every route
 actually returned. The suite is the corpus: routes it exercises get a schema,
 routes it does not are reported as uncovered. That number is the point -- it
 says how much of the HTTP surface is pinned, and it is meant to go up.
+
+It also warns, naming the test, when a response was recorded while that test
+had replaced a process start or a network call and carried no
+`stubbed_backend` marker: the answer may be the stand-in's rather than the
+route's. Known exceptions are listed in `UNMARKED_STUB_EXCEPTIONS` below.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -26,6 +34,244 @@ sys.path.insert(0, str(ROOT))
 from openai4s.server import contract, response_capture  # noqa: E402
 
 _MAX_WORKERS = 4
+
+# ---------------------------------------------------------------------------
+# Tests that record a response through a stand-in
+# ---------------------------------------------------------------------------
+#
+# `tests/conftest.py` pauses the recorder for a test marked `stubbed_backend`.
+# A test that stubs without the marker is still recorded, and a capture has
+# twice recorded a stand-in's answers as routes' shapes that way: stubbed
+# services in 5cc5540cc, refused process starts and connections in R2-22.
+# During a capture the conftest calls `install_stub_probe`, which notes every
+# response recorded while one of these names differs from what it was when
+# the capture started; `main` names each such test unless it is listed below.
+
+#: The process-wide names a stand-in for a process start or a network call
+#: replaces: (module, attribute path).
+STUB_TARGETS: tuple[tuple[str, str], ...] = (
+    ("subprocess", "Popen"),
+    ("subprocess", "Popen.__init__"),
+    ("subprocess", "run"),
+    ("subprocess", "check_output"),
+    ("subprocess", "check_call"),
+    ("subprocess", "call"),
+    ("socket", "socket"),
+    ("socket", "socket.connect"),
+    ("socket", "create_connection"),
+    ("socket", "getaddrinfo"),
+    ("urllib.request", "urlopen"),
+)
+
+_TRIPWIRE = (
+    "the stand-ins only raise if they are called, and the test checks that "
+    "the route calls none of them"
+)
+_REMOTE_SSH = (
+    "the stand-in plays the remote host's ssh, which an offline run does not "
+    "have; the route's answer is the daemon's own handling of the exit it gives"
+)
+_LOOPBACK_SITE = (
+    "the stand-ins point a made-up host at the test's own loopback site for "
+    "the kernel's fetch; the routes recorded, the network settings and a "
+    "permission revoke, read stored rules and grants"
+)
+
+#: Tests that record responses while a process start or a network call is
+#: replaced, and that deliberately carry no `stubbed_backend` marker. Keyed by
+#: test id without parameters; the value says why the recorded answer is still
+#: the route's. `tests/test_capture_stub_probe.py` pins this list: an entry is
+#: added there and here in the same change, never to quieten a warning alone.
+UNMARKED_STUB_EXCEPTIONS: dict[str, str] = {
+    "tests/test_attention_view.py::"
+    "test_get_does_not_spawn_retry_approve_or_harvest": _TRIPWIRE,
+    "tests/test_compute_task_centre.py::"
+    "test_a_confirmed_cancel_clears_the_earlier_unconfirmed_note": _REMOTE_SSH,
+    "tests/test_compute_task_centre.py::"
+    "test_cancel_after_restart_still_requires_an_explicit_confirm": _REMOTE_SSH,
+    "tests/test_compute_task_centre.py::"
+    "test_confirmed_cancel_writes_cancelled_and_contacts_the_remote": _REMOTE_SSH,
+    "tests/test_compute_task_centre.py::"
+    "test_refresh_of_an_owned_terminal_job_returns_the_record_without_a_probe": (
+        _TRIPWIRE
+    ),
+    "tests/test_compute_task_centre.py::"
+    "test_unreachable_cancel_is_indeterminate_and_does_not_write_cancelled": (
+        _REMOTE_SSH
+    ),
+    "tests/test_diagnostics_routes.py::"
+    "test_status_adds_no_network_subprocess_or_business_writes": (
+        "the stand-ins refuse every process start and every connection but "
+        "the test's own request to its daemon, which they pass to the real "
+        "call, and the test checks that nothing was refused"
+    ),
+    "tests/test_r1_net_grant_lifecycle.py::"
+    "test_a_revoked_grant_refuses_the_next_fetch_from_a_running_kernel": (
+        _LOOPBACK_SITE
+    ),
+    "tests/test_r2_network_rule_reach.py::"
+    "test_a_request_a_wildcard_rule_approves_is_a_session_grant": _LOOPBACK_SITE,
+    "tests/test_skill_catalog_readiness_route.py::"
+    "test_browsing_the_catalogue_starts_nothing_and_contacts_nobody": _TRIPWIRE,
+    "tests/test_startup_no_implicit_side_effects.py::"
+    "test_an_unconfirmed_post_to_the_example_route_reaches_nothing": _TRIPWIRE,
+    "tests/test_web_onboarding.py::"
+    "test_get_onboarding_spawns_no_process_and_writes_nothing": _TRIPWIRE,
+}
+
+#: One process's notes sit beside the destination, like the xdist shares, and
+#: are read after pytest exits.
+STUB_FINDINGS_SUFFIX = ".stubs.jsonl"
+
+_MISSING = object()
+
+
+def _stub_targets() -> dict[str, object]:
+    """What each name in `STUB_TARGETS` is right now."""
+    found: dict[str, object] = {}
+    for module_name, attribute in STUB_TARGETS:
+        try:
+            value: object = importlib.import_module(module_name)
+            for part in attribute.split("."):
+                value = getattr(value, part)
+        except Exception:  # noqa: BLE001 - a name a test removed is replaced
+            value = _MISSING
+        found[f"{module_name}.{attribute}"] = value
+    return found
+
+
+def stub_findings_path(destination: Path, process: str | int) -> Path:
+    """Where one process of a capture notes the tests it saw."""
+    destination = Path(destination)
+    return destination.with_name(f"{destination.name}.{process}{STUB_FINDINGS_SUFFIX}")
+
+
+def install_stub_probe(recorder: response_capture.Recorder, destination: Path) -> Path:
+    """Note each response `recorder` keeps while a stub target is replaced.
+
+    It only observes: `observe` and `observe_raw` are called exactly as
+    before, with the same arguments, whatever the probe does. Call it before
+    any test runs: what the names are then is what "replaced" is measured
+    against.
+    """
+    baseline = _stub_targets()
+    target = stub_findings_path(destination, os.getpid())
+    noted: set[tuple[str, tuple[str, ...], str, str, int]] = set()
+
+    def note(method: str, path: str, code: int, route: str | None) -> None:
+        if recorder.paused:
+            return
+        now = _stub_targets()
+        changed = [name for name, value in baseline.items() if now[name] is not value]
+        # A replaced class takes its methods with it: name the class alone.
+        replaced = tuple(
+            sorted(
+                name
+                for name in changed
+                if not any(name.startswith(f"{other}.") for other in changed)
+            )
+        )
+        if not replaced:
+            return
+        current = os.environ.get("PYTEST_CURRENT_TEST", "")
+        # "<node id> (call)": the phase is the last word, and a parameter id
+        # may itself contain spaces.
+        test = current.rsplit(" ", 1)[0] if current else "?"
+        resolved = route or response_capture.route_for(path) or path
+        key = (test, replaced, method, resolved, int(code))
+        if key in noted:
+            return
+        noted.add(key)
+        row = {
+            "test": test,
+            "replaced": list(replaced),
+            "method": method,
+            "route": resolved,
+            "status": int(code),
+        }
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+
+    for name in ("observe", "observe_raw"):
+        original = getattr(recorder, name)
+
+        def observed(
+            method: str,
+            path: str,
+            code: int,
+            *args: Any,
+            _original: Any = original,
+            **kwargs: Any,
+        ) -> Any:
+            try:
+                note(method, path, code, kwargs.get("route"))
+            except Exception:  # noqa: BLE001 - never change what is recorded
+                pass
+            return _original(method, path, code, *args, **kwargs)
+
+        setattr(recorder, name, observed)
+    return target
+
+
+def read_stub_findings(destination: Path) -> list[dict[str, Any]]:
+    """Every note the processes of one capture left beside `destination`."""
+    destination = Path(destination)
+    if not destination.parent.is_dir():
+        return []
+    prefix = f"{destination.name}."
+    rows: list[dict[str, Any]] = []
+    for path in sorted(destination.parent.iterdir(), key=lambda item: item.name):
+        if not (
+            path.is_file()
+            and path.name.startswith(prefix)
+            and path.name.endswith(STUB_FINDINGS_SUFFIX)
+        ):
+            continue
+        for line in path.read_text("utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                # A worker killed mid-write leaves half a line; the rest of
+                # its notes still stand.
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+    return rows
+
+
+def unmarked_stub_warning(
+    findings: Iterable[Mapping[str, Any]],
+    exceptions: Mapping[str, str] = UNMARKED_STUB_EXCEPTIONS,
+) -> list[str]:
+    """The warning for `findings`, one test at a time; empty when none is new."""
+    tests: dict[str, dict[str, set[str]]] = {}
+    for row in findings:
+        test = str(row.get("test") or "?")
+        if test.split("[", 1)[0] in exceptions:
+            continue
+        entry = tests.setdefault(test, {"replaced": set(), "recorded": set()})
+        entry["replaced"].update(str(name) for name in row.get("replaced") or ())
+        entry["recorded"].add(
+            f"{row.get('method')} {row.get('route')} {row.get('status')}"
+        )
+    if not tests:
+        return []
+    lines = [
+        f"warning: {len(tests)} tests had a response recorded while they "
+        "replaced a process start or a network call, and carry no "
+        "`stubbed_backend` marker:"
+    ]
+    for test in sorted(tests):
+        lines.append(f"  {test}")
+        lines.append(f"    replaced: {', '.join(sorted(tests[test]['replaced']))}")
+        lines.append(f"    recorded: {'; '.join(sorted(tests[test]['recorded']))}")
+    lines.append(
+        "Mark a test `stubbed_backend` if a stand-in answered for the route. "
+        "If none did, list it in UNMARKED_STUB_EXCEPTIONS in "
+        "scripts/capture_response_schemas.py with the reason, and in the pin "
+        "in tests/test_capture_stub_probe.py."
+    )
+    return lines
 
 
 def _run_suite(destination: Path) -> int:
@@ -124,6 +370,7 @@ def main() -> int:
             )
             return 1
         observed = json.loads(captured.read_text("utf-8"))
+        stubbed = read_stub_findings(captured)
 
     routes = observed.get("routes") or {}
     covered = {key.split(" ", 1)[1].rsplit(" [", 1)[0] for key in routes}
@@ -142,6 +389,13 @@ def main() -> int:
         print(f"\n{len(uncovered)} routes no offline test reaches:")
         for route in uncovered:
             print(f"  {route}")
+
+    # A warning, not a gate: it changes neither the capture nor the exit code.
+    warning = unmarked_stub_warning(stubbed)
+    if warning:
+        print("", file=sys.stderr)
+        for line in warning:
+            print(line, file=sys.stderr)
 
     if args.check:
         problems = response_capture.check(observed, response_capture.load())

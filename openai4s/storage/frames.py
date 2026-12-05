@@ -21,6 +21,7 @@ from openai4s.execution.dependencies import (
 )
 from openai4s.storage.deletion import SessionDeletionRepository
 from openai4s.storage.like import like_contains
+from openai4s.storage.session_seen import TERMINAL_STATUSES
 
 #: Content search (EXP-2): how many of each table's newest rows one query may
 #: scan, and the snippet it cuts around a match.
@@ -30,7 +31,7 @@ _SNIPPET_CHARS = 160
 
 #: Candidate ids one `browse_frames(frame_ids=...)` statement binds. A
 #: constant rather than `Connection.getlimit` (Python 3.11+, and the CI matrix
-#: starts at 3.10): with the fixed parameters -- project, status, visibility,
+#: started at 3.10 then): with the fixed parameters -- project, status, visibility,
 #: cursor, limit -- it stays well under the 999 variables older SQLite builds
 #: allow.
 _FRAME_ID_CHUNK = 400
@@ -65,6 +66,24 @@ def _decode_inlined_script(value: Any) -> dict | None:
     ):
         return None
     return decoded
+
+
+def _egress_blocked(result: Mapping[str, Any], recorded: Any = None) -> int | None:
+    """H-64: how many of a Cell's requests the egress proxy refused, or NULL.
+
+    A Cell's kernel result carries the proxy's ``egress_refusals``; the count
+    is the one ``notebook_cell_finished`` sends, from the same function.
+    ``recorded`` is a count kept elsewhere (a session package carries the
+    count, not the refusals). Zero, absent or malformed stores NULL.
+    """
+
+    if recorded is None:
+        from openai4s.security.egress_proxy import egress_refusal_count
+
+        recorded = egress_refusal_count(result.get("egress_refusals"))
+    if type(recorded) is not int or not 0 < recorded < 2**63:
+        return None
+    return recorded
 
 
 def visible_session_clause(
@@ -447,6 +466,10 @@ class FrameRepository:
         if not fields:
             return
         fields["updated_at"] = self._clock_ms()
+        if fields.get("status") in TERMINAL_STATUSES and "ended_at" not in fields:
+            # H-88/H-89: when the turn ended, whoever ended it, so "ended and
+            # not looked at since" is a comparison with the person's seen mark.
+            fields["ended_at"] = fields["updated_at"]
         columns = ", ".join(f"{key}=?" for key in fields)
         self._execute(
             f"UPDATE frames SET {columns} WHERE frame_id=?",
@@ -963,6 +986,24 @@ class FrameRepository:
             ).fetchone()
         return row["n"] or 0
 
+    def newest_message_head(self, root_frame_id: str) -> dict | None:
+        """The role and metadata of a session's newest message, or None.
+
+        R3-RUN-1: ``list_messages(limit=1, newest_first=True)`` sorts every
+        message row of the session (content included) to find this one; no
+        index orders a session's messages by ``seq`` alone. The session list
+        asks it of every failed row, so it finds the rowid through the covering
+        ``(root_frame_id, branch_id, seq)`` index and reads that one row.
+        """
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT role,metadata FROM messages WHERE rowid=("
+                "SELECT rowid FROM messages WHERE root_frame_id=? "
+                "ORDER BY seq DESC LIMIT 1)",
+                (root_frame_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
     def has_message_history(self) -> bool:
         """Whether any session on this install has ever held a message."""
         with self._lock:
@@ -988,6 +1029,39 @@ class FrameRepository:
                 (root_frame_id,),
             ).fetchone()
         return row["n"] or 0
+
+    def kernel_cell_summary(
+        self, root_frame_id: str, generation_id: str
+    ) -> dict[str, Any]:
+        """Scientific Cells one kernel generation ran, and its latest (G-72).
+
+        The generation is read as ``list_cells`` reads it: the latest attempt
+        that recorded one, else the log row's own column (which a Web Cell
+        leaves empty).
+        """
+        where = (
+            "FROM execution_log AS e WHERE e.root_frame_id=? "
+            "AND COALESCE((SELECT a.generation_id FROM execution_attempts AS a "
+            "WHERE a.producing_cell_id=e.producing_cell_id "
+            "AND a.generation_id IS NOT NULL "
+            "ORDER BY a.attempt_ordinal DESC LIMIT 1),e.generation_id)=? "
+            "AND COALESCE(e.visibility,'scientific')='scientific'"
+        )
+        params = (root_frame_id, generation_id)
+        with self._lock:
+            count = self._connection.execute(
+                "SELECT COUNT(*) AS n " + where, params
+            ).fetchone()
+            last = self._connection.execute(
+                "SELECT e.cell_index,e.code,e.status,e.created_at " + where + " "
+                "ORDER BY COALESCE(e.state_revision,e.cell_index) DESC,"
+                "e.created_at DESC,e.rowid DESC LIMIT 1",
+                params,
+            ).fetchone()
+        return {
+            "cells_run": (count["n"] or 0) if count else 0,
+            "last_cell": dict(last) if last else None,
+        }
 
     def latest_state_revision(self, root_frame_id: str) -> int:
         """Return the durable session revision cursor used for the next Cell.
@@ -1634,9 +1708,11 @@ class FrameRepository:
         files_written: list | None = None,
         generation_id: str | None = None,
         inlined_script: Mapping[str, Any] | None = None,
+        egress_blocked: int | None = None,
     ) -> str:
         cell_id = result.get("id") or f"c-{uuid.uuid4().hex[:12]}"
         script_json = _inlined_script_json(inlined_script)
+        blocked = _egress_blocked(result, egress_blocked)
         if visibility is None:
             visibility = default_visibility(origin)
         if visibility not in VISIBILITIES:
@@ -1700,8 +1776,9 @@ class FrameRepository:
             "variable_reads,variable_writes,variable_deletes,"
             "mutation_uncertain,stdout,stderr,error,figures,files_read,"
             "files_written,interrupted,wall_s,cpu_s,peak_rss_kb,created_at,"
-            "generation_id,inlined_script) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "generation_id,inlined_script,egress_blocked) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+            "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 cell_id,
                 frame_id,
@@ -1736,6 +1813,7 @@ class FrameRepository:
                 self._clock_ms(),
                 generation_id,
                 script_json,
+                blocked,
             ),
         )
         return cell_id
@@ -1767,7 +1845,9 @@ class FrameRepository:
                 "e.code_hash,e.visibility,e.pin,e.replay_policy,"
                 "e.variable_reads,e.variable_writes,e.variable_deletes,"
                 "e.mutation_uncertain,e.stderr,e.error,e.figures,e.files_read,e.files_written,"
-                "e.interrupted,e.inlined_script,"
+                "e.interrupted,e.inlined_script,e.egress_blocked,"
+                # H-8: how long the Cell ran, so a reviewer can check a timing.
+                "e.wall_s,"
                 "e.cpu_s,e.peak_rss_kb,e.created_at,COALESCE((SELECT a.generation_id "
                 "FROM execution_attempts AS a WHERE a.producing_cell_id="
                 "e.producing_cell_id AND a.generation_id IS NOT NULL "

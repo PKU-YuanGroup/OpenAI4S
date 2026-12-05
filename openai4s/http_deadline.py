@@ -35,6 +35,36 @@ class HTTPExchangeTimeout(TimeoutError):
     """One HTTP exchange exceeded its absolute wall-clock deadline."""
 
 
+class ResponseHeaderTimeout(TimeoutError):
+    """The whole request was written and no byte of a response came back.
+
+    Raised from ``getresponse()`` on this module's connections when the read
+    timeout ran out before the first byte of the status line. A timeout after
+    that byte (a status line or header that stalls part-way) stays the plain
+    socket timeout. A ``TimeoutError`` like the socket timeout it replaces, so
+    a caller that catches that still does.
+    """
+
+
+class _FirstByteResponse(http.client.HTTPResponse):
+    """An ``HTTPResponse`` that says whether its peer ever started to answer.
+
+    ``peek`` waits for the first byte under the socket's own timeout and
+    consumes nothing, so ``begin`` then parses exactly what it would have.
+    """
+
+    def begin(self) -> None:
+        peek = getattr(self.fp, "peek", None)
+        if self.headers is None and callable(peek):
+            try:
+                peek(1)
+            except TimeoutError as error:
+                raise ResponseHeaderTimeout(
+                    "no byte of a response arrived within the read timeout"
+                ) from error
+        super().begin()
+
+
 def _socket_retired(sock: Any) -> bool:
     """Whether this transport's descriptor is already gone.
 
@@ -177,7 +207,7 @@ def response_body_exhausted(response: Any) -> bool:
 
     Both signals are end-of-body, not error states: ``isclosed()`` reports the
     body reader ``http.client`` retires once the last content byte is delivered,
-    and a remaining ``length`` of zero is the same fact on the 3.10 floor, which
+    and a remaining ``length`` of zero is the same fact on CPython 3.10, which
     retires one read later.  A reader that stops on either never asks a retired
     transport for more.
 
@@ -238,8 +268,8 @@ def iter_body_capped(
       recomputed for every chunk.
     * Stop at end-of-body, tested at the top of the loop.  ``http.client``
       retires the transport on the same read that returns the final content
-      byte of a known ``Content-Length`` (CPython 3.11+; the 3.10 floor waits
-      one read longer), so proving it with one more read asked a closed socket
+      byte of a known ``Content-Length`` (CPython 3.11+; 3.10 waits one read
+      longer), so proving it with one more read asked a closed socket
       to bound a read that cannot happen and reported a complete response as
       ``OSError``.  Testing before the arming is what makes that unreachable,
       rather than something a tolerant ``settimeout`` has to absorb.  Chunked
@@ -365,6 +395,14 @@ class HTTPExchangeDeadline:
         before_send: Callable[[str], None] | None = None,
     ) -> None:
         self.before_send = before_send
+        #: R9-REV-1: ``checked_addresses(host, port)`` gives the address rows
+        #: a connection to the request's own host may try, in ``getaddrinfo``
+        #: form. Set by a caller that checked which addresses the host has,
+        #: so the connection dials those and not a second answer for the
+        #: name. ``None`` asks the resolver, as does a connection to a proxy.
+        self.checked_addresses: (
+            Callable[[str, int], Iterable[tuple[Any, ...]]] | None
+        ) = None
         self.timeout = float(timeout)
         self.idle_timeout = None if idle_timeout is None else float(idle_timeout)
         if self.idle_timeout is not None and (
@@ -487,19 +525,27 @@ class HTTPExchangeDeadline:
         address: tuple[str, int],
         timeout: Any = None,
         source_address: tuple[str, int] | None = None,
+        *,
+        proxied: bool = False,
     ) -> socket.socket:
         """``socket.create_connection`` with the socket registered pre-connect.
 
         ``timeout`` is accepted for the ``HTTPConnection`` callback contract;
         every concrete socket instead receives the smaller, current absolute
         budget.  DNS remains synchronous for the reason in the module docstring.
+
+        ``proxied``: ``address`` is a proxy's, which resolves the request's
+        host itself, so ``checked_addresses`` has nothing to say about it.
         """
 
         del timeout
         host, port = address
         last_error: OSError | None = None
-        addresses: Iterable[tuple[Any, ...]] = socket.getaddrinfo(
-            host, port, 0, socket.SOCK_STREAM
+        checked = None if proxied else self.checked_addresses
+        addresses: Iterable[tuple[Any, ...]] = (
+            socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+            if checked is None
+            else checked(host, port)
         )
         for family, socktype, proto, _canonname, sockaddr in addresses:
             sock: socket.socket | None = None
@@ -653,6 +699,14 @@ class HTTPExchangeDeadline:
 class _DeadlineSend:
     """Optional pre-send guard, inactive for existing HTTP helper callers."""
 
+    def _dial(self, address: tuple[str, int], *args: Any, **kwargs: Any) -> Any:
+        # R9-REV-1: urllib addressed this connection to a proxy, or tunnels
+        # through one (``_tunnel_host`` is set after the connection is made).
+        proxied = bool(self._proxied or self._tunnel_host)
+        return self._absolute_deadline.create_connection(
+            address, *args, proxied=proxied, **kwargs
+        )
+
     def _tunnel(self) -> None:
         # CONNECT only establishes the HTTPS proxy tunnel. It does not send
         # the application request, and a refused tunnel or failed subsequent
@@ -673,10 +727,19 @@ class _DeadlineSend:
 
 
 class _DeadlineHTTPConnection(_DeadlineSend, http.client.HTTPConnection):
-    def __init__(self, *args: Any, deadline: HTTPExchangeDeadline, **kwargs: Any):
+    response_class = _FirstByteResponse
+
+    def __init__(
+        self,
+        *args: Any,
+        deadline: HTTPExchangeDeadline,
+        proxied: bool = False,
+        **kwargs: Any,
+    ):
         super().__init__(*args, **kwargs)
         self._absolute_deadline = deadline
-        self._create_connection = deadline.create_connection
+        self._proxied = proxied
+        self._create_connection = self._dial
 
     def connect(self) -> None:
         super().connect()
@@ -686,10 +749,19 @@ class _DeadlineHTTPConnection(_DeadlineSend, http.client.HTTPConnection):
 
 
 class _DeadlineHTTPSConnection(_DeadlineSend, http.client.HTTPSConnection):
-    def __init__(self, *args: Any, deadline: HTTPExchangeDeadline, **kwargs: Any):
+    response_class = _FirstByteResponse
+
+    def __init__(
+        self,
+        *args: Any,
+        deadline: HTTPExchangeDeadline,
+        proxied: bool = False,
+        **kwargs: Any,
+    ):
         super().__init__(*args, **kwargs)
         self._absolute_deadline = deadline
-        self._create_connection = deadline.create_connection
+        self._proxied = proxied
+        self._create_connection = self._dial
 
     def connect(self) -> None:
         # Calling the HTTP base performs TCP connect and an optional proxy
@@ -722,6 +794,7 @@ class _DeadlineHTTPHandler(urllib.request.HTTPHandler):
         connection = functools.partial(
             self._connection_class,
             deadline=self._deadline,
+            proxied=request.has_proxy(),
         )
         return self.do_open(connection, request)
 
@@ -741,6 +814,7 @@ class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
         connection = functools.partial(
             self._connection_class,
             deadline=self._deadline,
+            proxied=request.has_proxy(),
         )
         connection_args = {"context": self._context}
         # Python 3.10/3.11 carry this compatibility field; newer stdlib
@@ -754,6 +828,7 @@ class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
 __all__ = [
     "HTTPExchangeDeadline",
     "HTTPExchangeTimeout",
+    "ResponseHeaderTimeout",
     "read_body_capped",
     "response_body_exhausted",
     "socket_timeout_setter",

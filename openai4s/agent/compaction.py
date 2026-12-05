@@ -33,6 +33,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from openai4s.config import Config
 from openai4s.llm import chat, get_model_capabilities
+from openai4s.llm.images import image_tokens_by_message
 from openai4s.prompts import SUMMARY_FORK
 
 _SUMMARY_SYSTEM = SUMMARY_FORK
@@ -335,7 +336,13 @@ def estimate_context(
     """Estimate context by text/image/tool-call/provider-state components."""
     text = images = tool_calls = tool_results = artifact_refs = wire_state = 0
     system_prompt = 0
-    for message in messages:
+    messages = list(messages)
+    # G-98: images viewed with ``host.view_image`` ride as references; price
+    # them as the request will carry them (the newest in full, the rest as a
+    # note).
+    viewed = image_tokens_by_message(messages)
+    for position, message in enumerate(messages):
+        images += viewed[position]
         content_text, content_images = _content_estimate(message.get("content"))
         # Eight framing tokens preserves the old API's conservative per-message
         # overhead and is accounted as text rather than a fifth hidden bucket.

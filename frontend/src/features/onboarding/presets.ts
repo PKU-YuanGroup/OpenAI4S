@@ -16,6 +16,7 @@ export type ProviderPreset = { id: string; baseUrl: string; model: string };
 /** Where `docs/startup-guide.md` ("Which protocol / key?") says a key comes from. */
 const KEY_PAGES: Record<string, string> = {
   ark: "https://console.volcengine.com/ark",
+  stepfun: "https://platform.stepfun.ai/interface-key",
   claude: "https://console.anthropic.com",
   gemini: "https://aistudio.google.com",
   ollama: "https://ollama.com",

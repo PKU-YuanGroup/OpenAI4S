@@ -242,9 +242,8 @@ def _purelib() -> Path | None:
 def _declares_openai4s(pyproject: Path) -> bool:
     """Whether `pyproject.toml` is *this* project's.
 
-    Read with a line scan rather than `tomllib`, which is 3.11+ while this
-    package's floor is 3.10. The question is narrow enough that a parser buys
-    nothing: does the `[project]` table name openai4s.
+    Read with a line scan rather than `tomllib`. The question is narrow enough
+    that a parser buys nothing: does the `[project]` table name openai4s.
     """
     try:
         text = pyproject.read_text("utf-8")

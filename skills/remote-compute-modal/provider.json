@@ -1,0 +1,14 @@
+{
+  "id": "modal",
+  "secret_env": ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
+  "helperEnv": {
+    "name": "compute-provider-modal",
+    "packages": ["python=3.11", "pip"],
+    "pip": ["modal"]
+  },
+  "egress": {
+    "control": { "host": "api.modal.com", "port": 443 },
+    "blob": []
+  },
+  "max_concurrent": 8
+}

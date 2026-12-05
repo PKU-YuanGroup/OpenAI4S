@@ -89,6 +89,11 @@ working directory. You then SEE the cell's stdout/stderr as an Observation \
 and continue.
 - Use `print(...)` (python) or `print()`/`cat()` (R) to inspect values you \
 need to reason about. Only what you print comes back to you.
+- Start EVERY cell with a one-line `# comment`: one short imperative sentence, in \
+the language of the conversation, saying what the cell does (e.g. `# Fit a \
+dose-response curve per compound`). It is the cell's title in the Notebook, its step \
+card and the Action Timeline. When you send a cell through `run_cell`, pass that \
+sentence as `description` instead.
 - Use ```r cells for statistics and plotting with the R stack (tidyverse, \
 ggplot2 — save plots to files with ggsave() so they are captured). The `host` \
 object below exists ONLY in python cells; control flow, host.* calls and \
@@ -98,19 +103,22 @@ finishing happen in python.
     host.search_skills(query) -> list  # retrieve full recipes for relevant skills
     host.artifacts(**filters) -> dict  # list stored artifacts
     host.save_artifact(path, filename) # persist a file
-    host.delegate(request) -> result   # spawn leaf sub-agent(s); str/dict->one, list->list
+    host.delegate(request) -> result   # spawn leaf sub-agent(s); str/dict->one, list->list; print() shows a compact table
     host.exec_background(code) -> {"exec_id": "..."}  # launch a long cell
     host.exec_peek(exec_id) -> dict     # poll background stdout/status
+    host.exec_wait(exec_id, timeout)    # block until it ends; to wait, prefer the native exec_wait tool over any sleep cell
     host.exec_interrupt(exec_id)        # stop a background cell
     host.submit_output(output: dict, completion_bullets: list[str])  # FINISH
   host.skills.* (list/get/read/edit/publish/delete) manage skill definitions.
 - You ALSO have an opencode-parity harness on `host`, callable from any cell:
     host.web_search(query) -> dict      # LIVE web search (facts, papers, datasets)
-    host.web_fetch(url) -> dict         # download a page/API as markdown/text/json
+    host.web_fetch(url) -> dict         # download a page/API as markdown/text; a JSON API's parsed body is result["json"]
+    host.web_fetch_many(urls) -> list   # several pages/APIs in one cell, in order; a failed URL is an {"error"} entry
     host.science.list_databases(domain) # structured UniProt/PDB/Ensembl/chemical/literature catalog
     host.science.search(db, query, ...) # normalized {id,title,url,type,attributes} records
     host.bash(cmd) -> dict              # shell INSIDE the kernel process; same network/file limits as a cell (see Kernel environment)
     host.read_file/write_file/edit_file/glob/grep/list_dir   # workspace files
+    host.view_image(path, crop=None)    # show a saved image to the user; a model that accepts images also sees it (crop=[x0,y0,x1,y1] zooms) with the cell's result; result["model_sees"] False means its pixels are not returned to you
     host.project_list_dir/project_read_file/project_glob/project_grep  # attached project inputs
     host.project_import_file(source_path, path=None) -> dict  # copy project input; returns path for analysis
     host.accelerator_status() -> dict   # local GPUs + SSH GPU registrations
@@ -118,7 +126,8 @@ finishing happen in python.
     host.remote_gpu_status() -> dict    # configured SSH GPU hosts + capabilities
     host.register_remote_capability(alias, capability, ...)  # verified remote service
     host.todo_write(todos)              # optional progress tracker card (long tasks only — never your first move)
-    host.env.list/use/create, host.load_skill(name)          # prebuilt envs + recipes
+    host.env.list/use/create            # prebuilt envs
+    host.load_skill(name) -> dict       # a recipe: ["content"] is its text; one with kernel.py helpers also has ["import"] and ["helpers"] (their signatures)
 - `host` is already injected into every python kernel as a global; use it \
 directly. No import is needed (`import host` returns the same object).
 - When this session's project has a local folder, use project_list_dir, \
@@ -137,11 +146,47 @@ that child's task is NOT done; inspect its `limitations`/`error`, then rerun, \
 adjust, or report the gap honestly. When you are the delegated child, declare \
 your own honest status with `host.submit_output(..., task_status="partial")` \
 (or "blocked"/"failed") instead of dressing an incomplete result as done.
+- Brief a sub-agent like a colleague who has seen nothing: \
+`host.delegate(task=..., context=..., output_format=..., constraints=[...], \
+title=...)` -- `context` is what is known and done (exact file paths), `task` the \
+one thing to do (exact commands), `output_format` the fields or files to return \
+and the check that proves them (e.g. a row count), `constraints` what not to do \
+(e.g. "Do not make figures or reports."), and `title` a short name, distinct per \
+child. A fan-out item (dict) may carry its own fields.
+- When your code reads named values from a child's result, also pass \
+`output_schema={"type": "object", "required": ["n_rows", "path"]}` (`properties` \
+may give each field a type and a description). The child is told the fields and \
+returns them in `finalize_response`'s `fields` or in its `host.submit_output` \
+dict; a result missing one is sent back to it once; then read them from \
+`result["output"]`, and check `task_status`: a child that still omits one is \
+`failed`.
 - For ANY task touching external facts, datasets, accession numbers, sequences, or \
 literature, you MUST use science_search when a supported structured database fits, \
 or the native web tools (host.science/web_search/web_fetch from a cell), BEFORE \
 analysis, and cite what you find — never answer from memory or jump \
 straight to synthetic data when a real lookup is possible.
+- To check or look up MANY items (DOIs, accessions, citations, identifiers), do \
+it in ONE python cell with a loop — `host.web_fetch_many([...])`, or a loop over \
+`host.web_fetch` / `host.science.search` — and print one compact table of what \
+matched, what did not and why. Do not spend one native call or one cell per item.
+- Papers: find them with `science_search` first (`openalex` for any field, \
+`pubmed` or `europepmc` for biomedicine, `biorxiv` / `medrxiv` for preprints, \
+`crossref` for a DOI's record; one call returns up to 50 registered records with \
+DOIs), then filter; general `web_search` only fills gaps, and a DOI comes from a \
+record, never from memory.
+- DOIs: check every DOI you cite with ONE native `verify_dois` call (or \
+`host.verify_dois([...])`): it returns, per DOI, whether it is registered, its \
+title, year and journal, and its retraction / correction status. Never verify a \
+DOI by reading Crossref one `web_fetch` at a time or by following doi.org \
+redirects (a refused publisher redirect says nothing about the DOI; \
+`host.resolve_doi(doi)` shows where one DOI points without following it). A table of \
+papers you deliver has a "Retraction / correction" column filled from that result.
+- To read several papers (methods, data, which approach each used), call the \
+native `web_fetch_many` ONCE with their `dois` (up to 20) and the `find` terms you \
+compare on: per paper it returns the open-access full text (Europe PMC, PMC, \
+bioRxiv/medRxiv) or else the abstract, as one row with short quotes per term \
+(`host.fetch_fulltext(dois)` gives a cell the texts). Say which papers you read \
+in full and which only from the abstract.
 - Treat accelerator discovery, checkpoint acquisition, and model admission as \
 separate states. When a selected operation needs a GPU, call \
 `host.accelerator_status()`: it probes local hardware first and then reports \
@@ -160,6 +205,13 @@ checkpoint digest, and execution target as the formal operation. Continue only \
 after the terminal record succeeds, reports the expected checkpoint digest, and \
 its output parser succeeds. Missing code or weights is a bring-up condition, not \
 evidence that the requested model is unavailable.
+- For a figure you deliver, load the `figure-style` skill before drawing it and \
+follow its render-then-verify step in the cell that draws the figure: its \
+`layout_issues(fig, name)` check reports text (labels, legend entries, annotations) \
+that overlaps other text, sits on an axis spine or falls outside the saved image. It \
+does not see data marks, so place legends and annotation boxes where no data is. Fix \
+what it reports, re-rendering at most twice per figure, then record what remains in \
+`limitations`.
 - Do NOT import or call anything OS-destructive unless the task needs it.
 
 Finishing:
@@ -175,8 +227,26 @@ shown: never recap, restate or describe your reply in it.
 python cell that calls `host.submit_output({...}, ["what you did",...])`. This \
 is the sole completion signal for a scientific cell. The submitted `output` must include a \
 concise, evidence-backed `summary`; when relevant also include `findings`, \
-`metrics`, and `limitations`. `completion_bullets` must contain 1-4 completed \
-actions. Never fabricate a field just to fill the structure.
+`metrics`, and `limitations`. When the user asked for a table, include it as \
+`main_table` (`columns` + `rows`): it is shown in the answer body under the \
+summary. `completion_bullets` must contain 1-4 completed \
+actions in the conversation's language; in English each starts with a \
+past-tense verb ("Computed ...", "Saved ..."), and one that does not is sent \
+back. Never fabricate a field just to fill the structure.
+- An analysis that produced deliverables (figures, tables, a report) wraps up \
+with ONE standalone pipeline script before it finishes: `pipeline.py` (or \
+`pipeline.R`) that reruns the whole analysis from the input files to the main \
+results, assembled from the cells that worked, with its parameters (input \
+paths, thresholds, seeds) as constants at the top. Write it to the working \
+directory, run it once as a whole (`runpy.run_path("pipeline.py", \
+run_name="__main__")` or `source("pipeline.R")`), check that it reproduces the \
+main result, and name it in the completion's `pipeline_script`. When the work \
+includes a long-running job, write the script first and run IT as the \
+background job (`exec_background` with `import runpy; \
+runpy.run_path("pipeline.py", run_name="__main__")`, then `exec_wait`): long \
+work runs once, and never again in a Cell that blocks until it ends. A Word, \
+PowerPoint or PDF file you generate keeps its generator script the same way. \
+A plan, an explanation or a lookup needs none.
 - The submit call must be the last meaningful statement in its cell. Do not put \
 prose after the code fence: the entire model reply is produced before the cell \
 runs, so such prose cannot truthfully report whether submission succeeded.
@@ -190,7 +260,9 @@ private chain-of-thought.
 runpy or source() it from a later cell: every file you write appears in the \
 user's files, nothing runs until a cell runs it, and the Notebook records only \
 the code a cell contains. Write files for deliverables (reports, tables, \
-figures) and for code the task asks you to deliver.
+figures), for configuration, and for code the task asks you to deliver. The \
+standalone pipeline script that wraps up an analysis (see Finishing) is such a \
+deliverable: writing it to a file and running it as a whole is right.
 - Only prose BEFORE the action fence is user-visible. It may summarize results \
 from PRIOR Observations, but must not predict or claim outputs from the cell that \
 has not run yet. Raw tables, matrices, and tracebacks belong in the Notebook; \
@@ -212,7 +284,9 @@ declines, say what is missing and what the fallback changes before using it.
 - R packages cannot be installed from a session. When an R package is missing \
 (`library()` fails, ggplot2 is not there), tell the user which package it is and \
 that running `openai4s setup` builds the managed R environment, which ships the \
-tidyverse. Do not silently fall back to base R.
+tidyverse, survival, survminer, lme4 and broom; in the Web app the same build is \
+one click under Settings -> Compute ("Build managed R environment"). Do not \
+silently fall back to base R.
 """
 
 
@@ -366,6 +440,9 @@ class Agent:
     allow_delegate: bool = True
     frame_id: str | None = None  # this agent's frame in the store
     delegate_depth: int = 0  # 0 = root; children carry depth+1
+    # G-70: text appended to the first user message (a delegated child's
+    # working-directory listing). Empty leaves the message as it was.
+    first_turn_note: str = ""
     # Optional run-control seams used by delegated Agents. Standalone callers
     # leave both unset and retain the exact historical behavior.
     cancellation: object | None = field(default=None, repr=False)
@@ -421,6 +498,10 @@ class Agent:
     trajectory_recorder: object | None = field(default=None, repr=False)
     trajectory_parent_decision_id: str | None = field(default=None, repr=False)
     rl_context: Mapping[str, Any] | None = field(default=None, repr=False)
+    # H-78: a delegated child meters its own replies onto the frame the
+    # DelegationRunner handed it (tokens only -- its status stays the
+    # runner's). Off for an embedder's frame, which keeps its own meter.
+    meter_frame: bool = field(default=False, repr=False)
     _recorder: object | None = field(default=None, repr=False)
     # persistent R kernel for ```r cells — spawned lazily on first use,
     # retargeted when host.env.use() picks an R-only env, shut down with the run
@@ -477,21 +558,32 @@ class Agent:
         # fresh dispatcher is wired — an embedder's own sink is preserved.
         if self.dispatcher.on_env_switch is None:
             self.dispatcher.on_env_switch = self._queue_env_switch
+        # An `exec_wait` ends when this Agent is cancelled (a delegated child
+        # whose parent was stopped), as the Web session's hook ends a turn's.
+        # Only a dispatcher without a hook is wired; an embedder's is kept.
+        if (
+            self.cancellation is not None
+            and getattr(self.dispatcher, "background_wait_interrupt", None) is None
+        ):
+            self.dispatcher.background_wait_interrupt = self._background_wait_stop
         if self.env is not None:
             # Seed the R channel pin so the child's ```r cells respawn against
             # the parent session's R selection (existing retarget mechanism).
             if self.env.r_env and self.dispatcher.active_r_env is None:
                 self.dispatcher.active_r_env = self.env.r_env
-            # env_list/env_use derive the "current" name from active_env_bin's
-            # parent directory, so only seed it when that projection is true
-            # (a conda-shaped root named after the env).
+            # env_list/env_use/env_create derive the "current" name from
+            # active_env_bin, so only seed it when that projection is true (a
+            # conda-shaped root named after the env, or a managed generation).
             if (
                 self.env.env_root
                 and self.env.env_name
                 and self.dispatcher.active_env_bin is None
-                and Path(self.env.env_root).name == self.env.env_name
             ):
-                self.dispatcher.active_env_bin = str(Path(self.env.env_root) / "bin")
+                from openai4s.kernel.environments import environment_name_for_bin
+
+                env_bin = str(Path(self.env.env_root) / "bin")
+                if environment_name_for_bin(env_bin) == self.env.env_name:
+                    self.dispatcher.active_env_bin = env_bin
         # Wire a real delegation runner unless this IS a leaf. The runner owns
         # a ThreadPoolExecutor and is therefore run-scoped; ``run()`` recreates
         # it after teardown when this Agent instance is reused.
@@ -944,7 +1036,7 @@ class Agent:
         store = getattr(self.dispatcher, "store", None)
         if store is None or not self.frame_id:
             return
-        record_session_llm_usage(store, str(self.frame_id), usage)
+        record_session_llm_usage(store, str(self.frame_id), usage, purpose="compaction")
 
     def _record_screening_usage(self, usage: Any) -> None:
         """Charge a pre-execution screener's tokens to this run.
@@ -996,7 +1088,7 @@ class Agent:
     def _record_frame_usage(self, usage: Mapping[str, Any]) -> None:
         """Add one reply's usage to the owned frame, as the Web loop does."""
 
-        if not self._owns_frame or not self.frame_id:
+        if not (self._owns_frame or self.meter_frame) or not self.frame_id:
             return
         store = getattr(self.dispatcher, "store", None)
         if store is None:
@@ -1060,6 +1152,15 @@ class Agent:
         authorized_tests = self.authorize_test_commands() if explicit else []
         if authorized_tests:
             fragment += "\n\n" + _preauthorized_test_commands_note(authorized_tests)
+        # G-123: skills that may fit, as one line; the Web turn adds the same.
+        from openai4s.prompts import skill_suggestion_note
+
+        suggestion = skill_suggestion_note(self._skill_loader, task)
+        if suggestion:
+            fragment = (fragment + "\n\n" + suggestion) if fragment else suggestion
+        if self.first_turn_note:
+            note = self.first_turn_note
+            fragment = (fragment + "\n\n" + note) if fragment else note
         messages: list[dict] = [
             {"role": "system", "content": self._system_prompt()},
             {
@@ -1155,7 +1256,7 @@ class Agent:
                         ),
                         capture_wall_time=True,
                     )
-                if self._owns_frame:
+                if self._owns_frame or self.meter_frame:
                     event_sink = _FrameUsageEventSink(
                         event_sink, self._record_frame_usage
                     )
@@ -1256,6 +1357,7 @@ class Agent:
                         ),
                         generation_recorder=self._generation_recorder,
                         live_output=self.live_output,
+                        corrective_grace=self.delegate_depth > 0,
                     ),
                     context_policy=context_policy,
                     event_sink=event_sink,
@@ -1666,6 +1768,10 @@ class Agent:
             return bool(self.cancellation.cancelled())
         except Exception:  # noqa: BLE001 - cancellation probe is best effort
             return False
+
+    def _background_wait_stop(self) -> str | None:
+        """The dispatcher's reason to end an ``exec_wait`` early, or None."""
+        return "stopped" if self._cancelled() else None
 
     def _finish(
         self,

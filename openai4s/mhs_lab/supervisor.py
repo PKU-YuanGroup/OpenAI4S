@@ -27,7 +27,7 @@ is served on its fake backend.
 
 Any of the OpenMHS market's driver packages (``MHS/drivers/market.json``: 799
 devices, of which 315 are hardware devices on fake backends and 484 are
-simulations) can be added with :func:`add_device`.  175 of the simulations can
+simulations) can be added with :func:`add_device`.  215 of the simulations can
 also run on their real upstream simulator in a container.  A pass on a fake
 backend or on a simulator is not a hardware qualification.  By default an
 added device runs on its fake backend through one of the two agent surfaces.
@@ -971,6 +971,21 @@ def _require_generation(generation: str) -> None:
 
 def wants_running() -> bool:
     return (lab_dir() / "lab-up").exists()
+
+
+def prepared() -> bool:
+    """The operator set this lab up: started it or added a device at least once.
+
+    An importable OpenMHS (a source checkout's submodule) is not this: the Lab
+    tab stays hidden until the lab was prepared (G-132). ``lab.json`` is written
+    by every start and device change and survives a stop and a reset.
+    """
+    base = lab_dir()
+    return (
+        (base / "lab.json").is_file()
+        or (base / "lab-up").exists()
+        or bool(installed_devices())
+    )
 
 
 def _kill(pid: int) -> None:

@@ -21,6 +21,9 @@ The `render()` helper wraps a micro-call into a chat() invocation.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any, Mapping
+
 # --- summary fork (context compaction) -----------------------------------
 # Contract: the model is told it is a FORK of the session — a separate API call
 # whose output the system reads directly and the user never sees; a loud
@@ -401,6 +404,389 @@ def local_capability_note(
             line += f"; missing: {', '.join(lack)} (install on request)"
         line += "."
     return line + " Describe what you can do from these facts."
+
+
+# --- G-79: the Web prompt's networking paragraph -----------------------------
+# The Web prompt used to say "this is a real, networked execution kernel -- NOT
+# an offline sandbox" and send the model to `host.bash("curl ...")` for data
+# files, while the default sandbox denies Cells and host.bash any direct
+# network. The paragraph is now chosen from the same posture the "Kernel
+# environment" note reads (``kernel.constraints.expected_posture``).
+
+# --- asking the user while blocked (H-82) ---------------------------------
+# A turn blocked by a constraint (a library a requested export needs was
+# missing) ended with a prose question, so the session read as finished and
+# the user had to start another message. The web prompt now says when the
+# native `ask_user` card is the move instead.
+ASK_USER_WHEN_BLOCKED = (
+    "BLOCKED WITH SEVERAL WAYS FORWARD. When a constraint blocks the route the "
+    "user asked for -- a library a requested export needs is missing, a host "
+    "or download is blocked, a source is unavailable -- first check what you "
+    "can (the prebuilt environments, another library, another source). If "
+    "several workable routes remain, call the native `ask_user` tool with them "
+    "as options (a short label, one line of pros and cons each, at most one "
+    "marked recommended): the turn pauses on a question card and resumes with "
+    'the answer. Do not end the turn with a prose question such as "should I '
+    'install it?" -- that ends the turn and the session reads as finished. If '
+    "only one route is workable, take it and say so."
+)
+
+_WEB_ENVIRONMENT_HEADING = (
+    "Environment (inspect `host.accelerator_status()` before deciding whether "
+    "local GPUs are visible):"
+)
+
+#: Raw network allowed, or no OS sandbox: what the prompt has always said.
+WEB_NETWORK_OPEN = (
+    "Environment (this is a real, networked execution kernel — NOT an offline "
+    "sandbox; inspect `host.accelerator_status()` before deciding whether local "
+    "GPUs are visible):\n"
+    "- Networking is AVAILABLE. Prefer REAL data, and do the lookup with the "
+    "VISIBLE tools so the user sees it happen: `science_search` first for papers "
+    'and structured databases, `host.web_search("...")` to find datasets/'
+    "accessions/methods and fill gaps, then `host.web_fetch(url)` to READ "
+    "a hit or an HTTP/JSON record from NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed. "
+    'Use `host.bash("curl -L ...")` ONLY to pull down the actual data files '
+    "(`.gz`/`.h5`/archives) — not to read pages (that hides the research as a "
+    "shell card). Prefer `host.web_fetch` over raw `requests`/`curl` for any "
+    "readable page or API. Only fall back to synthetic/approximate data when a "
+    "real fetch genuinely fails or is too large."
+)
+
+#: H-63: what an approval from ``request_network_access`` covers, said the same
+#: way in every network passage. It is one process-wide grant
+#: (``egress.grant_domain``) that the Host tools and the kernel egress proxy
+#: both read, so whether a cell gains anything depends only on whether cells
+#: have the proxy.
+NETWORK_APPROVAL_COVERS = (
+    "An approval from `request_network_access` adds the domain for the Host "
+    "tools and, where cells have the kernel egress proxy, for a cell's HTTP(S) "
+    "through that proxy, until the daemon restarts; it never opens raw "
+    "sockets, other ports or loopback and private addresses."
+)
+
+#: H-63 / H-71: where the network passages send a search, agreeing with
+#: ``LITERATURE_SOURCES_LINE`` (papers from ``science_search`` first).
+_NETWORK_SEARCH_TOOLS = (
+    "`science_search` (`host.science.search(db, query)` in a python cell) first "
+    'for papers and structured databases, `host.web_search("...")` to find '
+    "datasets/accessions/methods and fill gaps"
+)
+
+#: Enforcing sandbox with raw network denied (the default).
+WEB_NETWORK_HOST_ONLY = (
+    _WEB_ENVIRONMENT_HEADING + "\n"
+    "- Network: Cells and `host.bash` run inside the OS kernel sandbox with NO "
+    "direct network. `requests`, `urllib`, `httpx`, `curl`, `wget`, `git clone`, "
+    "`pip install` and `install.packages()` from a cell or `host.bash` fail with a "
+    "connection error; that is policy, not an outage, so do not retry them or "
+    "look for a proxy. Reach the network only through the Host tools, which the "
+    "user SEES as activity cards: " + _NETWORK_SEARCH_TOOLS + ", "
+    "`host.web_fetch(url)` to READ a hit or an "
+    "HTTP/JSON record from NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed, "
+    "and `host.web_download(url, path)` to pull down the "
+    "actual data files (`.gz`/`.h5`/archives). If a Host tool is refused because "
+    "the domain is outside the allowed list, call `request_network_access` with "
+    "the domain and a reason so the user can approve it. "
+    + NETWORK_APPROVAL_COVERS
+    + " Here cells have no egress proxy, so an approval gives a cell no network "
+    "of its own. Prefer REAL data; only "
+    "fall back to synthetic/approximate data when a real fetch genuinely fails "
+    "or is too large."
+)
+
+
+#: G-76: how many approved domains the proxy paragraph names before "and N more".
+_PROXY_GRANTS_NAMED = 10
+
+
+def web_network_proxy_paragraph(summary: Mapping[str, Any] | None = None) -> str:
+    """The networking bullet when Cells reach allowlisted hosts (G-76).
+
+    Raw network is still blocked; HTTP(S) to the allowlist goes through the
+    Host egress proxy the kernel's ``HTTP(S)_PROXY`` already names. The
+    reachable categories and approved domains are named as they are now, so
+    the model knows which hosts a Cell can reach before it tries one.
+    """
+
+    if summary is None:
+        from openai4s.security.egress_proxy import reachable_summary
+
+        summary = reachable_summary()
+    categories = [str(item) for item in summary.get("categories") or ()]
+    granted = [str(item) for item in summary.get("granted") or ()]
+    reachable = (
+        "the hosts in the categories switched on in Settings → Network (now: "
+        + (", ".join(categories) if categories else "none")
+        + ")"
+    )
+    if granted:
+        named = ", ".join(granted[:_PROXY_GRANTS_NAMED])
+        more = len(granted) - _PROXY_GRANTS_NAMED
+        reachable += " and the domains the user approved (" + named
+        reachable += f" and {more} more)" if more > 0 else ")"
+    else:
+        reachable += " and any domain the user approves"
+    refused = (
+        "the proxy answers HTTP 403, which `requests` reports as a `ProxyError` "
+        "(`Tunnel connection failed: 403 ...`), and a `[Network]` line after "
+        "the cell names the host and why"
+    )
+    if str(summary.get("mode") or "") == "ask":
+        # H-62: in ask mode the proxy holds the request on the approval card.
+        other_hosts = (
+            "A request to any other host waits while the user is asked on an "
+            "approval card (one card per host at a time; an approval given once "
+            "covers only the cell that asked) and goes through if they approve. "
+            "Declined, unanswered or with no one attending, " + refused
+        )
+    else:
+        other_hosts = "For any other host " + refused
+    return (
+        _WEB_ENVIRONMENT_HEADING + "\n"
+        "- Network: Cells and `host.bash` run inside the OS kernel sandbox with "
+        "raw network blocked, but HTTP and HTTPS (ports 80 and 443) to "
+        "allowlisted hosts go through the kernel's egress proxy. `HTTP_PROXY` / "
+        "`HTTPS_PROXY` are already set, so `requests`, `urllib`, `Bio.Entrez`, "
+        "`pip download`, `curl`, `wget`, `git clone` and R's `download.file()` "
+        "work for those hosts as written; do not unset or replace the proxy "
+        f"variables. A cell can reach {reachable}. {other_hosts}: call "
+        "`request_network_access` with the domain and a reason when that line "
+        "says asking can help, then retry once the user approves; do not retry "
+        "blindly or look for another route, and never retry a host the user "
+        "declined. " + NETWORK_APPROVAL_COVERS + " "
+        "Other ports, raw sockets and loopback or private addresses stay "
+        "blocked, and installing into an existing environment still fails "
+        "because it is read-only (use `env_setup`). Still prefer the Host "
+        "tools, which the user SEES as activity cards: "
+        + _NETWORK_SEARCH_TOOLS
+        + ", `host.web_fetch(url)` to READ a page or an HTTP/JSON record, "
+        "and `host.web_download(url, path)` for "
+        "large data files. Prefer REAL data; only fall back to "
+        "synthetic/approximate data when a real fetch genuinely fails or is too "
+        "large."
+    )
+
+
+def web_networking_paragraph(posture: Mapping[str, Any] | None = None) -> str:
+    """The Web prompt's "Environment" heading and networking bullet (G-79).
+
+    ``posture`` is ``kernel.constraints.expected_posture()``'s shape (mode,
+    backend, raw_network); by default it is read the same way, so this and the
+    "Kernel environment" note never disagree about the network. G-76: where
+    Cells get the Host egress proxy (``egress_proxy.expected_cell_network``:
+    Seatbelt or bubblewrap, single-user, not WSL, egress mode not ``off``) the
+    paragraph says which hosts a Cell can reach through it; everywhere else
+    with raw network blocked -- team mode, WSL, ``off`` -- it keeps saying
+    Cells have no network.
+    """
+
+    if posture is None:
+        from openai4s.kernel.constraints import expected_posture
+
+        posture = expected_posture()
+    sandboxed = (
+        posture.get("backend") is not None
+        and str(posture.get("mode") or "").strip().lower() != "off"
+    )
+    if sandboxed and not posture.get("raw_network"):
+        if _cell_network_state(posture) == "proxy":
+            return web_network_proxy_paragraph()
+        return WEB_NETWORK_HOST_ONLY
+    return WEB_NETWORK_OPEN
+
+
+def _cell_network_state(posture: Mapping[str, Any]) -> str:
+    state = posture.get("cell_network")
+    if isinstance(state, str) and state:
+        return state
+    try:
+        from openai4s.security.egress_proxy import expected_cell_network
+
+        return expected_cell_network(posture)["state"]
+    except Exception:  # noqa: BLE001 - an unknown posture claims no network
+        return "none"
+
+
+# --- G-123: skills that may fit a request ------------------------------------
+# A whole task ran without searching or loading one skill: the catalogue is in
+# the system prompt as names and summaries, and nothing pointed at the two or
+# three that fit the request at hand. At the start of a user turn the existing
+# lexical search runs on the request, and up to three candidates whose own name
+# and summary share enough of the request's distinctive words go into the
+# model's copy of the message as one line. Nothing is loaded.
+
+#: How many candidates the line names.
+SKILL_SUGGESTION_MAX = 3
+#: How many ranked search results are considered for those places.
+_SKILL_SUGGESTION_POOL = 40
+#: A shared word counts only with at least this inverse document frequency in
+#: the skill corpus ("the", "and", "data", "single" do not).
+_SKILL_SUGGESTION_MIN_TOKEN_WEIGHT = 0.5
+#: ...at least this many such words shared with the skill's name/summary...
+_SKILL_SUGGESTION_MIN_TOKENS = 2
+#: ...weighing at least this much together. Measured on the bundled corpus:
+#: "differential expression volcano plot" clears it at 5-6, "summarise this",
+#: "What is OpenAI4S?" and "Run exactly this cell" stay at 0-0.7.
+_SKILL_SUGGESTION_MIN_WEIGHT = 3.0
+_SKILL_SUMMARY_CHARS = 110
+
+SKILL_SUGGESTION_PREFIX = (
+    "[System note: skills that may fit this request -- not loaded; load one "
+    "with `load_skill` only if it fits: "
+)
+
+#: H-71: where candidate papers come from. Thirteen general web searches
+#: turned up blogs and reposts, and the DOIs were then filled in from memory
+#: (one 404, two wrong) while `science_search` (pubmed, openalex) was never
+#: called. The system prompt, the Web workflow's SEARCH step and a
+#: literature Skill's suggestion carry this same line.
+LITERATURE_SOURCES_LINE = (
+    "Papers: find them with `science_search` first (`openalex` for any field, "
+    "`pubmed` or `europepmc` for biomedicine, `biorxiv` / `medrxiv` for "
+    "preprints, `crossref` for a DOI's record; one call returns up to 50 "
+    "registered records with DOIs), then filter; general `web_search` only "
+    "fills gaps, and a DOI comes from a record, never from memory."
+)
+#: Skills whose suggestion carries LITERATURE_SOURCES_LINE.
+_LITERATURE_SKILLS = frozenset({"literature-review"})
+
+
+def _skill_summary(description: str) -> str:
+    text = " ".join(str(description or "").split())
+    first = text.split(". ", 1)[0].rstrip(".")
+    if len(first) > _SKILL_SUMMARY_CHARS:
+        first = first[: _SKILL_SUMMARY_CHARS - 1].rstrip() + "…"
+    return first
+
+
+#: H-66: a strong match is one whose name the request spells out word for
+#: word, with at least this many words ("literature review", "figure style").
+#: The weights alone did not separate them: "literature review" scores 3.95
+#: on the bundled corpus, an incidental protein-structure match 3.29.
+_SKILL_REQUIRED_NAME_WORDS = 2
+
+
+@dataclass(frozen=True)
+class SkillSuggestion:
+    """The skills a request may want: their names, the strong ones, the line."""
+
+    names: tuple[str, ...] = ()
+    #: H-66: strong matches the model must answer (load, or say why not).
+    required: tuple[str, ...] = ()
+    #: The model-only context line, ``""`` when nothing is suggested.
+    note: str = ""
+
+
+def _names_the_skill(name: str, query: set[str]) -> bool:
+    words = [word for word in name.lower().split("-") if word]
+    return len(words) >= _SKILL_REQUIRED_NAME_WORDS and all(
+        word in query for word in words
+    )
+
+
+def skill_suggestion(source: Any, request: str, *, loaded: Any = ()) -> SkillSuggestion:
+    """Up to three skills for ``request`` and the one line that names them.
+
+    ``source`` is a ``SkillLoader`` (the Web session's scoped loader) or the
+    Host skill service (the CLI's allowlist-aware view, which has ``loader``
+    and a ``search(spec)`` that applies the allowlist). A skill whose
+    readiness is ``needs_setup`` on this machine (a GPU it does not have, a
+    network posture it cannot get) is left out, and so is one already in
+    ``loaded`` (loaded earlier in this session). Any failure yields an empty
+    suggestion: a suggestion must never cost a turn.
+
+    H-66: a skill whose hyphenated name the request spells out ("literature
+    review", "figure style") is a strong match. The line then asks the model
+    to load it with ``load_skill`` before anything else, or to say in one
+    sentence why it does not fit, instead of leaving it as an aside the model
+    could skip (a literature task loaded no skill at all).
+    """
+
+    text = str(request or "").strip()
+    if not text or source is None:
+        return SkillSuggestion()
+    done = {str(name).lower() for name in loaded or ()}
+    try:
+        from openai4s.skills_loader import loader as loader_mod
+        from openai4s.skills_loader.capabilities import compose_readiness
+
+        loader = getattr(source, "loader", None)
+        if loader is not None and callable(getattr(source, "search", None)):
+            rows = source.search({"query": text, "limit": _SKILL_SUGGESTION_POOL})
+        else:
+            loader = source
+            rows = source.search(text, limit=_SKILL_SUGGESTION_POOL)
+        index = getattr(loader, "_search_index", None)
+        if index is None or not rows:
+            return SkillSuggestion()
+        query = loader_mod._query_tokens(text)
+        picked: list[str] = []
+        names: list[str] = []
+        required: list[str] = []
+        literature = False
+        for row in rows:
+            # A member of a bundled collection (hundreds of narrow recipes) is
+            # never suggested unasked: on a plate-screen request the line named
+            # a CRISPR-screen QC recipe, and the model spent three searches
+            # ruling it out. `search_skills` still finds them on request.
+            if row.get("collection"):
+                continue
+            skill = loader.get(str(row.get("name") or ""))
+            if skill is None or skill.name.lower() in done:
+                continue
+            summary = loader_mod._summary_tokens(skill.name, skill.description)
+            shared = [
+                index.weight(token)
+                for token in query
+                if token in summary
+                and index.weight(token) >= _SKILL_SUGGESTION_MIN_TOKEN_WEIGHT
+            ]
+            if (
+                len(shared) < _SKILL_SUGGESTION_MIN_TOKENS
+                or sum(shared) < _SKILL_SUGGESTION_MIN_WEIGHT
+            ):
+                continue
+            readiness = compose_readiness(skill.requirements, skill.network)
+            if readiness.get("state") == loader_mod.NEEDS_SETUP:
+                continue
+            summary_text = _skill_summary(skill.description)
+            literature = literature or skill.name in _LITERATURE_SKILLS
+            names.append(skill.name)
+            if _names_the_skill(skill.name, query):
+                required.append(skill.name)
+            picked.append(
+                f"{skill.name} ({summary_text})" if summary_text else skill.name
+            )
+            if len(picked) == SKILL_SUGGESTION_MAX:
+                break
+    except Exception:  # noqa: BLE001 - a suggestion never breaks a turn
+        return SkillSuggestion()
+    if not picked:
+        return SkillSuggestion()
+    must = ""
+    if required:
+        quoted = ", ".join(f"`{name}`" for name in required)
+        must = (
+            f". This request names {quoted}: before any other action, load "
+            + ("it" if len(required) == 1 else "each")
+            + " with `load_skill`, or say in one sentence why it does not fit"
+        )
+    sources = f". {LITERATURE_SOURCES_LINE}" if literature else ""
+    return SkillSuggestion(
+        names=tuple(names),
+        required=tuple(required),
+        note=SKILL_SUGGESTION_PREFIX + "; ".join(picked) + must + sources + "]",
+    )
+
+
+def skill_suggestion_note(source: Any, request: str) -> str:
+    """One context line naming up to three skills for ``request``, or ``""``.
+
+    The line of :func:`skill_suggestion` (G-123, H-66).
+    """
+
+    return skill_suggestion(source, request).note
 
 
 _REGISTRY: dict[str, str] = {

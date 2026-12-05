@@ -5,6 +5,7 @@ import { LANG, t } from "../../i18n";
 import { _openGen, currentId, projects, projectsQuery } from "../../stores/session";
 import { _dashPoll } from "../../stores/ui";
 import { attentionCards } from "../attention/state";
+import { isUnreadEnding } from "../attention/types";
 import { approvalCopy } from "../messages/approval";
 import { unsub } from "../ws/connect";
 import { api, apiErrorText } from "./api";
@@ -32,6 +33,8 @@ import {
   type SessionLike,
 } from "./paging";
 import { openProject } from "./projects";
+import { runCardActivity } from "./run-activity";
+import { applyDashHero, noteDashSessions, storedHasSessions } from "./hero";
 // The example requests are shared with 示例项目's empty session (ONB-4).
 import { readExampleSeed, requestExampleSeed, type ExampleStatus } from "../messages/example";
 
@@ -470,6 +473,8 @@ export function resetDashboardReads(): void {
 export async function loadDashboard(): Promise<void> {
   bindProjectSearch();
   paintDashSkeleton();
+  // G-36: start folded when this browser last saw sessions; the lists confirm it.
+  if (!dashFramesRead) applyDashHero(storedHasSessions());
   const mine = ++dashLoadSeq;
   const gen = _openGen.value;
   // The search box persists across dashboard visits; the card must match it.
@@ -618,6 +623,20 @@ function attentionFrameIds(): Set<string> {
   );
 }
 
+/**
+ * H-88/H-89: the sessions whose card waits on a decision. A card that only
+ * reports how a turn ended (failed, stopped, finished) still keeps its session
+ * out of Running and Recent, but is not "waiting on you".
+ */
+function decisionFrameIds(): Set<string> {
+  return new Set(
+    (attentionCards.value || [])
+      .filter((card) => !isUnreadEnding(card))
+      .map((card) => card.frameId)
+      .filter((id): id is string => !!id),
+  );
+}
+
 export function renderDashRecent(frames: SessionLike[]): void {
   const all = recentDashboardSessions(frames);
   const attention = attentionFrameIds();
@@ -629,6 +648,8 @@ export function renderDashRecent(frames: SessionLike[]): void {
   const recent = recentDashboardSessions(
     frames.filter((f) => !(f.id && (runningIds.has(f.id) || attention.has(f.id)))),
   );
+  // G-36: a confirmed read with any session folds the welcome hero.
+  if (dashFramesRead && !dashFramesFailed) noteDashSessions(all.length > 0 || running.length > 0 || attention.size > 0);
   const sc = $("#dash-sessions");
   if (!sc) return;
   sc.innerHTML = "";
@@ -664,7 +685,11 @@ export function renderDashRecent(frames: SessionLike[]): void {
     // Nothing here runs (that is Running's), whatever this older snapshot's
     // row says. A finished session and one whose last turn failed looked the
     // same here.
-    const ended = f.status === "failed" || f.status === "done" ? f.status : "";
+    // R2-21: a turn the app's restart ended is stored `failed` but is no
+    // failure; its tag says "Interrupted", and the dot does not say "Failed".
+    const outcome = lastTurnOutcome(f.status, f.status_reason);
+    const cut = outcome?.kind === "interrupted";
+    const ended = !cut && (f.status === "failed" || f.status === "done") ? f.status : "";
     const dot = el("div", ended ? "d-dot " + ended : "d-dot");
     if (ended) dot.title = dashCopy("dash.status." + ended);
     row.appendChild(dot);
@@ -676,7 +701,6 @@ export function renderDashRecent(frames: SessionLike[]): void {
     if (pj) main.appendChild(el("div", "d-sub", displayProjectName(pj)));
     row.appendChild(main);
     // SYNC-28: failed, stopped and blocked each say so, with an icon.
-    const outcome = lastTurnOutcome(f.status);
     if (outcome) {
       const tag = el("span", "d-status " + outcome.kind);
       tag.appendChild(iconEl(outcome.icon, 11));
@@ -737,6 +761,28 @@ function runningNotice(): HTMLElement {
   return box;
 }
 
+/**
+ * G-35: the sessions that wait on the person -- every "Needs attention" card's
+ * session, and a running one waiting for approval that the attention stream
+ * (newest sessions only) did not list -- each counted once.
+ */
+export function waitingFrameIds(attention: ReadonlySet<string>, running: readonly SessionLike[]): Set<string> {
+  const ids = new Set(attention);
+  for (const f of running) if (f.id && (f.awaiting_approval || f.awaiting_answer)) ids.add(f.id);
+  return ids;
+}
+
+/** The header's "N waiting on you", hidden at zero. */
+function paintWaitingCount(ids: ReadonlySet<string>): void {
+  const node = $("#dash-waiting-count");
+  if (!node) return;
+  if (ids.size) {
+    node.textContent = dashCopy("dash.count.waiting", ids.size);
+    node.title = dashCopy("dash.count.waitingTip");
+    node.classList.remove("hidden");
+  } else node.classList.add("hidden");
+}
+
 export function renderDashRunning(frames: SessionLike[]): void {
   // A running session waiting for a decision is listed under "Needs
   // attention" (approve / restore), not here as well.
@@ -751,6 +797,7 @@ export function renderDashRunning(frames: SessionLike[]): void {
       cnt.classList.remove("hidden");
     } else cnt.classList.add("hidden");
   }
+  paintWaitingCount(waitingFrameIds(decisionFrameIds(), dashRunningRows(frames)));
   const sec = $("#dash-running");
   if (!sec) return;
   sec.innerHTML = "";
@@ -763,10 +810,21 @@ export function renderDashRunning(frames: SessionLike[]): void {
   running.forEach((f) => {
     // Waiting for approval with no "Needs attention" card (that stream reads
     // only the newest sessions): the card says so, as the sidebar row does.
-    const awaiting = !!f.awaiting_approval;
+    const awaiting = !!f.awaiting_approval || !!f.awaiting_answer;
+    // H-80: the words follow what the turn waits on.
+    const waitKey = f.awaiting_approval ? "" : "question.";
     const card = el("div", "run-card");
     const body = el("div", "run-body");
-    body.appendChild(el("div", "run-title", f.name || f.task_summary || t("session.untitled")));
+    const runTitle = el("div", "run-title", f.name || f.task_summary || t("session.untitled"));
+    // G-36: drawn on one line; the full title stays readable on hover.
+    runTitle.title = String(f.name || f.task_summary || "");
+    body.appendChild(runTitle);
+    // H-87: the second line is what the session is doing now -- its current
+    // step, or what it waits for -- where a fixed "active now" used to be.
+    const doing = runCardActivity(f);
+    const step = el("div", "run-step", doing);
+    step.title = doing;
+    body.appendChild(step);
     const pj = (projects.value as ProjectLike[]).find(
       (p) => (p.project_id || p.id) === f.project_id,
     );
@@ -776,11 +834,10 @@ export function renderDashRunning(frames: SessionLike[]): void {
     const foot = el("div", "run-foot");
     const badge = el("span", awaiting ? "run-badge approval" : "run-badge");
     badge.appendChild(el("span", "run-dot"));
-    badge.appendChild(el("span", null, awaiting ? approvalCopy("badge") : t("dash.badge.running")));
+    badge.appendChild(el("span", null, awaiting ? approvalCopy(waitKey + "badge") : t("dash.badge.running")));
     foot.appendChild(badge);
-    if (!awaiting) foot.appendChild(el("span", "run-when", t("dash.running.activeNow")));
     card.appendChild(foot);
-    card.title = awaiting ? approvalCopy("badgeTip") : t("session.badge.runningTip");
+    card.title = awaiting ? approvalCopy(waitKey + "badgeTip") : t("session.badge.runningTip");
     const open = () => {
       if (f.id) void binds.openConversation(f.id, f.project_id);
     };

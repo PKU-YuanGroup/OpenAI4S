@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .images import image_parts_of
 from .models import LLMError
 from .tooling import _history_tool_call, _tool_result_object, _tool_result_text
 
@@ -70,8 +71,34 @@ def _to_gemini_parts(content: Any) -> list[dict]:
     return out
 
 
+def _to_responses_content(content: Any, text_type: str = "input_text") -> list[dict]:
+    """Text and image parts as Responses ``input_text`` / ``input_image`` items."""
+    out: list[dict] = []
+    for p in content:
+        if p.get("type") == "text":
+            out.append({"type": text_type, "text": p.get("text", "")})
+        elif p.get("type") == "image":
+            url = p.get("url") or (
+                f"data:{p.get('mime', 'image/png')};base64,{p.get('data', '')}"
+            )
+            out.append({"type": "input_image", "image_url": url})
+    return out
+
+
 def _openai_messages(messages: list[dict]) -> list[dict]:
     out: list[dict] = []
+    # G-98: Chat Completions takes only text in a tool message, so the images
+    # a tool result carries follow the whole tool batch as one user message --
+    # a user message between two results of one batch is a rejected request.
+    pending_images: list[dict] = []
+
+    def flush_images() -> None:
+        if pending_images:
+            out.append(
+                {"role": "user", "content": _to_openai_content(list(pending_images))}
+            )
+            pending_images.clear()
+
     for message in messages:
         role = message.get("role")
         if role == "tool":
@@ -83,7 +110,9 @@ def _openai_messages(messages: list[dict]) -> list[dict]:
                     "content": _tool_result_text(message.get("content")),
                 }
             )
+            pending_images.extend(image_parts_of(message))
             continue
+        flush_images()
         item = {
             "role": role,
             "content": _to_openai_content(message.get("content")),
@@ -105,6 +134,7 @@ def _openai_messages(messages: list[dict]) -> list[dict]:
                 )
             item["tool_calls"] = wire_calls
         out.append(item)
+    flush_images()
     return out
 
 
@@ -152,6 +182,15 @@ def _anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
                 "tool_use_id": message.get("wire_id") or message.get("tool_call_id"),
                 "content": _tool_result_text(message.get("content")),
             }
+            images = image_parts_of(message)
+            if images:
+                # G-98: a tool_result's content may hold image blocks. A text
+                # block may not be empty, so an empty result text is left out.
+                text = block["content"]
+                block["content"] = [
+                    *([{"type": "text", "text": text}] if text else []),
+                    *_to_anthropic_content(images),
+                ]
             if message.get("is_error"):
                 block["is_error"] = True
             pending_results.append(block)
@@ -206,6 +245,9 @@ def _gemini_contents(
     # Same rule as the Anthropic assembler: a functionCall must be answered by
     # its functionResponse before any other turn content.
     held_system: list[str] = []
+    # G-98: images a function result carries go as inline data in a user turn
+    # right after the function responses, as the held system notes do.
+    pending_images: list[dict] = []
 
     def mid_timeline(content: str) -> dict:
         return {"role": "user", "parts": [{"text": _mid_timeline_text(content)}]}
@@ -214,6 +256,11 @@ def _gemini_contents(
         if pending_results:
             contents.append({"role": "user", "parts": list(pending_results)})
             pending_results.clear()
+        if pending_images:
+            contents.append(
+                {"role": "user", "parts": _to_gemini_parts(list(pending_images))}
+            )
+            pending_images.clear()
         contents.extend(mid_timeline(text) for text in held_system)
         held_system.clear()
 
@@ -244,6 +291,7 @@ def _gemini_contents(
             if wire_id:
                 function_response["id"] = wire_id
             pending_results.append({"functionResponse": function_response})
+            pending_images.extend(image_parts_of(message))
             continue
 
         flush_results()
@@ -317,6 +365,16 @@ def _responses_input(messages: list[dict]) -> tuple[str, list[dict]]:
     # Anthropic and Gemini assemblers.
     held_system: list[str] = []
     answering_tools = False
+    # G-98: a function_call_output is answered with text here; the images a
+    # result carries follow the outputs as one user message.
+    pending_images: list[dict] = []
+
+    def flush_images() -> None:
+        if pending_images:
+            items.append(
+                {"role": "user", "content": _to_responses_content(pending_images)}
+            )
+            pending_images.clear()
 
     def flush_system() -> None:
         items.extend(
@@ -342,6 +400,7 @@ def _responses_input(messages: list[dict]) -> tuple[str, list[dict]]:
             continue
         answering_tools = role == "tool"
         if not answering_tools:
+            flush_images()
             flush_system()
         if role == "tool":
             items.append(
@@ -351,6 +410,7 @@ def _responses_input(messages: list[dict]) -> tuple[str, list[dict]]:
                     "output": _tool_result_text(message.get("content")),
                 }
             )
+            pending_images.extend(image_parts_of(message))
             continue
         if role == "assistant":
             wire_state = message.get("wire_state") or {}
@@ -386,7 +446,18 @@ def _responses_input(messages: list[dict]) -> tuple[str, list[dict]]:
                     items.append(item)
                 continue
         ptype = "output_text" if role == "assistant" else "input_text"
+        content = message.get("content")
+        if (
+            role == "user"
+            and _is_parts(content)
+            and any(isinstance(p, dict) and p.get("type") == "image" for p in content)
+        ):
+            # ``_flatten_text`` keeps only the text, so a user message's
+            # images never reached this wire.
+            items.append({"role": role, "content": _to_responses_content(content)})
+            continue
         items.append({"role": role, "content": [{"type": ptype, "text": text}]})
+    flush_images()
     flush_system()
     return "\n\n".join(instructions), items
 

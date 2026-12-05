@@ -44,6 +44,8 @@ const LINE_KEYS = [
   "failed.module",
   "failed.package",
   "failed.rPackage",
+  "failed.rPackageOther",
+  "failed.rPackageLegacy",
   "refused.timeout",
   "refused.denied",
   "refused.reason",
@@ -95,12 +97,19 @@ export const PROGRESS_COPY: Record<Lang, Record<ProgressKey, string>> = {
     next: "我正在执行下一步，并会把关键结果反馈在对话中。",
     "stop.budget": "_已停止：已达到自动模式预算。_",
     "stop.user": "_已由用户停止。_",
-    failed: "这个单元运行出错：`{0}`。智能体会根据这条报错修正后重试。",
+    // H-29: the fact only; the narration after it says whether there is a retry.
+    failed: "这个单元运行出错：`{0}`。",
     "failed.module":
       "这个单元运行出错：`{0}`。`{1}` 由 `{2}` 包提供，当前环境没有安装。智能体安装前会先询问你；也可以在 设置 → 计算 里安装。",
     "failed.package":
       "这个单元运行出错：`{0}`。当前环境没有安装 `{1}` 包。智能体安装前会先询问你；也可以在 设置 → 计算 里安装。",
+    // G-20: whether the managed R environment has it, and the button that builds it.
     "failed.rPackage":
+      "这个单元运行出错：`{0}`。当前 R 环境没有 `{1}` 包。托管的 R 环境自带它：在 设置 → 计算 里点「构建托管的 R 环境」（会话里不安装 R 包）。",
+    "failed.rPackageOther":
+      "这个单元运行出错：`{0}`。当前 R 环境没有 `{1}` 包，托管的 R 环境里也没有它。会话里不安装 R 包：在本机 R 里安装后，在会话选项的「运行环境」里选用那个 R。",
+    // Rows stored before G-20 said neither; they are re-said as they were.
+    "failed.rPackageLegacy":
       "这个单元运行出错：`{0}`。当前 R 环境没有 `{1}` 包。会话里不能安装 R 包：运行 `openai4s setup` 构建托管的 R 环境，或在本机 R 里安装后选用它。",
     "refused.timeout": "这个单元里需要批准的操作等待批准超时，没有执行。",
     "refused.denied": "这个单元里需要批准的操作被你拒绝了，没有执行。智能体会据此调整下一步。",
@@ -143,12 +152,18 @@ export const PROGRESS_COPY: Record<Lang, Record<ProgressKey, string>> = {
     next: "I am running the next step and will report its key result in the conversation.",
     "stop.budget": "_Stopped: the Auto Mode budget was reached._",
     "stop.user": "_Stopped by user._",
-    failed: "This cell failed: `{0}`. The agent will correct it from this error and try again.",
+    failed: "This cell failed: `{0}`.",
     "failed.module":
       "This cell failed: `{0}`. `{1}` is installed as the `{2}` package, which this environment does not have. The agent asks before installing it; you can also install it in Settings → Compute.",
     "failed.package":
       "This cell failed: `{0}`. This environment does not have the `{1}` package. The agent asks before installing it; you can also install it in Settings → Compute.",
+    // G-20: whether the managed R environment has it, and the button that builds it.
     "failed.rPackage":
+      "This cell failed: `{0}`. This R environment does not have the `{1}` package. The managed R environment includes it: build it with “Build managed R environment” in Settings → Compute (R packages are not installed from a session).",
+    "failed.rPackageOther":
+      "This cell failed: `{0}`. This R environment does not have the `{1}` package, and the managed R environment does not include it either. R packages are not installed from a session: install it in your own R and select that R under Runtime environment in the session options.",
+    // Rows stored before G-20 said neither; they are re-said as they were.
+    "failed.rPackageLegacy":
       "This cell failed: `{0}`. This R environment does not have the `{1}` package. R packages cannot be installed from a session: run `openai4s setup` to build the managed R environment, or install it in your own R and select that.",
     "refused.timeout": "An action in this cell that needed approval timed out waiting for it and did not run.",
     "refused.denied":
@@ -190,13 +205,16 @@ export const PROGRESS_SHOWN: Partial<Record<Lang, Partial<Record<ProgressKey, st
 
 /**
  * Rows stored by earlier versions, recognised as the template they became:
- * "a R cell" before SCI-35, "Cell" before the zh term was 单元.
+ * "a R cell" before SCI-35, "Cell" before the zh term was 单元, and a failed
+ * cell's promise of a retry before H-29 (said again without it).
  */
 const LEGACY: ReadonlyArray<{ key: ProgressKey; lang: Lang; text: string }> = [
   { key: "cell.r", lang: "en", text: PROGRESS_COPY.en["cell.r"].replace("an R", "a R") },
   // Built from the current wording: the old zh term is recognised, never shown.
   { key: "cell.python", lang: "zh", text: PROGRESS_COPY.zh["cell.python"].replace("单元", "Cell") },
   { key: "cell.r", lang: "zh", text: PROGRESS_COPY.zh["cell.r"].replace("单元", "Cell") },
+  { key: "failed", lang: "en", text: PROGRESS_COPY.en.failed + " The agent will correct it from this error and try again." },
+  { key: "failed", lang: "zh", text: PROGRESS_COPY.zh.failed + "智能体会根据这条报错修正后重试。" },
 ];
 
 /**
@@ -214,6 +232,8 @@ const PARAMS: Partial<Record<ProgressKey, Record<number, string>>> = {
   "failed.module": { 0: QUOTED, 1: QUOTED, 2: QUOTED },
   "failed.package": { 0: QUOTED, 1: QUOTED },
   "failed.rPackage": { 0: QUOTED, 1: QUOTED },
+  "failed.rPackageOther": { 0: QUOTED, 1: QUOTED },
+  "failed.rPackageLegacy": { 0: QUOTED, 1: QUOTED },
   "refused.reason": { 0: ".+?" },
   "book.artifact": { 0: FILENAME },
   "book.planSteps": { 0: COUNT, 1: COUNT },
@@ -351,6 +371,44 @@ function resayFinished(body: string, target: Lang): string | null {
     out.push(say(tail.key, target, tail.args));
   }
   return out.join("\n");
+}
+
+/** What a finished cell's note says, read from its stored or streamed text. */
+export type FinishedCellNote = {
+  /** The stdout lines the note counted, when it says or shows them all. */
+  lines: number | null;
+  /** The note's "long output" character total, as written. */
+  chars: string | null;
+  /** The stderr lines it mentions. */
+  stderr: number;
+};
+
+/**
+ * G-57: the server's note after a cell ("The cell finished. First lines of its
+ * output:", a preview block, "(N lines in total; …)"), in either language, or
+ * null when `text` is anything else. The transcript folds it into the cell's
+ * card instead of showing it as three blocks of prose after every cell.
+ */
+export function finishedCellNote(text: string): FinishedCellNote | null {
+  const body = String(text ?? "").trim();
+  if (!body || resayFinished(body, LANG) == null) return null;
+  const lines = body.split("\n");
+  const head = matchWhole(lines[0] || "", tables().heads);
+  const note: FinishedCellNote = { lines: null, chars: null, stderr: 0 };
+  let next = 1;
+  if (head && (head.key === "finished.output" || head.key === "finished.head")) {
+    const close = lines.indexOf("```", 2);
+    if (head.key === "finished.output") note.lines = close - 2;
+    next = close + 1;
+  } else if (head && head.key === "finished.none") note.lines = 0;
+  for (const line of lines.slice(next)) {
+    const tail = matchWhole(line, tables().tails);
+    if (!tail) continue;
+    if (tail.key === "finished.lines") note.lines = Number(tail.args[0]) || null;
+    else if (tail.key === "finished.long") note.chars = tail.args[0] || null;
+    else if (tail.key === "finished.stderr") note.stderr = Number(tail.args[0]) || 0;
+  }
+  return note;
 }
 
 /** True when `text` is wholly one of the server's progress templates, in either language. */

@@ -93,6 +93,82 @@
   padding: 0 20px;
 }
 
+/* G-36: once there are sessions the welcome copy folds away (features/
+   sessions/hero.ts) and the first screen is the action row, what needs
+   attention, the projects and the recent sessions. The headline stays in the
+   accessibility tree as the page's heading. */
+.dash-hero.compact {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 12px 0 20px;
+}
+
+.dash-hero.compact .dash-hero-title,
+.dash-hero.compact .dash-hero-sub {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.dash-hero.compact .dash-hero-actions {
+  margin-top: 0;
+}
+
+/* G-35: the header's global counts beside "N running": sessions waiting on
+   the person and the memory the running kernels hold. The brand row wraps
+   rather than pushing the page wider on a phone. */
+.dash-brand {
+  flex-wrap: wrap;
+  row-gap: 6px;
+  min-width: 0;
+}
+
+.dash-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-200);
+  white-space: nowrap;
+}
+
+.dash-count.waiting::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.dash-count.compute {
+  color: var(--text-400);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A running card's title is often the whole first prompt: one line, the rest
+   in its tooltip. */
+.dash-running .run-card .run-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* H-87: what the session is doing now, under its title. One line; the whole
+   step stays readable on hover. */
+.dash-running .run-card .run-step {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-200);
+  font-size: 13.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .project-folder-actions {
   display: flex;
   flex-wrap: wrap;

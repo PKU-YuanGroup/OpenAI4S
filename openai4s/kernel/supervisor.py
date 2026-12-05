@@ -189,6 +189,23 @@ class KernelSupervisor:
             }
         return states[language] if language is not None else states
 
+    def worker_pids(self) -> dict[str, int]:
+        """Live workers' local process ids, for out-of-band sampling (G-72).
+
+        Identity only: nothing here touches a worker's protocol. A remote
+        worker has no local pid and is left out.
+        """
+
+        with self._lock:
+            pids: dict[str, int] = {}
+            for name, slot in self._slots.items():
+                if slot.kernel is None or not self._alive(slot.kernel):
+                    continue
+                pid = self._pid(slot.kernel)
+                if pid is not None:
+                    pids[name] = pid
+            return pids
+
     def inspect_variables(self, language: str, *, limit: int = 200) -> dict:
         """Inspect one already-running language slot without starting it.
 

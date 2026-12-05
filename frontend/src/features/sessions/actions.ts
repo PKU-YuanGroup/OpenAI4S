@@ -1,11 +1,13 @@
 /** Session title, menus, import/export, cancel. app.js:7411-7793 (share dialog: share.ts). */
 
 import { LANG, t } from "../../i18n";
+import { setSkillSaver } from "../messages/skillSuggestion";
 import { validateSessionArtifacts } from "../artifacts/validation";
 import { autoModeMenuItem, beginAutoModeStatusRead } from "../automode";
 import { environmentMenuItem } from "../notebook/envmenu";
 import { openCustomize } from "../customize";
 import { nestedEditor, type SkillSeed } from "../customize/state";
+import { specialistDescription, specialistName } from "../customize/copy";
 import { artifacts } from "../../stores/artifacts";
 import { defaultModelName, models } from "../../stores/customize";
 import { _openGen, _titleName, currentId, folders, project, sessions } from "../../stores/session";
@@ -14,6 +16,7 @@ import { API, api, apiErrorText } from "./api";
 import { hint, openMenu, reportFailure, type MenuItem } from "./chrome";
 import { askConfirm, askText } from "../chrome/dialog";
 import { expectOwnDeletion, forgetOwnDeletion } from "./deleted";
+import { isChildFrame } from "./frameKind";
 import { buildSkillBody, procedureSteps } from "./skill-draft";
 import { openRunLocationDialog } from "./compute";
 import { composerCopy, optionsMenuCopy, sessionCopy, shareCopy } from "./copy";
@@ -25,6 +28,7 @@ import { openConversation, resumeWatch } from "./conversation";
 // hoisted function declaration, so the sessions<->send cycle resolves at call time.
 import { noteForStop, turnDone } from "../send/turn";
 import { sendCopy } from "../send/copy";
+import { loadModelOptions, reasoningEffortMenuItem, subagentModelMenuItem } from "../send/modelOptions";
 import { reviewRefusalText, reviewT } from "../send/review-copy";
 import { backgroundStoppedHint, refreshBackgroundCells } from "../send/background";
 import { scopedExecutionRequest } from "../timeline/execution-request";
@@ -36,12 +40,15 @@ import { callLane } from "./lane";
 import { assignFolder, invalidateFolders, loadSessions, renderSessions } from "./load";
 import { fetchAllMessages, fetchRecentMessages } from "./messages";
 import { openShareDialog, shareNeedsSetup } from "./share";
+import { isPinned, pinsT, setPinned } from "./pins";
+import { subagentPageShown } from "./subagent";
 import {
   byteSize,
   downloadSessionArtifacts,
   exportSessionPackage as exportPackageBytes,
   flash,
   importSessionPackage as importPackageWithDialog,
+  packageT,
 } from "./package";
 import {
   buildSessionMarkdown,
@@ -137,7 +144,8 @@ export async function showContextUsage(): Promise<void> {
     const data = await Promise.all([
       api(`/frames/${fid}`),
       api(`/frames/${fid}/steps`).catch(() => ({ steps: [] })),
-      api(`/frames/${fid}/context`).catch(() => null),
+      // R1-UIC-13: a sub-agent's frame has no context window of its own (404).
+      isChildFrame(fid).then((child) => (child ? null : api(`/frames/${fid}/context`).catch(() => null))),
     ]);
     frame = data[0] as Record<string, unknown>;
     steps = ((data[1] as { steps?: Array<Record<string, unknown>> }).steps || []) as Array<
@@ -204,6 +212,9 @@ export async function openSkillEditor(seed?: SkillSeed): Promise<void> {
   nestedEditor.value = seed ? { kind: "skill", name: null, seed } : { kind: "skill", name: null };
 }
 
+// G-107: the chip under a reusable answer opens this same flow.
+setSkillSaver(() => void saveCurrentAsSkill());
+
 export async function saveCurrentAsSkill(): Promise<void> {
   if (!currentId.value) {
     await openSkillEditor();
@@ -261,7 +272,17 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
   // Beside the review-settings read, not after it: opening the menu is one
   // of the moments the read-only Auto Mode block re-reads from the server.
   void beginAutoModeStatusRead();
-  let review: { auto_review?: boolean; reviewer_model?: string; delegation_enabled?: boolean } = {
+  // G-44: the session's model options, read beside the review settings.
+  const modelOptionsRead = loadModelOptions(frameId);
+  let review: {
+    auto_review?: boolean;
+    reviewer_model?: string;
+    delegation_enabled?: boolean;
+    review_followup?: boolean;
+    memory_enabled?: boolean;
+    memory_global?: boolean;
+    specialists?: SessionSpecialist[];
+  } = {
     auto_review: false,
     reviewer_model: "",
     delegation_enabled: true,
@@ -271,12 +292,14 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
   } catch {
     /* defaults */
   }
+  const modelOptions = await modelOptionsRead;
   // A delayed settings response must not open a menu after navigation or a
   // branch reopen. Its Auto Mode read belongs to the previous opening too.
   if (currentId.value !== frameId || _openGen.value !== openGen) return;
   const checked = (on: boolean) => (on ? "✓  " : "");
-  // Four groups under their own headings. The menu ran modes, review switches,
-  // Settings shortcuts and a read-only status block together as one list.
+  // Three groups under their own headings, then one way to Settings. The menu
+  // ran modes, review switches, Settings shortcuts and a read-only status
+  // block together as one list.
   const heading = (key: Parameters<typeof optionsMenuCopy>[0]): MenuItem => {
     const node = el("div", "ctx-heading", optionsMenuCopy(key));
     node.setAttribute("role", "presentation");
@@ -317,6 +340,8 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
       icon: "compass",
       onClick: () => $("#explore-toggle")?.click(),
     },
+    reasoningEffortMenuItem(anchor, frameId, modelOptions),
+    subagentModelMenuItem(anchor, frameId, modelOptions, (models.value || []) as Array<{ id: string; name?: string }>),
     { sep: true },
     heading("groupReview"),
     {
@@ -330,6 +355,24 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
             body: JSON.stringify({ auto_review: !review.auto_review }),
           });
           hint(t("composer.option.autoReview") + " · " + composerCopy(!review.auto_review ? "on" : "off"));
+        } catch (e) {
+          hint((e as Error).message, true);
+        }
+      },
+    },
+    // G-103: what an automatic review finds goes back to the agent once.
+    {
+      label: checked(review.review_followup !== false) + optionsMenuCopy("reviewFollowup"),
+      desc: optionsMenuCopy("reviewFollowupDesc"),
+      icon: "eye-context",
+      onClick: async () => {
+        const on = review.review_followup === false;
+        try {
+          await api(`/frames/${currentId.value}/review-settings`, {
+            method: "PATCH",
+            body: JSON.stringify({ review_followup: on }),
+          });
+          hint(optionsMenuCopy("reviewFollowup") + " · " + composerCopy(on ? "on" : "off"));
         } catch (e) {
           hint((e as Error).message, true);
         }
@@ -352,26 +395,22 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
       icon: "terminal",
       onClick: runtime.onClick,
     },
-    { sep: true },
-    heading("groupSettings"),
+    // H-59: Memory, Specialist and Compute act on this session, one line
+    // each. They opened Settings, where a switch changed every session.
+    sessionMemoryItem(review),
     {
-      label: t("composer.option.memory"),
-      desc: optionsMenuCopy("memoryDesc"),
-      icon: "book",
-      onClick: () => callLane("openCust", "memory"),
-    },
-    {
-      label: t("composer.option.specialist"),
-      desc: optionsMenuCopy("specialistDesc"),
+      label: t("composer.option.specialist") + specialistCount(review.specialists),
       icon: "users",
-      onClick: () => callLane("openCust", "specialists"),
+      onClick: () => sessionSpecialistsMenu(anchor, frameId, review.specialists || []),
     },
     {
       label: t("composer.option.compute"),
-      desc: optionsMenuCopy("computeDesc"),
-      icon: "sliders",
-      onClick: () => callLane("openCust", "compute"),
+      icon: "server",
+      onClick: () => openRunLocationDialog(frameId),
     },
+    { sep: true },
+    // The one way from this menu to the Settings page.
+    { label: optionsMenuCopy("groupSettings"), icon: "settings", onClick: () => void openCustomize() },
     // Read-only, and separate from the Auto review row above: that row is the
     // old post-completion Reviewer switch and still talks only to
     // review-settings; this block is availability, saved selection and run.
@@ -379,6 +418,64 @@ export async function sessionOptionsMenu(anchor: Element): Promise<void> {
     { sep: true },
     autoModeMenuItem(),
   ]);
+}
+
+/** One specialist as this session sees it (`/frames/{id}/review-settings`). */
+type SessionSpecialist = { name: string; description?: string; source?: string; enabled?: boolean };
+
+function specialistCount(rows: SessionSpecialist[] | undefined): string {
+  if (!rows?.length) return "";
+  return ` · ${rows.filter((row) => row.enabled !== false).length}/${rows.length}`;
+}
+
+/** H-59: this session's memory switch; Settings' own switch wins when it is off. */
+function sessionMemoryItem(review: { memory_enabled?: boolean; memory_global?: boolean }): MenuItem {
+  const label = t("composer.option.memory");
+  if (review.memory_global === false) {
+    return {
+      label: `${label} · ${optionsMenuCopy("memoryOffInSettings")}`,
+      icon: "book",
+      onClick: () => void openCustomize("memory"),
+    };
+  }
+  const on = review.memory_enabled !== false;
+  return {
+    label: (on ? "✓  " : "") + label,
+    icon: "book",
+    onClick: () => void patchSessionOption({ memory_enabled: !on }, label + " · " + composerCopy(!on ? "on" : "off")),
+  };
+}
+
+async function patchSessionOption(body: Record<string, unknown>, done: string): Promise<void> {
+  try {
+    await api(`/frames/${currentId.value}/review-settings`, { method: "PATCH", body: JSON.stringify(body) });
+    hint(done);
+  } catch (e) {
+    hint((e as Error).message, true);
+  }
+}
+
+/** H-59: which specialists this session may hand work to, one ✓ each. */
+function sessionSpecialistsMenu(anchor: Element, frameId: string, rows: SessionSpecialist[]): void {
+  if (currentId.value !== frameId) return;
+  if (!rows.length) {
+    hint(optionsMenuCopy("noSpecialists"));
+    return;
+  }
+  openMenu(
+    anchor,
+    rows.map((row) => {
+      const on = row.enabled !== false;
+      const name = specialistName(row);
+      return {
+        label: (on ? "✓  " : "") + name,
+        desc: specialistDescription(row) || undefined,
+        icon: "users",
+        onClick: () =>
+          void patchSessionOption({ specialists: { [row.name]: !on } }, name + " · " + composerCopy(!on ? "on" : "off")),
+      };
+    }),
+  );
 }
 
 function reviewerModelMenu(anchor: Element, current?: string): void {
@@ -410,7 +507,35 @@ function reviewerModelMenu(anchor: Element, current?: string): void {
 
 export function sessionMenu(anchor: Element, fid: string): void {
   const frame = (sessions.value as SessionLike[]).find((x) => x.id === fid) || {};
+  // R1-UIC-1: a sub-agent's page is read-only (H-74). Every other entry
+  // renames, deletes, reviews, re-homes or re-runs the child it is about.
+  if (subagentPageShown(fid)) {
+    openMenu(anchor, [
+      { label: t("sessionMenu.exportMarkdown"), icon: "download", onClick: () => void exportSession(fid) },
+      {
+        label: t("sessionMenu.downloadArtifacts"),
+        icon: "files",
+        onClick: () => void downloadSessionArtifacts(fid, `${frame.name || frame.task_summary || "session"}-artifacts.zip`),
+      },
+    ]);
+    return;
+  }
   const items: MenuItem[] = [{ label: t("folder.menu.rename"), icon: "pencil", onClick: () => void renameFrame(fid) }];
+  // G-37: pinned sessions sit in their own group at the top of the sidebar.
+  const pinned = isPinned(fid);
+  items.push({
+    label: pinsT(pinned ? "pins.unpin" : "pins.pin"),
+    ...(pinned ? {} : { desc: pinsT("pins.pinDesc") }),
+    icon: "pin",
+    onClick: async () => {
+      try {
+        await setPinned(fid, !pinned);
+      } catch (error) {
+        hint(apiErrorText(error), true);
+      }
+      renderSessions();
+    },
+  });
   if (frame.running || (fid === currentId.value && running.value)) {
     items.push({
       // M-35: the composer's button says Stop; this is the same action.
@@ -440,6 +565,13 @@ export function sessionMenu(anchor: Element, fid: string): void {
     // EXP-3: the same read-only view as one self-contained file, no relay.
     { label: sessionCopy("exportWebPage"), icon: "download", onClick: () => exportSessionWebPage(fid, frame) },
     { label: t("sessionPackage.export"), icon: "archive", onClick: () => void exportSessionPackage(fid, frame) },
+    // Item 2: the package above leaves out other projects' memory text.
+    {
+      label: packageT("exportAllMemories"),
+      desc: packageT("exportAllMemoriesDesc"),
+      icon: "archive",
+      onClick: () => void exportSessionPackage(fid, frame, true),
+    },
     {
       label: t("sessionMenu.downloadArtifacts"),
       icon: "files",
@@ -492,8 +624,8 @@ export function sessionMenu(anchor: Element, fid: string): void {
   openMenu(anchor, items);
 }
 
-export function exportSessionPackage(fid: string, frame: SessionLike = {}): Promise<void> {
-  return exportPackageBytes(fid, frame.name || frame.task_summary || "session");
+export function exportSessionPackage(fid: string, frame: SessionLike = {}, allMemories = false): Promise<void> {
+  return exportPackageBytes(fid, frame.name || frame.task_summary || "session", allMemories);
 }
 
 /** One self-contained `.html` of the session, in the UI language (EXP-3). */

@@ -22,6 +22,30 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable, List
 
+#: The worker's own bounds on one Cell's observed opens (``kernel/worker.py``
+#: ``_MAX_FILES_READ`` entries of ``_MAX_FILE_READ_PATH_CHARS`` characters).
+_OBSERVED_FILES_LIMIT = 256
+_FILE_PATH_CHARS = 1_024
+
+
+def _observed_files(result: dict[str, Any], key: str) -> list[str]:
+    """The workspace files the worker says this Cell opened, under ``key``.
+
+    R2-8 (``files_written``), R2-9 (``files_read``): the root Web path stores
+    both on the Cell; a child Cell stored neither, so its page showed a Cell
+    that read and wrote no file. A malformed list is evidence of nothing: it
+    is dropped, never an error (the Cell already ran).
+    """
+    raw = result.get(key)
+    if not isinstance(raw, list):
+        return []
+    files: list[str] = []
+    for value in raw[:_OBSERVED_FILES_LIMIT]:
+        if type(value) is str and value and len(value) <= _FILE_PATH_CHARS:
+            if value not in files:
+                files.append(value)
+    return files
+
 
 class DelegatedCellRecorder:
     """Record each delegated child Cell as a durable ``execution_log`` row.
@@ -116,6 +140,8 @@ class DelegatedCellRecorder:
                 kernel_id=("r" if language == "r" else "python"),
                 language=language,
                 generation_id=generation_id,
+                files_written=_observed_files(row_result, "files_written"),
+                files_read=_observed_files(row_result, "files_read"),
             )
 
     def _next_ordinal_locked(self) -> int:

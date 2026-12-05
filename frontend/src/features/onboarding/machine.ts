@@ -253,7 +253,14 @@ export function reduceWizard(state: WizardState, action: WizardAction): WizardSt
       // the step. Continue still records a user who moves on without one.
       return {
         ...state,
-        receipt: action.receipt,
+        // G-28: "Connection works" reads `receipt.reachable`. A failed probe
+        // can carry an earlier passing receipt (a thrown request keeps the one
+        // on screen; a stored capability receipt is not this answer), so its
+        // reachability is this probe's, never the receipt's own.
+        receipt:
+          action.receipt && !action.reachable && action.receipt.reachable
+            ? { ...action.receipt, reachable: false }
+            : action.receipt,
         probeDetail: String(action.detail || ""),
         decided: action.reachable
           ? withDecided(state, "test")

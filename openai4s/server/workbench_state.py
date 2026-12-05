@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from openai4s.agent.compaction import estimate_context
 from openai4s.llm.capabilities import get_model_capabilities
+from openai4s.server.errors import GatewayError
 from openai4s.server.notebook_lineage import notebook_repl_setting
 
 
@@ -387,7 +388,12 @@ class SessionWorkbenchStateService:
         if frame is None:
             raise KeyError(f"unknown session {root_frame_id!r}")
         if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
-            raise ValueError("workbench projections require a root frame")
+            # R1-RUN-6: a sub-agent's page asks too; that is a 404, not a 500.
+            raise GatewayError(
+                404,
+                "this view belongs to a Session, not to one of its sub-frames",
+                "not_a_session_root",
+            )
         return frame
 
     def _sandbox(self, root_frame_id: str, state: Any | None) -> dict[str, Any]:
@@ -423,6 +429,7 @@ class SessionWorkbenchStateService:
             "enforced": False,
             "self_test_passed": False,
             "network_policy": "unknown",
+            "egress_proxy": None,
             "detail": "Sandbox status is verified only after a kernel worker starts.",
             "warning": None,
             "runtimes": [],
@@ -471,6 +478,8 @@ class SessionWorkbenchStateService:
                 "enforced",
                 "self_test_passed",
                 "network_policy",
+                # G-76: whether Cells reach allowlisted hosts via the proxy.
+                "egress_proxy",
                 "detail",
                 "warning",
             )
@@ -539,6 +548,7 @@ class SessionWorkbenchStateService:
                 runtime.get("self_test_passed") is True for runtime in runtimes
             ),
             "network_policy": common("network_policy"),
+            "egress_proxy": common("egress_proxy"),
             "detail": "; ".join(details)[:500] or None,
             "warning": common("warning"),
             "runtimes": public_runtimes,

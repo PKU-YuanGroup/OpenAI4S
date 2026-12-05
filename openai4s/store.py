@@ -160,6 +160,10 @@ from openai4s.storage.rl import (
     create_rl_snapshot_schema,
 )
 from openai4s.storage.session_imports import SessionImportRepository
+from openai4s.storage.session_seen import (
+    SessionSeenRepository,
+    create_session_seen_schema,
+)
 from openai4s.storage.settings import SettingsRepository
 from openai4s.storage.shares import SharesRepository
 from openai4s.storage.skills import SkillVersionRepository
@@ -266,7 +270,10 @@ CREATE TABLE IF NOT EXISTS execution_log (
     -- v44: the workspace script a run-this-file Cell executed, as it was when
     -- it ran (JSON: path, content, size_bytes, truncated, sha256), so the
     -- record survives the file being edited or deleted later. NULL otherwise.
-    inlined_script TEXT
+    inlined_script TEXT,
+    -- v50: how many of the Cell's requests the kernel egress proxy refused
+    -- (H-64) so a reopened card says what the live one said. NULL when none
+    egress_blocked INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_exec_frame ON execution_log(frame_id);
 CREATE INDEX IF NOT EXISTS ix_exec_root  ON execution_log(root_frame_id);
@@ -432,7 +439,9 @@ CREATE TABLE IF NOT EXISTS memories (
     block         TEXT,               -- memory block name
     content       TEXT,
     created_at    INTEGER NOT NULL,
-    updated_at    INTEGER             -- last edit; NULL means never edited
+    updated_at    INTEGER,            -- last edit; NULL means never edited
+    status        TEXT NOT NULL DEFAULT 'confirmed',  -- v47: pending until confirmed
+    evidence      TEXT                -- v47: JSON list of sessions that proposed it
 );
 
 CREATE TABLE IF NOT EXISTS managed_endpoints (
@@ -784,6 +793,9 @@ QUERY_DENYLIST = frozenset(
         "invites",
         "usage_ledger",
         "quotas",
+        # H-57: per-call metering and its purposes, the operator's data too.
+        "llm_usage_calls",
+        "llm_turn_purposes",
         # Orchestration state: submission tokens are credentials of a sort
         # (they are what INV-8 reconciliation matches on), and a workload's
         # spec carries another user's command line.
@@ -821,6 +833,9 @@ QUERY_DENYLIST = frozenset(
         "message_admissions",
         # Manual Notebook Cell submission receipts, for the same reason.
         "repl_admissions",
+        # H-88: when each person last had each session open. In team mode it
+        # names every member and what they looked at; it is UI state, not data.
+        "session_seen_marks",
         # Local dataset verification authority is never agent working data.
         "dataset_verification_receipts",
         "skill_blobs",
@@ -1279,7 +1294,7 @@ class _QueryAuthorizer:
 
 
 #: `Connection.set_authorizer(None)` removes the authorizer from Python 3.11
-#: onwards. On 3.10 -- this project's declared floor -- it does not. The C
+#: onwards. On 3.10 -- the declared floor through 1.0.2 -- it does not. The C
 #: trampoline stays installed with no Python callable behind it, and SQLite
 #: reads a failed callback as `SQLITE_DENY`, so "take the guard off" silently
 #: became "deny everything".
@@ -1314,6 +1329,12 @@ class Store:
         self.db_path = Path(db_path)
         self._closed = False
         preflight_schema(self.db_path)
+        # Read before the schema script below writes the file: a database
+        # this open creates has no state from before it to keep a copy of.
+        try:
+            created = self.db_path.stat().st_size == 0
+        except OSError:
+            created = True
         # mode= on mkdir is masked by the umask and only applies on creation,
         # so harden explicitly and unconditionally afterwards.
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1344,7 +1365,7 @@ class Store:
         # -wal/-shm sidecar, which would otherwise be born world-readable
         # carrying the same rows.
         harden_db(self.db_path)
-        self._migrate()
+        self._migrate(created=created)
         self._rl = RLRepository(self._conn, self._lock, clock_ms=lambda: _now_ms())
         self._actions = ActionLedgerRepository(
             self._conn,
@@ -1468,6 +1489,11 @@ class Store:
             clock_ms=lambda: _now_ms(),
         )
         self._repl_admissions = ReplAdmissionRepository(
+            self._conn,
+            self._lock,
+            clock_ms=lambda: _now_ms(),
+        )
+        self._session_seen = SessionSeenRepository(
             self._conn,
             self._lock,
             clock_ms=lambda: _now_ms(),
@@ -1655,12 +1681,20 @@ class Store:
         ],
     }
 
-    def _migrate(self) -> None:
+    #: Steps that remove data a copy of the database from before them would
+    #: still hold: version 33 redacts raw ``judge`` state in the audit log. An
+    #: upgrade that applies one keeps no pre-upgrade copy (``run_migrations``).
+    _SCRUBBING_MIGRATIONS = frozenset({33})
+
+    def _migrate(self, *, created: bool = False) -> None:
         """Bring the database to SCHEMA_VERSION, transactionally and once.
 
         The fast path is a ``PRAGMA user_version`` read: an already-current
         database does no probing at all, where previously every open re-derived
         the schema shape with a table_info scan per table.
+
+        ``created``: this open created the database, so the upgrade keeps no
+        copy of it from before (``run_migrations``).
         """
         with self._lock:
             report = run_migrations(
@@ -1785,10 +1819,26 @@ class Store:
                     ),
                     45: ("message_admissions", self._apply_message_admissions),
                     46: ("repl_admissions", self._apply_repl_admissions),
+                    47: ("memory_review_state", self._apply_memory_review_state),
+                    48: ("session_seen_marks", self._apply_session_seen_marks),
+                    49: ("usage_purpose", self._apply_usage_purpose),
+                    50: (
+                        "execution_log_egress_blocked",
+                        self._apply_execution_log_egress_blocked,
+                    ),
+                    51: ("memory_replaces", self._apply_memory_replaces),
+                    52: (
+                        "network_rules_stored_form",
+                        self._apply_network_rules_stored_form,
+                    ),
                 },
+                created=created,
+                scrubs=self._SCRUBBING_MIGRATIONS,
             )
             if report["migrated"]:
                 harden_db(self.db_path)
+            if 52 in report["applied"]:
+                self._say_what_network_rules_became()
             # Versions are numbered per branch: a database that applied another
             # branch's version 35 skips this step, so make sure the (idempotent)
             # column exists either way. One table_info read of a small table.
@@ -1843,6 +1893,113 @@ class Store:
         or rewritten.
         """
         create_repl_admissions_schema(conn)
+
+    def _apply_memory_review_state(self, conn: sqlite3.Connection) -> None:
+        """Version 47: a memory's review status and the sessions behind it.
+
+        H-40: automatic capture writes ``pending`` rows that are not injected
+        until a person confirms them. Existing rows become ``confirmed`` (they
+        were already in effect), and ``evidence`` stays NULL for them.
+        """
+        from openai4s.storage.memories import create_memory_review_schema
+
+        create_memory_review_schema(conn)
+
+    def _apply_session_seen_marks(self, conn: sqlite3.Connection) -> None:
+        """Version 48: when each person last saw a session, and when it ended.
+
+        H-88/H-89: one new, empty table (`session_seen_marks`) and one
+        nullable column (`frames.ended_at`). Nothing is backfilled: a session
+        whose turn ended before the upgrade has no `ended_at` and never reads
+        as unseen, so the first start does not list every old session.
+        """
+        create_session_seen_schema(conn)
+
+    def _apply_usage_purpose(self, conn: sqlite3.Connection) -> None:
+        """Version 49: what each metered model call was spent on (H-57).
+
+        Additive: two new, empty tables. No existing row is read or
+        rewritten; agent calls recorded before it read as "unattributed".
+        """
+        from openai4s.storage.governance import create_usage_purpose_schema
+
+        create_usage_purpose_schema(conn)
+
+    def _apply_execution_log_egress_blocked(self, conn: sqlite3.Connection) -> None:
+        """Version 50: how many of a Cell's requests the egress proxy refused.
+
+        H-64: one nullable INTEGER column, so a reopened session's Cell card
+        says "N requests blocked by network policy" as the live card did.
+        Nothing is backfilled: a Cell recorded before the upgrade keeps NULL,
+        since the proxy's per-Cell refusals were never stored. A re-run finds
+        the column already there.
+        """
+        from openai4s.storage.migrations import _is_duplicate_column
+
+        try:
+            conn.execute("ALTER TABLE execution_log ADD COLUMN egress_blocked INTEGER")
+        except sqlite3.OperationalError as error:
+            if not _is_duplicate_column(error):
+                raise
+
+    def _apply_memory_replaces(self, conn: sqlite3.Connection) -> None:
+        """Version 51: the memory a proposed correction would replace.
+
+        R1-MEM-12 (H-41): one nullable TEXT column on ``memories``. Only a
+        proposal the capture made from a correction carries it; every
+        existing row keeps NULL.
+        """
+        from openai4s.storage.memories import create_memory_replaces_schema
+
+        create_memory_replaces_schema(conn)
+
+    def _apply_network_rules_stored_form(self, conn: sqlite3.Connection) -> None:
+        """Version 52: saved network rules in the form a rule is stored today.
+
+        Item 9: each rule for ``request_network_access`` an earlier release
+        kept as typed (``Example.ORG:443``, a URL) is rewritten as the save
+        path stores it, by the code it runs
+        (``storage.permissions.normalise_network_rules``). A rule that cannot
+        be is kept unchanged, and rows that would hold one text become one
+        rule with the strictest of their decisions. What was done with each
+        row is kept in the setting ``network_rules_v52``; a summary is
+        printed once the migration has committed.
+        """
+        from openai4s.storage.permissions import (
+            keep_network_rules_report,
+            normalise_network_rules,
+        )
+
+        report = normalise_network_rules(conn)
+        self._network_rules_report = report
+        keep_network_rules_report(conn, report, now_ms=_now_ms())
+
+    def _say_what_network_rules_became(self) -> None:
+        """One line on stderr for what migration 52 did, when it did anything.
+
+        Each rule is counted once, by what became of it last (owner decision
+        9): the report lists a row held at its own text as kept, and again
+        as rewritten where another row's stricter decision then became its.
+        """
+
+        report = getattr(self, "_network_rules_report", None) or []
+        if not report:
+            return
+        from openai4s.storage.permissions import NETWORK_RULES_REPORT_SETTING
+
+        became = {entry["rule_id"]: entry["outcome"] for entry in report}
+        counts = {
+            outcome: sum(1 for last in became.values() if last == outcome)
+            for outcome in ("rewritten", "merged", "kept")
+        }
+        print(
+            f"openai4s: schema 52 rewrote {counts['rewritten']} saved network "
+            f"rule(s) as a rule is stored today, merged {counts['merged']} into "
+            f"a rule beside them with the strictest decision, and kept "
+            f"{counts['kept']} as typed; each is listed in the setting "
+            f"{NETWORK_RULES_REPORT_SETTING!r} of {self.db_path}",
+            file=sys.stderr,
+        )
 
     def _apply_execution_log_inlined_script(self, conn: sqlite3.Connection) -> None:
         """Version 44: the script a run-this-file Cell executed, kept with it.
@@ -2821,6 +2978,11 @@ class Store:
         return self._repl_admissions
 
     @property
+    def session_seen(self) -> SessionSeenRepository:
+        """H-88: per-person seen marks and unseen session endings."""
+        return self._session_seen
+
+    @property
     def rl(self) -> RLRepository:
         """Durable RL trajectory records and idempotent rollout receipts."""
         return self._rl
@@ -3373,6 +3535,9 @@ class Store:
     def message_count(self, root_frame_id: str) -> int:
         return self._frames.message_count(root_frame_id)
 
+    def newest_message_head(self, root_frame_id: str) -> dict | None:
+        return self._frames.newest_message_head(root_frame_id)
+
     def has_message_history(self) -> bool:
         return self._frames.has_message_history()
 
@@ -3381,6 +3546,9 @@ class Store:
 
     def cell_count(self, root_frame_id: str) -> int:
         return self._frames.cell_count(root_frame_id)
+
+    def kernel_cell_summary(self, root_frame_id: str, generation_id: str) -> dict:
+        return self._frames.kernel_cell_summary(root_frame_id, generation_id)
 
     def latest_state_revision(self, root_frame_id: str) -> int:
         return self._frames.latest_state_revision(root_frame_id)
@@ -3516,6 +3684,7 @@ class Store:
         files_written: list | None = None,
         generation_id: str | None = None,
         inlined_script: dict | None = None,
+        egress_blocked: int | None = None,
     ) -> str:
         return self._frames.log_cell(
             frame_id=frame_id,
@@ -3537,6 +3706,7 @@ class Store:
             files_written=files_written,
             generation_id=generation_id,
             inlined_script=inlined_script,
+            egress_blocked=egress_blocked,
         )
 
     def list_cells(
@@ -3763,6 +3933,11 @@ class Store:
             finished_at=finished_at,
         )
 
+    def restart_abandoned_cells(self, *, owner_instance_id: str) -> list:
+        return self._actions.restart_abandoned_cells(
+            owner_instance_id=owner_instance_id
+        )
+
     def mark_execution_attempt_response(
         self, attempt_id: str, *, response_at: int | None = None
     ) -> dict:
@@ -3856,6 +4031,11 @@ class Store:
             owner_instance_id=owner_instance_id,
             reason=reason,
             ended_at=ended_at,
+        )
+
+    def live_kernel_generations_elsewhere(self, *, owner_instance_id: str) -> list:
+        return self._kernel_generations.live_elsewhere(
+            owner_instance_id=owner_instance_id
         )
 
     def get_kernel_generation(self, generation_id: str) -> dict | None:
@@ -4254,6 +4434,10 @@ class Store:
             newest=newest,
         )
 
+    def latest_recovery_events(self) -> list[dict]:
+        """The newest journal event of every recovery attempt (R1-RUN-12)."""
+        return self._recovery_journal.latest_per_attempt()
+
     # --- durable sub-agent delegation projection ----------------------
     def restore_delegation_tree(self, **fields: Any) -> dict:
         return self._delegations.restore(**fields)
@@ -4576,6 +4760,27 @@ class Store:
             include_hidden=include_hidden,
         )
 
+    def browse_artifact_filenames(
+        self,
+        *,
+        project_id: str,
+        filename_query: str | None = None,
+        content_type: str | None = None,
+        origin: str | None = None,
+        visible_to_user_id: str | None = None,
+        kind: str | None = None,
+        include_hidden: bool = False,
+    ) -> list[str | None]:
+        return self._artifacts.browse_artifact_filenames(
+            project_id=project_id,
+            filename_query=filename_query,
+            content_type=content_type,
+            origin=origin,
+            visible_to_user_id=visible_to_user_id,
+            kind=kind,
+            include_hidden=include_hidden,
+        )
+
     def list_artifact_names(self) -> list[dict]:
         return self._artifacts.list_artifact_names()
 
@@ -4822,6 +5027,9 @@ class Store:
     def get_permission_rules(self, *, scope: str, scope_id: str = "") -> list[dict]:
         return self._permissions.get_rules(scope=scope, scope_id=scope_id)
 
+    def get_permission_rules_for_tool(self, tool: str) -> list[dict]:
+        return self._permissions.rules_for_tool(tool)
+
     def list_permission_rules_for_frame(
         self, *, root_frame_id: str | None = None, project_id: str | None = None
     ) -> dict:
@@ -4837,12 +5045,25 @@ class Store:
         project_id: str | None = None,
         tool: str,
         pattern_input: str = "",
+        also_asked: tuple[str, ...] = (),
     ) -> str:
         return self._permissions.resolve(
             root_frame_id=root_frame_id,
             project_id=project_id,
             tool=tool,
             pattern_input=pattern_input,
+            also_asked=also_asked,
+        )
+
+    def permission_denies_any(
+        self,
+        *,
+        tool: str,
+        root_frame_id: str | None = None,
+        project_id: str | None = None,
+    ) -> bool:
+        return self._permissions.denies_any(
+            tool=tool, root_frame_id=root_frame_id, project_id=project_id
         )
 
     def seed_default_permission_rules(self, *, force: bool = False) -> None:
@@ -4975,13 +5196,25 @@ class Store:
 
         A plan's JSON is the plan service's own record of the plan, not a
         result: `process` (owner decision 33), known from `plans.artifact_id`
-        rather than guessed from a `plan_*.json` name. Everything else is
-        classified by `artifact_paths.artifact_role` from its filename.
+        rather than guessed from a `plan_*.json` name. H-28: a file an answer
+        cited or the user asked for is a `deliverable` whatever its name
+        (``artifact_role:<artifact_id>`` in settings, written by
+        `artifact_notes.mark_deliverables`); a plan's own mark still wins.
+        Everything else is classified by `artifact_paths.artifact_role` from
+        its filename.
         """
-        return {
-            artifact_id: "process"
-            for artifact_id in self._plans.artifact_ids(artifact_ids)
+        ids = [str(artifact_id) for artifact_id in artifact_ids if artifact_id]
+        prefix = "artifact_role:"
+        stored = self._settings.get_many([prefix + artifact_id for artifact_id in ids])
+        marks = {
+            key[len(prefix) :]: value
+            for key, value in stored.items()
+            if value == "deliverable"
         }
+        marks.update(
+            {artifact_id: "process" for artifact_id in self._plans.artifact_ids(ids)}
+        )
+        return marks
 
     def update_plan(
         self,
@@ -5021,7 +5254,12 @@ class Store:
         )
 
     def set_plan_step_status(
-        self, plan_id: str, step_id: str, status: str, note: str | None = None
+        self,
+        plan_id: str,
+        step_id: str,
+        status: str,
+        note: str | None = None,
+        result: str | None = None,
     ) -> dict | None:
         """Merge one step's status into the plan's ``step_status`` JSON.
 
@@ -5034,7 +5272,9 @@ class Store:
         different function. A caller that believed it would read `steps[i]
         ["status"]`, find nothing, and conclude no step had progressed.
         """
-        return self._plans.set_step_status(plan_id, step_id, status, note)
+        return self._plans.set_step_status(
+            plan_id, step_id, status, note, result=result
+        )
 
     def delete_plans_for_frame(self, frame_id: str) -> None:
         self._plans.delete_for_frame(frame_id)
@@ -5060,13 +5300,38 @@ class Store:
 
     # --- memories --------------------------------------------------------
     def add_memory(
-        self, *, content: str, block: str = "general", project_id: str = "default"
+        self,
+        *,
+        content: str,
+        block: str = "general",
+        project_id: str = "default",
+        source: str = "user",
+        status: str = "confirmed",
+        evidence: list[str] | None = None,
     ) -> dict:
         return self._memories.add(
             content=content,
             block=block,
             project_id=project_id,
+            source=source,
+            status=status,
+            evidence=evidence,
         )
+
+    @property
+    def memories(self) -> MemoryRepository:
+        """H-40: the review queue (pending / held) beside the facade above."""
+        return self._memories
+
+    def search_memories(
+        self, project_id: str | None, query: str, *, limit: int = 20
+    ) -> list[dict]:
+        """G-125 / G-126: a scope's effective memories matching ``query``."""
+        return self._memories.search(project_id, query, limit=limit)
+
+    def clear_memories(self, project_id: str | None) -> int:
+        """G-125: delete every memory in a scope; the number deleted."""
+        return self._memories.clear(project_id)
 
     def update_memory(
         self,

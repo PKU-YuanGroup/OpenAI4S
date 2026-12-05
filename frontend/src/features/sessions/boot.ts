@@ -18,7 +18,11 @@ import {
 } from "./actions";
 import { hint, watchActivateKeys, watchDisconnect } from "./chrome";
 import { watchImportedSession } from "./imported";
+import { watchSubagentPage } from "./subagent";
 import { watchSessionBranches } from "./branches";
+import { bindReadCursor } from "./read-cursor";
+import { loadPins } from "./pins";
+import { bootNotifications } from "./notify";
 import { newSession, routeInitialView } from "./conversation";
 import { bootDocumentTitle } from "./doc-title";
 import { setScopedExecutionRequest } from "../notebook/kernel";
@@ -201,7 +205,18 @@ export function bindWorkbench(): Promise<void> {
   watchActivateKeys(document);
   watchDisconnect();
   watchImportedSession();
+  // H-74: a sub-agent's frame opens its own read-only page.
+  watchSubagentPage();
   watchSessionBranches();
+  // G-38: "N new since you were here" and the per-session read cursor.
+  bindReadCursor();
+  // G-42: desktop / sound / tab-badge notices while the tab is hidden.
+  bootNotifications();
+  // G-37: the pinned group at the top of the sidebar.
+  // Repaints only when there is a group to show.
+  void loadPins().then((rows) => {
+    if (rows.length) renderSessions();
+  });
   // SYNC-18: the browser tab names the open session.
   bootDocumentTitle();
   setLoadSessionsImpl(async () => { await loadSessions(); });

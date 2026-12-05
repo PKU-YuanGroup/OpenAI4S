@@ -3,11 +3,13 @@
  * Port of app.js:83-119. Path must be a single leading slash (no scheme, no //host).
  */
 
+// G-10: the one base-aware API root (base-path.ts).
+import { API } from "../../base-path";
 import { invalidateDiagnostics } from "./state";
 import { CUST_LOAD_TIMEOUT_MS } from "./load";
 import { isAdminOnlyRefusal, roleT } from "./roles";
 
-export const API = "/api/v1";
+export { API };
 
 export class ApiError extends Error {
   code: string;

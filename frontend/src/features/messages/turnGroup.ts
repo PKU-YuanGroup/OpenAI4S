@@ -10,6 +10,7 @@
  */
 
 import { el } from "./dom";
+import { refreshTurn } from "./turnProcess";
 
 export type TurnGroup = {
   wrap: HTMLElement;
@@ -29,6 +30,9 @@ export function placeCardInTurn(group: TurnGroup, card: HTMLElement): HTMLElemen
   group.wrap.appendChild(card);
   group.md = el("div", "md");
   group.wrap.appendChild(group.md);
+  // G-54: three or more cards in a row sit under one summary row, and the
+  // turn's process under its row (`turnProcess.ts`).
+  refreshTurn(group.wrap);
   return group.md;
 }
 
@@ -53,6 +57,9 @@ export function dropEmptyProse(wrap: HTMLElement): void {
  */
 export function dropTurnGroupIfEmpty(wrap: Element | null | undefined): void {
   if (!wrap || !wrap.classList.contains("msg") || !wrap.classList.contains("assistant")) return;
+  // The cards that left may have been a group's (G-54): its row goes with
+  // them, and so does the process row once no card is left.
+  refreshTurn(wrap as HTMLElement);
   if (Array.from(wrap.children).every(emptyProse)) wrap.remove();
 }
 

@@ -84,3 +84,47 @@ describe("lab panel helpers", () => {
     expect(categoryLabel("Something new")).toBe("Something new");
   });
 });
+
+// G-132: an importable OpenMHS (true on every source checkout, through its
+// submodule) used to show the tab; it now waits for a lab the operator started
+// or gave a device.
+vi.mock("../timeline/api", () => ({ api: vi.fn() }));
+
+describe("the Lab tab waits for a prepared lab", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const classes = new Set<string>();
+
+  async function bootWith(status: unknown): Promise<boolean> {
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined });
+    vi.stubGlobal("document", {
+      body: { classList: { toggle: (name: string, on: boolean) => (on ? classes.add(name) : classes.delete(name)) } },
+      querySelector: () => null,
+      getElementById: () => null,
+    });
+    const { api } = await import("../timeline/api");
+    vi.mocked(api).mockResolvedValue(status);
+    const { bootLabTab } = await import("./index");
+    noteLabPrepared(true);
+    noteLabPrepared(false);
+    expect(classes.has("lab-tab-hidden")).toBe(true);
+    await bootLabTab();
+    return labTabHidden();
+  }
+
+  it("stays hidden when OpenMHS is importable but the lab was never started", async () => {
+    expect(await bootWith({ available: true, prepared: false, endpoints: [] })).toBe(true);
+    expect(classes.has("lab-tab-hidden")).toBe(true);
+  });
+
+  it("stays hidden on a status without the prepared field", async () => {
+    expect(await bootWith({ available: true })).toBe(true);
+  });
+
+  it("appears once the lab was started or given a device", async () => {
+    expect(await bootWith({ available: true, prepared: true })).toBe(false);
+    expect(classes.has("lab-tab-hidden")).toBe(false);
+  });
+});

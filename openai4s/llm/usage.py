@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy as _copy
 import logging
 from dataclasses import dataclass
+from dataclasses import replace as _replace
 from typing import Any, Mapping, Union
 
 _LOG = logging.getLogger("openai4s.llm.usage")
@@ -49,6 +50,13 @@ class UsageEvidence:
     #: provenance at all. Defaults True so every existing positional
     #: construction keeps meaning exactly what it meant.
     attested: bool = True
+    #: Sends the same logical call made before the one these counters
+    #: describe, which reached the provider and got no byte of an answer,
+    #: and which no earlier reply of the call reported
+    #: (``CallState.unanswered_sends``). Each may have been billed for an
+    #: amount nobody will learn, so the session meter records each as a call
+    #: of its own with unknown usage. Set by ``llm.chat`` alone.
+    unanswered_sends: int = 0
 
 
 #: What a value gets when it arrives with nothing: counters unknown.
@@ -196,8 +204,33 @@ def _scan(value: Mapping[str, Any]) -> dict[str, int]:
     return result
 
 
+def unanswered_sends(value: Any) -> int:
+    """How many unanswered sends ``value``'s evidence says came before it."""
+    evidence = getattr(value, "evidence", None)
+    if not isinstance(evidence, UsageEvidence):
+        return 0
+    count = evidence.unanswered_sends
+    return count if type(count) is int and count > 0 else 0
+
+
+def with_unanswered_sends(value: Any, count: Any) -> Any:
+    """``value`` with ``count`` unanswered sends recorded in its evidence.
+
+    Only a typed ``UsageMetrics`` carries them: any other value is returned
+    as it is, which meters it as it always was.
+    """
+    if type(count) is not int or count <= 0 or not isinstance(value, UsageMetrics):
+        return value
+    return UsageMetrics(dict(value), _replace(value.evidence, unanswered_sends=count))
+
+
 def measured_usage(value: Any) -> MeasuredUsage:
-    """Only explicitly measured non-negative integers may enter a ledger."""
+    """Only explicitly measured non-negative integers may enter a ledger.
+
+    A value's unanswered sends ride along whatever its counters' verdict:
+    they are calls of their own, not counters, and the meter that reads the
+    verdict is the one that records them.
+    """
     if isinstance(value, MeasuredUsage):
         return value  # already vetted; never re-derive a verdict
     if isinstance(value, RawUsage):
@@ -214,9 +247,16 @@ def measured_usage(value: Any) -> MeasuredUsage:
                 sorted(_scan(value)),
             )
         return MeasuredUsage({})
-    if not (evidence.final and evidence.attested):
-        return MeasuredUsage({})
-    return MeasuredUsage(evidence.counters)
+    counters = evidence.counters if evidence.final and evidence.attested else {}
+    unanswered = unanswered_sends(value)
+    if not unanswered:
+        return MeasuredUsage(counters)
+    return MeasuredUsage(
+        counters,
+        UsageEvidence(
+            {}, dict(counters), final=True, attested=True, unanswered_sends=unanswered
+        ),
+    )
 
 
 def charge_call(sink: Any, outcome: Any) -> None:
@@ -233,6 +273,12 @@ def charge_call(sink: Any, outcome: Any) -> None:
     three of the callers are security screeners whose contract is to fail open,
     so a metering exception there would silently downgrade a real UNSAFE
     verdict to SAFE -- the screening would look like it had run and passed.
+
+    One logical call can be several provider calls: a send that got no byte
+    of an answer is asked again once, and the provider may have billed the
+    abandoned one. The usage handed on says so (``unanswered_sends``), and
+    ``record_session_llm_usage`` records each such send as a call of its own,
+    with unknown usage, beside the one this outcome stands for.
     """
     if sink is None:
         return

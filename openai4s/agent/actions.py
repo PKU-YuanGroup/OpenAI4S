@@ -130,7 +130,9 @@ def is_completion_only_cell(cell: CodeCell | str, language: str = "python") -> b
         return False
     try:
         tree = ast.parse(code)
-    except (SyntaxError, TypeError, ValueError):
+    except (SyntaxError, TypeError, ValueError, MemoryError, RecursionError):
+        # R3-RUN-5: a Cell nested too deep to read raises RecursionError, and
+        # this runs on every Cell of a Web turn before the kernel sees it.
         return False
     if len(tree.body) != 1 or not isinstance(tree.body[0], ast.Expr):
         return False
@@ -229,7 +231,9 @@ def route_action(
                 arguments = calls[0].arguments or {}
                 return CodeCell(
                     str(arguments.get("language") or "python").strip().lower(),
-                    str(arguments["code"]),
+                    titled_cell_code(
+                        str(arguments["code"]), arguments.get("description")
+                    ),
                     tool_call=calls[0],
                 )
             calls = tuple(
@@ -246,9 +250,10 @@ def route_action(
 def _run_cell_problem(call: NativeToolCall) -> str | None:
     """Why one ``run_cell`` call cannot run as a cell, else ``None``.
 
-    Keys beyond ``language`` and ``code`` are ignored rather than refused: the
-    code is what runs, and a model that struggled to send a cell at all should
-    not lose the reply to a stray field. For the same reason a missing
+    Keys beyond ``language``, ``code`` and ``description`` are ignored rather
+    than refused, and so is a ``description`` that is not a string: the code
+    is what runs, and a model that struggled to send a cell at all should not
+    lose the reply to a stray field. For the same reason a missing
     ``language`` means Python: a live model sent ``run_cell`` with only
     ``code`` and the reply ran nothing.
     """
@@ -271,9 +276,42 @@ def _run_cell_problem(call: NativeToolCall) -> str | None:
     return None
 
 
+#: The longest ``run_cell`` description kept as a cell title.
+CELL_DESCRIPTION_MAX_CHARS = 120
+
+
+def titled_cell_code(code: str, description: object) -> str:
+    """``code`` with a ``run_cell`` description as its leading comment line.
+
+    G-55: a cell's title everywhere -- the Notebook, the step card, the
+    reopened transcript and the Action Timeline -- is its leading ``#``
+    comment, and without one the card read "Running analysis · cell 12" and
+    eighteen Timeline rows read "import pandas as pd". Writing the
+    description as that comment (``#`` is a comment in Python and R alike)
+    titles the cell through the one field every surface already reads, so
+    nothing new is stored and an absent description changes nothing. A code
+    whose first line already is that comment is left as it is.
+    """
+    if not isinstance(description, str):
+        return code
+    title = " ".join(description.split()).lstrip("#").strip()
+    if not title:
+        return code
+    if len(title) > CELL_DESCRIPTION_MAX_CHARS:
+        title = title[: CELL_DESCRIPTION_MAX_CHARS - 1].rstrip() + "…"
+    comment = f"# {title}"
+    for line in code.splitlines():
+        if line.strip():
+            if line.strip() == comment:
+                return code
+            break
+    return f"{comment}\n{code}"
+
+
 def run_cell_tool_spec() -> ToolSpec:
     """The declaration offered alone on the call where every other tool is
-    withheld, and beside them once a session has called it.
+    withheld, and beside them once a session has called it or from the first
+    call for a model that needs it.
 
     Engine-owned like ``finalize_response``: it is never registered in the
     control-tool registry, and ``route_action`` turns a valid call into a
@@ -300,6 +338,19 @@ def run_cell_tool_spec() -> ToolSpec:
                     "type": "string",
                     "minLength": 1,
                     "description": "The complete code of the cell.",
+                },
+                "description": {
+                    "type": "string",
+                    "maxLength": CELL_DESCRIPTION_MAX_CHARS,
+                    "description": (
+                        "One short imperative sentence, in the language of the "
+                        "conversation, saying what this cell does (e.g. 'Fit a "
+                        "dose-response curve per compound'). It becomes the "
+                        "cell's title in the Notebook and the timeline. It is "
+                        "stored as the cell's first line (a `#` comment), so "
+                        "line numbers in a traceback are one higher than in "
+                        "`code`."
+                    ),
                 },
             },
             "required": ["code"],
@@ -493,6 +544,8 @@ _ANNOUNCED_CELL = re.compile(
     rf"{_ZH_CLAUSE}{{0,6}}?(?:运行|执行|跑)"
     # 用 Python 读取… / 在 R 中…
     rf"|{_ZH_NOW}(?:用|使用|在)\s*(?:python|r(?![a-z0-9_²-]))"
+    # 现在用代码加载并检查数据 (but not 在代码中发现…, which reads code)
+    rf"|{_ZH_NOW}(?:用|使用)\s*代码"
     # 在一个单元里跑完整流程 / 放在一个 cell 里执行 (单元格 is a spreadsheet's)
     rf"|{_ZH_NOW}(?:用|在)\s*(?:同一个|一个|单个)\s*(?:cell(?![a-z_-])|单元(?!格))"
     # 写一段代码检查…
@@ -557,7 +610,7 @@ def announced_cell_note(
     ``streak`` is how many replies in a row before this one drew the note.
     The reply that brings it to ``ANNOUNCED_CELL_WITHHOLD_AFTER`` is also told
     that its next call offers ``run_cell`` and nothing else; otherwise
-    ``run_cell_on_offer`` (the session has used it) adds that it may call it.
+    ``run_cell_on_offer`` (it is on standing offer) adds that it may call it.
     """
     if not isinstance(action, NativeToolBatch):
         return ""

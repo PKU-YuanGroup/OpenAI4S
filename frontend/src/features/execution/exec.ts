@@ -15,6 +15,7 @@ import { publicText } from "../scrub/scrub";
 import { api, apiErrorText } from "./api";
 import { provenanceT } from "./copy";
 import type { ExecFrame, ExecSourcesState } from "./types";
+import { buildWroteRow } from "./wrote";
 
 function el(tag: string, cls?: string | null, text?: string | null): HTMLElement {
   const node = document.createElement(tag);
@@ -199,7 +200,14 @@ export function buildExecutedCodeView(st: ExecSourcesState): HTMLElement {
   const cells = selected != null ? st.cells[selected] : null;
   if (!cells) body.appendChild(el("div", "dock-empty", t("common.loading")));
   else if (!cells.length) body.appendChild(el("div", "dock-empty", t("nb.exec.empty")));
-  else cells.forEach((e) => body.appendChild(cellNode(e as NotebookCell)));
+  else
+    cells.forEach((e) => {
+      const cell = cellNode(e as NotebookCell);
+      // H-39: the files this cell wrote, each opening its artifact.
+      const wrote = buildWroteRow(e as NotebookCell);
+      if (wrote) cell.appendChild(wrote);
+      body.appendChild(cell);
+    });
   wrap.appendChild(body);
   return wrap;
 }

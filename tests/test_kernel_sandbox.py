@@ -7,6 +7,7 @@ import os
 import signal
 import stat
 import sys
+import time
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -1467,7 +1468,7 @@ def test_kernel_composes_source_and_interpreter_runtime_exceptions(
         def close(self):
             pass
 
-    def create(_workspace, *, read_isolation):
+    def create(_workspace, *, read_isolation, **_egress_proxy_options):
         captured["policy"] = read_isolation
         return FakeSandbox()
 
@@ -1693,6 +1694,201 @@ def test_manager_wraps_spawn_without_changing_frame_or_rpc_loop(tmp_path):
     assert sandbox.commands[0][-1].endswith("openai4s/kernel/worker.py")
     assert status["enforced"] is True
     assert status["network_policy"] == "blocked"
+    assert sandbox.closed is True
+
+
+def _cannot_create(path: str) -> str:
+    """bubblewrap's last line when a file it was told to mask is gone."""
+    return f"bwrap: Can't create file at {path}: Read-only file system"
+
+
+class _VanishedMaskSandbox(_RecordingSandbox):
+    """bubblewrap whose masked file was gone by the time it mounted.
+
+    Every command masks ``masked`` as `_bwrap_read_masks` masks a file,
+    ``--ro-bind /dev/null <file>``. Its first ``failures`` launches end as
+    bubblewrap then ends, before the worker starts: ``line`` on stderr and exit
+    status 1. With ``reads_frame`` the launch first reads the initialize frame,
+    so the handshake meets an EOF; without it the launch may be gone before
+    the frame is written. Later launches run the worker.
+    """
+
+    def __init__(self, temp_dir: Path, *, masked: str, line: str, failures: int):
+        super().__init__(temp_dir)
+        self.masked = masked
+        self.line = line
+        self.failures = failures
+        self.reads_frame = True
+        self.failing: list[list[str]] = []
+
+    def wrap_command(self, command):
+        super().wrap_command(command)
+        if len(self.commands) > self.failures:
+            launcher = (
+                "import os, sys\n"
+                "argv = sys.argv[sys.argv.index('--') + 1:]\n"
+                "os.execv(argv[0], argv)\n"
+            )
+        else:
+            launcher = (
+                "import sys, time\n"
+                + ("sys.stdin.readline()\n" if self.reads_frame else "")
+                + f"sys.stderr.write({self.line + chr(10)!r})\n"
+                + "sys.stderr.flush()\n"
+                # The manager's stderr drain reads the line before the exit.
+                + "time.sleep(0.1)\n"
+                + "sys.exit(1)\n"
+            )
+        wrapped = [
+            sys.executable,
+            "-c",
+            launcher,
+            "--ro-bind",
+            "/dev/null",
+            self.masked,
+            "--",
+            *command,
+        ]
+        if len(self.commands) <= self.failures:
+            self.failing.append(wrapped)
+        return wrapped
+
+
+def _gone_before_the_frame(monkeypatch, sandbox: _VanishedMaskSandbox) -> None:
+    """Each failing launch has exited, its stderr read, before the handshake
+    writes the initialize frame: the broken pipe PR #317's Linux CI met."""
+    sandbox.reads_frame = False
+
+    class _Exited(PipeTransport):
+        def __init__(self, command, **options):
+            super().__init__(command, **options)
+            if command in sandbox.failing:
+                self.process.wait(timeout=30)
+                deadline = time.monotonic() + 30
+                while sandbox.line not in "".join(self.stderr_tail):
+                    assert time.monotonic() < deadline, "bwrap's line never arrived"
+                    time.sleep(0.01)
+
+    monkeypatch.setattr(manager_module, "PipeTransport", _Exited)
+
+
+def _recorded_kernel_events(monkeypatch) -> list[tuple[str, dict]]:
+    events: list[tuple[str, dict]] = []
+    log = manager_module._kernel_event
+
+    def record(event, kernel, **fields):
+        events.append((event, dict(fields)))
+        return log(event, kernel, **fields)
+
+    monkeypatch.setattr(manager_module, "_kernel_event", record)
+    return events
+
+
+@pytest.mark.parametrize("ending", ["broken pipe", "eof"])
+def test_a_worker_whose_masked_file_vanished_starts_again_with_new_masks(
+    tmp_path, monkeypatch, ending
+):
+    """PR #317's Linux CI: three delegated children spawned kernels while the
+    daemon wrote its Store, and one child's bubblewrap exited with "Can't
+    create file at .../openai4s.db-journal: Read-only file system". The
+    journal existed when the command was built and was gone when bubblewrap
+    mounted over it. Nothing ran, so the command is built again (its masks
+    recomputed) and started again, whether the handshake met a broken pipe or
+    an EOF."""
+    private_temp = tmp_path / "private-temp"
+    private_temp.mkdir()
+    journal = str(tmp_path / "openai4s.db-journal")
+    sandbox = _VanishedMaskSandbox(
+        private_temp, masked=journal, line=_cannot_create(journal), failures=1
+    )
+    if ending == "broken pipe":
+        _gone_before_the_frame(monkeypatch, sandbox)
+    events = _recorded_kernel_events(monkeypatch)
+
+    with Kernel(
+        dispatcher=lambda method, args: None, cwd=str(tmp_path), sandbox=sandbox
+    ) as kernel:
+        result = kernel.execute("print('ran')")
+
+    assert result["error"] is None and result["stdout"].strip() == "ran"
+    assert len(sandbox.commands) == 2
+    assert [name for name, _ in events] == [
+        "kernel.exit",
+        "kernel.spawn.retry",
+        "kernel.spawn",
+        "kernel.exit",
+    ]
+    assert events[0][1] == {"reason": "eof", "returncode": 1}
+    assert events[1][1]["attempt"] == 2
+    assert events[1][1]["reason"] == "mask_target_vanished"
+
+
+@pytest.mark.parametrize("named", ["a file it did not mask", "other words"])
+def test_a_bwrap_exit_at_no_file_the_command_masked_is_not_retried(
+    tmp_path, monkeypatch, named
+):
+    private_temp = tmp_path / "private-temp"
+    private_temp.mkdir()
+    journal = str(tmp_path / "openai4s.db-journal")
+    line = {
+        # The same words, for a file this command did not mask.
+        "a file it did not mask": _cannot_create(str(tmp_path / "other.db-journal")),
+        # The masked file, in another bubblewrap failure.
+        "other words": (
+            f"bwrap: Can't bind mount /oldroot/dev/null on /newroot{journal}: "
+            "No such file or directory"
+        ),
+    }[named]
+    # A second launch would start the worker: only a retry could succeed.
+    sandbox = _VanishedMaskSandbox(private_temp, masked=journal, line=line, failures=1)
+    events = _recorded_kernel_events(monkeypatch)
+
+    with pytest.raises(RuntimeError) as caught:
+        Kernel(dispatcher=lambda method, args: None, cwd=str(tmp_path), sandbox=sandbox)
+
+    assert str(caught.value) == (
+        "kernel worker attestation initialization failed: the worker exited "
+        f"(exit code 1) before it answered; its stderr ended: {line}"
+    )
+    assert len(sandbox.commands) == 1
+    assert "kernel.spawn.retry" not in [name for name, _ in events]
+    assert sandbox.closed is True
+
+
+@pytest.mark.parametrize(
+    ("ending", "how"),
+    [
+        (
+            "broken pipe",
+            "BrokenPipeError: [Errno 32] Broken pipe; the worker exited (exit code 1)",
+        ),
+        ("eof", "the worker exited (exit code 1) before it answered"),
+    ],
+)
+def test_a_mask_that_keeps_vanishing_gives_up_after_three_starts_as_before(
+    tmp_path, monkeypatch, ending, how
+):
+    private_temp = tmp_path / "private-temp"
+    private_temp.mkdir()
+    journal = str(tmp_path / "openai4s.db-journal")
+    line = _cannot_create(journal)
+    sandbox = _VanishedMaskSandbox(private_temp, masked=journal, line=line, failures=99)
+    if ending == "broken pipe":
+        _gone_before_the_frame(monkeypatch, sandbox)
+    events = _recorded_kernel_events(monkeypatch)
+
+    with pytest.raises(RuntimeError) as caught:
+        Kernel(dispatcher=lambda method, args: None, cwd=str(tmp_path), sandbox=sandbox)
+
+    # The error a failed handshake has always raised, from the last start.
+    assert str(caught.value) == (
+        f"kernel worker attestation initialization failed: {how}; "
+        f"its stderr ended: {line}"
+    )
+    assert len(sandbox.commands) == 3
+    assert [
+        fields["attempt"] for name, fields in events if name == "kernel.spawn.retry"
+    ] == [2, 3]
     assert sandbox.closed is True
 
 

@@ -40,8 +40,8 @@ import {
   renderSecurityPanel,
 } from "./island";
 import { timelineLocalClock, timelineOverviewExactTime } from "./model";
-import { queueT, timelineT, workbenchT } from "./copy";
-import { noteQueuedTurnStarted, queuedFollowUpCount, renderQueueStrip } from "./queue";
+import { actionErrorText, queueT, timelineT, workbenchT } from "./copy";
+import { noteQueuedTurnStarted, noteSteeringDelivered, queuedFollowUpCount, renderQueueStrip } from "./queue";
 import { installTimeline } from "./index";
 import { S } from "./s";
 import {
@@ -52,7 +52,10 @@ import {
   sanitizeSecurity,
 } from "./sanitize";
 import { branchT, provenanceT } from "../execution/copy";
+import { restoreBranchKernel } from "../execution/branch";
 import { LANG, setLang, t } from "../../i18n/runtime";
+import { sessions } from "../../stores/session";
+import { isChildFrame } from "../sessions/frameKind";
 
 type Listener = (event: FakeEvent) => void;
 type FakeEvent = { type: string; target?: FakeElement; key?: string; [key: string]: unknown };
@@ -1931,5 +1934,330 @@ describe("kernel recovery card words", () => {
     ]);
     expect(card.textContent).not.toContain("bootstrap manifest");
     expect(card.textContent).not.toContain("cp-33f1");
+  });
+});
+
+// R1-UIA-12: a fork the daemon refuses for want of a cursor checkpoint (409 by
+// design) read "Branch action failed: historical source has no exact cursor
+// checkpoint" in the branch panel.
+describe("the branch panel says why a fork was refused (R1-UIA-12)", () => {
+  afterEach(async () => {
+    delete S.workbenchErrors.branchAction;
+    await setLang("en");
+  });
+  function banner(stored: string): string {
+    mountDocument();
+    S.currentId = "frame-f";
+    S.branchState = sanitizeBranches({ root_frame_id: "frame-f", branch_id: "frame-f", branches: [] });
+    S.workbenchErrors.branchAction = stored;
+    return renderBranchPanel().querySelector(".timeline-error")!.textContent || "";
+  }
+  it("the 409's reason, in the UI language and without 'failed'", async () => {
+    await setLang("zh");
+    const zh = banner("historical source has no exact cursor checkpoint");
+    expect(zh).toBe(branchT("branch.noCheckpoint"));
+    expect(zh).not.toMatch(/失败|cursor/);
+    await setLang("en");
+    expect(banner("historical source has no exact cursor checkpoint")).toBe(branchT("branch.noCheckpoint"));
+  });
+  it("another refusal (a 404, a 500) still reads as a failed action", () => {
+    expect(banner("checkpoint not found")).toBe(t("branch.actionFailed", "checkpoint not found"));
+  });
+});
+
+// R1-UIA-16: a branch action the daemon refused put the route's English
+// ("branch not found", "internal server error") after the zh lead-in
+// "分支操作失败：", and so did the recovery card.
+describe("a branch or recovery action's failure is said by its code (R1-UIA-16)", () => {
+  afterEach(async () => {
+    delete S.workbenchErrors.branchAction;
+    await setLang("en");
+  });
+  /** The activate POST answers `status` + `body`; every other call is a 404. */
+  function refuse(status: number, body: Record<string, unknown>): void {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: { method?: string }) => {
+        const post = (init?.method || "GET") === "POST";
+        return {
+          ok: false,
+          status: post ? status : 404,
+          text: async () => JSON.stringify(post ? body : { error: "missing" }),
+        };
+      }),
+    );
+  }
+  async function activateRefused(status: number, body: Record<string, unknown>): Promise<string> {
+    mountDocument();
+    S.currentId = "frame-b";
+    S.branchState = sanitizeBranches({
+      root_frame_id: "frame-b",
+      branch_id: "frame-b",
+      current_branch_id: "frame-b",
+      capabilities: { activate: { enabled: true } },
+      branches: [{ branch_id: "frame-b", activatable: true, checkpoints: [] }],
+    });
+    vi.stubGlobal("hint", () => undefined);
+    refuse(status, body);
+    expect(await activateSessionBranch("br-gone", { confirmed: true, name: "QC" })).toBe(false);
+    return String(S.workbenchErrors.branchAction);
+  }
+
+  it("a branch that is gone reads in the page's language, without the route's English", async () => {
+    await setLang("zh");
+    const stored = await activateRefused(404, { error: "branch not found", code: "branch_not_found" });
+    expect(stored).toBe(timelineT("actionError.branch_not_found"));
+    const banner = renderBranchPanel().querySelector(".timeline-error")!.textContent;
+    expect(banner).toBe(timelineT("branch.actionFailed", timelineT("actionError.branch_not_found")));
+    expect(banner).not.toMatch(/[a-z]{3}/);
+  });
+
+  it("a busy session, a sub-agent frame, a 404 and a 500 each have their own words", async () => {
+    await setLang("zh");
+    const cases: Array<[number, Record<string, unknown>, string]> = [
+      [409, { error: "session has an active turn", code: "session_busy" }, "session_busy"],
+      [404, { error: "not a session root", code: "not_a_session_root" }, "not_a_session_root"],
+      [404, { error: "checkpoint not found", code: "not_found" }, "not_found"],
+      [500, { error: "internal server error", code: "internal_error" }, "internal"],
+    ];
+    for (const [status, body, key] of cases) {
+      expect(await activateRefused(status, body)).toBe(timelineT("actionError." + key));
+      delete S.workbenchErrors.branchAction;
+    }
+  });
+
+  it("a code the UI does not word keeps the server's sentence after the lead-in", async () => {
+    await setLang("zh");
+    expect(await activateRefused(409, { error: "branch is not ready", code: "conflict" })).toBe("branch is not ready");
+    // The no-checkpoint 409 still reaches R1-UIA-12's own wording.
+    delete S.workbenchErrors.branchAction;
+    const stored = await activateRefused(409, {
+      error: "historical source has no exact cursor checkpoint",
+      code: "conflict",
+    });
+    expect(renderBranchPanel().querySelector(".timeline-error")!.textContent).toBe(branchT("branch.noCheckpoint"));
+    expect(stored).toContain("cursor");
+  });
+
+  it("the recovery card's errors go through the same reader", () => {
+    expect(actionErrorText({ code: "", status: 503, message: "kernel unavailable" })).toBe(
+      timelineT("actionError.internal"),
+    );
+    expect(actionErrorText({ code: "conflict", status: 409, message: "checkpoint is stale" })).toBe(
+      "checkpoint is stale",
+    );
+    expect(actionErrorText(new Error("offline"))).toBe("offline");
+  });
+
+  it("a kernel restore after a switch that the daemon could not run is worded too", async () => {
+    await setLang("zh");
+    refuse(500, { error: "internal server error", code: "internal_error" });
+    const outcome = await restoreBranchKernel("frame-b", "br-x");
+    expect(outcome.status).toBe("failed");
+    expect(outcome.message).toBe(timelineT("actionError.internal"));
+  });
+});
+
+// G-76: a kernel whose Cells reach allowlisted hosts through the egress proxy
+// must not read "Blocked: cannot go online"; one without it still does.
+describe("kernel networking through the egress proxy", () => {
+  function networkRow(egressProxy: string | undefined): string {
+    mountDocument();
+    S.securityState = sanitizeSecurity({
+      sandbox: {
+        state: "enabled",
+        backend: "seatbelt",
+        enforced: true,
+        self_test_passed: true,
+        network_policy: "blocked",
+        ...(egressProxy === undefined ? {} : { egress_proxy: egressProxy }),
+      },
+      permission: { mode: "durable-policy", pending_count: 0 },
+    });
+    const panel = renderSecurityPanel() as unknown as FakeElement;
+    return panel.textContent;
+  }
+
+  it("says allowlisted hosts only when the proxy is on", () => {
+    const text = networkRow("on");
+    expect(text).toContain(workbenchT("wb.security.net.proxy"));
+    expect(text).not.toContain(workbenchT("wb.security.net.blocked"));
+    expect(text).toContain("egress_proxy=on");
+  });
+
+  it("keeps saying blocked when the proxy is unsupported, off or unknown", () => {
+    for (const value of ["unsupported", "off", "unavailable", undefined]) {
+      const text = networkRow(value);
+      expect(text).toContain(workbenchT("wb.security.net.blocked"));
+      expect(text).not.toContain(workbenchT("wb.security.net.proxy"));
+    }
+  });
+});
+
+// G-48: a queued message can join the running turn at its next step.
+describe("Insert at next step (G-48)", () => {
+  it("offers the action only beside a running agent turn, and posts the exact execution", async () => {
+    const doc = mountDocument();
+    const calls = stubApi(() => ({ ok: true, steer: true }));
+    vi.stubGlobal("hint", vi.fn());
+    const running = { ...queued("exec-run"), status: "running" };
+    S.currentId = "frame-a";
+    S.executionQueue = {
+      owner: running,
+      queue: [
+        queued("exec-a", "add error bars"),
+        { ...queued("exec-b", "with a file"), metadata: { preview: "with a file", steerable: false } },
+        { ...queued("exec-c", "log scale"), metadata: { preview: "log scale", steer: true } },
+      ],
+    };
+    renderQueueStrip();
+    const rows = doc.querySelectorAll("#queue-strip .queue-row");
+    const steer = rows[0]!.querySelector(".queue-steer") as unknown as HTMLButtonElement;
+    expect(steer.textContent).toBe(queueT("queueRow.steer"));
+    expect(steer.disabled).toBe(false);
+    // Files or pins: still shown, disabled, and the title says why.
+    const unsupported = rows[1]!.querySelector(".queue-steer") as unknown as HTMLButtonElement;
+    expect(unsupported.disabled).toBe(true);
+    expect(unsupported.title).toBe(queueT("queueRow.steerUnsupported"));
+    // Already marked: a badge, not a second request.
+    expect(rows[2]!.querySelector(".queue-steer")).toBeNull();
+    expect(rows[2]!.querySelector(".queue-steer-badge")!.textContent).toBe(queueT("queueRow.steerBadge"));
+    // "Stop and send now" stays, beside it.
+    expect(doc.querySelector("#queue-strip .queue-send-now")).not.toBeNull();
+
+    steer.click();
+    await flush();
+    expect(calls.map((call) => [call.method, call.path])).toEqual([
+      ["POST", "/frames/frame-a/execution-queue/exec-a/steer"],
+    ]);
+
+    // Nothing running: nothing to join, so no action.
+    S.executionQueue = { owner: null, queue: [queued("exec-a")] };
+    renderQueueStrip();
+    expect(doc.querySelector("#queue-strip .queue-steer")).toBeNull();
+  });
+
+  it("a delivered message stops being queued, moves to where the turn took it, and is not a drop", () => {
+    const doc = mountDocument();
+    const host = doc.createElement("div");
+    host.id = "messages";
+    doc.body.appendChild(host);
+    vi.stubGlobal("hint", vi.fn());
+    const bubble = doc.createElement("div");
+    bubble.className = "msg user queued";
+    bubble.dataset.executionId = "exec-a";
+    const badge = doc.createElement("span");
+    badge.className = "msg-queued";
+    bubble.appendChild(badge);
+    host.appendChild(bubble);
+    const later = doc.createElement("div");
+    later.className = "msg assistant";
+    host.appendChild(later);
+    const running = { ...queued("exec-run"), status: "running" };
+    S.currentId = "frame-a";
+    S.executionQueue = { owner: running, queue: [queued("exec-a")] };
+    renderQueueStrip();
+
+    noteSteeringDelivered("exec-a");
+    expect(host.lastElementChild).toBe(bubble);
+    expect(bubble.classList.contains("queued")).toBe(false);
+    expect(bubble.classList.contains("steered")).toBe(true);
+    expect(bubble.querySelector(".msg-steered")!.textContent).toBe(queueT("queueRow.steeredBadge"));
+    // The queue then drops it (its ticket was the claim): not a dropped message.
+    S.executionQueue = { owner: running, queue: [] };
+    renderQueueStrip();
+    expect(bubble.classList.contains("cancelled")).toBe(false);
+  });
+});
+
+// R1-UIA-22: a sub-agent's page offered create checkpoint and the recovery
+// actions (a fresh restart enabled), each of which the daemon could only
+// refuse, and its branch panel said "no branch or checkpoint information yet".
+describe("a sub-agent's page offers none of the session's branch or recovery controls (R1-UIA-22)", () => {
+  const KID = "f-r1uia22-kid";
+  const ROOT = "f-r1uia22-root";
+  const ROOT_ONLY = ["/branches", "/context", "/security", "/delegations"];
+
+  afterEach(async () => {
+    await setLang("en");
+  });
+
+  /** The daemon's answers: a child's root-only views are 404, its recovery offers a fresh restart. */
+  function serve(): void {
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const path = String(url).replace(/^.*\/api\/v1/, "");
+        const fid = path.split("/")[2] || "";
+        const tail = path.slice(("/frames/" + fid).length);
+        if (!tail) return json({ id: fid, parent_frame_id: fid === KID ? ROOT : null });
+        if (fid === KID && ROOT_ONLY.includes(tail)) return json({ code: "not_a_session_root", status: 404 }, 404);
+        if (tail.startsWith("/action-timeline")) return json({ root_frame_id: fid, branch_id: fid, groups: [group("g-1", 1)] });
+        if (tail === "/branches")
+          return json({
+            root_frame_id: fid,
+            branch_id: fid,
+            capabilities: { checkpoint: true, fork: true, revert_preview: true },
+            branches: [{ branch_id: fid, checkpoints: [{ checkpoint_id: "cp-1", reason: "cursor_cell" }] }],
+          });
+        if (tail === "/recovery") return json({ status: "ended" });
+        if (tail === "/recovery/actions")
+          return json({
+            root_frame_id: fid,
+            branch_id: fid,
+            state: "ended",
+            actions: [
+              { id: "restore", enabled: false, reason: "no checkpoint exists" },
+              { id: "retry", enabled: false, reason: "no checkpoint exists" },
+              { id: "restart_fresh", enabled: true, reason: null, requires_confirmation: true },
+            ],
+          });
+        return json({ error: "missing" }, 404);
+      }),
+    );
+  }
+
+  async function open(fid: string) {
+    const doc = mountDocument();
+    stubFrames();
+    stubResizeObserver();
+    showTimeline(fid, [group("g-1", 1)], fid);
+    await loadWorkbenchState(fid, true);
+    renderActionTimeline();
+    return doc.getElementById("dock-timeline")!;
+  }
+
+  const labels = (dock: FakeElement) => dock.querySelectorAll(".timeline-technical button").map((b) => b.textContent);
+
+  it("says once, in the page's language, that they belong to the parent session", async () => {
+    await setLang("zh");
+    serve();
+    sessions.value = [{ id: ROOT, parent_frame_id: null }];
+    expect(await isChildFrame(KID)).toBe(true);
+    const dock = await open(KID);
+    expect(dock.querySelectorAll(".timeline-child-note").map((n) => n.textContent)).toEqual([
+      timelineT("timeline.childFrame"),
+    ]);
+    // The sub-agent page's own banner says 父会话 ("返回父会话").
+    expect(timelineT("timeline.childFrame")).toMatch(/父会话/);
+    expect(dock.querySelector(".kind-recovery")).toBeNull();
+    expect(dock.querySelector(".branch-panel")!.querySelectorAll("button")).toHaveLength(0);
+    for (const word of ["branch.checkpoint", "recovery.action.restore", "recovery.action.retry", "recovery.action.restart_fresh"])
+      expect(labels(dock)).not.toContain(timelineT(word));
+    // Not "no branch or checkpoint information yet", as though some might come.
+    expect(dock.textContent).not.toContain(timelineT("timeline.noBranch"));
+  });
+
+  it("leaves a root session's Timeline as it was, also after a sub-agent's page", async () => {
+    serve();
+    sessions.value = [{ id: ROOT, parent_frame_id: null }];
+    expect(await isChildFrame(KID)).toBe(true);
+    await open(KID);
+    const dock = await open(ROOT);
+    expect(dock.querySelectorAll(".timeline-child-note")).toHaveLength(0);
+    expect(dock.querySelector(".kind-recovery")).not.toBeNull();
+    const shown = labels(dock);
+    for (const word of ["branch.checkpoint", "branch.fork", "recovery.action.restart_fresh"]) expect(shown).toContain(timelineT(word));
   });
 });

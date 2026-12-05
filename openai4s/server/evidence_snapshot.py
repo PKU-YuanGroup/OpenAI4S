@@ -179,7 +179,9 @@ def freeze_evidence_snapshot(parts: Mapping[str, Any]) -> dict[str, Any]:
                     "artifact_id": artifact_id,
                 }
             )
-        if artifact.get("exists") is False:
+        # The version's bytes, not the working-directory file (H-23): a file
+        # the agent deleted is still readable evidence.
+        if artifact.get("snapshot_available", artifact.get("exists")) is False:
             omissions.append(
                 {"kind": "artifact_bytes_missing", "version_id": version_id}
             )
@@ -371,6 +373,10 @@ def collect_turn_evidence(
             store.resolve_artifact_path(artifact_id) if artifact_id else None
         )
         version_path = meta.get("snapshot_path") or meta.get("path") or path
+        # H-23: `exists` is the working-directory file (it said true for a
+        # file the agent had deleted, since the snapshot outlives it);
+        # `snapshot_available` is whether this version's bytes can be read.
+        live_path = meta.get("path") or path
         item = {
             "artifact_id": artifact_id,
             "filename": candidate.get("filename") or owner.get("filename"),
@@ -383,7 +389,10 @@ def collect_turn_evidence(
             "checksum": meta.get("checksum")
             or meta.get("sha256")
             or candidate.get("checksum"),
-            "exists": bool(version_path and Path(str(version_path)).is_file()),
+            "exists": bool(live_path and Path(str(live_path)).is_file()),
+            "snapshot_available": bool(
+                version_path and Path(str(version_path)).is_file()
+            ),
         }
         artifacts.append(item)
         adapter = adapt_artifact(

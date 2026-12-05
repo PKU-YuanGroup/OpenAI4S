@@ -297,6 +297,14 @@ def _install_environment(interpreter: str | None) -> tuple[dict[str, str], str]:
             _INSTALL_PASSTHROUGH_PREFIXES
         ):
             env[name] = value
+    # G-26: the proxy and mirrors saved on Settings -> Network, where the
+    # server's own environment does not already set them.
+    try:
+        from openai4s import network_prefs
+
+        env.update(network_prefs.install_env_overrides())
+    except Exception:  # noqa: BLE001 - a preference must not stop an install
+        pass
     return env, workdir
 
 
@@ -652,6 +660,67 @@ def installed_report() -> list[dict]:
             }
         )
     return out
+
+
+def default_environment_report() -> dict[str, Any]:
+    """The tracked packages of the environment a new session's kernel runs in.
+
+    Settings -> Compute showed :func:`installed_report` -- this daemon's own
+    virtualenv -- as "the built-in environment", so it said biopython, plotly
+    and scanpy were not installed while every session ran in the managed
+    ``python`` environment, which has them (H-55). The list is attributed to
+    the interpreter it was read from, as artifact provenance is
+    (:func:`freeze_for`): the daemon's own interpreter is read in-process,
+    with versions; any other is read from its package metadata on disk
+    (``pkgscan``), without running it, so it carries no versions. An
+    unreadable environment reports that, never the daemon's list instead.
+    """
+    import platform
+
+    from openai4s import pkgscan
+    from openai4s.kernel import environments as envmod
+
+    try:
+        environment = envmod.default_kernel_environment()
+    except Exception:  # noqa: BLE001 - discovery failed: the kernel uses base
+        environment = None
+    if environment is None or _is_this_interpreter(str(environment.interpreter)):
+        return {
+            "environment": environment.name if environment else "base",
+            "python_version": platform.python_version(),
+            "source": "process",
+            "packages": installed_report(),
+        }
+    try:
+        found = pkgscan.collect_packages(environment.root, language="python")
+    except Exception:  # noqa: BLE001 - absent, not borrowed from the daemon
+        found = None
+    catalog = [(pip, imp, "core", None) for pip, imp in CORE_PACKAGES] + [
+        (spec["name"], spec["import"], "optional", spec.get("note"))
+        for spec in OPTIONAL_PACKAGES
+    ]
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for name, imp, tier, note in catalog:
+        if imp in seen:
+            continue
+        seen.add(imp)
+        row = {
+            "name": name,
+            "import": imp,
+            "installed": found is not None and pkgscan.normalize_pkg(name) in found,
+            "version": None,
+            "tier": tier,
+        }
+        if note:
+            row["note"] = note
+        rows.append(row)
+    return {
+        "environment": environment.name,
+        "python_version": environment.python_version(),
+        "source": "metadata" if found is not None else "unavailable",
+        "packages": rows if found is not None else [],
+    }
 
 
 def _version(import_name: str) -> str | None:

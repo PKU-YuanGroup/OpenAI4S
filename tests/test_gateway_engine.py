@@ -2464,7 +2464,8 @@ def test_plan_mode_blocks_code_and_native_tools_and_closes_history(
         nonlocal model_count
         del messages, cfg, on_delta
         model_count += 1
-        assert kwargs["tools"] == ()
+        # G-61: a plan turn offers one tool, `ask_user`; nothing else.
+        assert [tool.name for tool in kwargs["tools"]] == ["ask_user"]
         return response
 
     def unexpected_execute(*args, **kwargs):
@@ -2959,6 +2960,10 @@ def test_native_finalize_after_streamed_prose_starts_a_new_paragraph(
         return reply
 
     monkeypatch.setattr(gateway_mod, "chat", fake_chat)
+    # H-20: a turn that ran no cell and wrote no file now appends nothing to
+    # its reply. This test is about how an appended completion is streamed,
+    # so it stands in for a turn that did run something.
+    monkeypatch.setattr(gateway_mod, "turn_ran_nothing", lambda *_a: False)
 
     result = runner.run_message(frame_id, "default", "answer in one sentence")
 

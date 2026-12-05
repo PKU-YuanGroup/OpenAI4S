@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from openai4s import onboarding_profile
 from openai4s.kernel.readiness import standard_profile_readiness
 from openai4s.onboarding import OnboardingService
 from openai4s.server import contract, team_policy
@@ -19,7 +20,18 @@ _COMPLETE = contract.RouteSpec(
     "onboarding.complete", "POST", r"/onboarding/complete", mutates=True
 )
 
-ROUTES = contract.validate_routes((_GET, _COMPLETE))
+# G-30: the optional "about your work" answers (field, usual data, language).
+_PROFILE = contract.RouteSpec(
+    "onboarding.profile", "PUT", r"/onboarding/profile", mutates=True
+)
+
+ROUTES = contract.validate_routes((_GET, _COMPLETE, _PROFILE))
+
+
+def _user_id(self: Any) -> str | None:
+    """The team member asking, or None on a single-user install."""
+    owner = getattr(self, "_team_owner_user_id", None)
+    return owner() if callable(owner) else None
 
 
 def _service(cfg: Any, store: Any) -> OnboardingService:
@@ -73,20 +85,35 @@ def handle(
 
     del q
     path = sub.split("?")[0]
-    if path not in {"/onboarding", "/onboarding/complete"}:
+    if path not in {"/onboarding", "/onboarding/complete", "/onboarding/profile"}:
         return False
+
+    if _PROFILE.match(method, sub):
+        # A person's own answers: every signed-in reader may save theirs. The
+        # global memory is written only on a single-user install, where
+        # "global" is that person's.
+        user_id = _user_id(self)
+        try:
+            saved = onboarding_profile.save(
+                store, self._body(), user_id=user_id, write_memory=user_id is None
+            )
+        except ValueError as error:
+            self._json({"error": str(error), "code": "bad_request"}, 400)
+            return True
+        self._json(saved)
+        return True
 
     if _GET.match(method, sub):
         service = _service(cfg, store)
-        self._json(
-            _payload(
-                service,
-                model_profiles,
-                model_discovery,
-                can_configure=team_policy.may_change_instance_config(self),
-                hide_endpoint=team_policy.hides_instance_endpoint(self),
-            )
+        payload = _payload(
+            service,
+            model_profiles,
+            model_discovery,
+            can_configure=team_policy.may_change_instance_config(self),
+            hide_endpoint=team_policy.hides_instance_endpoint(self),
         )
+        payload["research_profile"] = onboarding_profile.load(store, _user_id(self))
+        self._json(payload)
         return True
 
     if _COMPLETE.match(method, sub):

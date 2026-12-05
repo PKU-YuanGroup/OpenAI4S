@@ -19,11 +19,14 @@ def _setup_args(
     dry_run: bool = False,
     update: bool = False,
 ) -> SimpleNamespace:
+    # G-19: these pin the in-place conda behaviour, now behind --in-place
+    # (a bare `setup` builds managed generations; tests/test_setup_managed.py).
     return SimpleNamespace(
         only=only,
         profile=profile,
         dry_run=dry_run,
         update=update,
+        in_place=True,
     )
 
 
@@ -148,8 +151,19 @@ def test_missing_environment_is_created_from_the_spec_name(
 
     # --update on an env that does not exist yet still creates it.
     assert cli.cmd_setup(_setup_args(only="python", update=True)) == 0
+    # G-17: solved from the spec's own channels only (conda-forge when the
+    # spec names none), so a `.condarc` naming `defaults` cannot leak in.
     assert calls == [
-        ["micromamba", "env", "create", "-f", str(tmp_path / "python.yml")]
+        [
+            "micromamba",
+            "env",
+            "create",
+            "-f",
+            str(tmp_path / "python.yml"),
+            "--override-channels",
+            "-c",
+            "conda-forge",
+        ]
     ]
     assert "1 created" in capsys.readouterr().out
 
@@ -184,6 +198,9 @@ def test_update_targets_the_discovered_prefix_and_does_not_prune(
             str(prefix),
             "-f",
             str(tmp_path / "python.yml"),
+            "--override-channels",
+            "-c",
+            "conda-forge",
         ]
     ]
     assert "--prune" not in calls[0]

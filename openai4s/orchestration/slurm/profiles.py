@@ -9,10 +9,12 @@ checks exactly that, and this module lives inside the backend subpackage
 precisely so it is allowed to do this job.
 
 Parsed with `tomllib` where it exists (stdlib 3.11+) and with a deliberately
-tiny fallback where it does not. The fallback is not optional politeness:
-`requires-python` is 3.10, CI's matrix runs 3.10, and a tomllib-only reader
-would have made the entire cluster feature dead on the floor version — the
-one an administrator is most likely to be running on an older distribution.
+tiny fallback where it does not. The fallback was not optional politeness:
+through 1.0.2 `requires-python` was 3.10, CI's matrix ran 3.10, and a
+tomllib-only reader would have made the entire cluster feature dead on the
+floor version — the one an administrator is most likely to be running on an
+older distribution. From the release after 1.0.2 the floor is 3.11, where
+`tomllib` is always present.
 A third-party `tomli` is not an option either; the core is zero-dependency.
 
 The fallback understands exactly what this file needs — `[table]` and
@@ -249,7 +251,7 @@ def _split_table_path(header: str) -> list[str]:
     `[profiles."gpu.big"]` silently defined a profile named `gpu` -- with no
     partition, no QoS, and every resource at its default -- where `tomllib`
     defines one named `gpu.big` with the operator's real values. Both readers
-    are production paths (3.10 is the `requires-python` floor), and the
+    were production paths (3.10 was the `requires-python` floor), and the
     divergence surfaced as a 4-GPU job landing on the default queue asking for
     one CPU, with `configured: true` and no error anywhere.
 
@@ -286,7 +288,7 @@ def _strip_trailing_comment(value_text: str) -> str:
     the closing quote, so it raised "unterminated string". `tomllib` accepts
     that line, which means a `cluster.toml` that works on 3.11+ made the whole
     cluster backend unavailable on 3.10 -- the `requires-python` floor this
-    fallback exists for -- and the failure surfaced only as one stderr line
+    fallback was written for -- and the failure surfaced only as one stderr line
     at boot and `configured: false` afterwards.
 
     So walk the value instead: a `#` inside quotes is data, a `#` outside them

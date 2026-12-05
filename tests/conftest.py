@@ -101,6 +101,8 @@ for _name in (
     "OPENAI4S_TEAM_MODE",
     "OPENAI4S_DATA_ROOTS",
     "OPENAI4S_TRUSTED_PROXY_ORIGINS",
+    # G-10: an exported base path would move every gateway route under it.
+    "OPENAI4S_BASE_PATH",
     # The worker listener, for the same reason: an exported value would
     # start a real socket in tests that assert the feature is off.
     "OPENAI4S_WORKER_LISTEN",
@@ -124,6 +126,24 @@ os.environ["OPENAI4S_UNATTENDED_APPROVAL"] = "deny"
 os.environ["OPENAI4S_NOTEBOOK_REPL"] = "0"
 os.environ["OPENAI4S_ALLOW_PRIVATE_FETCH"] = "0"
 os.environ["OPENAI4S_ALLOW_FAKE_IP_DNS"] = "0"
+# G-87 made the category allowlist (`ask`) the product default. The suite was
+# written against `off`, so it pins `off` and tests of the new default set or
+# delete the variable themselves; the meaning of every other test is unchanged.
+os.environ["OPENAI4S_EGRESS"] = "off"
+# G-125 turned automatic memory capture on: after a completed turn it makes
+# one extra model call. Scripted models answer in order, so the suite pins it
+# off; tests of capture delete the variable themselves.
+os.environ["OPENAI4S_MEMORY_AUTO_CAPTURE"] = "0"
+# G-102 made auto-review the product default: every completed Web turn would
+# make a reviewer model call, which offline means a request to the fake
+# provider. The suite pins the old default; tests of the new one delete it.
+os.environ["OPENAI4S_AUTO_REVIEW_DEFAULT"] = "off"
+# G-16 added `POST /environments/provision`, which starts a real conda build.
+# Anything in the suite that drives the whole route surface reached it and
+# downloaded gigabytes into the developer's package cache. The suite turns
+# daemon-started builds off; tests of the route turn them back on around an
+# injected runner.
+os.environ["OPENAI4S_ENV_PROVISION"] = "off"
 # Keep the suite out of the developer's real login keychain, for the same
 # reason ~/.openai4s is redirected below. Left on `auto`, every Store that
 # touched a credential would write to it — and the broker's resolution
@@ -433,6 +453,12 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI4S_UNATTENDED_APPROVAL", "deny")
     monkeypatch.setenv("OPENAI4S_NOTEBOOK_REPL", "0")
     monkeypatch.setenv("OPENAI4S_ALLOW_PRIVATE_FETCH", "0")
+    # Re-applied per test — see the module-level default (G-87).
+    monkeypatch.setenv("OPENAI4S_EGRESS", "off")
+    # Re-applied per test — see the module-level default (G-102).
+    monkeypatch.setenv("OPENAI4S_AUTO_REVIEW_DEFAULT", "off")
+    # Re-applied per test — see the module-level default (G-16).
+    monkeypatch.setenv("OPENAI4S_ENV_PROVISION", "off")
     # Never the developer's real keychain — see the module-level default.
     monkeypatch.setenv("OPENAI4S_SECRET_STORE", "plaintext")
     # Never the developer's real Ark CLI — see the module-level default.
@@ -610,6 +636,13 @@ def pytest_configure(config):
 
     recorder = response_capture.Recorder()
     response_capture.install(gateway_mod, recorder)
+    # Notes each test that has a response recorded while it replaced a process
+    # start or a network call without `stubbed_backend`; the capture script
+    # names them afterwards. Here, before any test runs, so "replaced" is
+    # measured against what those names were when the run started.
+    from scripts import capture_response_schemas
+
+    capture_response_schemas.install_stub_probe(recorder, Path(destination))
     config._openai4s_recorder = (recorder, Path(destination))
 
 

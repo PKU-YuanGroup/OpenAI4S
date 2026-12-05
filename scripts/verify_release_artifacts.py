@@ -31,6 +31,7 @@ _WHEEL_REQUIRED = frozenset(
         "openai4s_compute_provider/__init__.py",
         "openai4s_worker_runtime/__init__.py",
         "envs/python.yml",
+        "envs/deep-learning.yml",
         "envs/phylo.yml",
         "envs/r.yml",
         "envs/struct.yml",
@@ -611,8 +612,8 @@ def _verify_metadata(payload: bytes) -> None:
             "wheel metadata is missing Project-URL entries: " + ", ".join(missing_urls)
         )
     requires_python = message.get("Requires-Python") or ""
-    if ">=3.10" not in requires_python.replace(" ", ""):
-        raise ReleaseCheckError("wheel metadata must preserve Requires-Python >=3.10")
+    if ">=3.11" not in requires_python.replace(" ", ""):
+        raise ReleaseCheckError("wheel metadata must preserve Requires-Python >=3.11")
     core_requirements = []
     for requirement in message.get_all("Requires-Dist", []):
         marker = requirement.partition(";")[2].replace(" ", "").casefold()

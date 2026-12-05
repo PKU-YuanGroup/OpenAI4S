@@ -46,7 +46,7 @@ def _section(path: Path, heading: str) -> str:
 
 
 def _project_version() -> str:
-    # Not tomllib: the suite also runs on Python 3.10.
+    # Not tomllib: written while the suite also ran on Python 3.10.
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     match = re.search(r'^version = "([^"]+)"$', pyproject, re.MULTILINE)
     assert match, "pyproject.toml no longer declares a project version"
@@ -433,10 +433,51 @@ MIGRATIONS = ROOT / "openai4s" / "storage" / "migrations.py"
 V020_SCHEMA = 27
 
 
+def _copies_left_by_a_successful_upgrade(*, across_scrubbing_step: bool) -> list:
+    """The `.bak` files a successful `run_migrations` leaves beside a database.
+
+    Read by running the migration on a throwaway database, not by reading its
+    source, so a sentence about the copy fails here as soon as the code stops
+    making it true. ``across_scrubbing_step``: the upgrade applies a step the
+    Store lists as scrubbing data a copy would still hold (version 33).
+    """
+    import sqlite3
+    import tempfile
+
+    from openai4s.storage.migrations import run_migrations
+    from openai4s.store import Store
+
+    scrubbing = sorted(Store._SCRUBBING_MIGRATIONS)
+    step = scrubbing[0] if across_scrubbing_step else 1
+    with tempfile.TemporaryDirectory() as directory:
+        db = Path(directory) / "openai4s.db"
+        connection = sqlite3.connect(db)
+        try:
+            connection.execute("CREATE TABLE t(a TEXT)")
+            connection.commit()
+            run_migrations(
+                connection,
+                db,
+                {step: ("step", lambda _connection: None)},
+                target=step,
+                scrubs=scrubbing,
+            )
+        finally:
+            connection.close()
+        return sorted(path.name for path in Path(directory).glob("*.bak"))
+
+
 def _migration_deletes_its_backup_on_success() -> bool:
-    source = MIGRATIONS.read_text(encoding="utf-8")
-    tail = source.split("Only now that the upgrade is committed", 1)
-    return len(tail) == 2 and "backup.unlink()" in tail[1]
+    """An upgrade from 0.3.0 or 0.2.x to this release crosses schema 33, so it
+    still deletes its copy once it succeeds."""
+    return _copies_left_by_a_successful_upgrade(across_scrubbing_step=True) == []
+
+
+def _migration_keeps_its_backup_on_success() -> bool:
+    """Any other upgrade keeps it as `openai4s.db.pre-upgrade.bak`."""
+    return _copies_left_by_a_successful_upgrade(across_scrubbing_step=False) == [
+        "openai4s.db.pre-upgrade.bak"
+    ]
 
 
 def test_the_future_schema_refusal_is_not_read_as_protecting_a_downgrade():
@@ -480,7 +521,8 @@ def test_the_upgrade_guide_states_the_schema_change_the_backup_and_no_downgrade(
     assert "不支持退回 0.2.x" in chinese
     # The claim about the backup is read from the code, not assumed: if a
     # migration starts keeping its pre-upgrade copy, this fails until both
-    # halves stop telling users it is deleted.
+    # halves stop telling users it is deleted. A 0.2.x database crosses
+    # schema 33 on its way to any later release, and that upgrade keeps none.
     deletes = _migration_deletes_its_backup_on_success()
     assert deletes == ("deletes it once the migration succeeds" in english)
     assert deletes == ("迁移成功后会删除它" in chinese)
@@ -554,6 +596,7 @@ def test_the_031_upgrade_section_names_the_migration_the_backup_and_no_downgrade
     chinese = " ".join(_section(UPGRADING_ZH, TO_031_ZH).split())
     for text in (english, chinese):
         assert f"schema **{V031_SCHEMA}**" in text
+    # Schema 32 crosses 33 on its way to any later release.
     deletes = _migration_deletes_its_backup_on_success()
     backup_en = "A successful migration deletes `openai4s.db.v32.bak`."
     backup_zh = "迁移成功后会删除 `openai4s.db.v32.bak`。"
@@ -631,10 +674,11 @@ def test_the_newest_upgrade_section_names_the_schema_this_tree_opens():
 
 def test_the_101_section_matches_the_migrations_it_describes():
     """Each claim is read from the code that makes it true: the step names in
-    the table are the ones the Store registers for 37 through 43, the migration
-    still deletes its copy on success, and an older release refuses the
-    upgraded database with `future_schema`. Changing one of them fails here
-    until both halves are corrected."""
+    the table are the ones the Store registers for 37 through 43, and an older
+    release refuses the upgraded database with `future_schema`. Changing one of
+    them fails here until both halves are corrected. That 1.0.1's migration
+    deleted its copy on success is a released fact, like `V031_SCHEMA`; what
+    an upgrade does with it now is the newest section's to say."""
     from openai4s.storage.migrations import FutureSchemaError
 
     registered = {
@@ -647,15 +691,14 @@ def test_the_101_section_matches_the_migrations_it_describes():
     }
     english = " ".join(_section(UPGRADING, TO_101_EN).split())
     chinese = " ".join(_section(UPGRADING_ZH, TO_101_ZH).split())
-    deletes = _migration_deletes_its_backup_on_success()
     for text in (english, chinese):
         for number in range(37, 44):
             assert f"| {number} | `{registered[number]}`" in text, number
         assert "`openai4s.db.v36.bak`" in text
         assert f"`{FutureSchemaError.code}`" in text
         assert 'python -m pip install "openai4s[science]==1.0.0"' in text
-    assert deletes == ("A successful migration deletes that copy" in english)
-    assert deletes == ("迁移成功后会删除这份副本" in chinese)
+    assert "A successful migration deletes that copy" in english
+    assert "迁移成功后会删除这份副本" in chinese
     assert "exit with status 2" in english
     assert "退出码是 2" in chinese
 
@@ -669,11 +712,11 @@ TO_102_ZH = "## 升级到 1.0.2（schema 43 → 45）"
 
 def test_the_102_section_matches_the_migrations_it_describes():
     """Each claim is read from the code that makes it true: the step names in
-    the table are the ones the Store registers for 44 and 45, the migration
-    still deletes its copy on success, 1.0.1 refuses the upgraded database
-    with `future_schema`, and a standing install rule is refused with the code
-    the permission store raises. The install pins name the release the section
-    is for and the one it rolls back to."""
+    the table are the ones the Store registers for 44 and 45, 1.0.1 refuses
+    the upgraded database with `future_schema`, and a standing install rule is
+    refused with the code the permission store raises. The install pins name
+    the release the section is for and the one it rolls back to. That 1.0.2's
+    migration deleted its copy on success is a released fact."""
     from openai4s.storage.migrations import FutureSchemaError
     from openai4s.storage.permissions import InstallRuleRefused
 
@@ -687,7 +730,6 @@ def test_the_102_section_matches_the_migrations_it_describes():
     }
     english = " ".join(_section(UPGRADING, TO_102_EN).split())
     chinese = " ".join(_section(UPGRADING_ZH, TO_102_ZH).split())
-    deletes = _migration_deletes_its_backup_on_success()
     for text in (english, chinese):
         for number in (44, 45):
             assert f"| {number} | `{registered[number]}`" in text, number
@@ -697,24 +739,29 @@ def test_the_102_section_matches_the_migrations_it_describes():
         assert "cp -a ~/.openai4s ~/.openai4s-before-1.0.2" in text
         assert 'python -m pip install --upgrade "openai4s[science]==1.0.2"' in text
         assert 'python -m pip install "openai4s[science]==1.0.1"' in text
-    assert deletes == ("deletes that copy once it succeeds" in english)
-    assert deletes == ("迁移成功后会删除这份副本" in chinese)
+    assert "deletes that copy once it succeeds" in english
+    assert "迁移成功后会删除这份副本" in chinese
     assert "Downgrade is unsupported" in english
     assert "不支持降级" in chinese
 
 
-# -- upgrading to the release after 1.0.2 (schema 45 → 46) ---------------------
+# -- upgrading to the release after 1.0.2 (schema 45 → 52) ---------------------
 
 #: Written as "the release after 1.0.2" until that release is numbered.
-TO_NEXT_EN = "## Upgrading to the release after 1.0.2 (schema 45 → 46)"
-TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 46）"
+TO_NEXT_EN = "## Upgrading to the release after 1.0.2 (schema 45 → 52)"
+TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 52）"
 
 
-def test_the_46_section_matches_the_migration_it_describes():
-    """Each claim is read from the code that makes it true: the step name in
-    the table is the one the Store registers for 46, the migration still
-    deletes its copy on success, and 1.0.2 refuses the upgraded database with
-    `future_schema`. The receipt route the section names is a declared route."""
+def test_the_next_section_matches_the_migrations_it_describes():
+    """Each claim is read from the code that makes it true: the step names in
+    the table are the ones the Store registers, a successful upgrade keeps its
+    copy as `openai4s.db.pre-upgrade.bak` (and one across schema 33 keeps
+    none), and 1.0.2 refuses the upgraded database with `future_schema`. The
+    receipt route the section names is a declared route.
+
+    Until that release is numbered this section owns every migration after
+    45, so the rows run to the newest one the Store registers; freeze the
+    range when the section is renamed for its release."""
     from openai4s.server import kernel_routes
     from openai4s.storage.migrations import FutureSchemaError
 
@@ -728,20 +775,526 @@ def test_the_46_section_matches_the_migration_it_describes():
     }
     english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
     chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
-    deletes = _migration_deletes_its_backup_on_success()
+    keeps = _migration_keeps_its_backup_on_success()
+    deletes_across_33 = _migration_deletes_its_backup_on_success()
     routes = {spec.pattern for spec in kernel_routes.ROUTES}
     assert r"/frames/([^/]+)/kernel/admissions/([^/]+)" in routes
+    current = max(registered)
     for text in (english, chinese):
-        assert f"| 46 | `{registered[46]}`" in text
+        for number in range(46, current + 1):
+            assert f"| {number} | `{registered[number]}`" in text, number
         assert "`openai4s.db.v45.bak`" in text
+        assert keeps == ("`openai4s.db.pre-upgrade.bak`" in text)
         assert f"`{FutureSchemaError.code}`" in text
         assert "cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2" in text
         assert 'python -m pip install "openai4s[science]==1.0.2"' in text
         assert "`GET /frames/{fid}/kernel/admissions/{client_request_id}`" in text
-    assert deletes == ("deletes that copy once it succeeds" in english)
-    assert deletes == ("迁移成功后会删除这份副本" in chinese)
+    assert keeps == ("from this release on it is kept" in english)
+    assert keeps == ("从这个版本起会保留它" in chinese)
+    assert keeps == ("deletes that copy once it succeeds" not in english)
+    assert keeps == ("迁移成功后会删除这份副本" not in chinese)
+    assert deletes_across_33 == ("keeps no copy and deletes the kept one" in english)
+    assert deletes_across_33 == ("不保留副本，并会删除已保留的那份" in chinese)
     assert "Downgrade is unsupported" in english
     assert "不支持降级" in chinese
+    assert f"refuses a schema {current} database" in english
+    assert f"遇到 schema {current} 的数据库" in chinese
+
+
+def _frozen_properties(route: str, *path: str) -> dict:
+    """The properties of one object in a route's frozen answer
+    (`docs/response-schemas.json`). A step of ``path`` is a property name, or
+    ``[]`` for an array's items."""
+    import json
+
+    shapes = json.loads(
+        (ROOT / "docs" / "response-schemas.json").read_text(encoding="utf-8")
+    )
+    schema = shapes["routes"][route]["schema"]
+    for step in path:
+        schema = schema["items"] if step == "[]" else schema["properties"][step]
+    return schema["properties"]
+
+
+def test_the_next_section_tells_an_api_client_what_the_code_answers():
+    """The list under "What an API client sees change" is what someone writing
+    a client reads, so each name in it is checked against what answers: a
+    route against the routable contract, a field against the frozen answer of
+    the route it is said to be on, an error code and an event against the
+    module that produces it, and a closed vocabulary against its constant.
+    Renaming any of them fails here until both halves say the new name."""
+    import json
+
+    from openai4s.server import attention, background_record, continuation
+    from openai4s.storage import memories
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+
+    def named(*names: str) -> None:
+        for name in names:
+            for text in (english, chinese):
+                assert f"`{name}`" in text, name
+
+    contract = json.loads(
+        (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
+    )["routes"]
+    for spelled, pattern in {
+        "GET /memory/pending": r"/memory/pending",
+        "POST /memory/{id}/confirm": r"/memory/([^/]+)/confirm",
+        "POST /memory/{id}/dismiss": r"/memory/([^/]+)/dismiss",
+        "POST /memory/{id}/restore": r"/memory/([^/]+)/restore",
+        "POST /memory/{id}/move": r"/memory/([^/]+)/move",
+        "POST /frames/{fid}/seen": r"/frames/([^/]+)/seen",
+        "POST /frames/{fid}/continuation": r"/frames/([^/]+)/continuation",
+        "GET /frames/{fid}/subagent": r"/frames/([^/]+)/subagent",
+        "GET /artifacts/versions/{version_id}/page-preview": (
+            r"/artifacts/versions/([^/]+)/page-preview"
+        ),
+        "GET /artifacts/{id}/word-preview": r"/artifacts/([^/]+)/word-preview",
+        "GET /artifacts/{id}/word-preview/document": (
+            r"/artifacts/([^/]+)/word-preview/document"
+        ),
+    }.items():
+        assert pattern in contract, pattern
+        named(spelled)
+
+    settings = ("memory_enabled", "memory_global", "specialists")
+    for route, path, fields in (
+        ("GET /memory [ok]", ("memories", "[]"), ("status",)),
+        ("GET /memory/search [ok]", ("memories", "[]"), ("status",)),
+        ("GET /frames/([^/]+)/review-settings [ok]", (), settings),
+        ("PATCH /frames/([^/]+)/review-settings [ok]", (), settings),
+        ("GET /frames [ok]", ("frames", "[]"), ("awaiting_answer", "current_step")),
+        ("GET /frames/([^/]+)/status [ok]", (), ("awaiting_answer",)),
+        ("GET /attention [ok]", ("items", "[]"), ("source_kind", "action_hint")),
+        ("POST /frames/([^/]+)/seen [ok]", (), ("frame_id", "seen_at")),
+        (
+            "GET /frames/([^/]+)/artifacts [ok]",
+            ("[]",),
+            ("exists", "version_number", "version_count", "kind", "page_preview"),
+        ),
+        (
+            "GET /projects/([^/]+)/artifact-index [ok]",
+            ("artifacts", "[]"),
+            ("kind", "page_preview"),
+        ),
+        (
+            "GET /frames/([^/]+)/execution-log [ok]",
+            ("entries", "[]"),
+            ("egress_blocked",),
+        ),
+        ("GET /usage [ok]", (), ("purposes",)),
+        (
+            "GET /environments/status [ok]",
+            ("environments", "[]"),
+            ("environment", "source"),
+        ),
+    ):
+        answered = _frozen_properties(route, *path)
+        for field in fields:
+            assert field in answered, (route, field)
+        if route != "POST /frames/([^/]+)/seen [ok]":
+            named(*fields)
+    assert "`{frame_id, seen_at}`" in english and "`{frame_id, seen_at}`" in chinese
+    assert set(
+        _frozen_properties("GET /frames [ok]", "frames", "[]", "current_step")
+    ) == {"kind", "title"}
+    assert "dock" in _frozen_properties("GET /attention [ok]", "items", "[]", "target")
+    named("target.dock", "{kind, title}")
+
+    # The two message-row fields no route test produces a row for: the keys
+    # the messages route spreads into a row.
+    gateway = _string_literals(ROOT / "openai4s" / "server" / "gateway.py")
+    assert continuation.NOTE_KEY == "continuation" and "continuation" in gateway
+    assert "background_exec" in gateway
+    named("continuation", "background_exec")
+
+    server = ROOT / "openai4s" / "server"
+    for code, module in {
+        "memory_not_pending": ROOT / "openai4s" / "storage" / "memories.py",
+        "memory_not_forgotten": ROOT / "openai4s" / "storage" / "memories.py",
+        "memory_no_change": ROOT / "openai4s" / "storage" / "memories.py",
+        "continuation_busy": server / "continuation.py",
+        "continuation_failed": server / "continuation.py",
+        "not_a_subagent_frame": server / "gateway.py",
+        "page_preview_unavailable": server / "gateway.py",
+        "memory_proposed": server / "memory_capture.py",
+        "background_exec_finished": server / "background_record.py",
+    }.items():
+        assert code in _string_literals(module), code
+        named(code)
+
+    assert {"confirmed", "pending", "held"} <= set(memories.MEMORY_STATUSES)
+    named("confirmed", "pending", "held")
+    assert background_record.STATES == ("completed", "failed", "stopped")
+    named(*background_record.STATES)
+    assert {"question", "failed", "finished"} <= attention.SOURCE_KINDS
+    assert attention._HINT["question"] == "answer"
+    assert attention._HINT["failed"] == attention._HINT["finished"] == "open"
+    assert attention._DOCK["failed"] == attention._DOCK["finished"] == "conversation"
+    assert "conversation" in attention.DOCKS
+    named("question", "finished", "answer", "open", "conversation")
+
+
+def test_the_next_section_says_what_a_session_package_leaves_out():
+    """Item 2: what the export leaves out by default and how to keep it, named
+    as the code names it -- the route in the routable contract, the error
+    code as the gateway spells it, the marker as the projection writes it."""
+    import json
+
+    from openai4s.server.share_projection import WITHHELD_MEMORY
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    contract = json.loads(
+        (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
+    )["routes"]
+    assert r"/frames/([^/]+)/session/export" in contract
+    gateway = _string_literals(ROOT / "openai4s" / "server" / "gateway.py")
+    assert {"invalid_memories", "memories must be project or all"} <= gateway
+    for text in (english, chinese):
+        for name in (
+            "GET /frames/{fid}/session/export",
+            "?memories=all",
+            "invalid_memories",
+            WITHHELD_MEMORY,
+            "memory.json",
+        ):
+            assert f"`{name}`" in text, name
+
+
+def test_the_next_section_says_which_cited_dois_are_sent_back():
+    """Item 15: the field a DOI check's step now carries, as the dispatcher
+    and the wrap-up step spell it, and which cited DOIs are sent back."""
+    from openai4s.server import cited_dois
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    assert cited_dois.NOT_REGISTERED_KEY == "not_registered"
+    assert "not_registered" in _string_literals(ROOT / "openai4s" / "host_dispatch.py")
+    for text in (english, chinese):
+        assert "`not_registered`" in text
+    assert "every check of it found is not registered" in english
+    assert "每次核查都发现未登记" in chinese
+
+
+def test_the_next_section_names_the_later_changes_as_the_code_does():
+    """The rest of that list -- network grants, artifact ranges, a sub-agent's
+    execution log, how a step or a turn ended, memory, the tools -- and the
+    list of changes no route shows. As above: a route is read from the
+    routable contract, a field from the frozen answer of the route it is said
+    to be on, and every other name from the module that produces it."""
+    import json
+
+    from openai4s import egress
+    from openai4s.llm import tooling
+    from openai4s.server import attention, session_recovery
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+
+    def named(*names: str) -> None:
+        for name in names:
+            for text in (english, chinese):
+                assert f"`{name}`" in text, name
+
+    contract = json.loads(
+        (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
+    )["routes"]
+    for spelled, pattern in {
+        "GET /network/settings": r"/network/settings",
+        "DELETE /network/grants/{host}": r"/network/grants/([^/]+)",
+        "GET /preferences/builtin-allowlist": r"/preferences/builtin-allowlist",
+        "GET /artifacts/{id}": r"/artifacts/([^/]+)",
+        "GET /artifacts/versions/{version_id}": r"/artifacts/versions/([^/]+)",
+        "GET /frames/{fid}/artifacts": r"/frames/([^/]+)/artifacts",
+        "GET /projects/{pid}/artifact-index": r"/projects/([^/]+)/artifact-index",
+        "GET /frames/{fid}/execution-log": r"/frames/([^/]+)/execution-log",
+        "GET /frames/{fid}/plan": r"/frames/([^/]+)/plan",
+        "GET /memory/auto": r"/memory/auto",
+        "GET /memory/search": r"/memory/search",
+        # Round 3: a session's own grant, a pinned row, a hand-written rule.
+        "DELETE /frames/{fid}/network-grants/{host}": (
+            r"/frames/([^/]+)/network-grants/([^/]+)"
+        ),
+        "GET /session-pins": r"/session-pins",
+        "GET /attention": r"/attention",
+        "POST /permissions": r"/permissions",
+    }.items():
+        assert pattern in contract, pattern
+        named(spelled)
+    # The routes that answer a sub-agent's frame id with 404 (R3-RUN-4), each
+    # as the notes abbreviate it and as the contract routes it.
+    for spelled, pattern in {
+        "/frames/{fid}/message": r"/frames/([^/]+)/message",
+        "/checkpoints": r"/frames/([^/]+)/(?:checkpoints|branches/checkpoints)",
+        "/branches/checkpoints": (
+            r"/frames/([^/]+)/(?:checkpoints|branches/checkpoints)"
+        ),
+        "/branches/{branch}/activate": r"/frames/([^/]+)/branches/([^/]+)/activate",
+        "/plan/revise": r"/frames/([^/]+)/plan/(approve|resume|revise|discard)",
+        "/kernel/install": r"/frames/([^/]+)/kernel/install",
+        "/compute/tasks/{job}/refresh": (
+            r"/frames/([^/]+)/compute/tasks/([^/]+)/refresh"
+        ),
+        "/recovery/actions/{action}": (
+            r"/frames/([^/]+)/recovery/actions/(restore|retry|restart_fresh)"
+        ),
+    }.items():
+        assert pattern in contract, pattern
+        named(spelled)
+    named("DELETE /frames/{fid}")
+
+    for route, path, fields in (
+        (
+            "GET /network/settings [ok]",
+            ("grants", "[]"),
+            (
+                "host",
+                "scope",
+                "source",
+                "effect",
+                "revoke",
+                "root_frame_id",
+                "tool",
+                "closed_by_deny",
+            ),
+        ),
+        ("GET /frames/([^/]+)/artifacts [ok]", ("[]",), ("version_created_at",)),
+        ("GET /projects/([^/]+)/artifact-index [ok]", (), ("total",)),
+        (
+            "GET /frames/([^/]+)/execution-log [ok]",
+            ("entries", "[]"),
+            ("output_artifacts", "files_written", "files_read"),
+        ),
+        ("GET /memory/auto [ok]", (), ("refused_today",)),
+    ):
+        answered = _frozen_properties(route, *path)
+        for field in fields:
+            assert field in answered, (route, field)
+        named(*fields)
+    # A session row's reason is named with its one value, further down.
+    for route, path in (
+        ("GET /frames [ok]", ("frames", "[]")),
+        ("GET /frames/([^/]+)(?:/.*)? [ok]", ()),
+        ("GET /session-pins [ok]", ("pinned", "[]")),
+    ):
+        assert "status_reason" in _frozen_properties(route, *path), route
+
+    package = ROOT / "openai4s"
+    server = package / "server"
+    for name, module in {
+        # What a grant row says, and the two closed vocabularies in it.
+        "session": server / "network_routes.py",
+        "process": server / "network_routes.py",
+        "saved_rule": server / "network_routes.py",
+        "once": server / "network_routes.py",
+        "grant": server / "network_routes.py",
+        "auto_approve": server / "network_routes.py",
+        "tool": server / "network_routes.py",
+        "closed_by_deny": server / "network_routes.py",
+        "grant_not_found": server / "network_routes.py",
+        "granted": server / "gateway.py",
+        # A route for a whole session, asked with a sub-agent's frame id.
+        "not_a_session_root": server / "errors.py",
+        # Partial reads of an artifact's bytes.
+        "range_not_satisfiable": server / "gateway.py",
+        "Content-Range": server / "gateway.py",
+        "ETag": server / "gateway.py",
+        "If-None-Match": server / "gateway.py",
+        "HEAD": server / "gateway.py",
+        "vector_twin_omitted": server / "gateway.py",
+        # How a sub-agent, a step and a turn ended.
+        "background_stopped": package / "agent" / "delegation.py",
+        "agent_decides": package / "host" / "questions.py",
+        "asked_by_app": server / "attention.py",
+        "question_request": package / "questions.py",
+        "more_results": package / "host_dispatch.py",
+        "unmarked_steps": server / "plans.py",
+        "plan_ready": server / "plans.py",
+        # Memory.
+        "replaces": package / "storage" / "memories.py",
+        "replaced": package / "storage" / "memories.py",
+        "memory_proposed": server / "memory_capture.py",
+        # Tools.
+        "verify_dois": package / "tools" / "literature.py",
+        "references": package / "tools" / "literature.py",
+        "dois": package / "tools" / "literature.py",
+        "verified_by": package / "host" / "literature.py",
+        "registry": package / "host" / "literature.py",
+        "datacite_error": package / "host" / "literature.py",
+        "load_skill": package / "tools" / "skills.py",
+        "helpers": package / "host" / "skills.py",
+        "year_from": package / "tools" / "science.py",
+        "year_to": package / "tools" / "science.py",
+        # What no route shows.
+        "request_network_access": package / "egress.py",
+        "api.datacite.org": package / "tools" / "literature.py",
+        "datacite.org": package / "egress.py",
+        "REQUESTS_CA_BUNDLE": package / "tls_trust.py",
+        "CURL_CA_BUNDLE": package / "tls_trust.py",
+        "SSL_CERT_FILE": package / "tls_trust.py",
+        "SSL_CERT_DIR": package / "tls_trust.py",
+        "main_table": server / "completions.py",
+    }.items():
+        assert name in _string_literals(module), (name, module.name)
+        named(name)
+
+    # The two reasons a step is stored with, as their own modules spell them.
+    assert session_recovery.RESTART_REASON == "daemon_restart"
+    assert "turn_stopped" in _string_literals(package / "host" / "questions.py")
+    for text in (english, chinese):
+        assert '`reason: "daemon_restart"`' in text
+        assert '`reason: "turn_stopped"`' in text
+        assert '`status_reason: "daemon_restart"`' in text
+    # A rule is a grant only when its pattern names a host (R2-13, R2-16).
+    assert egress.rule_names_host("example.org")
+    assert not egress.rule_names_host("*.example.org")
+    assert egress.DEFAULT_EGRESS_MODE == "ask"
+    named("ask")
+    # A rule typed by hand is kept as a client dials it, and an IPv6 address
+    # is one host (R3-NET-5, R3-NET-6).
+    assert egress.rule_pattern("Example.ORG:443") == "example.org"
+    assert egress.rule_pattern("https://Example.org/path") == "example.org"
+    assert egress.domain_of("[2001:db8::1]:443") == "2001:db8::1"
+    # An interrupted turn's card, as the attention module spells it (R3-RUN-3).
+    assert "interrupted" in _string_literals(server / "attention.py")
+    assert {"high", "medium"} <= attention.SEVERITIES
+    for text in (english, chinese):
+        assert '`state: "interrupted"`' in text
+        assert '`severity: "medium"`' in text
+    named("failed", "high")
+    # How deep a model's JSON may nest, as the notes give the number (R3-RUN-6).
+    assert tooling.MAX_JSON_NESTING == 100
+    assert "more than 100 levels deep" in english and "超过 100 层" in chinese
+
+
+def test_the_next_section_names_the_skill_and_depth_changes_as_the_code_does():
+    """The last entries of both lists: the network list's inert rules, a
+    Skill whose files cannot be read, and what happens to a value nested too
+    deep. As above, each name is read from the code that makes it true, and
+    each number from the constant that holds it."""
+    import json
+
+    from openai4s import egress, mcp_client
+    from openai4s.sdk.delegation import table
+    from openai4s.server.skills import SKILL_FAILURE_STATUS
+    from openai4s.skills_loader import loader
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+
+    def named(*names: str) -> None:
+        for name in names:
+            for text in (english, chinese):
+                assert f"`{name}`" in text, name
+
+    contract = json.loads(
+        (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
+    )["routes"]
+    assert r"/skills/([^/]+)" in contract
+    named("GET /skills/{name}", "PUT|PATCH /skills/{name}", "DELETE /skills/{name}")
+    assert SKILL_FAILURE_STATUS["skill_document_unreadable"] == 409
+    for text in (english, chinese):
+        assert "409 `skill_document_unreadable`" in text
+    # The two that rewrite what they read when they name a Skill that is
+    # there, and the import that reads nothing (R5-REV-6).
+    assert "/skills" in contract and "/skills/import" in contract
+    assert "skill_write_failed" in SKILL_FAILURE_STATUS
+    named("POST /skills", "POST /skills/import", "skill_write_failed")
+    named("{name, description, body}", "content")
+
+    # A rule the list leaves out, the one it lists as `*`, and the host a
+    # rule typed with an ideographic full stop is kept under.
+    assert egress.rule_matches_nothing("   ")
+    assert egress.rule_matches_nothing("10.0.0.0/8")
+    assert not egress.rule_matches_nothing("")
+    named("10.0.0.0/8", "*", "grants", "closed_by_deny")
+    for stop in "。．｡":
+        assert egress.rule_pattern(f"blocked.example{stop}") == "blocked.example"
+        named(stop)
+    # The other forms an input method types, and the globs the list leaves
+    # out, each as the notes spell it (R5-REV-1, R5-REV-2, R5-REV-7).
+    assert egress.rule_pattern("*.example.org。") == "*.example.org"
+    assert egress.rule_pattern("[::1]。") == "::1"
+    assert egress.rule_pattern("blocked.example。。") == "blocked.example"
+    assert egress.rule_pattern("。blocked.example") == "blocked.example"
+    assert egress.rule_pattern("＊.example.org") == "*.example.org"
+    assert egress.rule_pattern("api-？.example.org") == "api-?.example.org"
+    assert egress.rule_pattern("https://blocked.example/x?y=1") == "blocked.example"
+    assert egress.rule_pattern("*.") == "*." and egress.rule_pattern("＊") == "*"
+    named("*.example.org。", "＊", "？")
+    for glob in ("data/*.csv", "*.Example.ORG"):
+        assert egress.rule_matches_nothing(glob)
+        named(glob)
+    assert not egress.rule_matches_nothing("*.example.org")
+
+    # A Skill's files: the reader every surface shares, and the size limit.
+    assert loader.document_text(ROOT / "docs")[1].startswith("cannot read SKILL.md")
+    assert loader._SIDECAR_MAX_BYTES == 2_000_000
+    assert "2,000,000 bytes" in english and "2,000,000 字节" in chinese
+    named("SKILL.md", "kernel.py", "load_skill")
+
+    # How deep a connector's reply may nest: the model's own limit.
+    assert mcp_client.MAX_JSON_NESTING == 100
+    assert "nests more than 100 levels deep" in english
+    assert "嵌套超过 100 层" in chinese
+
+    # The lines a printed delegation result gains, and the audit row's words.
+    printed = table([{"title": "A", "task_status": "completed", "output": {"k": 1}}])
+    assert "output keys: 'k'" in printed
+    named("output keys", "host.delegate", "output")
+    # Two outputs alike up to the cut: a line each, the second saying so (R5-REV-9).
+    wide = [{f"k{index:02d}": 1 for index in range(12)} for _ in range(2)]
+    wide[0]["first"], wide[1]["second"] = 1, 1
+    printed = table(
+        [
+            {"title": name, "task_status": "completed", "output": output}
+            for name, output in zip("AB", wide)
+        ]
+    )
+    assert printed.count("output keys") == 2
+    assert "differs from a line above in what was cut" in printed
+    assert "differ in what was cut" in english and "差别在被截掉的部分" in chinese
+    package = ROOT / "openai4s"
+    assert "<unserializable>" in _string_literals(package / "storage" / "metadata.py")
+    assert "host_call_log" in (package / "store.py").read_text("utf-8")
+    named("<unserializable>", "host_call_log", "host.*")
+
+
+def test_the_next_section_says_what_the_fetch_checks_refuse_as_the_code_does():
+    """The fetch-path changes the section names, read from the code that
+    makes them true (the 1.0.x hotfix asks the same of its own section): how
+    many redirects `share import` follows, the ranges the address check
+    refuses, the longest host that is requested, the error a body cut short
+    raises, and the characters a URL is rewritten for besides a space."""
+    from openai4s import egress, webtools
+    from openai4s.security import egress_proxy
+    from openai4s.share import fetch as share_fetch
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    for text in (english, chinese):
+        assert "OPENAI4S_ALLOW_PRIVATE_FETCH=1" in text
+        assert "OPENAI4S_SHARE_ALLOW_INSECURE=1" in text
+        assert "100.64.0.0/10" in text
+        assert "100.100.100.200" in text
+        assert "fec0::/10" in text
+        assert "ResponseCutShort" in text
+    for address in ("100.64.0.1", "100.100.100.200", "100.127.255.254", "fec0::1"):
+        assert not egress_proxy.address_is_public(address), address
+    assert issubclass(webtools.ResponseCutShort, RuntimeError)
+    # The longest host that is asked about, and the characters a request is
+    # rewritten for, as the section spells them.
+    assert f"{egress.LONGEST_HOST_NAME} characters" in english
+    assert f"{egress.LONGEST_HOST_NAME} 个字符" in chinese
+    rewritten_for = "".join(sorted(webtools._NEVER_IN_A_URL - {" "}))
+    assert f"``{rewritten_for}``" in english
+    assert f"``{rewritten_for}``" in chinese
+    cap_en, cap_zh = {3: ("three", "三")}[share_fetch._MAX_REDIRECTS]
+    assert f"follows {cap_en} at most" in english
+    assert f"最多跟{cap_zh}次" in chinese
 
 
 # -- what each platform can actually download ----------------------------------

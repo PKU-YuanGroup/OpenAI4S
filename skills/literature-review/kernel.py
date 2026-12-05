@@ -3,7 +3,7 @@ Literature-review helpers; importable once the skill is loaded, not imported
 for you: lr = importlib.import_module("literature-review.kernel"), then lr.*:
 
  verify_dois, crossref_lookup, search_openalex, expand_citations,
- extract_dois, style_pass, screen_passages, check_claims
+ extract_dois, parse_references, style_pass, screen_passages, check_claims
 
 Module top level is definition-only (functions, imports, literal constants) so
 the sidecar AST gate accepts it; everything that touches the network or the
@@ -122,6 +122,128 @@ def quote_doi_path(doi: str) -> str:
     )
 
 
+#: G-95: publisher text-and-data-mining APIs, by DOI prefix. The user saves a
+#: key on Settings -> Credentials; OpenAI4S adds it to the request itself, so
+#: this code never sees it.
+_PUBLISHER_TDM = (
+    (
+        "elsevier",
+        ("10.1016/",),
+        "https://api.elsevier.com/content/article/doi/{doi}?httpAccept=text/plain",
+    ),
+    (
+        "wiley",
+        ("10.1002/", "10.1111/"),
+        "https://api.wiley.com/onlinelibrary/tdm/v1/articles/{doi}",
+    ),
+)
+#: What each API answers with. Elsevier honours ``httpAccept=text/plain``;
+#: Wiley's TDM API sends the article PDF, which is not text and is saved to
+#: the workspace instead of being decoded into a string of replacement marks.
+_PUBLISHER_ANSWERS_PDF = frozenset({"wiley"})
+
+
+def publisher_fulltext_url(doi: str) -> tuple[str, str] | None:
+    """(publisher, TDM API URL) for a DOI an Elsevier or Wiley key can read, else None."""
+    clean = doi.strip().removeprefix("https://doi.org/").lower()
+    for publisher, prefixes, template in _PUBLISHER_TDM:
+        if clean.startswith(prefixes):
+            return publisher, template.format(doi=quote_doi_path(clean))
+    return None
+
+
+def fetch_publisher_fulltext(doi: str, timeout: float = 30) -> dict:
+    """Full text through the publisher's TDM API, when the user saved its key.
+
+    Elsevier answers in text: ``{"ok": True, "publisher", "text"}``. Wiley
+    answers with the article PDF, saved in the workspace: ``{"ok": True,
+    "publisher", "path", "format": "pdf", "bytes"}`` (read it with the PDF
+    helpers). Otherwise ``{"ok": False, "publisher", "reason"}``. A refusal
+    (no key saved, or the key does not cover the article) is reported as
+    such; never a guessed text, and never a PDF decoded as if it were text."""
+    target = publisher_fulltext_url(doi)
+    if target is None:
+        return {
+            "ok": False,
+            "publisher": None,
+            "reason": "no publisher API for this DOI",
+        }
+    publisher, url = target
+    if publisher in _PUBLISHER_ANSWERS_PDF:
+        clean = doi.strip().removeprefix("https://doi.org/").lower()
+        name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in clean)
+        try:
+            saved = lr_sdk().web_download(
+                url, f"fulltext/{publisher}-{name}.pdf", timeout=max(timeout, 60)
+            )
+        except Exception as exc:  # the Host's soft errors arrive as RuntimeError
+            return {
+                "ok": False,
+                "publisher": publisher,
+                "reason": f"{type(exc).__name__}: {exc}",
+            }
+        if saved.get("error") or not saved.get("path"):
+            return {
+                "ok": False,
+                "publisher": publisher,
+                "reason": str(saved.get("error") or "the publisher returned no file"),
+            }
+        return {
+            "ok": True,
+            "publisher": publisher,
+            "path": str(saved["path"]),
+            "format": "pdf",
+            "bytes": saved.get("bytes") or saved.get("size_bytes"),
+        }
+    try:
+        response = lr_sdk().web_fetch(
+            url, format="text", timeout=timeout, max_chars=LITREV_MAX_CHARS
+        )
+    except Exception as exc:  # the Host's soft errors arrive as RuntimeError
+        return {
+            "ok": False,
+            "publisher": publisher,
+            "reason": f"{type(exc).__name__}: {exc}",
+        }
+    if response.get("error"):
+        return {"ok": False, "publisher": publisher, "reason": str(response["error"])}
+    text = str(response.get("content") or "")
+    if (
+        "pdf" in str(response.get("content_type") or "").lower()
+        or text.lstrip()[:5] == "%PDF-"
+    ):
+        return {
+            "ok": False,
+            "publisher": publisher,
+            "reason": "the publisher answered with a PDF, not text",
+        }
+    if not text.strip():
+        return {
+            "ok": False,
+            "publisher": publisher,
+            "reason": "the publisher returned no text",
+        }
+    if response.get("truncated"):
+        # The fetch cut the text: say so in the answer and in the text itself,
+        # so a term past the cut is not read as absent from the paper.
+        total = max(int(response.get("total_chars") or 0), len(text))
+        returned = len(text)
+        text += (
+            f"\n\n[Text cut here: {returned:,} of {total:,} characters returned. "
+            "The rest of this document is not in this text, so do not conclude "
+            "that it lacks something.]"
+        )
+        return {
+            "ok": True,
+            "publisher": publisher,
+            "text": text,
+            "truncated": True,
+            "total_chars": total,
+            "returned_chars": returned,
+        }
+    return {"ok": True, "publisher": publisher, "text": text}
+
+
 def crossref_year(m: dict) -> int | None:
     """Safely extract the publication year from a CrossRef `message` record."""
     dp = (m.get("published") or {}).get("date-parts") or [[None]]
@@ -164,19 +286,111 @@ def litrev_head(url: str, timeout: float = 10) -> int | None:
     return None
 
 
-def verify_dois(dois: list[str]) -> dict[str, dict]:
-    """Resolve each DOI against CrossRef, with a doi.org HEAD fallback for
-    DataCite/mEDRA/arXiv DOIs. Returns {doi: {ok, title?, year?, journal?,
-    retracted?, registry?, error?}} where:
+def verify_dois(dois: list[str] | list[dict]) -> dict[str, dict]:
+    """Resolve each DOI against CrossRef, then DataCite (Zenodo, Dryad,
+    figshare, arXiv: title, year and publisher, no retraction status), with a
+    doi.org HEAD fallback for mEDRA and the rest. Returns {doi: {ok, title?,
+    year?, journal?,
+    retracted?, retraction?, updates?, registry?, error?}} where:
     ok=True — resolves (CrossRef hit, or doi.org 2xx/3xx);
     ok=False — does NOT resolve (doi.org 404; likely fabricated or typo);
     ok=None — could not be verified (network/transient/5xx); do not flag as
     fabricated.
     `retracted` is True/False only on a CrossRef hit; None when the registry
-    is non-CrossRef or the lookup was unverified."""
+    is non-CrossRef or the lookup was unverified. `retraction` names the
+    strongest update (retracted / withdrawn / reinstated, i.e. retracted then
+    reinstated / expression_of_concern / corrected / none / unknown) and
+    `updates` lists them with dates: the
+    "Retraction / correction" column of a literature table. A DOI that is
+    itself a notice (e.g. the retraction notice, not the retracted paper) has
+    `notice` (its kind) and `notice_for` ([{type, doi}] it updates). A
+    preprint Crossref links to its journal version has `published_doi`:
+    cite "preprint <doi>, published as <published_doi>", not one silently.
+    A registered DOI may be another paper's: give a reference as
+    {"doi", "title", "first_author", "year"} (any of the last three) and its
+    entry gets `citation` (matches / mismatch / not compared) and
+    `citation_mismatch` ([{field, cited, record}]); it is keyed by its DOI.
+    A DOI two references cite has `cited_times`, and keeps a mismatch.
+
+    H-68: this delegates to the built-in `host.verify_dois` (also the native
+    `verify_dois` tool), which checks up to twenty DOIs per Crossref request
+    and reads Crossref's `updated-by` retraction records; the per-DOI loop
+    below is kept only for a Host that predates it."""
+    sdk = lr_sdk()
+    if callable(getattr(sdk, "verify_dois", None)):
+        out_built: dict[str, dict] = {}
+        for start in range(0, len(dois), 100):
+            # A reference is sent with the keys the check compares only: a
+            # `parse_references` entry's `raw` text is not the Host's to log.
+            asked = [
+                (
+                    d.strip()
+                    if isinstance(d, str)
+                    else {
+                        k: d[k]
+                        for k in ("doi", "title", "first_author", "year")
+                        if k in d
+                    }
+                )
+                for d in dois[start : start + 100]
+            ]
+            batch = sdk.verify_dois(asked)
+            # One row per DOI asked, in order. Keyed by the caller's spelling,
+            # as the loop below is: a row's `doi` is the normalized form.
+            for item, row in zip(asked, batch.get("results") or []):
+                given = (
+                    str(item.get("doi") or "").strip()
+                    if isinstance(item, dict)
+                    else item
+                )
+                registered = row.get("registered")
+                status = row.get("retraction")
+                entry = {
+                    "ok": registered,
+                    "registry": {
+                        "crossref": "crossref",
+                        "datacite": "non-crossref",
+                        "other": "non-crossref",
+                    }.get(row.get("registry") or ""),
+                    "retracted": (
+                        status in ("retracted", "withdrawn")
+                        if row.get("registry") == "crossref"
+                        else None
+                    ),
+                    "retraction": status,
+                    "updates": row.get("updates") or [],
+                }
+                # `notice` / `notice_for`: this DOI is itself a retraction or
+                # correction notice FOR another DOI -- cite that work instead.
+                # `published_doi`: this preprint's journal version.
+                for key in (
+                    "title",
+                    "year",
+                    "journal",
+                    "error",
+                    "notice",
+                    "notice_for",
+                    "published_doi",
+                    "citation",
+                    "citation_mismatch",
+                ):
+                    if row.get(key) not in (None, "", []):
+                        entry[key] = row[key]
+                previous = out_built.get(given)
+                if previous is not None:
+                    # R1-LIT-19: two references cite this DOI. A later one
+                    # that matches must not hide one that does not.
+                    entry["cited_times"] = previous.get("cited_times", 1) + 1
+                    kept = previous.get("citation") == "mismatch"
+                    if kept and entry.get("citation") != "mismatch":
+                        previous["cited_times"] = entry["cited_times"]
+                        continue
+                out_built[given] = entry
+        return out_built
     out: dict[str, dict] = {}
     for d in dois:
-        d = d.strip()
+        # An older Host compares no reference: only its DOI is checked.
+        d = str(d.get("doi") or "").strip() if isinstance(d, dict) else d.strip()
         # No registration agency uses `.`/`..`/empty path segments in a DOI
         # suffix; reject up-front so a server/CDN that dot-segment-normalizes
         # can't make a fabricated identifier appear to resolve. Decode the WHOLE
@@ -369,6 +583,236 @@ def extract_dois(text: str) -> list[str]:
         if len(d) > 8:
             out.add(d)
     return sorted(out)
+
+
+# R1-LIT-18: a pasted reference list, read into references `verify_dois`
+# compares. Conservative: a field is read only from a shape it cannot be
+# confused with; anything else is left out, and the check then says "not
+# compared" for it instead of a false mismatch.
+_REF_MARKER = re.compile(r"^\s*(?:\[\d{1,3}\]|\(\d{1,3}\)|\d{1,3}[.)]|[-•*])\s+")
+_REF_BIBTEX = re.compile(r"^\s*@\w+\s*\{")
+_REF_FIELD = re.compile(
+    r"\b(title|author|year|doi)\s*=\s*(\{(?:[^{}]|\{[^{}]*\})*\}|\"[^\"]*\"|\d{4})",
+    re.I,
+)
+_REF_LINK = re.compile(r"(?:https?://\S+|\bdoi:\s*\S+|\b10\.\d{4,9}/\S+)", re.I)
+_REF_DOI_OPEN = re.compile(r"(?:10\.\d{4,9}/\S*|doi\.org/?)$", re.I)
+_REF_FAMILY = r"[^\W\d_a-z][^\W\d_]*(?:['’\-][^\W\d_]+)*"
+_REF_PARTICLE = r"(?:van|von|der|den|de|del|della|di|da|dos|du|la|le|ter|ten)"
+_REF_SURNAME = rf"(?:{_REF_PARTICLE} )*{_REF_FAMILY}(?: {_REF_FAMILY})?"
+_REF_INITIALS = r"[A-Z]\.(?:\s?-?\s?[A-Z]\.){0,3}"
+# "LeCun Y" (Vancouver), "LeCun, Y." (APA, Nature, Harvard), "Y. LeCun" (IEEE).
+_REF_VANCOUVER = rf"{_REF_SURNAME} [A-Z]{{1,3}}(?=[,.]|\s+et al)"
+_REF_COMMA = rf"{_REF_SURNAME}, {_REF_INITIALS}"
+_REF_GIVEN_FIRST = rf"{_REF_INITIALS} ?{_REF_SURNAME}(?=,| and | &| et al)"
+_REF_SEPARATOR = r"(?:,\s*(?:&\s*|and\s+)?|\s*&\s*|\s+and\s+)"
+_REF_GROUP = re.compile(
+    r"\b(?:Consortium|Collaboration|Collaborators|Group|Committee|Investigators|"
+    r"Network|Initiative|Project|Society|Association|Organi[sz]ation|Team)\b"
+)
+_REF_YEAR_PAREN = re.compile(r"\((1[89]\d\d|20\d\d)[a-z]?(?:,[^)]{0,30})?\)")
+_REF_YEAR_VANCOUVER = re.compile(
+    r"(?:^|[\s.;,])(1[89]\d\d|20\d\d)(?:\s+[A-Z][a-z]{2}(?:\s+\d{1,2})?)?\s*;"
+)
+_REF_YEAR_ANY = re.compile(r"(?<![\d\-–/.])(1[89]\d\d|20\d\d)(?![\d\-–])")
+_REF_QUOTED = re.compile(r"[“\"]([^“”\"]{3,400}?)[,.]?[”\"]|‘([^‘’]{3,400}?)[,.]?’")
+# A title ends at a sentence end before a capital, a digit, or a journal whose
+# name starts in lower case (bioRxiv, eLife, ...).
+_REF_TITLE_END = (
+    r"[.?!](?=\s+(?:[^\W_a-z]|(?:bioRxiv|medRxiv|arXiv|eLife|mBio|mSystems|"
+    r"mSphere|iScience|eNeuro|npj|eBioMedicine|eClinicalMedicine)\b)|\s*$)"
+)
+_REF_ABBREVIATIONS = frozenset(
+    {"vs", "sp", "spp", "al", "eg", "ie", "st", "dr", "no", "vol", "ca", "fig", "et"}
+)
+
+
+def _ref_join(lines: list[str]) -> str:
+    """One entry's lines as one string; a DOI broken at a line end is rejoined."""
+    text = ""
+    for line in (part.strip() for part in lines):
+        if not line:
+            continue
+        last = text.rsplit(None, 1)[-1] if text else ""
+        broken = _REF_DOI_OPEN.search(last) and (
+            last.endswith(("-", "/")) or re.match(r"[a-z0-9]", line)
+        )
+        text = f"{text}{line}" if broken or not text else f"{text} {line}"
+    return text
+
+
+def _ref_entries(text: str) -> list[list[str]]:
+    """The lines of each entry: by BibTeX record, list number, blank line, or line."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    starts: list[int] = []
+    for test in (_REF_BIBTEX.match, _REF_MARKER.match):
+        starts = [i for i, line in enumerate(lines) if test(line)]
+        if starts:
+            break
+    if starts:
+        bounds = starts + [len(lines)]
+        return [lines[a:b] for a, b in zip(bounds, bounds[1:])]
+    blocks: list[list[str]] = [[]]
+    for line in lines:
+        if line.strip():
+            blocks[-1].append(line)
+        elif blocks[-1]:
+            blocks.append([])
+    blocks = [block for block in blocks if block]
+    if len(blocks) > 1 or not blocks:
+        return blocks
+    # One entry per line; a line that cannot start an entry continues one.
+    entries: list[list[str]] = []
+    for line in blocks[0]:
+        stripped = line.strip()
+        previous = entries[-1][-1].rstrip() if entries else ""
+        continues = re.match(
+            r"[a-z0-9(]|(?i:doi\b|https?:)", stripped
+        ) or previous.endswith(("-", "/"))
+        if entries and continues:
+            entries[-1].append(line)
+        else:
+            entries.append([line])
+    return entries
+
+
+def _ref_dois(text: str) -> list[str]:
+    """The DOIs in an entry, in the order written, each once."""
+    seen: dict[str, str] = {}
+    for doi in sorted(extract_dois(text), key=lambda d: (text.find(d), d)):
+        seen.setdefault(doi.lower(), doi)
+    return list(seen.values())
+
+
+def _ref_title_end(text: str, start: int) -> int | None:
+    """Where a title starting at `start` ends: a sentence end, not "E." or "vs."."""
+    for match in re.finditer(_REF_TITLE_END, text[start:]):
+        end = start + match.start()
+        token = text[start:end].rsplit(None, 1)[-1] if text[start:end].strip() else ""
+        token = token.lstrip("(\"'“‘")
+        if match.group() == "." and (
+            len(token) == 1 or "." in token or token.lower() in _REF_ABBREVIATIONS
+        ):
+            continue
+        return end if end > start else None
+    return None
+
+
+def _ref_first_author(text: str) -> str | None:
+    """The first author as written, when the entry opens with a name."""
+    head = re.match(r"([^.,]{3,120}?)(?:\.\s|,)", text)
+    if head and _REF_GROUP.search(head.group(1)):
+        return head.group(1).strip()
+    for pattern in (_REF_COMMA, _REF_VANCOUVER, _REF_GIVEN_FIRST):
+        match = re.match(pattern, text)
+        if match:
+            return match.group(0).strip()
+    return None
+
+
+def _ref_title(text: str) -> str | None:
+    """The title, from quotes or from what follows a leading author list."""
+    quoted = _REF_QUOTED.search(text)
+    if quoted:
+        return (quoted.group(1) or quoted.group(2)).strip()
+    start = None
+    group = re.match(r"([^.,]{3,120}?)\.\s+", text)
+    if group and _REF_GROUP.search(group.group(1)):
+        start = group.end()
+    for name, closing in (
+        (_REF_COMMA, r"(?:,?\s+et al\.)?\s+"),
+        (_REF_VANCOUVER, r"(?:,\s*et al)?\.\s+"),
+    ):
+        if start is not None:
+            break
+        listed = re.match(
+            rf"(?:{name}{_REF_SEPARATOR})*{name}{closing}"
+            r"(?:\((?:1[89]\d\d|20\d\d)[a-z]?(?:,[^)]{0,30})?\)\.?\s+)?",
+            text,
+        )
+        if listed:
+            start = listed.end()
+    if start is None or not re.match(r"[^\W_]", text[start : start + 1]):
+        return None
+    end = _ref_title_end(text, start)
+    # Something must follow the title (the journal), or it may be the journal;
+    # and a journal is what a year follows ("Nature. 2015;521"), not a title.
+    if end is None or not text[end + 1 :].strip():
+        return None
+    if re.match(r"[.?!]\s*(?:1[89]\d\d|20\d\d)\b", text[end:]):
+        return None
+    title = text[start:end].strip()
+    return title if 0 < len(title) <= 400 and re.search(r"[^\W\d_]", title) else None
+
+
+def _ref_year(text: str) -> int | None:
+    """The publication year: "(2015)", "2015;" (Vancouver), or the one year named."""
+    for pattern in (_REF_YEAR_PAREN, _REF_YEAR_VANCOUVER):
+        match = pattern.search(text)
+        if match:
+            return int(match.group(1))
+    years = set(_REF_YEAR_ANY.findall(text))
+    return int(years.pop()) if len(years) == 1 else None
+
+
+def _ref_bibtex(text: str) -> dict:
+    fields: dict[str, str] = {}
+    for key, value in _REF_FIELD.findall(text):
+        value = re.sub(r"[{}]", "", value.strip('"'))
+        fields.setdefault(key.lower(), " ".join(value.split()))
+    out: dict = {}
+    if fields.get("title"):
+        out["title"] = fields["title"]
+    first = re.split(r"\s+and\s+", fields.get("author", ""), maxsplit=1)[0].strip()
+    if first:
+        out["first_author"] = first
+    if re.fullmatch(r"1[89]\d\d|20\d\d", fields.get("year", "")):
+        out["year"] = int(fields["year"])
+    return out
+
+
+def parse_references(text: str) -> list[dict]:
+    """Read a pasted reference list into references to check, one per entry.
+
+    Entries are split by BibTeX record (`@article{...}`), by list number
+    (`1.`, `[1]`, `(1)`, `1)`), by blank line, or else one per line (a line
+    that starts in lower case, with a digit or a link continues the entry
+    above; a DOI broken at a line end is rejoined). Each entry gives `doi`
+    (the first DOI written; `""` when it has none, so it is seen to be
+    unchecked), `other_dois` when it names more (a preprint and its journal
+    version), `raw` (the entry as written) and, only where they can be read
+    with confidence, `title`, `first_author` and `year`. Read are Vancouver /
+    NLM, APA, Nature, Harvard and IEEE entries and BibTeX fields; a group
+    author ("The ENCODE Project Consortium") is kept whole. A field left out
+    is "not compared" by the check, never a false mismatch.
+
+    Check them with `host.verify_dois(parse_references(text))` (one row per
+    entry, in order) or `verify_dois(...)` here (keyed by DOI).
+    """
+    references: list[dict] = []
+    for lines in _ref_entries(html_decode(text or "")):
+        raw = "\n".join(line.rstrip() for line in lines if line.strip())
+        if not raw:
+            continue
+        joined = _ref_join(lines)
+        dois = _ref_dois(joined)
+        if _REF_BIBTEX.match(joined):
+            fields = _ref_bibtex(joined)
+        else:
+            body = _REF_MARKER.sub("", joined, count=1)[:2000]
+            body = " ".join(_REF_LINK.sub(" ", body).split())
+            fields = {
+                "title": _ref_title(body),
+                "first_author": _ref_first_author(body),
+                "year": _ref_year(body),
+            }
+        entry: dict = {"doi": dois[0] if dois else ""}
+        if len(dois) > 1:
+            entry["other_dois"] = dois[1:]
+        entry.update({key: value for key, value in fields.items() if value})
+        entry["raw"] = raw
+        references.append(entry)
+    return references
 
 
 def style_pass(draft: str, model: str | None = None) -> dict:

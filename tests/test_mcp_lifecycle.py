@@ -184,6 +184,87 @@ def test_a_failed_handshake_carries_the_connector_stderr_out_with_the_error(tmp_
     assert _wait_gone(_pids(config)[0])
 
 
+# -- a slow start is not a hang: `initialize` may take the startup allowance ---
+_SLOW_START = "time.sleep(1.5)\n"
+
+
+def test_a_server_that_starts_slowly_gets_the_startup_allowance(tmp_path):
+    """A connector that starts a simulator first answers `initialize` late.
+
+    OpenMHS issue 57: `mhs.mcp` connects to its endpoint before it answers, and
+    a Genesis endpoint took about 115 s to answer its first request. The
+    allowance covers that first reply; the request bound covers the rest.
+    """
+    config = _server(tmp_path, "slow_start", preamble=_SLOW_START, body=_answer())
+    connection = MCPConnection(config["command"], timeout=0.5, startup_timeout=10.0)
+    try:
+        assert connection.list_tools() == [{"name": "ok"}]
+    finally:
+        connection.close()
+
+
+def test_a_connector_row_carries_its_startup_allowance(tmp_path):
+    config = {
+        **_server(tmp_path, "slow_row", preamble=_SLOW_START, body=_answer()),
+        "timeout": 0.5,
+        "startup_timeout": 10,
+    }
+    manager = MCPManager()
+    try:
+        assert manager.list_tools("slow", config) == [{"name": "ok"}]
+    finally:
+        manager.shutdown()
+
+
+def test_an_explicit_timeout_still_bounds_the_handshake(tmp_path, monkeypatch):
+    monkeypatch.setenv(mcp_client.STARTUP_ENV, "30")
+    config = _server(
+        tmp_path, "slow_strict", preamble="time.sleep(5)\n", body=_answer()
+    )
+    started = time.monotonic()
+    with pytest.raises(MCPError):
+        MCPConnection(config["command"], timeout=0.5)
+    assert time.monotonic() - started < 4
+    assert _wait_gone(_pids(config)[0])
+
+
+def test_the_allowance_covers_only_the_handshake(tmp_path, monkeypatch):
+    monkeypatch.setenv(mcp_client.DEADLINE_ENV, "1")
+    monkeypatch.setenv(mcp_client.STARTUP_ENV, "10")
+    config = _server(tmp_path, "slow_then_hang", preamble=_SLOW_START, body=_HANG)
+    connection = MCPConnection(config["command"])
+    try:
+        assert (connection._timeout, connection._startup_timeout) == (1.0, 10.0)
+        started = time.monotonic()
+        with pytest.raises(MCPTimeout):
+            connection.list_tools()
+        assert time.monotonic() - started < 5
+    finally:
+        connection.close()
+
+
+def test_the_startup_allowance_default_and_its_environment_value(monkeypatch):
+    default = mcp_client.DEFAULT_STARTUP_TIMEOUT_S
+    monkeypatch.delenv(mcp_client.STARTUP_ENV, raising=False)
+    assert mcp_client._startup_default(None, None) == default
+    assert mcp_client._startup_default(None, 5.0) == 0.0
+    assert mcp_client._startup_default(2.0, 5.0) == 2.0
+    assert mcp_client._startup_default(1e9, None) == mcp_client.MAX_TIMEOUT_S
+    for raw, expected in (
+        ("90", 90.0),
+        ("0", 0.0),
+        ("1e9", mcp_client.MAX_TIMEOUT_S),
+        ("-1", default),
+        ("nan", default),
+        ("soon", default),
+    ):
+        monkeypatch.setenv(mcp_client.STARTUP_ENV, raw)
+        assert mcp_client._startup_default(None, None) == expected, raw
+    assert mcp_client._seconds(True) is None
+    assert mcp_client._seconds("10") is None
+    assert mcp_client._seconds(10) == 10.0
+
+
 # -- a fault must evict that exact instance; the next call reconnects ---------
 def test_a_server_that_closes_stdout_is_replaced_on_the_next_call(tmp_path):
     """A live process with a dead channel poisoned the connector id.

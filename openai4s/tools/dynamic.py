@@ -151,7 +151,8 @@ def validate_dynamic_source(source: str) -> tuple[str, ...]:
         raise ValueError("dynamic tool implementation is too large")
     try:
         tree = ast.parse(source, filename="<dynamic-tool>", mode="exec")
-    except SyntaxError as error:
+    except (SyntaxError, MemoryError, RecursionError) as error:
+        # R3-RUN-5: a source nested too deep to read is refused the same way.
         raise ValueError(f"dynamic tool does not parse: {error}") from error
     imports: set[str] = set()
     execute_functions = [

@@ -36,6 +36,8 @@ import contextvars
 import functools
 import hashlib
 import json
+import logging
+import logging.handlers
 import os
 import re
 import sys
@@ -417,7 +419,309 @@ def log_event(event: str, /, **fields: Any) -> dict:
             sys.stderr.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
         except Exception:  # noqa: BLE001 - logging must never break a request
             pass
+    _write_event_file(record)
     return record
+
+
+# --------------------------------------------------------------------------
+# The always-on event file (G-4)
+# --------------------------------------------------------------------------
+#
+# An hour of a running daemon left nine lines on stdout and an empty
+# `<data_dir>/logs/`: a first model call that stalled for four minutes left
+# nothing to look at afterwards. `log_event` above is opt-in and goes to
+# stderr; this sink is on by default, independent of that switch, and keeps a
+# size-capped JSON-lines file under the data directory that `openai4s logs`
+# reads and `openai4s diagnostics` bundles.
+#
+# It records only the operational event families below -- the daemon's own
+# start and stop, each model-call attempt (start, end, duration, retry and the
+# reason), tool errors, approval waits, kernel spawn and exit -- and the
+# unhandled-exception line a support id points at. Their emitters pass ids,
+# sizes, durations and reason codes only: never a prompt, a message, a key, a
+# token or file contents. Every value has already been through `redact`, and
+# strings additionally lose home-directory and user@host identities.
+# `OPENAI4S_LOG_FILE=0` turns it off. Existing opt-in events (`http_request`,
+# judgment, compute audit) stay on the stderr path only.
+
+#: ``0`` / ``false`` / ``no`` / ``off`` turns the event file off.
+LOG_FILE_ENV = "OPENAI4S_LOG_FILE"
+#: The file under ``<data_dir>/logs/``; rotated to ``events.log.1`` ... ``.3``.
+EVENT_LOG_NAME = "events.log"
+_EVENT_LOG_MAX_BYTES = 5 * 1024 * 1024
+_EVENT_LOG_KEEP = 3
+_EVENT_LINE_MAX = 4096
+_EVENT_TEXT_MAX = 300
+#: Event-name prefixes (and exact names) the file records.
+FILE_EVENT_PREFIXES = ("daemon.", "llm.", "tool.", "approval.", "kernel.")
+FILE_EVENTS = frozenset({"unhandled_exception"})
+
+_sink_lock = threading.Lock()
+_sink: dict[str, Any] = {"path": None, "handler": None}
+
+
+def file_sink_enabled(environ: Any = None) -> bool:
+    """False only when `OPENAI4S_LOG_FILE` explicitly turns the file off."""
+    env = os.environ if environ is None else environ
+    value = str(env.get(LOG_FILE_ENV, "") or "").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def records_to_file(event: str) -> bool:
+    return event in FILE_EVENTS or event.startswith(FILE_EVENT_PREFIXES)
+
+
+def event_log_path() -> Any:
+    """``<data_dir>/logs/events.log``, or ``None`` with no data directory yet.
+
+    Never creates the data directory: logging into one is not a reason for it
+    to exist (a mistyped OPENAI4S_DATA_DIR must stay uncreated).
+    """
+    try:
+        from openai4s.config import get_config
+
+        cfg = get_config(initialize_dirs=False)
+        if not cfg.data_dir.is_dir():
+            return None
+        return cfg.logs_dir / EVENT_LOG_NAME
+    except Exception:  # noqa: BLE001 - no usable data directory, no log
+        return None
+
+
+class _OwnerOnlyRotatingHandler(logging.handlers.RotatingFileHandler):
+    """`RotatingFileHandler` whose every generation is created 0600, no follow."""
+
+    def _open(self):  # type: ignore[override]
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(self.baseFilename, flags, 0o600)
+        return os.fdopen(fd, "a", encoding="utf-8")
+
+    def handleError(self, record):  # noqa: N802 - logging's own name
+        pass  # a failure to log must never become the failure
+
+
+def _event_handler(path: Any) -> Any:
+    """The rotating handler for ``path``, created on first use."""
+    if _sink["path"] == path and _sink["handler"] is not None:
+        return _sink["handler"]
+    if _sink["handler"] is not None:
+        try:
+            _sink["handler"].close()
+        except Exception:  # noqa: BLE001
+            pass
+        _sink["handler"] = None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = _OwnerOnlyRotatingHandler(
+        str(path),
+        maxBytes=_EVENT_LOG_MAX_BYTES,
+        backupCount=_EVENT_LOG_KEEP,
+        encoding="utf-8",
+        delay=True,
+    )
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    _sink.update(path=path, handler=handler)
+    return handler
+
+
+def _file_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_identities(redact_text(value))[:_EVENT_TEXT_MAX]
+    return value
+
+
+def _write_event_file(record: dict) -> None:
+    """Append ``record`` to the event file when its event is one it keeps."""
+    try:
+        if not records_to_file(str(record.get("event", ""))):
+            return
+        if not file_sink_enabled():
+            return
+        path = event_log_path()
+        if path is None:
+            return
+        line_record = {key: _file_value(value) for key, value in record.items()}
+        line_record["pid"] = os.getpid()
+        line = json.dumps(line_record, ensure_ascii=False, default=str)
+        if len(line) > _EVENT_LINE_MAX:
+            line = json.dumps(
+                {
+                    "ts": record.get("ts"),
+                    "event": record.get("event"),
+                    "pid": os.getpid(),
+                    "truncated": True,
+                }
+            )
+        with _sink_lock:
+            handler = _event_handler(path)
+            handler.handle(
+                logging.makeLogRecord(
+                    {"msg": line, "levelno": logging.INFO, "levelname": "INFO"}
+                )
+            )
+            handler.flush()
+    except Exception:  # noqa: BLE001 - logging must never break a request
+        return
+
+
+def _elapsed_ms(started: float | None) -> int | None:
+    if started is None:
+        return None
+    return int(round((time.monotonic() - started) * 1000))
+
+
+def failure_reason(error: BaseException | None) -> str | None:
+    """A closed reason code for a failed model call: never the error's text."""
+    if error is None:
+        return None
+    name = type(error).__name__
+    status = getattr(error, "status", None)
+    if "Deadline" in name or "Timeout" in name or isinstance(error, TimeoutError):
+        return "timeout"
+    if getattr(error, "endpoint_unreachable", False):
+        return "unreachable"
+    if "Cancel" in name:
+        return "cancelled"
+    if isinstance(status, int):
+        if status == 429:
+            return "rate_limited"
+        if status in (401, 403):
+            return "auth"
+        if status >= 500:
+            return "server_error"
+        if status >= 400:
+            return "client_error"
+    if "TooLarge" in name:
+        return "too_large"
+    return "transport"
+
+
+def llm_event(
+    event: str,
+    *,
+    provider: Any,
+    operation: Any,
+    attempt: int,
+    started: float | None = None,
+    error: BaseException | None = None,
+    **extra: Any,
+) -> dict:
+    """One model-call event: `llm.call.start|end|error|retry|stopped`.
+
+    Ids, durations, status codes and reason codes only. The error's message
+    (which can quote a provider's response body) is never recorded.
+    """
+    fields: dict[str, Any] = {
+        "provider": provider if isinstance(provider, str) else None,
+        "operation": operation if isinstance(operation, str) else None,
+        "attempt": attempt,
+    }
+    duration = _elapsed_ms(started)
+    if duration is not None:
+        fields["duration_ms"] = duration
+    if error is not None:
+        fields["reason"] = failure_reason(error)
+        fields["error"] = type(error).__name__
+        status = getattr(error, "status", None)
+        if isinstance(status, int):
+            fields["status"] = status
+        code = getattr(error, "error_code", None)
+        if isinstance(code, str) and code:
+            fields["error_code"] = code[:64]
+        retryable = getattr(error, "retryable", None)
+        if isinstance(retryable, bool):
+            fields["retryable"] = retryable
+        stop = getattr(error, "retry_stop", None)
+        if isinstance(stop, str):
+            fields["retry_stop"] = stop
+    fields.update(extra)
+    try:
+        return log_event(event, **fields)
+    except Exception:  # noqa: BLE001 - logging must never break a model call
+        return {}
+
+
+def tool_error_event(call: Any, text: Any, started: float | None = None) -> dict:
+    """`tool.error` for a native tool call that did not succeed.
+
+    The observation text is the model's input and can quote file contents or
+    command output, so only its shape is read: which kind of refusal or
+    failure it was. The text itself is never recorded.
+    """
+    try:
+        name = dict.get(call, "name") if isinstance(call, dict) else None
+    except Exception:  # noqa: BLE001 - a hostile mapping is still a tool error
+        name = None
+    tool = name[:64] if isinstance(name, str) else "unknown"
+    try:
+        head = str(text or "")[:200]
+    except Exception:  # noqa: BLE001
+        head = ""
+    if head.startswith("[Tool error] unknown tool"):
+        reason = "unknown_tool"
+    elif head.startswith("[Tool error] tool call must be"):
+        reason = "malformed_call"
+    elif "must be a JSON object" in head:
+        reason = "invalid_arguments"
+    elif head.startswith("[Tool error]"):
+        reason = "error"
+    elif head.startswith("[Tool:"):
+        reason = "refused"
+    else:
+        reason = "declared_failure"
+    fields: dict[str, Any] = {"tool": tool, "reason": reason}
+    duration = _elapsed_ms(started)
+    if duration is not None:
+        fields["duration_ms"] = duration
+    try:
+        return log_event("tool.error", **fields)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def kernel_event(event: str, kernel: Any, **extra: Any) -> dict:
+    """`kernel.spawn` / `kernel.exit` for a kernel worker (G-4).
+
+    Reads only identity off the kernel: the worker's pid, its generation, what
+    kind of worker it is and whether it is remote. Never its environment,
+    command line or output.
+    """
+    try:
+        transport = getattr(kernel, "_transport", None)
+        process = getattr(transport, "process", None)
+        pid = getattr(process, "pid", None)
+        argv = getattr(kernel, "argv", None)
+        if extra.pop("is_python_worker", argv is None):
+            worker = "python"
+        elif any("Rscript" in str(part) for part in argv or ()):
+            worker = "r"
+        else:
+            worker = "other"
+        fields: dict[str, Any] = {
+            "worker": worker,
+            "worker_pid": pid if isinstance(pid, int) else None,
+            "generation": getattr(kernel, "generation", None),
+            "remote": getattr(kernel, "transport_factory", None) is not None,
+        }
+        code = extra.pop("returncode", None)
+        if isinstance(code, int):
+            fields["returncode"] = code
+        fields.update(extra)
+        return log_event(event, **fields)
+    except Exception:  # noqa: BLE001 - logging must never break a kernel
+        return {}
+
+
+def close_event_file() -> None:
+    """Close the event file's handle (tests, and a data dir that moved)."""
+    with _sink_lock:
+        handler = _sink.get("handler")
+        _sink.update(path=None, handler=None)
+    if handler is not None:
+        try:
+            handler.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 #: The file a support id shown to a user can be looked up in.
@@ -506,11 +810,23 @@ def record_support_event(
 
 
 __all__ = [
+    "EVENT_LOG_NAME",
+    "FILE_EVENTS",
+    "FILE_EVENT_PREFIXES",
+    "LOG_FILE_ENV",
     "SUPPORT_LOG_NAME",
+    "close_event_file",
     "correlation_id",
     "enabled",
+    "event_log_path",
+    "failure_reason",
+    "file_sink_enabled",
     "fingerprint",
+    "kernel_event",
+    "llm_event",
     "log_event",
+    "records_to_file",
+    "tool_error_event",
     "new_correlation_id",
     "CREDENTIAL_PARAMS",
     "redact",

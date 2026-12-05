@@ -24,7 +24,8 @@ class ModelPort(Protocol):
         of the port's own catalogue (the Engine's ``run_cell`` fallback).
         ``extra_tools``: offer these beside the port's own catalogue, and
         nothing when that catalogue is empty (``run_cell`` once the session
-        has used it). The Engine passes each only when it is set.
+        has used it, and from the first call when the port has a true
+        ``offers_run_cell``). The Engine passes each only when it is set.
         """
         ...
 

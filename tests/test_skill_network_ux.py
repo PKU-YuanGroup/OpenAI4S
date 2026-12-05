@@ -11,6 +11,7 @@ never applied to its own requests.
 from __future__ import annotations
 
 import re
+import urllib.parse
 
 import pytest
 
@@ -72,6 +73,7 @@ def test_literature_review_declares_the_services_its_recipe_sends_the_model_to()
         "clinicaltrials.gov",
         "www.clinicaltrials.gov",
         "api.crossref.org",
+        "api.datacite.org",
         "api.openalex.org",
     ):
         assert domain_in_declared(host, declared), host
@@ -357,7 +359,10 @@ def test_native_requests_after_loading_the_skill_keep_the_sessions_network(
     assert entry in passed
     searched = disp("science_search", [{"database": "pdb", "query": "6EQE"}])
     assert "does not declare" not in str(searched)
-    assert any("rcsb.org" in url for url in passed if url != entry)
+    searched_hosts = {
+        urllib.parse.urlsplit(url).hostname for url in passed if url != entry
+    }
+    assert {"search.rcsb.org"} <= searched_hosts
     disp.store.close()
 
 

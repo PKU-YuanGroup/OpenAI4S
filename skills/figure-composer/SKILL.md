@@ -98,9 +98,13 @@ for L, box in compose_crops(outline).items():
     host.view_image("fig.png", crop=box)
 ```
 
-Run the `figure-style` section 9.2 perceptual checklist on each crop (contrast,
-smallest mark, leader crossings, colour-identity confusion, legend binding),
-plus two compose-specific checks:
+Each crop is attached to this cell's result, so you look at it when the cell
+finishes. If `host.view_image` returns `model_sees: False` (a text-only model,
+or more crops than one cell may carry), you got no pixels: rely on the reviewer
+and the bbox checks, and say in `limitations` which panels were not checked by
+eye. Run the `figure-style` section 9.2 perceptual checklist on each crop
+(contrast, smallest mark, leader crossings, colour-identity confusion, legend
+binding), plus two compose-specific checks:
 
 - **Seams / stamp.** Does the bold panel letter overlap any panel content?
   Does any panel's content bleed into the gutter or under a neighbour?

@@ -155,6 +155,18 @@ def test_finalize_spec_is_closed_host_strict_and_outside_control_registry():
         "next_steps",
         "completion_bullets",
         "task_status",
+        # G-103: per-finding outcomes of a turn that answers review findings.
+        "review_outcomes",
+        # G-105: one line per delivered file on what it holds.
+        "deliverables",
+        # G-107: the model's "this is worth saving as a Skill" mark.
+        "reusable",
+        # H-18: the table the user asked for, shown in the answer body.
+        "main_table",
+        # H-22: the standalone pipeline script the analysis ran once.
+        "pipeline_script",
+        # H-46: facts a later session in this project should know.
+        "project_facts",
         # Code-mode evidence: optional on the wire and closed on the schema, so
         # an analysis turn is unaffected while a reusable_pipeline /
         # codebase_change turn has somewhere honest to put its deliverable.
@@ -162,6 +174,8 @@ def test_finalize_spec_is_closed_host_strict_and_outside_control_registry():
         "entry_points",
         "architecture_summary",
         "test_evidence",
+        # Item 12: the fields a delegating parent named in its output_schema.
+        "fields",
     }
     # There is deliberately no field for a test's OUTPUT text: pass/fail is
     # read off the stored stdout of the named cell, so "the tests passed"

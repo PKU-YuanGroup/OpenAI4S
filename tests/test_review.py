@@ -16,6 +16,7 @@ from openai4s import review as review_mod
 from openai4s.config import Config, LLMConfig
 from openai4s.llm.usage import measured_total
 from openai4s.server import gateway as gateway_mod
+from openai4s.server.reviews import REVIEW_TIMEOUT_S
 from openai4s.store import get_store
 
 
@@ -105,6 +106,8 @@ def test_normalize_review_cleans_caps_and_forces_issue_verdict():
     assert result["summary"] == "Material evidence problems"
     assert len(result["issues"]) == 8
     assert result["issues"][0] == {
+        # H-12: every finding says whether the answer is wrong or unverified.
+        "kind": "wrong",
         "severity": "medium",
         "title": ("Finding " + ("x" * 200))[:160],
         "detail": "detail 0",
@@ -252,6 +255,11 @@ def test_review_evidence_is_one_bounded_call_with_usage_and_model(monkeypatch):
     assert packet["host_note"] == "[host truncated the evidence packet]"
     assert packet["changed_artifacts"][0]["artifact_id"] == "artifact-1"
     assert len(messages[1]["content"]) < 61_000
+    # G-102: the request is streamed (a delta callback that drops the chunks),
+    # so a reasoning model that thinks for minutes is not timed out waiting
+    # for a header: a real automatic review read "Review unavailable" twice.
+    on_delta = kwargs.pop("on_delta")
+    assert callable(on_delta) and on_delta("chunk") is None
     assert kwargs == {"max_tokens": 1800, "temperature": 0.1}
     assert result["verdict"] == "issues"
     assert result["usage"] == {"input_tokens": 101, "output_tokens": 29}
@@ -352,8 +360,12 @@ def test_run_reviewer_pass_persists_evidence_step_and_usage(monkeypatch, tmp_pat
     assert evidence["changed_artifacts"][0]["excerpt"] == "# Evidence-backed report"
     assert evidence["changed_artifact_count"] == 1
     assert evidence["omitted_artifact_count"] == 0
-    assert [cell["cell_index"] for cell in evidence["execution"]] == [2]
-    assert evidence["execution"][0]["files_written"] == ["report.md"]
+    # H-5: the earlier turn's Cell is in the record too, marked as such.
+    assert [(cell["cell_index"], cell["turn"]) for cell in evidence["execution"]] == [
+        (1, "earlier"),
+        (2, "this"),
+    ]
+    assert evidence["execution"][1]["files_written"] == ["report.md"]
     assert evidence["tool_evidence"] == [
         {
             "kind": "search",
@@ -374,7 +386,17 @@ def test_run_reviewer_pass_persists_evidence_step_and_usage(monkeypatch, tmp_pat
 
     step = next(step for step in store.list_steps(fid) if step["kind"] == "review")
     assert step["kind"] == "review"
-    assert step["input"] == {"mode": "auto", "model": "reviewer-model"}
+    # H-13: the record names who reviewed and whether it answered too.
+    assert step["input"] == {
+        "mode": "auto",
+        "model": "reviewer-model",
+        "reviewer": {
+            "model": "reviewer-model",
+            "provider": "deepseek",
+            "choice": "session",
+            "same_model_as_agent": False,
+        },
+    }
     assert step["status"] == "done"
     assert step["summary"] == "No issues found"
     assert step["output"]["reviewed_artifacts"] == [new["artifact_id"]]
@@ -779,7 +801,7 @@ def test_review_model_agent_sentinel_ignores_global_override(tmp_path):
 
     assert cfg.provider == "deepseek"
     assert cfg.model == "worker-model"
-    assert cfg.timeout_s <= 45
+    assert cfg.timeout_s <= REVIEW_TIMEOUT_S
 
     store.set_model_profiles(
         [
@@ -859,15 +881,24 @@ def test_review_settings_route_inherits_then_persists_frame_overrides(tmp_path):
     handler._query = lambda: {}
     handler._body = lambda: {}
     handler._json = lambda obj, code=200: replies.append((code, obj))
+    session_keys = ("memory_enabled", "memory_global", "specialists")
+
+    def review_part(reply):
+        # H-59: the session's own memory and specialist switches ride along.
+        code, body = reply
+        assert set(session_keys) <= set(body)
+        return code, {k: v for k, v in body.items() if k not in session_keys}
 
     handler._api("GET", f"/frames/{fid}/review-settings")
-    assert replies[-1] == (
+    assert review_part(replies[-1]) == (
         200,
         {
             "auto_review": True,
             "reviewer_model": "global-reviewer",
             "delegation_enabled": True,
             "inherits_auto_review": True,
+            # G-103: findings go back to the agent unless switched off.
+            "review_followup": True,
         },
     )
 
@@ -877,13 +908,14 @@ def test_review_settings_route_inherits_then_persists_frame_overrides(tmp_path):
         "delegation_enabled": False,
     }
     handler._api("PATCH", f"/frames/{fid}/review-settings")
-    assert replies[-1] == (
+    assert review_part(replies[-1]) == (
         200,
         {
             "auto_review": False,
             "reviewer_model": "frame-reviewer",
             "delegation_enabled": False,
             "inherits_auto_review": False,
+            "review_followup": True,
         },
     )
     assert store.get_setting(f"review:auto:{fid}") == "0"

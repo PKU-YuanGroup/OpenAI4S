@@ -704,7 +704,7 @@ def test_a_completely_read_body_is_not_reported_as_a_failed_request(tmp_path):
     closed to arm one more read timeout.  That raised ``OSError`` (EBADF), which
     the boundary projected as ``Doubao search request failed (OSError)`` -- a
     complete, successful search reported to the Agent as a network failure on
-    every interpreter except the 3.10 floor.
+    every interpreter except 3.10.
     """
 
     response = _EndOfBodyClosingResponse(_successful_payload())
@@ -833,9 +833,9 @@ def test_a_real_socket_exchange_survives_the_stdlib_end_of_body_close(
     test passed.
 
     Two limits, so this is not read as covering more than it does.  Only the
-    3.11+ retirement is exercised: the 3.10 floor keeps the descriptor alive at
+    3.11+ retirement is exercised: 3.10 keeps the descriptor alive at
     ``length == 0``, so on that interpreter this test passes against the unfixed
-    reader too, and the two modelled responses above are what carry the floor's
+    reader too, and the two modelled responses above are what carry 3.10's
     regression signal.  And ``connect`` and ``build_opener`` are both
     substituted below, so the production connect path -- ``create_connection``,
     ``wrap_tls``, urllib's own proxy discovery -- is out of scope here.

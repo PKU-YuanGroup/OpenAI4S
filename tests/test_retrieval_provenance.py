@@ -334,5 +334,7 @@ def test_web_fetch_reports_the_raw_body(monkeypatch):
     response = webtools.web_fetch("https://example.invalid/x", fmt="json")
     assert response["raw_sha256"] == hashlib.sha256(body).hexdigest()
     assert response["raw_bytes"] == len(body)
-    # And the normalised content is genuinely different, which is the point.
-    assert response["content"].encode("utf-8") != body
+    # G-77: JSON is no longer re-indented, but `content` is still decoded
+    # text (invalid bytes collapse onto U+FFFD), so the raw digest remains
+    # the only claim about the bytes that arrived.
+    assert response["json"] == {"a": 1}

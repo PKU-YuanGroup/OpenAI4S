@@ -17,7 +17,11 @@ import copy
 import json
 from typing import Any, Callable, Iterable, Mapping, MutableMapping, TypedDict
 
-from openai4s.host.completion import first_english_word, validate_completion_bullets
+from openai4s.host.completion import (
+    first_english_word,
+    main_table_shape_error,
+    validate_completion_bullets,
+)
 from openai4s.tools import ToolSpec, finalize_tool_batch, validate_json_schema
 
 from .actions import (
@@ -140,17 +144,26 @@ def reconcile_completion_claims(
 
     The check is conservative on purpose: any recorded cell or tool call
     satisfies it, and CJK bullets (no tense morphology) are never flagged.
+
+    ``artifacts`` and ``metrics`` inside the ``fields`` object are claims too:
+    a delegating parent reads that object lifted to the top of the child's
+    output (Item 12), where the same values would have been refused.
     """
 
     if _count(evidence.get("cells")) > 0 or _count(evidence.get("tool_calls")) > 0:
         return None
+    fields = arguments.get("fields")
+    nested: Mapping[str, Any] = fields if isinstance(fields, Mapping) else {}
     claims: list[str] = []
     bullets = arguments.get("completion_bullets")
     if isinstance(bullets, list):
+        # R3-CMP-4: a hyphenated verb is read joined, as the tense rule reads
+        # it: "Re-ran" passes that rule since R2-1 and is the claim "Reran" is.
         flagged = [
             str(bullet)
             for bullet in bullets
-            if first_english_word(bullet) in _EXECUTION_CLAIM_STARTERS
+            if (first_english_word(bullet) or "").replace("-", "")
+            in _EXECUTION_CLAIM_STARTERS
         ]
         if flagged:
             claims.append(
@@ -160,8 +173,12 @@ def reconcile_completion_claims(
             )
     if arguments.get("artifacts"):
         claims.append("'artifacts' names produced files")
+    elif nested.get("artifacts"):
+        claims.append("'fields.artifacts' names produced files")
     if arguments.get("metrics"):
         claims.append("'metrics' reports measured values")
+    elif nested.get("metrics"):
+        claims.append("'fields.metrics' reports measured values")
     if not claims:
         return None
     return (
@@ -182,10 +199,75 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "minLength": 1,
             "maxLength": 4_000,
             "description": (
-                "The answer, grounded in work that actually completed. Shown "
+                "The answer, grounded in work that actually completed. Its "
+                "first sentence states the conclusion (e.g. '3 of 8 compounds "
+                "are reliable, 3 usable with caveats, 2 undetermined'). "
+                "Markdown is rendered: short paragraphs, sections named for "
+                "their content, and a table for per-item results. Shown "
                 "only when this reply has no text of its own: when the reply "
                 "text already answers, the user reads that text, so never "
                 "recap, restate or describe the reply here."
+            ),
+        },
+        "main_table": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                "columns": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "minItems": 1,
+                    "maxItems": 12,
+                },
+                "rows": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 500},
+                        "maxItems": 12,
+                    },
+                    "maxItems": 50,
+                },
+                "path": {"type": "string", "minLength": 1, "maxLength": 1_000},
+                "max_rows": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            "additionalProperties": False,
+            "description": (
+                "When the user asked for a table (a literature table, per-gene "
+                "or per-sample results), that table: it is shown in the answer "
+                "body right under the summary, and the other fields only "
+                "supplement it. Give `columns` + `rows` (cells as text, at "
+                "most 50 rows), or `path` of the CSV/TSV this run wrote, whose "
+                "first `max_rows` rows (default 20) are shown with a link to "
+                "the rest. Add a `#` column when the answer refers to rows by "
+                "number."
+            ),
+        },
+        "pipeline_script": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1_000,
+            "description": (
+                "Workspace path of the ONE standalone pipeline script that "
+                "reruns this analysis from its input files to its main results "
+                "(parameters as constants at the top), which this run executed "
+                "once as a whole. An analysis that produced deliverables names "
+                "it here; a generated Word/PowerPoint/PDF names its generator."
+            ),
+        },
+        "project_facts": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1, "maxLength": 200},
+            "maxItems": 5,
+            "description": (
+                "What a later session in this project should know so it does "
+                "not find it out again, one short sentence each: what the data "
+                "is (files, layout, units), design decisions taken and why, and "
+                "this environment's pitfalls (a missing package, a blocked "
+                "site, the export route that works). Put to the user as "
+                "proposed memories for this project; each is kept only when "
+                "the user keeps it. [] when there is nothing worth keeping. "
+                "Never results, data values or credentials."
             ),
         },
         "findings": {
@@ -199,7 +281,13 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "additionalProperties": {"type": "number"},
             "description": (
                 "Optional finite numeric metrics a reader needs, keyed by short "
-                "plain-language labels rather than code identifiers."
+                "plain-language labels rather than code identifiers, in the "
+                "user's language and with the unit (e.g. 'IL6 fold change', "
+                "'IL6 CI low', 'IL6 CI high', 'IL6 p (adjusted)'): label "
+                "several quantities of one item '<item> <quantity>' and they "
+                "share a row. Only measured or estimated quantities: counts of "
+                "the work itself (papers included, DOIs verified, files "
+                "written) are not metrics; with none, leave this out."
             ),
         },
         "artifacts": {
@@ -207,6 +295,32 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "items": {"type": "string", "minLength": 1, "maxLength": 1_000},
             "maxItems": 100,
             "description": "Optional artifact IDs, version IDs, or workspace paths.",
+        },
+        "deliverables": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": 1_000},
+                    "description": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                    },
+                    "primary": {"type": "boolean"},
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            "maxItems": 100,
+            "description": (
+                "Optional: per delivered file (workspace path), one line on "
+                "what it holds, e.g. 'all fitted parameters, one row per "
+                "compound'. Shown beside the file in the answer and in Files. "
+                "Mark the files the answer is for `primary: true`; the rest "
+                "are folded under 'Other files' (by default reports and "
+                "figures lead)."
+            ),
         },
         "limitations": {
             "type": "array",
@@ -227,7 +341,8 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
             "maxItems": 4,
             "description": (
                 "One to four short phrases naming the work this turn completed, "
-                "kept for the record. Not a recap of the reply."
+                "kept for the record; in English each starts with a past-tense "
+                "verb ('Computed ...', 'Saved ...'). Not a recap of the reply."
             ),
         },
         "source_files": {
@@ -284,6 +399,37 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "the recorded stdout of that cell, never from a claim."
             ),
         },
+        "review_outcomes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "finding": {"type": "integer", "minimum": 1, "maximum": 99},
+                    "outcome": {
+                        "type": "string",
+                        "enum": ["fixed", "not_reproduced", "unresolved"],
+                    },
+                    "note": {"type": "string", "maxLength": 500},
+                },
+                "required": ["finding", "outcome"],
+                "additionalProperties": False,
+            },
+            "maxItems": 50,
+            "description": (
+                "Only when this turn answers review findings: one entry per "
+                "finding, by its number, saying whether it was fixed (and the "
+                "corrected file saved), did not reproduce, or is unresolved."
+            ),
+        },
+        "reusable": {
+            "type": "boolean",
+            "description": (
+                "Optional: true when this work would be worth rerunning on "
+                "similar inputs (same layout, same pipeline); the user is "
+                "then offered to save it as a Skill. Nothing is saved for "
+                "them."
+            ),
+        },
         "task_status": {
             "type": "string",
             "enum": ["completed", "partial", "blocked", "failed"],
@@ -291,6 +437,15 @@ _FINALIZE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "Optional honest machine-readable completion status; omitted "
                 "means completed. Declare partial/blocked/failed instead of "
                 "dressing an incomplete task as done."
+            ),
+        },
+        "fields": {
+            "type": "object",
+            "additionalProperties": True,
+            "description": (
+                "Only for a delegated task whose brief lists required output "
+                "fields: those fields by name with their values, e.g. "
+                '{"gene": "TP53", "n_rows": 1500}. Leave it out otherwise.'
             ),
         },
     },
@@ -320,7 +475,10 @@ def finalize_response_tool_spec() -> ToolSpec:
             "Finish the current response with a structured, evidence-grounded "
             "completion. Call this only when it is the sole tool call in the "
             "assistant turn. It does not replace host.submit_output for a "
-            "Python scientific cell."
+            "Python scientific cell. Lead with the conclusion in one "
+            "sentence; put per-item results in a Markdown table; numeric "
+            "metrics are shown as a table. When the user asked for a table, "
+            "give it as `main_table`: it is the body of the answer."
         ),
         input_schema=finalize_response_schema(),
         strict=False,
@@ -361,7 +519,38 @@ def validate_finalize_arguments(arguments: Any) -> str | None:
     # express the cardinality and non-empty strings, while this semantic guard
     # verifies that the bullets describe completed work.
     bullet_error = validate_completion_bullets(arguments["completion_bullets"])
-    return str(bullet_error) if bullet_error is not None else None
+    if bullet_error is not None:
+        return str(bullet_error)
+    error = _main_table_error(arguments.get("main_table"))
+    fields = arguments.get("fields")
+    nested = fields.get("main_table") if isinstance(fields, Mapping) else None
+    if error is None and isinstance(nested, Mapping):
+        # Item 12: a parent reads ``fields`` lifted to the top of the child's
+        # output, so a table there answers to the same rule.
+        error = _main_table_error(nested, parent="fields.")
+    return error
+
+
+def _main_table_error(table: Any, parent: str = "") -> str | None:
+    """H-18: a main table needs rows to show -- inline, or a file's.
+
+    ``parent`` is the path to the object holding the table, for the error.
+    """
+
+    if table is None:
+        return None
+    rows = table.get("rows")
+    if rows:
+        if not table.get("columns"):
+            return f"invalid arguments: $.{parent}main_table: `rows` need `columns`"
+        shape = main_table_shape_error(table)
+        return f"invalid arguments: $.{parent}{shape}" if shape else None
+    if table.get("path"):
+        return None
+    return (
+        f"invalid arguments: $.{parent}main_table: give `columns` + `rows`, or "
+        "the `path` of the CSV/TSV this run wrote"
+    )
 
 
 def _completion_record(arguments: Mapping[str, Any]) -> CompletionRecord:
@@ -407,6 +596,7 @@ def execute_finalize_action(
     evidence: Mapping[str, Any] | None = None,
     code_evidence: Callable[[Mapping[str, Any]], str | None] | None = None,
     reply_content: str | None = None,
+    output_fields: Callable[[Mapping[str, Any]], str | None] | None = None,
 ) -> ExecutionOutcome:
     """Close the provider call, then optionally accept structured completion.
 
@@ -428,6 +618,11 @@ def execute_finalize_action(
     ``reply_content`` is the text of the reply that carried the call; when it
     also holds a complete code cell, the completion is refused
     (``displaced_cell_refusal``).
+
+    ``output_fields`` is a delegated child's check of the fields its parent
+    asked for (``HostDispatcher.verify_output_fields``): it runs last, so only
+    an otherwise accepted completion can use up its one reminder. Omitted, as
+    for every turn that is not such a child, nothing changes.
     """
 
     call = action.call
@@ -443,6 +638,9 @@ def execute_finalize_action(
     if error is None and code_evidence is not None:
         assert call.arguments is not None
         error = code_evidence(call.arguments)
+    if error is None and output_fields is not None:
+        assert call.arguments is not None
+        error = output_fields(call.arguments)
     if error is None:
         assert call.arguments is not None
         record = _completion_record(call.arguments)

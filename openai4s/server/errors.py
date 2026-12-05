@@ -62,6 +62,19 @@ class GatewayError(Exception):
         self.error_code = error_code
 
 
+class NotASessionRoot(GatewayError, ValueError):
+    """A Session-only operation was named with a sub-agent's frame id.
+
+    R3-RUN-4: ``404 not_a_session_root``, what the Session-only routes answer
+    (R1-RUN-6, R2-19), instead of the 500 a bare ``ValueError`` became on
+    every route that reached it unguarded. Still a ``ValueError``, so an
+    in-process caller that caught the bare one is unchanged.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(404, message, "not_a_session_root")
+
+
 def expected_refusal(error: BaseException) -> str | None:
     """One loggable line when ``error`` is an expected refusal, else None.
 

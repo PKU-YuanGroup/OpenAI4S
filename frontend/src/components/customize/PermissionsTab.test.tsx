@@ -70,6 +70,7 @@ vi.mock("../../features/customize/host", async (importOriginal) => ({
 }));
 
 import { teamUser } from "../../features/chrome/team-identity";
+import { customizeOpen, customizeRefresh, customizeTab } from "../../features/customize/state";
 import { currentId } from "../../stores/session";
 import { PermissionsTab } from "./PermissionsTab";
 
@@ -156,6 +157,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   currentId.value = null;
+  customizeOpen.value = false;
+  customizeRefresh.value = {};
   vi.unstubAllGlobals();
 });
 
@@ -188,6 +191,33 @@ describe("PermissionsTab rule decision", () => {
     expect(decision().props!.value).toBe("ask");
     expect(decision().props!.disabled).toBe(false);
     expect(mocks.hint).toHaveBeenCalledWith("toast.perm.updateFailed locked", true);
+  });
+
+  // R9-LOOK-1: a network rule is stored one way for an allow and another for
+  // a deny, so the row may hold another text once its decision is changed.
+  it("reads the rules again once a decision is changed, and not when it is refused", async () => {
+    customizeOpen.value = true;
+    customizeTab.value = "permissions";
+    const reads = () =>
+      mocks.fetch.mock.calls.filter((call) => call[0] === "/api/v1/frames/f-1/permissions" && !call[1]?.method).length;
+    serve(() => Promise.resolve(response({ ok: true })));
+    render();
+    await settle();
+    const before = reads();
+    expect(before).toBeGreaterThan(0);
+
+    choose("deny");
+    await settle();
+    render();
+    await settle();
+    expect(reads()).toBe(before + 1);
+
+    serve(() => Promise.resolve(response({ error: "locked" }, 409)));
+    choose("allow");
+    await settle();
+    render();
+    await settle();
+    expect(reads()).toBe(before + 1);
   });
 });
 
@@ -368,5 +398,131 @@ describe("PermissionsTab for a team member", () => {
     expect(withClass(tree, "icon-ghost")).toHaveLength(2);
     expect(withClass(tree, "perm-rule perm-add")).toHaveLength(1);
     expect(findAll(tree, (node) => "data-admin-only" in (node.props || {}))).toHaveLength(0);
+  });
+});
+
+// Item 14: the server refuses a network rule that would match no request,
+// and the page says which forms a rule takes.
+describe("PermissionsTab and a network rule that names no host", () => {
+  const refusal = { error: "Not saved: ...", code: "network_rule_refused", status: 400 };
+  const posted: Array<Record<string, unknown>> = [];
+
+  beforeEach(() => {
+    currentId.value = null;
+    posted.length = 0;
+    mocks.fetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posted.push(JSON.parse(String(init.body)));
+        return Promise.resolve(response(refusal, 400));
+      }
+      if (url === "/api/v1/permissions") {
+        return Promise.resolve(
+          response({
+            rules: {
+              global: [
+                { rule_id: "k-1", tool: "request_network_access", pattern: "10.0.0.0/8", decision: "deny" },
+              ],
+            },
+          }),
+        );
+      }
+      return Promise.resolve(response({}));
+    });
+  });
+
+  const addRow = (tree: unknown) => find(tree, (node) => node.props?.class === "perm-rule perm-add")!;
+  const lastHint = () => mocks.hint.mock.calls[mocks.hint.mock.calls.length - 1]!;
+
+  it("says so when such a rule is added", async () => {
+    render();
+    await settle();
+    let row = addRow(render());
+    (findAll(row, (node) => node.type === "input")[0]!.props!.onInput as (e: unknown) => void)({
+      target: { value: "request_network_access" },
+    });
+    row = addRow(render());
+    (findAll(row, (node) => node.type === "input")[1]!.props!.onInput as (e: unknown) => void)({
+      target: { value: " example.org/data " },
+    });
+    row = addRow(render());
+    await (find(row, (node) => node.type === "button")!.props!.onClick as () => Promise<void>)();
+    await settle();
+
+    expect(posted).toEqual([
+      { scope: "global", scope_id: "", tool: "request_network_access", pattern: "example.org/data", decision: "ask" },
+    ]);
+    const [said, isError] = lastHint();
+    expect(isError).toBe(true);
+    expect(said).toContain("“example.org/data”");
+    expect(said).toContain("*.example.org");
+    expect(said).not.toContain("toast.addFailed");
+  });
+
+  /** Type into the add row: tool, pattern and (optionally) decision. */
+  const typeRule = (tool: string, pattern: string, decision?: string) => {
+    let row = addRow(render());
+    (findAll(row, (node) => node.type === "input")[0]!.props!.onInput as (e: unknown) => void)({
+      target: { value: tool },
+    });
+    row = addRow(render());
+    (findAll(row, (node) => node.type === "input")[1]!.props!.onInput as (e: unknown) => void)({
+      target: { value: pattern },
+    });
+    if (decision) {
+      row = addRow(render());
+      (find(row, (node) => node.type === "select")!.props!.onChange as (e: unknown) => void)({
+        target: { value: decision },
+      });
+    }
+    return find(addRow(render()), (node) => node.type === "button")!.props!.onClick as () => Promise<void>;
+  };
+
+  // Owner decision 14: sent as `*`, an allow typed as only spaces answered
+  // every network request, and the refusal never showed here.
+  it("sends a network rule of only spaces as typed, and says why it is refused", async () => {
+    render();
+    await settle();
+    await typeRule("request_network_access", "   ", "allow")();
+    await settle();
+
+    expect(posted).toEqual([
+      { scope: "global", scope_id: "", tool: "request_network_access", pattern: "   ", decision: "allow" },
+    ]);
+    const [said, isError] = lastHint();
+    expect(isError).toBe(true);
+    expect(said).toContain("“   ”");
+    expect(said).toContain("*.example.org");
+    expect(said).not.toContain("toast.addFailed");
+  });
+
+  it("still sends an empty box, and another tool's spaces, as *", async () => {
+    render();
+    await settle();
+    await typeRule("request_network_access", "", "allow")();
+    await settle();
+    await typeRule("bash", "   ")();
+    await settle();
+
+    expect(posted.map((body) => [body.tool, body.pattern])).toEqual([
+      ["request_network_access", "*"],
+      ["bash", "*"],
+    ]);
+  });
+
+  it("says so when a kept rule is changed to a decision it names nothing under", async () => {
+    render();
+    await settle();
+    (decision().props!.onChange as (e: unknown) => void)({ target: { value: "allow" } });
+    await settle();
+
+    expect(posted).toEqual([
+      { scope: "global", scope_id: "", tool: "request_network_access", pattern: "10.0.0.0/8", decision: "allow" },
+    ]);
+    const [said, isError] = lastHint();
+    expect(isError).toBe(true);
+    expect(said).toContain("“10.0.0.0/8”");
+    expect(said).toContain("2001:db8::1");
+    // The select goes back to the rule's own decision.
+    expect(decision().props!.value).toBe("deny");
   });
 });

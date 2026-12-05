@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from openai4s.server.action_timeline import ActionTimelineService
+from openai4s.server.errors import GatewayError
 from openai4s.server.execution_sources import ExecutionSourcesService
 from openai4s.server.notebook_export import NotebookExportService
 from openai4s.server.recovery_control import RecoveryControlService
@@ -41,6 +42,11 @@ BeforeRevertUnlock = Callable[[str, str, Mapping[str, Any]], None]
 
 #: An embedded notebook figure larger than this is listed by name instead.
 _MAX_SNAPSHOT_READ = 8 * 1024 * 1024
+
+#: R2-19: why no recovery action is offered on a sub-agent's frame.
+SUB_FRAME_RECOVERY_REASON = (
+    "kernel recovery belongs to the Session, not to one of its sub-frames"
+)
 
 
 def _snapshot_reader(store: Any, data_dir: str | Path) -> Callable[[str], bytes | None]:
@@ -414,7 +420,12 @@ class SessionDomainService:
         if frame is None:
             raise KeyError(f"unknown session {root_frame_id!r}")
         if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
-            raise ValueError("branch operations require a root frame")
+            # R1-RUN-6: a sub-agent's page asks too; that is a 404, not a 500.
+            raise GatewayError(
+                404,
+                "branches belong to a Session, not to one of its sub-frames",
+                "not_a_session_root",
+            )
         current_branch_id = self.store.active_session_branch(root_frame_id)
         projection = self.branching.projection(root_frame_id)
         branches = projection.get("branches") or []
@@ -881,6 +892,15 @@ class SessionDomainService:
         if not filters.get("branch_id"):
             filters["branch_id"] = self.store.active_session_branch(root_frame_id)
         projection = self.recovery.actions(root_frame_id, **filters)
+        frame = self.store.get_frame(root_frame_id) or {}
+        if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
+            # R2-19: the list is a menu of mutations the caller may invoke. On
+            # a sub-agent's frame every one of them is refused (the Session's
+            # kernel is recovered from the Session), so none is offered.
+            for action in projection.get("actions") or []:
+                action["enabled"] = False
+                action["reason"] = SUB_FRAME_RECOVERY_REASON
+            return projection
         if (
             self.store.get_setting(session_import_quarantine_key(root_frame_id))
             is not None
@@ -944,6 +964,7 @@ class SessionDomainService:
         root_frame_id: str,
         *,
         runtime_facts: Mapping[str, Any] | None = None,
+        include_all_memories: bool = False,
     ) -> dict[str, Any]:
         """Return one deterministic, versioned Session package.
 
@@ -951,9 +972,15 @@ class SessionDomainService:
         configuration the session resolves to and the loop limits -- and lands
         in ``runtime/environment.json``; without it that file still records the
         exporting process's version, platform and posture.
+        ``include_all_memories`` keeps the text of memories from outside the
+        session's project, which the package otherwise leaves out (item 2).
         """
 
-        return self.packages.export(root_frame_id, runtime_facts=runtime_facts)
+        return self.packages.export(
+            root_frame_id,
+            runtime_facts=runtime_facts,
+            include_all_memories=include_all_memories,
+        )
 
     def session_import(self, data: bytes) -> dict[str, Any]:
         """Validate an untrusted package and create a new view-only Session."""

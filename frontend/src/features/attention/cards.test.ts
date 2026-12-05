@@ -16,27 +16,36 @@ const KIND_STATE: Record<AttentionSourceKind, string> = {
   running: "running",
   queued: "queued",
   approval: "pending",
+  question: "waiting",
   recovery: "failed",
   blocked: "view_only",
   compute: "unknown",
+  failed: "failed",
+  finished: "done",
 };
 
 const KIND_HINT: Record<AttentionSourceKind, string> = {
   running: "watch",
   queued: "queue:2",
   approval: "approve",
+  question: "answer",
   recovery: "restore",
   blocked: "inspect",
   compute: "inspect",
+  failed: "open",
+  finished: "open",
 };
 
 const KIND_SEVERITY: Record<AttentionSourceKind, string> = {
   running: "medium",
   queued: "low",
   approval: "high",
+  question: "high",
   recovery: "high",
   blocked: "medium",
   compute: "high",
+  failed: "high",
+  finished: "low",
 };
 
 function fixture(kind: AttentionSourceKind, extra: Record<string, unknown> = {}) {
@@ -69,8 +78,8 @@ describe("M-02 six-kind state → card mapping", () => {
       projects: [{ project_id: "proj-1", name: "Attention Lab" }],
       now: NOW,
     });
-    expect(cards).toHaveLength(6);
-    expect(new Set(cards.map((c) => c.sourceKind)).size).toBe(6);
+    expect(cards).toHaveLength(9);
+    expect(new Set(cards.map((c) => c.sourceKind)).size).toBe(9);
     expect(cards.map((c) => c.sourceKind).sort()).toEqual([...SOURCE_KINDS].sort());
   });
 
@@ -117,7 +126,7 @@ describe("M-02 six-kind state → card mapping", () => {
       state: "succeeded",
     };
     const cards = cardsFromItems([...SIX, idle, completed], { now: NOW });
-    expect(cards).toHaveLength(6);
+    expect(cards).toHaveLength(9);
     expect(cards.every((c) => (SOURCE_KINDS as readonly string[]).includes(c.sourceKind))).toBe(
       true,
     );
@@ -192,6 +201,10 @@ describe("Needs attention lists decisions only", () => {
       "approval",
       "blocked",
       "compute",
+      // H-88/H-89: an ended session not opened since stays on the board.
+      "failed",
+      "finished",
+      "question",
       "recovery",
     ]);
     const runningJob = cardsFromItems(

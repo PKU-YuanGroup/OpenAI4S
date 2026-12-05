@@ -20,6 +20,7 @@ import {
   switchedText,
   type KernelOutcome,
 } from "../execution/branch";
+import { isNoCheckpointText } from "../execution/conflict";
 import { branchT, provenanceT } from "../execution/copy";
 import { publicText } from "../scrub/scrub";
 import { pendingReplIdentity } from "../../stores/notebook";
@@ -51,6 +52,7 @@ import {
   actionTimelineOverviewVisualExtent,
   actionTimelineSelectionOverlaps,
   latestActionTimelineAttempt,
+  timelineCellTitle,
   timelineCost,
   timelineDurationValue,
   timelineEpochMs,
@@ -65,11 +67,13 @@ import {
   timelineTokenTotal,
 } from "./model";
 import { noteExecutionStarted, renderQueueStrip } from "./queue";
+import { childFrameIfAsked, ROOT_ONLY_VIEWS } from "../sessions/frameKind";
 import { S } from "./s";
 import { ago, localDateTime } from "../chrome/dom";
 import { askConfirm, askText } from "../chrome/dialog";
 import { nbLabelT } from "../notebook/copy";
 import {
+  actionErrorText,
   computeRecordsT,
   restartDecisionTitle,
   timelineStatusText,
@@ -177,6 +181,9 @@ export function timelineGroupTitle(group: any): string {
     ? group.step_titles.filter((title: unknown) => typeof title === "string" && title)
     : [];
   if (steps.length) return steps.map((title) => stepTitleText(title)).join(" · ");
+  // G-55: a Cell's row by the Cell's own title, never its first line of code.
+  const cellTitle = timelineCellTitle(group, (id) => nbFindCell(id)?.title);
+  if (cellTitle) return cellTitle;
   return (group && group.title) || t("timeline.kind." + timelineKind(group || {}));
 }
 
@@ -570,6 +577,19 @@ export type WorkbenchPart = (typeof WORKBENCH_PARTS)[number];
 
 let workbenchLoadsInFlight = 0;
 
+/**
+ * R1-UIA-22: the open frame, when the workbench read found it a sub-agent's
+ * (R1-UIC-13). Create checkpoint, fork, activate, revert and the recovery
+ * actions all belong to the session: on a child each could only be refused
+ * (`not_a_session_root`, and a 500 for a fresh restart), and the branch panel
+ * said "no branch or checkpoint information yet" as though one might come.
+ */
+let childFrameOpen: string | null = null;
+
+function onChildFrame(): boolean {
+  return !!S.currentId && childFrameOpen === S.currentId;
+}
+
 export async function loadWorkbenchState(
   id: string | null,
   force = false,
@@ -586,8 +606,11 @@ export async function loadWorkbenchState(
   workbenchLoadsInFlight += 1;
   try {
     const base = `/frames/${id}`;
+    // R1-UIC-13: a sub-agent's frame has no views of its own here (404).
+    const child = await childFrameIfAsked(id);
+    const rootOnly: readonly string[] = ROOT_ONLY_VIEWS;
     const read = (part: WorkbenchPart, paths: string[]) =>
-      wanted.has(part) ? optionalApi(paths) : Promise.resolve(null);
+      wanted.has(part) && !(child && rootOnly.includes(part)) ? optionalApi(paths) : Promise.resolve(null);
     const [
       timeline,
       execution,
@@ -612,6 +635,7 @@ export async function loadWorkbenchState(
     ]);
     if (request !== S._workbenchReq || id !== S.currentId) return;
     if (full) S._workbenchLoading = null;
+    childFrameOpen = child ? id : null;
     if (timeline)
       S.actionTimeline = mergeActionTimelines(
         S.actionTimeline,
@@ -2946,7 +2970,7 @@ async function executeRecoveryAction(actionId: string): Promise<void> {
     if (S.currentId === frameId) hint(t("recovery.action.done"));
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.recoveryAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.recoveryAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId && S._recoveryActionLoading === actionId) {
       S._recoveryActionLoading = null;
@@ -3076,7 +3100,7 @@ async function createSessionCheckpoint(): Promise<void> {
     await loadWorkbenchState(frameId, true);
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3106,7 +3130,7 @@ async function forkSessionCheckpoint(checkpointId: string): Promise<void> {
     if (S.currentId === frameId) hint(t("branch.forked", shortRuntime(checkpointId)));
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3193,7 +3217,7 @@ export async function activateSessionBranch(
     if (S.currentId === frameId) hint(switchedText(name, outcome));
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3225,7 +3249,7 @@ async function previewSessionRevert(checkpointId: string): Promise<void> {
       };
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3270,7 +3294,7 @@ async function applySessionRevert(): Promise<void> {
     }
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3307,7 +3331,7 @@ async function undoSessionRevert(): Promise<void> {
     if (S.currentId === frameId) hint(t("branch.undone"));
   } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = publicText((error as Error).message, 240);
+      S.workbenchErrors.branchAction = actionErrorText(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3345,6 +3369,12 @@ function currentBranchName(state: any): string {
 }
 
 export function renderBranchPanel(): HTMLElement {
+  if (onChildFrame()) {
+    // R1-UIA-22: one line instead of controls that can only be refused.
+    const note = panelShell(t("timeline.panel.branches"), "branch-panel");
+    note.appendChild(el("div", "workbench-empty timeline-child-note", t("timeline.childFrame")));
+    return note;
+  }
   const panel = panelShell(t("timeline.panel.branches"), "branch-panel"),
     state = S.branchState;
   const busy = !!S._branchActionLoading,
@@ -3377,9 +3407,17 @@ export function renderBranchPanel(): HTMLElement {
     panel.appendChild(
       el("div", "branch-current-summary", t("branch.currentSummary", currentBranchName(state))),
     );
+  // R1-UIA-12: a fork refused for want of a cursor checkpoint (409 by design)
+  // says why, not "failed: <the server's English>".
   if (S.workbenchErrors.branchAction)
     panel.appendChild(
-      el("div", "timeline-error", t("branch.actionFailed", S.workbenchErrors.branchAction)),
+      el(
+        "div",
+        "timeline-error",
+        isNoCheckpointText(S.workbenchErrors.branchAction)
+          ? branchT("branch.noCheckpoint")
+          : t("branch.actionFailed", S.workbenchErrors.branchAction),
+      ),
     );
   if (!state || !(state.branches || []).length) {
     panel.appendChild(el("div", "workbench-empty", t("timeline.noBranch")));
@@ -3653,7 +3691,9 @@ export function renderSecurityPanel(): HTMLElement {
       [sandbox.self_test_passed ? workbenchT("wb.security.passed") : workbenchT("wb.security.notPassed")],
       sandbox.self_test_passed ? "ok" : "warn",
     );
-  row(workbenchT("wb.security.network"), [kernelNetworkText(sandbox.network_policy, notStarted)]);
+  row(workbenchT("wb.security.network"), [
+    kernelNetworkText(sandbox.network_policy, notStarted, sandbox.egress_proxy),
+  ]);
   (sandbox.runtimes || [])
     .filter((runtime: any) => runtime.generation_ended)
     .forEach((runtime: any) => {
@@ -3675,6 +3715,7 @@ export function renderSecurityPanel(): HTMLElement {
     sandbox.state ? "state=" + sandbox.state : "",
     sandbox.backend ? "backend=" + sandbox.backend : "",
     sandbox.network_policy ? "network_policy=" + sandbox.network_policy : "",
+    sandbox.egress_proxy ? "egress_proxy=" + sandbox.egress_proxy : "",
     permission.mode ? "permission=" + permission.mode : "",
   ].filter(Boolean);
   if (sandbox.detail || raw.length) {
@@ -3697,8 +3738,10 @@ function sandboxBackendName(backend: unknown): string {
 }
 
 /** What code in cells can do on the network, from the kernel's measured policy. */
-function kernelNetworkText(policy: unknown, notStarted: boolean): string {
+function kernelNetworkText(policy: unknown, notStarted: boolean, egressProxy?: unknown): string {
   const value = String(policy || "");
+  // G-76: raw network is still blocked; allowlisted HTTP(S) goes through the proxy.
+  if (value === "blocked" && String(egressProxy || "") === "on") return workbenchT("wb.security.net.proxy");
   if (value === "blocked") return workbenchT("wb.security.net.blocked");
   if (value === "raw_allowed") return workbenchT("wb.security.net.allowed");
   if (notStarted) return workbenchT("wb.security.net.unknown");
@@ -4196,7 +4239,8 @@ export function renderDelegationPanel(): HTMLElement {
     row.style.setProperty("--delegation-indent", Math.min(child.depth || 0, 4) * 10 + "px");
     const head = el("div", "delegation-child-head");
     head.appendChild(
-      el("span", "delegation-child-name", child.name || shortRuntime(child.child_id)),
+      // G-68: a live child event carries its title; the role is not a name.
+      el("span", "delegation-child-name", child.title || child.name || shortRuntime(child.child_id)),
     );
     if (child.task_status) head.appendChild(delegateTaskChip(child));
     head.appendChild(
@@ -4664,6 +4708,7 @@ export function renderActionTimeline(): void {
         undo ? undo.branch_id + "/" + undo.revert_checkpoint_id : "",
         S._branchActionLoading || "",
         S.workbenchErrors.branchAction || "",
+        onChildFrame() ? "child" : "",
       ].join("|"),
       renderBranchPanel,
     ),
@@ -4683,10 +4728,14 @@ export function renderActionTimeline(): void {
     ),
   ]);
   syncActionTimelineHistoryState(shell.historyState);
-  const hasRecovery = !!(
-    S.recoveryActions ||
-    (S.recoveryState && (S.recoveryState.status || (S.recoveryState.log || []).length))
-  );
+  // R1-UIA-22: a sub-agent's page has no recovery actions of its own; the
+  // branch panel's note says where they are.
+  const hasRecovery =
+    !onChildFrame() &&
+    !!(
+      S.recoveryActions ||
+      (S.recoveryState && (S.recoveryState.status || (S.recoveryState.log || []).length))
+    );
   const actionNodes = [shell.historyState];
   const technicalNodes = [
     // The status words also depend on the kernel's own state (not started vs

@@ -29,6 +29,7 @@ import mimetypes
 import os
 import queue
 import re
+import stat
 import struct
 import sys
 import tempfile
@@ -46,10 +47,10 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse
 
-from openai4s import datapro, execution_principal, memory_budget
+from openai4s import datapro, execution_principal, memory_budget, memory_prefs
 from openai4s.agent.actions import NO_NATIVE_COMPLETION_NUDGE
 from openai4s.agent.engine import AgentEngine
-from openai4s.agent.finalize import with_finalize_response
+from openai4s.agent.finalize import execution_evidence, with_finalize_response
 from openai4s.agent.ledger import (
     RuntimeActionLedger,
     new_turn_id,
@@ -106,32 +107,67 @@ from openai4s.server import (
     artifact_index,
     artifact_index_routes,
     artifact_preview_routes,
+    artifact_provenance_routes,
     artifact_refs,
     artifact_workbench_routes,
     attention_routes,
     auto_mode_routes,
+    base_path,
+    cited_dois,
+    cluster_config_routes,
+    compute_credentials_routes,
     compute_session_routes,
     compute_tasks,
+    connector_catalog,
+    connector_routes,
+    continuation,
+    continuation_routes,
     contract,
+    credentials_routes,
     diagnostics_routes,
+    env_provision_routes,
+    example_routes,
     example_session,
     file_routes,
     governance_routes,
+    kernel_monitor_routes,
     kernel_routes,
+    licensing_routes,
     local_auth,
+    memory_routes,
+    message_origin,
     mhs_lab_routes,
+    model_fallback,
+    model_options,
+    model_options_routes,
+    network_routes,
+    object_storage_routes,
     onboarding_routes,
     orchestration_routes,
     package_runtime,
+    project_facts,
     project_folder_routes,
     project_history_routes,
     project_listing,
+    question_routes,
     repl_receipts,
     retrieval_source,
     sandbox_grants,
+    session_activity,
+    session_memory,
+    session_options,
+    session_pin_routes,
+    session_seen_routes,
+    side_question_routes,
+    signin_codes,
+    skill_import_routes,
+    steering,
+    steering_routes,
+    storage_routes,
     team_policy,
     team_routes,
     update_routes,
+    usage_routes,
     ws_frames,
 )
 from openai4s.server.action_timeline import ActionTimelineService
@@ -143,6 +179,12 @@ from openai4s.server.agent_run import (
     WebActionExecutor,
     WebEventSink,
     announce_llm_retries,
+)
+from openai4s.server.artifact_notes import (
+    annotate_completion_rows,
+)
+from openai4s.server.artifact_notes import (
+    with_descriptions as with_artifact_descriptions,
 )
 from openai4s.server.artifact_workbench import (
     ArtifactWorkbenchService,
@@ -161,13 +203,25 @@ from openai4s.server.artifacts import (
 from openai4s.server.auto_budget import (
     AutoBudgetAdmission,
     AutoBudgetDenied,
+    abandoned_sends,
     canonical_action_fingerprint,
     execution_action_group,
     token_upper_bound,
     verifiable_token_usage,
 )
 from openai4s.server.auto_mode import AutoModeService, resolve_effective_selection
-from openai4s.server.cell_run import CellExecutionPorts, CellExecutionService
+from openai4s.server.background_record import (
+    BackgroundOutcomeRecorder,
+    claim_background_notes,
+    project_message_background_exec,
+    record_background_finished,
+)
+from openai4s.server.cell_run import (
+    CellExecutionPorts,
+    CellExecutionService,
+    kernel_turn_failure_code,
+    kernel_turn_failure_text,
+)
 from openai4s.server.completion_gate import (
     CompletionGateService,
     message_review_metadata,
@@ -178,7 +232,9 @@ from openai4s.server.completions import (
     completion_message,
     narration_paths,
     response_language,
+    turn_ran_nothing,
     unfinished_turns_since,
+    workspace_table_reader,
 )
 from openai4s.server.delivery import (
     CompletionDeliveryService,
@@ -193,6 +249,7 @@ from openai4s.server.errors import (
     ERROR_CODES,
     INTERNAL_ERROR_MESSAGE,
     GatewayError,
+    NotASessionRoot,
     error_code_for,
     gateway_error_payload,
     log_turn_failure,
@@ -205,7 +262,9 @@ from openai4s.server.execution_coordinator import (
     WebExecutionCoordinator,
 )
 from openai4s.server.execution_views import ExecutionViewService
+from openai4s.server.followup_guard import RecordedCellGuard
 from openai4s.server.global_views import GlobalResearchViewService
+from openai4s.server.memory_capture import MemoryAutoCapture
 from openai4s.server.model_discovery import LocalModelDiscoveryService
 from openai4s.server.model_profiles import (
     CREDENTIAL_SCOPE_MISMATCH as _CREDENTIAL_SCOPE_MISMATCH,
@@ -218,13 +277,22 @@ from openai4s.server.notebook_lineage import (
     bind_cell_lineage,
     official_notebook_enabled,
 )
+from openai4s.server.pipeline_wrapup import PipelineWrapup
 
 # Keep the former gateway helper names as compatibility aliases; plan behavior
 # itself now lives together in PlanService.
-from openai4s.server.plans import PlanService
+from openai4s.server.plans import (
+    PlanService,
+    enter_plan_turn,
+)
 from openai4s.server.plans import extract_plan_json as _extract_plan_json
 from openai4s.server.plans import normalize_plan as _normalize_plan
-from openai4s.server.plans import plan_draft_instruction, plan_mode_request_text
+from openai4s.server.plans import (
+    plan_draft_instruction,
+    plan_draft_supplement,
+    plan_entry_tools,
+    plan_mode_request_text,
+)
 from openai4s.server.plans import public_plan as _plan_public
 from openai4s.server.plans import short_hash as _short_hash
 from openai4s.server.plans import slugify as _slugify
@@ -236,6 +304,16 @@ from openai4s.server.recovery_runtime import (
     bootstrap_r_generation,
     python_runtime_spec,
 )
+from openai4s.server.review_followup import (
+    ReviewFollowups,
+)
+from openai4s.server.review_followup import followup_enabled as review_followup_enabled
+from openai4s.server.review_followup import followup_preview as _followup_preview
+from openai4s.server.review_followup import followup_text as _followup_text
+from openai4s.server.review_followup import message_label as _followup_label
+from openai4s.server.review_followup import recheck_request
+from openai4s.server.review_followup import stored_label as _followup_stored
+from openai4s.server.review_policy import person_request, turn_did_work
 from openai4s.server.reviews import ReviewPorts, ReviewService
 from openai4s.server.scientific_review import ScientificReviewService
 from openai4s.server.security_headers import (
@@ -259,17 +337,29 @@ from openai4s.server.session_package import (
     SessionPackageError,
     session_import_quarantine_key,
 )
-from openai4s.server.session_recovery import PROCESS_INSTANCE_ID, SessionRecoveryService
+from openai4s.server.session_recovery import (
+    PROCESS_INSTANCE_ID,
+    SessionRecoveryService,
+    interruption_reason,
+)
 from openai4s.server.session_runtime import SessionRuntime
 from openai4s.server.share_projection import ShareProjectionBuilder
 from openai4s.server.share_router import ShareRouter
 from openai4s.server.share_service import ShareConflict, ShareService
+from openai4s.server.skill_match_step import SkillMatchStep
 from openai4s.server.skill_sidecars import GenerationSidecarRecorder
+from openai4s.server.skill_suggestion import decide as decide_skill_suggestion
+from openai4s.server.skill_suggestion import stored as _skill_suggestion_stored
 from openai4s.server.skills import SKILL_FAILURE_STATUS, SkillCustomizationService
-from openai4s.server.titles import SessionTitleService
+from openai4s.server.titles import SessionTitleService, heuristic_title
 from openai4s.server.trusted_capture import (
     TRUSTED_CAPTURE_BUSY,
     TrustedCaptureCoordinator,
+)
+from openai4s.server.turn_context import (
+    attachment_manifest,
+    previous_user_message_ms,
+    user_kernel_note,
 )
 from openai4s.server.variable_inspector import VariableInspectorService
 from openai4s.server.volcengine_arkcli import ArkCliError
@@ -287,7 +377,11 @@ from openai4s.storage.governance import QuotaExceeded, record_session_llm_usage
 from openai4s.storage.memories import ALL_PROJECTS as MEMORY_ALL_PROJECTS
 from openai4s.storage.memories import GLOBAL_SCOPE as MEMORY_GLOBAL_SCOPE
 from openai4s.storage.memories import MemoryLimitError
-from openai4s.storage.permissions import InstallRuleRefused
+from openai4s.storage.permissions import (
+    InstallRuleRefused,
+    NetworkRuleRefused,
+    RuleChangeRefused,
+)
 from openai4s.storage.snapshots import revert_recovery_setting_key
 from openai4s.store import Store, get_store
 from openai4s.tools import control_tool_specs, get_tool
@@ -438,7 +532,10 @@ _API_ROOT = contract.API_ROOT
 #: joins it because a client cannot be told it needs a token by a response it
 #: is not allowed to read -- and the route answers with a mode string only,
 #: never with any part of the token.
-_UNAUTHENTICATED_PATHS = frozenset({"/health", _API_ROOT + "/auth/status"})
+_UNAUTHENTICATED_PATHS = frozenset(
+    # `/signin` (G-8) authenticates itself with a single-use code.
+    {"/health", _API_ROOT + "/auth/status", "/signin"}
+)
 
 
 def _wants_html(headers) -> bool:
@@ -631,6 +728,10 @@ _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 #: route — inlining it published `/artifacts/([^/]+)(?:/.*)?` as an endpoint.
 _TEAM_SCOPE_FRAME = re.compile(r"/frames/([^/]+)(?:/.*)?")
 _TEAM_SCOPE_ARTIFACT = re.compile(r"/artifacts/([^/]+)(?:/.*)?")
+#: R1-ART-6 / R1-NET-2 (two lanes found it; one rule kept): version-addressed
+#: GETs whose handler runs the byte guard (`_team_guard_served_artifact`) on
+#: the version it serves (G-101, H-90).
+_TEAM_SELF_GUARDED_VERSION_GET = re.compile(r"versions/[^/]+/(?:vector|page-preview)")
 #: Same rule, same reason (M2 project participation guard): written inline it
 #: was scanned as a route and published `/projects/([^/]+)(?:/.*)?` as an
 #: endpoint. A guard that matches every project path is not an endpoint.
@@ -733,6 +834,29 @@ _COMPRESSED_CTYPES = {
     "bzip2": "application/x-bzip2",
     "xz": "application/x-xz",
 }
+_GENOMICS_TEXT_SUFFIXES = (
+    ".vcf",
+    ".bed",
+    ".bedgraph",
+    ".gff",
+    ".gff3",
+    ".gtf",
+    ".sam",
+    ".fastq",
+    ".fq",
+    ".faa",
+    ".fna",
+)
+_BINARY_DATA_SUFFIXES = (
+    ".bam",
+    ".bai",
+    ".cram",
+    ".h5ad",
+    ".rds",
+    ".rdata",
+    ".rda",
+    ".parquet",
+)
 
 
 def _guess_ctype(name: str) -> str:
@@ -757,6 +881,14 @@ def _guess_ctype(name: str) -> str:
         (".fasta", ".fa", ".nwk", ".treefile", ".log", ".r", ".rmd", ".jl")
     ):
         return "text/plain; charset=utf-8"
+    # R1-ART-10: genomics text formats are text. mimetypes typed `.vcf` as a
+    # vCard and the host's mime.types `.bed` as a RealVNC file; `.sam`, `.gff`
+    # and `.fastq` were octet-stream. Binary data formats stay bytes whatever
+    # a host's mime.types maps them to.
+    if low.endswith(_GENOMICS_TEXT_SUFFIXES):
+        return "text/plain; charset=utf-8"
+    if low.endswith(_BINARY_DATA_SUFFIXES):
+        return "application/octet-stream"
     ctype, encoding = mimetypes.guess_type(name)
     if encoding:
         # ART-11: `x.csv.gz` guesses ("text/csv", "gzip"). The bytes are the
@@ -768,6 +900,48 @@ def _guess_ctype(name: str) -> str:
     if low.endswith((".md", ".markdown", ".txt", ".tsv")):
         return "text/plain; charset=utf-8"
     return "application/octet-stream"
+
+
+#: R1-ART-12: one ``bytes`` range, first and last inclusive, either side open.
+#: Digits are capped so a hostile header cannot make ``int`` refuse or crawl.
+_BYTE_RANGE = re.compile(r"bytes\s*=\s*(\d{0,19})\s*-\s*(\d{0,19})", re.I | re.A)
+#: A ``Range`` the body cannot satisfy: answered 416, never read.
+_UNSATISFIABLE = (-1, -1)
+
+
+def _byte_range(
+    headers: Any, size: int, *, etag: str | None = None
+) -> tuple[int, int] | None:
+    """The one byte range a request asks of a ``size``-byte body (R1-ART-12).
+
+    None serves the whole body: no ``Range``, an ``If-Range`` that is not
+    exactly ``etag`` (R1-ART-22: the strong validator of an exact version's
+    verified bytes; a body without one cannot confirm any ``If-Range``),
+    several ranges, another unit, a malformed one. ``_UNSATISFIABLE`` is a
+    range wholly past the end.
+    """
+
+    header = (headers.get("Range") if headers is not None else None) or ""
+    if not header:
+        return None
+    validator = headers.get("If-Range")
+    if validator and (etag is None or str(validator).strip() != etag):
+        return None
+    match = _BYTE_RANGE.fullmatch(header.strip())
+    if match is None or match.group(1) == match.group(2) == "":
+        return None
+    if match.group(1) == "":
+        suffix = int(match.group(2))
+        if suffix == 0 or size == 0:
+            return _UNSATISFIABLE
+        return (max(0, size - suffix), size - 1)
+    first = int(match.group(1))
+    if match.group(2) and int(match.group(2)) < first:
+        return None  # not a valid range: the whole body
+    if first >= size:
+        return _UNSATISFIABLE
+    last = int(match.group(2)) if match.group(2) else size - 1
+    return (first, min(last, size - 1))
 
 
 def _declare_text_charset(ctype: str) -> str:
@@ -1728,6 +1902,8 @@ class WSHub:
         if t in (
             "text_chunk",
             "user_message",
+            # G-48: so a reconnecting tab knows the message joined the turn.
+            "steering_delivered",
             "notebook_cell_start",
             "notebook_cell_finished",
             "kernel_status",
@@ -1993,6 +2169,11 @@ class WSHub:
         with self._lock:
             return bool(self._live.get(root_frame_id, {}).get("running"))
 
+    def current_step(self, root_frame_id: str) -> dict | None:
+        """H-87: what this session's live turn is doing now, or None."""
+        with self._lock:
+            return session_activity.current_step(self._live.get(root_frame_id))
+
     def has_subscriber(self, root_frame_id: str) -> bool:
         """True iff a live WS client is currently viewing this conversation — so
         the permission gate only prompts (and blocks) when someone can answer."""
@@ -2177,6 +2358,12 @@ class SessionState:
         # The saved memories the current system prompt carries (M-81),
         # recorded when it is built; each turn stamps them on its user row.
         self.memories_applied: list[dict] = []
+        # H-44: what the session is about (its first message), which chooses
+        # the saved memories its prompt carries.
+        self.memory_query = ""
+        # H-50: the memory section at the end of the system prompt, exactly
+        # as placed, so a turn can tell whether it changed.
+        self.memory_section = ""
         self.cell_index = 0
         self.booted = False
         self.turn_lock = threading.Lock()
@@ -2191,6 +2378,10 @@ class SessionState:
         # message/REPL ticket being submitted.
         self.admission_lock = threading.Lock()
         self.cancel = threading.Event()
+        # H-86: model notes for background jobs that ended, taken at the next
+        # model-call boundary (`background_record.claim_background_notes`).
+        self.background_notes: list[str] = []
+        self.background_notes_lock = threading.Lock()
         # Stage 7 binds Guardian's denial circuit to the exact durable Auto Run
         # that owns this turn.  The permission broker callback can arrive from
         # inside a Host RPC, so these stay on the session rather than in a local
@@ -2220,6 +2411,8 @@ class SessionState:
         self.task_mode_binding: bool = False
         self.last_model_prose: str = ""
         self.last_engine_completion = None
+        # H-20: the turn's execution ledger (cells, tool calls), set by _loop.
+        self.last_execution_evidence: dict | None = None
         # What the no-progress circuit stopped this turn for, if it did.
         self.last_progress_stop: dict | None = None
         # Set only around one AgentEngine CodeCell dispatch so the compatible
@@ -2364,6 +2557,11 @@ class MessageJob:
         #: and a lookup that falls back to the root frame yields a *different*
         #: key from the one the turn filed its note under.
         self.branch_id: str = ""
+        #: G-48: the words a queued message would be inserted into the running
+        #: turn with ("" when it cannot be), and whether that happened.
+        self.steer_text: str = ""
+        self.steer_mentions: list[dict] | None = None
+        self.steered: bool = False
 
     def finish(self, result: dict | None = None, error: str | None = None) -> None:
         self.result = result
@@ -2648,14 +2846,21 @@ dump; move one meaningful step at a time.
 
 START INSTANTLY. Your FIRST move of a turn is the first concrete action (a search, \
 a fetch, a code cell) — or simply the answer, if the question is conversational. \
-Do NOT open with a plan: no upfront `host.todo_write`, no prose step list, no \
-"here is my plan first". When the user wants to review a plan before execution they \
-switch on Plan mode: that turn has no tools and its message carries explicit \
-plan-mode instructions, which take precedence over this paragraph for that turn. \
+Do NOT open with a plan of your own accord: no upfront `host.todo_write`, no prose \
+step list, no "here is my plan first". When the user wants to review a plan before \
+execution they either switch on Plan mode (that turn has no tools and its message \
+carries explicit plan-mode instructions, which take precedence over this paragraph \
+for that turn) or ask for it in words ("give me the plan first, run it after I \
+confirm", "先给计划，确认后再执行"): then the native `enter_plan_mode` tool, alone, \
+is the only action of your first reply, and you draft the plan as its result says. \
+The user approves, revises or rejects that plan on the plan card, so never write it \
+as an ordinary answer and wait for them to type "go". \
 Otherwise they chose instant execution, so deliver progress from the very first \
 card. Only for a genuinely long campaign (≳4 distinct stages) may you drop a \
 `host.todo_write` progress tracker — AFTER the work is visibly underway — and \
 keep its statuses current as you go.
+
+[[ask-user]]
 
 THE USER'S OWN CODE. When the user gives you a ```python or ```r cell and asks you \
 to run it, your next reply runs exactly that code, unchanged, as its only action — \
@@ -2668,7 +2873,11 @@ expects to SEE happen, each as its own card):
 1. SEARCH — MANDATORY whenever the task touches external facts, datasets, accession \
 numbers, sequences, or published methods: call `host.web_search("...")` (and \
 `host.web_fetch(url)` to read a hit) BEFORE you write any analysis code, and cite what \
-you find. Do NOT answer such a task from memory or jump straight to synthetic/approximate \
+you find. Papers: find them with `science_search` first (`openalex` for any field, \
+`pubmed` or `europepmc` for biomedicine, `biorxiv` / `medrxiv` for preprints, \
+`crossref` for a DOI's record; one call returns up to 50 registered records with \
+DOIs), then filter; general `web_search` only fills gaps, and a DOI comes from a \
+record, never from memory. Do NOT answer such a task from memory or jump straight to synthetic/approximate \
 data — look it up first; synthetic data is a fallback ONLY after a real fetch has failed. \
 Make queries SMART: short keyword phrases (3–8 terms), never full sentences; put a DOI \
 / arXiv ID / accession directly in the query when you have one (identifier queries are \
@@ -2722,8 +2931,8 @@ observations and conclusions, not hidden chain-of-thought. Activity cards alone 
 not a user-facing analysis.
 - Keep each cell SMALL and focused on ONE action — one search, one env step, one \
 skill load, one download, one figure, one edit. The timeline then reads as a clean \
-sequence of steps, exactly like the reference. A leading `# gerund comment` on a \
-pure-compute cell titles that card.
+sequence of steps, exactly like the reference. Every cell's leading one-line \
+`# comment` (or `run_cell`'s `description`) titles that card.
 - Produce real result FILES for anything worth keeping (save plots with matplotlib \
 `savefig`, tables with `df.to_csv`, reports via `host.write_file`). Every file you \
 create in the working directory is AUTOMATICALLY captured as an artifact the user can \
@@ -2734,8 +2943,16 @@ PURE protocol-only submit cell last in that same reply; it is hidden from the \
 Notebook. The submitted output should normally contain `summary`, `findings`, \
 `metrics`, and `limitations` fields so the durable completion view remains useful. \
 A short follow-up or a direct question is the exception: answer it directly in \
-`summary` and leave out every field that would only repeat that answer. Key \
-`metrics` by short plain-language labels a reader understands, not code identifiers.
+`summary` and leave out every field that would only repeat that answer. A turn \
+that runs no cell and writes no file (a plan, a formula, an explanation) shows \
+only its reply, or `summary` and `main_table` when the reply has no text: the \
+other fields are kept for the record, not shown. Key \
+`metrics` by short plain-language labels a reader understands, not code identifiers, \
+in the user's language and with units; name several quantities of one item \
+`<item> <quantity>` (`IL6 CI low`) so they share a row. Counts of the work itself \
+(papers included, DOIs verified) are not metrics. When the user asked for a table, put that table in the output's `main_table` \
+(`columns` + `rows`, or the `path` of the CSV you wrote): it is shown in the answer \
+body under the summary, above every other section.
 
 Harness tools (an opencode-parity toolset, callable from any ```python cell as host.*):
 - `host.todo_write([{content,status}]) / host.todo_read()` — OPTIONAL progress \
@@ -2747,7 +2964,10 @@ review card checks it off live; `host.plan_read()` returns the approved plan + s
 - `host.web_search(query, num_results=8)` — LIVE web search → {results:[{title,url,\
 snippet}]}; multi-engine with automatic fallback, and a DOI or arXiv ID in the query \
 is answered straight from Crossref/arXiv.
-- `host.web_fetch(url, format="markdown")` — download a page/API and get markdown/text/json.
+- `host.web_fetch(url, format="markdown")` — download a page/API and get markdown/text; \
+a JSON API's whole parsed body is `result["json"]` (do not `json.loads` a page of \
+`content`). `host.web_fetch_many([url, ...])` fetches several in one cell, in order — \
+use it (or a loop) to verify many items at once rather than one call per item.
 - `host.env.list([pkgs])` — the PREBUILT environments (python/struct/phylo/r) + which \
 already has what you need; `host.env.use("struct")` — run the next cells in one of them \
 (no install needed); `host.env.create(name, [pkgs])` — pip-install into the current \
@@ -2761,7 +2981,15 @@ fetches fail there too. The host itself never executes shell — only your pytho
 cells do.
 - `host.read_file / host.write_file / host.edit_file / host.glob / host.grep / \
 host.list_dir` — file tools scoped to your working directory (edit_file does an exact \
-string replace; grep/glob search your files).
+string replace; grep/glob search your files). write_file is for deliverables and \
+configuration, including the one standalone pipeline script an analysis ends with; \
+the analysis steps themselves run as cells.
+- `host.view_image(path, crop=None)` — show a saved image to the user as a card. When \
+this session's model accepts images, it is also attached to the cell's result so you \
+see it when the cell finishes; `crop=[x0, y0, x1, y1]` (fractions of the width and \
+height, or pixels) shows you one region. The call returns `model_sees`: when it is \
+False (a text-only model, or the per-cell image cap) its pixels are not returned to \
+you, so rely on the `figure-style` skill's `layout_issues` check instead.
 - `host.accelerator_status()` — inspect local GPUs and SSH GPU registrations without \
 conflating either with model readiness; `host.remote_gpu_status()` — inspect configured \
 SSH GPU hosts and which real services are provisioned; \
@@ -2771,7 +2999,12 @@ GPU provisioning specialist after verifying a service on the SSH host.
 supplies an existing local checkpoint path, import it into the confined session workspace \
 and hash it. A staged asset is not admitted until a real backend inference canary succeeds.
 - `host.delegate(request, name="SPECIALIST")` — hand a self-contained sub-task to a \
-specialist; `host.mcp.call(server, tool, args)` — call a connector (MCP) tool.
+specialist. Brief it like a colleague who has seen nothing: `task=` (the one thing to \
+do, exact commands), `context=` (what is known and done, exact file paths), \
+`output_format=` (fields or files to return, and the check that proves them), \
+`constraints=[...]` (what not to do) and a short distinct `title=` per child; \
+`print(result)` shows a compact table. `host.mcp.call(server, tool, args)` — call a \
+connector (MCP) tool.
 `import requests`/`httpx` reach the network only where the kernel has direct \
 network (see "Kernel environment"), and they do NOT replace \
 `host.web_search`/`host.web_fetch` for looking things up: the host tools \
@@ -2779,16 +3012,7 @@ render as activity cards, go through the network + provenance layer, and are wha
 user expects to SEE happen. For any external lookup, reach for `host.web_search` FIRST — \
 do not silently substitute a raw-Python script for the visible research step.
 
-Environment (this is a real, networked execution kernel — NOT an offline sandbox; \
-inspect `host.accelerator_status()` before deciding whether local GPUs are visible):
-- Networking is AVAILABLE. Prefer REAL data, and do the lookup with the VISIBLE web \
-tools so the user sees it happen: `host.web_search("...")` to find papers/datasets/ \
-accessions/methods, then `host.web_fetch(url)` to READ a hit or an HTTP/JSON record from \
-NCBI/UniProt/PDB/Ensembl/GEO/arXiv/PubMed. Use `host.bash("curl -L ...")` ONLY to pull \
-down the actual data files (`.gz`/`.h5`/archives) — not to read pages (that hides the \
-research as a shell card). Prefer `host.web_fetch` over raw `requests`/`curl` for any \
-readable page or API. Only fall back to synthetic/approximate data when a real fetch \
-genuinely fails or is too large.
+[[web-networking]]
 - Runtime packages differ by the session's selected environment. NEVER assume a \
 package is installed merely because it is common: check with `host.env.list([pkg])` \
 first. The base environment may contain only a small subset.
@@ -2851,14 +3075,32 @@ CSV/JSON tables, a Markdown or HTML report, and any structure/sequence files the
 asks for — matching the shape of a top scientist's answer. Do the ENTIRE task \
 end-to-end (all steps), not just the first step.
 - No intermediate clutter: only write meaningful FINAL deliverables to the working dir. \
-Do NOT leave scratch/temp files (use /tmp or delete them). Reference any file over ~1 MB \
+Do NOT leave scratch/temp files there: put them in the kernel's private temporary \
+directory — `tempfile.gettempdir()` in a python cell, `tempdir()` in an R cell, \
+`$TMPDIR` in `host.bash` — or delete them. `/tmp` itself is read-only under the kernel \
+sandbox, and the native file tools (`write_file`, `edit_file`) reach only the working \
+dir, so a scratch file outside it is written from a cell. Reference any file over ~1 MB \
 by name in the summary instead of linking it. When you need a tool/repo (e.g. \
-`git clone`, download model weights, `pip install --target`), put it in /tmp or a scratch \
-dir OUTSIDE the working directory and run it from there — the working dir is for \
+`git clone`, download model weights), put it in that private temporary directory (it \
+lasts as long as the kernel) and run it from there — the working dir is for \
 deliverables only, NEVER a checkout of a cloned repo and its weights/examples.
 - If an input file is attached (mentioned in the task), it has been placed in your \
 working directory — just open it by its filename.
 """
+
+#: G-79: where `_gateway_prompt_extra` puts the networking paragraph chosen
+#: from the kernel's sandbox posture (`prompts.web_networking_paragraph`).
+_WEB_NETWORKING_SLOT = "[[web-networking]]"
+
+
+def _gateway_prompt_extra(posture: Mapping[str, Any] | None = None) -> str:
+    """`_GATEWAY_PROMPT_EXTRA` with its networking paragraph filled in (G-79)."""
+
+    from openai4s.prompts import ASK_USER_WHEN_BLOCKED, web_networking_paragraph
+
+    return _GATEWAY_PROMPT_EXTRA.replace(
+        _WEB_NETWORKING_SLOT, web_networking_paragraph(posture), 1
+    ).replace("[[ask-user]]", ASK_USER_WHEN_BLOCKED, 1)
 
 
 _EXPLORE_PROTOCOL = """\
@@ -3008,6 +3250,8 @@ class SessionRunner:
         # Compatibility spelling used by recovery/runtime probes.
         self.coordinator = self.executions
         self._turn_local = threading.local()
+        # G-103: review findings handed back to the agent as one follow-up.
+        self.review_followups = ReviewFollowups()
         self.reviews = ReviewService(
             store=lambda: self.store,
             lock=self._lock,
@@ -3038,8 +3282,8 @@ class SessionRunner:
                     *args, **kwargs
                 ),
                 review_config_for=lambda state: self._review_llm_cfg(state),
-                artifact_excerpt=lambda artifact: self._review_artifact_excerpt(
-                    artifact
+                artifact_excerpt=lambda artifact, **kw: self._review_artifact_excerpt(
+                    artifact, **kw
                 ),
                 profile_credential=lambda profile: self._profile_credential(
                     dict(profile)
@@ -3224,9 +3468,33 @@ class SessionRunner:
                     root_frame_id,
                     usage,
                     unmeasured_kind="llm_overhead_unmeasured",
+                    purpose="title",
                 )
                 if root_frame_id
                 else None
+            ),
+        )
+        # G-125: post-turn memory capture, metered like a title call.
+        self.memory_capture = MemoryAutoCapture(
+            store=lambda: self.store,
+            chat_call=lambda messages, llm_cfg, **kwargs: chat(
+                messages, llm_cfg, **kwargs
+            ),
+            usage_sink=lambda root_frame_id, usage: (
+                record_session_llm_usage(
+                    self.store,
+                    root_frame_id,
+                    usage,
+                    unmeasured_kind="llm_overhead_unmeasured",
+                    purpose="memory",
+                )
+                if root_frame_id
+                else None
+            ),
+            team_mode=lambda: bool(getattr(self.cfg, "team_mode", False)),
+            # H-51: what it proposed reaches the session as `memory_proposed`.
+            broadcast=lambda root_frame_id, event: self.hub.broadcast(
+                root_frame_id, event
             ),
         )
         self.cells = CellExecutionService(
@@ -3277,6 +3545,7 @@ class SessionRunner:
                 ),
                 bind_lineage=self._bind_notebook_lineage,
                 cancelled=self._cell_cancelled,
+                previous_generation=self._previous_cell_generation,
             )
         )
         self.recovery = SessionRecoveryService(
@@ -4078,6 +4347,30 @@ class SessionRunner:
         except Exception:  # noqa: BLE001 — unknown background state is occupied
             return [{"status": "running"}]
 
+    def _background_wait_interrupt(self, st: SessionState) -> str | None:
+        """Why an `exec_wait` in this session's turn should end now (H-84).
+
+        ``"stopped"`` once the turn is cancelled; ``"user_message"`` while a
+        message the user sent waits in this branch's queue (a held queue does
+        not count: nothing runs from it until the user acts). None otherwise.
+        """
+
+        if st.cancel.is_set():
+            return "stopped"
+        try:
+            snapshot = self.executions.snapshot(st.root_frame_id)
+        except Exception:  # noqa: BLE001 - an unreadable queue only waits
+            return None
+        branch_id = str(getattr(st, "branch_id", "") or "")
+        for item in snapshot.get("queue") or ():
+            owner = item.get("owner") or {}
+            if str(owner.get("kind") or "") != "agent" or item.get("held"):
+                continue
+            if item.get("branch_id") and str(item["branch_id"]) != branch_id:
+                continue
+            return "user_message"
+        return None
+
     def _background_active(self, st: SessionState) -> bool:
         return any(
             str(job.get("status") or "").lower() == "running"
@@ -4416,6 +4709,21 @@ class SessionRunner:
         # sidebars say "waiting for approval" rather than "running". Every
         # request in the tree is the root's (the broker keys them by root).
         approval = kind in ("await_permission", "permission_resolved")
+        # H-80: a question the agent put to the user blocks the turn the same
+        # way, and the sidebars say "waiting for your answer".
+        question = kind in ("question_request", "question_resolved")
+        if question:
+            frame = self.store.get_frame(root_frame_id) or {}
+            notify = getattr(self.hub, "notify_directory", None)
+            if callable(notify):
+                payload = _session_status_event(
+                    root_frame_id, frame.get("project_id"), "question"
+                )
+                payload["awaiting_answer"] = kind == "question_request" or (
+                    self.question_waiting(root_frame_id)
+                )
+                notify(root_frame_id, frame.get("project_id"), payload)
+            return
         if not approval and kind != "frame_update":
             return
         if not approval and event.get("frame_id") not in (None, root_frame_id):
@@ -4431,6 +4739,27 @@ class SessionRunner:
         if approval:
             payload["awaiting_approval"] = self.approval_waiting(root_frame_id)
         notify(root_frame_id, project_id, payload)
+
+    def _plan_approver_reachable(self, root_frame_id: str) -> bool:
+        """H-73: whether a person can approve a plan this turn would draft."""
+        try:
+            from openai4s.permissions import broker
+
+            return bool(
+                broker().human_reachable(store=self.store, frame_id=root_frame_id)
+            )
+        except Exception:  # noqa: BLE001 - unreadable attendance is no one
+            return False
+
+    @staticmethod
+    def question_waiting(root_frame_id: str) -> bool:
+        """H-80: whether this session's turn waits on the user's answer."""
+        try:
+            from openai4s.questions import question_broker
+
+            return bool(question_broker().is_pending(root_frame_id))
+        except Exception:  # noqa: BLE001 - a status read never fails a request
+            return False
 
     @staticmethod
     def approval_waiting(root_frame_id: str) -> bool:
@@ -5316,9 +5645,23 @@ class SessionRunner:
         self,
         root_frame_id: str,
         project_id: str,
+        *,
+        include_all_memories: bool = False,
     ) -> dict[str, Any]:
-        """Serialize an HTTP package read with all session workspace writers."""
+        """Serialize an HTTP package read with all session workspace writers.
 
+        ``include_all_memories``: keep the text of memories from outside the
+        session's project (``?memories=all``), which is left out by default.
+        """
+
+        frame = self.store.get_frame(root_frame_id) or {}
+        if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
+            # R1-RUN-6: a sub-agent's page asks too; `_state` would 500.
+            raise GatewayError(
+                404,
+                "only a Session can be exported, not one of its sub-frames",
+                "not_a_session_root",
+            )
         st = self._state(root_frame_id, project_id, allow_quarantined=True)
         # What only the daemon knows: the model configuration this session
         # resolves to (the same `_llm_cfg` a turn dispatches under) and its
@@ -5338,7 +5681,9 @@ class SessionRunner:
             reason="session package export",
         ):
             return self.session_domain.session_export(
-                root_frame_id, runtime_facts=runtime_facts
+                root_frame_id,
+                runtime_facts=runtime_facts,
+                include_all_memories=include_all_memories,
             )
 
     def _prepare_revert_unlock(
@@ -5654,6 +5999,14 @@ class SessionRunner:
     ) -> dict:
         """Run one enabled recovery mutation under an exact FIFO ticket."""
 
+        frame = self.store.get_frame(root_frame_id) or {}
+        if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
+            # R2-19: a sub-agent's frame can be named here; `_state` would 500.
+            raise GatewayError(
+                404,
+                "kernel recovery belongs to a Session, not to one of its sub-frames",
+                "not_a_session_root",
+            )
         quarantine = self.import_quarantine(root_frame_id)
         if quarantine and (action_id != "restart_fresh" or not confirmed):
             raise RecoveryActionError(
@@ -5765,6 +6118,13 @@ class SessionRunner:
             dispatcher.background_kernel_factory = factory
             self._persist_env(st.root_frame_id, name)
 
+        def licence_code() -> str:
+            # Not `_maybe_call`: an error it swallowed left the recovered
+            # kernel with the licence its checkpoint's hooks hold. Raised, it
+            # fails the recovery ("Skill licence gate failed").
+            gate = getattr(self._skills_for(st), "licence_gate_code", "")
+            return str((gate() if callable(gate) else gate) or "")
+
         return SessionRecoveryRuntime(
             RecoveryRuntimePorts(
                 root_frame_id=st.root_frame_id,
@@ -5779,6 +6139,7 @@ class SessionRunner:
                 bootstrap_code=lambda: _maybe_call(
                     getattr(self._skills_for(st), "bootstrap_code", "")
                 ),
+                licence_code=licence_code,
                 python_published=python_published,
                 r_published=lambda key: setattr(st, "r_env_name", key),
                 bind_candidate=lambda candidate, interrupt: (
@@ -5835,7 +6196,7 @@ class SessionRunner:
         if not root_frame_id:
             return
         self._add_frame_tokens_best_effort(root_frame_id, usage)
-        record_review_llm_usage(self.store, root_frame_id, usage)
+        record_review_llm_usage(self.store, root_frame_id, usage, purpose="review")
 
     def _add_frame_tokens_best_effort(self, root_frame_id: str, usage: Any) -> None:
         """The legacy per-frame counter half, which is a display projection.
@@ -5855,7 +6216,9 @@ class SessionRunner:
         except Exception:  # noqa: BLE001 - metering never breaks the call
             pass
 
-    def _record_overhead_usage(self, root_frame_id: str, usage: Any) -> None:
+    def _record_overhead_usage(
+        self, root_frame_id: str, usage: Any, purpose: str | None = None
+    ) -> None:
         """Charge a daemon-owned call to a session: both halves.
 
         Used by the context summarizer and by the V2 scientific Reviewer.
@@ -5872,7 +6235,8 @@ class SessionRunner:
         call are real spend and belong in the window.
         """
         self._add_frame_tokens_best_effort(root_frame_id, usage)
-        record_session_llm_usage(self.store, root_frame_id, usage)
+        # H-57: the caller names the purpose; none is recorded as "other".
+        record_session_llm_usage(self.store, root_frame_id, usage, purpose=purpose)
 
     def _record_screening_usage(self, root_frame_id: str, usage: Any) -> None:
         """Charge a pre-execution screener's tokens to a session.
@@ -6104,7 +6468,8 @@ class SessionRunner:
             fallback_project=project_id,
         )
         if scope["root_frame_id"] != root_frame_id:
-            raise ValueError("Web session operations require a root frame id")
+            # R3-RUN-4: a 404 on every route that reaches this, not a 500.
+            raise NotASessionRoot("Web session operations require a root frame id")
         if not allow_quarantined:
             self.require_session_writable(root_frame_id, "starting a live runtime")
         project_id = scope["project_id"]
@@ -6296,7 +6661,7 @@ class SessionRunner:
         stop→start cycle keeps the conversation intact."""
         if st.messages:
             return
-        ctx = SYSTEM_PROMPT + _GATEWAY_PROMPT_EXTRA
+        ctx = SYSTEM_PROMPT + _gateway_prompt_extra()
         # Safety fragments (report biO + oiO): the enforcement side lives in the
         # pre-exec classifier (_execute_and_log), the in-kernel audit hook, and
         # the dispatcher injection screen — this is the prompt-level guidance.
@@ -6315,44 +6680,19 @@ class SessionRunner:
         proj = self.store.get_project(st.project_id) if st.project_id else None
         if proj and (proj.get("context") or "").strip():
             ctx += "\n\nProject context:\n" + proj["context"].strip()
+        # G-95: literature access the user set up (named, never a key).
+        try:
+            from openai4s import literature_access as _literature
+
+            literature_line = _literature.prompt_line(self.store)
+            if literature_line:
+                ctx += "\n\n" + literature_line
+        except Exception:  # noqa: BLE001 - context is best-effort here
+            pass
         skills = self._skills_for(st)
         sctx = _maybe_call(getattr(skills, "system_context", ""))
         if sctx:
             ctx += "\n\n" + sctx
-        # long-term memory: inject saved memory blocks when the feature is on
-        st.memories_applied = []
-        try:
-            if self.store.get_setting("memory_enabled", "0") == "1":
-                # This session's project plus the global tier it inherits, and
-                # never every project. `or "all"` here meant a session with a
-                # falsy project_id seeded its system prompt with the whole
-                # installation's remembered context; "default" matches what
-                # `resolve_frame_scope` falls back to, so the two agree.
-                mems = self.store.list_memories(project_id=st.project_id or "default")
-                if mems:
-                    # `mems[:50]` bounded the count and nothing else. Fifty
-                    # memories of a pasted protocol is ~600k characters —
-                    # roughly 150k tokens against a 262k window, spent on
-                    # background before the user has said anything, on every
-                    # turn. A count cannot bound this because length is what
-                    # varies.
-                    kept_rows, kept, dropped = memory_budget.select_with_rows(mems)
-                    block = memory_budget.render(kept, dropped)
-                    if block:
-                        ctx += "\n\n" + block
-                    # Which ones, as the prompt was built (M-81): the turn's
-                    # "N memories applied" mark reads this record, not the
-                    # memories as they are by the time someone looks.
-                    st.memories_applied = memory_budget.applied(kept_rows)
-                    # The Context panel reports this. A budget the user cannot
-                    # see is one they discover by noticing the agent has
-                    # forgotten something, which is the worst way to learn it.
-                    if dropped:
-                        st.context_omissions["memory"] = list(dropped)
-                    else:
-                        st.context_omissions.pop("memory", None)
-        except Exception:  # noqa: BLE001
-            pass
         # Specialists the agent can delegate to (host.delegate(request, name=...))
         try:
             specialists = self.store.specialist_profiles(
@@ -6442,6 +6782,25 @@ class SessionRunner:
             from openai4s.prompts import local_capability_note
 
             ctx += "\n\n" + local_capability_note(st.env_name)
+        except Exception:  # noqa: BLE001
+            pass
+        # Long-term memory (G-125: on by default): when to read and write it
+        # (G-126) and, H-44, the saved memories most related to this session,
+        # recording what was applied (M-81) and omitted. Last, H-50: each turn
+        # re-reads it (`session_memory.refresh`) and rewrites only this tail.
+        st.memories_applied = []
+        st.memory_section = ""
+        try:
+            section = session_memory.build(
+                self.store,
+                st.project_id,
+                st.memory_query
+                or session_memory.session_query(self.store, st.root_frame_id),
+                st.root_frame_id,
+            )
+            session_memory.record(st, section)
+            st.memory_section = session_memory.suffix(section)
+            ctx += st.memory_section
         except Exception:  # noqa: BLE001
             pass
         # The Action Ledger, rather than UI prose/execution-log projections,
@@ -6654,11 +7013,22 @@ class SessionRunner:
         # every trusted foreground capture boundary.
         # ART-5: the same lifetime captures what the job wrote when it ends --
         # foreground capture only sees files changed during a Cell.
-        dispatcher.background_execution_lease = lambda: BackgroundCaptureLifetime(
-            self.artifacts,
-            st,
-            st.trusted_capture.background(),
-            self.hub.emitter(st.root_frame_id),
+        # H-86: when an agent's job ends, the conversation and the model are
+        # told (state, who stopped it, duration, last output line).
+        dispatcher.background_execution_lease = lambda: BackgroundOutcomeRecorder(
+            BackgroundCaptureLifetime(
+                self.artifacts,
+                st,
+                st.trusted_capture.background(),
+                self.hub.emitter(st.root_frame_id),
+            ),
+            lambda record: record_background_finished(
+                self.store, st, record, self.hub.emitter(st.root_frame_id)
+            ),
+        )
+        # H-84: a Stop or a new user message ends an `exec_wait` early.
+        dispatcher.background_wait_interrupt = lambda: self._background_wait_interrupt(
+            st
         )
         self._configure_background_kernel_factory(st, dispatcher)
         # Refresh per-turn model/delegation wiring without replacing the stable
@@ -6973,14 +7343,20 @@ class SessionRunner:
         except Exception as error:
             started = not getattr(error, "llm_not_started", False)
             known = verifiable_token_usage(getattr(error, "usage", None))
+            # Item 11: a send abandoned unanswered is a call of unknown spend
+            # (``abandoned_sends``).
+            abandoned = abandoned_sends(getattr(error, "usage", None))
             try:
                 self._settle_auto_budget(
-                    admission, started=started, unknown=started and known is None
+                    admission,
+                    started=started,
+                    unknown=started and known is None,
+                    committed_amount=1 + abandoned,
                 )
                 self._settle_auto_budget(
                     token_admission,
                     started=started,
-                    unknown=started and known is None,
+                    unknown=started and (known is None or abandoned > 0),
                     committed_amount=known,
                 )
             except AutoBudgetDenied as denied:
@@ -6990,10 +7366,13 @@ class SessionRunner:
                 raise
             raise
         usage_total = None
+        abandoned = 0
         if admission is not None:
-            usage_total = verifiable_token_usage(
-                result.get("usage") if isinstance(result, Mapping) else None
-            )
+            usage = result.get("usage") if isinstance(result, Mapping) else None
+            usage_total = verifiable_token_usage(usage)
+            # Item 11: a send abandoned unanswered before the one that answered
+            # may have been billed too, for an amount nobody will learn.
+            abandoned = abandoned_sends(usage)
             if usage_total is None:
                 self._settle_auto_budget(admission, started=True, unknown=True)
                 self._settle_auto_budget(token_admission, started=True, unknown=True)
@@ -7013,11 +7392,14 @@ class SessionRunner:
                 self._note_auto_budget_trip(st, denied, run_id=run_id, cancel=False)
                 raise denied
         try:
-            self._settle_auto_budget(admission, started=True)
+            self._settle_auto_budget(
+                admission, started=True, committed_amount=1 + abandoned
+            )
             if token_admission is not None and usage_total is not None:
                 self._settle_auto_budget(
                     token_admission,
                     started=True,
+                    unknown=abandoned > 0,
                     committed_amount=usage_total,
                 )
         except AutoBudgetDenied as denied:
@@ -7871,6 +8253,10 @@ class SessionRunner:
                     trusted_capture_lease=capture_lease,
                     env=child_env,
                     destination_credential=self._child_destination_credential(st),
+                    # G-51: the sub-agent model for a spec that names none.
+                    default_model=lambda: model_options.subagent_model_spec(
+                        self.store, st.root_frame_id
+                    ),
                 )
                 st.delegation_runner = runner
             else:
@@ -8012,6 +8398,20 @@ class SessionRunner:
             return None
         return f"unsupported kernel language: {language}"
 
+    def _previous_cell_generation(
+        self, st: SessionState, language: str, origin: str
+    ) -> str | None:
+        """H-3: the worker generation of the session's last recorded Cell."""
+        cells = self.store.list_cells(st.root_frame_id, branch_id=st.branch_id)
+        for cell in reversed(cells):
+            if (
+                str(cell.get("language") or "python") == language
+                and str(cell.get("origin") or "") == origin
+                and cell.get("generation_id")
+            ):
+                return str(cell["generation_id"])
+        return None
+
     def _cell_cancelled(self, st: SessionState) -> bool:
         """Whether the Cell about to start belongs to a cancelled execution.
 
@@ -8094,6 +8494,8 @@ class SessionRunner:
                         "step_id": ev.get("step_id"),
                         "status": ev.get("status"),
                         "note": ev.get("note"),
+                        # G-63: the step's one-line result, shown under it.
+                        "result": ev.get("result"),
                     }
                 )
             except Exception:  # noqa: BLE001 — telemetry must never break a turn
@@ -9056,6 +9458,8 @@ class SessionRunner:
         on_admitted: Callable[[MessageJob], None] | None = None,
         mentions: list[dict] | None = None,
         attachments: list[dict] | None = None,
+        steer: bool = False,
+        preview: str | None = None,
     ) -> MessageJob:
         """Start a user turn in a background thread.
 
@@ -9110,6 +9514,23 @@ class SessionRunner:
         job = MessageJob(f"job-{uuid.uuid4().hex[:12]}", root_frame_id)
         job.model_profile_id = frozen["model_profile_id"]
         job.model_profile_revision = frozen["model_profile_revision"]
+        steerable = steering.steerable_submission(
+            plan=plan, annos=annos, attachments=attachments, task_mode=task_mode
+        )
+        if steerable:
+            job.steer_text = text
+            job.steer_mentions = mentions
+        if steer:
+            # G-60: queued already marked "insert at next step" (the token
+            # chip's "Wrap up now"); refused rather than started as a turn.
+            steering.require_running_turn(self, root_frame_id)
+            if not steerable:
+                raise GatewayError(
+                    400,
+                    "a message with attachments, pinned comments, plan mode or "
+                    "a task mode cannot be inserted into a running turn",
+                    "steer_not_supported",
+                )
         ticket = self._queue_execution(
             st,
             owner="agent",
@@ -9123,7 +9544,8 @@ class SessionRunner:
             # would show a queued item running under a configuration it is not.
             metadata={
                 # Display text: a text-form `@name#v-<id>` previews as `@name`.
-                "preview": queue_preview(artifact_refs.display_text(text)),
+                # R1-REV-7: a caller's own label (a review follow-up's) instead.
+                "preview": queue_preview(preview or artifact_refs.display_text(text)),
                 # The sender's `X-Request-Id` (its `user_message` carries it
                 # too): the sending tab knows its own bubble by it before the
                 # 202 has named the execution, so the bubble every tab draws
@@ -9131,6 +9553,9 @@ class SessionRunner:
                 "request_id": job.request_id,
                 "model_profile_id": job.model_profile_id,
                 "model_profile_revision": job.model_profile_revision,
+                # G-48: whether "Insert at next step" may take it.
+                "steerable": steerable,
+                **({"steer": True} if steer else {}),
             },
         )
         job.execution_id = ticket.execution_id
@@ -9305,7 +9730,8 @@ class SessionRunner:
                 if not job.done.is_set():
                     job.finish(
                         result={
-                            "status": "cancelled",
+                            # G-48: delivered into the running turn instead.
+                            "status": "steered" if job.steered else "cancelled",
                             "frame_id": root_frame_id,
                             "job_id": job.job_id,
                             "execution_id": ticket.execution_id,
@@ -9313,6 +9739,17 @@ class SessionRunner:
                             "reason": str(e),
                         }
                     )
+                # R1-REV-1: a review follow-up dropped before it ran settles
+                # its card (after `finish`: `_queue_review_followup` reads it).
+                self._best_effort(
+                    "review_followup",
+                    lambda: self.review_followups.settle_unrun(
+                        self.store,
+                        self.hub.emitter(root_frame_id),
+                        root_frame_id,
+                        job.request_id,
+                    ),
+                )
             except Exception as e:  # noqa: BLE001
                 if outcome.get("handled") is not e:
                     # Not ours. The lease itself refused, or something outside
@@ -9721,6 +10158,10 @@ class SessionRunner:
             drain_remote_provenance=self._remote_provenance_drain(st),
             artifact_receipts=artifact_receipt_map(artifact_receipts or []),
             cell_failed=cell_failed,
+            # H-76: a file a delegated child's own kernel wrote is its Artifact.
+            producer_for_path=getattr(
+                getattr(st, "delegation_runner", None), "producer_for", None
+            ),
         )
 
     def _invoke_control_with_artifacts(self, st, call, emit, invoke):
@@ -10021,6 +10462,10 @@ class SessionRunner:
                 self.store,
                 model_override=(st.model if (st is not None and st.model) else None),
             )
+        # G-44: the session's reasoning effort, else the instance default.
+        config = model_options.with_effort(
+            config, self.store, getattr(st, "root_frame_id", None)
+        )
         # The Reviewer first resolves its own destination, then applies this
         # same member-key rule. An agent-only key must not refuse that review.
         return self._apply_user_llm_key(config, st) if apply_user_key else config
@@ -10274,6 +10719,10 @@ class SessionRunner:
         guidance = llm_setup_message(exc, zh=zh)
         if guidance is not None:
             return guidance
+        # H-4: a kernel death says which Cell, how it ended and what is next.
+        kernel_text = kernel_turn_failure_text(exc, language)
+        if kernel_text is not None:
+            return kernel_text
         if failure_code == "llm_deadline_exceeded":
             return (
                 "**模型调用已达到总时限。** 请缩小请求后在当前会话继续。"
@@ -10496,8 +10945,10 @@ class SessionRunner:
             return None
 
     @staticmethod
-    def _review_artifact_excerpt(artifact: dict) -> str | None:
-        return ReviewService.artifact_excerpt(artifact)
+    def _review_artifact_excerpt(
+        artifact: dict, *, workspace: Path | str | None = None
+    ) -> str | None:
+        return ReviewService.artifact_excerpt(artifact, workspace=workspace)
 
     def _run_reviewer(
         self,
@@ -10510,6 +10961,7 @@ class SessionRunner:
         cell_count_before: int,
         step_count_before: int = 0,
         mode: str = "auto",
+        recheck: list[dict] | None = None,
     ) -> dict | None:
         return self.reviews.run(
             st,
@@ -10520,7 +10972,104 @@ class SessionRunner:
             cell_count_before=cell_count_before,
             step_count_before=step_count_before,
             mode=mode,
+            recheck=recheck,
         )
+
+    def _offer_skill_suggestion(
+        self,
+        st: SessionState,
+        emit,
+        published: Mapping[str, Any],
+        assistant_visible: list,
+        cell_count_before: int,
+        *,
+        had_inputs: bool,
+    ) -> None:
+        """G-107: mark a reusable turn's final answer with ``skill_suggestion``.
+
+        Stored on the answer's row (now, when delivery already wrote it;
+        otherwise on its block, written at the turn boundary) and streamed as
+        a ``skill_suggestion`` event, so the chip is there live and on reload.
+        """
+
+        suggestion = decide_skill_suggestion(
+            st.last_engine_completion or getattr(st.dispatcher, "last_output", None),
+            self.store.list_cells(st.root_frame_id)[cell_count_before:],
+            had_inputs=had_inputs,
+        )
+        if suggestion is None:
+            return
+        message_id = published.get("message_id")
+        if message_id:
+            self.store.update_message_metadata(
+                str(message_id), {"skill_suggestion": suggestion}
+            )
+        elif assistant_visible:
+            assistant_visible[-1]["skill_suggestion"] = suggestion
+        emit(
+            {
+                "type": "skill_suggestion",
+                "frame_id": st.root_frame_id,
+                **({"message_id": message_id} if message_id else {}),
+                **suggestion,
+            }
+        )
+
+    def _queue_review_followup(
+        self,
+        st: SessionState,
+        emit,
+        review: Any,
+        user_text: str,
+        review_round: int = 1,
+    ) -> None:
+        """G-103: hand qualifying review findings back as one follow-up turn.
+
+        Queued behind this turn like any message, under its own request id;
+        the follow-up's user row is labelled and its review card settled by
+        ``ReviewFollowups``. Best effort: a refusal leaves the card as it is.
+        """
+
+        meta = self.review_followups.plan(
+            self.store,
+            st.root_frame_id,
+            review,
+            user_text,
+            is_followup_turn=bool(getattr(st, "review_followup", None)),
+            review_round=review_round,
+        )
+        if meta is None:
+            return
+        token = set_correlation_id(new_correlation_id())
+        try:
+            job = self.submit_message(
+                st.root_frame_id,
+                st.project_id,
+                _followup_text(meta),
+                # R1-REV-7: the queue shows its label, not the instruction.
+                preview=_followup_preview(meta),
+            )
+        except Exception as error:  # noqa: BLE001 - the answer stands as is
+            record_diagnostic(error, surface="review:followup")
+            return
+        finally:
+            reset_correlation_id(token)
+        self._best_effort(
+            "review_followup",
+            lambda: self.review_followups.started(
+                self.store, emit, st.root_frame_id, meta
+            ),
+        )
+        # R1-REV-1: registered after "in progress" is shown, so a drop that
+        # settles it cannot be overwritten; one dropped already is settled here.
+        self.review_followups.register(job.request_id, meta)
+        if job.done.is_set():
+            self._best_effort(
+                "review_followup",
+                lambda: self.review_followups.settle_unrun(
+                    self.store, emit, st.root_frame_id, job.request_id
+                ),
+            )
 
     def review_call_inflight(self, root_frame_id: str) -> bool:
         return self.reviews.call_inflight(root_frame_id)
@@ -11318,6 +11867,7 @@ class SessionRunner:
         task_mode: str | None = None,
         mentions: list[dict] | None = None,
         attachments: list[dict] | None = None,
+        origin: str | None = None,
     ) -> dict:
         st = self._state(root_frame_id, project_id)
         if frozen_binding:
@@ -11390,7 +11940,20 @@ class SessionRunner:
             set_mode = getattr(st.dispatcher, "set_task_mode", None)
             if callable(set_mode):
                 set_mode(st.task_mode if st.task_mode_binding else None)
+            if not st.memory_query:
+                # H-44: the first message a person typed in this session, or
+                # this one when it is the first.
+                st.memory_query = session_memory.session_query(
+                    self.store,
+                    root_frame_id,
+                    plan_mode_request_text(user_text) if st.plan else user_text,
+                )
             self._seed_messages(st)
+            # H-50: this turn's memory set, re-read; a memory deleted or
+            # edited since the last turn stops (or starts) being used now.
+            self._best_effort(
+                "memory_refresh", lambda: session_memory.refresh(st, self.store)
+            )
             self.store.update_frame(root_frame_id, status="processing")
             emit(
                 {
@@ -11417,6 +11980,17 @@ class SessionRunner:
             # concise LLM-written summary in the background — off the turn's path.
             frame = self.store.get_frame(root_frame_id) or {}
             title_placeholder = ""
+            # G-103: a turn queued to answer review findings is labelled so.
+            st.review_followup = self.review_followups.take(turn_request_id)
+            # H-48: text the harness composed (a plan's execution prompt, a
+            # review follow-up, the workbench's continue prompts) is marked on
+            # its row; titles and memory capture read only a person's words.
+            harness_kind = (
+                message_origin.known_kind(origin)
+                or (message_origin.REVIEW_FOLLOWUP if st.review_followup else None)
+                or message_origin.composed_kind(user_text)
+            )
+            composed = harness_kind in message_origin.HARNESS_KINDS
             # A plan turn's request can open with the workbench's plan-mode
             # prompt; the title is the task inside it. The summarizer handed the
             # prompt followed it instead of titling, so the 80-character
@@ -11426,8 +12000,13 @@ class SessionRunner:
             # text, and the hash is the version, not the user's words (ART-16).
             # Nor is a `@project:<path>` token: the title is what was asked.
             title_text = artifact_refs.title_text(title_text)
-            if not (frame.get("name") or frame.get("task_summary")):
-                title_placeholder = re.sub(r"\s+", " ", title_text).strip()[:80]
+            if not (composed or frame.get("name") or frame.get("task_summary")):
+                # H-34: a rule-made title at once (the first sentence, cut
+                # cleanly); the model title replaces it when it arrives.
+                title_placeholder = (
+                    heuristic_title(title_text)
+                    or re.sub(r"\s+", " ", title_text).strip()[:80]
+                )
                 self.store.update_frame(root_frame_id, task_summary=title_placeholder)
             # Written with the row, so neither can outlive it: the files it was
             # sent with (M-10) and the saved memories this turn's system prompt
@@ -11437,6 +12016,10 @@ class SessionRunner:
                 user_metadata["attachments"] = attachments
             if st.memories_applied:
                 user_metadata["memories"] = list(st.memories_applied)
+            if st.review_followup:
+                user_metadata["review_followup"] = _followup_label(st.review_followup)
+            if harness_kind:
+                user_metadata[message_origin.ORIGIN_KEY] = harness_kind
             stored_user_message = self.store.add_message(
                 root_frame_id=root_frame_id,
                 branch_id=st.branch_id,
@@ -11478,6 +12061,47 @@ class SessionRunner:
                 block = _format_annotations_block(annos)
                 if block:
                     resolved = (resolved + "\n\n" + block).strip()
+            if attachments:
+                # G-133: path, size, kind and a short preview of each attached
+                # file, in the model's copy only (the stored row is unchanged).
+                manifest = attachment_manifest(self.store, st.workspace, attachments)
+                if manifest:
+                    resolved = (resolved + "\n\n" + manifest).strip()
+            # G-123: up to three skills that may fit the request, as one line
+            # of model-only context; nothing is loaded. H-67: the suggestion is
+            # also a step the page shows, closed with what the turn loaded.
+            # A review follow-up or a "continue" prompt is the harness's own
+            # wording ("correct the report, table or figure"): it suggests none.
+            skill_match = SkillMatchStep.begin(
+                self._skills_for(st),
+                "" if harness_kind in message_origin.NO_REQUEST_KINDS else title_text,
+                session_id=root_frame_id,
+                sink=getattr(st.dispatcher, "on_step", None),
+            )
+            if skill_match.note:
+                resolved = (resolved + "\n\n" + skill_match.note).strip()
+            # G-75: Notebook cells the user ran in the shared kernel since the
+            # previous turn, and the variables they changed.
+            kernel_note = user_kernel_note(
+                self.store,
+                root_frame_id,
+                branch_id=st.branch_id,
+                since_ms=previous_user_message_ms(
+                    self.store,
+                    root_frame_id,
+                    branch_id=st.branch_id,
+                    before_seq=stored_user_message.get("seq"),
+                ),
+            )
+            if kernel_note:
+                resolved = (resolved + "\n\n" + kernel_note).strip()
+            # H-79: a session continued from another carries that session's
+            # summary and file references into its first turn's model copy.
+            carried = continuation.first_turn_context(
+                self.store, root_frame_id, st.messages
+            )
+            if carried:
+                resolved = (carried + "\n\n" + resolved).strip()
             if message_refs:
                 # Stamped after the row exists, not passed at INSERT: resolving
                 # can materialise a sibling session's file into this workspace,
@@ -11541,6 +12165,11 @@ class SessionRunner:
                         if user_metadata.get("memories")
                         else {}
                     ),
+                    **(
+                        {"review_followup": user_metadata["review_followup"]}
+                        if user_metadata.get("review_followup")
+                        else {}
+                    ),
                     # SYNC-5: the branch point a reload shows as "Branch from
                     # this question"; the live bubble offers it as well.
                     **(
@@ -11572,7 +12201,9 @@ class SessionRunner:
                 # Skipped when the request already carries plan-mode text (the
                 # workbench prefix, the revision seed). Model input only, like
                 # the fragments above; the stored user row is unchanged.
-                plan_instruction = plan_draft_instruction(user_text)
+                plan_instruction = plan_draft_instruction(
+                    user_text
+                ) or plan_draft_supplement(user_text)
                 if plan_instruction:
                     resolved = resolved + "\n\n" + plan_instruction
             # attach the pinned figure(s) with the pin marker drawn on, so a
@@ -11599,6 +12230,8 @@ class SessionRunner:
                 tool_policy_resolver=getattr(
                     st.dispatcher, "control_tool_policy", None
                 ),
+                # H-57: a turn answering review findings is metered as such.
+                purpose=("review_followup" if st.review_followup else None),
             )
             bind_evidence_scope = getattr(
                 st.dispatcher, "set_task_evidence_scope", None
@@ -11716,6 +12349,7 @@ class SessionRunner:
             try:
                 st.dispatcher.last_output = None
                 st.last_engine_completion = None
+                st.last_execution_evidence = None
                 st.last_progress_stop = None
                 st.active_action_ledger = action_ledger
                 try:
@@ -11746,6 +12380,7 @@ class SessionRunner:
                     loop_reason = self._loop(st, turn_emit, assistant_visible)
                 finally:
                     st.active_action_ledger = None
+                    skill_match.finish()
                 action_ledger.append_terminal(
                     loop_reason or "unknown",
                     completion=(
@@ -11753,6 +12388,14 @@ class SessionRunner:
                         or getattr(st.dispatcher, "last_output", None)
                     ),
                 )
+                # H-85: the note a ledger rebuild derives from this terminal.
+                stopped_note = (
+                    recovery_message("cancelled")
+                    if loop_reason == "cancelled"
+                    else None
+                )
+                if stopped_note is not None:
+                    st.messages.append(stopped_note)
                 if loop_reason == "max_turns":
                     status = "failed"
                     # A stable, non-exception code: this failure is a product
@@ -11827,7 +12470,7 @@ class SessionRunner:
                 # client can say what to do and offer Settings instead of
                 # "retry". The recovery ledger below knows none of them and
                 # records `runtime_error`, as it did.
-                stable_failure_code = llm_error_kind(e)
+                stable_failure_code = llm_error_kind(e) or kernel_turn_failure_code(e)
                 safe, _status_code = public_exception(
                     e,
                     surface="web:turn",
@@ -11985,6 +12628,18 @@ class SessionRunner:
                     st.last_engine_completion is not None
                     and st.last_engine_completion is not cell_output
                 )
+                # G-105: each delivered file's one-line description, kept
+                # with its version and shown beside its link.
+                # H-28: a file the answer cites or the user asked for is a
+                # deliverable whatever its name (the pipeline script keeps
+                # its own line).
+                completion_rows = annotate_completion_rows(
+                    self.store,
+                    st.last_engine_completion or cell_output,
+                    completion_rows,
+                    request_text=user_text,
+                    answer_text=prior_text,
+                )
                 final_text = completion_message(
                     st.last_engine_completion or cell_output,
                     completion_rows,
@@ -11997,6 +12652,16 @@ class SessionRunner:
                         for a in produced_artifacts
                     ),
                     answered_in_reply=finalized and bool(st.last_model_prose.strip()),
+                    read_table=workspace_table_reader(st.workspace),
+                    # H-20: a review follow-up ends with a correction note; a
+                    # turn that ran no cell and wrote no file gets no layout.
+                    review_findings=(
+                        (getattr(st, "review_followup", None) or {}).get("findings")
+                    ),
+                    ran_nothing=turn_ran_nothing(
+                        getattr(st, "last_execution_evidence", None),
+                        produced_artifacts,
+                    ),
                 )
                 if final_text:
                     delivered_at = int(time.time() * 1000)
@@ -12025,6 +12690,19 @@ class SessionRunner:
                             delivered_at=delivered_at,
                             language=response_language(user_text),
                         )
+                        if published["ok"]:
+                            # G-107: a reusable turn offers "Save as skill".
+                            self._best_effort(
+                                "skill_suggestion",
+                                lambda: self._offer_skill_suggestion(
+                                    st,
+                                    emit,
+                                    published,
+                                    assistant_visible,
+                                    cell_count_before,
+                                    had_inputs=bool(attachments),
+                                ),
+                            )
                         if not published["ok"]:
                             status = "failed"
                             failure_meta["code"] = str(published["code"])
@@ -12418,7 +13096,14 @@ class SessionRunner:
                     content=blk["text"],
                     frame_id=root_frame_id,
                     created_at=blk.get("at"),
-                    metadata=provisional_metadata,
+                    metadata=(
+                        {
+                            **(provisional_metadata or {}),
+                            "skill_suggestion": blk["skill_suggestion"],
+                        }
+                        if blk.get("skill_suggestion")
+                        else provisional_metadata
+                    ),
                 )
             # A friendly error, a cancel note, or an empty-turn placeholder is not
             # one of the prose blocks — persist it as a trailing assistant message
@@ -12500,24 +13185,74 @@ class SessionRunner:
                         "reason": "no_plan_steps",
                     }
                 )
+            review_followup = getattr(st, "review_followup", None)
+            recheck = None
+            if review_followup:
+                # G-103: the review card this turn answered ends as Fixed,
+                # Not reproduced or Unresolved.
+                st.review_followup = None
+                followup_completion = st.last_engine_completion or getattr(
+                    st.dispatcher, "last_output", None
+                )
+                self._best_effort(
+                    "review_followup",
+                    lambda: self.review_followups.settle(
+                        self.store,
+                        emit,
+                        root_frame_id,
+                        review_followup,
+                        followup_completion,
+                        status,
+                    ),
+                )
+                # H-15: then one light re-check of the findings it was given.
+                recheck = recheck_request(review_followup, followup_completion, status)
             if (
                 auto_review
                 and status == "completed"
                 and loop_reason == "submitted"
                 and not st.plan
                 and not gate_armed
+                # G-103/H-15: a follow-up turn gets only its re-check; H-14: a
+                # turn that ran nothing and changed no file is not reviewed.
+                and (
+                    recheck is not None
+                    if review_followup
+                    else turn_did_work(
+                        getattr(st, "last_execution_evidence", None),
+                        self.store.cell_count(root_frame_id) - cell_count_before,
+                        bool(produced_artifacts),
+                    )
+                )
             ):
                 assistant_text = "\n\n".join(
                     str(blk.get("text") or "") for blk in assistant_visible
                 ).strip()
-                self._run_reviewer(
+                # H-48: the request a person typed, never a harness prompt.
+                review_request = person_request(
+                    user_text,
+                    harness_kind,
+                    (
+                        self.store.list_messages(
+                            root_frame_id,
+                            branch_id=st.branch_id,
+                            before_seq=stored_user_message.get("seq"),
+                            newest_first=True,
+                            limit=400,
+                        )
+                        if harness_kind
+                        else ()
+                    ),
+                )
+                review = self._run_reviewer(
                     st,
                     emit,
-                    user_text=user_text,
+                    user_text=review_request,
                     assistant_text=assistant_text,
                     artifact_versions_before=artifact_versions_before,
                     cell_count_before=cell_count_before,
                     step_count_before=step_count_before,
+                    recheck=recheck,
                 )
                 if st.guardian_blocked_reason:
                     status = "blocked_by_guardian"
@@ -12527,6 +13262,18 @@ class SessionRunner:
                         cancel_identity = self._close_cancelled_turn(
                             st, emit, turn_identity, user_text
                         )
+                else:
+                    self._queue_review_followup(
+                        st,
+                        emit,
+                        review,
+                        user_text,
+                        review_round=(
+                            int(review_followup.get("round") or 1) + 1
+                            if review_followup
+                            else 1
+                        ),
+                    )
             if (
                 (not gated)
                 and self.cfg.roadmap_features.stage3_scientific_review_shadow
@@ -12572,6 +13319,52 @@ class SessionRunner:
             self.store.update_frame(
                 root_frame_id, status=("done" if status == "completed" else status)
             )
+            if status == "completed":
+                # A session still named by its fallback title asks once more.
+                self.titles.regenerate_after_turn(
+                    root_frame_id, lambda: self._llm_cfg(st)
+                )
+                # H-46: the completion's `project_facts`, put to the user as
+                # proposed project memories (Keep / Dismiss under the answer,
+                # as the capture's are), before the capture below compares
+                # against what is known.
+                self._best_effort(
+                    "project_facts",
+                    lambda: self.memory_capture.announce(
+                        root_frame_id,
+                        project_facts.save(
+                            self.store,
+                            root_frame_id,
+                            st.last_engine_completion
+                            or getattr(st.dispatcher, "last_output", None),
+                        ),
+                    ),
+                )
+                # G-125: at most one metered call that keeps durable
+                # preferences from the user's message (background, bounded).
+                # H-48: only what a person typed; never a harness prompt.
+                self.memory_capture.after_turn(
+                    root_frame_id,
+                    st.project_id,
+                    (
+                        ""
+                        if composed
+                        else (
+                            plan_mode_request_text(user_text) if st.plan else user_text
+                        )
+                    ),
+                    lambda: self._llm_cfg(st),
+                    # H-49: and what the turn found about its environment.
+                    completion=(
+                        st.last_engine_completion
+                        or getattr(st.dispatcher, "last_output", None)
+                    ),
+                    answer="\n\n".join(
+                        str(block.get("text") or "")
+                        for block in assistant_visible
+                        if isinstance(block, dict)
+                    ),
+                )
             if status in {"failed", "blocked_by_guardian"}:
                 # While the lease is still held. A turn that fails inside this
                 # method returns normally -- the handler above caught the
@@ -13073,7 +13866,12 @@ class SessionRunner:
             catalog_factory = getattr(st.dispatcher, "tool_catalog", None)
             if callable(catalog_factory):
                 tool_catalog = catalog_factory()
-        model_tools = ()
+        # G-61: a plan turn offers one tool, `ask_user`, so a design choice
+        # that decides the conclusion is asked before the plan is drafted.
+        plan_tools = tuple(
+            spec for spec in control_tool_specs() if spec.name == "ask_user"
+        )
+        model_tools = plan_tools
         if not st.plan:
             model_tools = (
                 (
@@ -13084,6 +13882,8 @@ class SessionRunner:
                 if tool_catalog is not None
                 else with_finalize_response(control_tool_specs())
             )
+            # H-73: a typed "plan first" enters this same plan turn.
+            model_tools = plan_entry_tools(st, model_tools, plan_tools)
 
         def _llm_quota_gate() -> None:
             self.enforce_llm_quota(st.root_frame_id)
@@ -13098,17 +13898,42 @@ class SessionRunner:
             announce_llm_retries(
                 kwargs.get("should_cancel"), emit, rid, events.language
             )
-            return self._invoke_model_with_auto_budget(
-                st,
-                messages,
+            # G-53: a refusal, an empty stop or a transport failure after its
+            # retries continues once on the profile's fallback model.
+            return fallback.call(
                 cfg,
-                chat,
-                run_id=context.get("run_id"),
-                action_group_id=context.get("action_group_id"),
-                extra=context.get("extra"),
-                **kwargs,
+                lambda call_cfg: self._invoke_model_with_auto_budget(
+                    st,
+                    messages,
+                    call_cfg,
+                    chat,
+                    run_id=context.get("run_id"),
+                    action_group_id=context.get("action_group_id"),
+                    extra=context.get("extra"),
+                    **kwargs,
+                ),
             )
 
+        fallback = model_fallback.turn_fallback(
+            self,
+            st,
+            emit=emit,
+            assistant_visible=assistant_visible,
+            action_ledger=action_ledger,
+            meter_discarded=account_abandoned_reply,
+            language=events.language,
+        )
+        # H-22: the analysis wrap-up step, held once, from this turn's baseline.
+        wrapup = PipelineWrapup(
+            store=self.store,
+            root_frame_id=rid,
+            workspace=st.workspace,
+            applies=(
+                not st.plan
+                and st.task_mode == TaskMode.ANALYSIS_RUN.value
+                and not getattr(st, "review_followup", None)
+            ),
+        )
         engine = AgentEngine(
             ChatModel(
                 llm_cfg,
@@ -13145,8 +13970,35 @@ class SessionRunner:
                 explore_mode=st.explore,
                 plan_mode=st.plan,
                 finalize_plan=finalize_plan,
+                enter_plan=lambda: enter_plan_turn(
+                    st,
+                    latest_user_text,
+                    lambda: self._plan_approver_reachable(st.root_frame_id),
+                ),
                 cancelled=st.cancel.is_set,
                 tool_catalog=tool_catalog,
+                # H-46: and the project facts worth keeping, asked with it.
+                # R2-11: and any DOI the answer cites that nothing checked.
+                wrapup_check=cited_dois.CitedDoiWrapup(
+                    store=self.store,
+                    root_frame_id=st.root_frame_id,
+                    inner=project_facts.ProjectFactsWrapup(
+                        store=self.store,
+                        pipeline=wrapup,
+                        root_frame_id=st.root_frame_id,
+                    ).check,
+                    applies=not st.plan,
+                ).check,
+                # H-9: a review follow-up does not silently re-run recorded Cells.
+                rerun_guard=(
+                    RecordedCellGuard(
+                        lambda: self.store.list_cells(rid, branch_id=st.branch_id),
+                        workspace=str(st.workspace),
+                        language=events.language,
+                    ).check
+                    if getattr(st, "review_followup", None)
+                    else None
+                ),
                 rl_context_sink=lambda state: setattr(
                     st,
                     "active_rl_context",
@@ -13162,44 +14014,61 @@ class SessionRunner:
                     ),
                 ),
             ),
-            context_policy=CompactionPolicy(
-                self.cfg,
-                metadata_provider=lambda _state: self._context_archive_metadata(
-                    st, action_ledger
-                ),
-                tool_schema_provider=lambda state: (
-                    model_tools(state.messages)
-                    if callable(model_tools)
-                    else model_tools
-                ),
-                context_budget_provider=lambda _state: (
-                    # Same fallback as ``_child_context_budget``: an entry
-                    # whose usable window is 0 still knows its raw window.
-                    (
-                        caps := get_model_capabilities(
-                            llm_cfg.provider,
-                            llm_cfg.model,
-                            base_url=llm_cfg.base_url,
+            context_policy=steering.SteeringContextPolicy(
+                CompactionPolicy(
+                    self.cfg,
+                    metadata_provider=lambda _state: self._context_archive_metadata(
+                        st, action_ledger
+                    ),
+                    tool_schema_provider=lambda state: (
+                        model_tools(state.messages)
+                        if callable(model_tools)
+                        else model_tools
+                    ),
+                    context_budget_provider=lambda _state: (
+                        # Same fallback as ``_child_context_budget``: an entry
+                        # whose usable window is 0 still knows its raw window.
+                        (
+                            caps := get_model_capabilities(
+                                llm_cfg.provider,
+                                llm_cfg.model,
+                                base_url=llm_cfg.base_url,
+                            )
+                        ).usable_context_tokens
+                        or caps.context_window_tokens
+                        or None
+                    ),
+                    artifact_archiver=lambda content, message, archive: (
+                        self._archive_context_output(
+                            st, content, dict(message), archive
                         )
-                    ).usable_context_tokens
-                    or caps.context_window_tokens
-                    or None
+                    ),
+                    archive_sink=lambda payload: self._archive_compaction_record(
+                        st, dict(payload), action_ledger
+                    ),
+                    workspace_provider=lambda _s: str(st.workspace),
+                    should_cancel=st.cancel.is_set,
+                    # The summarizer spends on the session's behalf, so it answers
+                    # to the session's quota and lands in its ledger. A summarizer
+                    # call never becomes an action, so the Action Ledger never saw
+                    # it and both halves have to be wired here.
+                    quota_gate=lambda: self.enforce_llm_quota(st.root_frame_id),
+                    usage_sink=lambda usage: self._record_overhead_usage(
+                        st.root_frame_id, usage, "compaction"
+                    ),
                 ),
-                artifact_archiver=lambda content, message, archive: (
-                    self._archive_context_output(st, content, dict(message), archive)
-                ),
-                archive_sink=lambda payload: self._archive_compaction_record(
-                    st, dict(payload), action_ledger
-                ),
-                workspace_provider=lambda _s: str(st.workspace),
-                should_cancel=st.cancel.is_set,
-                # The summarizer spends on the session's behalf, so it answers
-                # to the session's quota and lands in its ledger. A summarizer
-                # call never becomes an action, so the Action Ledger never saw
-                # it and both halves have to be wired here.
-                quota_gate=lambda: self.enforce_llm_quota(st.root_frame_id),
-                usage_sink=lambda usage: self._record_overhead_usage(
-                    st.root_frame_id, usage
+                # G-48: a queued message marked "Insert at next step" joins
+                # this turn before its next model call. Never a plan turn.
+                # H-86: so do the notes of background jobs that ended.
+                take=lambda _state: (
+                    ()
+                    if st.plan or st.cancel.is_set()
+                    else (
+                        *claim_background_notes(st, action_ledger),
+                        *steering.claim_steering(
+                            self, st, action_ledger=action_ledger, emit=emit
+                        ),
+                    )
                 ),
             ),
             event_sink=events,
@@ -13245,6 +14114,7 @@ class SessionRunner:
             events.finish_interrupted()
             raise
         st.last_engine_completion = result.completion
+        st.last_execution_evidence = dict(execution_evidence(state.metadata))
         st.last_model_prose = events.model_prose
         st.last_progress_stop = progress_stop_detail(
             result.progress_reason,
@@ -13661,12 +14531,15 @@ class SessionRunner:
             "figures": executed.capture.figures,
             "files_written": executed.capture.files_written,
             "files_read": executed.capture.files_read,
+            "figure_checks": executed.capture.figure_checks,
             "saved": executed.capture.artifacts,
             # Whether a kernel really ran the cell (False for safety-refused /
             # runtime-unavailable soft errors, whose result dict is identical
             # to a real failure).  The agent executor's evidence ledger keys
             # off this.
             "executed": executed.executed,
+            # H-3: the observation says when the kernel was replaced.
+            "kernel_restarted": executed.kernel_restarted,
         }
 
     def _emit_artifact_step(
@@ -14621,7 +15494,7 @@ _PROTEIN_DESIGN_DESCRIPTION = (
 #: capture `/connectors/directory` and answer it as "no such connector" --
 #: changing a response clients already had. Verbs that existed before this
 #: distinction (GET, DELETE) keep their established behaviour.
-_CONNECTOR_SIBLINGS = frozenset({"directory"})
+_CONNECTOR_SIBLINGS = frozenset({"directory", "science-sources"})
 
 #: Descriptions the product itself shipped and may therefore reclaim. Listed
 #: exactly rather than sniffed for, so an operator's own wording survives.
@@ -14684,7 +15557,7 @@ from openai4s.egress import EGRESS_GROUPS as _NETWORK_GROUPS
 
 
 def _memory_enabled(store) -> bool:
-    return store.get_setting("memory_enabled", "0") == "1"
+    return memory_prefs.memory_enabled(store)  # G-125: on unless turned off
 
 
 def _memory_scope(store, raw: Any) -> str:
@@ -15547,6 +16420,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
     # honour persisted network toggle on boot
     if store.get_setting("network_enabled") == "0":
         os.environ["OPENAI4S_ALLOW_NETWORK"] = "0"
+    # G-88: the Network page's egress mode is a stored setting, read per request.
+    from openai4s import egress as _egress_settings
+
+    _egress_settings.attach_settings_store(store)
 
     # Team mode (docs/team-server-plan.md M1): when ON, the team guard below
     # replaces the single-credential token gate — every request resolves to a
@@ -15620,6 +16497,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
         _canonical_http_origin(origin)
         for origin in (getattr(cfg, "trusted_proxy_origins", ()) or ())
     )
+    # G-10: OPENAI4S_BASE_PATH (server/base_path.py). "" (unset) changes
+    # nothing; an invalid value stops the daemon here, at start.
+    _base_path = base_path.from_env()
 
     def _app_origins() -> tuple[str, ...]:
         """Loopback origins the application shell may frame.
@@ -15683,6 +16563,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # got nothing, and silently answering that with the permissive UI
             # shell policy is the one direction this must never fail in.
             hardened = security if security is not None else _default_security()
+            if _base_path:
+                # G-10: a cookie or a redirect from any route is scoped to the base.
+                extra = base_path.scope_headers(extra, _base_path)
             # One header per name, by dict merge: the default `no-cache` yields
             # to a profile that carries its own `Cache-Control` (the granted
             # preview says `no-store`), and `extra` overrides both -- never a
@@ -15694,7 +16577,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             }.items():
                 self.send_header(k, _sanitize_header_value(v))
             self.end_headers()
-            if body:
+            # R1-ART-24: a HEAD gets the headers, Content-Length included,
+            # and never the bytes.
+            if body and getattr(self, "command", None) != "HEAD":
                 self.wfile.write(body)
 
         def _is_authenticated(self) -> bool:
@@ -16081,7 +16966,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             and "/" not in artifact_tail[len("versions/") :]
                         )
                     )
-                    if direct_byte_get:
+                    if direct_byte_get or (
+                        method == "GET"
+                        and _TEAM_SELF_GUARDED_VERSION_GET.fullmatch(artifact_tail)
+                    ):
                         return
                     raise GatewayError(404, "artifact not found")
                 # Resolved through the same helper the byte guard uses,
@@ -16205,7 +17093,12 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 # on that session after the login (TEAM-9).
                 self._last_status = 303
                 self.send_response(303)
-                self.send_header("Location", _team_login_location(self.path))
+                self.send_header(
+                    "Location",
+                    base_path.prefix_location(
+                        _team_login_location(self.path), _base_path
+                    ),
+                )
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return False
@@ -16387,6 +17280,24 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
         def do_DELETE(self):
             self._route("DELETE")
 
+        def do_HEAD(self):
+            # R1-ART-24: HEAD for the Artifact byte routes (the ones that
+            # answer through `_send_ranged`), so `curl -I` and range-resuming
+            # tools learn the size, ETag and Accept-Ranges first. It is the
+            # GET itself -- every guard, in GET's order -- with the body
+            # writers holding back the bytes (`self.command` is "HEAD").
+            # Every other path answers as before: the stdlib's 501.
+            path = urlparse(self.path).path
+            if _base_path:
+                path, _ = base_path.strip(path, _base_path)
+            if re.fullmatch(
+                rf"(?:{re.escape(_API_ROOT)}/artifacts|/preview)/(?:versions/)?[^/]+",
+                path,
+            ):
+                self._route("GET")
+                return
+            self.send_error(501, f"Unsupported method ({self.command!r})")
+
         @staticmethod
         def _split_host_header(raw: str):
             """(hostname_lower, port|None); (None, None) if missing/malformed.
@@ -16455,6 +17366,16 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             self._request_is_websocket = False
             parsed = urlparse(self.path)
             path = parsed.path
+            # G-10: under OPENAI4S_BASE_PATH the prefix comes off first, so the
+            # Host, Origin and token checks below and every route see the
+            # same path as without a proxy. Unset: nothing changes.
+            redirect_to_base = False
+            if _base_path:
+                path, redirect_to_base = base_path.strip(path, _base_path)
+                self.path = path + ("?" + parsed.query if parsed.query else "")
+                parsed = urlparse(self.path)
+                # G-10: of two same-name cookies, the one scoped to the base.
+                base_path.keep_scoped_cookies(self.headers)
             # Bind an id for this request before anything can fail, so even a
             # rejected request is traceable. A client-supplied id is honoured so
             # a caller can stitch its own trace to ours, but it is bounded and
@@ -16474,6 +17395,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 if not self._host_header_allowed():
                     self.close_connection = True
                     self._json({"error": "host not allowed"}, 403)
+                    return
+                if redirect_to_base:
+                    # G-10: `/bio` -> `/bio/`. The query is not carried: a
+                    # credential in it is never echoed into a Location.
+                    self._last_status = 308
+                    self.send_response(308)
+                    self.send_header(
+                        "Location", _sanitize_header_value(_base_path + "/")
+                    )
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                     return
                 # CSRF guard: the daemon exposes unauthenticated code-exec endpoints
                 # (kernel/execute, compute/jobs, host.bash). A malicious page the
@@ -16602,19 +17534,27 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         # through the sanitiser its five siblings use. It is
                         # safe today because CPython's `urlsplit` strips
                         # \t\r\n (`_UNSAFE_URL_BYTES_TO_REMOVE`, guaranteed by
-                        # `requires-python >= 3.10`) before the path reaches
+                        # `requires-python >= 3.11`) before the path reaches
                         # here — but that is a property of the stdlib two
                         # layers away, and `_strip_token_from_url` returns the
                         # path completely raw when `token` is the only query
                         # parameter, which is exactly the bootstrap URL. Making
                         # the guarantee local costs nothing and stops the next
                         # reader having to rediscover the stdlib detail.
-                        self.send_header("Location", _sanitize_header_value(scrubbed))
+                        self.send_header(
+                            "Location",
+                            _sanitize_header_value(
+                                base_path.prefix_location(scrubbed, _base_path)
+                            ),
+                        )
                         self.send_header(
                             "Set-Cookie",
-                            f"os_token={_auth_token}; Path=/; HttpOnly; "
-                            "SameSite=Strict; "
-                            f"Max-Age={local_auth.COOKIE_MAX_AGE_S}",
+                            base_path.scope_cookie(
+                                f"os_token={_auth_token}; Path=/; HttpOnly; "
+                                "SameSite=Strict; "
+                                f"Max-Age={local_auth.COOKIE_MAX_AGE_S}",
+                                _base_path,
+                            ),
                         )
                         self.send_header("Content-Length", "0")  # keep-alive
                         self.end_headers()
@@ -16668,11 +17608,26 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     return
                 self._prepare_request_body(path, method)
                 if path == "/health" and method == "GET":
-                    self._json(
-                        {
-                            "status": "ok",
-                            "model": cfg.llm.model,
-                        }
+                    # G-5: liveness plus the safe operational facts
+                    # (server/health.py); unauthenticated, so no path or id.
+                    from openai4s.server.health import health_payload
+
+                    self._json(health_payload(cfg, runner))
+                    return
+                # G-8: the single-use sign-in link and the route the CLI mints
+                # its code from (logic in server/signin_codes.py).
+                if path == "/signin" and _team_auth is None:
+                    signin_codes.respond(
+                        self,
+                        method=method,
+                        query=parsed.query,
+                        auth_token=_auth_token,
+                        base=_base_path,
+                    )
+                    return
+                if path == _API_ROOT + signin_codes.MINT_ROUTE:
+                    signin_codes.respond_mint(
+                        self, method=method, team_mode=_team_auth is not None
                     )
                     return
                 if method == "GET" and path == "/login":
@@ -16680,14 +17635,18 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # redirects home when team mode is off), so the guard's
                     # 303 target exists before the guard does.
                     self._serve_file(
-                        WEBUI_DIR / "login.html", "text/html; charset=utf-8"
+                        WEBUI_DIR / "login.html",
+                        "text/html; charset=utf-8",
+                        base_page=True,
                     )
                     return
                 if method == "GET" and path == "/replay":
                     # The read-only replay viewer (M2-3): a guest's whole UI,
                     # and a member's quick look. Behind the login guard.
                     self._serve_file(
-                        WEBUI_DIR / "replay.html", "text/html; charset=utf-8"
+                        WEBUI_DIR / "replay.html",
+                        "text/html; charset=utf-8",
+                        base_page=True,
                     )
                     return
                 # static / SPA shell
@@ -16724,7 +17683,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # script stays same-origin-only.
                     self._send(
                         200,
-                        ketcher_document(cfg, parse_qs(parsed.query)),
+                        base_path.page(
+                            ketcher_document(cfg, parse_qs(parsed.query)), _base_path
+                        ),
                         "text/html; charset=utf-8",
                         security=embeddable_security_headers(),
                     )
@@ -16768,9 +17729,13 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 self._request_body_ready = False
                 self._request_body_tracking_active = False
                 # Path only, never the query string: tokens and ids ride there.
+                # R2-24: a HEAD is routed as the GET it mirrors (`do_HEAD`);
+                # the log names the method the client sent.
                 log_event(
                     "http_request",
-                    method=method,
+                    method=(
+                        "HEAD" if getattr(self, "command", None) == "HEAD" else method
+                    ),
                     path=(
                         "/sandbox/[redacted]"
                         if path.startswith(sandbox_grants.SANDBOX_PREFIX)
@@ -16805,7 +17770,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 self._last_status = 303
                 self.send_response(303)
                 self.send_header(
-                    "Location", _team_guest_landing(urlparse(self.path).path)
+                    "Location",
+                    base_path.prefix_location(
+                        _team_guest_landing(urlparse(self.path).path), _base_path
+                    ),
                 )
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -16817,6 +17785,15 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             )
             # The workbench document is the one page that may use the
             # microphone (voice input); everything else keeps the denial.
+            if _base_path:
+                # G-10: the shell names the base and its URLs carry it.
+                self._serve_file(
+                    index,
+                    "text/html; charset=utf-8",
+                    security=workbench_security_headers(frame_src=_app_origins()),
+                    base_page=True,
+                )
+                return
             self._serve_ui_file(
                 index,
                 "text/html; charset=utf-8",
@@ -16952,12 +17929,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             ctype: str,
             extra: dict | None = None,
             security: dict[str, str] | None = None,
+            *,
+            base_page: bool = False,
         ) -> None:
             try:
                 body = path.read_bytes()
             except OSError:
                 self._json({"error": "not found"}, 404)
                 return
+            if base_page:
+                # G-10: one of our own pages; unset, `page` returns `body`.
+                body = base_path.page(body, _base_path)
             self._send(200, body, ctype, extra=extra, security=security)
 
         def _stream_file(
@@ -17026,15 +18008,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             ctype: str,
             extra: dict,
             security: dict[str, str] | None,
+            status: int = 200,
         ) -> None:
-            """Write a 200 of exactly ``size`` bytes from ``source``, then close it."""
+            """Write a ``status`` (200, or 206 for one range) of exactly
+            ``size`` bytes from ``source``, then close it."""
             profile = security if security is not None else _default_security()
             cache_control = extra.pop(
                 "Cache-Control", profile.get("Cache-Control", "no-cache")
             )
             with source:
-                self._last_status = 200
-                self.send_response(200)
+                self._last_status = status
+                self.send_response(status)
                 self.send_header("Content-Type", _sanitize_header_value(ctype))
                 self.send_header("Content-Length", str(size))
                 self.send_header("Cache-Control", _sanitize_header_value(cache_control))
@@ -17050,6 +18034,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 for key, value in extra.items():
                     self.send_header(key, _sanitize_header_value(value))
                 self.end_headers()
+                if getattr(self, "command", None) == "HEAD":
+                    return  # R1-ART-24: the headers GET sends, not the bytes
                 remaining = size
                 try:
                     # Bounded by the promised length: a file that grew while
@@ -17074,6 +18060,64 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # The file shrank under a path stream: the client was
                     # promised more bytes, so this connection cannot be reused.
                     self.close_connection = True
+
+        def _send_ranged(
+            self,
+            ctype: str,
+            extra: dict,
+            security: dict[str, str],
+            *,
+            size: int,
+            body: bytes | None = None,
+            source: Any = None,
+            etag: str | None = None,
+        ) -> None:
+            """Artifact bytes, whole or one ``Range`` of them (R1-ART-12).
+
+            ``body`` is held in memory, else ``source`` is a seekable handle
+            of ``size`` bytes (closed here). The caller has already run the
+            team and byte guards; only the requested window is read.
+            R1-ART-22: ``etag`` is a strong validator of exactly these bytes
+            (an exact version's verified hash); with it a matching
+            ``If-None-Match`` is answered 304 and a matching ``If-Range``
+            keeps its ``Range``.
+            """
+            extra = {**extra, "Accept-Ranges": "bytes"}
+            headers = getattr(self, "headers", None)
+            if etag is not None:
+                extra["ETag"] = etag
+                if _if_none_match(headers, etag):
+                    if source is not None:
+                        source.close()
+                    self._send(304, b"", ctype, extra, security)
+                    return
+            window = _byte_range(headers, size, etag=etag)
+            if window == _UNSATISFIABLE:
+                if source is not None:
+                    source.close()
+                self._send(
+                    416,
+                    json.dumps(
+                        {
+                            "error": "requested range not satisfiable",
+                            "code": "range_not_satisfiable",
+                        }
+                    ).encode("utf-8"),
+                    "application/json",
+                    {"Content-Range": f"bytes */{size}"},
+                )
+                return
+            status, first, length = 200, 0, size
+            if window is not None:
+                first, last = window
+                status, length = 206, last - first + 1
+                extra["Content-Range"] = f"bytes {first}-{last}/{size}"
+            if source is None:
+                data = body or b""
+                self._send(status, data[first : first + length], ctype, extra, security)
+                return
+            source.seek(first)
+            self._stream_body(source, length, ctype, extra, security, status)
 
         # ---- artifact bytes --------------------------------------------
         def _serve_sandbox_grant(self, path: str) -> None:
@@ -17305,23 +18349,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             meta.get("filename") or decoded_ident
                         )
                     }
-                    if snapshot.stream is None:
-                        self._send(
-                            200,
-                            snapshot.body or b"",
-                            ctype,
-                            disposition,
-                            security=artifact_security_headers(),
-                        )
-                    else:
-                        self._stream_file(
-                            None,
-                            ctype,
-                            disposition,
-                            security=artifact_security_headers(),
-                            source=snapshot.stream,
-                            size=snapshot.size,
-                        )
+                    # R1-ART-12: one Range is answered from the verified copy.
+                    # R1-ART-22: its hash, just verified, is a strong ETag.
+                    self._send_ranged(
+                        ctype,
+                        disposition,
+                        artifact_security_headers(),
+                        size=snapshot.size,
+                        body=snapshot.body,
+                        source=snapshot.stream,
+                        etag=f'"sha256-{snapshot.sha256}"',
+                    )
                 return
             path = store.resolve_artifact_path(decoded_ident)
             meta = None
@@ -17372,14 +18410,38 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 ctype = "text/html; charset=utf-8"
             # Named after the Artifact, not the URL's last segment: the path
             # here may be a content-addressed snapshot.
+            disposition = {
+                "Content-Disposition": artifact_content_disposition(
+                    (meta or {}).get("filename") or Path(path).name
+                )
+            }
+            if (getattr(self, "headers", None) or {}).get("Range"):
+                # R1-ART-12: open once, then read only the requested window.
+                try:
+                    descriptor = os.open(
+                        path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                    )
+                except OSError:
+                    self._json({"error": "artifact not found"}, 404)
+                    return
+                handle = os.fdopen(descriptor, "rb")
+                info = os.fstat(descriptor)
+                if not stat.S_ISREG(info.st_mode):
+                    handle.close()
+                    self._json({"error": "artifact not found"}, 404)
+                    return
+                self._send_ranged(
+                    ctype,
+                    disposition,
+                    artifact_security_headers(),
+                    size=info.st_size,
+                    source=handle,
+                )
+                return
             self._serve_file(
                 Path(path),
                 ctype,
-                extra={
-                    "Content-Disposition": artifact_content_disposition(
-                        (meta or {}).get("filename") or Path(path).name
-                    )
-                },
+                extra={**disposition, "Accept-Ranges": "bytes"},
                 security=artifact_security_headers(),
             )
 
@@ -17809,6 +18871,18 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             if diagnostics_routes.handle(self, method, sub, cfg=cfg):
                 return
+            # G-128: the personal Usage page.
+            if usage_routes.handle(self, method, sub, q, store=store):
+                return
+            # G-94: one list of the stored credentials.
+            if credentials_routes.handle(self, method, sub, store=store, cfg=cfg):
+                return
+            # G-97: use intent, licence-restricted skills, third-party notices.
+            if licensing_routes.handle(self, method, sub, store=store, cfg=cfg):
+                return
+            # One-click managed Python/R environments (G-16).
+            if env_provision_routes.handle(self, method, sub, q, store=store, cfg=cfg):
+                return
             # The optional OpenMHS simulated lab (Lab panel beside the Notebook).
             if mhs_lab_routes.handle(self, method, sub, q):
                 return
@@ -17817,7 +18891,48 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # GET never reaches the network or writes the cache.
             if update_routes.handle(self, method, sub, cfg=cfg):
                 return
+            # Settings -> Network values that change while the daemon runs.
+            if network_routes.handle(self, method, sub, store):
+                return
+            # G-37: the caller's pinned sessions (top of the sidebar).
+            if session_pin_routes.handle(self, method, sub, store):
+                return
+            # H-88/H-89: the caller has this session open (the home board's
+            # ended-session cards clear on it). Behind the frame scope guard.
+            if session_seen_routes.handle(self, method, sub, q, runner):
+                return
+            # A session's model options and their instance defaults (G-44).
+            if model_options_routes.handle(self, method, sub, runner, store):
+                return
+            # G-61: answering (and, while a plan is a draft, editing) the
+            # agent's questions to the user.
+            if question_routes.handle(self, method, sub, store):
+                return
+            # Settings -> Connectors: built-in science sources (G-115).
+            if connector_routes.handle(self, method, sub, store):
+                return
+            # Settings -> Memory: capture switch, search, clear-all (G-125).
+            if memory_routes.handle(self, method, sub, q, store):
+                return
+            # The kernel monitor (G-72): live workers' memory/CPU, and Stop.
+            if kernel_monitor_routes.handle(self, method, sub, q, runner, store):
+                return
+            # Settings -> Storage (G-85): data folder usage, clear the cache.
+            if storage_routes.handle(self, method, sub, q, cfg):
+                return
+            # Settings -> Compute: a provider's saved credentials (G-82).
+            if compute_credentials_routes.handle(self, method, sub, store, cfg):
+                return
+            # Settings -> Compute: the cluster profiles form (G-83).
+            if cluster_config_routes.handle(self, method, sub, runner, cfg):
+                return
+            # Export an Artifact version to S3-compatible storage (G-84).
+            if object_storage_routes.handle(self, method, sub, store, sandbox_delivery):
+                return
             if artifact_index_routes.handle(self, method, sub, q, store):
+                return
+            # Provenance -> Review (G-109) and the reproduction script (G-108).
+            if artifact_provenance_routes.handle(self, method, sub, q, runner, store):
                 return
             # ---- identity / meta (local identity; behind the token gate) ----
             if sub == "/me":
@@ -18311,6 +19426,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
 
             # ---- projects ----
+            # G-29: example sessions from other fields (offline, no model call).
+            if example_routes.handle(self, method, sub, runner=runner, cfg=cfg):
+                return
             if sub == "/example/session" and method in ("GET", "POST"):
                 # The example analysis, on demand. It used to run itself on
                 # first boot; see `_demo_seed_enabled` for why that was wrong.
@@ -18636,6 +19754,16 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             fj["awaiting_approval"] = bool(
                                 fj["running"] and runner.approval_waiting(f["frame_id"])
                             )
+                            # H-80: and one blocked on a question to the user.
+                            fj["awaiting_answer"] = bool(
+                                fj["running"] and runner.question_waiting(f["frame_id"])
+                            )
+                            # H-87: what the running turn is doing now.
+                            fj["current_step"] = (
+                                session_activity.current_step_for(hub, f["frame_id"])
+                                if fj["running"]
+                                else None
+                            )
                             fj["kernel_alive"] = runner.kernel_alive(f["frame_id"])
                             fj["_cursor"] = (
                                 int(f["created_at"] or 0),
@@ -18827,6 +19955,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 if _message_cancelled(mm)
                                 else {}
                             ),
+                            # H-86: absent unless this row records a
+                            # background job's end.
+                            **(
+                                {
+                                    "background_exec": (
+                                        project_message_background_exec(mm)
+                                    )
+                                }
+                                if project_message_background_exec(mm)
+                                else {}
+                            ),
                             **(
                                 {"review_status": _message_review_gate(mm)}
                                 if _message_review_gate(mm)
@@ -18852,6 +19991,24 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             **(
                                 {"memories": memory_budget.message_memories(mm)}
                                 if memory_budget.message_memories(mm)
+                                else {}
+                            ),
+                            # G-107: a reusable answer offers "Save as skill".
+                            **(
+                                {"skill_suggestion": _skill_suggestion_stored(mm)}
+                                if _skill_suggestion_stored(mm)
+                                else {}
+                            ),
+                            # G-103: a turn that answered review findings.
+                            **(
+                                {"review_followup": _followup_stored(mm)}
+                                if _followup_stored(mm)
+                                else {}
+                            ),
+                            # H-79: a continued session's link back.
+                            **(
+                                {"continuation": continuation.stored(mm)}
+                                if continuation.stored(mm)
                                 else {}
                             ),
                             **_message_candidate_identity(mm),
@@ -18881,11 +20038,18 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             m = re.fullmatch(r"/frames/([^/]+)/review-settings", sub)
             if m and method in ("GET", "PUT", "PATCH"):
                 fid = m.group(1)
-                if not store.get_frame(fid):
+                frame = store.get_frame(fid)
+                if not frame:
                     self._json({"error": "frame not found"}, 404)
                     return
+                # H-59: this session's memory switch and specialists.
+                options_root = str(frame.get("root_frame_id") or fid)
+                options_project = frame.get("project_id") or "default"
                 if method in ("PUT", "PATCH"):
                     b = self._body()
+                    session_options.apply(
+                        store, options_root, options_project, b, _BUILTIN_AGENTS
+                    )
                     if "auto_review" in b:
                         store.set_setting(
                             f"review:auto:{fid}", "1" if b.get("auto_review") else "0"
@@ -18900,6 +20064,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         store.set_setting(
                             f"delegation:{fid}",
                             "1" if b.get("delegation_enabled") else "0",
+                        )
+                    if "review_followup" in b:
+                        store.set_setting(
+                            f"review:followup:{fid}",
+                            "1" if b.get("review_followup") else "0",
                         )
                 local_auto = store.get_setting(f"review:auto:{fid}")
                 local_model = store.get_setting(f"review:model:{fid}")
@@ -18917,6 +20086,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         ).lower()
                         in {"1", "true", "yes", "on"},
                         "inherits_auto_review": local_auto is None,
+                        # G-103: review findings go back to the agent.
+                        "review_followup": review_followup_enabled(store, fid),
+                        **session_options.read(
+                            store, options_root, options_project, _BUILTIN_AGENTS
+                        ),
                     }
                 )
                 return
@@ -19202,6 +20376,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         on_admitted=_persist_correlation,
                         **({"mentions": mentions} if mentions else {}),
                         **({"attachments": attachments} if attachments else {}),
+                        # G-60: queue it already marked to join the running turn.
+                        **({"steer": True} if b.get("steer") is True else {}),
                     )
                 except BaseException as refusal:
                     # Every synchronous refusal lands here -- the 413 on an
@@ -19574,6 +20750,27 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             if sub == "/permissions" and method == "POST":
                 b = self._body()
+                # R9-LOOK-2: a rule is found by its text, and a number is
+                # not the text a TEXT column reads it as (``5`` found the
+                # row ``"5"``, ``true`` the row ``"1"``, ``0`` was ``*``).
+                for field in (
+                    "scope",
+                    "scope_id",
+                    "frame_id",
+                    "tool",
+                    "pattern",
+                    "decision",
+                ):
+                    if b.get(field) is not None and not isinstance(b[field], str):
+                        raise GatewayError(
+                            400, f"{field} must be a string", "bad_request"
+                        )
+                # Stored as it came, ``Allow`` took the place of a deny, and
+                # the gate, which knows three decisions, asked.
+                if (b.get("decision") or "ask") not in ("allow", "ask", "deny"):
+                    raise GatewayError(
+                        400, "decision must be allow, ask or deny", "bad_request"
+                    )
                 scope = b.get("scope") or "global"
                 scope_id = b.get("scope_id")
                 if scope_id is None and b.get("frame_id"):
@@ -19643,6 +20840,14 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # 1), so a standing allow for one is refused -- with its
                     # reason, not as a 500.
                     raise GatewayError(400, str(exc), InstallRuleRefused.code) from exc
+                except RuleChangeRefused as exc:
+                    # R9-LOOK-2: nothing was written; the message says what
+                    # stands in the way, and the page shows it.
+                    raise GatewayError(409, str(exc), RuleChangeRefused.code) from exc
+                except NetworkRuleRefused as exc:
+                    # Item 14: a network rule that would match no request is
+                    # not saved; the message names the forms that are.
+                    raise GatewayError(400, str(exc), NetworkRuleRefused.code) from exc
                 self._json({"ok": True, "rule_id": rid})
                 return
             if sub == "/permissions/reset" and method == "POST":
@@ -20101,7 +21306,16 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 ]
                 offered = artifact_index.offered_artifacts(arts)
                 marks = store.artifact_role_marks(a["artifact_id"] for a in offered)
-                self._json([_artifact_json(a, marks) for a in offered])
+                # H-23: a file the agent deleted is marked and listed last.
+                # The workspace is resolved only for a session with files:
+                # resolving it creates the folder.
+                rows = artifact_index.session_file_rows(
+                    [_artifact_json(a, marks) for a in offered],
+                    store.list_root_artifact_versions(fid) if offered else {},
+                    runner.active_workspace_for(fid) if offered else None,
+                    cited=[aid for aid, role in marks.items() if role == "deliverable"],
+                )
+                self._json(with_artifact_descriptions(store, rows))
                 return
             m = re.fullmatch(r"/projects/([^/]+)/artifacts", sub)
             if m and method == "GET":
@@ -20198,6 +21412,19 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 released = runner.executions.release_held(m.group(1))
                 self._json({"ok": True, "frame_id": m.group(1), "released": released})
                 return
+            # G-48: "Insert at next step" on a queued message.
+            if steering_routes.handle(self, method, sub, runner, store):
+                return
+            # G-47: a side question, answered without touching the session.
+            if side_question_routes.handle(
+                self, method, sub, runner, store, lambda *a, **k: chat(*a, **k)
+            ):
+                return
+            # H-79: continue this session's work in a new session.
+            if continuation_routes.handle(
+                self, method, sub, runner, store, lambda *a, **k: chat(*a, **k)
+            ):
+                return
             m = re.fullmatch(r"/frames/([^/]+)/context", sub)
             if m and method == "GET":
                 self._json(runner.workbench.context(m.group(1)))
@@ -20209,6 +21436,20 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             m = re.fullmatch(r"/frames/([^/]+)/delegations", sub)
             if m and method == "GET":
                 self._json(runner.workbench.delegation(m.group(1)))
+                return
+            # H-74: a sub-agent's own page (read-only), by its child frame.
+            m = re.fullmatch(r"/frames/([^/]+)/subagent", sub)
+            if m and method == "GET":
+                from openai4s.server.subagent_view import subagent_view
+
+                if store.get_frame(m.group(1)) is None:
+                    raise GatewayError(404, "session not found", "frame_not_found")
+                view = subagent_view(store, m.group(1))
+                if view is None:
+                    raise GatewayError(
+                        404, "not a sub-agent's frame", "not_a_subagent_frame"
+                    )
+                self._json(view)
                 return
             m = re.fullmatch(r"/frames/([^/]+)/recovery", sub)
             if m and method == "GET":
@@ -20569,11 +21810,19 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             m = re.fullmatch(r"/frames/([^/]+)/session/export", sub)
             if m and method == "GET":
                 fid = m.group(1)
+                # Item 2: the text of memories from outside the session's
+                # project stays out of the package unless asked for.
+                memories = str((q.get("memories") or ["project"])[0]).lower()
+                if memories not in {"project", "all"}:
+                    raise GatewayError(
+                        400, "memories must be project or all", "invalid_memories"
+                    )
                 frame = store.get_frame(fid) or {}
                 try:
                     exported = runner.export_session_package(
                         fid,
                         str(frame.get("project_id") or "default"),
+                        include_all_memories=memories == "all",
                     )
                 except SessionPackageError as error:
                     # The package boundary refusing, on purpose, to publish
@@ -20626,6 +21875,59 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # ---- artifacts ----
             if sub == "/renderers" and method == "GET":
                 self._json({"renderers": runner.session_domain.renderer_catalog()})
+                return
+            m = re.fullmatch(r"/artifacts/versions/([^/]+)/vector", sub)
+            if m and method == "GET":
+                # G-101: an auto-captured figure version's PDF twin.
+                meta = store.version_meta(unquote(m.group(1)))
+                if not isinstance(meta, dict):
+                    # The byte guard's own 404: unknown and invisible agree.
+                    raise GatewayError(404, "artifact not found")
+                self._team_guard_served_artifact(meta)
+                twin = runner.artifacts.vector_twin_file(meta)
+                if twin is None:
+                    self._json(
+                        {
+                            "error": "this version has no vector copy",
+                            "code": "vector_twin_unavailable",
+                        },
+                        404,
+                    )
+                    return
+                self._serve_file(
+                    twin,
+                    "application/pdf",
+                    extra={
+                        "Content-Disposition": download_content_disposition(
+                            Path(str(meta.get("filename") or "figure")).stem + ".pdf"
+                        )
+                    },
+                    security=artifact_security_headers(),
+                )
+                return
+            m = re.fullmatch(r"/artifacts/versions/([^/]+)/page-preview", sub)
+            if m and method == "GET":
+                # H-90: a PDF figure version's first page as a small PNG.
+                meta = store.version_meta(unquote(m.group(1)))
+                if not isinstance(meta, dict):
+                    # The byte guard's own 404: unknown and invisible agree.
+                    raise GatewayError(404, "artifact not found")
+                self._team_guard_served_artifact(meta)
+                preview = runner.artifacts.page_preview_file(meta)
+                if preview is None:
+                    self._json(
+                        {
+                            "error": "this version has no page preview",
+                            "code": "page_preview_unavailable",
+                        },
+                        404,
+                    )
+                    return
+                self._serve_file(
+                    preview,
+                    "image/png",
+                    security=artifact_security_headers(),
+                )
                 return
             m = re.fullmatch(r"/artifacts/versions/([^/]+)", sub)
             if m and method == "GET":
@@ -20753,6 +22055,22 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                                 # a View link that would only answer 404.
                                 "snapshot_available": sandbox_delivery.snapshot_present(
                                     store.version_meta(v["version_id"])
+                                ),
+                                # G-101: the PDF twin of an auto-captured
+                                # figure, served at .../versions/{id}/vector.
+                                "vector_twin": runner.artifacts.vector_twin_info(
+                                    store.version_meta(v["version_id"])
+                                ),
+                                # R1-ART-19: why a figure has no twin, when it
+                                # was too dense for one; omitted otherwise.
+                                **(
+                                    {"vector_twin_omitted": omitted}
+                                    if (
+                                        omitted := runner.artifacts.vector_twin_omitted(
+                                            store.version_meta(v["version_id"])
+                                        )
+                                    )
+                                    else {}
                                 ),
                                 # Where retrieved data came from, allowlisted,
                                 # bounded and redacted. Stored since retrieval
@@ -20937,6 +22255,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     b.get("body") or b.get("content") or "",
                 )
                 self._json(created, _skill_result_status(created))
+                return
+            # G-121: import Skills from a public GitHub repository.
+            if skill_import_routes.handle(self, method, sub, skill_customization):
                 return
             if sub == "/skills/import" and method == "POST":
                 b = self._body()
@@ -21410,7 +22731,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 )
                 return
             if sub == "/connectors/directory" and method == "GET":
-                self._json({"directory": _CONNECTOR_DIRECTORY})
+                # G-118: the demo server is a developer's, not a user's.
+                # G-117: entries from an optional directory URL follow.
+                self._json(
+                    connector_catalog.directory_body(store, _CONNECTOR_DIRECTORY)
+                )
                 return
             m = re.fullmatch(r"/connectors/([^/]+)/enabled", sub)
             if m and method in ("PUT", "PATCH"):
@@ -21950,10 +23275,15 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     # direction that matters, since it is the surface a user
                     # checks precisely when they suspect something was lost.
                     resolved = store.resolve_memories(pid)
-                    kept, dropped = memory_budget.select(resolved["memories"])
+                    # H-44: as a session with no particular topic carries it:
+                    # each tier's newest, the rest one `memory_search` away.
+                    _rows, kept, budget_drops, rest = memory_budget.choose_for_session(
+                        resolved["memories"]
+                    )
+                    dropped = [*budget_drops, *rest]
                     self._json(
                         {
-                            "context": memory_budget.render(kept, dropped),
+                            "context": memory_budget.render(kept, budget_drops, rest),
                             "included_count": len(kept),
                             "omitted": [
                                 {
@@ -21984,7 +23314,15 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             # will work"; it would not have, and the shape of the reply said it
             # would. Reserved names 404 like any unknown path.
             m = re.fullmatch(r"/memory/([^/]+)", sub)
-            if m and m.group(1) in ("categories", "context", "enabled"):
+            if m and m.group(1) in (
+                "categories",
+                "context",
+                "enabled",
+                "auto",
+                "search",
+                "clear",
+                "pending",
+            ):
                 m = None
             if m and method == "PATCH":
                 # Scoped exactly like the DELETE below, and for the same
@@ -22261,7 +23599,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
         def _environments_status(self) -> dict:
             from openai4s.kernel import preinstall
 
-            report = preinstall.installed_report()
+            # H-55: the environment a new session's kernel runs in, not the
+            # daemon's own venv (which only `base` sessions share).
+            inventory = preinstall.default_environment_report()
+            report = inventory["packages"]
             ready = sum(1 for r in report if r["installed"])
             pstat = preinstall.status()
             return {
@@ -22273,7 +23614,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             if pstat.get("phase") == "installing"
                             else "ready"
                         ),
-                        "python_version": _host_info().get("python"),
+                        "environment": inventory["environment"],
+                        "source": inventory["source"],
+                        "python_version": inventory["python_version"],
                         "package_count": ready,
                         "packages": report,
                         "preinstall": pstat,
@@ -22543,6 +23886,11 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
 
                                 for ev in broker().pending_events(rid, store=store):
                                     conn.send_json(ev)
+                                # G-61: and a question still waiting for answers.
+                                from openai4s.questions import question_broker
+
+                                for ev in question_broker().pending_events(rid):
+                                    conn.send_json(ev)
                             except Exception:  # noqa: BLE001
                                 pass
                             snapshot = runner.executions.snapshot(rid)
@@ -22668,6 +24016,12 @@ def _frame_json(f: dict | None, store: Store) -> dict:
     # column the list leaves out would read as "unpinned" for a pinned session.
     out["model_profile_id"] = f.get("model_profile_id") or None
     out["model_profile_revision"] = f.get("model_profile_revision") or None
+    if out["status"] == "failed":
+        # R2-21: a turn the daemon's restart ended is `failed` too; the row
+        # says which, so a list can word "interrupted" apart from an error.
+        reason = interruption_reason(store, fid)
+        if reason:
+            out["status_reason"] = reason
     return out
 
 
@@ -23261,7 +24615,7 @@ def _format_annotations_block(annos: list) -> str:
         "标注若是修改意见，再按下面的步骤改图：",
         "1) 先定位生成下述图像的代码——查看本会话此前的单元与工作区文件；"
         "若不确定，用 host.glob/host.grep 按文件名或绘图关键字（savefig/plt/matplotlib）搜索。"
-        "自动截图名形如 figure_cellN_*.png，其中 N 是生成它的单元序号。",
+        "单元没保存、由系统自动保存的图在 auto_figures/ 下，以图标题命名（旧会话里形如 figure_cellN_*.png，N 是单元序号）。",
         "2) 逐条应用标注意见。以随附图上的红圈为准定位对应的子图/柱子/标签/元素；"
         "文字里的百分比坐标 (x 向右, y 向下) 仅作辅助。",
         "3) 重新运行绘图代码，写回同名图像文件（不要改文件名，旧版本会保留在版本历史里），"
@@ -23348,11 +24702,13 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
 
             readiness = standard_profile_readiness(enabled=True)
             if readiness.get("ready") is True:
-                print(
-                    "[openai4s] standard scientific profile is ready "
-                    "(local package metadata verified; no network or mutation).",
-                    file=sys.stderr,
-                )
+                # G-14: informational, so only under `serve --verbose`.
+                if local_auth.startup_verbose():
+                    print(
+                        "[openai4s] standard scientific profile is ready "
+                        "(local package metadata verified; no network or mutation).",
+                        file=sys.stderr,
+                    )
             else:
                 print(
                     "[openai4s] " + SessionRunner._readiness_failure_message(readiness),
@@ -23363,7 +24719,9 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
             from openai4s.kernel import preinstall
 
             plan = preinstall.core_plan()
-            if plan["missing"]:
+            # G-14: `openai4s doctor` reports these; startup only under
+            # `serve --verbose`, so a plain start is its three-line banner.
+            if plan["missing"] and local_auth.startup_verbose():
                 # One note, not a warning: the first line a fresh ./setup.sh
                 # install printed was a truncated list of "not installed"
                 # packages and a pointer at `openai4s setup` (conda, four
@@ -23389,6 +24747,15 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
             )
         else:
             traceback.print_exc()
+    # Copies of a Skill's directory that a save or a delete left behind over a
+    # day ago. One that cannot be removed stays, and `openai4s doctor` (and so
+    # `openai4s diagnostics`) lists it.
+    try:
+        from openai4s.skills_loader.versions import remove_leftover_copies
+
+        remove_leftover_copies(cfg)
+    except Exception:  # noqa: BLE001 - never block startup on this
+        traceback.print_exc()
     hub = WSHub()
     runner = SessionRunner(cfg, hub)
     # Seed the security-first permission defaults once (idempotent).
@@ -23490,7 +24857,12 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
         pass
     try:
         _seed_example_project(cfg)
-        _seed_example_connector(cfg)
+        # G-118: the demo MCP server only under the developer flag; an
+        # untouched seed from an earlier boot goes when the flag is off.
+        if connector_catalog.demo_connector_enabled():
+            _seed_example_connector(cfg)
+        else:
+            connector_catalog.retire_untouched_demo(get_store(cfg.db_path))
         _migrate_builtin_connector_commands(cfg)
         _seed_datapro_connector(cfg)
         handler = make_handler(cfg, hub, runner)
@@ -23655,11 +25027,28 @@ def run_server(httpd: ThreadingHTTPServer) -> None:
         enable_background_builds(getattr(runner_cfg, "data_dir", None))
     except Exception:  # noqa: BLE001 - an optimisation must not stop serving
         pass
+    # G-4: the daemon's start and stop in the always-on event log.
+    _served_since = time.monotonic()
+    from openai4s.server.health import mark_started
+
+    mark_started()  # G-5: `/health`'s uptime counts from here
+    log_event("daemon.start", port=getattr(httpd, "server_address", (None, None))[1])
+    try:
+        # G-16: only with OPENAI4S_AUTO_PROVISION_ENVS=1, and only once.
+        from openai4s.kernel.env_provision import auto_provision_at_start
+
+        auto_provision_at_start(
+            getattr(runner_cfg, "data_dir", None),
+            settings=get_store(runner_cfg.db_path).get_setting,
+        )
+    except Exception:  # noqa: BLE001 - a build must not stop serving
+        pass
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        log_event("daemon.stop", uptime_s=round(time.monotonic() - _served_since, 1))
         try:
             # A font-list build enabled above is a confined child in its own
             # session: this process exiting does not stop it, and it ran on
@@ -23671,6 +25060,13 @@ def run_server(httpd: ThreadingHTTPServer) -> None:
         except Exception:  # noqa: BLE001 - teardown continues regardless
             pass
         finally:
+            try:
+                # A running environment build is a process group of its own.
+                from openai4s.kernel.env_provision import shutdown_provisioning
+
+                shutdown_provisioning()
+            except Exception:  # noqa: BLE001 - teardown continues regardless
+                pass
             httpd.shutdown()
             httpd.server_close()
 
@@ -23725,7 +25121,7 @@ def _seed_example_connector(cfg: Config) -> None:
         store.upsert_connector(
             connector_id="example",
             name="Example",
-            description="Local demo MCP server: echo / now / calc / random_int.",
+            description=connector_catalog.SEEDED_DESCRIPTION,
             command=openai4s_python_module("openai4s.mcp_servers.example_server"),
             enabled=True,
         )
@@ -24191,6 +25587,9 @@ def _seed_demo_session(cfg: Config, runner: "SessionRunner") -> dict[str, int] |
     # two demo tools, scoped to this one conversation. A standing operator
     # `deny` rule still vetoes these (deny is absolute in resolve()), and
     # every other tool, connector and session keeps asking.
+    # G-118: boot no longer seeds the demo server for users; the example the
+    # user asked for brings it (the next boot retires the untouched row).
+    _seed_example_connector(cfg)
     for pattern in ("example/calc", "example/now"):
         store.set_permission_rule(
             scope="conversation",

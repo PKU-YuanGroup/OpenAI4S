@@ -24,6 +24,7 @@ invites hold credential digests, and the rest is governance state.
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 import sqlite3
 import threading
@@ -106,6 +107,63 @@ CREATE TABLE IF NOT EXISTS quotas (
 def create_governance_schema(conn: sqlite3.Connection) -> None:
     """Idempotent DDL, called from the numbered Store migration."""
     apply_ddl_script(conn, GOVERNANCE_SCHEMA)
+
+
+#: H-57: what each metered model call was spent on. Free-form on disk; named
+#: here so the call sites and the Usage page cannot drift on spelling.
+PURPOSE_AGENT = "agent"
+PURPOSE_DELEGATION = "delegation"
+PURPOSE_REVIEW = "review"
+PURPOSE_REVIEW_RECHECK = "review_recheck"
+PURPOSE_REVIEW_FOLLOWUP = "review_followup"
+PURPOSE_MEMORY = "memory"
+PURPOSE_TITLE = "title"
+PURPOSE_SIDE_QUESTION = "side_question"
+PURPOSE_COMPACTION = "compaction"
+PURPOSE_SCREENING = "screening"
+PURPOSE_KERNEL_LLM = "kernel_llm"
+PURPOSE_CONTINUATION = "continuation"
+PURPOSE_REPRODUCTION = "reproduction"
+#: A call that reached the meter without saying what it was for.
+PURPOSE_OTHER = "other"
+#: An agent call recorded before calls carried a purpose.
+PURPOSE_UNATTRIBUTED = "unattributed"
+
+#: H-57 (migration 49). The Action Ledger already holds one row per agent
+#: model call; these two tables add what it lacked:
+#:   llm_usage_calls   one row per metered model call that is NOT an agent
+#:                     call (title, review, memory capture, side question,
+#:                     summarizer, screeners, in-kernel ``host.llm``...), which
+#:                     until now reached no per-call record at all, and one
+#:                     for each send of any call that got no answer and was
+#:                     asked again, which no Action Ledger row stands for;
+#:   llm_turn_purposes the purpose of each agent turn's calls, keyed like the
+#:                     Action Ledger rows they describe. A turn recorded
+#:                     before this table existed has no row: "unattributed".
+USAGE_PURPOSE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS llm_usage_calls (
+    call_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    root_frame_id TEXT NOT NULL,
+    frame_id      TEXT,
+    purpose       TEXT NOT NULL DEFAULT '',
+    model         TEXT NOT NULL DEFAULT '',
+    usage         TEXT,
+    created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_llm_usage_calls_created
+    ON llm_usage_calls(created_at);
+CREATE TABLE IF NOT EXISTS llm_turn_purposes (
+    root_frame_id TEXT NOT NULL,
+    turn_id       TEXT NOT NULL,
+    purpose       TEXT NOT NULL,
+    PRIMARY KEY (root_frame_id, turn_id)
+);
+"""
+
+
+def create_usage_purpose_schema(conn: sqlite3.Connection) -> None:
+    """Idempotent DDL for migration 49 (H-57)."""
+    apply_ddl_script(conn, USAGE_PURPOSE_SCHEMA)
 
 
 def invite_digest(token: str) -> str:
@@ -438,6 +496,248 @@ class GovernanceRepository:
             for r in rows
         ]
 
+    # --- personal usage page (G-128) -------------------------------------
+
+    def personal_usage(
+        self,
+        *,
+        since_ms: int,
+        until_ms: int | None = None,
+        user_id: str | None = None,
+        tz_offset_minutes: int = 0,
+        cost_of: Callable[[str, dict[str, int]], float | None] | None = None,
+    ) -> dict[str, Any]:
+        """Token use from the model calls already recorded, by day, session and model.
+
+        Read from the Action Ledger (``action_groups``): one row per model call
+        the Engine made, with the provider's usage as it was reported. Nothing
+        here meters anything new. ``user_id`` limits the read to the sessions
+        that person owns (team mode); ``None`` reads every session (a
+        single-user install). Sessions imported from a package are left out:
+        their calls were spent on another installation.
+
+        Each bucket carries ``calls``, ``fresh_input`` (input not read from the
+        provider's cache), ``cached_input``, ``output``, ``reasoning`` (part of
+        ``output``) and ``unknown_calls``: calls whose usage the provider did
+        not report, which are counted but add no tokens.
+
+        G-129: with ``cost_of(model, tokens)`` -- the user's own prices --
+        each bucket also carries ``cost`` (the estimate over the calls it could
+        price) and ``unpriced_calls`` (calls of a model without a price, or
+        without reported usage).
+
+        H-57: ``llm_usage_calls`` is read too: one row per model call that is
+        not an agent call (titles, reviews, memory capture, side questions,
+        the summarizer, the screeners, ``host.llm``), and one with unknown
+        usage per send that any call abandoned unanswered and asked again, an
+        agent or a delegation call's included, which no Action Ledger row
+        stands for. ``purposes`` splits every call by what it was spent on.
+        The day, session and model tables count the same calls, so all four
+        add up to the same total. An agent call recorded before purposes
+        existed is ``unattributed``; a call that reached the meter without a
+        purpose is ``other``.
+        """
+        until = self._clock_ms() if until_ms is None else int(until_ms)
+        params: list[Any] = []
+        owner = ""
+        if user_id:
+            owner = (
+                " JOIN session_owners o ON o.session_id ="
+                " COALESCE(f.root_frame_id, g.root_frame_id) AND o.user_id = ?"
+            )
+            params.append(user_id)
+        params += [int(since_ms), until]
+        sql = (
+            "SELECT COALESCE(f.root_frame_id, g.root_frame_id), g.model, g.usage,"
+            " g.created_at, r.frame_id, r.name, r.task_summary, r.project_id,"
+            " p.purpose"
+            " FROM action_groups g"
+            " LEFT JOIN frames f ON f.frame_id = g.root_frame_id"
+            " LEFT JOIN frames r ON r.frame_id ="
+            " COALESCE(f.root_frame_id, g.root_frame_id)"
+            " LEFT JOIN llm_turn_purposes p ON p.root_frame_id = g.root_frame_id"
+            " AND p.turn_id = g.turn_id"
+            + owner
+            + " WHERE g.created_at >= ? AND g.created_at <= ?"
+            " AND g.kind IN ('code','native_tools','finalize','no_action')"
+            " AND g.root_frame_id NOT IN (SELECT root_frame_id FROM action_groups"
+            " WHERE kind = 'session_import')"
+            " ORDER BY g.created_at"
+        )
+        side_params: list[Any] = []
+        side_owner = ""
+        if user_id:
+            side_owner = (
+                " JOIN session_owners o ON o.session_id = c.root_frame_id"
+                " AND o.user_id = ?"
+            )
+            side_params.append(user_id)
+        side_params += [int(since_ms), until]
+        side_sql = (
+            "SELECT c.root_frame_id, c.model, c.usage, c.created_at, r.frame_id,"
+            " r.name, r.task_summary, r.project_id, c.purpose"
+            " FROM llm_usage_calls c"
+            " LEFT JOIN frames r ON r.frame_id = c.root_frame_id"
+            + side_owner
+            + " WHERE c.created_at >= ? AND c.created_at <= ?"
+            " ORDER BY c.created_at"
+        )
+        with self._lock:
+            agent_rows = [
+                (*row[:8], row[8] or PURPOSE_UNATTRIBUTED)
+                for row in self._connection.execute(sql, params).fetchall()
+            ]
+            side_rows = [
+                (*row[:8], row[8] or PURPOSE_OTHER)
+                for row in self._connection.execute(side_sql, side_params).fetchall()
+            ]
+        rows = sorted(agent_rows + side_rows, key=lambda row: int(row[3] or 0))
+
+        def bucket() -> dict[str, Any]:
+            row: dict[str, Any] = {
+                "calls": 0,
+                "fresh_input": 0,
+                "cached_input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "unknown_calls": 0,
+            }
+            if cost_of is not None:
+                row.update(cost=0.0, unpriced_calls=0)
+            return row
+
+        def add(
+            target: dict[str, Any], tokens: dict[str, int] | None, cost: float | None
+        ) -> None:
+            target["calls"] += 1
+            if cost_of is not None:
+                if cost is None:
+                    target["unpriced_calls"] += 1
+                else:
+                    target["cost"] += cost
+            if tokens is None:
+                target["unknown_calls"] += 1
+                return
+            for key, value in tokens.items():
+                target[key] += value
+
+        shift_s = int(tz_offset_minutes) * 60
+
+        def day_of(ms: int) -> str:
+            return time.strftime("%Y-%m-%d", time.gmtime(ms / 1000 + shift_s))
+
+        days: dict[str, dict[str, Any]] = {}
+        cursor = int(since_ms)
+        while cursor <= until:
+            days.setdefault(day_of(cursor), bucket())
+            cursor += 86_400_000
+        days.setdefault(day_of(until), bucket())
+        sessions: dict[str, dict[str, Any]] = {}
+        models: dict[str, dict[str, Any]] = {}
+        purposes: dict[str, dict[str, Any]] = {}
+        total = bucket()
+        for (
+            session_id,
+            model,
+            raw,
+            created,
+            live,
+            name,
+            summary,
+            project,
+            purpose,
+        ) in rows:
+            tokens = _call_tokens(raw)
+            model_key = str(model or "")
+            cost = (
+                cost_of(model_key, tokens)
+                if cost_of is not None and tokens is not None
+                else None
+            )
+            add(total, tokens, cost)
+            add(days.setdefault(day_of(int(created)), bucket()), tokens, cost)
+            model_row = models.get(model_key)
+            if model_row is None:
+                model_row = models[model_key] = {"model": model_key, **bucket()}
+            add(model_row, tokens, cost)
+            session = sessions.get(session_id)
+            if session is None:
+                session = sessions[session_id] = {
+                    "session_id": session_id,
+                    "name": str(name or summary or ""),
+                    "project_id": project,
+                    "deleted": live is None,
+                    "last_call_at": 0,
+                    "models": {},
+                    **bucket(),
+                }
+            add(session, tokens, cost)
+            session["last_call_at"] = max(session["last_call_at"], int(created))
+            per_model = session["models"].setdefault(model_key, bucket())
+            add(per_model, tokens, cost)
+            purpose_key = str(purpose or PURPOSE_OTHER)
+            purpose_row = purposes.get(purpose_key)
+            if purpose_row is None:
+                purpose_row = purposes[purpose_key] = {
+                    "purpose": purpose_key,
+                    **bucket(),
+                }
+            add(purpose_row, tokens, cost)
+
+        def size(row: dict[str, Any]) -> int:
+            return int(row["fresh_input"] + row["cached_input"] + row["output"])
+
+        return {
+            "since_ms": int(since_ms),
+            "until_ms": until,
+            "total": total,
+            "days": [{"day": day, **row} for day, row in sorted(days.items())],
+            "sessions": sorted(
+                sessions.values(), key=lambda row: (-size(row), -row["last_call_at"])
+            ),
+            "models": sorted(models.values(), key=lambda row: -size(row)),
+            "purposes": sorted(
+                purposes.values(), key=lambda row: (-size(row), -row["calls"])
+            ),
+        }
+
+    # --- per-call purpose (H-57) -------------------------------------------
+
+    def record_llm_call(
+        self,
+        *,
+        root_frame_id: str,
+        frame_id: str | None,
+        purpose: str,
+        model: str,
+        usage: dict[str, int] | None,
+    ) -> None:
+        """One metered model call that is not an agent call, with its purpose."""
+        with self._lock:
+            self._connection.execute(
+                "INSERT INTO llm_usage_calls(root_frame_id, frame_id, purpose,"
+                " model, usage, created_at) VALUES(?,?,?,?,?,?)",
+                (
+                    root_frame_id,
+                    frame_id,
+                    purpose,
+                    model,
+                    json.dumps(usage) if usage else None,
+                    self._clock_ms(),
+                ),
+            )
+            self._connection.commit()
+
+    def record_turn_purpose(self, frame_id: str, turn_id: str, purpose: str) -> None:
+        """What one agent turn's calls were for; the first answer stands."""
+        with self._lock:
+            self._connection.execute(
+                "INSERT OR IGNORE INTO llm_turn_purposes(root_frame_id, turn_id,"
+                " purpose) VALUES(?,?,?)",
+                (frame_id, turn_id, purpose),
+            )
+            self._connection.commit()
+
     # --- quotas (M2-6) ----------------------------------------------------
 
     def set_quota(
@@ -623,6 +923,48 @@ class GovernanceRepository:
                     )
 
 
+def _call_tokens(raw: Any) -> dict[str, int] | None:
+    """One model call's usage as the usage page counts it, or None if unknown.
+
+    ``input_tokens`` includes the part read from the provider's cache
+    (``cache_read``), so new input is the difference. A call with no usage
+    dict, or one whose input or output counter is missing or not a
+    non-negative integer, is unknown: counted as a call, never as zero tokens.
+    """
+    try:
+        usage = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(usage, dict):
+        return None
+
+    def count(key: str, required: bool) -> int | None:
+        value = usage.get(key)
+        if value is None:
+            return None if required else 0
+        if isinstance(value, bool):
+            return None
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if number >= 0 else None
+
+    input_tokens = count("input_tokens", True)
+    output = count("output_tokens", True)
+    cached = count("cache_read", False)
+    reasoning = count("reasoning_tokens", False)
+    if input_tokens is None or output is None or cached is None or reasoning is None:
+        return None
+    cached = min(cached, input_tokens)
+    return {
+        "fresh_input": input_tokens - cached,
+        "cached_input": cached,
+        "output": output,
+        "reasoning": min(reasoning, output),
+    }
+
+
 __all__ = [
     "ENFORCED_QUOTA_KINDS",
     "GovernanceRepository",
@@ -632,7 +974,23 @@ __all__ = [
     "KIND_LLM_OUTPUT_TOKENS",
     "KIND_SESSIONS_CREATED",
     "QuotaExceeded",
+    "PURPOSE_AGENT",
+    "PURPOSE_COMPACTION",
+    "PURPOSE_CONTINUATION",
+    "PURPOSE_DELEGATION",
+    "PURPOSE_KERNEL_LLM",
+    "PURPOSE_MEMORY",
+    "PURPOSE_OTHER",
+    "PURPOSE_REPRODUCTION",
+    "PURPOSE_REVIEW",
+    "PURPOSE_REVIEW_FOLLOWUP",
+    "PURPOSE_REVIEW_RECHECK",
+    "PURPOSE_SCREENING",
+    "PURPOSE_SIDE_QUESTION",
+    "PURPOSE_TITLE",
+    "PURPOSE_UNATTRIBUTED",
     "create_governance_schema",
+    "create_usage_purpose_schema",
     "invite_digest",
 ]
 
@@ -936,7 +1294,14 @@ def record_principal_llm_usage(
         pass
 
 
-def record_review_llm_usage(store: Any, root_frame_id: str, usage: Any) -> None:
+def record_review_llm_usage(
+    store: Any,
+    root_frame_id: str,
+    usage: Any,
+    *,
+    purpose: str = PURPOSE_REVIEW,
+    model: str | None = None,
+) -> None:
     """Charge a Reviewer call, without letting an unmeasurable one lock a window.
 
     Measured tokens go to the enforced kinds: a review is real spend, not
@@ -955,7 +1320,14 @@ def record_review_llm_usage(store: Any, root_frame_id: str, usage: Any) -> None:
     the endpoint whose silence would refuse them.
     """
     record_session_llm_usage(
-        store, root_frame_id, usage, unmeasured_kind="llm_review_unmeasured"
+        store,
+        root_frame_id,
+        usage,
+        unmeasured_kind="llm_review_unmeasured",
+        purpose=purpose,
+        # A review adds up several calls, so its total no longer carries the
+        # model `llm.chat` stamped on each: the caller names the Reviewer's.
+        model=model,
     )
 
 
@@ -997,7 +1369,62 @@ def record_screening_llm_usage(store: Any, root_frame_id: str, usage: Any) -> No
         usage,
         unmeasured_kind="llm_screening_unmeasured",
         kind_prefix="llm_screening",
+        purpose=PURPOSE_SCREENING,
     )
+
+
+def _record_call_purpose(
+    store: Any,
+    frame_id: str,
+    usage: Any,
+    purpose: str | None,
+    model: str | None,
+    turn_id: str | None,
+) -> None:
+    """H-57: the per-call purpose record. Its own try: never fails the call.
+
+    A send the call abandoned unanswered and asked again (``usage``'s
+    ``unanswered_sends``) gets a row of its own with unknown usage. For an
+    agent call too: the Action Ledger has a row for the send that answered,
+    and none for the one before it.
+    """
+    try:
+        from openai4s.llm.usage import measured_usage, unanswered_sends
+
+        governance = getattr(store, "governance", None)
+        if governance is None or not frame_id:
+            return
+        frame = str(frame_id)
+        try:
+            root = str(store.resolve_frame_scope(frame)["root_frame_id"] or frame)
+        except Exception:  # noqa: BLE001 - an unresolved frame is its own root
+            root = frame
+        name = str(model or getattr(usage, "model", "") or "")
+        if turn_id:
+            call_purpose = (
+                PURPOSE_DELEGATION if root != frame else (purpose or PURPOSE_AGENT)
+            )
+            governance.record_turn_purpose(frame, str(turn_id), call_purpose)
+        else:
+            call_purpose = str(purpose or PURPOSE_OTHER)
+            counters = dict(measured_usage(usage))
+            governance.record_llm_call(
+                root_frame_id=root,
+                frame_id=frame,
+                purpose=call_purpose,
+                model=name,
+                usage=counters or None,
+            )
+        for _ in range(unanswered_sends(usage)):
+            governance.record_llm_call(
+                root_frame_id=root,
+                frame_id=frame,
+                purpose=call_purpose,
+                model=name,
+                usage=None,
+            )
+    except Exception:  # noqa: BLE001 - metering must not break the call
+        pass
 
 
 def record_session_llm_usage(
@@ -1007,8 +1434,18 @@ def record_session_llm_usage(
     *,
     unmeasured_kind: str | None = None,
     kind_prefix: str = "llm",
+    purpose: str | None = None,
+    model: str | None = None,
+    turn_id: str | None = None,
 ) -> None:
     """Charge one provider call's tokens to the session's owner (M2-5).
+
+    H-57: and record what the call was for, in every install (not only a
+    team one), so the Usage page can split the spend. ``purpose`` names it;
+    a call that names none is recorded as ``other`` rather than dropped. An
+    agent call (``turn_id`` given, its tokens already in the Action Ledger)
+    records only its turn's purpose, so nothing is counted twice; a
+    delegated child's turn is ``delegation`` whatever its runner said.
 
     The single metering hook for every LLM call the daemon makes on a
     SESSION's behalf: the turn ledger, the reviewer, the in-kernel
@@ -1028,14 +1465,22 @@ def record_session_llm_usage(
 
     With no ownership row it reads and never writes (INV-1). Metering must
     never break the call it meters, so every failure here is swallowed.
+
+    One call to this can stand for more than one provider call: a send that
+    got no byte of an answer is asked again once, and the provider may have
+    billed the abandoned one (``unanswered_sends`` on ``usage``). Each such
+    send is charged as a call whose usage is unknown, exactly as a call that
+    reached the provider and brought nothing back is charged.
     """
+    _record_call_purpose(store, root_frame_id, usage, purpose, model, turn_id)
     try:
         # Inside the try, not above it: reading the evidence off a
         # caller-supplied usage object is metering work like the rest, and the
         # contract above is that none of it may fail the call it meters.
-        from openai4s.llm.usage import measured_usage
+        from openai4s.llm.usage import measured_usage, unanswered_sends
 
         counters = measured_usage(usage)
+        unanswered = unanswered_sends(usage)
         governance = getattr(store, "governance", None)
         team = getattr(store, "team", None)
         if governance is None or team is None:
@@ -1068,6 +1513,14 @@ def record_session_llm_usage(
                     user_id=owner["user_id"],
                     kind=kind,
                     amount=float(amount),
+                    project_id=project,
+                    ref=root,
+                )
+            for _ in range(unanswered):
+                governance.record_usage(
+                    user_id=owner["user_id"],
+                    kind=unmeasured_kind or f"{kind}_unknown",
+                    amount=1,
                     project_id=project,
                     ref=root,
                 )

@@ -1,0 +1,14 @@
+/* H-12: a finding the reviewer could not check from the evidence. */
+.review-unverified{font-size:10px;line-height:1;padding:3px 6px;border-radius:999px;background:var(--bg-300);color:var(--text-300)}
+.review-issue.unverified .review-severity{background:var(--bg-300);color:var(--text-300)}
+/* R1-UIA-5: a finding head's chips keep their one line; the title wraps instead (a phone stacked "未能核实" one character per line). */
+.review-issue-head>.review-unverified,.review-issue-head>.review-outcome{flex:none;white-space:nowrap}
+.review-issue-head>strong{min-width:0;overflow-wrap:anywhere}
+/* H-17: a finding's links to the step and answer sentence it names, and its raw evidence behind "View evidence". */
+.review-refs{display:flex;flex-wrap:wrap;gap:6px}
+.review-ref{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border:1px solid var(--border);border-radius:999px;background:transparent;font:inherit;font-size:12px;color:var(--text-200);cursor:pointer}
+.review-ref:hover{background:var(--bg-200)}
+.review-evidence-raw>summary{cursor:pointer;font-size:12px;color:var(--text-300)}
+/* H-11: the low findings that were not handed back, folded into one line. */
+.review-minor{display:flex;flex-direction:column;gap:6px}
+.review-minor-summary{cursor:pointer;font-size:12px;color:var(--text-300)}

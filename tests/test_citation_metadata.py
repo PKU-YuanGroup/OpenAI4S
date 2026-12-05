@@ -138,8 +138,8 @@ def _render(author: dict) -> str:
 def _pyproject(key: str) -> str:
     """One single-line value from `[project]`/`[project.urls]`.
 
-    Read as text rather than with `tomllib`, which is 3.11+ while the suite
-    also runs on 3.10.
+    Read as text rather than with `tomllib`, which is 3.11+, as written while
+    the suite also ran on 3.10.
     """
     match = re.search(rf"^{re.escape(key)} = (.+)$", PYPROJECT.read_text("utf-8"), re.M)
     assert match, f"pyproject.toml has no single-line {key}"

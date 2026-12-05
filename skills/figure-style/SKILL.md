@@ -201,6 +201,12 @@ caption. Comparator series are labelled with what they *are*, not a role word.
 **5.7 Panel letters.** Bold, top-left, outside the axes box. Case follows the
 target venue's convention; `panel_letter(ax, 'a', case=...)` handles either.
 
+**5.8 CJK text.** Chinese, Japanese and Korean labels need a font with those
+glyphs, or every character renders as a box. `apply_figure_style()` adds the
+first installed CJK-capable family (`cjk_font()` names it) behind the primary
+font, so such labels need nothing else. With none installed, `layout_issues`
+warns once; install one (for example Noto Sans CJK) or label in English.
+
 ---
 
 ## 6. Chart-family guidance (by data shape)
@@ -323,6 +329,11 @@ outside the *saved* image: under `bbox_inches='tight'` (what
 not a finding. Pass `layout_issues` the `bbox_inches=`/`pad_inches=` you gave
 `savefig`, if you gave any.
 
+The platform also runs this check by itself after every Cell, on each figure
+the Cell left open, before it saves and closes them: the result is one
+`[figure check]` line in the Cell's observation and a line under the figure's
+thumbnail. It counts toward the same cap.
+
 **Cap: at most 2 geometry re-renders per figure.** Fix (move, shorten, stagger)
 and re-render only while `report["rerender"]` is True. After the second
 re-render, keep the saved figure and write what is left into the completion's
@@ -337,6 +348,11 @@ fig.savefig("figure.png")
 for letter, box in panel_crops(fig).items():
     host.view_image("figure.png", crop=box)
 ```
+Each crop is attached to this cell's result, so you look at it when the cell
+finishes; fix what you see in the next cell. A call that returns
+`model_sees: False` (a text-only model, or more crops than one cell may carry)
+gave you no pixels: rely on section 9.1, and say in `limitations` that the
+figure was not checked by eye.
 For each crop: Is every glyph and mark legible against its background? Does the
 smallest plotted element have a stroke or stub? Do any leaders cross? Could any
 series colour be mistaken for another? Does the legend sit beside what it keys?

@@ -17,6 +17,36 @@ export type ArtifactRow = {
   /** ART-4, decided by the server (`artifact_role`): `process` is how a result was made. */
   role?: "deliverable" | "process" | "internal" | null;
   producing_cell_id?: string | null;
+  /**
+   * H-23, session listing only: false when the agent deleted the file from
+   * the working directory. Such a row is listed last and left out of the
+   * session's file area; absent means unknown (treated as present).
+   */
+  exists?: boolean | null;
+  /**
+   * H-38, session listing only: how many versions (drafts) the file has, and
+   * which of them `version_id` is (1 for the first).
+   */
+  version_count?: number | null;
+  version_number?: number | null;
+  /**
+   * R1-UIB-11, session listing only: when the current version was saved.
+   * `created_at` is when the file was first made.
+   */
+  version_created_at?: string | null;
+  /**
+   * H-28, session listing only: the category the server decided from the
+   * content (an empty file is "other", a one-page plot PDF an "image");
+   * absent where the name decides.
+   */
+  kind?: Exclude<FilesKind, ""> | null;
+  /**
+   * H-90, both listings: the PDF's current version has a first-page PNG,
+   * served at `/artifacts/versions/{version_id}/page-preview`.
+   */
+  page_preview?: boolean | null;
+  /** H-26, session listing only: an answer cited the file or the user asked for it. */
+  cited?: boolean | null;
   /** When true, Viewer/artUrl pin this `version_id` and never fall back to latest. */
   _exactVersion?: boolean;
   [key: string]: unknown;
@@ -80,6 +110,8 @@ export type ArtifactIndexPage = {
   artifacts: ArtifactRow[];
   next_cursor: string | null;
   has_more: boolean;
+  /** R1-UIB-12: every row the filter matches, across all pages; null when the server did not say. */
+  total: number | null;
 };
 
 export type ArtifactDeepLink = {

@@ -143,3 +143,115 @@
   max-height: 360px;
   overflow: auto;
 }
+
+/* G-55: a Cell's own title in its code head, between the kernel and the
+   status. It takes only the room left over, so the kernel and cell number
+   are never the part that is cut. */
+.os-code .oc-head .oc-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--on-dark-soft);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* G-74: the read-only notice's own buttons, under its sentence; they wrap
+   rather than widen the panel. */
+.nb-readonly-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.nb-readonly-actions .solid-btn {
+  cursor: pointer;
+}
+.nb-readonly-actions .solid-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* G-72: the kernel's peak memory and the Cell's CPU time, under its files. */
+.nbc-usage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 4px;
+  color: var(--text-400);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* H-39: under each cell of the execution log, the files it wrote
+   (execution/wrote.ts); a saved one opens its artifact. */
+.nb-exec-wrote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  margin-top: 6px;
+  color: var(--text-400);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.nb-exec-wrote-label {
+  margin-inline-end: 6px;
+  font-weight: 600;
+}
+
+.nb-exec-wrote-file {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-200);
+  font: inherit;
+  font-family: var(--mono, monospace);
+  text-align: start;
+}
+
+button.nb-exec-wrote-file {
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.nb-exec-wrote-file:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.nb-exec-wrote-file.unsaved {
+  color: var(--text-400);
+}
+
+.nb-exec-wrote-sep {
+  white-space: pre;
+}
+
+/* R1-UIB-13: "+N more" after the first files of a Cell (execution/wrote.ts
+   and the Notebook's file chips), listing the rest in place. */
+.nb-exec-wrote-more,
+.nbc-io-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nbc-io-more {
+  font-size: 11px;
+}
+
+.nb-exec-wrote-more:focus-visible,
+.nbc-io-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

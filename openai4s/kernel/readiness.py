@@ -29,6 +29,11 @@ READY = "ready"
 NEEDS_SETUP = "needs_setup"
 NEEDS_REPAIR = "needs_repair"
 UNAVAILABLE = "unavailable"
+#: An environment with a standard name exists but does not hold the runtime
+#: it is for (no ``Rscript`` in ``r``, no ``python`` in ``python``). Its own
+#: state: its packages were never read, so it says nothing about them, and a
+#: rebuild is not offered for an environment OpenAI4S may not have built.
+RUNTIME_MISMATCH = "runtime_mismatch"
 
 STANDARD_PROFILE = "standard"
 STANDARD_ENVIRONMENTS = ("python", "r")
@@ -75,7 +80,7 @@ class _EnvironmentResult:
             "required_package_count": len(self.required),
             "installed_required_package_count": (
                 None
-                if self.state == UNAVAILABLE
+                if self.state in (UNAVAILABLE, RUNTIME_MISMATCH)
                 else len(self.required) - len(self.missing)
             ),
             "missing_packages": list(self.missing),
@@ -201,6 +206,15 @@ def load_standard_profile_requirements(
         name: _parse_direct_dependencies(root / f"{name}.yml", name)
         for name in STANDARD_ENVIRONMENTS
     }
+
+
+def manifest_direct_dependencies(
+    name: str, specs_dir: Path | None = None
+) -> tuple[str, ...]:
+    """The normalized direct dependencies of one shipped ``envs/<name>.yml``."""
+
+    root = specs_dir if specs_dir is not None else _specs_dir()
+    return _parse_direct_dependencies(root / f"{name}.yml", name)
 
 
 def _managed_remediation(state: str) -> dict[str, object] | None:
@@ -377,13 +391,14 @@ def standard_profile_readiness(
             else getattr(environment, "python", None)
         )
         if getattr(environment, "language", None) != expected_language or not runtime:
+            # Not "every package missing": nothing was read from it.
             results.append(
                 _EnvironmentResult(
                     name=name,
-                    state=NEEDS_REPAIR,
+                    state=RUNTIME_MISMATCH,
                     present=True,
                     required=required,
-                    missing=required,
+                    missing=(),
                     issue="runtime_mismatch",
                 )
             )
@@ -427,6 +442,8 @@ def standard_profile_readiness(
         state, reason = UNAVAILABLE, "package_inventory_unavailable"
     elif any(result.state == NEEDS_SETUP for result in results):
         state, reason = NEEDS_SETUP, "environment_missing"
+    elif any(result.state == RUNTIME_MISMATCH for result in results):
+        state, reason = RUNTIME_MISMATCH, "runtime_mismatch"
     elif any(result.state == NEEDS_REPAIR for result in results):
         state, reason = NEEDS_REPAIR, "environment_incomplete"
     else:
@@ -452,6 +469,14 @@ def readiness_failure_message(readiness: dict[str, object]) -> str:
                 details.append(
                     f"{environment}: {', '.join(str(item) for item in packages)}"
                 )
+    rows = readiness.get("environments")
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, dict) and row.get("issue") == "runtime_mismatch":
+            name = str(row.get("name"))
+            runtime = "Rscript" if name == "r" else "python"
+            details.append(
+                f"{name}: the environment of that name has no {runtime} interpreter"
+            )
     missing_envs = readiness.get("missing_environments")
     if isinstance(missing_envs, list) and missing_envs:
         details.insert(
@@ -505,10 +530,12 @@ __all__ = [
     "NEEDS_REPAIR",
     "NEEDS_SETUP",
     "READY",
+    "RUNTIME_MISMATCH",
     "STANDARD_ENVIRONMENTS",
     "STANDARD_PROFILE",
     "UNAVAILABLE",
     "load_standard_profile_requirements",
+    "manifest_direct_dependencies",
     "readiness_failure_message",
     "standard_profile_readiness",
 ]

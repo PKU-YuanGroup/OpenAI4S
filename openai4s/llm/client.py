@@ -12,12 +12,14 @@ from .capabilities import (
     validate_model_request,
 )
 from .catalog import ARK_PLAN_MODELS
+from .images import IMAGE_PARTS_KEY, carries_images, strip_image_parts
 from .messages import _is_parts
 from .models import LLMError, MissingCredentialError
 from .providers import _WIRE_DISPATCH
 from .registry import PROVIDERS, provider_spec
 from .tooling import _canonical_tool_specs
 from .transport import CallState, bind_call_context
+from .usage import with_unanswered_sends
 
 
 def supports_vision(provider: str) -> bool:
@@ -77,14 +79,19 @@ def credential_missing(cfg: LLMConfig, capabilities: Any = None) -> bool:
 
 def _guard_vision(provider: str, messages: list[dict], *, capabilities=None) -> None:
     """Raise a clear error if image parts are sent to a text-only provider."""
-    if (capabilities or get_model_capabilities(provider)).vision:
+    capabilities = capabilities or get_model_capabilities(provider)
+    if capabilities.vision:
         return
+    # A provider whose default model takes images can serve one that does not.
+    subject = f"provider {provider!r}"
+    if PROVIDERS.get(provider, {}).get("vision"):
+        subject = f"model {capabilities.model!r} of {subject}"
     for message in messages:
         if _is_parts(message.get("content")) and any(
             part.get("type") == "image" for part in message["content"]
         ):
             raise LLMError(
-                f"provider {provider!r} has no vision support; image parts are "
+                f"{subject} has no vision support; image parts are "
                 f"only accepted by: "
                 f"{', '.join(name for name in PROVIDERS if PROVIDERS[name]['vision'])}"
             )
@@ -121,17 +128,20 @@ def chat(
                 f"environment variable, or add it to a .env file at the repo root. "
                 f"See .env.example."
             )
+        if not capabilities.vision and any(
+            IMAGE_PARTS_KEY in message for message in messages
+        ):
+            # G-98: images a tool result carries (``host.view_image``) are not
+            # the user's request; a text-only model is told they were left out
+            # instead of the whole call being refused.
+            messages = strip_image_parts(messages)
         _guard_vision(cfg.provider, messages, capabilities=capabilities)
         validate_model_request(
             cfg.provider,
             model,
             base_url=base,
             parallel_tool_calls=bool(parallel_tool_calls),
-            vision=any(
-                _is_parts(message.get("content"))
-                and any(part.get("type") == "image" for part in message["content"])
-                for message in messages
-            ),
+            vision=any(carries_images(message) for message in messages),
             # `on_delta` is deliberately not passed as `streaming=`. A delta
             # callback means "deliver deltas if this wire can", not "refuse
             # unless you stream": the Web turn always supplies one, so as a
@@ -167,6 +177,12 @@ def chat(
         context = dict(
             provider=cfg.provider, should_cancel=state.should_cancel, call_state=state
         )
+        reasoning_sink = getattr(state, "on_reasoning", None)
+        if callable(reasoning_sink):
+            # G-59: streamed reasoning deltas leave the adapter. Bound only
+            # when someone listens, and only where the adapter accepts it, so
+            # an injected adapter without the keyword keeps working.
+            caller = bind_call_context(caller, on_reasoning=reasoning_sink)
         bound_json = bind_call_context(post_json, **context)
         bound_sse = bind_call_context(post_sse, **context)
         # `responses` is SSE-only; `gemini` has no streaming adapter. The two wires
@@ -222,7 +238,40 @@ def chat(
         error.llm_not_started = getattr(error, "llm_not_started", False) or (
             not state.sent and not observed
         )
-        error.usage = normalize_usage(observed, capabilities.usage_mapping)
+        error.usage = _with_model(
+            with_unanswered_sends(
+                normalize_usage(observed, capabilities.usage_mapping),
+                getattr(state, "unanswered_sends", 0),
+            ),
+            model,
+        )
         raise
-    reply["usage"] = normalize_usage(reply.get("usage"), capabilities.usage_mapping)
+    # A send that got no byte of an answer and was asked again was a provider
+    # call too: the usage says so, and the session meter records it.
+    reply["usage"] = _with_model(
+        with_unanswered_sends(
+            normalize_usage(reply.get("usage"), capabilities.usage_mapping),
+            getattr(state, "unanswered_sends", 0),
+        ),
+        model,
+    )
+    if getattr(state, "unanswered_sends", 0):
+        # Spent: a reply is always metered. The G-53 fallback goes on under
+        # this same state with a chat of its own, and its outcome reports
+        # only the sends after this reply. A failure keeps them, since the
+        # fallback replaces a failure without metering it: they go on to the
+        # fallback's outcome instead.
+        state.unanswered_sends = 0
     return reply
+
+
+def _with_model(usage: Any, model: str) -> Any:
+    """H-57: which model the counters came from, for a meter that has no config.
+
+    An attribute, not a key: JSON and every counter reader see what they saw.
+    """
+    try:
+        usage.model = str(model or "")
+    except AttributeError:
+        pass
+    return usage

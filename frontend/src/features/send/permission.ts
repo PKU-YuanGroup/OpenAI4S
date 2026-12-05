@@ -9,6 +9,9 @@
 import { LANG, t } from "../../i18n/runtime";
 import { permCards, running, stepEls } from "../../stores/stream";
 import { bytes } from "../artifacts/api";
+import { autoModeStatus } from "../automode/status";
+import { ruleRefusalText } from "../customize/permissions";
+import { custTabLabel } from "../customize/tabs";
 import { syncPendingApproval } from "../messages/approval";
 import { el } from "../messages/dom";
 import { down } from "../messages/scroll";
@@ -19,6 +22,7 @@ import { callLane } from "./host";
 import { iconEl } from "./icon";
 import { foldDownloadDecision } from "./step";
 import { stepTitleText } from "./step-title";
+import "./permission.css";
 
 const PERM_SCOPE_KEYS: Record<string, string> = {
   once: "perm.scope.once",
@@ -92,10 +96,15 @@ export function permActionLine(m: PermEvent): { mono: boolean; text: string } {
   if (tool === "web_fetch" || tool === "web_download") {
     return { mono: true, text: String(inp.url || m.target || "") };
   }
+  // G-87: a domain card raised by a fetch outside the allowlist categories
+  // carries the fetch's own input, so it shows the whole address too.
+  if (tool === "request_network_access") {
+    return { mono: true, text: String(inp.url || inp.domain || m.target || "") };
+  }
   if (tool === "web_search" || tool === SEARCH_FALLBACK) {
     return { mono: false, text: "“" + String(inp.query || m.target || "") + "”" };
   }
-  if (tool === "env_setup") {
+  if (tool === "env_setup" || tool === "env_create_task") {
     const packages = Array.isArray(inp.packages) ? inp.packages : [];
     return {
       mono: true,
@@ -132,6 +141,8 @@ const TITLE_COPY: Record<"en" | "zh", Record<string, string>> = {
     installOnly: "Install {0}",
     useLocal: "Switch to your local environment {0}",
     use: "Switch to the {0} environment",
+    createTask: "Create the {0} environment for this task",
+    createTaskOnly: "Create a new environment for this task",
   },
   zh: {
     download: "从 {1} 下载 {0}",
@@ -140,6 +151,8 @@ const TITLE_COPY: Record<"en" | "zh", Record<string, string>> = {
     installOnly: "安装 {0}",
     useLocal: "切换到本机环境 {0}",
     use: "切换到 {0} 环境",
+    createTask: "为这个任务新建环境 {0}",
+    createTaskOnly: "为这个任务新建一个环境",
   },
 };
 
@@ -186,6 +199,10 @@ export function permTitle(m: PermEvent): string {
   if (m.tool === "env_use" && inp.name) {
     return titleCopy(inp.local === true ? "useLocal" : "use", String(inp.name));
   }
+  if (m.tool === "env_create_task") {
+    const name = String(inp.environment || inp.target_env_name || "");
+    return name ? titleCopy("createTask", name) : titleCopy("createTaskOnly");
+  }
   return m.title ? stepTitleText(String(m.title)) : t("perm.title.run", m.tool);
 }
 
@@ -201,6 +218,13 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     installKeep:
       "Packages already in this environment keep their versions; an install that would change one is refused.",
     installOnce: "Every install asks; this approval is not remembered.",
+    installAppEnv: "This is the environment OpenAI4S itself runs in: the packages go next to the app's own.",
+    installShared: "Every session that uses {0} sees these packages, not only this one.",
+    installThisEnv: "this environment",
+    installPrivate: "Only this session's environment changes.",
+    installUndo: "To undo, uninstall them from that environment; Settings → {0} shows what each environment has.",
+    installInterpreter: "Interpreter: {0}",
+    installUndoCommand: "Undo with: {0}",
     localEnv:
       "This is one of your own conda environments, not one OpenAI4S set up. If you allow it, the following cells run with its interpreter.",
     runsIn: "Runs in the {0} environment (python → {1})",
@@ -215,6 +239,20 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     subAgentTask: "Asked by the sub-agent working on: {0}",
     subAgentNamed: "Asked by the sub-agent {0}",
     envReason: "The agent's reason: {0}",
+    details: "Details",
+    networkReason: "“{0}”",
+    agentSupplied: "Reason supplied by the agent, not checked by OpenAI4S.",
+    networkOutside:
+      "{0} is outside the allowlist categories switched on in {1}. Allowing it here does not switch a category on; a wider scope remembers this host only.",
+    taskEnvName: "New environment: {0}",
+    taskEnvPython: "Python version: {0}",
+    taskEnvChannel: "Packages come only from the {0} channel.",
+    taskEnvWhere: "Built in the OpenAI4S data folder; no existing environment changes.",
+    taskEnvWhereOther: "Built in: {0}; no existing environment changes.",
+    taskEnvSwitch:
+      "Once it is built, this session's Python kernel switches to it from the next cell. The build can take minutes.",
+    taskEnvOnce: "Every new environment asks; this approval is not remembered.",
+    taskEnvInvalid: "The request is not valid: {0}",
   },
   zh: {
     downloadTo: "保存到工作区：{0}",
@@ -224,6 +262,13 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     installInto: "安装到：{0}",
     installKeep: "这个环境里已安装的包保持原版本；需要改动它们的安装会被拒绝。",
     installOnce: "每次安装都会询问；这次批准不会被记住。",
+    installAppEnv: "这是 OpenAI4S 自身运行所用的环境：包会装在应用自己的依赖旁边。",
+    installShared: "所有使用 {0} 的会话都会看到这些包，不只是这个会话。",
+    installThisEnv: "这个环境",
+    installPrivate: "只改动这个会话的环境。",
+    installUndo: "如需撤销，从该环境中卸载这些包；设置 → {0} 中可以看到每个环境装了什么。",
+    installInterpreter: "解释器：{0}",
+    installUndoCommand: "撤销命令：{0}",
     localEnv:
       "这是你本机的 conda 环境，不是 OpenAI4S 自带的环境。允许后，后续单元会用它的解释器运行。",
     runsIn: "运行环境：{0}（python → {1}）",
@@ -238,6 +283,18 @@ const CONTEXT_COPY: Record<"en" | "zh", Record<string, string>> = {
     subAgentTask: "发起请求的子智能体正在做：{0}",
     subAgentNamed: "发起请求的子智能体：{0}",
     envReason: "智能体给出的原因：{0}",
+    details: "详情",
+    networkReason: "“{0}”",
+    agentSupplied: "以上理由由智能体提供，OpenAI4S 未核实。",
+    networkOutside: "{0} 不在 {1} 中已开启的白名单分类里。在这里允许不会开启任何分类；选择更大的范围只会记住这个域名。",
+    taskEnvName: "新环境：{0}",
+    taskEnvPython: "Python 版本：{0}",
+    taskEnvChannel: "包只从 {0} 频道获取。",
+    taskEnvWhere: "建在 OpenAI4S 数据目录里；不改动任何已有环境。",
+    taskEnvWhereOther: "建在：{0}；不改动任何已有环境。",
+    taskEnvSwitch: "构建完成后，这个会话的 Python 内核从下一个单元起切换到它。构建可能需要几分钟。",
+    taskEnvOnce: "每次新建环境都会询问；这次批准不会被记住。",
+    taskEnvInvalid: "请求无效：{0}",
   },
 };
 
@@ -253,10 +310,21 @@ function ctx(key: string, ...args: string[]): string {
  * Plain-text lines and code blocks a card needs so the user knows what they
  * are approving: which environment an install or shell command touches,
  * whether the kernel sandbox holds, and the full code of a dynamic tool.
+ *
+ * G-92: `details` are the implementation facts behind a shell command -- the
+ * interpreter path, the working directory, the sandbox backend -- shown in a
+ * collapsed block, so the card body is the command and one plain sentence. A
+ * sandbox that is not enforced stays in `lines`: that is a risk to decide on,
+ * not a detail.
  */
-export function permContext(m: PermEvent): { lines: string[]; code: Array<{ label: string; text: string }> } {
+export function permContext(m: PermEvent): {
+  lines: string[];
+  code: Array<{ label: string; text: string }>;
+  details: string[];
+} {
   const inp = rec(m.input);
   const lines: string[] = [];
+  const details: string[] = [];
   const code: Array<{ label: string; text: string }> = [];
   // SCI-21: two sub-agents of one kind ran side by side; the card said only
   // "Sub-agent". The request names which one, by its task.
@@ -277,12 +345,65 @@ export function permContext(m: PermEvent): { lines: string[]; code: Array<{ labe
     // SCI-11: reading a page went through, a download of the same site asked.
     lines.push(ctx("downloadWhy"));
   } else if (m.tool === "env_setup") {
+    // G-27: where the packages go, who else sees them, and how to undo it.
+    // `target_is_app_env` / `affects_all_sessions` come from the install
+    // payload when the server knows them; absent, the card claims neither.
     const env = String(inp.environment || "");
-    if (env) {
-      lines.push(ctx("installInto", inp.interpreter ? `${env} (${String(inp.interpreter)})` : env));
-    }
+    const top = rec(m);
+    const flag = (key: string): unknown => (key in inp ? inp[key] : top[key]);
+    if (env) lines.push(ctx("installInto", env));
+    if (flag("target_is_app_env") === true) lines.push(ctx("installAppEnv"));
+    const shared = flag("affects_all_sessions");
+    if (shared === true) lines.push(ctx("installShared", env || ctx("installThisEnv")));
+    else if (shared === false) lines.push(ctx("installPrivate"));
     lines.push(ctx("installKeep"));
     lines.push(ctx("installOnce"));
+    lines.push(ctx("installUndo", custTabLabel("compute")));
+    const interpreter = String(inp.interpreter || "");
+    if (interpreter) {
+      details.push(ctx("installInterpreter", interpreter));
+      const names = (Array.isArray(inp.packages) ? inp.packages : [])
+        .map((p) => String(p).split(/[\s\[<>=!~;@]/)[0] || "")
+        .filter(Boolean);
+      if (names.length) details.push(ctx("installUndoCommand", `${interpreter} -m pip uninstall ${names.join(" ")}`));
+    }
+  } else if (m.tool === "env_create_task") {
+    // G-21: built like the install card -- what is built, from where, where
+    // it lands and what happens next. Every field is optional: a card stored
+    // by an older daemon, or one whose arguments did not validate, claims
+    // only what it carries.
+    const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+    const invalid = text(inp.error);
+    if (invalid) lines.push(ctx("taskEnvInvalid", invalid));
+    const name = text(inp.environment) || text(inp.target_env_name);
+    if (name) lines.push(ctx("taskEnvName", name));
+    const python = text(inp.python);
+    if (python) lines.push(ctx("taskEnvPython", python));
+    const channel = text(inp.channel);
+    if (channel) lines.push(ctx("taskEnvChannel", channel));
+    const where = text(inp.location);
+    if (where === "OpenAI4S data folder") lines.push(ctx("taskEnvWhere"));
+    else if (where) lines.push(ctx("taskEnvWhereOther", where));
+    if (!invalid) lines.push(ctx("taskEnvSwitch"));
+    const reason = text(inp.reason).replace(/\s+/g, " ");
+    if (reason) {
+      lines.push(ctx("envReason", reason.length > 300 ? reason.slice(0, 300) + "…" : reason));
+      lines.push(ctx("agentSupplied"));
+    }
+    lines.push(ctx("taskEnvOnce"));
+  } else if (m.tool === "request_network_access") {
+    // G-89: the reason the agent gave for reaching this domain, quoted and
+    // marked as the agent's own words: it is model text, not a verified fact.
+    const reason = String(inp.reason || "").trim().replace(/\s+/g, " ");
+    if (reason) {
+      lines.push(ctx("networkReason", reason.length > 600 ? reason.slice(0, 600) + "…" : reason));
+      lines.push(ctx("agentSupplied"));
+    }
+    // G-87: raised by the fetch itself (no reason of the agent's), because the
+    // host is outside the allowlist categories that are switched on.
+    if (!reason && inp.url) {
+      lines.push(ctx("networkOutside", String(m.target || ""), t("common.settings") + " → " + custTabLabel("network")));
+    }
   } else if (m.tool === "env_use") {
     // SCI-21: the reason the model gave for the switch, in its own words.
     const reason = String(inp.reason || "").trim();
@@ -290,13 +411,13 @@ export function permContext(m: PermEvent): { lines: string[]; code: Array<{ labe
     if (inp.local === true) lines.push(ctx("localEnv"));
   } else if (m.tool === "bash") {
     if (inp.environment) {
-      lines.push(ctx("runsIn", String(inp.environment), String(inp.python || "?")));
+      details.push(ctx("runsIn", String(inp.environment), String(inp.python || "?")));
     }
-    if (inp.cwd) lines.push(ctx("cwd", String(inp.cwd)));
+    if (inp.cwd) details.push(ctx("cwd", String(inp.cwd)));
     const sandbox = rec(inp.sandbox);
     if (Object.keys(sandbox).length) {
       if (sandbox.enforced === true) {
-        lines.push(
+        details.push(
           ctx(
             "sandboxOn",
             String(sandbox.backend || "sandbox"),
@@ -317,7 +438,7 @@ export function permContext(m: PermEvent): { lines: string[]; code: Array<{ labe
       code.push({ label: ctx("toolInput"), text: JSON.stringify(inp.input_schema, null, 2) });
     }
   }
-  return { lines, code };
+  return { lines, code, details };
 }
 
 /**
@@ -338,7 +459,8 @@ const ALL_SCOPES = ["once", "conversation", "project", "global"];
  * "once" here as well.
  */
 export function rememberScopes(m: PermEvent): string[] {
-  if (m.tool === "env_setup") return ["once"];
+  // G-21: a task environment is built only on a fresh "once" too.
+  if (m.tool === "env_setup" || m.tool === "env_create_task") return ["once"];
   return m.scopes && m.scopes.length ? m.scopes : ALL_SCOPES;
 }
 
@@ -348,10 +470,21 @@ export function rememberScopes(m: PermEvent): string[] {
  * offers a prefix only for a single simple command, and a wildcard bash rule
  * only ever covers single simple commands. Other tools start from their exact
  * target (a path, a domain, a server/tool), which does recur.
+ *
+ * G-90: a two-word command (`Rscript analysis.R`, `which python3`) is
+ * remembered at the program (`Rscript *`): its second word is the argument
+ * that changes from call to call, so `Rscript analysis.R *` asked again for
+ * the next script. The server also matches a `<command> *` rule against the
+ * bare `<command>`, so a rule already saved in that shape answers it.
  */
 export function defaultRememberPattern(m: PermEvent): string {
   const patterns = (m.suggested_patterns || []).filter((p) => !!p && p !== "*");
   if (m.tool === "bash") {
+    const words = String(m.target || "").trim().split(/\s+/).filter(Boolean);
+    if (words.length === 2) {
+      const program = patterns.find((p) => p === words[0] + " *");
+      if (program) return program;
+    }
     const prefix = patterns.find((p) => p.endsWith(" *"));
     if (prefix) return prefix;
   }
@@ -389,6 +522,128 @@ function ruleNote(m: PermEvent, pattern: string): string {
   if (pattern === "*") return ruleCopy("everythingNote");
   if (m.tool === "bash" && pattern.endsWith(" *")) return ruleCopy("prefixNote");
   return "";
+}
+
+/**
+ * G-91: feature-local copy for what each remember scope means -- how long it
+ * lasts and what it covers -- and for the preview of the rule a widened scope
+ * saves. The card used to offer four bare labels.
+ */
+const SCOPE_COPY: Record<"en" | "zh", Record<string, string>> = {
+  en: {
+    once: "Only this call. Nothing is saved.",
+    conversation: "Until this conversation ends.",
+    project: "Remembered for this project, in all its conversations.",
+    global: "Remembered across all projects.",
+    whereConversation: "this conversation",
+    whereProject: "this project",
+    whereGlobal: "all projects",
+    preview: "Rule to save: {0} · {1} · for {2}. Allow saves it as allow, Deny as deny; change it any time in {3}.",
+  },
+  zh: {
+    once: "只这一次，不保存规则。",
+    conversation: "到这个对话结束为止。",
+    project: "在这个项目的所有对话中记住。",
+    global: "在所有项目中记住。",
+    whereConversation: "这个对话",
+    whereProject: "这个项目",
+    whereGlobal: "所有项目",
+    preview: "将保存的规则：{0} · {1} · 适用于{2}。点“允许”存为允许，点“拒绝”存为拒绝；随时可在 {3} 中修改。",
+  },
+};
+
+function scopeCopy(key: string, ...args: string[]): string {
+  let text = SCOPE_COPY[LANG === "zh" ? "zh" : "en"][key] ?? "";
+  args.forEach((value, index) => {
+    text = text.split("{" + index + "}").join(value);
+  });
+  return text;
+}
+
+/** One line on how long a remember scope lasts and what it covers ("" for an unknown scope). */
+export function scopeDescription(scope: string): string {
+  return ["once", "conversation", "project", "global"].includes(scope) ? scopeCopy(scope) : "";
+}
+
+/** Where a standing rule is changed: "Settings → Permissions", in the UI language. */
+function permissionsSettingsPath(): string {
+  return t("common.settings") + " → " + custTabLabel("permissions");
+}
+
+/**
+ * The rule a decision with a widened scope saves, as one sentence: tool,
+ * pattern, the scope it applies to and where to change it. "" for "once",
+ * which saves nothing.
+ */
+export function rulePreview(tool: string, pattern: string, scope: string): string {
+  const where = { conversation: "whereConversation", project: "whereProject", global: "whereGlobal" }[scope];
+  if (!where) return "";
+  return scopeCopy("preview", tool || "*", pattern || "*", scopeCopy(where), permissionsSettingsPath());
+}
+
+/**
+ * G-93: the first approval card of a session, while Auto Mode is off, points
+ * at Auto Mode with a button that opens where it is set (the session options
+ * menu). It never switches anything on: that stays the user's choice.
+ */
+const AUTOMODE_COPY: Record<"en" | "zh", Record<string, string>> = {
+  en: {
+    pointer: "Approving routine steps one by one? Auto Mode can review approvals for you.",
+    open: "Open Auto Mode settings",
+  },
+  zh: {
+    pointer: "需要逐条批准常规操作？自动模式可以替你审核审批。",
+    open: "打开自动模式设置",
+  },
+};
+
+function autoModeCopy(key: string): string {
+  return AUTOMODE_COPY[LANG === "zh" ? "zh" : "en"][key] || key;
+}
+
+/** Sessions whose first card already carried the pointer (this page's lifetime). */
+const autoModePointerShown = new Set<string>();
+
+/** Test support: forget which sessions were shown the pointer. */
+export function resetAutoModePointer(): void {
+  autoModePointerShown.clear();
+}
+
+/** True only when the session's Auto Mode is known to be on (a preset, or approvals it reviews). */
+export function autoModeIsOn(): boolean {
+  const status = autoModeStatus();
+  if (status.phase !== "ready") return false;
+  const selection = status.view.selection;
+  return selection.preset === "autonomous" || selection.approvals_reviewer === "auto_review";
+}
+
+function takeAutoModePointer(frameId: string): boolean {
+  if (!frameId || autoModePointerShown.has(frameId) || autoModeIsOn()) return false;
+  autoModePointerShown.add(frameId);
+  return true;
+}
+
+/** Open the session options menu, where Auto Mode is shown and set. */
+function openAutoModeSetting(): void {
+  const button = typeof document !== "undefined" ? document.getElementById("session-options-btn") : null;
+  if (button) (button as HTMLElement).click();
+}
+
+/** The one-line pointer and its button; `paint` re-says it in the current language. */
+function autoModePointer(): { node: HTMLElement; paint: () => void } {
+  const node = el("div", "perm-automode");
+  const text = el("span", "perm-automode-text");
+  const button = el("button", "perm-automode-btn") as HTMLButtonElement;
+  button.type = "button";
+  button.onclick = () => openAutoModeSetting();
+  node.appendChild(text);
+  node.appendChild(button);
+  const paint = (): void => {
+    text.textContent = autoModeCopy("pointer");
+    button.textContent = autoModeCopy("open");
+  };
+  paint();
+  return { node, paint };
 }
 
 /** Feature-local copy: `i18n/en.ts` / `zh.ts` are generated extracts of app.js. */
@@ -613,6 +868,16 @@ export function renderPermissionCard(m: PermEvent): void {
     st = null;
   }
   const handle = buildPermissionCard(m);
+  // G-93: the session's first live card, while Auto Mode is off.
+  if (takeAutoModePointer(String(m.frame_id || ""))) {
+    const pointer = autoModePointer();
+    handle.card.appendChild(pointer.node);
+    const relabel = handle.relabel;
+    handle.relabel = () => {
+      if (relabel) relabel();
+      pointer.paint();
+    };
+  }
   if (st && st.wrap) {
     // The prose before the request stays above the card and what follows it
     // starts below, matching the stored order (the card used to sit under
@@ -687,6 +952,13 @@ function buildPermissionCard(m: PermEvent): PermHandle {
   if (act.text) card.appendChild(el("div", "perm-detail" + (act.mono ? " mono" : ""), act.text));
   const context = permContext(m);
   context.lines.forEach((line) => card.appendChild(el("div", "perm-ctx", line)));
+  if (context.details.length) {
+    // G-92: paths and the sandbox backend, one click away, closed.
+    const more = el("details", "perm-more") as HTMLDetailsElement;
+    more.appendChild(el("summary", "perm-more-sum", ctx("details")));
+    context.details.forEach((line) => more.appendChild(el("div", "perm-ctx", line)));
+    card.appendChild(more);
+  }
   context.code.forEach((block, index) => {
     const wrap = el("details", "perm-codewrap") as HTMLDetailsElement;
     // The code a dynamic tool will run is the decision itself: open it.
@@ -713,6 +985,8 @@ function buildPermissionCard(m: PermEvent): PermHandle {
 
   const choices = (m.choices || []).filter((c) => c && c.id);
   let choice = choices.length ? String(choices[0]?.id) : "";
+  // Assigned below once the preview exists; a choice repaints it.
+  let paintPreview: () => void = () => undefined;
   if (choices.length) {
     card.appendChild(el("div", "perm-lbl", choiceCopy("choose")));
     const choiceRow = el("div", "perm-scope perm-choices");
@@ -725,6 +999,7 @@ function buildPermissionCard(m: PermEvent): PermHandle {
         choice = id;
         choiceSegs.forEach((x) => x.classList.remove("active"));
         b.classList.add("active");
+        paintPreview();
       };
       choiceSegs.push(b);
       choiceRow.appendChild(b);
@@ -737,21 +1012,31 @@ function buildPermissionCard(m: PermEvent): PermHandle {
   // With "once" the only choice there is nothing to remember: no row at all.
   const remember = scopes.length > 1;
   if (remember) card.appendChild(labelEl("div", "perm-lbl", "perm.lbl.rememberScope"));
-  const scRow = el("div", "perm-scope");
+  const scRow = el("div", "perm-scope perm-scope-described");
   const segs: Record<string, HTMLElement> = {};
+  // G-91: each scope says how long it lasts and what it covers.
+  const scopeDescs: Array<[string, HTMLElement]> = [];
   const patWrap = el("div", "perm-pat");
+  const preview = el("div", "perm-preview");
   scopes.forEach((s) => {
+    const option = el("div", "perm-opt");
     const b = PERM_SCOPE_KEYS[s]
       ? labelEl("button", "perm-seg" + (s === scope ? " active" : ""), PERM_SCOPE_KEYS[s])
       : el("button", "perm-seg" + (s === scope ? " active" : ""), permScopeCn(s));
+    b.dataset.scope = s;
     b.onclick = () => {
       scope = s;
       Object.values(segs).forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       patWrap.style.display = scope === "once" || choices.length ? "none" : "";
+      paintPreview();
     };
     segs[s] = b;
-    scRow.appendChild(b);
+    option.appendChild(b);
+    const desc = el("div", "perm-seg-desc", scopeDescription(s));
+    scopeDescs.push([s, desc]);
+    option.appendChild(desc);
+    scRow.appendChild(option);
   });
   if (remember) card.appendChild(scRow);
   // With choices the remembered rule's pattern IS the choice, so no free text.
@@ -764,6 +1049,17 @@ function buildPermissionCard(m: PermEvent): PermHandle {
   patWrap.appendChild(patIn);
   const ruleChips: HTMLElement[] = [];
   const note = el("div", "perm-note");
+  // What a widened scope will save, exactly as `submit` sends it.
+  const savedPattern = (): string => {
+    if (choices.length) {
+      const picked = choices.find((c) => String(c.id) === choice);
+      return String(picked?.label || choice);
+    }
+    return patIn.value.trim() || defaultRememberPattern(m) || "*";
+  };
+  paintPreview = (): void => {
+    preview.textContent = remember ? rulePreview(String(m.tool || ""), savedPattern(), scope) : "";
+  };
   const paintRule = (): void => {
     const value = patIn.value.trim();
     ruleChips.forEach((chip) => {
@@ -771,6 +1067,10 @@ function buildPermissionCard(m: PermEvent): PermHandle {
       chip.textContent = ruleChipLabel(m, String(chip.dataset.pattern || ""));
     });
     note.textContent = ruleNote(m, value);
+    scopeDescs.forEach(([s, desc]) => {
+      desc.textContent = scopeDescription(s);
+    });
+    paintPreview();
   };
   if (m.suggested_patterns && m.suggested_patterns.length > 1) {
     const chips = el("div", "perm-chips");
@@ -792,6 +1092,7 @@ function buildPermissionCard(m: PermEvent): PermHandle {
   patWrap.appendChild(note);
   paintRule();
   if (remember) card.appendChild(patWrap);
+  if (remember) card.appendChild(preview);
 
   const fb = el("input", "perm-fb") as HTMLInputElement;
   fb.type = "text";
@@ -839,7 +1140,10 @@ function buildPermissionCard(m: PermEvent): PermHandle {
       }
       const committed = !!(err && err.body && err.body.output_committed);
       if (!committed) allow.disabled = deny.disabled = false;
-      hint(t("toast.submitFailed", apiErrorText(e)), true);
+      // Owner decision 14: a remembered answer whose text names no host is
+      // refused, and said in the page's language as Settings says it.
+      const refusal = ruleRefusalText(e, String(body.pattern ?? m.target ?? ""));
+      hint(refusal ?? t("toast.submitFailed", apiErrorText(e)), true);
       return;
     }
     // The reason box hides with the buttons; the card keeps what was typed.

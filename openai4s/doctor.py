@@ -182,9 +182,10 @@ def unopened_database(cfg: Any) -> dict[str, Any] | None:
     """Why a diagnosis must leave the database closed, or None when it may open it.
 
     Opening the Store is not a read. On a database older than this release it
-    *is* the upgrade: a backup, the migrations, and the deletion of that backup
-    once they commit -- irreversible by reinstalling the release that wrote the
-    data, and meant to happen after the operator has made a copy. doctor used
+    *is* the upgrade: a backup, the migrations, and, once they commit, that
+    backup taking the place of the copy an earlier upgrade kept -- not undone
+    by reinstalling the release that wrote the data, and meant to happen
+    after the operator has made a copy. doctor used
     to open it from the model and connectors checks, so a diagnosis migrated a
     healthy older database in place, and an upgrade that failed was attempted,
     rolled back and reported as `[ok] data` with the error left in connector
@@ -968,9 +969,10 @@ def _data_dir(cfg: Any) -> Check:
             upgrade_pending=True,
         )
         db = Path(db_path)
-        # `backup_database` names the copy this way, and the migration deletes
-        # it once the upgrade commits: a copy still beside a database at the
-        # same old version is an attempt that did not complete.
+        # `backup_database` names the copy this way, and the migration renames
+        # it (`openai4s.db.pre-upgrade.bak`) or deletes it once the upgrade
+        # commits: a copy still beside a database at the same old version is
+        # an attempt that did not complete.
         backup = db.with_name(f"{db.name}.v{version}.bak")
         if backup.exists():
             facts["kept_backup"] = str(backup)
@@ -1026,6 +1028,28 @@ def _disk(cfg: Any) -> Check:
     return _check(
         "disk", OK, _say("disk.ok", free_gb=free_gb, target=target), facts=facts
     )
+
+
+def _skills(cfg: Any) -> Check:
+    """Is a copy of a Skill that a save or a delete left behind still there?
+
+    Starting the daemon removes such a copy once it is over a day old
+    (``versions.remove_leftover_copies``). One still here after that could
+    not be removed, or the daemon has not started since it aged.
+    """
+    from openai4s.skills_loader.versions import leftover_copies
+
+    copies = [str(path) for path in leftover_copies(cfg)]
+    facts = {"leftover_copies": copies}
+    if copies:
+        return _check(
+            "skills",
+            WARN,
+            _say("skills.leftover", count=len(copies), paths=", ".join(copies)),
+            _say("skills.leftover.remedy"),
+            facts,
+        )
+    return _check("skills", OK, _say("skills.ok"), facts=facts)
 
 
 def probe_science_hosts(
@@ -1384,6 +1408,7 @@ _CHECKS: tuple[tuple[str, Callable[[Any], Check]], ...] = (
     ("runtime", _runtime),
     ("isolation", _isolation),
     ("disk", _disk),
+    ("skills", _skills),
     ("connectors", _connectors),
     ("remote", _remote),
     ("judgment", _judgment),
@@ -1755,6 +1780,17 @@ _COPY: dict[str, dict[str, str]] = {
             "Free space, or point OPENAI4S_DATA_DIR at a larger volume."
         ),
         "disk.ok": "{free_gb} GB free at {target}",
+        # skills
+        "skills.ok": "no copy that a Skill save or delete left is over a day old",
+        "skills.leftover": (
+            "copies that a Skill save or delete left over a day ago: {count} "
+            "({paths}). Starting the daemon removes such copies; these could "
+            "not be removed, or it has not started since"
+        ),
+        "skills.leftover.remedy": (
+            "They are not Skills and nothing reads them. Take out anything you "
+            "want to keep, then remove them, or restart the daemon to try again."
+        ),
         # connectors
         "connectors.unavailable": "science connectors unavailable: {error}",
         "connectors.store_error": (
@@ -2051,6 +2087,16 @@ _COPY: dict[str, dict[str, str]] = {
         "disk.low": "{target} 只剩 {free_gb} GB，运行很可能中途失败",
         "disk.low.remedy": "请释放空间，或把 OPENAI4S_DATA_DIR 指向更大的磁盘。",
         "disk.ok": "{target} 剩余 {free_gb} GB",
+        # skills
+        "skills.ok": "没有超过一天的、保存或删除 Skill 时留下的副本",
+        "skills.leftover": (
+            "保存或删除 Skill 时留下、已超过一天的副本有 {count} 个（{paths}）。"
+            "守护进程启动时会删除这样的副本；这些没能删除，或者之后守护进程没有启动过"
+        ),
+        "skills.leftover.remedy": (
+            "它们不是 Skill，也没有任何地方读取它们。先取出想保留的内容再删除，"
+            "或者重启守护进程再试一次。"
+        ),
         # connectors
         "connectors.unavailable": "科学数据连接器不可用：{error}",
         "connectors.store_error": (

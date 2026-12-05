@@ -1,0 +1,91 @@
+/*
+ * G-54: a finished turn's process under one disclosure row (turnProcess.ts).
+ * The row is the turn's first child; a closed process's members are hidden in
+ * place. Where the browser supports hidden="until-found" a hidden member keeps
+ * no size but stays searchable, so find-in-page can open the process at a match.
+ */
+.msg.assistant > .tp-hidden {
+  display: none;
+}
+
+.msg.assistant > .tp-hidden.tp-findable[hidden] {
+  display: block;
+  content-visibility: hidden;
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.turn-process-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--col);
+  min-height: 44px;
+  margin: 4px auto 10px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+  color: var(--text-200);
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.turn-process-head:hover {
+  background: var(--bg-100);
+}
+
+.turn-process-head:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
+}
+
+.turn-process-head .tp-chev {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-400);
+  transform: rotate(-90deg);
+  transition: transform 0.15s;
+}
+
+.turn-process-head[aria-expanded="true"] .tp-chev {
+  transform: none;
+}
+
+/* Wraps rather than cutting: on a phone the failure count must stay readable. */
+.turn-process-head .tp-lbl {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.turn-process-head .tp-what {
+  color: var(--text-000);
+  font-weight: 500;
+}
+
+.turn-process-head .tp-declined,
+.turn-process-head .tp-time {
+  color: var(--text-400);
+}
+
+.turn-process-head .tp-failed {
+  color: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn-process-head .tp-chev {
+    transition: none;
+  }
+}

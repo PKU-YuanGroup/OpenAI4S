@@ -33,6 +33,9 @@ class CaptureResult:
     # outward projections drop them (``ArtifactManager.public_capture_record``).
     artifacts: list[dict] = field(default_factory=list)
     files_read: list[str] = field(default_factory=list)
+    # G-99: the after-cell geometry check of each figure the Cell left open
+    # (``server/artifacts.py``), already bounded; empty without matplotlib.
+    figure_checks: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -56,6 +59,9 @@ class CellExecutionResult:
     # loop's execution-evidence ledger reads this: a refused cell must never
     # count as finalize-time evidence.
     executed: bool = True
+    # H-3: this Cell ran in a different worker generation than the session's
+    # previous Cell in its language, so earlier variables and imports are gone.
+    kernel_restarted: bool = False
 
 
 __all__ = ["CaptureResult", "CellExecutionResult", "CellRequest"]

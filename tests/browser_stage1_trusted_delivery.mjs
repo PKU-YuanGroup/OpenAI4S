@@ -527,6 +527,12 @@ async function dumpArtifactReview(page, filename, step) {
   }, filename).then((state) => ({ ...state, step }));
 }
 
+// The Origin card says whose record produced the file: "Sub-agent record:
+// <frame id>" for a delegate frame, in the page's language.
+function namesChildRecord(text, frameId) {
+  return [`Sub-agent record: ${frameId}`, `子智能体记录：${frameId}`].some((label) => text.includes(label));
+}
+
 async function openArtifactReview(page, filename) {
   let step = "files-btn";
   try {
@@ -589,7 +595,7 @@ async function selfTest() {
     const envRoot = path.join(owned.dataDir, "fixture-envs");
     const prepared = runFixture(["prepare", "--env-root", envRoot]);
     const readiness = runFixture(["inspect-readiness", "--env-root", envRoot]);
-    assertion(JSON.stringify(prepared.required_package_counts) === JSON.stringify({ python: 33, r: 8 }), "fixture dependency counts changed");
+    assertion(JSON.stringify(prepared.required_package_counts) === JSON.stringify({ python: 40, r: 12 }), "fixture dependency counts changed");
     assertion(readiness.ready === true && readiness.state === "ready", "production readiness did not accept fixture metadata");
     assertion((readiness.missing_environments || []).length === 0, "fixture has a missing environment");
     assertion(Object.keys(readiness.missing_packages || {}).length === 0, "fixture has a missing package");
@@ -641,7 +647,7 @@ async function runAcceptance() {
     owned = createOwnedDataDir();
     const envRoot = path.join(owned.dataDir, "fixture-envs");
     const prepared = runFixture(["prepare", "--env-root", envRoot]);
-    assertion(prepared.required_package_counts?.python === 33 && prepared.required_package_counts?.r === 8, "standard metadata fixture is incomplete");
+    assertion(prepared.required_package_counts?.python === 40 && prepared.required_package_counts?.r === 12, "standard metadata fixture is incomplete");
 
     const port = await allocateLoopbackPort();
     const base = validateLoopbackUrl(`http://127.0.0.1:${port}/`);
@@ -828,10 +834,12 @@ async function runAcceptance() {
 
     const codeReview = await openArtifactReview(page, codeProducer.filename);
     assertion(codeReview.text.includes(codeProducer.producing_cell_id), "delegated code UI hid the real Cell identity");
-    assertion(codeReview.text.includes(codeProducer.frame_id) && /delegate frame/.test(codeReview.text), "delegated code UI hid the child frame");
+    // R1-UIA-19: the Origin card names the record in words ("Sub-agent
+    // record: f-…"), no longer the server's frame kind ("delegate frame · f-…").
+    assertion(namesChildRecord(codeReview.text, codeProducer.frame_id), "delegated code UI hid the child frame");
     assertion(codeReview.view_code_links === 0, "delegated code UI fabricated a Notebook view-code link");
     const nativeReview = await openArtifactReview(page, nativeProducer.filename);
-    assertion(nativeReview.text.includes(nativeProducer.frame_id) && /delegate frame/.test(nativeReview.text), "delegated native UI hid the child frame");
+    assertion(namesChildRecord(nativeReview.text, nativeProducer.frame_id), "delegated native UI hid the child frame");
     assertion(/non-Cell action|非单元动作/.test(nativeReview.text), "delegated native UI fabricated or hid its non-Cell identity");
     assertion(nativeReview.view_code_links === 0, "delegated native UI fabricated a Notebook view-code link");
     summary.delegated_provenance = {

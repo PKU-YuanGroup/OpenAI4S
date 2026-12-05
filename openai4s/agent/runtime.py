@@ -25,6 +25,10 @@ from openai4s.execution.attempts import (
     attempt_state_for_exception,
     attempt_state_for_result,
 )
+from openai4s.llm.client import request_capabilities
+from openai4s.llm.images import drop_old_images
+from openai4s.llm.images import materialize as materialize_viewed_images
+from openai4s.llm.images import take_viewed_images
 from openai4s.llm.models import LLMDeadlineExceeded
 from openai4s.llm.transport import CallState, bind_call_context
 from openai4s.observability import carry_context
@@ -363,10 +367,19 @@ class _CallProbe:
             prior = state.last_error
             if prior is not None and state.attempts > 1:
                 # Why an earlier attempt was retried: a closed code and the
-                # HTTP status, never the provider's text.
-                from openai4s.llm.models import llm_failure_code
+                # HTTP status, never the provider's text. A request that got
+                # no byte of a response has no failure code, but its retry is
+                # its own kind: once only, and possibly billed twice.
+                from openai4s.llm.models import (
+                    ResponseHeaderTimeoutError,
+                    llm_failure_code,
+                )
 
-                record["retried_after"] = llm_failure_code(prior) or "transport_error"
+                record["retried_after"] = llm_failure_code(prior) or (
+                    "header_timeout"
+                    if isinstance(prior, ResponseHeaderTimeoutError)
+                    else "transport_error"
+                )
                 if isinstance(prior.status, int):
                     record["retried_status"] = prior.status
         if reply is not None:
@@ -401,6 +414,47 @@ class CompletionSignal:
 
     def completion(self) -> Any:
         return self.read()
+
+
+_IMAGE_NOT_SENT = "[image not shown: this model does not accept images]"
+
+
+def _sendable_messages(
+    messages: Sequence[Mapping[str, Any]], cfg: Any
+) -> list[dict[str, Any]]:
+    """This request's copy of the history, without images it cannot carry.
+
+    A session whose history holds an image can be switched to a text-only
+    model. ``chat`` refuses image parts there, so every later turn failed; the
+    model reads that an image was left out instead. The history itself keeps
+    the image for a model that can see it.
+
+    G-98: images the model viewed with ``host.view_image`` are kept in the
+    history as references; this is where they become image parts (or, for a
+    text-only model, a note), from the reference alone.
+    """
+    try:
+        vision = bool(request_capabilities(cfg).vision)
+    except Exception:  # noqa: BLE001 - an unknown model is refused by ``chat``
+        return materialize_viewed_images(messages, vision=False)
+    copied = materialize_viewed_images(messages, vision=vision)
+    if vision:
+        return copied
+    for message in copied:
+        parts = message.get("content")
+        if isinstance(parts, list) and any(
+            isinstance(part, Mapping) and part.get("type") == "image" for part in parts
+        ):
+            message["content"] = "\n".join(
+                (
+                    _IMAGE_NOT_SENT
+                    if part.get("type") == "image"
+                    else str(part.get("text") or "")
+                )
+                for part in parts
+                if isinstance(part, Mapping)
+            )
+    return copied
 
 
 @dataclass
@@ -438,6 +492,14 @@ class ChatModel:
     #: unbilled against the very ledger ``quota_gate`` reads. The detached-call
     #: budget then bounds how many such drains one session can stack.
     drain_cancelled_stream: bool = False
+
+    @property
+    def offers_run_cell(self) -> bool:
+        """Whether this model is offered ``run_cell`` from the first call."""
+        try:
+            return request_capabilities(self.cfg).cell_tool
+        except Exception:  # noqa: BLE001 - an unknown model gets the default
+            return False
 
     def complete(
         self,
@@ -499,7 +561,8 @@ class ChatModel:
             source = self.tools
         declared = tuple(source)
         if extra_tools and declared:
-            # run_cell once the session has used it: beside the catalogue,
+            # run_cell once the session has used it, or always for a model
+            # that needs it: beside the catalogue,
             # never on a call that offers no tools (Web plan mode).
             declared = (*declared, *extra_tools)
         kwargs: dict[str, Any] = {"tools": declared}
@@ -507,7 +570,7 @@ class ChatModel:
             # Here, on the owning thread: this is the last point at which the
             # session state still describes the turn making this call.
             kwargs["call_context"] = dict(self.call_context())
-        copied_messages = [dict(message) for message in messages]
+        copied_messages = _sendable_messages(messages, self.cfg)
         # ``urllib`` cannot close a response which is blocked in another
         # thread. Running the provider call in a daemon thread still lets the
         # owning Agent turn stop immediately: a streaming request ends at its
@@ -849,6 +912,25 @@ class CompactionPolicy:
             context_budget=context_budget, calibrated_total=calibrated_total
         ):
             return messages, before
+        # G-98: viewed images go first -- they cost the most and age the
+        # fastest -- before any summary call is spent. Only the newest
+        # image-bearing message keeps its images; the history keeps a
+        # reference to each dropped one, so the ledger is unchanged.
+        lightened, dropped = drop_old_images(messages)
+        if dropped:
+            light = estimate_context(lightened, tool_schemas)
+            self.log(
+                f"[context images dropped] {dropped} older viewed image(s); "
+                f"tokens {before.total}->{light.total}"
+            )
+            state.metadata["context_images_dropped"] = dropped
+            state.metadata["context_estimate"] = light.as_dict()
+            messages, before = lightened, light
+            if not self._should_trigger(
+                context_budget=context_budget,
+                calibrated_total=light.total * calibration,
+            ):
+                return messages, light
         if self.circuit_open:
             # The breaker prevents *repeated futile* compaction, not compaction
             # forever: once the context has grown materially past the size at
@@ -1285,6 +1367,28 @@ def _without_printed_stdout(observation: str, printed: str) -> str:
     )
 
 
+def _kernel_exited_result(cell_id: str, exc: BaseException, printed: str) -> dict:
+    """R1-RUN-10: the Web path's failed-Cell result for a worker that died.
+
+    The Web Cell service's shape and sentence (``KERNEL_EXITED_MESSAGE`` with
+    the exit status, then the stable code), plus what the Cell had printed.
+    The CLI has no request id to add; nothing the worker wrote is quoted.
+    """
+    from openai4s.server.cell_run import (
+        KERNEL_TURN_FAILURE_CODE,
+        _error_result,
+        _worker_failure_text,
+    )
+
+    result = _error_result(
+        cell_id, _worker_failure_text(exc, {"code": KERNEL_TURN_FAILURE_CODE})
+    )
+    partial = printed or str(getattr(exc, "partial_stdout", "") or "")
+    if partial:
+        result["stdout"] = partial
+    return result
+
+
 @dataclass
 class LocalActionExecutor:
     """Execute one selected action against a run-scoped local runtime."""
@@ -1309,6 +1413,12 @@ class LocalActionExecutor:
     # A running cell's stdout as it arrives (`LiveCellOutput`), set by
     # `openai4s run`. None executes cells exactly as before.
     live_output: LiveCellOutput | None = None
+    # G-70: a delegated child's circuit owes one corrective note before the
+    # error and malformed rules stop it. False keeps a root run unchanged.
+    corrective_grace: bool = False
+    # R1-RUN-10: kernel deaths in a row with no Cell finishing between them
+    # (the Web turn's H-1 counter); the limit ends the run as it ends a turn.
+    consecutive_kernel_deaths: int = field(default=0, init=False)
 
     def policy_tools(self, messages: Sequence[Mapping[str, Any]]) -> tuple[Any, ...]:
         """Expose this executor's current native declarations to RL samplers."""
@@ -1336,16 +1446,17 @@ class LocalActionExecutor:
         store = getattr(ledger, "store", None) if ledger is not None else None
         root = getattr(ledger, "root_frame_id", None) if ledger is not None else None
         if store is None or not str(root or "").strip():
-            attach_progress_circuit(state, ProgressCircuit())
-            return
-        try:
-            circuit = restore_progress_circuit(
-                store,
-                str(root),
-                branch_id=getattr(ledger, "branch_id", None),
-            )
-        except Exception:  # noqa: BLE001 — missing ledger APIs must not break a run
             circuit = ProgressCircuit()
+        else:
+            try:
+                circuit = restore_progress_circuit(
+                    store,
+                    str(root),
+                    branch_id=getattr(ledger, "branch_id", None),
+                )
+            except Exception:  # noqa: BLE001 — missing ledger APIs must not break a run
+                circuit = ProgressCircuit()
+        circuit.corrective_grace = bool(self.corrective_grace)
         attach_progress_circuit(state, circuit)
 
     def execute(
@@ -1357,6 +1468,8 @@ class LocalActionExecutor:
                 evidence=execution_evidence(state.metadata),
                 code_evidence=getattr(self.dispatcher, "verify_code_evidence", None),
                 reply_content=reply.content,
+                # Item 12: a delegated child's parent-named fields.
+                output_fields=getattr(self.dispatcher, "verify_output_fields", None),
             )
         if isinstance(action, NativeToolBatch):
             return self._execute_native(action, state)
@@ -1517,6 +1630,8 @@ class LocalActionExecutor:
             return self._user_observation(refusal)
         attempt = self._allocate_code_attempt()
         hooks = self.cell_hooks
+        # G-98: what an earlier, failed Cell viewed is not this Cell's.
+        take_viewed_images(self.dispatcher)
         try:
             token = hooks.before(action) if hooks is not None else None
         except BaseException:
@@ -1588,6 +1703,7 @@ class LocalActionExecutor:
                 result["_openai4s_artifact_receipts"] = list(artifact_receipts)
         except BaseException as exc:
             from openai4s.egress import is_boundary_refusal
+            from openai4s.kernel.errors import KernelWorkerExited
 
             # What a cell Ctrl-C stopped had printed stays with it (CLI-29).
             printed = (
@@ -1608,10 +1724,23 @@ class LocalActionExecutor:
                     if attempt is not None:
                         self._finish_code_attempt(attempt, "egress_boundary_refused")
                 return self._egress_boundary_outcome(exc)
+            # R1-RUN-10: the Python worker died mid-Cell. The Cell is recorded
+            # with the Web path's result (H-1/H-4 wording and shape), and the
+            # model reads it instead of the run ending, until the deaths repeat.
+            died = action.language != "r" and isinstance(exc, KernelWorkerExited)
+            died_result = (
+                _kernel_exited_result(attempt[2] if attempt else "", exc, printed)
+                if died
+                else None
+            )
             try:
                 if hooks is not None:
-                    failed_result = (
-                        {
+                    if attempt is None:
+                        failed_result = None
+                    elif died_result is not None:
+                        failed_result = dict(died_result)
+                    else:
+                        failed_result = {
                             "id": attempt[2],
                             "error": "host-side execution failure",
                             **({"stdout": printed} if printed else {}),
@@ -1621,16 +1750,17 @@ class LocalActionExecutor:
                                 else {}
                             ),
                         }
-                        if attempt is not None
-                        else None
-                    )
                     hooks.after(action, token, failed_result)
             finally:
                 if attempt is not None:
                     self._finish_code_attempt(
                         attempt, attempt_state_for_exception(exc, otherwise="failed")
                     )
+            if died_result is not None:
+                return self._kernel_died(exc, died_result, reply, state)
             raise
+        # H-1: a Cell that finished ends a run of kernel deaths.
+        self.consecutive_kernel_deaths = 0
         if live is not None:
             live.end()
         try:
@@ -1661,6 +1791,14 @@ class LocalActionExecutor:
                 self.dispatcher, attempt[2] if attempt is not None else None
             ),
         )
+        from openai4s.security.egress_proxy import egress_refusal_note
+
+        refused = egress_refusal_note(
+            result.get("egress_refusals") if isinstance(result, dict) else None
+        )
+        if refused:
+            # H-63: the cell's HTTP client hid the egress proxy's 403.
+            observation += "\n\n" + refused
         if count_code_blocks(reply.content) > 1 or has_incomplete_code_block(
             reply.content
         ):
@@ -1673,7 +1811,55 @@ class LocalActionExecutor:
                 + str(post_capture_error)
             )
         completion = getattr(self.dispatcher, "last_output", None)
-        return self._user_observation(observation, completion=completion)
+        return self._user_observation(
+            observation,
+            completion=completion,
+            images=take_viewed_images(self.dispatcher),
+        )
+
+    def _kernel_died(
+        self, exc: BaseException, result: dict, reply: ModelReply, state: RunState
+    ) -> ExecutionOutcome:
+        """R1-RUN-10: H-1 for the CLI -- the dead Cell's observation, or the raise.
+
+        The Web turn hands the model the recorded failed Cell plus
+        ``KERNEL_DIED_NOTE`` and goes on; a run of
+        ``MAX_CONSECUTIVE_KERNEL_DEATHS`` deaths with no Cell finishing between
+        them ends it. The CLI ended at the first death with a traceback. Same
+        note, same result, same limit here; the dead worker's generation row
+        ends and the next Cell spawns a fresh worker.
+        """
+        from openai4s.server.agent_run import (
+            KERNEL_DIED_NOTE,
+            MAX_CONSECUTIVE_KERNEL_DEATHS,
+        )
+
+        self.consecutive_kernel_deaths += 1
+        if self.consecutive_kernel_deaths >= MAX_CONSECUTIVE_KERNEL_DEATHS:
+            # H-4: the failure says how many deaths ended it.
+            exc.consecutive_deaths = self.consecutive_kernel_deaths  # type: ignore[attr-defined]
+            raise exc
+        if self.generation_recorder is not None:
+            self.generation_recorder.close(language="python", reason="worker_died")
+        shutdown = getattr(self.kernel, "shutdown", None)
+        if callable(shutdown):
+            # A LazyKernel detaches its dead worker; the next Cell spawns anew.
+            try:
+                shutdown()
+            except Exception:  # noqa: BLE001 - the worker is already gone
+                pass
+        self.log(f"[kernel] {result['error']}")
+        note_execution_evidence(state.metadata, cells=1)
+        observation = format_observation(
+            result,
+            cell_id=evidence_cell_id(self.dispatcher, result.get("id") or None),
+        )
+        observation += "\n\n" + KERNEL_DIED_NOTE
+        if count_code_blocks(reply.content) > 1 or has_incomplete_code_block(
+            reply.content
+        ):
+            observation += MULTI_CELL_NOTE
+        return self._user_observation(observation)
 
     def _allocate_code_attempt(self) -> tuple[Any, str, str] | None:
         """Allocate a durable CLI Cell attempt before its worker can run."""
@@ -1819,10 +2005,17 @@ class LocalActionExecutor:
 
     @staticmethod
     def _user_observation(
-        observation: str, *, completion: Any = None
+        observation: str,
+        *,
+        completion: Any = None,
+        images: Sequence[Mapping[str, Any]] = (),
     ) -> ExecutionOutcome:
+        message: dict[str, Any] = {"role": "user", "content": observation}
+        if images:
+            # G-98: references only; ``_sendable_messages`` reads the pixels.
+            message["images"] = [dict(ref) for ref in images]
         return ExecutionOutcome(
-            ({"role": "user", "content": observation},),
+            (message,),
             observation=observation,
             completion=completion,
         )

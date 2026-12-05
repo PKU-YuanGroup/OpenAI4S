@@ -261,6 +261,26 @@ def _default_runner(argv: Sequence[str], cwd: Path):
     )
 
 
+def managed_build_argv(
+    tool: str, prefix: str | os.PathLike[str], spec: str | os.PathLike[str]
+) -> list[str]:
+    """The command that builds one managed generation from a staged spec.
+
+    One place for every caller that builds a generation (the CLI's
+    ``env apply`` and the Web provisioning job), so a change to how the
+    package manager is invoked cannot reach one path and miss the other.
+
+    The solve uses the spec's own channels only (G-17). ``nodefaults`` in the
+    spec is not enough for conda: its terms-of-service check reads the user's
+    ``.condarc`` channels before it opens the spec, so a ``defaults`` entry
+    there stops ``conda env create`` in two seconds. `conda_argv` spells the
+    isolation the way each tool accepts it.
+    """
+    from openai4s.kernel.conda_argv import create_argv
+
+    return create_argv(str(tool), spec, prefix=prefix, assume_yes=True)
+
+
 @dataclass(frozen=True)
 class Generation:
     """One immutable build of one environment."""
@@ -1260,5 +1280,6 @@ __all__ = [
     "REPLACE",
     "STAGING",
     "SUPERSEDED",
+    "managed_build_argv",
     "verify_standard_environment",
 ]

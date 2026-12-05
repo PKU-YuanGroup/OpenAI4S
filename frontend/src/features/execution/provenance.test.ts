@@ -181,8 +181,13 @@ describe("provenance reads keep failure, absence, and ownership distinct", () =>
     first.reject(new Error("stale B failure")); await settle();
     expect(button(firstView)).toBeUndefined(); expect(text(latest)).not.toContain("stale B failure");
     expect(fetchRecentMessages).toHaveBeenLastCalledWith("owner-C", 500);
+    // H-96: the exec tab reads that owner's log, read-only (provenance.h96.test.ts).
+    const logs: string[] = [];
+    setExecutionFetch(async (url) => { logs.push(url); return response({ entries: [], kernels: [] }); });
     provSub.value = "exec";
-    expect(text(view())).toContain(provenanceT("otherNotebook"));
+    const exec = view(); await settle();
+    expect(logs).toEqual(["/api/v1/frames/owner-C/execution-log"]);
+    expect(text(exec)).toContain(provenanceT("execSource"));
   });
 });
 
@@ -370,8 +375,140 @@ describe("the drawer's tabs speak the UI language (I18N-1)", () => {
     });
     open({ id: "a" }, "environment");
     await setLang("zh");
-    expect(tabs()).toEqual(["代码", "执行日志", "消息", "环境", "来源"]);
+    // G-109 added the Review tab after Origin.
+    expect(tabs()).toEqual(["代码", "执行日志", "消息", "环境", "来源", "审阅"]);
     await setLang("en");
-    expect(tabs()).toEqual(["Code", "Execution Log", "Messages", "Environment", "Origin"]);
+    expect(tabs()).toEqual(["Code", "Execution Log", "Messages", "Environment", "Origin", "Review"]);
+  });
+});
+
+describe("a file a background job wrote names the job, not a Cell (R1-UIA-10)", () => {
+  // A language switch repaints the page's static labels too.
+  beforeEach(() => {
+    vi.stubGlobal("document", {
+      createElement: () => new Node(), getElementById: () => null, querySelectorAll: () => [],
+      documentElement: { lang: "", setAttribute: () => {} },
+    });
+  });
+  afterEach(async () => { await setLang("en"); });
+  const producer = { kind: "cell", producing_cell_id: "exec-58de10b3906b", frame_id: "f", frame_kind: "turn", cell_recorded: true };
+  function heads(interaction: Record<string, unknown>, p: Record<string, unknown> = producer): string[] {
+    const root = new Node();
+    renderProvReview(root as unknown as HTMLElement, { id: "a", root_frame_id: "f" }, { ...empty, producer: p, interactions: [{ kind: "cell", cell_index: 2, ...interaction }] });
+    return walk(root).filter((n) => n.className === "prov-h").map((n) => n.textContent);
+  }
+  it("says which job produced it and how the job ended, in the UI language", async () => {
+    await setLang("en");
+    expect(heads({ kernel_id: "python — background", exit_status: "ok" })[0]).toBe("produced by background job exec-58de10b3906b · completed");
+    expect(heads({ kernel_id: "python — background", exit_status: "error" })[0]).toBe("produced by background job exec-58de10b3906b · failed");
+    await setLang("zh");
+    expect(heads({ kernel_id: "python — background", exit_status: "ok" })[0]).toBe("由后台任务 exec-58de10b3906b 生成 · 已完成");
+  });
+  it("labels the files the producer wrote in the UI language (R1-UIA-11)", async () => {
+    const label = () => {
+      const root = new Node();
+      renderProvReview(root as unknown as HTMLElement, { id: "a", root_frame_id: "f" }, { ...empty, producer, interactions: [{ kind: "cell", cell_index: 2, files_written: ["bg_out.csv"] }] });
+      const row = walk(root).find((n) => n.className === "prov-row");
+      return row?.children.find((n) => n.className === "prov-lbl")?.textContent;
+    };
+    await setLang("zh");
+    expect(label()).toBe("写入");
+    await setLang("en");
+    expect(label()).toBe("wrote");
+  });
+  it("an ordinary Cell, even in an env named background, still reads as its Cell", async () => {
+    await setLang("en");
+    const cellProducer = { ...producer, producing_cell_id: "c-1" };
+    expect(heads({ kernel_id: "python — background" }, cellProducer)[0]).toBe("produced by cell 2");
+    expect(heads({ kernel_id: "python" }, cellProducer)[0]).toBe("produced by cell 2");
+  });
+});
+
+// R1-UIA-17: R2-8 binds a sub-agent's file to the Cell that delegated it. The
+// lineage the lane daemon returned for SCN-DELEG's kid_out.csv: the parent's
+// delegating Cell, and a producer in the child frame.
+describe("a file a sub-agent wrote reads as the sub-agent's (R1-UIA-17)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("document", {
+      createElement: () => new Node(), getElementById: () => null, querySelectorAll: () => [],
+      documentElement: { lang: "", setAttribute: () => {} },
+    });
+  });
+  afterEach(async () => { await setLang("en"); });
+  const lineage = (frameKind: string) => ({
+    ...empty,
+    producer: { kind: "cell", frame_id: "f-d0e464639169", frame_kind: frameKind, producing_cell_id: "c-75ddfe73770f", cell_recorded: true },
+    interactions: [{ kind: "cell", cell_index: 1, kernel_id: "python", language: "python", exit_status: "ok", files_written: ["kid_out.csv", "sim.py"] }],
+  });
+  function texts(frameKind: string): { head: string; meta: string[] } {
+    const root = new Node();
+    renderProvReview(root as unknown as HTMLElement, { id: "a-ed7efeea3959", root_frame_id: "f-ee1f38a4ba31" }, lineage(frameKind));
+    const nodes = walk(root);
+    return {
+      head: nodes.find((n) => n.className === "prov-h")!.textContent,
+      meta: nodes.filter((n) => n.className === "prov-meta").map((n) => n.textContent),
+    };
+  }
+  it("says a sub-agent wrote it and names that sub-agent's record, in the UI language", async () => {
+    await setLang("en");
+    let seen = texts("delegate");
+    expect(seen.head).toBe("Written by a sub-agent (cell 1 delegated the work)");
+    expect(seen.meta).toContain("Sub-agent record: f-d0e464639169");
+    expect(seen.meta.join(" ")).not.toContain("delegate frame");
+    await setLang("zh");
+    seen = texts("delegate");
+    expect(seen.head).toBe("由子智能体写出（单元 1 委派了这项工作）");
+    expect(seen.meta).toContain("子智能体记录：f-d0e464639169");
+  });
+  it("a file the session's own Cell wrote still reads as that Cell's", async () => {
+    await setLang("en");
+    expect(texts("turn").head).toBe("produced by cell 1");
+  });
+});
+
+// R1-UIA-19: the Origin card printed "python · ok · python — background" and
+// "turn frame · f-803c05384250" on a zh page (SCN-BGFILE's bg_out.csv).
+describe("the Origin card's runtime and record lines are worded (R1-UIA-19)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("document", {
+      createElement: () => new Node(), getElementById: () => null, querySelectorAll: () => [],
+      documentElement: { lang: "", setAttribute: () => {} },
+    });
+  });
+  afterEach(async () => { await setLang("en"); });
+  function metas(interaction: Record<string, unknown>, producer: Record<string, unknown>, captures: unknown[] = []): string[] {
+    const root = new Node();
+    renderProvReview(root as unknown as HTMLElement, { id: "a", root_frame_id: "f-803c05384250" }, {
+      ...empty,
+      producer,
+      captures,
+      interactions: [{ kind: "cell", cell_index: 2, language: "python", exit_status: "ok", ...interaction }],
+    } as never);
+    return walk(root).filter((n) => n.className === "prov-meta").map((n) => n.textContent);
+  }
+  const job = { kind: "cell", frame_id: "f-803c05384250", frame_kind: "turn", producing_cell_id: "exec-58de10b3906b", cell_recorded: true };
+  const cell = { ...job, producing_cell_id: "c-1" };
+
+  it("a background job's file: the runtime and outcome in the UI language, the session's record", async () => {
+    await setLang("zh");
+    const lines = metas({ kernel_id: "python — background" }, job);
+    expect(lines).toContain("Python · 完成");
+    expect(lines).toContain("会话记录：f-803c05384250");
+    expect(lines.join(" ")).not.toMatch(/background|turn frame| ok /);
+    await setLang("en");
+    expect(metas({ kernel_id: "python — background" }, job)).toContain("Session record: f-803c05384250");
+  });
+
+  it("a Cell's kernel is named only when it is not just the language", async () => {
+    await setLang("en");
+    expect(metas({ kernel_id: "python" }, cell)).toContain("Python · ok");
+    expect(metas({ kernel_id: "python — struct", exit_status: "error" }, cell)).toContain("Python · error · Python — struct");
+    await setLang("zh");
+    expect(metas({ kernel_id: "python", exit_status: "interrupted" }, cell)).toContain("Python · 已中断");
+  });
+
+  it("a frame kind it has no words for keeps the kind and id", async () => {
+    await setLang("en");
+    expect(metas({ kernel_id: "python" }, { ...cell, frame_kind: "review" })).toContain("review frame · f-803c05384250");
   });
 });

@@ -75,7 +75,9 @@ _ALIASES: dict[str, frozenset[str]] = {
     "bash": frozenset(
         {"authorize_bash", "consume_bash_authorization", "record_bash_result"}
     ),
-    "env": frozenset({"env_list", "env_use", "env_setup", "env_create"}),
+    "env": frozenset(
+        {"env_list", "env_use", "env_setup", "env_create", "env_create_task"}
+    ),
     "skills": frozenset(
         {
             "search_skills",
@@ -143,7 +145,7 @@ _ALIASES: dict[str, frozenset[str]] = {
         }
     ),
     "background": frozenset(
-        {"exec_background", "exec_list", "exec_peek", "exec_interrupt"}
+        {"exec_background", "exec_list", "exec_peek", "exec_wait", "exec_interrupt"}
     ),
     "mcp": frozenset(
         {
@@ -201,7 +203,9 @@ _ALIASES: dict[str, frozenset[str]] = {
             "credentials_set",
         }
     ),
-    "memory": frozenset({"remember"}),
+    "memory": frozenset(
+        {"remember", "memory_search", "memory_update", "memory_forget"}
+    ),
     "dynamic": frozenset(
         {
             "dynamic_tool_define",

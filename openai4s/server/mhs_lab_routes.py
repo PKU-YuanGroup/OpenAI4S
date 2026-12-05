@@ -222,6 +222,7 @@ def _unavailable_status() -> dict[str, Any]:
 
     return {
         "available": False,
+        "prepared": False,
         "reason": "OpenMHS is not set up yet",
         "setup": "POST /api/v1/mhs-lab/setup",
         "openmhs": describe(),
@@ -240,7 +241,13 @@ def handle(self: Any, method: str, sub: str, q: dict) -> bool:
             return True
         if team_policy.may_change_instance_config(self):
             _revive_if_wanted()
-        self._json({"available": True, **lab.status()})
+        from openai4s.mhs_lab import supervisor
+
+        # `prepared` (G-132): started or given a device at least once. The
+        # Workbench shows the Lab tab on that, not on an importable OpenMHS.
+        self._json(
+            {"available": True, "prepared": supervisor.prepared(), **lab.status()}
+        )
         return True
     if _SETUP.match(method, path):
         if _refuse_member(self):

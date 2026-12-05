@@ -138,6 +138,22 @@ describe("session package export", () => {
     expect(hint).toHaveBeenLastCalledWith(packageT("exportedPackage", "2.0 KB"));
   });
 
+  // Item 2: the text of memories from outside the session's project only
+  // when the export asks for every memory.
+  it("asks for every memory's text only when told to", async () => {
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:x", revokeObjectURL: () => undefined });
+    const seen = serve({
+      "/session/export": () => new Response(new Uint8Array(8)),
+      "/session/export?memories=all": () => new Response(new Uint8Array(8)),
+    });
+    await exportSessionPackage("f-1", "My run");
+    await exportSessionPackage("f-1", "My run", true);
+    expect(seen.map((path) => path.slice(path.indexOf("/frames/")))).toEqual([
+      "/frames/f-1/session/export",
+      "/frames/f-1/session/export?memories=all",
+    ]);
+  });
+
   it("reports a refused export instead of downloading the error", async () => {
     const created = vi.fn();
     vi.stubGlobal("URL", { createObjectURL: created, revokeObjectURL: () => undefined });

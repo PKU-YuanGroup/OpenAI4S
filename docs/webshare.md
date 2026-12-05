@@ -21,10 +21,13 @@ you run.
   end-to-end encryption (the relay is in your own trust domain).
 - **What a share publishes** (shown in the confirm dialog): the conversation of
   the current branch, the Notebook code and output, artifact files, and the
-  environment package list. It never includes project memories, permission or
-  capability state, API keys, `.env`/key files, or the live kernel. Residual
-  secrets fail the publish closed; filtered files are reported as an excluded
-  count.
+  environment package list. It never includes the saved memories themselves,
+  permission or capability state, API keys, `.env`/key files, or the live
+  kernel. Where the session's own memory tool calls read or changed a memory
+  from outside the session's project (the global "about you" tier, another
+  project), the bundle keeps the call and what it found (count, ids,
+  categories) but not that memory's text. Residual secrets fail the publish
+  closed; filtered files are reported as an excluded count.
 
 ## Architecture
 
@@ -154,8 +157,19 @@ then continue or fork. Imported package code is never replayed.
   is the real defense. The CLI prints the computed sha256 so you can compare it
   out-of-band with the sharer.
 - **URL import is SSRF-hardened**: HTTPS-only off loopback, no URL credentials,
-  every redirect hop re-validated, private/loopback/link-local addresses
-  refused, and a hard 128 MiB streamed cap.
+  and a hard 128 MiB streamed cap. Every redirect hop is validated by the
+  import itself before it is opened, three at most (through 1.0.2 the HTTP
+  client followed redirects on its own, so only the link that was typed was
+  checked). An address that is private, loopback, link-local, site-local or
+  otherwise not globally routable (the shared address space 100.64.0.0/10
+  included, as the kernel's egress proxy refuses it) is refused, and the
+  download dials the address that was checked, unless a proxy carries the
+  request: the proxy then resolves the name itself. A proxy from the system's
+  network settings (macOS, Windows) counts as one. The loopback exemption of
+  `OPENAI4S_SHARE_ALLOW_INSECURE=1` is not handed on to a redirect that a
+  public server sends. A redirect whose `Location` names a host outside
+  ASCII is not followed, and one whose `Location` is no URL ends the
+  import.
 - **Imported content is untrusted.** Static injection markers in messages/cells
   are flagged and banner-annotated (a hint, not a guarantee); quarantine remains
   the boundary.

@@ -14,7 +14,7 @@
 
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-d97706.svg"></a>
-  <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3fb950.svg">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3fb950.svg">
   <img alt="Core deps" src="https://img.shields.io/badge/core-pure%20stdlib-58a6ff.svg">
   <img alt="Paradigm" src="https://img.shields.io/badge/paradigm-Code--as--Action-bc8cff.svg">
   <img alt="Tests" src="https://img.shields.io/badge/tests-offline%20suite-3fb950.svg">
@@ -94,11 +94,11 @@ host.save_artifact(plot(frames))             # ……上下文里只留 "<DataFr
 - **📒 Ledger-first 运行时** —— action group/event 和终止事实以追加方式记录；执行尝试、generation 生命周期、用量与 completion record 可持久和重建。
 - **🤖 Agentic RL runtime** —— 外部 Trainer 可以把 OpenAI4S 当作 RL 环境：它负责采样策略，Agent 用真实工具与内核执行，`openai4s/rl` 把过程记录成只追加的 Science Trajectory。导出为确定性 JSON/JSONL/ATIF 并带字节哈希；reward 与 cost 是独立的版本化记录，重新打分不会改写执行历史，中断的 rollout 会被如实报告而不是重放。
 - **🐍 纯标准库核心** —— 引擎**和** Web 服务器都是纯标准库(`http.server` + 手写 WebSocket，无框架、无依赖)。LLM 客户端仅用 `urllib` 直接对接 OpenAI / Anthropic / Gemini。
-- **🔌 一行切换多供应商** —— `ark`（doubao · glm · kimi · deepseek）、官方 `chatgpt` · `openai_responses` · `claude` · `gemini`，以及 `ollama`（云端或本地），都由一个 `host.llm` 统一封装；在 UI 里即可切换。
-- **🔬 OpenMHS 模拟实验室** —— 实验室标签页面向 OpenMHS 市场的 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真，经原生 MHS 工具或 MCP 连接器接入，并受端点强制的限值、急停与哈希链回执约束。其中 175 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。安装、启停与急停始终由人操作。→ [OpenMHS 指南](docs/openmhs_zh.md)
+- **🔌 一行切换多供应商** —— `ark`（doubao · glm · kimi · deepseek）、`stepfun`（阶跃星辰 Step Plan）、官方 `chatgpt` · `openai_responses` · `claude` · `gemini`，以及 `ollama`（云端或本地），都由一个 `host.llm` 统一封装；在 UI 里即可切换。
+- **🔬 OpenMHS 模拟实验室** —— 实验室标签页面向 OpenMHS 市场的 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真，经原生 MHS 工具或 MCP 连接器接入，并受端点强制的限值、急停与哈希链回执约束。其中 215 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。安装、启停与急停始终由人操作。→ [OpenMHS 指南](docs/openmhs_zh.md)
 - **🖥️ 科研工作台** —— 实时流式事件、版本化 Artifact、溯源、Action Timeline，以及**默认只读的 Notebook**。只有显式开启开发标志后，才能对共享 Python/R 内核输入多行代码。
 - **🔐 分层本地执行防护** —— 严格子进程环境 allowlist、持久审批、与 generation 绑定的一次性 `host.bash` capability，以及 macOS Seatbelt/Linux bubblewrap 沙箱适配器；降级与 fail-closed 状态会显式呈现。
-- **🔬 612 个内置 Skill** —— 51 份由 OpenAI4S 筛选维护的 GPU/模型科学、科研工作流与平台操作配方，加上固定版本、MIT 许可的 GPTomics/bioSkills 全部 561 份配方。Skill 是**代码配方**,不是 JSON schema；大型第三方集合按需搜索，在常驻 prompt 中只占一行。用户自撰的 Skill 只落在数据目录里，无法顶替内置 Skill 的信任等级。
+- **🔬 614 个内置 Skill** —— 53 份由 OpenAI4S 筛选维护的 GPU/模型科学、科研工作流与平台操作配方，加上固定版本、MIT 许可的 GPTomics/bioSkills 全部 561 份配方。Skill 是**代码配方**,不是 JSON schema；大型第三方集合按需搜索，在常驻 prompt 中只占一行。用户自撰的 Skill 只落在数据目录里，无法顶替内置 Skill 的信任等级。
 - **☁️ BYOC 远程计算** —— 在 provider 已配置且可达时，可通过 `ssh:<alias>` 或内置 **NVIDIA NIM** 集成投送 GPU 作业。通用远程计算仍属 Prototype；`host.fold` 遵守严格的不伪造策略。
 - **🔗 只读会话共享** —— 把一个会话发布成快照，拿到链接的人可以查看并导入自己的本地实例，全程经由**你自己运行**的 relay。守护进程从不监听公网端口，只向外拨号。记忆、权限状态与 Key 一律不外流，残留密钥会让发布 fail closed。→ [Web 共享](docs/webshare.md)
 - **🔎 带来源的科学检索** —— 十个规范化的公共数据库连接器（Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB），另有三个由功能开关管控（ClinVar · PubMed · ClinicalTrials.gov）。检索到的记录自带来源与时间，但不带取回它的 API Key。
@@ -113,9 +113,9 @@ host.save_artifact(plot(frames))             # ……上下文里只留 "<DataFr
 | 平面 | 已实现 |
 |---|---|
 | **控制与编排** | 基于类的原生 `Tool` · 追加式 Action Ledger · 带持久状态机的 plan/review · 会归档原始切片的上下文压缩 · 可中途叫停的并发子代理委派（fanout 48、depth 4）· 子代理无法自行放宽的 Specialist 白名单 · MCP 连接器 · 跨会话记忆 |
-| **科学执行** | 持久的 Python **与** R 内核 · cell 执行中途的同步 `host` RPC · 对象级数据血缘 · 版本化 Artifact · 按内核 *generation* 记录的环境溯源（绝不借用守护进程的）· 后台执行 · 612 个 Skill（51 个精选维护 + 561 个固定版本 bioSkills）· 带 ABA 安全看门狗恢复的 FIFO 执行协调器 |
+| **科学执行** | 持久的 Python **与** R 内核 · cell 执行中途的同步 `host` RPC · 对象级数据血缘 · 版本化 Artifact · 按内核 *generation* 记录的环境溯源（绝不借用守护进程的）· 后台执行 · 614 个 Skill（53 个精选维护 + 561 个固定版本 bioSkills）· 带 ABA 安全看门狗恢复的 FIFO 执行协调器 |
 | **数据与检索** | 十个规范化公共数据库连接器（Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB），外加三个由开关管控的数据源（ClinVar · PubMed · ClinicalTrials.gov），记录自带来源与时间 · 覆盖其中三个的每日金丝雀 · 以 Agent Plan Key 授权的**豆包搜索 Custom 版**作为联网搜索主选 · 可调整顺序的备用引擎：Tavily、You.com、内置免密钥引擎，以及需手动开启的匿名 Parallel 和需 Key 的 SpecStream · 使用独立 Key 的 Ollama 联网搜索与抓取 · 托管的 DataPro 专业数据集检索 |
-| **实验室** | 自动发现的 OpenMHS 子模块 · 按 MHS/MCP 分组、带实时状态、急停锁存与回执图表的实验室标签页 · 799 台设备的设备市场（315 台硬件设备跑在 fake 后端上，484 个仿真；其中 175 个还可以跑在真实上游模拟器上）· `openai4s lab`（`setup`、`add`、`remove`、`search`、`show`、`list`、`status`、`up`、`down`、`reset`）· 自动维护的 **OpenMHS Lab** 项目 |
+| **实验室** | 自动发现的 OpenMHS 子模块 · 按 MHS/MCP 分组、带实时状态、急停锁存与回执图表的实验室标签页 · 799 台设备的设备市场（315 台硬件设备跑在 fake 后端上，484 个仿真；其中 215 个还可以跑在真实上游模拟器上）· `openai4s lab`（`setup`、`add`、`remove`、`search`、`show`、`list`、`status`、`up`、`down`、`reset`）· 自动维护的 **OpenMHS Lab** 项目 |
 | **工作台** | 实时流式 · Action Timeline · 默认只读的 Notebook · 分支 fork/激活/revert · 带明确 Partial/Failed 状态的验证式恢复 · 锁定到所指版本的 `@file` 引用 · 2D 化学/基因组/序列/MSA/LaTeX 渲染器 · Markdown 与 `.ipynb` 导出 |
 | **Agentic RL** | 外部 Trainer 驱动真实的 Agent 循环 · 只追加的 Science Trajectory 记录 · 确定性 JSON/JSONL/ATIF（Harbor ATIF-v1.8）导出并带字节哈希 · 逐决策训练样本（含 prompt token ID 与 loss mask）· verifier、cost、准入与预算账本与执行事实分离 |
 | **共享与可移植** | 经由你自己运行的 relay 的只读会话共享 · 隔离的可移植 Session 包 · 可选的、接到同一批内核上的 Jupyter KernelSpec 桥 |
@@ -193,7 +193,7 @@ python -m pip install --upgrade "openai4s[science]==1.0.2"   # 需要 RDKit 时�
 openai4s serve                    # 启动守护进程，并用访问令牌打开工作台
 ```
 
-数据写在 `~/.openai4s`。如果关掉了标签页，`openai4s url` 会再次打印带令牌的工作台 URL。R 内核需要一个 Conda 家族管理器（`micromamba`、`mamba` 或 `conda`），运行一次 `openai4s setup` 即可构建。
+数据写在 `~/.openai4s`。如果关掉了标签页，`openai4s url` 会再打印一个登录链接。R 内核需要一个 Conda 家族管理器（`micromamba`、`mamba` 或 `conda`），运行一次 `openai4s setup` 即可构建。
 
 **首次运行 —— 先配模型，再配搜索。** 启动不带任何 Key，所以打开工作台之后：
 
@@ -243,7 +243,7 @@ openai4s lab add labs/tiagocoutinho__julabo   # 任意设备 id，见 https://mh
 openai4s serve                               # 实验室 → 设备市场 → 安装
 ```
 
-`third_party/OpenMHS` 子模块会被自动发现（无需 `PYTHONPATH`），固定在提交 `46292ac3554fdfee13bef874b2afcfd41730abc9`。PyPI 与桌面安装包不内置 OpenMHS：需在装有 Git、能访问 GitHub 的环境里运行一次 `openai4s lab setup`，把同一个提交下载到 `~/.openai4s/openmhs`。市场有 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真。其中 175 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。在 fake 后端或模拟器上通过检查都不是硬件资质认证；驱动真实硬件仍需操作员明确决定。详见 [OpenMHS 指南](docs/openmhs_zh.md)。
+`third_party/OpenMHS` 子模块会被自动发现（无需 `PYTHONPATH`），固定在提交 `9da319f316a2ba998af719bbd1b7e936d1d4eb8d`。PyPI 与桌面安装包不内置 OpenMHS：需在装有 Git、能访问 GitHub 的环境里运行一次 `openai4s lab setup`，把同一个提交下载到 `~/.openai4s/openmhs`。市场有 799 台设备：315 台硬件设备跑在 fake 后端上，484 个是仿真。其中 215 个仿真还可以在容器里跑它们真实的上游模拟器（先 `python3 -m mhs sim build <id>`，再 `openai4s lab add <id> --backend sim`）。在 fake 后端或模拟器上通过检查都不是硬件资质认证；驱动真实硬件仍需操作员明确决定。详见 [OpenMHS 指南](docs/openmhs_zh.md)。
 
 ### 🐳 Docker 与 Kubernetes
 
@@ -265,7 +265,7 @@ docker exec openai4s openai4s url   # 带令牌、可直接打开的 URL
 
 ### 🧩 把 Skills 带去任何地方（`npx`）
 
-内置的 612 个 Skill 是配方——文字、代码，以及跑通它们所需的操作知识——其中没有任何东西是 OpenAI4S 专属的。npm 上最新的发布版 **`@pku-yuangroup/openai4s-skills@0.3.0`** 包含 **604 个 Skill：43 个精选 + 561 个固定版本 bioSkills**。以下命令固定安装该发布版本：
+内置的 614 个 Skill 是配方——文字、代码，以及跑通它们所需的操作知识——其中没有任何东西是 OpenAI4S 专属的。npm 上最新的发布版 **`@pku-yuangroup/openai4s-skills@0.3.0`** 包含 **604 个 Skill：43 个精选 + 561 个固定版本 bioSkills**。以下命令固定安装该发布版本：
 
 ```bash
 npx @pku-yuangroup/openai4s-skills@0.3.0 install --all                  # v0.3.0：43 个精选 Skill
@@ -275,16 +275,16 @@ npx @pku-yuangroup/openai4s-skills@0.3.0 list
 npx @pku-yuangroup/openai4s-skills@0.3.0 uninstall --all
 ```
 
-`npx @pku-yuangroup/openai4s-skills <command>` 使用 npm 上的最新发布版。若要使用当前仓库目录（612 个 Skill：51 个精选 + 561 个 bioSkills），可直接从 GitHub 运行；这种写法跟随默认分支：
+`npx @pku-yuangroup/openai4s-skills <command>` 使用 npm 上的最新发布版。若要使用当前仓库目录（614 个 Skill：53 个精选 + 561 个 bioSkills），可直接从 GitHub 运行；这种写法跟随默认分支：
 
 ```bash
-npx github:PKU-YuanGroup/OpenAI4S install --all                  # 51 个精选 Skill
+npx github:PKU-YuanGroup/OpenAI4S install --all                  # 53 个精选 Skill
 npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # 561 个固定版生信配方
 ```
 
 两种来源使用相同的目标目录与覆盖规则。`--target claude` 写入 `~/.claude/skills`，`--target openai4s` 写入 `<data_dir>/user-skills`，`--dir <path>` 则写入你指定的任意位置；在往目标写任何东西之前，解析出的绝对路径都会先打印出来，而 `--dry-run` 到此为止、不再写入。每个已安装文件的 SHA-256 都会记进 Skills 旁边的清单，因此重装会拒绝覆盖你改过的、或不是它自己装的 Skill，卸载也只删它自己写下的文件。[`skills/`](skills/) 下每个精选 Skill 页面和集合根目录页面都带一节**安装**，命令里已经填好它自己的名字，所以你跳到哪一页，就可以在哪一页直接装。
 
-如果你本来就在用本检出源码运行 OpenAI4S，那 612 个你已经全有了——同名时自带 Skill 优先于数据目录里的那个。这条命令是为反方向准备的。
+如果你本来就在用本检出源码运行 OpenAI4S，那 614 个你已经全有了——同名时自带 Skill 优先于数据目录里的那个。这条命令是为反方向准备的。
 
 ---
 
@@ -301,7 +301,7 @@ npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # 561 个固定
 | [**RL runtime**](openai4s/rl/README_zh.md) | 把 OpenAI4S 作为 agentic RL 环境：rollout 生命周期、JSONL Trainer 传输、轨迹导出与训练数据投影 |
 | [**后端扩展指南**](docs/backend-extension-guide.md) | 新 Tool、Host service、repository 与 session 行为应归属的位置 |
 | [**模型后端 bring-up**](docs/model-backend-bringup_zh.md) | 本地/远程 GPU 选择、checkpoint staging、真实推理 canary 准入与 connector 可移植性 |
-| [**Skills**](docs/skills.md) | 51 个精选 Skill + 561 个固定版本 bioSkills + 如何自撰 |
+| [**Skills**](docs/skills.md) | 53 个精选 Skill + 561 个固定版本 bioSkills + 如何自撰 |
 | [**Skill 开发记录**](docs/skill-development_zh.md) | 我们开发的实证分析 Skill、方法选择、实现与验证记录 |
 | [**研究实验**](experiments/README_zh.md) | 独立保存数据与结果，使用面板预处理 Skill 复现范围明确的 DiD 官方示例 |
 | [**远程计算**](docs/compute.md) | BYOC GPU 作业、`host.fold`、自动预置 |
@@ -336,7 +336,7 @@ npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # 561 个固定
 - [x] 环境即事务（`openai4s env plan|apply|rollback`）：generation 全新构建、验证通过后
   才被原子地指向，因此 Artifact 的溯源可以指名一个不可变的环境。
 - [x] 模拟仪器实验室（`v1.0.0`）：OpenMHS 子模块、实验室标签页，以及 799 台设备的
-  市场（315 台硬件设备跑在 fake 后端上，484 个仿真）。其中 175 个仿真还可以在容器里
+  市场（315 台硬件设备跑在 fake 后端上，484 个仿真）。其中 215 个仿真还可以在容器里
   跑它们真实的上游模拟器，并受端点强制的限值、急停与哈希链回执约束。模拟器上的通过
   不是硬件资质认证。
 - [x] DuckDuckGo 之外的免密钥 `web_search`：You.com 免费档与需手动开启的匿名 Parallel
@@ -347,7 +347,7 @@ npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # 561 个固定
 - [ ] **经过公证的 macOS 镜像与 arm64 安装包。** Linux 安装包自 `v0.2.0` 起发布，Windows/WSL2 安装包自 `v0.3.0` 起发布。1.0.2 的 Apple Silicon DMG 是 ad-hoc 签名、未经公证的镜像，Linux 与 Windows 也只发布 `x86_64`。有了 Developer ID 签名并经过公证的 `.dmg`，再加上 arm64 Linux 与 Windows on ARM 安装包，每个受支持的平台才都能免工具链安装。
 - [ ] **NVIDIA 科学计算套件** —— 在现有 NVIDIA NIM 集成之外，把 **BioNeMo**（生物分子基础模型）与 **Parabricks**（GPU 加速的基因组学流水线）作为一等公民接入 Skill 与 BYOC 后端。
 - [ ] 本地 GPU 模型服务,让结构/设计类 Skill 无需远程计算即可运行。
-- [ ] SSH + NVIDIA NIM 之外的更多 BYOC 提供方(Modal / SLURM)。
+- [ ] SSH、NVIDIA NIM 与 Modal 之外的更多 BYOC 提供方(SLURM),以及在真实服务上跑通 Modal 提供方。
 - [ ] 在可用平台上加强 bubblewrap 之外的 Linux 隔离（例如 seccomp），并扩展打包后沙箱冒烟验证。
 
 ---
@@ -360,7 +360,7 @@ OpenAI4S 是一个让 **Code-as-Action** 范式保持开源的社区项目。
 
 ### 开发环境配置
 
-贡献者工具需要 **Python ≥ 3.11** 与 [**uv**](https://docs.astral.sh/uv/)。核心与数值计算科学包仍支持 Python 3.10；matplotlib、RDKit 和 pre-commit 仅在 Python 3.11 及以上版本安装。
+需要 **Python ≥ 3.11** 与 [**uv**](https://docs.astral.sh/uv/)。
 
 ```bash
 git clone https://github.com/PKU-YuanGroup/OpenAI4S && cd OpenAI4S
@@ -370,7 +370,7 @@ uv run pytest                       # 离线测试套件(LLM 被 mock)
 uv run pre-commit run --all-files   # 全量格式化 + lint
 ```
 
-代码风格由 **pre-commit** 强制执行 —— `black`、`isort`(`--profile black`)、`ruff`(版本锁定在 [`.pre-commit-config.yaml`](.pre-commit-config.yaml))。运行时依赖:核心**零依赖**(纯标准库);可选 `science` extra 锁定 `numpy>=1.24 · pandas>=2.0 · matplotlib>=3.7`（matplotlib 需要 Python 3.11 及以上，因为当前 Pillow 安全版本不支持 3.10）。
+代码风格由 **pre-commit** 强制执行 —— `black`、`isort`(`--profile black`)、`ruff`(版本锁定在 [`.pre-commit-config.yaml`](.pre-commit-config.yaml))。运行时依赖:核心**零依赖**(纯标准库);可选 `science` extra 锁定 `numpy>=1.24 · pandas>=2.0 · matplotlib>=3.7`。
 
 ### 欢迎的贡献
 

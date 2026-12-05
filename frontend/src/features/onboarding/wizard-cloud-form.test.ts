@@ -186,6 +186,12 @@ describe("provider presets", () => {
     expect(presetLabel("claude", "fallback")).toBe(ot("onboarding.preset.claude"));
     expect(presetLabel("custom_wire", "Custom")).toBe("Custom");
     expect(keyPage("gemini")).toEqual({ url: "https://aistudio.google.com", label: "aistudio.google.com" });
+    expect(keyPage("stepfun")).toEqual({
+      url: "https://platform.stepfun.ai/interface-key",
+      label: "platform.stepfun.ai/interface-key",
+    });
+    expect(presetLabel("stepfun", "fallback")).toBe(ot("onboarding.preset.stepfun"));
+    expect(presetLabel("stepfun", "fallback")).toContain("StepFun");
     expect(keyPage("chatgpt")).toBeNull();
     expect(keyPage("openai_responses")).toBeNull();
   });

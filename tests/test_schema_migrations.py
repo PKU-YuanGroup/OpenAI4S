@@ -186,6 +186,24 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # P0-2: the same receipt for a manual Notebook Cell. Additive: one
         # empty table and its index, keyed the same way.
         "repl_admissions",
+        # H-40: memories gain a review status (existing rows confirmed) and
+        # the sessions that proposed an automatic capture.
+        "memory_review_state",
+        # H-88/H-89: per-person seen marks and the nullable `frames.ended_at`.
+        # Additive; ended_at is not backfilled (old sessions are not unread).
+        "session_seen_marks",
+        # H-57 (49): per-call purpose of metered model calls. Additive: two
+        # empty tables.
+        "usage_purpose",
+        # H-64 (50): how many of a Cell's requests the egress proxy refused.
+        # One nullable column; historical rows stay NULL.
+        "execution_log_egress_blocked",
+        # R1-MEM-12 (51): the memory a proposed correction would replace.
+        # One nullable column; existing rows stay NULL.
+        "memory_replaces",
+        # Item 9 (52): saved network rules rewritten as a rule is stored
+        # today; a rule that cannot be is kept and reported.
+        "network_rules_stored_form",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0
@@ -215,8 +233,11 @@ def test_v45_database_gets_repl_admissions_and_keeps_its_rows(tmp_path):
     upgraded = get_store(db)
     try:
         state = upgraded.schema_state()
-        assert state["version"] == SCHEMA_VERSION == 46
-        assert state["applied"][-1]["name"] == "repl_admissions"
+        # Later migrations (H-40's 47, H-88's 48, H-57's 49, H-64's 50) run
+        # on top; 46 still ran first.
+        assert state["version"] == SCHEMA_VERSION
+        names = [row["name"] for row in state["applied"]]
+        assert names.index("repl_admissions") < names.index("memory_review_state")
         objects = {
             (row[0], row[1])
             for row in upgraded._conn.execute(
@@ -1358,6 +1379,9 @@ def test_an_upgrade_repairs_bad_rows_before_stamping_the_version(tmp_path):
 
 
 def test_successful_migration_cleans_up_its_backup(tmp_path):
+    """An unversioned database crosses version 33, whose judge redaction a
+    copy from before it would undo, so this upgrade keeps no copy. Any other
+    successful upgrade keeps one: tests/test_pre_upgrade_copy_kept.py."""
     db = _make_legacy_db(tmp_path)
     store = Store(db)
     try:

@@ -11,7 +11,10 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
+from openai4s import egress
 from openai4s.host.data import kernel_artifact_input_dir
+from openai4s.server.artifacts import SNAPSHOT_SIDECAR_SUFFIXES
+from openai4s.server.errors import NotASessionRoot
 from openai4s.storage.snapshots import WorkspaceCAS
 from openai4s.tools.dynamic_scopes import DynamicScopeStore
 
@@ -75,13 +78,15 @@ class SessionDeletionService:
         if frame is not None:
             canonical = str(frame.get("root_frame_id") or frame.get("frame_id"))
             if canonical != root_frame_id:
-                raise ValueError("session deletion requires a root frame id")
+                # R3-RUN-4: `DELETE /frames/{child}` answered 500.
+                raise NotASessionRoot("session deletion requires a root frame id")
             self._drop_runtime(root_frame_id, reason)
         self._release_compute_safe(root_frame_id)
         self._revoke_shares_safe(root_frame_id)
         result = self.store.delete_frame(root_frame_id)
         cleanup = self._cleanup(result)
         self._drop_resume_window(root_frame_id)
+        egress.forget_session(root_frame_id)
         return {"ok": True, **cleanup}
 
     def delete_project(
@@ -117,6 +122,7 @@ class SessionDeletionService:
         dynamic = self.dynamic_scopes.delete_project_scope(project_id)
         for root_frame_id in deleted_roots:
             self._drop_resume_window(root_frame_id)
+            egress.forget_session(root_frame_id)
         return {
             "ok": True,
             **cleanup,
@@ -179,6 +185,19 @@ class SessionDeletionService:
                 freed_files += 1
             else:
                 skipped_files += 1
+            # G-101: a figure version's PDF twin lives and dies with its
+            # snapshot; so does, H-90, a PDF figure's page preview, and,
+            # R1-ART-19, the note saying why a dense figure has no twin.
+            # R1-ART-23: one list, shared with deleting a single Artifact.
+            for suffix in SNAPSHOT_SIDECAR_SUFFIXES:
+                twin = f"{raw_path}{suffix}" if isinstance(raw_path, str) else ""
+                if twin and os.path.lexists(twin):
+                    self._unlink_owned_file(
+                        twin,
+                        trusted_roots,
+                        retained_paths=retained_paths,
+                        retained_files=retained_files,
+                    )
 
         freed_workspaces = 0
         for root_frame_id in roots:

@@ -1,0 +1,5 @@
+/* G-106: the files a finished answer does not lead with, folded. */
+.md details.answer-other-files{margin:6px 0 10px}
+.md details.answer-other-files > summary{cursor:pointer;color:var(--text-300);font-size:13px}
+.md details.answer-other-files > summary:focus-visible{outline:2px solid var(--accent-fill);outline-offset:2px;border-radius:4px}
+.md details.answer-other-files > ul,.md details.answer-other-files > ol{margin-top:6px}

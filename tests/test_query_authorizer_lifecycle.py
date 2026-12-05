@@ -5,9 +5,9 @@ once so the privileged scoped-view creation is not subject to the caller's
 rules, and once in its `finally` so the daemon gets its connection back.
 
 Both clears were `conn.set_authorizer(None)`, which removes the authorizer from
-Python 3.11 onwards and **does not** on 3.10 -- this project's declared floor
-(`requires-python = ">=3.10"`). There the C trampoline stays installed with no
-Python callable behind it and SQLite reads the failed callback as
+Python 3.11 onwards and **does not** on 3.10 -- the declared floor through
+1.0.2 (`requires-python = ">=3.10"`). There the C trampoline stays installed
+with no Python callable behind it and SQLite reads the failed callback as
 `SQLITE_DENY`, so "no restrictions" silently meant "deny everything".
 
 The consequence was not confined to `host.query`. The Store holds ONE
@@ -18,11 +18,8 @@ and were read as a py3.10 quirk for as long as they were red.
 
 READ THIS BEFORE FALSIFYING. Restoring `set_authorizer(None)` leaves every test
 in this file GREEN on 3.11+, because there it is correct. The mutation is only
-visible on 3.10:
-
-    uv run --python 3.10 --extra science pytest -q tests/test_query_authorizer_lifecycle.py
-
-which is why the CI matrix carries 3.10 at all.
+visible on 3.10, which CI ran while it was the floor. The release after 1.0.2
+requires 3.11, so no interpreter this project supports shows it.
 """
 
 from __future__ import annotations

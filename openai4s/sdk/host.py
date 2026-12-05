@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from openai4s.sdk import delegation as _delegation
 from openai4s.sdk.bash import BashExecutor
 from openai4s.sdk.compute import (
     SessionConcurrencyFull,
@@ -288,6 +289,22 @@ class _Query:
     def schema(self) -> dict:
         """{table: [col,...]} for readable tables."""
         return self._call("query_schema", [])
+
+
+class _SkillGuidance(dict):
+    """What ``host.load_skill`` returns: the result dict, sliceable as its text.
+
+    R2-10: a model writes ``print(host.load_skill(name)[:3000])`` -- the first
+    3,000 characters of the guidance -- and a plain dict answers that with
+    ``KeyError: slice(None, 3000, None)``. A slice is that slice of
+    ``content``; every key, and everything else a dict does, is unchanged.
+    """
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, slice):
+            content = self.get("content")
+            return (content if isinstance(content, str) else "")[key]
+        return super().__getitem__(key)
 
 
 class _LineageEntry(dict):
@@ -853,8 +870,12 @@ class _Host:
         producing_cell_id: str | None = None,
         priority: int = 0,
         source: Any = None,
+        description: str | None = None,
     ) -> dict:
         """Register a workspace file as a versioned artifact. Returns {version_id,...}.
+
+        `description` is one line on what the file holds (G-105), shown beside
+        it in the answer and in Files.
 
         `input_version_ids` records data lineage edges from those inputs to
         this output.
@@ -878,15 +899,42 @@ class _Host:
                     "producing_cell_id": producing_cell_id,
                     "priority": priority,
                     "source": source,
+                    **({"description": description} if description else {}),
                 }
             ],
         )
 
     def view_image(
-        self, version_id: str | None = None, *, path: str | None = None
+        self,
+        version_id: str | None = None,
+        *,
+        path: str | None = None,
+        crop: Any = None,
     ) -> dict:
-        """Render an image artifact in the host UI."""
-        return self._call("view_image", [{"version_id": version_id, "path": path}])
+        """Show an image (an artifact version or a workspace file).
+
+        It renders a card in the host UI. When the session's model accepts
+        images, the image is also attached to this cell's result, so the model
+        sees it when the cell finishes; ``crop=[x0, y0, x1, y1]`` narrows that
+        to one region (fractions of the width and height when all four are at
+        most 1, else pixels of the saved file -- what ``panel_crops`` returns).
+        The result's ``model_sees`` says whether the pixels go to the model,
+        and ``note`` why not (a text-only model, a per-cell cap).
+
+        A positional file name is taken as ``path``.
+        """
+        if (
+            path is None
+            and isinstance(version_id, str)
+            and ("/" in version_id or "." in version_id)
+        ):
+            # Version ids are bare hex/UUID strings; a dot or slash is a file.
+            path, version_id = version_id, None
+        if isinstance(crop, tuple):
+            crop = list(crop)
+        return self._call(
+            "view_image", [{"version_id": version_id, "path": path, "crop": crop}]
+        )
 
     def artifact_marker(self, version_id: str) -> str:
         """Build a `{{artifact:VID}}` marker literal for a version id.
@@ -958,6 +1006,14 @@ class _Host:
         """Non-blocking read of a backgrounded cell's accumulated stdout."""
         return self._call("exec_peek", [exec_id])
 
+    def exec_wait(self, exec_id: str, timeout: float = 600) -> dict:
+        """Block until a backgrounded cell ends or ``timeout`` seconds pass.
+
+        Returns its state and output tail; ``ended_by`` says why the wait
+        ended. Prefer the native ``exec_wait`` tool: this call holds the cell.
+        """
+        return self._call("exec_wait", [{"exec_id": exec_id, "timeout_s": timeout}])
+
     def exec_interrupt(self, exec_id: str) -> dict:
         """Stop a backgrounded cell (one-shot SIGINT; kernel stays alive)."""
         return self._call("exec_interrupt", [exec_id])
@@ -968,10 +1024,14 @@ class _Host:
     # --- delegation (fan-out) --------------------------------------------
     def delegate(
         self,
-        request: Any,
+        request: Any = None,
         *,
         task: str | None = None,
         name: str | None = None,
+        title: str | None = None,
+        context: str | None = None,
+        output_format: str | None = None,
+        constraints: list[str] | str | None = None,
         context_summary: str | None = None,
         output_schema: dict | None = None,
         steps: int | None = None,
@@ -982,39 +1042,67 @@ class _Host:
         unrestricted: bool | None = None,
         require_artifacts: list[str] | None = None,
         retries: int | None = None,
+        inputs: list[str] | None = None,
         wait: bool = True,
     ) -> Any:
         """Spawn sub-agent(s). str/dict -> single; list -> list of results.
 
+        Brief a child in four parts (G-69): `context` (what is known and
+        done, exact file paths), `task` (the one thing to do, exact
+        commands), `output_format` (fields/files to return and the checks
+        that prove them) and `constraints` (what not to do). They reach the
+        child under fixed headings; a free-text `request` still works, and a
+        fan-out item (dict) may carry its own fields. `title` names the
+        child for the user.
+
         wait=True (default) blocks for the result(s); wait=False returns child
-        handle(s) immediately for later host.collect. output_schema, when
-        given, forces each child to submit_output matching that schema.
+        handle(s) immediately for later host.collect. output_schema
+        ({"type": "object", "required": [...]}, with optional "properties"
+        giving each field a type and a description) names the fields each
+        child's result must carry: the child's brief lists them, a result
+        missing one is sent back to the child once, and result["output"]
+        then holds them; a child that still omits one is failed.
         require_artifacts names artifact files (exact names or trailing-star
         globs) the child must have produced — missing ones downgrade its
         task_status to at most partial. retries (0-2, clamped; wait=True only)
         re-runs a partial/blocked/failed child with its previous limitations
-        appended to the request.
+        appended to the request. inputs (H-77) names working-directory files
+        every child must use as given (a script, data): their sha256 is
+        recorded before any child starts and checked when each ends; each
+        result carries `inputs` (unchanged or not), the child's declared
+        `deviations`, and `inputs_check.same_bytes` across the call.
+
+        The answer is the result dict (a list of them for a fan-out), and
+        printing it shows one compact row per child (G-71); read fields by
+        key, and `.raw` is the full structure.
         """
-        return self._call(
-            "delegate",
-            [
-                {
-                    "request": request,
-                    "task": task,
-                    "name": name,
-                    "context_summary": context_summary,
-                    "output_schema": output_schema,
-                    "steps": steps,
-                    "max_steps": max_steps,
-                    "max_turns": max_turns,
-                    "permissions": permissions,
-                    "capabilities": capabilities,
-                    "unrestricted": unrestricted,
-                    "require_artifacts": require_artifacts,
-                    "retries": retries,
-                    "wait": wait,
-                }
-            ],
+        return _delegation.wrap(
+            self._call(
+                "delegate",
+                [
+                    {
+                        "request": request,
+                        "task": task,
+                        "name": name,
+                        "title": title,
+                        "context": context,
+                        "output_format": output_format,
+                        "constraints": constraints,
+                        "context_summary": context_summary,
+                        "output_schema": output_schema,
+                        "steps": steps,
+                        "max_steps": max_steps,
+                        "max_turns": max_turns,
+                        "permissions": permissions,
+                        "capabilities": capabilities,
+                        "unrestricted": unrestricted,
+                        "require_artifacts": require_artifacts,
+                        "retries": retries,
+                        "inputs": inputs,
+                        "wait": wait,
+                    }
+                ],
+            )
         )
 
     def children(self) -> list[dict]:
@@ -1033,7 +1121,9 @@ class _Host:
         """
         if isinstance(child_ids, str):
             child_ids = [child_ids]
-        return self._call("collect", [{"child_ids": child_ids, "timeout": timeout}])
+        return _delegation.wrap(
+            self._call("collect", [{"child_ids": child_ids, "timeout": timeout}])
+        )
 
     def stop_child(self, child_id: str) -> dict:
         """Signal a running child to stop."""
@@ -1118,9 +1208,12 @@ class _Host:
         """Load a skill's full SKILL.md guidance by name (fuzzy). Surfaces a
         'Loading <skill> skill guidance' step. Returns {name, description,
         content, ...}; a skill with kernel.py helpers also carries `import`,
-        the line that imports them -- they are not imported for you. Read
-        it, then follow it while doing the analysis."""
-        return self._call("load_skill", [name])
+        the line that imports them -- they are not imported for you -- and
+        `helpers`, their signatures. Read `content`, then follow it while
+        doing the analysis. A slice of the result (``loaded[:3000]``) is that
+        slice of `content`."""
+        loaded = self._call("load_skill", [name])
+        return _SkillGuidance(loaded) if isinstance(loaded, dict) else loaded
 
     # --- opencode-parity harness tools -----------------------------------
     # A Code-as-Action cell can call these directly; they mirror opencode's
@@ -1251,8 +1344,12 @@ class _Host:
         method: str = "GET",
         user_agent: str | None = None,
         offset: int = 0,
+        fields: list[str] | None = None,
     ) -> dict:
         """Fetch a URL and return its content as markdown/text/html/json.
+
+        ``fields`` (H-69) picks values out of a JSON answer by path, e.g.
+        ``["message.items[].DOI"]``; they come back under ``result["fields"]``.
 
         ``method="HEAD"`` asks only whether the resource exists and returns
         ``{"exists": True, ...}`` with no content. ``user_agent`` overrides the
@@ -1264,6 +1361,10 @@ class _Host:
         A result cut at ``max_chars`` has ``truncated: True``, ``total_chars``,
         ``next_offset`` and a ``note``; pass ``offset=result["next_offset"]``
         to read on.
+
+        A JSON response comes back parsed, whole, under ``result["json"]``
+        (up to 2 MB of body); otherwise ``result["json_error"]`` says why not.
+        ``content`` is then the body as sent, never re-indented.
         """
         return self._call(
             "web_fetch",
@@ -1277,9 +1378,168 @@ class _Host:
                     "user_agent": user_agent,
                     # Omitted at 0, so a default call's wire spec is unchanged.
                     "offset": offset or None,
+                    "fields": list(fields) if fields else None,
                 }
             ],
         )
+
+    def verify_dois(self, dois: list[str | dict], *, timeout: float = 30) -> dict:
+        """Check many DOIs in one call against their registration records.
+
+        Crossref first (up to twenty DOIs per request), then DataCite (one
+        request per DOI; title, creators and year, no retraction status) and
+        doi.org (one HEAD, redirects not followed) for the DOIs Crossref does
+        not hold. Returns
+        ``{"results": [...], "count", "registered", "not_registered",
+        "unverified", "retracted", ...}`` with one row per DOI, in order:
+        ``registered`` (True / False / None = could not be checked),
+        ``title``, ``year``, ``journal``, ``type``, ``first_author``,
+        ``retraction`` (``none`` / ``retracted`` / ``withdrawn`` /
+        ``reinstated`` / ``expression_of_concern`` / ``corrected`` /
+        ``unknown``), the dated
+        ``updates`` behind it, and ``verified_by``. A DOI that cannot be
+        checked has an ``error``; it never fails the batch. At most 100.
+
+        A registered DOI may still be another paper's. Pass a reference as
+        ``{"doi", "title", "first_author", "year"}`` (any of the last three)
+        to compare it with the record: its row gets ``citation``
+        (``matches`` / ``mismatch`` / ``not compared``) and
+        ``citation_mismatch`` ([{field, cited, record}], the record's values
+        to correct with); the result counts ``mismatched``. Its ``note`` says
+        in a sentence how many are registered, for how many of those the
+        retraction status was read, and what it was.
+        """
+        targets = [dois] if isinstance(dois, (str, dict)) else list(dois)
+        return self._call("verify_dois", [{"dois": targets, "timeout": timeout}])
+
+    def resolve_doi(self, doi: str, *, timeout: float = 15) -> dict:
+        """Where one DOI points: one HEAD to doi.org, redirect not followed (H-65).
+
+        Returns ``{"doi", "registered", "status", "target_url", "target_host",
+        "target_access", "note"}``. ``registered`` is True for doi.org's
+        redirect (or 2xx), False for its 404, None when it could not be asked.
+        ``target_access`` (``allowed`` / ``needs approval`` / ``blocked``) is
+        this session's network access to the publisher's host: a blocked
+        publisher is not an invalid DOI. Following the redirect yourself
+        (``requests.head(..., allow_redirects=True)``) fails at the egress
+        boundary for exactly that reason. For many DOIs use ``verify_dois``.
+        """
+        import re
+        import urllib.parse
+
+        text = str(doi or "").strip()
+        text = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", text, flags=re.I)
+        out: dict = {"doi": text, "registered": None, "status": None}
+        if not re.match(r"^10\.\d{4,9}/\S+$", text):
+            out["error"] = f"not a DOI: {doi!r} (a DOI looks like 10.1234/abc)"
+            return out
+        url = "https://doi.org/" + urllib.parse.quote(text, safe="/:;._-()")
+        try:
+            answer = self.web_fetch(url, method="HEAD", timeout=timeout)
+        except RuntimeError as error:
+            if "host channel closed" in str(error):
+                raise
+            out["error"] = f"doi.org could not be asked: {error}"
+            return out
+        status = answer.get("status") if isinstance(answer, dict) else None
+        out["status"] = status
+        if isinstance(status, int):
+            if 200 <= status < 400:
+                out["registered"] = True
+            elif status == 404:
+                out["registered"] = False
+                out["note"] = "doi.org has no such DOI: a typo or an invented DOI."
+        if isinstance(answer, dict) and answer.get("location"):
+            out["target_url"] = answer["location"]
+            out["target_host"] = answer.get("location_host")
+            out["target_access"] = answer.get("location_access")
+            if answer.get("note"):
+                out["note"] = answer["note"]
+        return out
+
+    def fetch_fulltext(
+        self,
+        dois: list[str],
+        *,
+        find: list[str] | None = None,
+        summary: bool = False,
+        max_chars: int = 200_000,
+        timeout: float = 30,
+    ) -> dict:
+        """The open-access text of up to 20 papers, one row each (H-72).
+
+        The same call as the native ``web_fetch_many`` tool with ``dois``: per
+        DOI the Europe PMC / PMC full text, else the bioRxiv / medRxiv JATS,
+        else the abstract. Each row of ``result["results"]`` has ``doi``,
+        ``text_level`` (``full_text`` / ``abstract`` / ``none``), ``source``,
+        ``title``, ``year``, ``journal``, ``sections``, ``chars``, ``excerpt``,
+        ``matches`` for the ``find`` terms (count and short quotes), and with
+        ``summary=False`` the headed plain ``text`` (up to ``max_chars``; a
+        cut text has ``truncated``, ``total_chars`` and ``returned_chars`` and
+        ends with a sentence saying so, and ``find`` reads the whole text).
+        A DOI with no open-access copy is a row that says what was tried.
+        """
+        targets = [dois] if isinstance(dois, str) else list(dois)
+        return self._call(
+            "web_fetch_many",
+            [
+                {
+                    "dois": targets,
+                    "find": list(find) if find else None,
+                    "summary": bool(summary),
+                    "max_chars": max_chars,
+                    "timeout": timeout,
+                }
+            ],
+        )
+
+    #: The most URLs one ``web_fetch_many`` call takes.
+    WEB_FETCH_MANY_MAX = 50
+
+    def web_fetch_many(
+        self,
+        urls: list[str],
+        *,
+        format: str = "markdown",
+        timeout: float = 30,
+        max_chars: int = 20000,
+        user_agent: str | None = None,
+    ) -> list[dict]:
+        """Fetch several URLs in one cell, in order (G-134).
+
+        Each URL is one ordinary ``host.web_fetch`` call, so each gets the
+        same permission, egress and SSRF checks and its own activity card.
+        A URL that fails does not stop the rest: its entry is
+        ``{"requested_url": url, "error": "..."}``. Every entry carries
+        ``requested_url``. At most ``WEB_FETCH_MANY_MAX`` URLs per call.
+        """
+        targets = [urls] if isinstance(urls, str) else list(urls)
+        if len(targets) > self.WEB_FETCH_MANY_MAX:
+            raise ValueError(
+                f"web_fetch_many takes at most {self.WEB_FETCH_MANY_MAX} URLs per "
+                f"call; got {len(targets)}. Call it again for the rest."
+            )
+        results: list[dict] = []
+        for url in targets:
+            try:
+                result = self.web_fetch(
+                    url,
+                    format=format,
+                    timeout=timeout,
+                    max_chars=max_chars,
+                    user_agent=user_agent,
+                )
+            except RuntimeError as error:
+                # A lost host channel ends the cell; anything else is this
+                # URL's answer. An interrupt is not an Exception and stops it.
+                if "host channel closed" in str(error):
+                    raise
+                results.append({"requested_url": url, "error": str(error)})
+                continue
+            entry = dict(result) if isinstance(result, dict) else {"result": result}
+            entry["requested_url"] = url
+            results.append(entry)
+        return results
 
     def web_download(
         self,
@@ -1496,14 +1756,24 @@ class _Host:
         """Read the current session task list."""
         return self._call("todo_read", [])
 
-    def plan_update(self, step_id: str, status: str, note: str | None = None) -> dict:
+    def plan_update(
+        self,
+        step_id: str,
+        status: str,
+        note: str | None = None,
+        *,
+        result: str | None = None,
+    ) -> dict:
         """Tick a step of the APPROVED plan on the review card, live. Call this
         during auto-execution: `host.plan_update("s1", "in_progress")` when you
-        start a step and `host.plan_update("s1", "completed")` once its
-        deliverables exist. status ∈ pending|in_progress|completed|failed|skipped.
+        start a step and `host.plan_update("s1", "completed", result="...")`
+        once its deliverables exist, with a one-line result (the key numbers
+        or finding) shown under the step.
+        status ∈ pending|in_progress|completed|failed|skipped.
         """
         return self._call(
-            "plan_update", [{"step_id": step_id, "status": status, "note": note}]
+            "plan_update",
+            [{"step_id": step_id, "status": status, "note": note, "result": result}],
         )
 
     def plan_read(self) -> dict:

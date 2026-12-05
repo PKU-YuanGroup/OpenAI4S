@@ -16,6 +16,10 @@ import { running } from "../../stores/stream";
 import { api, apiErrorText } from "../sessions/api";
 import { hint } from "../sessions/chrome";
 import { el } from "../messages/dom";
+import { appendBackgroundNote } from "../messages/backgroundNote";
+import { eventFrameId, mine } from "../ws/guards";
+import { hasWsHandler, registerWsHandler } from "../ws/registry";
+import type { WsMessage } from "../ws/types";
 import { formatElapsed } from "./progress";
 
 export type BackgroundCell = {
@@ -161,10 +165,24 @@ function tick(): void {
   else renderBackgroundStrip();
 }
 
+/**
+ * H-86: a background job of the open session ended. The conversation gets its
+ * note (completed / failed / stopped, how long, the last line printed) and the
+ * strip drops the row.
+ */
+export function handleBackgroundExecFinished(m: WsMessage): void {
+  if (!mine(eventFrameId(m))) return;
+  appendBackgroundNote((m as { background_exec?: unknown }).background_exec);
+  void refreshBackgroundCells();
+}
+
 /** Bound once from `bindComposer`. Reads on a session switch and run start/end; polls while anything runs. */
 export function bindBackgroundCells(): void {
   if (bound || typeof document === "undefined") return;
   bound = true;
+  if (!hasWsHandler("background_exec_finished")) {
+    registerWsHandler("background_exec_finished", handleBackgroundExecFinished);
+  }
   effect(() => {
     void currentId.value;
     void running.value;

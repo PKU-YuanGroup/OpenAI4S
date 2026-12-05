@@ -109,6 +109,12 @@ const PROTOCOL_LABEL_KEYS: Record<string, string> = {
   openai_responses: "cust.models.protocol.openaiResponses",
 };
 
+/** Protocols whose label lives in this module's own copy table. */
+const PROTOCOL_COPY_KEYS: Record<string, string> = {
+  ollama: "model.ollama",
+  stepfun: "model.stepfun",
+};
+
 export type ProtocolOption = { value: string; label: string };
 
 export function modelProtocolOptions(served: unknown): ProtocolOption[] {
@@ -120,8 +126,8 @@ export function modelProtocolOptions(served: unknown): ProtocolOption[] {
   const list = ids.length ? ids : ["chatgpt", "claude", "ark"];
   return list.map((id) => ({
     value: id,
-    label: id === "ollama"
-      ? modelT("model.ollama")
+    label: PROTOCOL_COPY_KEYS[id]
+      ? modelT(PROTOCOL_COPY_KEYS[id])
       : tOptional(PROTOCOL_LABEL_KEYS[id] || "") || id,
   }));
 }
@@ -253,6 +259,11 @@ export type ComposerModel = {
   model: string;
   /** The profile revision choosing this entry pins now; 0 for the live entry. */
   revision: number;
+  /** G-45: `environment` (the server's configured model) or `profile` (a saved one). */
+  source?: string;
+  /** G-45: capability tags for the composer's model menu. */
+  vision?: boolean;
+  reasoning?: boolean;
 };
 
 /**
@@ -284,6 +295,9 @@ function readComposerModels(payload: Record<string, unknown>): ComposerModel[] {
         description: entryText(row.description),
         model: entryText(row.model),
         revision: Number.isInteger(revision) && revision > 0 ? revision : 0,
+        source: entryText(row.source),
+        vision: row.vision === true,
+        reasoning: row.reasoning === true,
       });
     });
   });
@@ -504,6 +518,7 @@ export function composerSelection(): ComposerSelection {
 const MODEL_COPY: CopyTable = {
   en: {
     "model.ollama": "Ollama (cloud or local)",
+    "model.stepfun": "StepFun (Step Plan)",
     "model.session.unavailable": "Model no longer available",
     "model.session.earlier": "{0} (earlier configuration)",
     "model.effective.label": "In use",
@@ -525,6 +540,7 @@ const MODEL_COPY: CopyTable = {
   },
   zh: {
     "model.ollama": "Ollama（云端或本地）",
+    "model.stepfun": "阶跃星辰 StepFun（Step Plan）",
     "model.session.unavailable": "原模型已不可用",
     "model.session.earlier": "{0}（旧配置）",
     "model.effective.label": "实际使用",

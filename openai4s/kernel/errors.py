@@ -38,6 +38,9 @@ class KernelWorkerExited(RuntimeError):
         super().__init__(message)
         self.exit_code = exit_code
         self.partial_stdout = partial_stdout
+        # H-1: set by the Cell service once the failed Cell is recorded, so an
+        # agent turn can hand that Cell back to the model instead of failing.
+        self.cell_execution: object | None = None
 
 
 class KernelInterruptUnavailable(RuntimeError):

@@ -48,7 +48,9 @@ def test_the_model_is_offered_only_the_databases_this_daemon_searches(monkeypatc
     A model that picked pubmed got "unknown scientific database 'pubmed'".
     """
 
-    monkeypatch.delenv("OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS", raising=False)
+    # G-116: the three sources are served by default; turned off here so the
+    # narrowing is still exercised.
+    monkeypatch.setenv("OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS", "0")
     served = ScienceListDatabasesTool().execute(None, {"domain": "all"})
     offered = _offered_databases()
     assert set(offered) == {item["id"] for item in served["databases"]}

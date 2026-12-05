@@ -24,6 +24,7 @@ class ProgressStore(Protocol):
         step_id: str,
         status: str,
         note: str | None = None,
+        result: str | None = None,
     ) -> dict | None: ...
 
     def list_steps(
@@ -91,6 +92,8 @@ class ProgressService:
         if status not in PLAN_STEP_STATUSES:
             status = "in_progress"
         note = spec.get("note")
+        # G-63: one line on what the step found, shown under it.
+        result = _one_line(spec.get("result"))
         plan_id = spec.get("plan_id")
         if plan_id:
             plan = self.store.get_plan(plan_id)
@@ -112,18 +115,24 @@ class ProgressService:
                 )
             }
 
-        self.store.set_plan_step_status(plan["plan_id"], step_id, status, note)
+        if result is None:
+            self.store.set_plan_step_status(plan["plan_id"], step_id, status, note)
+        else:
+            self.store.set_plan_step_status(
+                plan["plan_id"], step_id, status, note, result=result
+            )
         sink = self.get_plan_sink()
         if sink is not None:
+            event = {
+                "plan_id": plan["plan_id"],
+                "step_id": step_id,
+                "status": status,
+                "note": note,
+            }
+            if result is not None:
+                event["result"] = result
             try:
-                sink(
-                    {
-                        "plan_id": plan["plan_id"],
-                        "step_id": step_id,
-                        "status": status,
-                        "note": note,
-                    }
-                )
+                sink(event)
             except Exception:  # noqa: BLE001 - progress telemetry is best effort
                 pass
         return {
@@ -144,9 +153,10 @@ class ProgressService:
         frame_id = self.get_frame_id()
         if not frame_id:
             return {"enabled": False, "reviews": []}
-        local_auto = self.store.get_setting(f"review:auto:{frame_id}")
-        if local_auto is None:
-            local_auto = self.store.get_setting("auto_review_enabled", "0")
+        # G-102: on unless the session or the instance setting says off.
+        from openai4s.server.reviews import auto_review_setting
+
+        local_auto = "1" if auto_review_setting(self.store, frame_id) else "0"
         reviewer_model = self.store.get_setting(f"review:model:{frame_id}")
         if reviewer_model in (None, ""):
             reviewer_model = self.store.get_setting("reviewer_model")
@@ -183,4 +193,20 @@ class ProgressService:
         }
 
 
-__all__ = ["PLAN_STEP_STATUSES", "ProgressService"]
+#: The longest step result kept (G-63): one line under the step.
+STEP_RESULT_LIMIT = 300
+
+
+def _one_line(value: object) -> str | None:
+    """A step result as one bounded line, or None when none was given."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    if not text:
+        return None
+    if len(text) > STEP_RESULT_LIMIT:
+        text = text[: STEP_RESULT_LIMIT - 1] + "…"
+    return text
+
+
+__all__ = ["PLAN_STEP_STATUSES", "STEP_RESULT_LIMIT", "ProgressService"]

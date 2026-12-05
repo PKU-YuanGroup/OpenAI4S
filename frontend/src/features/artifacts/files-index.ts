@@ -1,7 +1,7 @@
 import { artifacts as artifactsSignal, artifactsFrameId, artifactsFrameGeneration, filesScope, projectArtifacts } from "../../stores/artifacts";
 import { _openGen, currentId, project } from "../../stores/session";
 import { clampIndexLimit, fetchArtifactIndexPage, isApiStatus } from "./api";
-import { filesT } from "./copy";
+import { countKey, countText, filesT } from "./copy";
 import {
   artifactsReadError,
   filesContentType,
@@ -10,6 +10,7 @@ import {
   filesIndexError,
   filesIndexItems,
   filesIndexLoading,
+  filesIndexTotal,
   filesLoadedLimit,
   filesIndexMode,
   filesIndexReq,
@@ -68,8 +69,16 @@ const KIND_RULES: ReadonlyArray<
   ["image", ["png", "jpg", "jpeg", "gif", "webp", "svg", "tif", "tiff", "bmp"], ["image/"]],
   [
     "report",
-    ["md", "markdown", "rst", "pdf", "html", "htm", "docx", "doc", "tex", "ipynb", "txt"],
-    ["text/markdown", "application/pdf", "text/html", "application/x-ipynb+json"],
+    // H-28: a requested PowerPoint was listed as "other".
+    ["md", "markdown", "rst", "pdf", "html", "htm", "docx", "doc", "tex", "ipynb", "txt", "pptx", "ppt", "odp", "odt", "rtf"],
+    [
+      "text/markdown",
+      "application/pdf",
+      "text/html",
+      "application/x-ipynb+json",
+      "application/vnd.openxmlformats-officedocument.presentationml",
+      "application/vnd.ms-powerpoint",
+    ],
   ],
   [
     "code",
@@ -87,8 +96,19 @@ const KIND_RULES: ReadonlyArray<
   ],
 ];
 
-/** The human category of one file (ART-12). */
-export function artifactKind(a: Pick<ArtifactRow, "filename" | "content_type">): Exclude<FilesKind, ""> {
+const KIND_NAMES: ReadonlySet<string> = new Set([...KIND_RULES.map(([kind]) => kind), "other"]);
+
+/**
+ * The human category of one file (ART-12). H-28: the session listing's
+ * `kind`, where the server decided it from the content (a one-page plot PDF
+ * is a figure), wins over the name; an empty file is "other" whatever its
+ * extension.
+ */
+export function artifactKind(
+  a: Pick<ArtifactRow, "filename" | "content_type"> & { kind?: unknown; size_bytes?: number | null },
+): Exclude<FilesKind, ""> {
+  if (typeof a.kind === "string" && KIND_NAMES.has(a.kind)) return a.kind as Exclude<FilesKind, "">;
+  if (a.size_bytes === 0) return "other";
   const name = String(a.filename || "").toLowerCase();
   const type = String(a.content_type || "").toLowerCase();
   for (const [kind, extensions, prefixes] of KIND_RULES) {
@@ -150,11 +170,24 @@ function createdMs(a: ArtifactRow): number {
 }
 
 /**
+ * R1-UIB-11: when the file last changed, for "Newest first" / "Oldest first":
+ * the current version's time from the session listing, else `created_at`
+ * (when the file was first made, all a project-index row says).
+ */
+function changedMs(a: ArtifactRow): number {
+  const value = Date.parse(String(a.version_created_at || ""));
+  return Number.isFinite(value) ? value : createdMs(a);
+}
+
+/**
  * ART-12: starred first, then the chosen order. The list used to fall back to
  * the artifact id -- random hex -- so it was neither by name nor by time.
  */
 export function sortArtifactsForFiles(rows: ArtifactRow[], sort: FilesSort = "newest"): ArtifactRow[] {
   return rows.slice().sort((x, y) => {
+    // H-23: a file the agent deleted sinks below every file that exists.
+    const gone = Number(isDeletedFile(x)) - Number(isDeletedFile(y));
+    if (gone) return gone;
     const dp = (y.priority || 0) - (x.priority || 0);
     if (dp) return dp;
     if (sort === "name") {
@@ -163,7 +196,7 @@ export function sortArtifactsForFiles(rows: ArtifactRow[], sort: FilesSort = "ne
       const byName = nameCollator ? nameCollator.compare(a, b) : a < b ? -1 : a > b ? 1 : 0;
       if (byName) return byName;
     } else {
-      const dt = createdMs(y) - createdMs(x);
+      const dt = changedMs(y) - changedMs(x);
       if (dt) return sort === "oldest" ? -dt : dt;
     }
     return String(y.id).localeCompare(String(x.id));
@@ -179,11 +212,60 @@ export function isProcessFile(a: ArtifactRow): boolean {
   return a.role === "process" && !a.is_user_upload;
 }
 
+/**
+ * H-23: the session listing says `exists: false` for a file the agent
+ * deleted from the working directory. Only an explicit false counts.
+ */
+export function isDeletedFile(a: ArtifactRow): boolean {
+  return a.exists === false;
+}
+
+/**
+ * H-26 / H-27: the session's generated files as its file area shows them.
+ * `shown` is every result, none folded: starred first, then the files an
+ * answer cited or the user asked for (`cited`), then figures and reports,
+ * each newest first. `working` is the process files, the only ones folded
+ * (behind "Working files · N"). The heading's count is the sum of the two.
+ */
+export function sessionStripFiles(): { shown: ArtifactRow[]; working: ArtifactRow[] } {
+  const src = ((artifactsSignal.value as ArtifactRow[]) || []).filter(
+    (a) => !!a && (a.priority || 0) >= 0 && a.role !== "internal" && !isDeletedFile(a) && !a.is_user_upload,
+  );
+  const rank = (a: ArtifactRow): number => {
+    const kind = artifactKind(a);
+    return a.cited === true ? 0 : kind === "image" || kind === "report" ? 1 : 2;
+  };
+  const shown = src
+    .filter((a) => !isProcessFile(a))
+    .sort((x, y) => (y.priority || 0) - (x.priority || 0) || rank(x) - rank(y) || createdMs(y) - createdMs(x));
+  const working = src.filter((a) => isProcessFile(a)).sort((x, y) => createdMs(y) - createdMs(x));
+  return { shown, working };
+}
+
+/**
+ * H-27: the Files panel's count. It left the working files out, so a session
+ * whose file area said "This session's files · 33" (results and working
+ * files, as the answer's "33 files in all" does) showed 29 in the panel. The
+ * count is now every file listed; its tooltip gives the parts, which add up
+ * to it: results, working files and, when listed, the person's own inputs.
+ */
+export function filesPanelCount(rows: readonly ArtifactRow[]): { total: number; title: string } {
+  const working = rows.filter(isProcessFile).length;
+  const inputs = rows.filter((a) => !!a.is_user_upload).length;
+  const results = rows.length - working - inputs;
+  // R1-UIB-4: one of a kind reads "1 file: 1 result", not "1 files: 1 results".
+  const parts = [filesT(results === 1 ? "files.count.result" : "files.count.results", results)];
+  if (working) parts.push(filesT("files.count.working", working));
+  if (inputs) parts.push(filesT(inputs === 1 ? "files.count.input" : "files.count.inputs", inputs));
+  const total = rows.length === 1 ? "files.count.totalOne" : "files.count.total";
+  return { total: rows.length, title: filesT(total, rows.length, parts.join(filesT("files.count.join"))) };
+}
+
 /** app.js:8492-8495. The conversation's inputs and results: no process files. */
 export function visibleArtifacts(): ArtifactRow[] {
   const src = (artifactsSignal.value as ArtifactRow[]) || [];
   return src
-    .filter((a) => (a.priority || 0) >= 0 && a.role !== "internal" && !isProcessFile(a))
+    .filter((a) => (a.priority || 0) >= 0 && a.role !== "internal" && !isProcessFile(a) && !isDeletedFile(a))
     .slice()
     .sort((x, y) => (y.priority || 0) - (x.priority || 0));
 }
@@ -219,10 +301,41 @@ export function filesGridPending(): boolean {
 export function filesGridArtifacts(): ArtifactRow[] {
   if (!filesListingIsCurrent()) return [];
   if (filesScope.value !== "project" && (!currentId.value || artifactsFrameId.value !== currentId.value || artifactsFrameGeneration.value !== _openGen.value)) return [];
-  const showHidden = filesShowHidden.value;
-  return filesIndexItems.value.filter(
-    (a) => a.role !== "internal" && (showHidden || (a.priority || 0) >= 0),
-  );
+  return filesIndexItems.value.filter(shownInFilesGrid);
+}
+
+function shownInFilesGrid(a: ArtifactRow): boolean {
+  // H-23: a deleted file is shown, last, only with the hidden ones.
+  return a.role !== "internal" && (filesShowHidden.value || ((a.priority || 0) >= 0 && !isDeletedFile(a)));
+}
+
+/**
+ * R1-UIB-5: what the Files panel's count counts. A session's whole list is
+ * already in the page and the panel only shows it 50 cards at a time, so the
+ * count is every file that matches, not the cards shown so far ("50" beside
+ * "This session's files · 1000"). A project listing is paged by the server,
+ * so there it is the cards loaded.
+ */
+export function filesPanelCountRows(): ArtifactRow[] {
+  const shown = filesGridArtifacts();
+  if (filesScope.value === "project" || !shown.length) return shown;
+  // The same rows the listing pages through (browseFiles, frame scope).
+  return filterArtifactsClient((artifactsSignal.value as ArtifactRow[]) || [], currentFilesFilter()).filter(shownInFilesGrid);
+}
+
+/**
+ * R1-UIB-12: the Files panel's count and its tooltip. A project listing is
+ * paged by the server, and its count was the cards loaded ("50" beside "Load
+ * more" in a project of 1,036 files); the index now says how many match
+ * (`total`). The tooltip's results / working / inputs parts can only describe
+ * the rows loaded, so until every row is loaded it says how many those are.
+ */
+export function filesPanelCounted(): { total: number; title: string } {
+  const rows = filesPanelCountRows();
+  const counted = filesPanelCount(rows);
+  const total = filesIndexTotal.value;
+  if (filesScope.value !== "project" || total == null || total <= rows.length) return counted;
+  return { total, title: filesT(countKey("files.count.loaded", total), countText(total), countText(rows.length)) };
 }
 
 function fetchArtifactIndex(
@@ -244,6 +357,7 @@ function fetchArtifactIndex(
 
 function dropFilesCursor(): void {
   filesNextCursor.value = null;
+  filesIndexTotal.value = null;
   filesCursorFilter.value = null;
   filesIndexItems.value = [];
   filesLoadedLimit.value = FILES_PAGE_SIZE;
@@ -280,6 +394,7 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
   if (!same || opts.reset) {
     filesIndexItems.value = [];
     filesNextCursor.value = null;
+    filesIndexTotal.value = null;
     filesHasMore.value = false;
     filesLoadedLimit.value = limit;
     filesCursorFilter.value = null;
@@ -308,6 +423,7 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
     projectArtifacts.value = [];
     filesHasMore.value = false;
     filesNextCursor.value = null;
+    filesIndexTotal.value = null;
     filesCursorFilter.value = fp;
     filesIndexMode.value = "idle";
     filesIndexLoading.value = false;
@@ -317,6 +433,9 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
   filesIndexLoading.value = true;
   let cursor = loadMore ? filesNextCursor.value : null;
   const rows = loadMore ? [...filesIndexItems.value] : [];
+  // R1-UIB-22: only a first page (no cursor) carries `total`; a later page
+  // keeps the count the first one gave.
+  let total = loadMore ? filesIndexTotal.value : null;
   let page: ArtifactIndexPage;
   try {
     // A refresh walks the previously loaded capacity through the same index;
@@ -326,6 +445,7 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
       if (!owns()) return;
       page = await fetchArtifactIndex(pid, filter, cursor, Math.min(limit, Math.max(1, capacity - rows.length)));
       if (!owns()) return;
+      if (page.total != null) total = page.total;
       const previousLength = rows.length;
       for (const row of page.artifacts) {
         const index = rows.findIndex((previous) => previous.id === row.id);
@@ -337,6 +457,9 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
       if (cursor && seenCursors.has(cursor)) throw new Error(filesT("files.index.unavailable"));
       if (cursor) seenCursors.add(cursor);
     } while (refresh && page.has_more && cursor && rows.length < capacity);
+    // R1-UIB-12: the count of every matching row, set before the rows so the
+    // repaint they trigger counts with it.
+    filesIndexTotal.value = total;
     filesIndexItems.value = rows;
     filesLoadedLimit.value = capacity;
     filesNextCursor.value = cursor;
@@ -354,6 +477,7 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
     }
     filesIndexItems.value = [];
     filesNextCursor.value = null;
+    filesIndexTotal.value = null;
     filesHasMore.value = false;
     filesCursorFilter.value = fp;
     projectArtifacts.value = [];

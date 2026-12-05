@@ -5,6 +5,7 @@
 import { publicText } from "../scrub/scrub";
 import { LANG, t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
+import { ot } from "../onboarding/copy";
 
 /**
  * SCI-08: why a Skill cannot run here, and what to do about it. The rows
@@ -26,6 +27,7 @@ const readyT = copyLookup({
       "智能体在本机无法加载这个技能：它的联网限制要靠内核沙箱执行，而本机没有启用沙箱（OPENAI4S_KERNEL_SANDBOX）。",
     "ready.rawAllowed":
       "设置了 OPENAI4S_KERNEL_ALLOW_RAW_NETWORK 时智能体无法加载这个技能：内核可以绕过它的联网限制。",
+    "ready.document": "它的 SKILL.md 读不出来，智能体无法加载这个技能。展开这一行可以看到原因。",
     "ready.blocked": "智能体在本机无法加载这个技能（{0}）。",
     "ready.openCompute": "打开「计算」",
   },
@@ -43,6 +45,8 @@ const readyT = copyLookup({
       "The agent cannot load this Skill on this machine: its network limit is enforced by the kernel sandbox, which is not on here (OPENAI4S_KERNEL_SANDBOX).",
     "ready.rawAllowed":
       "The agent cannot load this Skill while OPENAI4S_KERNEL_ALLOW_RAW_NETWORK is set: the kernel could bypass its network limit.",
+    "ready.document":
+      "Its SKILL.md cannot be read, so the agent cannot load this Skill. Open the row to see why.",
     "ready.blocked": "The agent cannot load this Skill on this machine ({0}).",
     "ready.openCompute": "Open Compute",
   },
@@ -78,6 +82,17 @@ export function publicList(
  * refused, "the agent can still load it" would be false.
  */
 export function skillReadinessNote(s: unknown): SkillReadinessNote | null {
+  const parts = skillReadinessParts(s);
+  if (!parts) return null;
+  // Chinese sentences run on without a space.
+  return { text: parts.lines.join(LANG === "en" ? " " : ""), compute: parts.compute };
+}
+
+/**
+ * The sentences of `skillReadinessNote`, one by one, so a group of Skills
+ * that share a reason (G-119) can say it once.
+ */
+export function skillReadinessParts(s: unknown): { lines: string[]; compute: boolean } | null {
   const row = s && typeof s === "object" ? (s as Record<string, unknown>) : {};
   const rd =
     row.readiness && typeof row.readiness === "object"
@@ -100,6 +115,8 @@ export function skillReadinessNote(s: unknown): SkillReadinessNote | null {
   for (const reason of blocked) {
     if (reason === "raw_network") lines.push(readyT("ready.raw"));
     else if (reason === "raw_network_allowed") lines.push(readyT("ready.rawAllowed"));
+    // R7-LEAD-1: the daemon lists such a Skill and refuses to load it (R5-ROB-1).
+    else if (reason === "document_unreadable") lines.push(readyT("ready.document"));
     else if (SANDBOX_BLOCKS.has(reason)) {
       if (!sandbox) lines.push(readyT("ready.sandbox"));
       sandbox = true;
@@ -121,8 +138,7 @@ export function skillReadinessNote(s: unknown): SkillReadinessNote | null {
     } else lines.push(readyT("ready.unknown", need));
   }
   if (!lines.length) return null;
-  // Chinese sentences run on without a space.
-  return { text: lines.join(LANG === "en" ? " " : ""), compute };
+  return { lines, compute };
 }
 
 export function skillReadinessNoteText(s: unknown): string | null {
@@ -139,6 +155,12 @@ export type StandardReadiness = {
   requirements_digest: string;
   missing_environments: string[];
   missing_packages: Record<string, string[]>;
+  /**
+   * H-52: environments found under a standard name without the interpreter
+   * they are for (`issue: "runtime_mismatch"` on their row). Their packages
+   * were never read, so they are not "missing packages".
+   */
+  runtime_mismatch?: string[];
   remediation: {
     requires_explicit_action: boolean;
     commands: Array<{ command: string; label: string }>;
@@ -150,10 +172,23 @@ export function sanitizeStandardProfileReadiness(
 ): StandardReadiness | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
-  const allowed = new Set(["ready", "needs_setup", "needs_repair", "unavailable"]);
+  const allowed = new Set([
+    "ready",
+    "needs_setup",
+    "needs_repair",
+    "runtime_mismatch",
+    "unavailable",
+  ]);
   const state = allowed.has(String(row.state || ""))
     ? String(row.state)
     : "unavailable";
+  const runtimeMismatch = (Array.isArray(row.environments) ? row.environments : [])
+    .filter(
+      (item): item is Record<string, unknown> =>
+        !!item && typeof item === "object" && (item as Record<string, unknown>).issue === "runtime_mismatch",
+    )
+    .map((item) => publicText(item.name, 160))
+    .filter(Boolean);
   const missingEnvironments = (
     Array.isArray(row.missing_environments) ? row.missing_environments : []
   )
@@ -204,6 +239,7 @@ export function sanitizeStandardProfileReadiness(
     requirements_digest: publicText(row.requirements_digest, 96),
     missing_environments: missingEnvironments,
     missing_packages: missingPackages,
+    runtime_mismatch: runtimeMismatch,
     remediation: sourceRemediation
       ? {
           requires_explicit_action: sourceRemediation.requires_explicit_action === true,
@@ -217,5 +253,6 @@ export function standardReadinessStateText(readiness: StandardReadiness): string
   if (readiness.ready) return t("environment.readiness.ready");
   if (readiness.state === "needs_setup") return t("environment.readiness.needsSetup");
   if (readiness.state === "needs_repair") return t("environment.readiness.needsRepair");
+  if (readiness.state === "runtime_mismatch") return ot("onboarding.env.state.runtime_mismatch");
   return t("environment.readiness.unavailable");
 }

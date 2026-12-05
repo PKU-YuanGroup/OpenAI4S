@@ -13,22 +13,82 @@ class DelegateTaskTool(Tool):
 
     name = "delegate_task"
     host_method = "delegate"
-    description = "Delegate one self-contained task to a sub-agent or specialist."
+    description = (
+        "Delegate one self-contained task to a sub-agent or specialist. Brief "
+        "it in four parts: context (what is known and done, exact file "
+        "paths), task (the one thing to do, exact commands), output_format "
+        "(the fields or files to return, with checks such as row counts) and "
+        "constraints (what not to do); give it a short distinct title."
+    )
     parameters = {
         "properties": {
             "request": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 100000,
-                "description": "Self-contained task with inputs and desired output.",
+                "description": (
+                    "Self-contained task with inputs and desired output "
+                    "(free text; or use task with the structured fields)."
+                ),
+            },
+            "context": {
+                "type": "string",
+                "maxLength": 20000,
+                "description": (
+                    "Prior context: what is already known or done, inputs "
+                    "and exact file paths the child should use."
+                ),
+            },
+            "task": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100000,
+                "description": "The one task to do now, with exact commands.",
+            },
+            "output_format": {
+                "type": "string",
+                "maxLength": 20000,
+                "description": (
+                    "What to hand back: fields, files, and the checks that "
+                    "prove it (e.g. row counts)."
+                ),
+            },
+            "constraints": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 2000},
+                "maxItems": 20,
+                "description": (
+                    "What the child must not do (e.g. 'Do not make figures "
+                    "or reports.')."
+                ),
             },
             "name": {
                 "type": "string",
                 "minLength": 1,
                 "description": "Optional enabled specialist profile name.",
             },
+            "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80,
+                "description": (
+                    "Short name of this sub-task shown to the user (2-6 words, "
+                    "e.g. 'Positive correlation run'); distinct per child."
+                ),
+            },
             "context_summary": {"type": "string", "maxLength": 20000},
-            "output_schema": {"type": "object", "additionalProperties": True},
+            "output_schema": {
+                "type": "object",
+                "additionalProperties": True,
+                "description": (
+                    'Fields the result must carry, e.g. {"type": "object", '
+                    '"required": ["n_rows", "path"]} (properties may '
+                    "give each a type and a description). The child is told "
+                    "them, a result missing one is sent back to it once, and "
+                    "the result's output then holds them; a child that still "
+                    "omits one is failed."
+                ),
+            },
             "steps": {"type": "integer", "minimum": 1, "maximum": 1000},
             "max_steps": {"type": "integer", "minimum": 1, "maximum": 1000},
             "max_turns": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -55,6 +115,19 @@ class DelegateTaskTool(Tool):
                     "task_status to at most partial."
                 ),
             },
+            # H-77: the native door to `host.delegate(inputs=[...])`; the
+            # runner hashes, briefs and re-checks them (delegation_inputs.py,
+            # whose INPUT_LIMIT is this maxItems).
+            "inputs": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "maxItems": 20,
+                "description": (
+                    "Working-directory files (a script, data) the child must "
+                    "use unchanged; their sha256 is recorded before it starts "
+                    "and re-checked when it ends."
+                ),
+            },
             "retries": {
                 "type": "integer",
                 "description": (
@@ -67,7 +140,8 @@ class DelegateTaskTool(Tool):
                 "description": "Wait for completion (default true).",
             },
         },
-        "required": ["request"],
+        # `request` or `task` (G-69): checked in `validation_error`.
+        "required": [],
     }
     read_only = False
     side_effect_class = "runtime_mutation"
@@ -93,7 +167,11 @@ class DelegateTaskTool(Tool):
     def validation_error(self, arguments: Any) -> str | None:
         if isinstance(arguments, dict):
             arguments = self._without_nulls(arguments)
-        return super().validation_error(arguments)
+        detail = super().validation_error(arguments)
+        if detail is None and isinstance(arguments, dict):
+            if not arguments.get("request") and not arguments.get("task"):
+                return "invalid arguments: request or task is required"
+        return detail
 
     def execute(self, runtime: ControlToolContext, arguments: dict) -> Any:
         spec = self._without_nulls(dict(arguments))

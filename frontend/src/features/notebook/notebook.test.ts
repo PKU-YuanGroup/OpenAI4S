@@ -99,6 +99,7 @@ import { environmentMenuItems, envSelectable, envSourceLabel } from "./envmenu";
 import { nbT } from "./copy";
 import { installNotebook } from "./install";
 import { setExecutionFetch } from "../execution/api";
+import { branchT } from "../execution/copy";
 import type { NotebookCell } from "./types";
 import {
   copyNotebookCell,
@@ -711,7 +712,8 @@ describe("F-14 Notebook", () => {
       const sentence = "historical source has no exact cursor checkpoint";
       vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: sentence }), { status: 409 }));
       await forkNotebookCell({ producing_cell_id: "c7", fork_checkpoint_id: "ckpt-1" });
-      expect(hints).toEqual([t("branch.actionFailed", sentence)]);
+      // R1-UIA-12: the 409 for no cursor checkpoint says why, not "failed: <sentence>".
+      expect(hints).toEqual([branchT("branch.noCheckpoint")]);
       expect(forkPending.value).toBeNull();
     });
 

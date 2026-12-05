@@ -10,7 +10,7 @@ const COPY: CopyTable = {
   zh: {
     "onboarding.title": "首次设置",
     "onboarding.subtitle":
-      "四步：选择模型、测试连接、检查环境与联网、创建或打开项目。除非你点「获取模型列表」或「测试连接」，向导不会联系模型服务。可以随时暂时跳过，之后在「设置」里修改。",
+      "四步：选择模型、测试连接、检查环境与联网、创建或打开项目。已经配置好模型时，向导会自己测试连接（1–2 条很小的请求），通过后直接进入下一步；其他情况下，只有你点「获取模型列表」或「测试连接」时才会联系模型服务。可以随时暂时跳过，之后在「设置」里修改。",
     "onboarding.skip": "暂时跳过",
     "onboarding.checklist.title": "首次设置清单",
     "onboarding.next": "继续",
@@ -46,6 +46,7 @@ const COPY: CopyTable = {
     "onboarding.path.keyFromEnv": "环境变量里已有这个服务的 Key；Base URL 留空时这里可以不填",
     "onboarding.path.provider": "服务商",
     "onboarding.preset.ark": "火山方舟 Ark（豆包 · GLM · Kimi · DeepSeek）",
+    "onboarding.preset.stepfun": "阶跃星辰 StepFun（Step Plan）",
     "onboarding.preset.chatgpt": "OpenAI，或任何 OpenAI 兼容的服务",
     "onboarding.preset.openai_responses": "OpenAI（Responses API）",
     "onboarding.preset.claude": "Anthropic Claude",
@@ -61,6 +62,8 @@ const COPY: CopyTable = {
       "「测试连接」会向模型服务发 1–2 条很小的请求，确认 Key 和模型可用。只消耗极少量额度，不会运行任何工具。",
     "onboarding.test.idle": "还没有联系过模型服务。",
     "onboarding.test.needProfile": "先在第 1 步选择或添加一个模型，才能测试连接。",
+    // G-28: a configured model is tested without a click.
+    "onboarding.test.auto": "已找到配置好的模型 {0}，正在自动测试连接…",
     "onboarding.readiness.network": "联网",
     "onboarding.readiness.appNetwork":
       "应用联网（OpenAI4S 替智能体发出的请求：网页搜索、读取网页、科学数据库）：{0}。调用模型服务不受这个开关影响。",
@@ -84,6 +87,12 @@ const COPY: CopyTable = {
     "onboarding.env.state.ready": "已就绪：Python 和 R 科研环境里的常用包都已核对。",
     "onboarding.env.state.needs_setup": "这些可选环境还没有创建。",
     "onboarding.env.state.needs_repair": "环境已创建，但缺少一些软件包。",
+    // H-52: an environment of that name without its interpreter. Its packages
+    // were never read, and a rebuild is not offered for one we may not own.
+    "onboarding.env.state.runtime_mismatch": "找到了同名的环境，但里面没有它应有的解释器。",
+    "onboarding.env.runtimeMismatch": "「{0}」环境里没有 {1} 解释器。",
+    "onboarding.env.runtimeMismatchWhat":
+      "它可能是另一个同名、不是 OpenAI4S 构建的环境，也可能没有建完；它里面的软件包没有读取，所以这里不列缺包。",
     "onboarding.env.state.unavailable": "这台电脑上暂时无法检查这些环境。",
     "onboarding.env.optional":
       "这些是 OpenAI4S 管理的可选环境，装好了固定版本的常用科研包。没有它们时，Python 代码在 OpenAI4S 自己的 Python（内置环境 base）里运行，R 代码用这台电脑上找到的 R。只有管理员要求使用标准环境时，缺少它们才会阻止运行代码（那时工作台顶部会有提示）。",
@@ -95,6 +104,38 @@ const COPY: CopyTable = {
       "运行 `openai4s setup` 构建托管的 Python + R 环境；单个软件包可在 设置 → 计算 里安装。",
     "onboarding.env.notOnPath":
       "终端提示找不到 openai4s 时：在 OpenAI4S 源码目录里改用 uv run openai4s …，或者 .venv/bin/openai4s …。",
+    // G-16: building the managed environments from here, not a copied command.
+    "onboarding.env.build": "构建 Python 和 R 环境",
+    "onboarding.env.buildRepair": "重新构建 Python 和 R 环境",
+    "onboarding.env.buildR": "构建托管的 R 环境",
+    "onboarding.env.buildWhat":
+      "在 OpenAI4S 的数据目录里用 conda-forge 的软件包构建，不会改动你自己的 conda 环境。需要下载几 GB，可能要十几分钟到半小时；可以关掉这个页面，构建会在后台继续。",
+    "onboarding.env.building": "正在构建 {0} 环境…",
+    "onboarding.env.buildStarting": "正在开始构建…",
+    "onboarding.env.buildDone": "已构建好：{0}。新会话会在这些环境里运行。",
+    // H-53: an opt-in environment is not where new sessions run.
+    "onboarding.env.buildDoneOptional": "已构建好：{0}。在 Notebook 的环境选择器里选中它，会话就在其中运行。",
+    "onboarding.env.dl.title": "深度学习（可选）",
+    "onboarding.env.dl.what":
+      "一个单独的环境，包含 CPU 版 PyTorch、xgboost、lightgbm、pysam 和 PyMuPDF。点「加装」之前不会下载任何东西；它需要下载几 GB。构建好之后，在 Notebook 的环境选择器里选中「deep-learning」即可使用。",
+    "onboarding.env.dl.add": "加装深度学习环境",
+    "onboarding.env.buildFailed": "构建失败：{0}",
+    "onboarding.env.buildInterrupted": "OpenAI4S 停止时构建被中断了，没完成的环境保持原样。再次开始即可继续。",
+    "onboarding.env.buildNoTool": "没有找到 conda、mamba 或 micromamba，无法构建。",
+    "onboarding.env.buildBootstrapOff": "没有找到 conda、mamba 或 micromamba，且已用 OPENAI4S_NO_BOOTSTRAP 关闭了自动下载 micromamba。",
+    "onboarding.env.buildBootstrapFailed": "没有找到 conda 类工具，下载 micromamba 也没有成功。",
+    "onboarding.env.buildChecksum": "下载到的 micromamba 与固定的 SHA-256 校验值不符，已删除，没有运行它。",
+    "onboarding.env.buildRetry": "重试",
+    "onboarding.env.buildLog": "构建日志",
+    "onboarding.env.buildFailTail": "失败命令的最后几行",
+    "onboarding.env.buildStartFailed": "无法开始构建：{0}",
+    "onboarding.env.buildReadFailed": "无法读取构建状态：{0}",
+    "onboarding.env.buildAdminOnly": "只有管理员可以构建这些环境。",
+    "onboarding.env.result.pending": "{0}：等待中",
+    "onboarding.env.result.building": "{0}：构建中…",
+    "onboarding.env.result.ready": "{0}：已就绪",
+    "onboarding.env.result.up_to_date": "{0}：已是最新",
+    "onboarding.env.result.failed": "{0}：失败",
     "onboarding.badge.observedLabel": "上次测试",
     "onboarding.badge.nativeToolCall": "工具调用",
     "onboarding.badge.streaming": "流式输出",
@@ -114,7 +155,7 @@ const COPY: CopyTable = {
   en: {
     "onboarding.title": "First-run setup",
     "onboarding.subtitle":
-      "Four steps: choose a model, test the connection, check the environment and network, and create or open a project. The wizard contacts the model service only when you press Fetch model list or Test connection. You can skip for now and change everything later in Settings.",
+      "Four steps: choose a model, test the connection, check the environment and network, and create or open a project. When a model is already configured, the wizard tests its connection by itself (one or two tiny requests) and moves on once it works; otherwise it contacts the model service only when you press Fetch model list or Test connection. You can skip for now and change everything later in Settings.",
     "onboarding.skip": "Skip for now",
     "onboarding.checklist.title": "First-run checklist",
     "onboarding.next": "Continue",
@@ -153,6 +194,7 @@ const COPY: CopyTable = {
     "onboarding.path.keyFromEnv": "A key for this service is set in the environment; with Base URL left empty you can leave this blank",
     "onboarding.path.provider": "Provider",
     "onboarding.preset.ark": "Volcengine Ark (Doubao · GLM · Kimi · DeepSeek)",
+    "onboarding.preset.stepfun": "StepFun (Step Plan)",
     "onboarding.preset.chatgpt": "OpenAI, or any OpenAI-compatible service",
     "onboarding.preset.openai_responses": "OpenAI (Responses API)",
     "onboarding.preset.claude": "Anthropic Claude",
@@ -168,6 +210,8 @@ const COPY: CopyTable = {
       "Test connection sends 1–2 tiny requests to the model service to check that the key and model work. It uses a negligible amount of quota and runs no tools.",
     "onboarding.test.idle": "The model service has not been contacted yet.",
     "onboarding.test.needProfile": "Choose or add a model in step 1 before testing the connection.",
+    // G-28: a configured model is tested without a click.
+    "onboarding.test.auto": "Found the configured model {0}; testing the connection…",
     "onboarding.readiness.network": "Network access",
     "onboarding.readiness.appNetwork":
       "App networking (requests OpenAI4S makes for the agent: web search, reading web pages, science databases): {0}. Calls to the model service are not affected by this switch.",
@@ -193,6 +237,13 @@ const COPY: CopyTable = {
     "onboarding.env.state.ready": "Ready: the common packages in the Python and R science environments were checked.",
     "onboarding.env.state.needs_setup": "These optional environments have not been created yet.",
     "onboarding.env.state.needs_repair": "The environments exist but are missing some packages.",
+    // H-52: an environment of that name without its interpreter. Its packages
+    // were never read, and a rebuild is not offered for one we may not own.
+    "onboarding.env.state.runtime_mismatch":
+      "An environment with the expected name was found, but it does not hold the interpreter it should.",
+    "onboarding.env.runtimeMismatch": "The “{0}” environment has no {1} interpreter.",
+    "onboarding.env.runtimeMismatchWhat":
+      "It may be another environment of the same name that OpenAI4S did not build, or one that was not finished; its packages were not read, so none are listed as missing.",
     "onboarding.env.state.unavailable": "These environments could not be checked on this computer right now.",
     "onboarding.env.optional":
       "These optional environments are managed by OpenAI4S and hold pinned versions of common science packages. Without them, Python code runs in OpenAI4S's own Python (the built-in base environment) and R code uses the R found on this computer. Missing environments block code only when an administrator requires the standard environments (the workbench then shows a notice at the top).",
@@ -204,6 +255,42 @@ const COPY: CopyTable = {
       "Run `openai4s setup` to build the managed Python + R environments; install single packages in Settings → Compute.",
     "onboarding.env.notOnPath":
       "If the terminal cannot find openai4s: in the OpenAI4S source folder use uv run openai4s …, or .venv/bin/openai4s ….",
+    // G-16: building the managed environments from here, not a copied command.
+    "onboarding.env.build": "Build the Python and R environments",
+    "onboarding.env.buildRepair": "Rebuild the Python and R environments",
+    "onboarding.env.buildR": "Build managed R environment",
+    "onboarding.env.buildWhat":
+      "Builds them in the OpenAI4S data folder from conda-forge packages; your own conda environments are not changed. It downloads several gigabytes and can take ten to thirty minutes. You can close this page: the build continues in the background.",
+    "onboarding.env.building": "Building the {0} environment…",
+    "onboarding.env.buildStarting": "Starting the build…",
+    "onboarding.env.buildDone": "Built: {0}. New sessions run in these environments.",
+    // H-53: an opt-in environment is not where new sessions run.
+    "onboarding.env.buildDoneOptional":
+      "Built: {0}. Pick it in the Notebook's environment picker to run a session in it.",
+    "onboarding.env.dl.title": "Deep learning (optional)",
+    "onboarding.env.dl.what":
+      "A separate environment with CPU PyTorch, xgboost, lightgbm, pysam and PyMuPDF. Nothing downloads until you click Add; it downloads several gigabytes. Once built, pick “deep-learning” in the Notebook's environment picker to use it.",
+    "onboarding.env.dl.add": "Add deep learning",
+    "onboarding.env.buildFailed": "The build failed: {0}",
+    "onboarding.env.buildInterrupted":
+      "The build stopped when OpenAI4S stopped; environments that had not finished are unchanged. Start it again to finish.",
+    "onboarding.env.buildNoTool": "no conda, mamba or micromamba was found, so nothing could be built.",
+    "onboarding.env.buildBootstrapOff":
+      "no conda, mamba or micromamba was found, and downloading micromamba is turned off (OPENAI4S_NO_BOOTSTRAP).",
+    "onboarding.env.buildBootstrapFailed": "no conda-family tool was found, and downloading micromamba did not succeed.",
+    "onboarding.env.buildChecksum":
+      "the downloaded micromamba did not match its pinned SHA-256 checksum; it was deleted without being run.",
+    "onboarding.env.buildRetry": "Try again",
+    "onboarding.env.buildLog": "Build log",
+    "onboarding.env.buildFailTail": "Last lines of the failing command",
+    "onboarding.env.buildStartFailed": "Could not start the build: {0}",
+    "onboarding.env.buildReadFailed": "Could not read the build status: {0}",
+    "onboarding.env.buildAdminOnly": "Only an administrator can build these environments.",
+    "onboarding.env.result.pending": "{0}: waiting",
+    "onboarding.env.result.building": "{0}: building…",
+    "onboarding.env.result.ready": "{0}: ready",
+    "onboarding.env.result.up_to_date": "{0}: already up to date",
+    "onboarding.env.result.failed": "{0}: failed",
     "onboarding.badge.observedLabel": "Last test",
     "onboarding.badge.nativeToolCall": "Tool calling",
     "onboarding.badge.streaming": "Streaming output",

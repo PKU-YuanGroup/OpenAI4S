@@ -56,7 +56,7 @@ vi.mock("../messages/scroll", () => ({ down: () => {} }));
 import { t } from "../../i18n/runtime";
 import { _openGen, currentId } from "../../stores/session";
 import { planPending, planPendingTurn, planReady, planStatus, running } from "../../stores/stream";
-import { discardPlan, renderPlanCard } from "./plan";
+import { discardPlan, renderPlanCard, updatePlanProgress } from "./plan";
 import { noteForStop, takeStopCarry, turnDone } from "./turn";
 
 function walk(node: FakeNode, found: FakeNode[] = []): FakeNode[] {
@@ -293,5 +293,73 @@ describe("what a Stop said outlives the turn's teardown", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("a step's one-line result (G-63)", () => {
+  beforeEach(() => {
+    (fake.host as unknown as FakeNode).children = [];
+    currentId.value = "f-plan";
+  });
+
+  it("is shown under the step it belongs to", () => {
+    const p = plan(["completed", "in_progress"]);
+    (p.steps[0] as Record<string, unknown>).result = "Rejection sets match statsmodels; r = 0.0001/0.4999";
+    renderPlanCard(p, "executing");
+    const lines = byClass(lastCard(), "pc-step-r");
+    expect(lines.map((line) => line.textContent)).toEqual([
+      "Rejection sets match statsmodels; r = 0.0001/0.4999",
+    ]);
+  });
+
+  it("a live progress event records the result on the plan", () => {
+    renderPlanCard(plan(["in_progress", "pending"]), "executing");
+    updatePlanProgress({ step_id: "s1", status: "completed", result: "FDR 0.049" });
+    const ready = planReady.value as { steps: Array<{ status?: string; result?: string }> };
+    expect(ready.steps[0]).toMatchObject({ status: "completed", result: "FDR 0.049" });
+  });
+});
+
+describe("the plan's scope and risks (G-66)", () => {
+  beforeEach(() => {
+    (fake.host as unknown as FakeNode).children = [];
+    currentId.value = "f-plan";
+  });
+
+  it("is a section under the steps, and absent when the plan has none", () => {
+    const p = { ...plan(["pending", "pending"]), scope_and_risks: "MC SE ~0.002 at 500 replicates." };
+    renderPlanCard(p, "draft");
+    const section = one(lastCard(), "pc-scope");
+    expect(one(section, "pc-scope-h").textContent).toBe("Scope and risks");
+    expect(one(section, "pc-scope-t").textContent).toBe("MC SE ~0.002 at 500 replicates.");
+    const card = lastCard();
+    const order = card.children.map((child) => child.className.split(" ")[0]);
+    expect(order.indexOf("pc-scope")).toBe(order.indexOf("pc-steps") + 1);
+
+    renderPlanCard(plan(["pending"]), "draft");
+    expect(byClass(lastCard(), "pc-scope")).toHaveLength(0);
+  });
+});
+
+describe("steps that run in parallel (G-65)", () => {
+  beforeEach(() => {
+    (fake.host as unknown as FakeNode).children = [];
+    currentId.value = "f-plan";
+  });
+
+  it("sit side by side in a box that says how many agents run them", () => {
+    const p = plan(["completed", "in_progress", "in_progress", "pending", "pending"]);
+    const groups = [undefined, "g1", "g1", "g1", undefined];
+    p.steps.forEach((step, index) => {
+      if (groups[index]) (step as Record<string, unknown>).parallel_group = groups[index];
+    });
+    renderPlanCard(p, "executing");
+    const card = lastCard();
+    const boxes = byClass(card, "pc-par");
+    expect(boxes).toHaveLength(1);
+    expect(one(boxes[0]!, "pc-par-h").textContent).toBe("Runs in parallel · 3 agents");
+    expect(byClass(boxes[0]!, "pc-step").map((row) => row.dataset.stepId)).toEqual(["s2", "s3", "s4"]);
+    // Every step is still a row, in plan order.
+    expect(byClass(card, "pc-step").map((row) => row.dataset.stepId)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
   });
 });

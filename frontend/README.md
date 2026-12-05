@@ -13,13 +13,13 @@ The workbench UI. Preact 10 + `@preact/signals` + TypeScript (strict) + Vite + V
 | File | Responsibility |
 | --- | --- |
 | [`index.html`](index.html) | SPA shell. Head loads `/static/style.css` (same global sheet as the legacy UI; F-21), `/static/theme-bootstrap.js` as a classic (non-module) script so the first paint has `data-theme`, `/static/favicon.js` (10 fps clamp), and `/static/scientific_renderers.js`. The app entry is an external `type="module"` `src=` tag so CSP `script-src 'self'` never has to authorize inline script. |
-| [`package.json`](package.json) | Frontend package: Preact 10, `@preact/signals`, KaTeX (Markdown Artifact math, loaded as a lazy chunk only when a document has math), Vite, Vitest, TypeScript. `private: true`. |
+| [`package.json`](package.json) | Frontend package: Preact 10, `@preact/signals`, KaTeX (Markdown Artifact math, loaded as a lazy chunk only when a document has math), igv.js (pinned exactly; the genome browser, loaded as its own chunk only when a VCF/BED/GFF opens, H-97), Vite, Vitest, TypeScript. `private: true`. |
 | [`package-lock.json`](package-lock.json) | Lockfile for a deterministic `npm ci` rebuild. CI rebuilds `webui/dist` and `git diff --exit-code`s it. |
 | [`.npmrc`](.npmrc) | `engine-strict=true`, so an install on a Node outside `package.json`'s `engines` range is refused instead of warned about. npm's default is a warning that scrolls past and resurfaces later as an unexplained Vitest or Vite error. |
 | [`PORTING_NOTES.md`](PORTING_NOTES.md) | Per-item map of old `app.js` line ranges onto new modules. F-03 has no domain kernel; F-04 maps `_serve_index` / package-data / `_WHEEL_REQUIRED`. |
 | [`tsconfig.json`](tsconfig.json) | Strict TypeScript for `src/` (`strict`, `noUncheckedIndexedAccess`, Preact `jsxImportSource`). |
 | [`tsconfig.node.json`](tsconfig.node.json) | Strict TypeScript for `vite.config.ts`. |
-| [`vite.config.ts`](vite.config.ts) | `base: '/static/dist/'`, no `@vitejs/plugin-legacy`, `modulePreload.polyfill: false`, `assetsInlineLimit: 0`, outDir `openai4s/server/webui/dist/`, `/static` proxy for fonts + `style.css` in `npm run dev`, and a post-build guard that rejects inline `<script>`. |
+| [`vite.config.ts`](vite.config.ts) | `base: '/static/dist/'`, no `@vitejs/plugin-legacy`, `modulePreload.polyfill: false`, `assetsInlineLimit: 0`, outDir `openai4s/server/webui/dist/`, `/static` proxy for fonts + `style.css` in `npm run dev`, and a post-build guard that rejects inline `<script>` (it checks the directory the build wrote, so `vite build --outDir <scratch>` never touches the committed tree). G-10: `renderBuiltUrl` keeps the shell's `/static/dist/...` URLs root-absolute (the gateway prefixes them under a base path) and makes every chunk, stylesheet and font URL inside the bundle relative, so one bundle serves the root and any sub-path. |
 
 `package.json` also exposes `extract-i18n` / `extract-i18n:check` (F-07; implementation lives in `src/i18n/extract-i18n.mjs`).
 

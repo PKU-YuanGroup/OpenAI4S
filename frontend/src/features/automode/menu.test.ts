@@ -38,6 +38,7 @@ import { resetStoreFields } from "../../stores/signal-field";
 import { _modalMode } from "../../stores/ui";
 import { closeMenu, openMenu, repositionMenu, type MenuItem } from "../sessions/chrome";
 import { sessionOptionsMenu } from "../sessions/actions";
+import { optionsMenuCopy } from "../sessions/copy";
 import { resetAutoModeAudits } from "./audits";
 import { autoModeHint, resetAutoModeHints } from "./hints";
 import { resetAutoModeMenu } from "./menu";
@@ -246,7 +247,16 @@ describe("the menu block", () => {
   it("SCI-34: every option row says what it does", async () => {
     const { items } = await openOptions();
     const rows = items.filter((item) => item.label);
-    expect(rows.filter((item) => !item.desc).map((item) => item.label)).toEqual([]);
+    // H-59: this session's Memory switch, Specialist picker and Compute, and
+    // the one gear to Settings, are one line each; the action is the label.
+    const oneLine = [
+      t("composer.option.memory"),
+      t("composer.option.specialist"),
+      t("composer.option.compute"),
+      optionsMenuCopy("groupSettings"),
+    ];
+    const isOneLine = (label: string) => oneLine.some((name) => label.replace(/^✓ {2}/, "").startsWith(name));
+    expect(rows.filter((item) => !item.desc && !isOneLine(String(item.label))).map((item) => item.label)).toEqual([]);
   });
 
   it("re-places the menu when a disclosure opens", async () => {

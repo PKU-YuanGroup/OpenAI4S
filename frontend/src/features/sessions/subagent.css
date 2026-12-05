@@ -1,0 +1,22 @@
+/* H-74: a sub-agent's own page, read-only, in place of the empty session view */
+#messages.subagent-hidden{display:none}
+.subagent-view{display:flex;flex-direction:column;gap:14px;min-width:0;padding:0 16px 24px;overflow-y:auto;flex:1 1 auto}
+/* The conversation column's width, like the messages it stands in for */
+.subagent-view>*{width:100%;max-width:var(--col);margin-left:auto;margin-right:auto}
+.compute-lost.subagent-banner{border-color:var(--border);background:var(--bg-200);margin:10px auto 0}
+.subagent-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.subagent-name{font-weight:600;color:var(--text-100);overflow-wrap:anywhere;min-width:0}
+.subagent-sec{display:flex;flex-direction:column;gap:6px;min-width:0}
+.subagent-sec-title{margin:0;font-size:13px;font-weight:600;color:var(--text-200)}
+.subagent-meta{font-size:12px;color:var(--text-400)}
+.subagent-empty{font-size:12.5px;color:var(--text-400)}
+.subagent-brief,.subagent-summary{font-size:13px;color:var(--text-100);white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg-100)}
+.subagent-cell{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);min-width:0}
+.subagent-cell.failed{border-color:var(--warn)}
+.subagent-cell-head{padding:6px 10px;font-size:12.5px;color:var(--text-200);cursor:pointer}
+.subagent-code,.subagent-out,.subagent-err{margin:0 10px 8px;padding:6px 8px;font-family:var(--mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:var(--radius);background:var(--bg-100);max-height:320px;overflow:auto}
+.subagent-err{color:var(--warn-text);background:var(--warn-bg)}
+.subagent-step{font-size:12.5px;color:var(--text-200);overflow-wrap:anywhere}
+.subagent-file{align-self:flex-start;max-width:100%;padding:3px 8px;border:1px solid var(--border);border-radius:var(--radius);background:transparent;color:var(--text-200);font:inherit;font-size:12.5px;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+.subagent-file:hover{background:var(--bg-200)}
+.subagent-file:focus-visible,.subagent-back:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

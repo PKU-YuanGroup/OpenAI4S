@@ -1,0 +1,42 @@
+/* Plan card: feature-local additions to the `.plan-card` / `.pc-*` rules in style.css. */
+
+/* G-63: a step's one-line result, under its title and detail */
+.pc-step-r{margin-top:4px;font-size:12.5px;font-style:italic;line-height:1.45;color:var(--text-300);overflow-wrap:anywhere}
+
+/* G-64: the header chip naming the plan's current step; opens the plan */
+.plan-chip{flex:none;display:inline-flex;align-items:center;height:28px;padding:0 10px;border:1px solid var(--border);border-radius:999px;background:transparent;color:var(--text-300);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.plan-chip:hover{background:var(--bg-100);color:var(--text-000)}
+.plan-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.plan-chip[data-plan-status="executing"]{border-color:var(--accent);color:var(--accent)}
+.plan-chip .plan-chip-short{display:none}
+@media (max-width:480px){
+  .plan-chip{padding:0 8px;max-width:64px}
+  .plan-chip .plan-chip-long{display:none}
+  .plan-chip .plan-chip-short{display:inline}
+}
+
+/* G-66: what the plan covers and what limits its conclusions */
+.pc-scope{padding:11px 18px;border-top:.5px solid var(--border);background:var(--bg-100)}
+.pc-scope-h{font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--text-300)}
+.pc-scope-t{margin-top:4px;font-size:12.5px;line-height:1.5;color:var(--text-200);white-space:pre-wrap;overflow-wrap:anywhere}
+/* H-83: one line per point; risks and decisions under their own headings */
+.pc-scope-h+.pc-scope-h,.pc-scope-t+.pc-scope-h,.pc-scope-l+.pc-scope-h{margin-top:9px}
+.pc-scope-l{margin:4px 0 0;padding-left:18px;font-size:12.5px;line-height:1.5;color:var(--text-200)}
+.pc-scope-i{overflow-wrap:anywhere}
+.pc-scope-i+.pc-scope-i{margin-top:2px}
+.pc-scope-l.decisions{color:var(--text-100)}
+
+/* G-65: steps of one parallel group, side by side (wrapping on narrow screens) */
+.pc-par{border-bottom:.5px solid var(--border)}
+.pc-par:last-child{border-bottom:0}
+.pc-par-h{padding:8px 18px 0;font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--accent)}
+.pc-par-row{display:flex;flex-wrap:wrap;min-width:0}
+.pc-par-row>.pc-step{flex:1 1 200px;min-width:0;border-bottom:0}
+
+/* G-62: the approved plan as a document tab in the right panel */
+.plan-doc{display:flex;flex-direction:column;min-width:0;padding:4px 0 16px}
+.plan-doc .pc-head{padding:12px 18px 8px}
+.plan-doc>.pc-status{padding:0 18px 10px}
+.plan-doc-rationale{padding:0 18px 10px}
+.plan-doc-rationale .pc-scope-t{white-space:normal}
+.plan-doc-empty{padding:18px;font-size:13px;color:var(--text-300)}

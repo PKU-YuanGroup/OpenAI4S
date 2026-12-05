@@ -16,8 +16,10 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
+import time
 import unicodedata
 import uuid
 from pathlib import Path, PurePosixPath
@@ -74,6 +76,125 @@ def _safe_package_path(value: str) -> str:
     if len(normalized) > 512:
         raise ValueError("Skill package path is too long")
     return normalized
+
+
+def removal_blocker(root: Path) -> str:
+    """Why the Skill directory ``root`` cannot be removed whole, or ``""``.
+
+    R7-REV-7: a delete removed the directory an entry at a time and stopped
+    at a part it could not list or empty, after ``SKILL.md`` and
+    ``kernel.py`` were gone. Asked before anything is removed: every
+    directory in it is listed, and it, each directory in it and the one that
+    holds it allow their entries to be removed. A permission check, not a
+    promise: a change after it, or what a sticky or immutable flag refuses,
+    can still stop a removal part way.
+    """
+
+    root = Path(root)
+
+    def shown(path: str | os.PathLike) -> str:
+        return repr(Path(path).relative_to(root.parent).as_posix())
+
+    def refuse(error: OSError) -> None:
+        raise error
+
+    try:
+        for directory, _dirs, _files in os.walk(root, onerror=refuse):
+            if not os.access(directory, os.W_OK | os.X_OK):
+                return f"{shown(directory)} does not allow its entries to be removed"
+    except OSError as error:
+        why = error.strerror or error
+        return f"{shown(error.filename or root)} cannot be listed: {why}"
+    if not os.access(root.parent, os.W_OK | os.X_OK):
+        return f"{root.parent.name!r} does not allow {root.name!r} to be removed"
+    return ""
+
+
+#: What a save calls the Skill directory it replaces (``_swap_stage``) and a
+#: delete the one it removes (``delete``) until each removes it. Nothing else
+#: in a Skill directory is named this way.
+_LEFTOVER_COPY = re.compile(r"\.[a-z0-9_-]{1,64}\.(?:backup|delete)-[0-9a-f]{32}")
+#: How long such a copy stays before a daemon start removes it.
+LEFTOVER_COPY_AGE_S = 24 * 60 * 60
+
+
+def _is_real_directory(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def leftover_copies(cfg: Config, *, now: float | None = None) -> list[Path]:
+    """Each copy a save or a delete left in a Skill directory over a day ago.
+
+    A save moves the Skill's directory aside as ``.<name>.backup-<id>`` and a
+    delete as ``.<name>.delete-<id>``, and each then removes it. When the
+    daemon stopped in between, or the removal failed (a save removes it with
+    ``ignore_errors``), the copy stayed: not a Skill (R6-LEAD-6), and nothing
+    removed it. Looked for in the personal Skill directory and each
+    project's, where each is a real directory (a save stages in no other). A
+    copy is a real directory named exactly so: a symlink, a file and any
+    other name are not. Its age is from the later of its modification
+    and its status change, which a rename sets: a copy of a Skill written
+    long ago, made a moment ago, is new.
+    """
+
+    moment = time.time() if now is None else now
+    roots = [personal_skills_root(cfg)]
+    projects = Path(cfg.data_dir) / "project-skills"
+    if _is_real_directory(projects):
+        try:
+            roots.extend(sorted(projects.iterdir()))
+        except OSError:
+            pass
+    found: list[Path] = []
+    for root in roots:
+        if not _is_real_directory(root):
+            continue
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            if not _LEFTOVER_COPY.fullmatch(name):
+                continue
+            try:
+                info = os.lstat(root / name)
+            except OSError:
+                continue
+            age = moment - max(info.st_mtime, info.st_ctime)
+            if stat.S_ISDIR(info.st_mode) and age > LEFTOVER_COPY_AGE_S:
+                found.append(root / name)
+    return found
+
+
+def remove_leftover_copies(
+    cfg: Config, *, now: float | None = None
+) -> list[dict[str, str]]:
+    """Remove each of :func:`leftover_copies`; answer those that stay, and why.
+
+    The daemon runs it when it starts and keeps no record of the answer. A
+    copy whose permissions refuse its removal (``removal_blocker``, as a
+    delete asks) is left as it was, so it stays a day old and ``openai4s
+    doctor`` lists it. That is a permission check, not a promise: a removal
+    stopped by anything else (an immutable flag, a change after the check)
+    leaves the copy part removed, and if it took an entry out of the copy's
+    own directory the copy counts as new again, so the doctor lists it a day
+    later.
+    """
+
+    kept: list[dict[str, str]] = []
+    for copy in leftover_copies(cfg, now=now):
+        reason = removal_blocker(copy)
+        if not reason:
+            try:
+                shutil.rmtree(copy)
+                continue
+            except OSError as error:
+                reason = str(error.strerror or error)
+        kept.append({"path": str(copy), "error": reason})
+    return kept
 
 
 class _StoreSkillVersionRepository:
@@ -176,19 +297,62 @@ class SkillVersionService:
         return output
 
     @staticmethod
-    def read_package(root: Path) -> dict[str, bytes]:
+    def read_package(root: Path, *, within: Path) -> dict[str, bytes]:
+        """The files of the Skill directory ``root``, which lies in ``within``.
+
+        ``within`` is the directory the caller means to read from: a Skill
+        scope's root, or the one a stage was made in. A ``root`` that resolves
+        anywhere else (a name such as ``../elsewhere``) is refused before
+        anything in it is listed or read.
+        """
         root = Path(root)
-        if root.is_symlink() or not root.is_dir():
+        # Spelled as realpath + prefix (as `SkillCustomizationService` does),
+        # and asked before anything is asked of the path itself: a path outside
+        # the scope is refused the same way whether or not it exists, and every
+        # filesystem call below starts from the checked string.
+        base = os.path.realpath(os.fspath(within))
+        root_text = os.path.realpath(os.fspath(root))
+        if root_text == base or not root_text.startswith(base + os.sep):
+            raise ValueError("unsafe Skill directory: not inside its scope")
+        # A root that is itself a symlink resolves to something other than its
+        # own name in its resolved parent. Compared as text, so the path as
+        # given reaches no filesystem call except through realpath.
+        parent, name = os.path.split(os.fspath(root))
+        if root_text != os.path.join(os.path.realpath(parent or os.curdir), name):
             raise ValueError("unsafe or missing Skill directory")
-        resolved_root = root.resolve()
+        root = Path(root_text)
+        if not root.is_dir():
+            raise ValueError("unsafe or missing Skill directory")
+        resolved_root = root
         files: dict[str, bytes] = {}
-        for path in sorted(root.rglob("*")):
+
+        def unlistable(path: str | os.PathLike, error: OSError) -> OSError:
+            shown = Path(path).relative_to(root.parent).as_posix()
+            return OSError(
+                f"cannot read the Skill directory {root.name!r}: "
+                f"{shown!r} cannot be listed: {error.strerror or error}"
+            )
+
+        # R7-REV-2: a directory that cannot be listed fails the read. `rglob`
+        # passes over one that refuses its listing (Python 3.10 to 3.14), and
+        # a save then swapped in a copy without its files; 3.10 and 3.11
+        # raise any other listing error out of it as it is.
+        try:
+            entries = sorted(root.rglob("*"))
+        except OSError as error:
+            raise unlistable(error.filename or root, error) from error
+        for path in entries:
             if path.is_symlink():
                 raise ValueError("Skill packages cannot contain symlinks")
             relative = path.relative_to(root)
             if any(part in _IGNORED_DIRECTORIES for part in relative.parts):
                 continue
             if path.is_dir():
+                try:
+                    with os.scandir(path):
+                        pass
+                except OSError as error:
+                    raise unlistable(path, error) from error
                 continue
             if not path.is_file():
                 raise ValueError(f"unsupported Skill package entry: {relative}")
@@ -233,12 +397,18 @@ class SkillVersionService:
         sidecar_gate: dict[str, Any] = {"ok": True, "error": None}
         if sidecar is not None:
             try:
-                sidecar_text = sidecar.decode("utf-8")
+                sidecar.decode("utf-8")
             except UnicodeDecodeError as error:
                 raise ValueError("kernel.py must be valid UTF-8") from error
             try:
-                compile(sidecar_text, "<skill:kernel.py>", "exec")
-            except SyntaxError as error:
+                # R4-GATE-1: the bytes, as the kernel's sidecar loader and
+                # `Skill.sidecar_gate` compile them. Compiled as decoded text,
+                # a byte-order mark was "invalid non-printable character
+                # U+FEFF" (publish refused a sidecar that imports), a coding
+                # line was ignored (a cookie the kernel refuses passed), and a
+                # source too deep raised RecursionError out of the install.
+                compile(sidecar, "<skill:kernel.py>", "exec")
+            except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
                 sidecar_gate = {
                     "ok": False,
                     "error": f"{error.__class__.__name__}: {error}",
@@ -280,7 +450,7 @@ class SkillVersionService:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
             # Verify the materialized package before it can become active.
-            verified = SkillVersionService.read_package(stage)
+            verified = SkillVersionService.read_package(stage, within=base)
             if dict(verified) != dict(files):
                 raise OSError("materialized Skill package verification failed")
             return stage
@@ -430,7 +600,9 @@ class SkillVersionService:
         root: Path,
         **kwargs,
     ) -> dict:
-        return self.install(name, self.read_package(root), **kwargs)
+        # The directory the caller names, wherever it is, and not one above it.
+        files = self.read_package(root, within=Path(root).parent)
+        return self.install(name, files, **kwargs)
 
     def upgrade(self, name: str, files: Mapping[str, bytes | str], **kwargs) -> dict:
         return self.install(name, files, event="upgraded", **kwargs)
@@ -450,8 +622,8 @@ class SkillVersionService:
             scope_id=str(project_id or "") if scope == "project" else "",
         )
         slug = installation["slug"] if installation else (slug or _slug(name))
-        root = self.scope_root(scope=scope, project_id=project_id) / slug
-        files = self.read_package(root)
+        base = self.scope_root(scope=scope, project_id=project_id)
+        files = self.read_package(base / slug, within=base)
         metadata, text = self._document_metadata(files["SKILL.md"])
         if scope == "personal":
             if text.startswith("---"):
@@ -675,4 +847,5 @@ __all__ = [
     "SkillVersionService",
     "personal_skills_root",
     "project_skills_root",
+    "removal_blocker",
 ]

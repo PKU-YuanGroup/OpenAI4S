@@ -1,4 +1,5 @@
 import type { AttentionCardModel } from "../../features/attention/types";
+import { attentionT } from "../../features/attention/copy";
 import { applyNavigation } from "../../features/attention/navigate";
 
 type Props = { card: AttentionCardModel };
@@ -28,13 +29,17 @@ export function AttentionCard({ card }: Props) {
           ) : null}
           {card.projectName ? <span class="attn-dot">·</span> : null}
           <span class="attn-kind">{card.kindLabel}</span>
+          {/* R1-UIC-5: the app's own question; a model's never carries the mark. */}
+          {card.askedByApp ? <span class="attn-app">{attentionT("attention.askedByApp")}</span> : null}
         </div>
+        {/* G-34: the step it is stuck on and how long it has waited. */}
+        {card.stuckLabel ? <div class="attn-step">{card.stuckLabel}</div> : null}
       </div>
       <div class="attn-foot">
         <span class={`attn-hint hint-${hintBase}`}>
           {card.actionLabel}
         </span>
-        {card.updatedLabel ? <span class="attn-when">{card.updatedLabel}</span> : null}
+        {card.updatedLabel && !card.stuckLabel ? <span class="attn-when">{card.updatedLabel}</span> : null}
       </div>
     </button>
   );

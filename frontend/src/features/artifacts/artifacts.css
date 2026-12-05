@@ -460,3 +460,69 @@ html[data-theme="dark"] .renderer-code .tok-fn { color: #61afef; }
   gap: 6px;
   color: var(--warn-text);
 }
+
+/* G-105: a delivered file's one-line description under its name. */
+.art .a-desc {
+  padding: 0 4px 2px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-300);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* H-91: a Markdown card shows its rendered opening, an HTML card its title and
+   text; neither takes a click (the card opens the file). */
+.thumb .md-thumb,
+.a-thumb .md-thumb,
+.thumb .html-thumb,
+.a-thumb .html-thumb {
+  align-self: stretch;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 8px 11px;
+  overflow: hidden;
+  text-align: left;
+  font-size: 9px;
+  line-height: 1.4;
+  color: var(--text-200, #3d3d3a);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(180deg, #000 62%, transparent);
+  mask-image: linear-gradient(180deg, #000 62%, transparent);
+}
+.thumb .md-thumb :is(h1, h2, h3, h4, h5, h6),
+.a-thumb .md-thumb :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0 0 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-000, #141413);
+}
+.thumb .md-thumb :is(p, ul, ol, table, blockquote, pre),
+.a-thumb .md-thumb :is(p, ul, ol, table, blockquote, pre) {
+  margin: 0 0 3px;
+}
+.thumb .md-thumb :is(ul, ol),
+.a-thumb .md-thumb :is(ul, ol) {
+  padding-left: 12px;
+}
+.thumb .md-thumb :is(pre, code),
+.a-thumb .md-thumb :is(pre, code) {
+  font-size: 8px;
+}
+.html-thumb-title {
+  margin-bottom: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-000, #141413);
+}
+.html-thumb-text {
+  white-space: pre-line;
+  color: var(--text-300, #55534e);
+}

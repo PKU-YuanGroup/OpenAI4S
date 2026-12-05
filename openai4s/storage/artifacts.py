@@ -14,8 +14,11 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import uuid
-from typing import Any, Callable
+import zlib
+from pathlib import Path
+from typing import Any, Callable, Iterator
 
 # The restore refusal type, imported rather than duplicated: these three
 # raises are author-written refusals on the same restore transaction the
@@ -67,8 +70,21 @@ ARTIFACT_KINDS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
             "tex",
             "ipynb",
             "txt",
+            # H-28: a requested PowerPoint was listed as "other".
+            "pptx",
+            "ppt",
+            "odp",
+            "odt",
+            "rtf",
         ),
-        ("text/markdown", "application/pdf", "text/html", "application/x-ipynb+json"),
+        (
+            "text/markdown",
+            "application/pdf",
+            "text/html",
+            "application/x-ipynb+json",
+            "application/vnd.openxmlformats-officedocument.presentationml",
+            "application/vnd.ms-powerpoint",
+        ),
     ),
     (
         "code",
@@ -127,6 +143,191 @@ ARTIFACT_KINDS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
 )
 ARTIFACT_KIND_NAMES = tuple(name for name, _ext, _ct in ARTIFACT_KINDS) + ("other",)
 
+#: H-28: how much of a PDF is read to tell a figure from a document.
+_PDF_SNIFF_BYTES = 4 * 1024 * 1024
+_PDF_PAGE = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
+#: R1-ART-2: the work is bounded. No pattern scans "from an opening to
+#: wherever the closing is": with many openings and no closing that rescanned
+#: the rest of the file once per opening (a 4 MB file took hours, holding the
+#: GIL). Streams and text objects are found by one search for the opening and
+#: one for the closing; only the first producer strings are read, each at most
+#: 256 bytes deep; and the stream bodies searched for text (raw and inflated
+#: together) stop at ``_PDF_SCAN_BUDGET`` bytes.
+_PDF_STREAM_OPEN = re.compile(rb"stream\r?\n")
+_PDF_STREAM_CLOSE = re.compile(rb"\r?\nendstream")
+_PDF_TEXT_OPEN = re.compile(rb"\bBT\b")
+_PDF_TEXT_SHOW = re.compile(rb"Tj|TJ|'|\"")
+_PDF_PRODUCER = re.compile(rb"/(?:Producer|Creator)\s*\(([^)]{0,256})")
+_PDF_PRODUCERS_READ = 16
+_PDF_SCAN_BUDGET = 4 * _PDF_SNIFF_BYTES
+#: Producers whose one-page PDF is a plot: its text is axis labels.
+_PDF_PLOTTER = re.compile(
+    rb"matplotlib|\bR\b|ggplot|cairo|plotly|kaleido|gnuplot|graphpad|prism|origin",
+    re.IGNORECASE,
+)
+
+
+def kind_by_name(filename: str | None, content_type: str | None = None) -> str:
+    """The first ``ARTIFACT_KINDS`` category the name or content type matches."""
+
+    name = str(filename or "").lower()
+    ctype = str(content_type or "").lower()
+    for kind, extensions, prefixes in ARTIFACT_KINDS:
+        if any(name.endswith("." + ext) for ext in extensions):
+            return kind
+        if any(ctype.startswith(prefix) for prefix in prefixes):
+            return kind
+    return "other"
+
+
+def pdf_is_figure(path: str | Path) -> bool | None:
+    """H-28: a one-page PDF with no text layer, or one a plotting library
+    wrote, is a figure; anything else is a document. None when the file is
+    not a readable PDF. Standard library only: the page count and whether any
+    content stream (inflated where it is Flate-compressed) shows text."""
+
+    try:
+        # R1-ART-11: a version without a snapshot is read at its workspace
+        # path, where a Cell can leave a FIFO; a plain open() waits forever
+        # for a writer. Non-blocking, then only a regular file is read.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            head = handle.read(_PDF_SNIFF_BYTES)
+    except OSError:
+        return None
+    if not head.startswith(b"%PDF"):
+        return None
+    if len(_PDF_PAGE.findall(head)) != 1:
+        return False
+    for count, producer in enumerate(_PDF_PRODUCER.finditer(head)):
+        if count >= _PDF_PRODUCERS_READ:
+            break
+        if _PDF_PLOTTER.search(producer.group(1)):
+            return True
+    budget = _PDF_SCAN_BUDGET
+    for raw in _pdf_streams(head):
+        for body in (raw, _inflate(raw)):
+            budget -= len(body)
+            if budget < 0:
+                # No text within the budget: what a page with no text is.
+                return True
+            if body and _shows_text(body):
+                return False
+    return True
+
+
+def _pdf_streams(head: bytes) -> Iterator[bytes]:
+    """Each ``stream ... endstream`` body, nearest closing first, in one pass."""
+
+    position = 0
+    while True:
+        opening = _PDF_STREAM_OPEN.search(head, position)
+        if opening is None:
+            return
+        closing = _PDF_STREAM_CLOSE.search(head, opening.end())
+        if closing is None:
+            return
+        yield head[opening.end() : closing.start()]
+        position = closing.end()
+
+
+def _shows_text(body: bytes) -> bool:
+    """Whether a text object (``BT``) is followed by a text-showing operator.
+
+    Any operator after a later ``BT`` is also after the first one, so the
+    first ``BT`` alone decides."""
+
+    opening = _PDF_TEXT_OPEN.search(body)
+    return (
+        opening is not None and _PDF_TEXT_SHOW.search(body, opening.end()) is not None
+    )
+
+
+def _inflate(raw: bytes) -> bytes:
+    try:
+        return zlib.decompressobj().decompress(raw, _PDF_SNIFF_BYTES)
+    except zlib.error:
+        return b""
+
+
+#: H-28: a PDF's verdict by the checksum of the version it was read from, so a
+#: project listing filtered by kind does not read the same bytes on every page.
+_PDF_FIGURE_BY_CHECKSUM: dict[str, bool] = {}
+_PDF_FIGURE_CACHE_MAX = 4096
+
+
+def file_kind(
+    filename: str | None,
+    content_type: str | None = None,
+    *,
+    path: str | Path | None = None,
+    size_bytes: int | None = None,
+    checksum: str | None = None,
+) -> str:
+    """The human category of one stored file, by content where the name is
+    not enough (H-28): an empty file is ``other`` whatever its extension, and
+    a PDF is an ``image`` or a ``report`` by :func:`pdf_is_figure`.
+    ``checksum``, when given, is the sha256 of the bytes at ``path``; a
+    verdict already reached for it is reused."""
+
+    if size_bytes == 0:
+        return "other"
+    kind = kind_by_name(filename, content_type)
+    if path and str(filename or "").lower().endswith(".pdf"):
+        key = str(checksum or "")
+        figure = _PDF_FIGURE_BY_CHECKSUM.get(key) if key else None
+        if figure is None:
+            figure = pdf_is_figure(path)
+            if key and figure is not None:
+                if len(_PDF_FIGURE_BY_CHECKSUM) >= _PDF_FIGURE_CACHE_MAX:
+                    _PDF_FIGURE_BY_CHECKSUM.clear()
+                _PDF_FIGURE_BY_CHECKSUM[key] = figure
+        if figure is not None:
+            return "image" if figure else "report"
+    return kind
+
+
+#: H-90: a PDF figure's first page as a small PNG, frozen beside the version's
+#: snapshot (``<snapshot>.preview.png``) by ``server/artifacts.py``.
+PAGE_PREVIEW_SUFFIX = ".preview.png"
+
+
+def page_preview_path(meta: dict | None) -> Path | None:
+    """Where a version's page preview lives: beside its snapshot, or nowhere."""
+
+    snapshot = (meta or {}).get("snapshot_path")
+    return Path(str(snapshot) + PAGE_PREVIEW_SUFFIX) if snapshot else None
+
+
+def has_page_preview(meta: dict | None) -> bool:
+    """Whether a version (or a listing row carrying ``snapshot_path``) has a
+    page preview on disk. The route that serves it checks it again."""
+
+    target = page_preview_path(meta)
+    try:
+        return target is not None and target.is_file()
+    except OSError:
+        return False
+
+
+def row_kind(row: dict) -> str:
+    """H-28: the category of one listing row (``browse_artifacts``) as its
+    card shows it: by content for a PDF or an empty file, else by name."""
+
+    size = row.get("size_bytes")
+    return file_kind(
+        row.get("filename"),
+        row.get("content_type"),
+        path=row.get("snapshot_path") or row.get("path"),
+        size_bytes=size if isinstance(size, int) else None,
+        checksum=row.get("checksum"),
+    )
+
 
 def _kind_match_sql(
     extensions: tuple[str, ...], prefixes: tuple[str, ...]
@@ -155,6 +356,22 @@ def artifact_kind_clause(kind: str) -> tuple[str, list[Any]]:
     sql = " AND ".join("NOT " + prior_sql for prior_sql, _ in earlier)
     params = [param for _, prior_params in earlier for param in prior_params]
     return "(" + sql + ")", params
+
+
+def artifact_kind_candidates(kind: str) -> tuple[str, list[Any]]:
+    """H-28: SQL (over ``a`` and its latest version ``v``) for the rows that
+    may be of ``kind``. The name decided alone, so an empty ``notes.txt`` was
+    a report and a PDF figure was never an image. Empty files are ``other``;
+    every PDF is a candidate for ``image`` and ``report``, whose content
+    decides between the two; :func:`row_kind` then decides each row."""
+
+    sql, params = artifact_kind_clause(kind)
+    if kind in ("image", "report"):
+        sql = "(" + sql + " OR lower(a.filename) LIKE ?)"
+        params = [*params, "%.pdf"]
+    if kind == "other":
+        return "(" + sql + " OR v.size_bytes=0)", params
+    return "(" + sql + " AND COALESCE(v.size_bytes,-1)<>0)", params
 
 
 Clock = Callable[[], int]
@@ -1889,7 +2106,11 @@ class ArtifactRepository:
 
         ``kind`` is a human category (``ARTIFACT_KINDS``) and
         ``include_hidden`` lists rows hidden from the list (``priority < 0``)
-        too, so a hidden file can be found and shown again (ART-12).
+        too, so a hidden file can be found and shown again (ART-12). H-28:
+        ``kind`` is the category the card shows (:func:`row_kind`): a PDF or
+        an empty file is checked by content after the read, and the read
+        continues until the page is full, so the page is never short of rows
+        a later read would have found.
 
         ``before`` is the ``(created_at, artifact_id)`` of the last row of
         the previous page, not an offset. ``created_at`` is a millisecond
@@ -1906,12 +2127,115 @@ class ArtifactRepository:
         ``filename`` only — never path, checksum, or content type. ``origin`` is
         derived from ``is_user_upload`` (``uploaded`` / ``generated``).
         """
+        clauses, params = self._browse_filters(
+            project_id=project_id,
+            filename_query=filename_query,
+            content_type=content_type,
+            origin=origin,
+            visible_to_user_id=visible_to_user_id,
+            kind=kind,
+            include_hidden=include_hidden,
+        )
+        page_size = max(1, int(limit))
+
+        def read(cursor: tuple[int, str] | None) -> list[dict]:
+            where = list(clauses)
+            values = list(params)
+            if cursor is not None:
+                before_created, before_id = cursor
+                where.append(
+                    "(a.created_at < ? OR (a.created_at = ? AND a.artifact_id < ?))"
+                )
+                values.extend([before_created, before_created, before_id])
+            sql = (
+                "SELECT a.artifact_id,a.filename,a.content_type,a.is_user_upload,"
+                "a.priority,a.latest_version_id,a.root_frame_id,a.project_id,"
+                "a.created_at,v.size_bytes,v.checksum,"
+                "v.snapshot_path AS snapshot_path,v.path AS path "
+                "FROM artifacts a LEFT JOIN artifact_versions v "
+                "ON a.latest_version_id=v.version_id WHERE "
+                + " AND ".join(where)
+                + " ORDER BY a.created_at DESC, a.artifact_id DESC LIMIT ?"
+            )
+            with self._lock:
+                rows = self._connection.execute(sql, (*values, page_size)).fetchall()
+            return [dict(row) for row in rows]
+
+        if not kind:
+            return read(before)
+        # H-28: a PDF or an empty file is filed by its content, which SQL
+        # cannot read, so those candidates are checked here. Reads continue
+        # past a rejected candidate until the page is full or the listing
+        # ends, so the caller's row-count `has_more` stays observed.
+        out: list[dict] = []
+        cursor = before
+        while True:
+            batch = read(cursor)
+            for row in batch:
+                if row_kind(row) != kind:
+                    continue
+                out.append(row)
+                if len(out) == page_size:
+                    return out
+            if len(batch) < page_size:
+                return out
+            tail = batch[-1]
+            cursor = (int(tail["created_at"] or 0), str(tail["artifact_id"]))
+
+    def browse_artifact_filenames(
+        self,
+        *,
+        project_id: str,
+        filename_query: str | None = None,
+        content_type: str | None = None,
+        origin: str | None = None,
+        visible_to_user_id: str | None = None,
+        kind: str | None = None,
+        include_hidden: bool = False,
+    ) -> list[str | None]:
+        """R1-UIB-12: the filename of every row ``browse_artifacts`` pages
+        through for the same filter, in one unpaged read, so the index can
+        say how many match. ``kind`` is decided per row exactly as there (a
+        PDF's verdict is reused by checksum)."""
+        clauses, params = self._browse_filters(
+            project_id=project_id,
+            filename_query=filename_query,
+            content_type=content_type,
+            origin=origin,
+            visible_to_user_id=visible_to_user_id,
+            kind=kind,
+            include_hidden=include_hidden,
+        )
+        sql = (
+            "SELECT a.filename,a.content_type,v.size_bytes,v.checksum,"
+            "v.snapshot_path AS snapshot_path,v.path AS path "
+            "FROM artifacts a LEFT JOIN artifact_versions v "
+            "ON a.latest_version_id=v.version_id WHERE " + " AND ".join(clauses)
+        )
+        with self._lock:
+            rows = [dict(row) for row in self._connection.execute(sql, tuple(params))]
+        return [
+            row.get("filename") for row in rows if not kind or row_kind(row) == kind
+        ]
+
+    def _browse_filters(
+        self,
+        *,
+        project_id: str,
+        filename_query: str | None,
+        content_type: str | None,
+        origin: str | None,
+        visible_to_user_id: str | None,
+        kind: str | None,
+        include_hidden: bool,
+    ) -> tuple[list[str], list[Any]]:
+        """The WHERE conjuncts of one project listing filter (no cursor)."""
         clauses: list[str] = ["a.project_id=?"]
         params: list[Any] = [project_id]
         if not include_hidden:
             clauses.append("COALESCE(a.priority,0)>=0")
         if kind:
-            kind_sql, kind_params = artifact_kind_clause(kind)
+            kind_sql, kind_params = artifact_kind_candidates(kind)
             clauses.append(kind_sql)
             params.extend(kind_params)
         query = (filename_query or "").strip()
@@ -1936,25 +2260,7 @@ class ArtifactRepository:
             )
             clauses.append(clause)
             params.extend(clause_params)
-        if before is not None:
-            before_created, before_id = before
-            clauses.append(
-                "(a.created_at < ? OR (a.created_at = ? AND a.artifact_id < ?))"
-            )
-            params.extend([before_created, before_created, before_id])
-        page_size = max(1, int(limit))
-        sql = (
-            "SELECT a.artifact_id,a.filename,a.content_type,a.is_user_upload,"
-            "a.priority,a.latest_version_id,a.root_frame_id,a.project_id,"
-            "a.created_at,v.size_bytes,v.checksum "
-            "FROM artifacts a LEFT JOIN artifact_versions v "
-            "ON a.latest_version_id=v.version_id WHERE "
-            + " AND ".join(clauses)
-            + " ORDER BY a.created_at DESC, a.artifact_id DESC LIMIT ?"
-        )
-        with self._lock:
-            rows = self._connection.execute(sql, (*params, page_size)).fetchall()
-        return [dict(row) for row in rows]
+        return clauses, params
 
     def list_artifact_names(self) -> list[dict]:
         """Store-wide ``(filename, artifact_id, latest_version_id)`` rows.
@@ -2410,11 +2716,13 @@ class ArtifactRepository:
     def list_root_artifact_versions(self, root_frame_id: str) -> dict[str, list[dict]]:
         """Every version of one session's Artifacts in a single read, keyed by
         Artifact and newest first, with the snapshot path ``list_versions``
-        omits."""
+        omits and the live ``path`` it was captured from (H-23), and when it
+        was saved (R1-UIB-11)."""
         with self._lock:
             rows = self._connection.execute(
                 "SELECT v.version_id,v.artifact_id,v.filename,v.checksum,"
-                "v.snapshot_path FROM artifact_versions v JOIN artifacts a "
+                "v.snapshot_path,v.path,v.created_at "
+                "FROM artifact_versions v JOIN artifacts a "
                 "ON a.artifact_id=v.artifact_id WHERE a.root_frame_id=? "
                 "ORDER BY v.created_at DESC, v.rowid DESC",
                 (root_frame_id,),

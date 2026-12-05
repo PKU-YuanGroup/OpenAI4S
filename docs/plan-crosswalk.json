@@ -39,7 +39,7 @@
       "tests": "tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "b695dee774416f97abc46e096f27171f72e3984c6c14ba289289ee7112922c0b"
+      "evidence_digest": "1ca950c8940945bb6001a5c94c17c52da787919ecd662cd9d8d7fc3b2f2263e8"
     },
     {
       "source": "R1",
@@ -231,7 +231,7 @@
       "tests": "tests/test_retrieval_source.py,tests/test_retrieval_provenance.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "6381786fe20e6d1a8fda4c479c5feba21eb56aa3e3f79fd11462c86d3788a260"
+      "evidence_digest": "33dce28183b05b20d7e4b372c17e6a960c5161f9a85392d6bceb44b33be8a35d"
     },
     {
       "source": "R3",
@@ -241,11 +241,11 @@
       "integrated": "P0-1",
       "plan_conclusion": "纳入",
       "status": "closed",
-      "status_note": "local auth required on loopback, and on every bind with no opt-out since 0.3.0 (the loopback-only OPENAI4S_REQUIRE_TOKEN=0 hatch granted for one minor release by D1 is removed, and a daemon started with it is driven over the wire and still refuses an anonymous caller); the DNS-rebinding Host allowlist verified on the wire against a real server, ahead of both the Origin guard and the token gate. The exit matrix itself was added later: an unauthenticated WebSocket upgrade, a sweep of every routable path from contract.http_routes(), and a cookie replayed against a handler that did not issue it -- three legs this row previously claimed without evidence.",
-      "tests": "tests/test_auth_exit_matrix.py,tests/test_gateway_host_allowlist.py,tests/test_token_query_bootstrap.py",
+      "status_note": "local auth required on loopback, and on every bind with no opt-out since 0.3.0 (the loopback-only OPENAI4S_REQUIRE_TOKEN=0 hatch granted for one minor release by D1 is removed, and a daemon started with it is driven over the wire and still refuses an anonymous caller); the DNS-rebinding Host allowlist verified on the wire against a real server, ahead of both the Origin guard and the token gate. The exit matrix itself was added later: an unauthenticated WebSocket upgrade, a sweep of every routable path from contract.http_routes(), and a cookie replayed against a handler that did not issue it -- three legs this row previously claimed without evidence. G-8 adds `/signin` to the exempt set: it authenticates itself with a single-use, three-minute code that only a token holder can mint (POST /api/v1/auth/signin-code sits behind the gate), GET never spends it, and replay, prefetch, brute force, cross-origin and minting without the token are each refused in tests/test_signin_codes.py.",
+      "tests": "tests/test_auth_exit_matrix.py,tests/test_gateway_host_allowlist.py,tests/test_token_query_bootstrap.py,tests/test_signin_codes.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "964c105e95dee176dd282152f1b0f3c47f050b3b157316c3c2529c5b392733e3"
+      "evidence_digest": "b3950f842abad7882b3072cf27fc0a467b02bcb12a9a7ae6c12ff7b2b80784c7"
     },
     {
       "source": "R3",
@@ -300,7 +300,7 @@
       "tests": "tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "b695dee774416f97abc46e096f27171f72e3984c6c14ba289289ee7112922c0b"
+      "evidence_digest": "1ca950c8940945bb6001a5c94c17c52da787919ecd662cd9d8d7fc3b2f2263e8"
     },
     {
       "source": "R3",
@@ -355,7 +355,7 @@
       "tests": "tests/test_plan_resume_claim.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "9f1a4449b5647d98222bda98caad254ecdcb5738b167a2bd0b96791d806af156"
+      "evidence_digest": "1834b7ce0c7d479c0b526296e06f887e2f9110a0c1ce9827ddf5fde320e34f20"
     },
     {
       "source": "R4",
@@ -365,11 +365,11 @@
       "integrated": "P0-3",
       "plan_conclusion": "纳入",
       "status": "closed",
-      "status_note": "MCP fault-driven eviction, bounded reads, process-group close. Re-audited: `_MAX_FRAME_BYTES` was counted in characters off a `text=True` pipe, one `read(1)` per character, so a frame at the limit allocated a four-million-element list of one-character strings. The reader is now raw and chunked and the budget is bytes. The wrong-ID flood arm had no test until tests/test_mcp_lifecycle.py grew one; the budget could be deleted without turning anything red. Re-audited 2026-08-23 after tests/test_mcp_lifecycle.py changed: four connections stopped putting the cold-subprocess `initialize` handshake on the same short deadline as the request under test (construct at 30s, then `connection._timeout = <short>`, the idiom the file already used at its flush points), and the late-reply-discard case waits for the abandoned id to be popped instead of sleeping four seconds. No assertion moved: the eviction bound, `len(_abandoned)`, the desync flush and the byte budget are asserted exactly as before, and the late-reply case now also asserts the late answer arrived, which it previously assumed.",
+      "status_note": "MCP fault-driven eviction, bounded reads, process-group close. Re-audited: `_MAX_FRAME_BYTES` was counted in characters off a `text=True` pipe, one `read(1)` per character, so a frame at the limit allocated a four-million-element list of one-character strings. The reader is now raw and chunked and the budget is bytes. The wrong-ID flood arm had no test until tests/test_mcp_lifecycle.py grew one; the budget could be deleted without turning anything red. Re-audited 2026-08-23 after tests/test_mcp_lifecycle.py changed: four connections stopped putting the cold-subprocess `initialize` handshake on the same short deadline as the request under test (construct at 30s, then `connection._timeout = <short>`, the idiom the file already used at its flush points), and the late-reply-discard case waits for the abandoned id to be popped instead of sleeping four seconds. No assertion moved: the eviction bound, `len(_abandoned)`, the desync flush and the byte budget are asserted exactly as before, and the late-reply case now also asserts the late answer arrived, which it previously assumed. Re-audited 2026-12-01 after tests/test_mcp_lifecycle.py grew five tests for the startup allowance of `initialize` (OpenMHS issue 57): a connector that sets no `timeout` may take up to 600 s (`OPENAI4S_MCP_STARTUP_S`, at most 600 s) to answer the handshake, because a server can start a simulator before it answers; every later request keeps the request deadline, an explicit `timeout` still bounds the handshake, and a server that exits still fails it at once. No existing test or assertion changed: the eviction bound, `len(_abandoned)`, the desync flush and the byte budget are asserted exactly as before.",
       "tests": "tests/test_mcp_lifecycle.py,tests/test_kernel_oversized_frame.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "93e535b97691298da945bb9ce49727213adcf6830629e7ac16c92d9cd2ec803f"
+      "evidence_digest": "8fa1f7700a0367359b98c402516fedc5fde067bb055cc2e699e9af0856e5a842"
     },
     {
       "source": "R4",
@@ -397,7 +397,7 @@
       "tests": "tests/test_materialisation_atomicity.py,tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "dcafe554b26ea43c113960a1fee9c7a00aee424d3bb6a468a92f929f0c920248"
+      "evidence_digest": "e41a66ec471dd6159c2eb429567a6cde7fa5a094c0c835f6ca3429028f38f21e"
     },
     {
       "source": "R4",
@@ -463,11 +463,11 @@
       "integrated": "P0-3",
       "plan_conclusion": "纳入",
       "status": "closed",
-      "status_note": "MCP fault-driven eviction, bounded reads, process-group close Re-audited with R4/P0-2: same reader, same byte budget. The wrong-ID flood arm had no test until tests/test_mcp_lifecycle.py grew one; the budget could be deleted without turning anything red. Re-audited 2026-08-23 after tests/test_mcp_lifecycle.py changed: four connections stopped putting the cold-subprocess `initialize` handshake on the same short deadline as the request under test (construct at 30s, then `connection._timeout = <short>`, the idiom the file already used at its flush points), and the late-reply-discard case waits for the abandoned id to be popped instead of sleeping four seconds. No assertion moved: the eviction bound, `len(_abandoned)`, the desync flush and the byte budget are asserted exactly as before, and the late-reply case now also asserts the late answer arrived, which it previously assumed.",
+      "status_note": "MCP fault-driven eviction, bounded reads, process-group close Re-audited with R4/P0-2: same reader, same byte budget. The wrong-ID flood arm had no test until tests/test_mcp_lifecycle.py grew one; the budget could be deleted without turning anything red. Re-audited 2026-08-23 after tests/test_mcp_lifecycle.py changed: four connections stopped putting the cold-subprocess `initialize` handshake on the same short deadline as the request under test (construct at 30s, then `connection._timeout = <short>`, the idiom the file already used at its flush points), and the late-reply-discard case waits for the abandoned id to be popped instead of sleeping four seconds. No assertion moved: the eviction bound, `len(_abandoned)`, the desync flush and the byte budget are asserted exactly as before, and the late-reply case now also asserts the late answer arrived, which it previously assumed. Re-audited 2026-12-01 after tests/test_mcp_lifecycle.py grew five tests for the startup allowance of `initialize` (OpenMHS issue 57): a connector that sets no `timeout` may take up to 600 s (`OPENAI4S_MCP_STARTUP_S`, at most 600 s) to answer the handshake, because a server can start a simulator before it answers; every later request keeps the request deadline, an explicit `timeout` still bounds the handshake, and a server that exits still fails it at once. No existing test or assertion changed: the eviction bound, `len(_abandoned)`, the desync flush and the byte budget are asserted exactly as before.",
       "tests": "tests/test_mcp_lifecycle.py,tests/test_kernel_oversized_frame.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "93e535b97691298da945bb9ce49727213adcf6830629e7ac16c92d9cd2ec803f"
+      "evidence_digest": "8fa1f7700a0367359b98c402516fedc5fde067bb055cc2e699e9af0856e5a842"
     },
     {
       "source": "R5",
@@ -495,7 +495,7 @@
       "tests": "tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "b695dee774416f97abc46e096f27171f72e3984c6c14ba289289ee7112922c0b"
+      "evidence_digest": "1ca950c8940945bb6001a5c94c17c52da787919ecd662cd9d8d7fc3b2f2263e8"
     },
     {
       "source": "R5",
@@ -634,7 +634,7 @@
       "tests": "tests/test_materialisation_atomicity.py,tests/test_artifact_ref_chip.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "dcafe554b26ea43c113960a1fee9c7a00aee424d3bb6a468a92f929f0c920248"
+      "evidence_digest": "e41a66ec471dd6159c2eb429567a6cde7fa5a094c0c835f6ca3429028f38f21e"
     },
     {
       "source": "R6",
@@ -745,7 +745,7 @@
       "tests": "tests/test_annotation_version_binding.py,tests/test_checkpoint_binding_survival.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "fa3962f71b667467bdd578ab2118dcda1a013ddd994f04dd48af18d2230f955b"
+      "evidence_digest": "bd051aa3a8f8aabeefddf800ba502d59a763d0aecedbac9006ed63bc5b8769ff"
     },
     {
       "source": "R7",

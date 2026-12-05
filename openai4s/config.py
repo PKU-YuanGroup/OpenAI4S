@@ -99,6 +99,7 @@ def _default_data_dir() -> Path:
 # app works with keys a user already has exported for other tools.
 _NATIVE_KEY_ENV = {
     "ark": ("ARK_API_KEY", "DOUBAO_API_KEY"),
+    "stepfun": ("STEP_API_KEY", "STEPFUN_API_KEY"),
     "chatgpt": ("OPENAI_API_KEY",),
     "openai_responses": ("OPENAI_API_KEY",),
     "claude": ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY"),
@@ -185,8 +186,8 @@ class LLMConfig:
     """Multi-provider base-model config.
 
     A single `provider` selects one of the wire adapters in ``llm.PROVIDERS``
-    (ark / chatgpt / openai_responses / claude / gemini / ollama). ``base_url``
-    and ``model`` are left empty by default — ``llm.chat`` fills in the
+    (ark / stepfun / chatgpt / openai_responses / claude / gemini / ollama).
+    ``base_url`` and ``model`` are left empty by default — ``llm.chat`` fills in the
     provider's built-in defaults — but can be overridden per provider.
 
     Env-var resolution (checked in order, first non-placeholder value wins for keys):
@@ -240,6 +241,11 @@ class LLMConfig:
     retry_max_delay_s: float = field(
         default_factory=lambda: os.environ.get("OPENAI4S_LLM_RETRY_MAX_DELAY", "8")
     )
+    #: G-44: ``low`` / ``medium`` / ``high`` chosen for a session (or as the
+    #: instance default); ``""`` leaves it to the provider and to
+    #: ``OPENAI4S_LLM_REASONING_EFFORT``. Mapped per wire by ``llm/reasoning.py``.
+    #: Last, so the positional prefix callers rely on stays as it was.
+    reasoning_effort: str = ""
 
     def __post_init__(self) -> None:
         # ``timeout_s`` reaches ``HTTPExchangeDeadline(idle_timeout=...)``,

@@ -194,7 +194,10 @@ class SidecarManifest:
                 flags=ast.PyCF_ONLY_AST,
                 dont_inherit=True,
             )
-        except (SyntaxError, ValueError) as error:
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
+            # R5-ROB-5: a source too deep to read is a sidecar that does not
+            # compile. A recorded manifest is untrusted, and the recovery
+            # readers that parse one catch TypeError and ValueError only.
             raise ValueError(
                 f"sidecar {self.name!r} does not compile: {error}"
             ) from error
@@ -633,7 +636,9 @@ def frozen_sidecar_bootstrap_code(sidecar: SidecarManifest) -> str:
     The generated code decodes and re-hashes the manifest bytes inside the
     candidate kernel, creates namespace-package parents without executing Host
     code, and only publishes the module to its parent after ``exec`` succeeds.
-    It never reads ``source_path``.
+    It never reads ``source_path``. A Skill the licence gate refuses now
+    (``_o4s_licence_refused_skills``, from the licence hook recovery runs
+    before it) is not installed: the recovery fails and says why.
     """
 
     if sidecar.import_mode != "module":
@@ -684,6 +689,7 @@ def frozen_sidecar_bootstrap_code(sidecar: SidecarManifest) -> str:
         "__o4s_catalog = __o4s_policy.get('_o4s_catalog_namespace')\n"
         "__o4s_denied = __o4s_policy.get('_o4s_denied_skills')\n"
         "__o4s_disabled = __o4s_policy.get('_o4s_disabled_skills')\n"
+        "__o4s_licence = __o4s_policy.get('_o4s_licence_refused_skills')\n"
         "__o4s_order_state = __o4s_policy.get('_o4s_skill_load_order')\n"
         "if (\n"
         "    not isinstance(__o4s_skill_dirs, set)\n"
@@ -693,6 +699,7 @@ def frozen_sidecar_bootstrap_code(sidecar: SidecarManifest) -> str:
         "    or not isinstance(__o4s_catalog, str)\n"
         "    or not isinstance(__o4s_denied, set)\n"
         "    or not isinstance(__o4s_disabled, set)\n"
+        "    or not isinstance(__o4s_licence, dict)\n"
         "    or not isinstance(__o4s_order_state, list)\n"
         "    or len(__o4s_order_state) != 1\n"
         "    or not isinstance(__o4s_order_state[0], int)\n"
@@ -712,6 +719,11 @@ def frozen_sidecar_bootstrap_code(sidecar: SidecarManifest) -> str:
         "    or __o4s_skill_directory in __o4s_disabled\n"
         "):\n"
         "    raise RuntimeError('frozen sidecar is denied by capability policy')\n"
+        "if __o4s_skill_directory in __o4s_licence:\n"
+        "    raise RuntimeError(\n"
+        "        'frozen sidecar is refused for its licence: '\n"
+        "        + str(__o4s_licence[__o4s_skill_directory])\n"
+        "    )\n"
         "__o4s_expected_roots = {__o4s_skill_directory}\n"
         "if __o4s_skill_directory in __o4s_direct_dirs:\n"
         "    __o4s_expected_roots.add(__o4s_catalog)\n"
@@ -893,7 +905,8 @@ def replay_safety_error(
     if language == "python":
         try:
             tree = ast.parse(code)
-        except SyntaxError as error:
+        except (SyntaxError, ValueError, MemoryError, RecursionError) as error:
+            # R3-RUN-5: a cell too deep to read is one this cannot vouch for.
             return f"cell does not parse: {error}"
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

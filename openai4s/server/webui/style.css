@@ -1,7 +1,7 @@
-@font-face{font-family:"Anthropic Sans";src:url("/static/vendor/fonts/AnthropicSans-Roman-Variable-CFxw3nG7.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
-@font-face{font-family:"Anthropic Sans";src:url("/static/vendor/fonts/AnthropicSans-Italic-Variable-BI1hrwN4.woff2") format("woff2");font-weight:100 900;font-style:italic;font-display:swap}
-@font-face{font-family:"Anthropic Serif";src:url("/static/vendor/fonts/AnthropicSerif-Roman-Variable-C-BHYa_K.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
-@font-face{font-family:"Anthropic Mono";src:url("/static/vendor/fonts/AnthropicMono-Roman-Web-B88FVziN.woff2") format("woff2");font-weight:400 700;font-style:normal;font-display:swap}
+@font-face{font-family:"Anthropic Sans";src:url("vendor/fonts/AnthropicSans-Roman-Variable-CFxw3nG7.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"Anthropic Sans";src:url("vendor/fonts/AnthropicSans-Italic-Variable-BI1hrwN4.woff2") format("woff2");font-weight:100 900;font-style:italic;font-display:swap}
+@font-face{font-family:"Anthropic Serif";src:url("vendor/fonts/AnthropicSerif-Roman-Variable-C-BHYa_K.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"Anthropic Mono";src:url("vendor/fonts/AnthropicMono-Roman-Web-B88FVziN.woff2") format("woff2");font-weight:400 700;font-style:normal;font-display:swap}
 
 :root{
   /* Claude design system: a warm cream floor, a serif for headlines only, a
@@ -133,6 +133,7 @@ button{font:inherit;cursor:pointer}
 .d-row .d-status{display:inline-flex;align-items:center;gap:4px}
 .d-row .d-status.blocked_by_guardian{color:var(--danger);background:var(--danger-bg)}
 .d-row .d-status.cancelled{color:var(--text-200);background:var(--bg-200)}
+.d-row .d-status.interrupted{color:var(--warn-text);background:var(--warn-bg)}
 .d-dot.live{border-color:var(--success);background:var(--success);box-shadow:0 0 0 3px var(--success-bg);animation:os-pulse 1.4s ease-in-out infinite}
 .d-run{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:var(--success-text);background:var(--success-bg);border-radius:10px;padding:1px 8px;white-space:nowrap;flex:none}
 .d-run .d-run-dot{width:6px;height:6px;border-radius:50%;background:var(--success);animation:os-pulse 1.4s ease-in-out infinite}
@@ -2152,6 +2153,7 @@ html[data-theme="dark"] .toggle:disabled{background:var(--bg-300)}
 .s-badge.outcome+.s-badge.live{margin-left:6px}
 .s-badge.outcome.failed,.s-badge.outcome.blocked_by_guardian{background:var(--danger-bg);color:var(--danger)}
 .s-badge.outcome.cancelled{background:var(--bg-200);color:var(--text-200)}
+.s-badge.outcome.interrupted{background:var(--warn-bg);color:var(--warn-text)}
 /* M-73: the open session's branches, under its row. */
 .session-branches{display:flex;flex-direction:column;gap:1px;margin:0 0 2px 22px}
 .session-branch{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:0;border-radius:var(--radius);background:transparent;color:var(--text-300);font:inherit;font-size:13px;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden}

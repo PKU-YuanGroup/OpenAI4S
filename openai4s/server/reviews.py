@@ -8,6 +8,9 @@ concrete ``MessageJob`` / ``GatewayError`` types.
 from __future__ import annotations
 
 import dataclasses
+import json
+import os
+import stat
 import threading
 import time
 import uuid
@@ -16,10 +19,31 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, MutableMapping, Protocol
 
 from openai4s.endpoint_identity import normalize_endpoint
+from openai4s.server.review_reader import (
+    ReviewReader,
+    open_for_review,
+    review_tool_budget,
+)
+from openai4s.server.review_refs import attach_refs
+from openai4s.storage.branch_projection import project_branch_records
+
+#: How long one Reviewer request may wait for the provider, never more than the
+#: session's own limit. It was 45 s while a review was something a person asked
+#: for. G-102 made the review automatic, and a real turn on a reasoning model
+#: showed what 45 s means there: the request is not streamed, so the response
+#: headers arrive only after the model has finished thinking about the whole
+#: packet, the wait hit 45.4 s, and the card read "Review unavailable" on a
+#: turn whose own model calls had taken up to 54 s without complaint.
+REVIEW_TIMEOUT_S = 120.0
+#: H-15: the light re-review after a follow-up reads with at most this many
+#: tool steps (the full review's cap is `OPENAI4S_REVIEW_MAX_STEPS`).
+RECHECK_MAX_STEPS = 3
 
 
 class ReviewStore(Protocol):
     def get_setting(self, key: str, default: str | None = None) -> str | None: ...
+
+    def set_setting(self, key: str, value: str) -> None: ...
 
     def list_model_profiles(self) -> list[dict]: ...
 
@@ -92,6 +116,364 @@ ReviewStoreProvider = Callable[[], ReviewStore]
 
 
 _LEGACY_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"0", "false", "no", "off"})
+
+#: G-102: what auto-review does when neither the session nor the instance
+#: setting says: on, unless this variable says off. Stored settings always
+#: win; the offline test suite pins it off so a completed turn there makes no
+#: reviewer call.
+AUTO_REVIEW_DEFAULT_ENV = "OPENAI4S_AUTO_REVIEW_DEFAULT"
+#: G-102: set once the first automatic review has carried its notice.
+AUTO_REVIEW_NOTICE_SETTING = "auto_review_notice_shown"
+
+
+def auto_review_default() -> bool:
+    """Auto-review's built-in default: on (G-102), unless the env says off."""
+
+    raw = os.environ.get(AUTO_REVIEW_DEFAULT_ENV, "")
+    return str(raw).strip().lower() not in _FALSE
+
+
+def auto_review_setting(store: Any, root_frame_id: str) -> bool:
+    """The effective switch: the session's, else the instance's, else on."""
+
+    value = store.get_setting(f"review:auto:{root_frame_id}")
+    if value is None:
+        value = store.get_setting("auto_review_enabled")
+    if value is None:
+        return auto_review_default()
+    return str(value or "").strip().lower() in _LEGACY_TRUE
+
+
+def _local_workspace(state: Any) -> Path | None:
+    """The session workspace on this machine, for the reviewer's file reads."""
+
+    for name in ("workspace", "local_workspace"):
+        value = getattr(state, name, None)
+        if value and Path(value).is_dir():
+            return Path(value)
+    return None
+
+
+def _turn_cells(
+    store: Any, root_frame_id: str, branch_id: Any, cell_count_before: Any
+) -> tuple[list[dict], Callable[[Mapping[str, Any]], bool]]:
+    """R1-REV-3: the Cells of ``branch_id`` (its inherited prefix included),
+    and which of them ran in this turn.
+
+    ``list_cells(root)`` is every Cell logged under the session: a sibling
+    branch's and the ones a revert abandoned too, which the Reviewer then
+    took for this conversation's earlier turns. The turn's own Cells are
+    still the ones logged after ``cell_count_before`` (a count over every
+    branch), matched by id.
+    """
+
+    everything = list(store.list_cells(root_frame_id))
+    boundary = max(0, min(int(cell_count_before or 0), len(everything)))
+    if not branch_id:
+        return everything, lambda cell: _position(everything, cell) >= boundary
+    try:
+        cells = project_branch_records(
+            store,
+            root_frame_id,
+            str(branch_id),
+            list_local=lambda selected: store.list_cells(
+                root_frame_id, branch_id=selected
+            ),
+            record_position=lambda cell: int(
+                cell.get("state_revision") or cell.get("cell_index") or 0
+            ),
+            cursor_key="cell_cursor",
+        )
+    except Exception:  # noqa: BLE001 - an unreadable history keeps the old view
+        return everything, lambda cell: _position(everything, cell) >= boundary
+    recent = {
+        str(cell.get("producing_cell_id"))
+        for cell in everything[boundary:]
+        if cell.get("producing_cell_id")
+    }
+    return list(cells), lambda cell: str(cell.get("producing_cell_id")) in recent
+
+
+def _position(cells: list[dict], cell: Mapping[str, Any]) -> int:
+    return next((i for i, item in enumerate(cells) if item is cell), len(cells))
+
+
+#: R1-RUN-5: how the Reviewer is told an execution record is a background job.
+#: Its row looks like a Cell's (same table, source, output, ``wall_s``), and a
+#: real-model Reviewer read a 25 s job as a Cell that slept for 25 s.
+BACKGROUND_RAN_IN = "a background worker of its own; no Cell waited on it"
+_BACKGROUND_STATES = {"ok": "completed", "error": "failed", "interrupted": "stopped"}
+#: The calls that name a job: how the agent waited for or looked at it.
+_BACKGROUND_CALLS = ("exec_wait", "exec_peek", "exec_interrupt")
+#: At most this many background jobs go into ``tool_evidence``, newest kept.
+MAX_REVIEW_JOBS = 8
+#: R1-REV-17: at most this many of the turn's steps are read for a review
+#: (newest); ``review._bounded_packet`` shows ten and counts the rest.
+MAX_REVIEW_STEP_ROWS = 400
+
+
+def background_job_of(cell: Mapping[str, Any]) -> dict[str, str] | None:
+    """The background job an execution record is, or None for a Cell (R1-RUN-5).
+
+    ``record_background_cell`` files a finished job under the job's id and the
+    background Notebook segment; a Cell has a ``c-`` id and its kernel's.
+    """
+    from openai4s.server.artifacts import BACKGROUND_KERNEL_ID
+
+    job_id = str(cell.get("producing_cell_id") or "")
+    if not job_id.startswith("exec-") or cell.get("kernel_id") != BACKGROUND_KERNEL_ID:
+        return None
+    status = "interrupted" if cell.get("interrupted") else str(cell.get("status") or "")
+    return {
+        "job_id": job_id,
+        "state": _BACKGROUND_STATES.get(status, status or "unknown"),
+        "ran_in": BACKGROUND_RAN_IN,
+    }
+
+
+def _last_line(*texts: Any) -> str:
+    for text in texts:
+        lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+        if lines:
+            return lines[-1][:200]
+    return ""
+
+
+def _job_calls(store: Any, root_frame_id: str) -> list[dict]:
+    """The session's audited ``exec_wait``/``exec_peek``/``exec_interrupt`` calls.
+
+    Neither the native tools nor ``host.exec_*`` from a Cell record a step,
+    so ``tool_evidence`` (built from steps) never showed them; the Host call
+    audit log has both.
+    """
+    lister = getattr(store, "list_session_host_calls", None)
+    if not callable(lister):
+        return []
+    try:
+        rows = lister(root_frame_id, limit=2_000)
+    except Exception:  # noqa: BLE001 - missing evidence is not a failed review
+        return []
+    return [row for row in rows if row.get("method") in _BACKGROUND_CALLS]
+
+
+def _running_jobs(state: Any) -> list[dict]:
+    """Jobs still running when the review starts (they have no record yet)."""
+    executor = getattr(getattr(state, "dispatcher", None), "_bg_executor", None)
+    summaries = getattr(executor, "summaries", None)
+    if not callable(summaries):
+        return []
+    try:
+        return [job for job in summaries() if job.get("status") == "running"]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def background_job_evidence(
+    store: Any,
+    root_frame_id: str,
+    cells: list[dict],
+    this_turn: Callable[[Mapping[str, Any]], bool],
+    running: list[dict],
+) -> list[dict[str, Any]]:
+    """One ``tool_evidence`` entry per background job of this turn (R1-RUN-5).
+
+    Each says the job ran in its own worker, how it was started, the calls
+    that waited for or read it, how it ended, how long it ran and its last
+    output line. Jobs still running are listed as such. Newest
+    ``MAX_REVIEW_JOBS`` only.
+    """
+    calls = _job_calls(store, root_frame_id)
+
+    def waits(job_id: str) -> dict[str, int]:
+        counted: dict[str, int] = {}
+        for row in calls:
+            if job_id in str(row.get("args_preview") or ""):
+                method = str(row.get("method"))
+                counted[method] = counted.get(method, 0) + 1
+        return counted
+
+    def waited_words(counted: dict[str, int]) -> str:
+        if not counted:
+            return "never waited for or read"
+        return "waited for or read with " + ", ".join(
+            f"{method} x{count}" for method, count in sorted(counted.items())
+        )
+
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for cell in cells:
+        job = background_job_of(cell)
+        if job is None or not this_turn(cell):
+            continue
+        job_id = job["job_id"]
+        seen.add(job_id)
+        wall = cell.get("wall_s")
+        duration = (
+            round(float(wall), 2)
+            if isinstance(wall, (int, float)) and not isinstance(wall, bool)
+            else None
+        )
+        started_by = "the user" if cell.get("origin") == "user" else "exec_background"
+        counted = waits(job_id)
+        last = _last_line(cell.get("error"), cell.get("stdout"))
+        entries.append(
+            {
+                "kind": "background_job",
+                "title": f"Background job {job_id}",
+                "status": job["state"],
+                "summary": (
+                    f"started with {started_by}; ran"
+                    + (f" {duration} s" if duration is not None else "")
+                    + f" in {BACKGROUND_RAN_IN}; {waited_words(counted)}; "
+                    + f"ended {job['state']}"
+                    + (f"; last output line: {last}" if last else "")
+                ),
+                "input": {"job_id": job_id, "started_by": started_by, "calls": counted},
+                "output": {
+                    "state": job["state"],
+                    "duration_s": duration,
+                    "last_line": last,
+                    "record": cell.get("cell_index"),
+                },
+            }
+        )
+    for job in running:
+        job_id = str(job.get("exec_id") or "")
+        if not job_id or job_id in seen:
+            continue
+        counted = waits(job_id)
+        last = str(job.get("output_tail") or "")[:200]
+        entries.append(
+            {
+                "kind": "background_job",
+                "title": f"Background job {job_id}",
+                "status": "running",
+                "summary": (
+                    f"still running in {BACKGROUND_RAN_IN} when this review "
+                    f"began; {waited_words(counted)}"
+                    + (f"; last output line so far: {last}" if last else "")
+                ),
+                "input": {"job_id": job_id, "calls": counted},
+                "output": {"state": "running", "last_line": last},
+            }
+        )
+    return entries[-MAX_REVIEW_JOBS:]
+
+
+#: R1-REV-18: Host calls that record no step but that an answer can rest on,
+#: with what each one did. The rest of the unrecorded methods are
+#: introspection (lists, status reads), session or delegation plumbing, or
+#: secret-bearing; none of them is evidence for a claim about the science.
+REVIEW_HOST_CALLS: dict[str, str] = {
+    "memory_search": "recalled from memory",
+    "remember": "saved a memory",
+    "memory_update": "changed a memory",
+    "memory_forget": "deleted a memory",
+    "query": "read the session database",
+    "collect": "collected delegated children's results",
+    "stop_child": "stopped a delegated child",
+    "compute_submit": "submitted a remote compute job",
+    "compute_status": "checked a remote compute job",
+    "compute_result": "fetched a remote compute job's result",
+    "compute_cancel": "cancelled a remote compute job",
+    "compute_ssh": "ran a command on a remote compute host",
+    "compute_scp": "copied files to or from a remote compute host",
+    "llm": "asked a language model from inside a Cell",
+    "judge": "scored with a judge template",
+    "view_image": "looked at an image",
+}
+#: The newest calls of each method shown with their arguments.
+_CALLS_SHOWN = 5
+
+
+def _turn_started_ms(store: Any, root_frame_id: str) -> int | None:
+    """When this turn began: its user message's ``created_at``, or None.
+
+    A message steered into the running turn is a user row too, written
+    mid-turn; it does not start one.
+    """
+    lister = getattr(store, "list_messages", None)
+    if not callable(lister):
+        return None
+    try:
+        messages = lister(root_frame_id, limit=50, newest_first=True)
+    except Exception:  # noqa: BLE001 - missing evidence is not a failed review
+        return None
+    for message in messages:
+        metadata = message.get("metadata")
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except ValueError:
+                metadata = None
+        steered = isinstance(metadata, dict) and metadata.get("steering")
+        if message.get("role") != "user" or steered:
+            continue
+        if message.get("created_at") is not None:
+            return int(message["created_at"])
+    return None
+
+
+def host_call_evidence(
+    store: Any, root_frame_id: str, since_ms: int | None
+) -> list[dict[str, Any]]:
+    """One ``tool_evidence`` entry per kind of unrecorded Host call this turn.
+
+    R1-REV-18: a turn that recalled a memory, ran a remote job or called
+    ``host.llm`` from a Cell left no step for any of it, so a claim resting
+    on that work read to the Reviewer as having no evidence. The Host call
+    audit log has each call: its bounded arguments, whether it succeeded
+    and the shape of its result (never the result itself).
+    """
+    if since_ms is None:
+        return []
+    lister = getattr(store, "list_session_host_calls", None)
+    if not callable(lister):
+        return []
+    try:
+        rows = lister(root_frame_id, limit=2_000)
+    except Exception:  # noqa: BLE001 - missing evidence is not a failed review
+        return []
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        method = str(row.get("method") or "")
+        if method in REVIEW_HOST_CALLS and int(row.get("created_at") or 0) >= since_ms:
+            grouped.setdefault(method, []).append(row)
+    entries: list[dict[str, Any]] = []
+    for method, calls in grouped.items():
+        failed = sum(1 for row in calls if not row.get("ok"))
+        n = len(calls)
+        plural = "call" if n == 1 else "calls"
+        entries.append(
+            {
+                "kind": "host_calls",
+                "title": f"{method}: {n} {plural}",
+                "status": "error" if failed else "done",
+                "summary": (
+                    f"{n} {method} {plural} this turn ({REVIEW_HOST_CALLS[method]}), "
+                    f"{failed} failed; from the Host call audit log, since these "
+                    "calls record no step"
+                ),
+                "input": {"method": method, "calls": n, "failed": failed},
+                "output": {
+                    "note": (
+                        f"the newest {min(n, _CALLS_SHOWN)} of {n}, oldest first; "
+                        "args are the audit log's first 500 characters and result "
+                        "is its shape only"
+                    ),
+                    "calls": [
+                        {
+                            "ok": bool(row.get("ok")),
+                            "args": str(row.get("args_preview") or "")[:300],
+                            "result": row.get("result_preview"),
+                        }
+                        for row in calls[-_CALLS_SHOWN:]
+                    ],
+                },
+            }
+        )
+    return entries
 
 
 def _destination(config: Any) -> tuple[str, str]:
@@ -152,7 +534,8 @@ class ReviewPorts:
     busy_error: Callable[[int, str], Exception]
     run_reviewer: Callable[..., dict | None] | None = None
     review_config_for: Callable[[ReviewState], Any] | None = None
-    artifact_excerpt: Callable[[dict], str | None] | None = None
+    # Called as ``artifact_excerpt(artifact, workspace=<session workspace>)``.
+    artifact_excerpt: Callable[..., str | None] | None = None
     thread_factory: Callable[..., Any] | None = None
     event_factory: Callable[[], threading.Event] | None = None
     now: Callable[[], float] | None = None
@@ -199,6 +582,51 @@ def failure_reason(error: BaseException) -> str:
     return "internal"
 
 
+#: R1-REV-6: what a review card says when the daemon died while it ran.
+RESTART_TEXT = {
+    "en": "The check did not finish because the app restarted; nothing was verified.",
+    "zh": "应用重启了，这次审阅没有完成；没有核实任何内容。",
+}
+
+
+def settle_after_restart(store: Any, step: Mapping[str, Any], language: str) -> bool:
+    """R1-REV-6: settle a review step a dead daemon left open; True if it did.
+
+    A running review ends ``unavailable`` (reason ``daemon_restart``), never
+    a pass. Findings handed back to a follow-up that died with the daemon
+    read ``unresolved``: nothing checked them.
+    """
+
+    from openai4s.server.review_followup import resolution
+
+    output = step.get("output") if isinstance(step.get("output"), dict) else {}
+    if step.get("status") == "running":
+        store.update_step(
+            str(step["step_id"]),
+            status="error",
+            output={
+                "error": RESTART_TEXT["zh" if language == "zh" else "en"],
+                "verdict": "unavailable",
+                "reason": "daemon_restart",
+            },
+            summary="Review unavailable",
+        )
+        return True
+    handed_back = output.get("resolution")
+    if isinstance(handed_back, dict) and handed_back.get("status") == "in_progress":
+        findings = [
+            {"id": item.get("finding")}
+            for item in handed_back.get("items") or []
+            if isinstance(item, dict)
+        ]
+        settled = resolution({"findings": findings}, None, "daemon_restart")
+        store.update_step(
+            str(step["step_id"]), output={**output, "resolution": settled}
+        )
+        return True
+    return False
+
+
 class ReviewService:
     """Build evidence, run constrained reviews, and coordinate manual jobs."""
 
@@ -238,33 +666,120 @@ class ReviewService:
         return (self.ports.now or time.time)()
 
     def auto_enabled(self, root_frame_id: str) -> bool:
-        value = self.store.get_setting(f"review:auto:{root_frame_id}")
-        if value is None:
-            value = self.store.get_setting("auto_review_enabled", "0")
-        return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+        # G-102: on unless the session or the instance setting says off.
+        return auto_review_setting(self.store, root_frame_id)
+
+    def _on_by_default(self, root_frame_id: str) -> bool:
+        """Whether auto-review runs only because of the default: nobody set
+        it for this session or the instance. Someone who switched it on
+        knows what it does; the notice is for everyone else."""
+
+        try:
+            return (
+                self.store.get_setting(f"review:auto:{root_frame_id}") is None
+                and self.store.get_setting("auto_review_enabled") is None
+                and auto_review_default()
+            )
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _claim_first_run_notice(self) -> bool:
+        """G-102: True exactly once per data directory, for the first
+        automatic review, so its card says what it is and where to stop it."""
+
+        try:
+            if self.store.get_setting(AUTO_REVIEW_NOTICE_SETTING):
+                return False
+            self.store.set_setting(AUTO_REVIEW_NOTICE_SETTING, "1")
+        except Exception:  # noqa: BLE001 - a notice never blocks a review
+            return False
+        return True
+
+    def _profile_usable(self, profile: Mapping[str, Any]) -> bool:
+        try:
+            if self.ports.profile_credential is not None:
+                return bool(self.ports.profile_credential(profile).usable)
+            return bool(str(self.ports.resolve_profile_key(profile) or "").strip())
+        except Exception:  # noqa: BLE001 - an unreadable profile is not usable
+            return False
+
+    def _second_model(self, agent_config: Any) -> Mapping[str, Any] | None:
+        """H-13: the first usable saved model that is not the agent's own."""
+
+        agent_model = str(getattr(agent_config, "model", "") or "").strip()
+        if not agent_model:
+            return None
+        try:
+            profiles = self.store.list_model_profiles()
+            known = self.ports.providers()
+        except Exception:  # noqa: BLE001 - no second model, not a failed review
+            return None
+        for profile in profiles:
+            if not isinstance(profile, Mapping) or profile.get("deleted_at"):
+                continue
+            model = str(profile.get("model") or "").strip()
+            provider = str(profile.get("provider") or "").strip().lower()
+            if not model or model == agent_model:
+                continue
+            if known and provider not in known:
+                continue
+            if self._profile_usable(profile):
+                return profile
+        return None
+
+    def model_choice(
+        self, root_frame_id: str, agent_config: Any
+    ) -> tuple[str, str, Mapping[str, Any] | None]:
+        """Which model reviews this session, and why (H-13).
+
+        ``(choice, model, profile)``: ``session`` or ``instance`` when someone
+        chose a Review model (an explicit choice always wins, including the
+        session's "agent model" sentinel); else ``second_model``, the first
+        usable profile in Settings -> Models whose model is not the agent's;
+        else ``agent``. An empty model means the agent's own.
+        """
+
+        local_model = self.store.get_setting(f"review:model:{root_frame_id}")
+        if local_model is not None:
+            model = "" if local_model == "__agent__" else str(local_model).strip()
+            return ("session", model, None)
+        instance = str(self.store.get_setting("reviewer_model") or "").strip()
+        if instance:
+            return ("instance", instance, None)
+        second = self._second_model(agent_config)
+        if second is not None:
+            return ("second_model", str(second.get("model") or "").strip(), second)
+        return ("agent", "", None)
+
+    def reviewer_identity(self, state: ReviewState, config: Any) -> dict[str, Any]:
+        """What the review record says about who reviewed (H-13)."""
+
+        agent = self.ports.llm_config_for(state)
+        choice, _model, _profile = self.model_choice(state.root_frame_id, agent)
+        model = str(getattr(config, "model", "") or "").strip()
+        agent_model = str(getattr(agent, "model", "") or "").strip()
+        return {
+            "model": model or None,
+            "provider": str(getattr(config, "provider", "") or "") or None,
+            "choice": choice,
+            "same_model_as_agent": bool(model) and model == agent_model,
+        }
 
     def llm_config(self, state: ReviewState):
         """Resolve the Reviewer model while retaining the agent-model sentinel."""
         config = self.ports.llm_config_for(state)
-        local_model = self.store.get_setting(f"review:model:{state.root_frame_id}")
-        if local_model == "__agent__":
-            model = None
-        else:
-            model = local_model
-        if local_model is None and not model:
-            model = self.store.get_setting("reviewer_model")
-        overrides: dict = {"timeout_s": min(float(config.timeout_s), 45.0)}
-        model = (model or "").strip()
-        profile: Mapping[str, Any] | None = None
+        _choice, model, profile = self.model_choice(state.root_frame_id, config)
+        overrides: dict = {"timeout_s": min(float(config.timeout_s), REVIEW_TIMEOUT_S)}
         if model:
-            profile = next(
-                (
-                    item
-                    for item in self.store.list_model_profiles()
-                    if str(item.get("model") or "").strip() == model
-                ),
-                None,
-            )
+            if profile is None:
+                profile = next(
+                    (
+                        item
+                        for item in self.store.list_model_profiles()
+                        if str(item.get("model") or "").strip() == model
+                    ),
+                    None,
+                )
             provider = str((profile or {}).get("provider") or "").strip()
             if not provider:
                 provider = next(
@@ -313,9 +828,11 @@ class ReviewService:
         return str(credential.api_key or "") if credential.usable else ""
 
     @staticmethod
-    def artifact_excerpt(artifact: dict) -> str | None:
+    def artifact_excerpt(
+        artifact: dict, *, workspace: Path | str | None = None
+    ) -> str | None:
         path = artifact.get("path")
-        if not path or not Path(path).is_file():
+        if not path:
             return None
         filename = str(artifact.get("filename") or path).lower()
         content_type = str(artifact.get("content_type") or "").lower()
@@ -332,14 +849,23 @@ class ReviewService:
         if not readable:
             return None
         try:
-            # Read-bounded, for the reason `artifact_refs._read_snapshot` gives:
-            # slicing after `read_bytes()` caps the excerpt, not the allocation.
-            # This is the only other instance of that pattern in `openai4s/`,
-            # and fixing one of two is the defect this ticket already is.
-            with Path(path).open("rb") as handle:
-                data = handle.read(8_000)
+            # R1-ART-14: open first and decide on what was opened (no link out
+            # of ``workspace``, a regular file), then read from that descriptor.
+            descriptor = open_for_review(path, workspace)
         except OSError:
             return None
+        if descriptor is None:
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return None
+            # Read-bounded, for the reason `artifact_refs._read_snapshot` gives:
+            # slicing after `read_bytes()` caps the excerpt, not the allocation.
+            data = os.read(descriptor, 8_000)
+        except OSError:
+            return None
+        finally:
+            os.close(descriptor)
         return data.decode("utf-8", errors="replace")
 
     def run(
@@ -353,18 +879,38 @@ class ReviewService:
         cell_count_before: int,
         step_count_before: int = 0,
         mode: str = "auto",
+        recheck: list[dict[str, Any]] | None = None,
     ) -> dict | None:
-        """Persist and stream one constrained Reviewer step."""
+        """Persist and stream one constrained Reviewer step.
+
+        H-15: ``recheck`` (the findings a follow-up was given, each with the
+        agent's reported outcome) makes it the light re-review: only those
+        findings are checked, with at most ``RECHECK_MAX_STEPS`` tool steps.
+        """
         root_frame_id = state.root_frame_id
+        if recheck:
+            mode = "recheck"
         step_id = f"review-{uuid.uuid4().hex[:12]}"
         config_provider = self.ports.review_config_for or self.llm_config
         config = config_provider(state)
+        step_input: dict[str, Any] = {
+            "mode": mode,
+            "model": config.model or None,
+            # H-13: who reviewed, and whether it is the model that answered.
+            "reviewer": self.reviewer_identity(state, config),
+        }
+        if (
+            mode == "auto"
+            and self._on_by_default(root_frame_id)
+            and self._claim_first_run_notice()
+        ):
+            step_input["first_run_notice"] = True
         self.store.add_step(
             step_id=step_id,
             frame_id=root_frame_id,
             kind="review",
             title="Reviewer",
-            input={"mode": mode, "model": config.model or None},
+            input=step_input,
             status="running",
         )
         emit(
@@ -374,7 +920,7 @@ class ReviewService:
                 "step_id": step_id,
                 "kind": "review",
                 "title": "Reviewer",
-                "input": {"mode": mode, "model": config.model or None},
+                "input": dict(step_input),
                 "status": "running",
             }
         )
@@ -399,17 +945,31 @@ class ReviewService:
                     "path"
                 ) or self.store.resolve_artifact_path(artifact_id)
                 artifact_with_path = {**artifact, "path": resolved_path}
+                # H-23: whether the file is still in the working directory,
+                # not whether its snapshot is (that outlives a deletion).
+                live_path = (
+                    artifact.get("path")
+                    or (
+                        (self.store.version_meta(str(latest)) or {}).get("path")
+                        if latest
+                        else None
+                    )
+                    or resolved_path
+                )
                 item = {
                     "artifact_id": artifact_id,
                     "filename": artifact.get("filename"),
                     "content_type": artifact.get("content_type"),
                     "size_bytes": artifact.get("size_bytes"),
                     "latest_version_id": latest,
-                    "exists": bool(resolved_path and Path(resolved_path).is_file()),
+                    "exists": bool(live_path and Path(str(live_path)).is_file()),
                 }
                 excerpt = (
+                    # R1-REV-5: a version without a snapshot is read at its
+                    # workspace path, where a Cell may have planted a link;
+                    # R1-ART-14: the reader decides on the file it opened.
                     (self.ports.artifact_excerpt or self.artifact_excerpt)(
-                        artifact_with_path
+                        artifact_with_path, workspace=_local_workspace(state)
                     )
                     if len(changed) < 12
                     else None
@@ -418,32 +978,52 @@ class ReviewService:
                     item["excerpt"] = excerpt
                 changed.append(item)
 
-            cells = self.store.list_cells(root_frame_id)[cell_count_before:]
+            # H-5: the whole session's record, each Cell marked with the turn it
+            # ran in. Slicing at `cell_count_before` left a second turn's
+            # reviewer blind to the 17 Cells the answer summarized, and it
+            # reported their results as having no execution evidence.
+            # The packet builder bounds what reaches the model.
+            # R1-REV-3: of the branch this turn ran on, not every branch.
+            cells, this_turn = _turn_cells(
+                self.store,
+                root_frame_id,
+                getattr(state, "branch_id", None),
+                cell_count_before,
+            )
             execution = []
-            for cell in cells[-24:]:
-                execution.append(
-                    {
-                        "cell_index": cell.get("cell_index"),
-                        "source": str(cell.get("code") or "")[:5_000],
-                        "stdout": str(cell.get("stdout") or "")[:4_000],
-                        "stderr": str(cell.get("stderr") or "")[:2_000],
-                        "error": str(cell.get("error") or "")[:2_000],
-                        "status": cell.get("status"),
-                        "files_written": cell.get("files_written") or [],
-                        "files_read": cell.get("files_read") or [],
-                    }
-                )
+            for cell in cells:
+                entry = {
+                    "cell_index": cell.get("cell_index"),
+                    "turn": "this" if this_turn(cell) else "earlier",
+                    # H-8: the measured duration, seconds (None if unknown).
+                    "wall_s": cell.get("wall_s"),
+                    "source": str(cell.get("code") or ""),
+                    "stdout": str(cell.get("stdout") or ""),
+                    "stderr": str(cell.get("stderr") or ""),
+                    "error": str(cell.get("error") or ""),
+                    "status": cell.get("status"),
+                    "files_written": cell.get("files_written") or [],
+                    "files_read": cell.get("files_read") or [],
+                }
+                # R1-RUN-5: a background job's record, marked as one.
+                job = background_job_of(cell)
+                if job is not None:
+                    entry["background_job"] = job
+                execution.append(entry)
 
             tool_evidence = []
+            # R1-REV-17: every step of the turn, up to MAX_REVIEW_STEP_ROWS;
+            # the packet chooses which to show by outcome and counts the
+            # rest. A [-32:] cut here dropped an early failure unseen.
             tool_start = max(
                 step_count_before,
-                self.store.step_count(root_frame_id) - 200,
+                self.store.step_count(root_frame_id) - MAX_REVIEW_STEP_ROWS,
             )
             for step in self.store.list_steps(
                 root_frame_id,
                 start=tool_start,
-                limit=200,
-            )[-32:]:
+                limit=MAX_REVIEW_STEP_ROWS,
+            ):
                 if step.get("kind") == "review":
                     continue
                 tool_evidence.append(
@@ -456,6 +1036,20 @@ class ReviewService:
                         "output": step.get("output"),
                     }
                 )
+            # R1-RUN-5: background jobs record no step; list this turn's here.
+            tool_evidence.extend(
+                background_job_evidence(
+                    self.store, root_frame_id, cells, this_turn, _running_jobs(state)
+                )
+            )
+            # R1-REV-18: the Host calls an answer can rest on that record no step.
+            tool_evidence.extend(
+                host_call_evidence(
+                    self.store,
+                    root_frame_id,
+                    _turn_started_ms(self.store, root_frame_id),
+                )
+            )
 
             evidence = {
                 "user_request": user_text[:16_000],
@@ -467,10 +1061,13 @@ class ReviewService:
                 ),
                 "execution": execution,
                 "tool_evidence": tool_evidence,
+                "tool_steps_not_read": max(0, tool_start - step_count_before),
                 "changed_artifacts": changed,
                 "changed_artifact_count": changed_total,
                 "omitted_artifact_count": max(0, changed_total - len(changed)),
             }
+            if recheck:
+                evidence["recheck"] = [dict(item) for item in recheck]
             if state.cancel.is_set():
                 output = {
                     "verdict": "cancelled",
@@ -497,6 +1094,21 @@ class ReviewService:
             review_done = self._event()
             review_cancelled = self._event()
             review_box: dict = {}
+            # H-7: read-only tools over this session's record, handed to the
+            # reviewer through the evidence it already receives.
+            max_steps, deadline_s = review_tool_budget()
+            if recheck:
+                max_steps = min(max_steps, RECHECK_MAX_STEPS)
+            if max_steps:
+                evidence["reader"] = ReviewReader(
+                    cells=execution,
+                    artifacts=artifacts,
+                    resolve_artifact_path=self.store.resolve_artifact_path,
+                    workspace=_local_workspace(state),
+                    max_steps=max_steps,
+                    deadline_s=deadline_s,
+                    should_stop=review_cancelled.is_set,
+                )
             with self.lock:
                 previous = self.provider_calls.get(root_frame_id)
                 if previous is not None and not previous.is_set():
@@ -544,7 +1156,18 @@ class ReviewService:
                         except Exception:  # accounting must not replace the result
                             pass
                         try:
-                            record_review_llm_usage(self.store, root_frame_id, usage)
+                            # H-57: a follow-up's re-check is its own purpose.
+                            record_review_llm_usage(
+                                self.store,
+                                root_frame_id,
+                                usage,
+                                purpose=(
+                                    "review_recheck" if mode == "recheck" else "review"
+                                ),
+                                # The Usage page's model table names the
+                                # Reviewer's model, not a blank row.
+                                model=str(result.get("model") or "") or None,
+                            )
                         except Exception:  # noqa: BLE001 - same contract
                             pass
                     review_done.set()
@@ -611,9 +1234,21 @@ class ReviewService:
             if review_box.get("error") is not None:
                 raise review_box["error"]
             result = review_box["result"]
+            result["reviewer"] = dict(step_input["reviewer"])
             result["reviewed_artifacts"] = [
                 artifact["artifact_id"] for artifact in changed
             ]
+            # G-109: the exact version of each file the review looked at, so
+            # Provenance -> Review can show these findings on that version.
+            result["reviewed_versions"] = {
+                artifact["artifact_id"]: artifact["latest_version_id"]
+                for artifact in changed
+                if artifact.get("latest_version_id")
+            }
+            # H-17: the step and answer sentence each finding names.
+            attach_refs(
+                result.get("issues"), execution, evidence.get("submitted_output")
+            )
             summary = result.get("summary") or "No issues found"
             self.store.update_step(
                 step_id,
@@ -631,7 +1266,8 @@ class ReviewService:
                     "summary": summary,
                 }
             )
-            return result
+            # G-103: the caller can settle this card after a follow-up turn.
+            return {**result, "step_id": step_id}
         except Exception as error:  # noqa: BLE001 - review never fails main work
             output = {
                 "error": str(error)[:500],
@@ -843,4 +1479,12 @@ class ReviewService:
         return job
 
 
-__all__ = ["ReviewPorts", "ReviewService", "legacy_auto_mode_selection"]
+__all__ = [
+    "AUTO_REVIEW_DEFAULT_ENV",
+    "AUTO_REVIEW_NOTICE_SETTING",
+    "ReviewPorts",
+    "ReviewService",
+    "auto_review_default",
+    "auto_review_setting",
+    "legacy_auto_mode_selection",
+]

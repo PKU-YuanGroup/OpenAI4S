@@ -22,6 +22,7 @@ import { running } from "../../stores/stream";
 import { executionQueue } from "../../stores/timeline";
 import { activeTab, dock } from "../../stores/ui";
 import { publicText } from "../scrub/scrub";
+import { cellOwnTitle } from "../timeline/model";
 import { cellOutput, markNotebookSeen, nbCellKey, nbFindCell, notebookViewEntries, paintStreamedText, unseenNotebookCells } from "./cells";
 import {
   notebookArtifactState,
@@ -79,14 +80,26 @@ import {
   takeJumpToLatest,
 } from "./scroll";
 import { bytes, exactSnapshotGone } from "../artifacts/api";
-import { filesT } from "../artifacts/copy";
+import { countText, filesT } from "../artifacts/copy";
+import { FOLD_FIRST, citedArtifactIds, foldItems } from "../artifacts/fold";
 import { applyArtifactDeepLink } from "../artifacts/ui";
 import { openCustomize } from "../customize";
 import { iconSvg } from "../icons/paths";
 import type { KernelEnvRow, KernelStatus, NotebookCell, NotebookOutputArtifact, ScrollBox } from "./types";
 import { nbLabelT, nbT } from "./copy";
+import { cellHeadLabel } from "./backgroundJob";
 import { ReplHistory, caretOnFirstLine, caretOnLastLine, indent, type EditorState } from "./editor";
 import { envLanguage, envSelectable, envSourceLabel } from "./envmenu";
+import { managedRProvides } from "./managedR";
+import { computeT } from "../compute/copy";
+import { formatBytes } from "../compute/monitor";
+import {
+  manualCellsBusy,
+  manualCellsSwitch,
+  requestManualCellsSwitch,
+  showManualCellsSetting,
+  turnOnManualCells,
+} from "./manual-cells";
 import "./notebook.css";
 
 function notebookCellState(cell: NotebookCell): {
@@ -333,11 +346,27 @@ export function missingPackage(error: string): { language: "python" | "r"; modul
   return r ? { language: "r", module: r[1] || "", pkg: r[1] || "" } : null;
 }
 
-/** The next step under that failure: where to install a Python package; why R has none here. */
+/**
+ * The next step under that failure: where to install a Python package; for R
+ * (G-25), the Settings action that builds the managed R environment.
+ */
 function MissingPackageHint({ error }: { error: string }) {
   const miss = missingPackage(error);
   if (!miss) return null;
-  if (miss.language === "r") return <div class="nbc-missing">{nbT("nb.missing.r", miss.pkg)}</div>;
+  if (miss.language === "r") {
+    // G-20: say whether the managed R environment would have it.
+    if (!managedRProvides(miss.pkg)) {
+      return <div class="nbc-missing">{nbT("nb.missing.rOther", miss.pkg)}</div>;
+    }
+    return (
+      <div class="nbc-missing">
+        {nbT("nb.missing.r", miss.pkg)}{" "}
+        <button type="button" class="nbc-action" onClick={() => void openCustomize("compute")}>
+          {nbT("nb.missing.open")}
+        </button>
+      </div>
+    );
+  }
   return (
     <div class="nbc-missing">
       {miss.pkg !== miss.module ? nbT("nb.missing.renamed", miss.module, miss.pkg) : nbT("nb.missing.plain", miss.pkg)}{" "}
@@ -434,21 +463,45 @@ export function cellIoFiles(cell: NotebookCell): { written: string[]; read: stri
 }
 
 export function CellIo({ cell }: { cell: NotebookCell }) {
+  // R1-UIB-13: a Cell that wrote 1000 files listed 1000 chips. The first
+  // FOLD_FIRST show, and every file an answer cited; "+N more" shows the rest.
+  const [unfolded, setUnfolded] = useState(false);
   const { written, read, readAndWritten } = cellIoFiles(cell);
   if (!written.length && !read.length) return null;
+  const cited = citedArtifactIds();
+  const chips = [...written.map((f) => ({ f, w: true })), ...read.map((f) => ({ f, w: false }))];
+  const { shown, hidden } = unfolded
+    ? { shown: chips, hidden: 0 }
+    : foldItems(chips, FOLD_FIRST, (chip) => chip.w && cited.has(notebookArtifactState(cell, chip.f).artifact?.artifact_id || ""));
   return (
     <div class="nbc-io">
-      {written.map((f) => {
+      {shown.map(({ f, w }) => {
+        if (!w) return <span key={"r:" + f} class="io-r">
+          <span>{f}</span>
+        </span>;
         const result = notebookArtifactState(cell, f);
         return <span key={"w:" + f} class="io-w" title={readAndWritten.has(f) ? nbT("nb.io.readAndWritten") : undefined}>
           {result.artifact ? <a href={result.artifact.url} download={f}>{f}</a> : <span>{f + " · " + filesT("nb.artifact." + result.state)}</span>}
         </span>;
       })}
-      {read.map((f) => (
-        <span key={"r:" + f} class="io-r">
-          <span>{f}</span>
-        </span>
-      ))}
+      {hidden ? <button type="button" class="nbc-io-more" onClick={() => setUnfolded(true)}>{t("gen.more", countText(hidden))}</button> : null}
+    </div>
+  );
+}
+
+/**
+ * G-72: what the kernel had used by the end of this Cell. `peak_rss_kb` is
+ * the process's high-water mark (VmHWM / ru_maxrss), recorded per Cell and
+ * shown nowhere; it is labelled as the kernel's, not the Cell's own share.
+ */
+export function CellUsage({ cell }: { cell: NotebookCell }) {
+  const peak = typeof cell.peak_rss_kb === "number" && cell.peak_rss_kb > 0 ? cell.peak_rss_kb : null;
+  const cpu = typeof cell.cpu_seconds === "number" && cell.cpu_seconds >= 0 ? cell.cpu_seconds : null;
+  if (peak == null && cpu == null) return null;
+  return (
+    <div class="nbc-usage" title={computeT("compute.cellUsageTitle")}>
+      {peak != null ? <span>{computeT("compute.cellUsage", formatBytes(peak * 1024))}</span> : null}
+      {cpu != null ? <span>{computeT("compute.cellCpu", cpu.toFixed(cpu < 10 ? 2 : 1))}</span> : null}
     </div>
   );
 }
@@ -563,13 +616,12 @@ function CellShell({
 function CellCode({ cell, live }: { cell: NotebookCell; live: boolean }) {
   const rec = live ? cellOutput(nbCellKey(cell)) : null;
   const k = cell.kernel_id || "python";
-  const idx = cell.cell_index != null ? cell.cell_index : "…";
   return (
     <CodeBlock
       cacheKey={nbCellKey(cell)}
       source={rec ? rec.source.value : cell.source || ""}
       lang={cell.language || k}
-      langLabel={kernelLabel(cell.language || k) + " [" + idx + "]"}
+      langLabel={cellHeadLabel(cell)}
       status={rec ? rec.status.value || "running" : cell.status || "ok"}
       env={cell.environment || cell.env}
     />
@@ -647,6 +699,7 @@ function CellView({ cell }: { cell: NotebookCell }) {
         <TableMount key={f} fname={f} cell={cell} />
       ))}
       {live ? null : <CellIo cell={cell} />}
+      {live ? null : <CellUsage cell={cell} />}
       {live && cell.origin === "user" && !cell.draft && replInterruptible.value ? <InterruptButton inCell /> : null}
       {live || cell.draft ? null : <CellActions cell={cell} />}
     </CellShell>
@@ -920,11 +973,64 @@ export function StatusStrip() {
       {/* NB-2: "send a message to continue" is the idle line; under "running"
           it told the reader to do what the agent was still doing. */}
       <div class="nb-status-hint">{st && st.turn_running ? nbT("nb.status.runningHint") : t("nb.status.hint")}</div>
+      {readOnlyNotice(st)}
+    </div>
+  );
+}
+
+/**
+ * G-74: what the read-only Notebook is, and the switch itself rather than
+ * directions to it: turned on here when this user may, otherwise Settings
+ * opens on it. A quarantined copy cannot run code whatever the switch says.
+ */
+function readOnlyNotice(st: KernelStatus | null) {
+  void requestManualCellsSwitch();
+  if (st && st.view_only && st.trust_state === "quarantined") {
+    return <div class="nb-status-hint nb-readonly-hint">{nbT("nb.readonly.record")}</div>;
+  }
+  const sw = manualCellsSwitch.value;
+  const busy = manualCellsBusy.value;
+  const show = (
+    <button
+      type="button"
+      class={sw ? "outline-btn small" : "nbc-action"}
+      data-action="open-notebook-settings"
+      onClick={() => void showManualCellsSetting()}
+    >
+      {nbT(sw ? "nb.readonly.showSetting" : "nb.readonly.openSettings")}
+    </button>
+  );
+  if (!sw) {
+    return (
       <div class="nb-status-hint nb-readonly-hint">
-        {nbT("nb.readonly.hint")}{" "}
-        <button type="button" class="nbc-action" data-action="open-notebook-settings" onClick={() => void openCustomize("general")}>
-          {nbT("nb.readonly.openSettings")}
+        {nbT("nb.readonly.hint")} {show}
+      </div>
+    );
+  }
+  if (!sw.can_change) {
+    return (
+      <div class="nb-status-hint nb-readonly-hint">
+        {nbT("nb.readonly.record")} {nbT("nb.readonly.adminOnly")}
+        <div class="nb-readonly-actions">{show}</div>
+      </div>
+    );
+  }
+  return (
+    <div class="nb-status-hint nb-readonly-hint">
+      {nbT("nb.readonly.record")}
+      <div class="nb-readonly-actions">
+        <button
+          type="button"
+          class="solid-btn small"
+          data-action="turn-on-manual-cells"
+          title={nbT("nb.readonly.turnOnTitle")}
+          disabled={busy}
+          aria-busy={busy ? "true" : undefined}
+          onClick={() => void turnOnManualCells()}
+        >
+          {nbT(busy ? "nb.readonly.turningOn" : "nb.readonly.turnOn")}
         </button>
+        {show}
       </div>
     </div>
   );
@@ -1309,7 +1415,6 @@ export function cellNode(e: NotebookCell): HTMLElement {
   c.setAttribute("data-kernel", k);
   c.setAttribute("data-producing-cell", e.producing_cell_id || "");
   const st = e.status || (e.live ? "running" : "ok");
-  const idx = e.cell_index != null ? e.cell_index : "…";
   const cellState = notebookCellState(e);
   // M-54: a cell whose results hold carries no badge.
   if (cellState.key !== "current") {
@@ -1322,8 +1427,16 @@ export function cellNode(e: NotebookCell): HTMLElement {
   const wrap = el("div", "os-code");
   const head = el("div", "oc-head");
   const lg = el("span", "oc-lang");
-  lg.appendChild(el("span", null, kernelLabel(e.language || k) + " [" + idx + "]"));
+  lg.appendChild(el("span", null, cellHeadLabel(e)));
   head.appendChild(lg);
+  // G-55: the Cell's own title (the model's description), unless the code
+  // below already opens with it as a comment.
+  const ownTitle = cellOwnTitle(e.title, e.source);
+  if (ownTitle) {
+    const titleEl = el("span", "oc-title", ownTitle);
+    titleEl.title = ownTitle;
+    head.appendChild(titleEl);
+  }
   const right = el("div", "oc-right");
   right.appendChild(el("span", "nbc-status " + st, cellStatusLabel(String(st))));
   head.appendChild(right);

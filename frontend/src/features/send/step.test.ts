@@ -1168,3 +1168,203 @@ describe("NV-02 a step card opens the version it recorded", () => {
     expect(viewerVersionState.value).toMatchObject({ status: "exact", versionId: "c-1" });
   });
 });
+
+describe("a fan-out named by its children, one sub-card each (G-67, G-68)", () => {
+  const children = [
+    { title: "Independent", role: "GENERAL" },
+    { title: "Positive corr", role: "GENERAL" },
+    { title: "Negative corr", role: "GENERAL" },
+  ];
+  const delegation = {
+    step_id: "d-fan",
+    kind: "delegate",
+    title: "Delegating to GENERAL",
+    input: { specialist: "GENERAL", request: "", children, spec: '{\n  "request": [\n    "…"\n  ]\n}' },
+  };
+  const childStep = (id: string, childId: string, title: string) => ({
+    step_id: id,
+    kind: "skill",
+    title: "Loading skill",
+    status: "done",
+    input: {
+      name: "x",
+      delegation: {
+        delegation_child_id: childId,
+        child_name: "GENERAL",
+        child_title: title,
+        child_role: "GENERAL",
+        depth: 1,
+        parent_step_id: "d-fan",
+      },
+    },
+  });
+
+  it("titles the card by the children and how each ended, never by the raw spec", () => {
+    addLiveStep({ ...delegation, status: "running" });
+    const card = messages.querySelectorAll(".step-delegate")[0]!;
+    const label = card.querySelector(".s-lbl")!.textContent;
+    expect(label).toBe("Sub-agents · Independent · Positive corr · Negative corr");
+    expect(label).not.toContain("[");
+    expect(label).not.toContain("GENERAL");
+
+    updateLiveStep({
+      step_id: "d-fan",
+      status: "error",
+      output: {
+        children: [
+          { child_id: "c-1", title: "Independent", role: "GENERAL", task_status: "completed" },
+          { child_id: "c-2", title: "Positive corr", role: "GENERAL", task_status: "completed" },
+          { child_id: "c-3", title: "Negative corr", role: "GENERAL", task_status: "failed", error: "no_progress" },
+        ],
+        raw: "{}",
+      },
+    });
+    expect(card.querySelector(".s-lbl")!.textContent).toBe(
+      "Sub-agents · Independent ✓ · Positive corr ✓ · Negative corr ✗",
+    );
+    // The spec is behind a toggle, pretty-printed, hidden by default.
+    const body = open({ card: card as unknown as HTMLElement });
+    const spec = body.querySelectorAll(".dlg-spec")[0]!;
+    expect(spec.querySelector(".s-json")!.style.display).toBe("none");
+    expect(spec.querySelector(".s-json")!.textContent).toContain('"request": [');
+    // Each row names its child and shows the role as a badge.
+    expect(body.querySelectorAll(".dlg-role").map((badge) => badge.textContent)).toEqual([
+      "GENERAL",
+      "GENERAL",
+      "GENERAL",
+    ]);
+  });
+
+  it("puts each child's steps in that child's own sub-card", () => {
+    addLiveStep({ ...delegation, status: "running" });
+    addLiveStep(childStep("s-a1", "c-1", "Independent"));
+    addLiveStep(childStep("s-b1", "c-2", "Positive corr"));
+    addLiveStep(childStep("s-a2", "c-1", "Independent"));
+    const card = messages.querySelectorAll(".step-delegate")[0]!;
+    const subs = card.querySelectorAll(".s-subagent");
+    expect(subs.map((sub) => sub.dataset.childId)).toEqual(["c-1", "c-2"]);
+    expect(subs[0]!.querySelectorAll(".step")).toHaveLength(2);
+    expect(subs[1]!.querySelectorAll(".step")).toHaveLength(1);
+    expect(subs[0]!.querySelector(".sa-title")!.textContent).toBe("Independent");
+    expect(subs[0]!.querySelector(".dlg-role")!.textContent).toBe("GENERAL");
+    expect(card.querySelector(".s-child-count")!.textContent).toBe("3 steps inside");
+
+    // Collapsed until opened; the head is a button.
+    const head = subs[0]!.querySelector(".sa-head")!;
+    expect(head.tagName).toBe("BUTTON");
+    expect(subs[0]!.querySelector(".sa-body")!.style.display).toBe("none");
+    head.onclick!();
+    expect(subs[0]!.classes.has("open")).toBe(true);
+
+    updateLiveStep({
+      step_id: "d-fan",
+      status: "done",
+      output: { children: [{ child_id: "c-1", title: "Independent", task_status: "completed" }] },
+    });
+    expect(subs[0]!.querySelector(".dlg-chip")!.classes.has("completed")).toBe(true);
+  });
+
+  it("a row stored before G-67 with a fan-out's raw spec is not titled by it", () => {
+    const card = buildStepCard({
+      step_id: "d-old",
+      kind: "delegate",
+      title: "Delegating to GENERAL",
+      input: { specialist: "GENERAL", request: '[{"name": "GENERAL", "request": "x"}]' },
+      status: "done",
+    }).card as unknown as El;
+    expect(card.querySelector(".s-lbl")!.textContent).not.toContain("[{");
+  });
+});
+
+describe("G-102 the first automatic review says what it is", () => {
+  afterEach(async () => {
+    await setLang("en");
+  });
+
+  it("carries a notice naming the model and where to turn it off", async () => {
+    await setLang("en");
+    const card = buildStepCard({
+      step_id: "r-first",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      summary: "No issues found",
+      input: { mode: "auto", model: "cheap-reviewer", first_run_notice: true },
+      output: { verdict: "pass", issues: [] },
+    }).card as unknown as El;
+    const note = card.querySelector(".review-first-run")!;
+    expect(note.textContent).toContain("cheap-reviewer");
+    expect(note.textContent).toContain("Auto-review");
+    expect(note.textContent).toContain("session menu");
+    // Under the head, so the collapsed passing card still shows it.
+    expect(card.classes.has("open")).toBe(false);
+  });
+
+  it("names the session's model when no review model is set, in the UI language", async () => {
+    await setLang("zh");
+    const card = buildStepCard({
+      step_id: "r-first-zh",
+      kind: "review",
+      title: "Reviewer",
+      status: "running",
+      input: { mode: "auto", model: null, first_run_notice: true },
+    }).card as unknown as El;
+    const note = card.querySelector(".review-first-run")!;
+    expect(note.textContent).toContain("会话所用的模型");
+    expect(note.textContent).toContain("自动审核");
+  });
+
+  it("G-103: a card whose findings went back to the agent says how they ended", async () => {
+    await setLang("en");
+    const output = {
+      verdict: "issues",
+      issues: [
+        { severity: "high", title: "IC50 mismatch", detail: "3.2 vs 32" },
+        { severity: "medium", title: "n not stated" },
+      ],
+      resolution: {
+        status: "fixed",
+        items: [
+          { finding: 1, outcome: "fixed", note: "report v2 saved" },
+          { finding: 2, outcome: "not_reproduced", note: "n=3 is stated" },
+        ],
+      },
+    };
+    const card = buildStepCard({
+      step_id: "r-fixed",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      input: { mode: "auto" },
+      output,
+    }).card as unknown as El;
+    expect(card.querySelector(".review-resolution")!.textContent).toBe("Findings: Fixed");
+    const tags = card.querySelectorAll(".review-outcome").map((n) => n.textContent);
+    expect(tags).toEqual(["Fixed", "Not reproduced"]);
+    expect(card.querySelector(".review-outcome-note")!.textContent).toBe("report v2 saved");
+
+    await setLang("zh");
+    const pending = buildStepCard({
+      step_id: "r-pending",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      input: { mode: "auto" },
+      output: { ...output, resolution: { status: "in_progress", items: [{ finding: 1, outcome: null }] } },
+    }).card as unknown as El;
+    expect(pending.querySelector(".review-resolution")!.textContent).toBe("审核发现：已交回智能体核实中");
+    expect(pending.querySelectorAll(".review-outcome")).toHaveLength(0);
+  });
+
+  it("later reviews carry no notice", async () => {
+    const card = buildStepCard({
+      step_id: "r-later",
+      kind: "review",
+      title: "Reviewer",
+      status: "done",
+      input: { mode: "auto", model: "cheap-reviewer" },
+      output: { verdict: "pass", issues: [] },
+    }).card as unknown as El;
+    expect(card.querySelector(".review-first-run")).toBeNull();
+  });
+});

@@ -337,7 +337,7 @@ product affordances remain intentionally partial:
 | Local model discovery | Settings → Models scans a fixed literal-loopback catalogue with proxies and redirects disabled. Results are suggestions only; a user must explicitly add a profile. Unknown local model capabilities stay conservative until explicitly configured. |
 | Context composition / security panels | Safe session-specific REST projections and frontend containers are implemented. Sandbox status aggregates the Python/R workers that actually started and takes the weaker claim when they differ; it remains `not_started` only until neither language has run a self-test. |
 | Delegation durability and policy | A session-wide persisted tree owns the spawn budget, child progress/results, cancellation propagation, and turn-boundary steering inbox. Child model/steps/permission/capability restrictions are enforced at both native-tool catalog and Host RPC boundaries and may not widen their parent's ceiling. Daemon restart preserves the tree but truthfully marks unfinished children `stopped: daemon_restart`; it does not claim process continuation. |
-| Session export/import | Deterministic hashed packages and the dashboard/session-menu UI are implemented. Packages preserve branch-owned conversation, complete canonical provider groups, Revert projection metadata, Notebook/Artifact/lineage state, evidence-review history and checkpoint plan/review/memory snapshots. Import rejects traversal, duplicate/symlink entries, tampering, compression/size/secret violations, never overwrites an existing session, never starts a Kernel, and remains durably quarantined until a confirmed fresh restart. |
+| Session export/import | Deterministic hashed packages and the dashboard/session-menu UI are implemented. Packages preserve branch-owned conversation, complete canonical provider groups, Revert projection metadata, Notebook/Artifact/lineage state, evidence-review history and checkpoint plan/review/memory snapshots. The text of memories from outside the session's project is left out unless the session menu's "Export session package with all memories" (`?memories=all`) asks for it. Import rejects traversal, duplicate/symlink entries, tampering, compression/size/secret violations, never overwrites an existing session, never starts a Kernel, and remains durably quarantined until a confirmed fresh restart. |
 
 The frontend deliberately treats absent routes as unavailable: controls are
 disabled or show an empty state rather than mutating history or pretending a
@@ -414,11 +414,36 @@ hidden** is ticked, which lists them with a **Show in list** button (the Viewer
 menu offers the same), and
 distinct artifact IDs remain distinct even when their names match. Project scope
 keeps the server's artifact-index order and pagination, with hidden rows excluded
-before the page limit (or included with `hidden=1`). Rename renames the workspace
+before the page limit (or included with `hidden=1`), and groups the loaded rows
+by session: one collapsible group per session, headed by its name, file count
+and the newest file's time. A **Grid / List** switch lays the files out as
+thumbnail cards or as compact rows (name, description, kind and size, time; no
+thumbnail reads); the choice is remembered in the browser when storage allows. Rename renames the workspace
 file too, keeps the extension when none is typed, stays in the file's folder and
 refuses a name already in use (`409 artifact_exists`). The Viewer's single **Copy
 link** copies the full URL. Late responses and
 artifact events from a previous session cannot replace the current cards.
+The Viewer menu's **Show in conversation** scrolls the transcript to the step
+that produced the shown version (opening its step group), or to the answer that
+links a file no Cell wrote; a file of another session opens that session first.
+A file a manual Notebook cell wrote (such a cell never appears in the
+conversation) is located in the Notebook instead.
+Clicking a file name in an answer opens it in the panel and also scrolls to the
+step that produced it. Open file tabs in the right panel reorder by dragging one
+onto another, or with Ctrl+Shift+← / → (on the focused tab, or on the active
+file tab while focus is outside a text field); the fixed tabs keep their places.
+Provenance has a **Review** tab: the automatic or requested reviews that looked
+at exactly the shown version, with the findings that name the file first and
+each finding's follow-up outcome (Fixed / Not reproduced / Unresolved); a
+version made after a review lists that review as one about an earlier version.
+Provenance → Code offers a **standalone reproduction script** above the code of
+the Cell that wrote the version: only on a click, one model call (counted in the
+session's usage) turns the Cells the version depends on (its recorded lineage
+and the variables they read) into a script that runs on its own. Only that code
+and the file names are sent, never file contents, with credential-shaped values
+replaced first. The script is cached with the version, labelled as generated
+(model, Cells, time) with Copy and Download; the raw Cell code stays below it.
+With no model configured the button is disabled and says so.
 
 Files 可组合文件名、按人能读懂的类型（表格、图片、报告与文档、代码、结构与序列、其他；前端与
 `GET .../artifact-index?kind=` 用同一张表）及上传/生成来源筛选。卡片、显示数量、空状态和
@@ -426,7 +451,13 @@ Files 可组合文件名、按人能读懂的类型（表格、图片、报告�
 会话或范围会重置第一页。刷新保留已请求的容量，包括尚未填满的最后一页。
 本会话范围先列星标文件，再按排序控件「最新在前 / 最早在前 / 按名称」排列（以前退回到随机的产物 ID）。
 隐藏文件默认不显示，勾选「显示已隐藏」后会带「在列表中显示」按钮列出（查看器菜单也提供同一操作）；
-同名但不同 ID 的产物不合并；项目范围沿用服务端索引顺序，并在分页前排除隐藏记录（`hidden=1` 时包含）。
+同名但不同 ID 的产物不合并；项目范围沿用服务端索引顺序，并在分页前排除隐藏记录（`hidden=1` 时包含），已加载的记录按会话分组：每个会话一个可折叠分组，组标题带会话名、文件数和最新文件的时间。
+「网格 / 列表」切换让文件以缩略图卡片或紧凑的行（名称、说明、类型和大小、时间；不读缩略图）显示，浏览器允许时记住选择。
 重命名会同时重命名工作区里的文件，未写扩展名时保留原扩展名，只能在原文件夹内改名，名称已被占用时拒绝（`409 artifact_exists`）。
 查看器只保留一个「复制链接」，复制的是完整 URL。
 上一会话的迟到响应和产物事件不能覆盖当前卡片。
+查看器菜单的「在对话中定位」会把对话滚动到生成当前版本的步骤（并展开它所在的步骤组）；没有单元写过的文件则定位到链接它的回答；其他会话的文件会先打开那个会话；手动 Notebook 单元写出的文件（这类单元不出现在对话里）改为在 Notebook 中定位。
+点击回答里的文件名会在右侧打开文件，同时滚动到生成它的步骤。
+右侧打开的文件标签页可以拖到另一个标签页上重排，或按 Ctrl+Shift+← / →（在获得焦点的标签页上；焦点不在文本框时也作用于当前文件标签页）；固定标签页位置不变。
+溯源有「审阅」页签：列出检查过当前显示版本的自动或请求的审阅，先列提到该文件的发现，并显示每条发现的跟进结果（已修复 / 无法复现 / 未解决）；审阅之后生成的版本会把那次审阅列为对较早版本的审阅。
+溯源 → 代码在生成该版本的单元代码之上提供**独立运行的复现脚本**：只有点击才会调用一次模型（用量计入本会话），把这个版本依赖的单元（已记录的血缘及其读取的变量）整理成可以单独运行的脚本。只发送这些代码和文件名，从不发送文件内容，疑似凭据的值会先被替换。脚本按版本缓存，标明为模型生成（模型、单元、时间），可复制和下载；单元的原始代码仍在下方。没有配置模型时按钮禁用并说明原因。

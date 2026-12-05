@@ -320,18 +320,22 @@ def test_reducer_closes_interrupted_native_group_atomically(tmp_path):
 
     reopened = Store(tmp_path / "openai4s.db")
     history = restore_action_history(reopened, "root-1")
+    # H-85: a cancelled terminal also restores the stopped-turn recovery note.
     assert [message["role"] for message in history] == [
         "user",
         "assistant",
         "tool",
         "tool",
+        "system",
     ]
-    assert [message["tool_call_id"] for message in history[-2:]] == [
+    assert history[-1]["content"].startswith("[Stopped turn recovery]")
+    tools = history[-3:-1]
+    assert [message["tool_call_id"] for message in tools] == [
         "call-0",
         "call-1",
     ]
-    assert all(message["is_error"] for message in history[-2:])
-    assert all("cancelled" in message["content"] for message in history[-2:])
+    assert all(message["is_error"] for message in tools)
+    assert all("cancelled" in message["content"] for message in tools)
     reopened.close()
 
 

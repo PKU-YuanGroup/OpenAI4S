@@ -1,0 +1,9 @@
+/* H-10: a review follow-up's row: one muted platform line that expands to its findings. */
+.msg-review-followup{width:100%;max-width:var(--col);margin:8px auto 2px;color:var(--text-400);font-size:13px}
+.msg-review-followup summary{cursor:pointer}
+.review-followup-list{margin:6px 0 2px;padding-left:20px;color:var(--text-200)}
+.review-followup-item{margin:6px 0}
+.review-followup-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.review-followup-item.high .review-severity{background:var(--danger-bg);color:var(--danger)}
+.review-followup-item.low .review-severity{background:var(--success-bg);color:var(--success-text)}
+.review-followup-detail{margin-top:2px;font-size:12px;line-height:1.45;color:var(--text-300);overflow-wrap:anywhere}

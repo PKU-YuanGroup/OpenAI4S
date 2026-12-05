@@ -574,6 +574,10 @@ def handle(self, method: str, sub: str, q: dict, runner: Any, store: Any) -> boo
                 "awaiting_approval": bool(
                     getattr(runner, "approval_waiting", lambda _fid: False)(fid)
                 ),
+                # H-80: and one blocked on a question to the user.
+                "awaiting_answer": bool(
+                    getattr(runner, "question_waiting", lambda _fid: False)(fid)
+                ),
                 "kernel": runner.kernel_status(fid),
             }
         )

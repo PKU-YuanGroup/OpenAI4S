@@ -1,0 +1,55 @@
+/* G-108: Provenance -> Code, the standalone reproduction script card. */
+.repro-card {
+  margin-bottom: 12px;
+  min-width: 0;
+}
+
+.repro-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+}
+
+.repro-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-200, #efe9de);
+  color: var(--text-300, #55534e);
+}
+
+.repro-note {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--text-300, #55534e);
+  overflow-wrap: anywhere;
+}
+
+.repro-warn,
+.repro-reason {
+  color: var(--text-400, #6c6a64);
+}
+
+.repro-error {
+  color: var(--danger, #b4232a);
+}
+
+.repro-card .os-code {
+  margin-top: 10px;
+  max-width: 100%;
+}
+
+.repro-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.repro-raw-label {
+  margin: 4px 0 6px;
+  font-size: 12px;
+  color: var(--text-400, #6c6a64);
+}

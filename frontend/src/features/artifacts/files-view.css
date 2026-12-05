@@ -1,0 +1,210 @@
+/* G-111: the project listing, one collapsible group per session. The group
+   spans the whole Files grid; its body is a grid of the same cards. */
+.files-session {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.files-session + .files-session {
+  margin-top: 4px;
+}
+
+.files-session-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 4px;
+  cursor: pointer;
+  list-style: none;
+  border-radius: var(--radius, 8px);
+}
+
+.files-session-head::-webkit-details-marker {
+  display: none;
+}
+
+.files-session-head::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid var(--text-400, #6c6a64);
+  transition: transform 0.15s ease;
+}
+
+.files-session[open] > .files-session-head::before {
+  transform: rotate(90deg);
+}
+
+.files-session-head:hover {
+  background: var(--bg-100, #f5f0e8);
+}
+
+.files-session-head:focus-visible {
+  outline: 2px solid var(--accent-fill, #cc785c);
+  outline-offset: 2px;
+}
+
+.files-session-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-000, #141413);
+}
+
+.files-session-meta {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-400, #6c6a64);
+  white-space: nowrap;
+}
+
+.files-session-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+  padding: 4px 0 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .files-session-head::before {
+    transition: none;
+  }
+}
+
+/* G-112: the list layout. One bordered column of compact rows that spans the
+   whole Files grid; rows keep the cards' `.art` identity. */
+.files-rows {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border, #e6dfd8);
+  border-radius: var(--radius-card, 12px);
+  overflow: hidden;
+  background: var(--bg, #faf9f5);
+}
+
+.files-rows .art.art-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border, #e6dfd8);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.files-rows .art.art-row:last-child {
+  border-bottom: 0;
+}
+
+.files-rows .art.art-row:hover {
+  background: var(--bg-100, #f5f0e8);
+}
+
+.files-rows .art.art-row:focus-visible {
+  outline: 2px solid var(--accent-fill, #cc785c);
+  outline-offset: -2px;
+}
+
+.files-rows .ar-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--text-400, #6c6a64);
+}
+
+.files-rows .ar-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.files-rows .art-row .a-name {
+  padding: 0;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files-rows .art-row .a-desc {
+  padding: 0;
+  font-size: 12px;
+  color: var(--text-400, #6c6a64);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files-rows .art-row .a-meta,
+.files-rows .art-row .ar-when {
+  flex: none;
+  padding: 0;
+  font-size: 12px;
+  color: var(--text-400, #6c6a64);
+  white-space: nowrap;
+}
+
+.files-rows .art-row .a-hidden {
+  flex: none;
+  padding: 0;
+}
+
+.files-rows + .files-process {
+  margin-top: 8px;
+}
+
+.files-process > .files-rows {
+  margin-top: 6px;
+}
+
+/* The grid/list switch, a segmented control like the Source filter. */
+.files-view-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  margin-left: auto;
+  border: 1px solid var(--border, #e6dfd8);
+  border-radius: var(--radius, 8px);
+}
+
+.files-view-toggle .seg-btn {
+  height: 28px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-400, #6c6a64);
+  cursor: pointer;
+}
+
+.files-view-toggle .seg-btn.active {
+  background: var(--bg-200, #efe9de);
+  color: var(--text-000, #141413);
+}
+
+.files-view-toggle .seg-btn:focus-visible {
+  outline: 2px solid var(--accent-fill, #cc785c);
+  outline-offset: 1px;
+}
+
+/* A phone-width panel drops the time column before the name has to shrink. */
+@media (max-width: 520px) {
+  .files-rows .art-row .ar-when {
+    display: none;
+  }
+}

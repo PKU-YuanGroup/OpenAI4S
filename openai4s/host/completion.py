@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from collections import deque
@@ -15,44 +16,69 @@ from openai4s.host.code_evidence import (
     requires_code_evidence,
     validate_code_evidence,
 )
+from openai4s.host.output_fields import delegated_output, output_fields_reminder
 
 #: Irregular past forms spelled differently from their base verb. Besides being
 #: accepted as they stand, these are the only stems a re-/over-/un-/mis-/out-/
 #: up-/pre- prefix may attach to ("overwrote", "rebuilt", "undid", "upheld").
 _MARKED_IRREGULAR_PAST = frozenset(
     {
+        "arose",
+        "awoke",
         "became",
         "began",
-        "bound",
+        "bent",
+        "bit",
+        "bled",
+        "blew",
+        "bore",
         "bought",
+        "bound",
+        "bred",
         "broke",
         "brought",
         "built",
+        "burnt",
         "came",
         "caught",
         "chose",
+        "clung",
+        "crept",
         "dealt",
         "did",
+        "dove",
+        "drank",
         "drew",
         "drove",
         "dug",
+        "dwelt",
+        "fed",
+        "fell",
         "felt",
+        "fled",
         "flew",
-        "fought",
+        "flung",
+        "forbade",
         "forgave",
         "forgot",
+        "forwent",
+        "fought",
         "found",
         "froze",
         "gave",
         "got",
         "grew",
+        "ground",
         "heard",
         "held",
         "hid",
         "hung",
         "kept",
+        "knelt",
         "knew",
         "laid",
+        "leapt",
+        "learnt",
         "led",
         "left",
         "lent",
@@ -63,39 +89,67 @@ _MARKED_IRREGULAR_PAST = frozenset(
         "met",
         "paid",
         "ran",
+        "rang",
         "reran",
         "rode",
         "rose",
         "said",
+        "sang",
+        "sank",
         "sat",
         "saw",
         "sent",
+        "shone",
         "shook",
+        "shot",
         "shown",
+        "shrank",
         "slept",
         "slid",
+        "slung",
+        "smelt",
         "sold",
         "sought",
+        "sped",
+        "spelt",
         "spent",
+        "spilt",
+        "spoke",
+        "sprang",
         "spun",
+        "stole",
         "stood",
+        "strode",
+        "strove",
         "struck",
         "stuck",
+        "stung",
+        "swam",
         "swept",
+        "swore",
+        "swung",
         "taught",
         "thought",
         "threw",
         "told",
         "took",
         "tore",
+        "trod",
         "understood",
+        "undertook",
+        "underwent",
+        "went",
+        "wept",
         "withdrew",
         "withheld",
+        "withstood",
         "woke",
         "won",
         "wore",
         "wound",
+        "wove",
         "wrote",
+        "wrung",
     }
 )
 
@@ -114,6 +168,7 @@ _UNMARKED_IRREGULAR_PAST = frozenset(
         "put",
         "quit",
         "read",
+        "refit",
         "reread",
         "reset",
         "set",
@@ -144,7 +199,14 @@ _PAST_TENSE_PREFIXES = ("over", "out", "mis", "pre", "re", "un", "up")
 
 #: Words that split into a prefix plus a marked past form but are not past
 #: tenses themselves ("pre" + "sent", "re" + "lent").
-_PREFIXED_NON_PAST = frozenset({"present", "relent"})
+_PREFIXED_NON_PAST = frozenset({"present", "relent", "upshot"})
+#: What a bullet's first word may carry that is not part of the word: an
+#: opening quote, bracket or Markdown mark, and the punctuation that follows a
+#: verb in "Merged, deduplicated and sorted" or "**Computed** the score".
+_WORD_EDGE = "\"'`*_()[]{}.,;:!?"
+#: R3-CMP-3: the hyphen (U+2010) and non-breaking hyphen (U+2011) some models
+#: write in "Re‑ran", read as the ASCII hyphen the rules below know.
+_HYPHENS = str.maketrans({"‐": "-", "‑": "-"})
 _CJK_START = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
 #: The machine-readable completion vocabulary shared by ``host.submit_output``,
@@ -163,8 +225,12 @@ def first_english_word(bullet: Any) -> str | None:
     """
     if not isinstance(bullet, str) or not bullet.strip():
         return None
-    first = re.split(r"\s+", bullet.strip())[0].lower()
-    return None if _CJK_START.match(first) else first
+    first = re.split(r"\s+", bullet.strip())[0].lower().translate(_HYPHENS)
+    if _CJK_START.match(first):
+        return None
+    # "Merged," and "**Computed**" are the words "merged" and "computed": a
+    # correct bullet was refused for the comma, and the model sent it again.
+    return first.strip(_WORD_EDGE) or first
 
 
 def _is_past_tense_starter(word: str) -> bool:
@@ -176,10 +242,19 @@ def _is_past_tense_starter(word: str) -> bool:
     "present" do not. Future ("will"), progressive ("computing") and base
     forms ("compute", "rerun") never match either rule.
     """
-    if word.endswith("ed") or word in PAST_TENSE_STARTERS:
-        return True
+    if word.endswith(("ed", "'d", "\u2019d")) or word in PAST_TENSE_STARTERS:
+        return True  # "'d": "QC'd the reads"
     if word in _PREFIXED_NON_PAST:
         return False
+    if "-" in word:
+        # A hyphenated verb is past when it is written joined ("re-ran" is
+        # "reran", "re-read" is "reread") or when its last part is
+        # ("double-checked", "log-transformed", "re-fit"). "Re-ran the stats"
+        # was refused in a real run and cost a whole model call.
+        tail = word.rsplit("-", 1)[1]
+        return _is_past_tense_starter(word.replace("-", "")) or (
+            tail.endswith("ed") or tail in PAST_TENSE_STARTERS
+        )
     return any(
         word.startswith(prefix) and word[len(prefix) :] in _MARKED_IRREGULAR_PAST
         for prefix in _PAST_TENSE_PREFIXES
@@ -217,6 +292,47 @@ def validate_completion_bullets(bullets: list) -> str | None:
             return (
                 f"completion bullet {bullet!r} must start with a past-tense verb "
                 f"(e.g. 'Computed...', 'Saved...')"
+            )
+    return None
+
+
+def main_table_shape_error(table: Any) -> str | None:
+    """Why a ``main_table``'s inline rows do not fit its columns, or ``None``.
+
+    The answer body draws one cell per column: a longer row was cut and a
+    shorter one padded, without a word, and a row that is not a list was
+    dropped. A real completion repeated one cell (5 cells under 4 columns),
+    so the table showed a group's mean in its SD column, and it took an
+    automatic review and a repair turn to find. Said here, the model fixes
+    the row in the same step. With no ``columns`` the first row is the header,
+    as the renderer reads it.
+    """
+    if not isinstance(table, Mapping):
+        return None
+    rows = table.get("rows")
+    if not isinstance(rows, (list, tuple)) or not rows:
+        return None
+    columns = table.get("columns")
+    if isinstance(columns, (list, tuple)) and columns:
+        header, first = list(columns), 1
+    elif isinstance(rows[0], (list, tuple)) and rows[0]:
+        header, rows, first = list(rows[0]), rows[1:], 2
+    else:
+        header, first = [], 1
+    width = len(header)
+    for number, row in enumerate(rows, first):
+        if not isinstance(row, (list, tuple)):
+            return (
+                f"main_table row {number} is not a list of cells: give each "
+                "row as a list with one cell per column, in column order"
+            )
+        if width and len(row) != width:
+            names = ", ".join(str(item) for item in header)[:200]
+            cells = f"{len(row)} cell" + ("" if len(row) == 1 else "s")
+            return (
+                f"main_table row {number} has {cells} but the table has "
+                f"{width} columns ({names}): give every row exactly one cell "
+                "per column"
             )
     return None
 
@@ -786,6 +902,60 @@ class CompletionService:
         self._task_mode = task_mode
         self._code_evidence = code_evidence
         self._last_output_file_seal: dict[str, str] | None = None
+        #: Item 12: the delegating parent's ``output_schema`` (a child only),
+        #: and whether a result short of it was already sent back: once in
+        #: all, whichever completion door it came through.
+        self._required_output: Mapping[str, Any] | None = None
+        self._required_output_sent_back = False
+        #: The completion record that reminder sent back, until a later
+        #: result is accepted (``sent_back_result``).
+        self._sent_back: dict[str, Any] | None = None
+
+    def set_required_output(self, schema: Any) -> None:
+        """Bind the fields a delegating parent asked this child for."""
+        self._required_output = schema if isinstance(schema, Mapping) else None
+
+    def required_output_reminder(
+        self,
+        output: Any,
+        task_status: Any = None,
+        *,
+        record: Mapping[str, Any] | None = None,
+    ) -> str | None:
+        """Send a result short of the parent's fields back to the child, once.
+
+        Shared by both completion doors, like the code-mode check: ``submit``
+        reads it for ``host.submit_output``, and the dispatcher's
+        ``verify_output_fields`` for ``finalize_response``. The result after
+        the one reminder is accepted as it is; the delegation runner then
+        records it failed if it is still short.
+
+        Both doors ask last, so an answer of None accepts the result. The
+        ``record`` a reminder sends back is kept until then: a child can stop
+        before it finishes again (the reminder came on its last turn), and
+        the runner then reports that result.
+        """
+        schema = self._required_output
+        if schema is None:
+            return None
+        reminder = None
+        if not self._required_output_sent_back:
+            reminder = output_fields_reminder(
+                delegated_output(output, schema), schema, task_status
+            )
+        if reminder is None:
+            self._sent_back = None
+            return None
+        self._required_output_sent_back = True
+        self._sent_back = copy.deepcopy(
+            dict(record) if record is not None else {"output": output}
+        )
+        return reminder
+
+    def sent_back_result(self) -> dict[str, Any] | None:
+        """The result the one reminder sent back, while no later one was
+        accepted; None otherwise."""
+        return copy.deepcopy(self._sent_back)
 
     def _verify_code_claims_with_seal(
         self, payload: dict
@@ -855,6 +1025,12 @@ class CompletionService:
             if error:
                 return {"error": error}
 
+        output = spec.get("output")
+        if isinstance(output, Mapping):
+            error = main_table_shape_error(output.get("main_table"))
+            if error:
+                return {"error": error + ", then call host.submit_output again"}
+
         code_error, file_seal = self._verify_code_claims_with_seal(spec)
         if code_error:
             return {"error": code_error}
@@ -884,7 +1060,7 @@ class CompletionService:
                 if error:
                     return {"error": error}
 
-        self.last_output = {
+        record: dict[str, Any] = {
             "output": spec.get("output"),
             "completion_bullets": bullets,
         }
@@ -893,14 +1069,24 @@ class CompletionService:
             # no status is declared, so every existing consumer keeps its
             # contract; a declared status rides alongside for the delegation
             # envelope's single-writer derivation.
-            self.last_output["task_status"] = task_status
+            record["task_status"] = task_status
         for key in CODE_EVIDENCE_KEYS:
             # Same additive rule: a code-mode submission carries its verified
             # source/entry-point/architecture/test declarations forward so the
             # completion projection and the reviewer see what was checked,
             # while an analysis submission's envelope is unchanged.
             if spec.get(key) is not None:
-                self.last_output[key] = spec[key]
+                record[key] = spec[key]
+
+        # Last, so a submission refused for another reason does not use up
+        # the one reminder.
+        reminder = self.required_output_reminder(
+            spec.get("output"), task_status, record=record
+        )
+        if reminder is not None:
+            return {"error": reminder}
+
+        self.last_output = record
         self._last_output_file_seal = dict(file_seal)
         return {"status": "ok"}
 

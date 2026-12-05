@@ -1,0 +1,9 @@
+/* G-52: Settings -> General -> Model (ModelDefaultsSection.tsx). */
+.model-defaults .cust-row{flex-wrap:wrap;gap:8px}
+.model-defaults-value{font-size:13px;color:var(--text-200);overflow-wrap:anywhere;margin-right:8px}
+.model-defaults-select{min-width:0;max-width:100%;width:min(260px,100%)}
+.model-defaults-title{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0;max-width:100%}
+.model-defaults-title .cust-input{min-width:0;width:min(220px,100%)}
+/* G-53: a profile's fallback model on Settings -> Models (ProfileFallback.tsx). */
+.prof-fallback{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px;min-width:0}
+.prof-fallback-select{min-width:0;max-width:100%;width:min(220px,100%);height:26px;font-size:12px}

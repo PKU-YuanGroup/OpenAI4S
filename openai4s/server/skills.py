@@ -11,11 +11,17 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Any
 
 from openai4s import execution_principal
-from openai4s.skills_loader import SkillLoader, SkillVersionService, frontmatter_edit
+from openai4s.skills_loader import (
+    SkillLoader,
+    SkillVersionService,
+    display_names,
+    frontmatter_edit,
+)
 from openai4s.skills_loader.capabilities import (
     NETWORK_MODES,
     InvalidSkillCapability,
@@ -23,7 +29,12 @@ from openai4s.skills_loader.capabilities import (
     unknown_capability,
     validate_network_frontmatter_strict,
 )
-from openai4s.skills_loader.loader import _requirements, skill_readiness
+from openai4s.skills_loader.loader import (
+    _requirements,
+    document_text,
+    skill_readiness,
+)
+from openai4s.skills_loader.versions import removal_blocker
 
 #: Every domain failure this service can report, as a stable machine-readable
 #: code and the HTTP status the gateway turns it into.
@@ -52,6 +63,15 @@ SKILL_FAILURE_STATUS: dict[str, int] = {
     # The version store is a dependency that is absent, not a bad request.
     "skill_version_storage_unavailable": 503,
     "skill_write_failed": 500,
+    # R5-LEAD-1: the Skill is there and its SKILL.md cannot be read (not a
+    # regular file, not to be opened, not UTF-8; R6-REV-5: in a directory
+    # that cannot be entered). 409, not 500: the file on disk is in a state
+    # that refuses the request, and the message says which. A request that
+    # answers this wrote nothing over it; deleting the Skill still works
+    # where its directory can be removed, and answers `skill_write_failed`
+    # where it cannot. R5-REV-6: an import of a whole document does not read
+    # the one on disk, and does not answer this.
+    "skill_document_unreadable": 409,
     # Closed-set capability on the import path. 400: the document is
     # well-formed enough to parse, but the declared mode is not in
     # NETWORK_MODES. The tolerant reader still degrades this to "unknown"
@@ -69,6 +89,22 @@ def _fail(code: str, message: str) -> dict:
     derived from the status.
     """
     return {"error": message, "code": code}
+
+
+def _why_still_there(root: Path) -> str:
+    """Why a Skill directory that was to be removed is still there, or ``""``.
+
+    R6-REV-5: ``rmtree(ignore_errors=True)`` removes what it can and says
+    nothing of the rest, so a delete answered ``ok`` with every file of the
+    Skill in place. What is left is tried once more, for its reason.
+    """
+    if not os.path.lexists(root):
+        return ""
+    try:
+        shutil.rmtree(root)
+    except OSError as error:
+        return error.strerror or str(error)
+    return "it is still there" if os.path.lexists(root) else ""
 
 
 class SkillCustomizationService:
@@ -262,8 +298,28 @@ class SkillCustomizationService:
             return _fail("skill_name_unsafe", "unsafe user skill path")
         root = Path(root_text)
         document = root / "SKILL.md"
-        if document.is_symlink():
+        # R6-REV-5: asked once, and "cannot be told" is not "no". For a
+        # directory that cannot be entered, `is_symlink()` and `exists()`
+        # raised up to Python 3.13 and answer False from 3.14, where "no
+        # document" then read as "a new Skill": the save answered 200 and
+        # swapped the whole directory for one holding the new SKILL.md alone.
+        try:
+            on_disk: os.stat_result | None = os.lstat(document)
+        except (FileNotFoundError, NotADirectoryError):
+            on_disk = None
+        except OSError as error:
+            why = error.strerror or str(error)
+            if seed is not None:
+                # An import of a whole document reads no document (R5-REV-6).
+                # It keeps the Skill's other files, and they cannot be read.
+                return _fail(
+                    "skill_write_failed",
+                    f"cannot read the Skill directory {root.name!r}: {why}",
+                )
+            return _fail("skill_document_unreadable", f"cannot read SKILL.md: {why}")
+        if on_disk is not None and stat.S_ISLNK(on_disk.st_mode):
             return _fail("skill_name_unsafe", "unsafe user skill path")
+        document_exists = on_disk is not None
         description = " ".join((description or "").split())
         document_name = existing_skill.name if existing_skill is not None else name
         origin = (
@@ -292,10 +348,15 @@ class SkillCustomizationService:
                 body=body or "",
             )
         else:
-            try:
-                previous = document.read_text("utf-8") if document.exists() else ""
-            except OSError:
-                previous = ""
+            # R5-LEAD-1: read as discovery reads it (a FIFO here held the
+            # save forever). A document that cannot be read is not rewritten:
+            # the rewrite keeps the frontmatter this form does not own, and
+            # from an unread document it would keep none of it.
+            previous, unreadable = (
+                document_text(document) if document_exists else ("", "")
+            )
+            if unreadable:
+                return _fail("skill_document_unreadable", unreadable)
             content = frontmatter_edit.rewrite(
                 previous,
                 name=document_name,
@@ -310,7 +371,11 @@ class SkillCustomizationService:
                 return _fail("skill_capability_invalid", str(error))
         if self.versions is not None:
             try:
-                files = self.versions.read_package(root) if document.exists() else {}
+                files = (
+                    self.versions.read_package(root, within=user_directory)
+                    if document_exists
+                    else {}
+                )
                 files["SKILL.md"] = content.encode("utf-8")
                 self.versions.install(
                     document_name,
@@ -373,9 +438,13 @@ class SkillCustomizationService:
     def get(self, name: str) -> dict:
         skill = self._find_skill(name)
         if skill is not None:
-            metadata, body = self.parse_document(
-                (skill.root / "SKILL.md").read_text("utf-8")
-            )
+            # R5-LEAD-1: read as discovery reads it. A FIFO held this request
+            # forever; a directory or bytes that are not UTF-8 raised out of
+            # it. The reason is the one the Skill's gate already reports.
+            text, unreadable = document_text(skill.root / "SKILL.md")
+            if unreadable:
+                return _fail("skill_document_unreadable", unreadable)
+            metadata, body = self.parse_document(text)
             # SCI-06: `description` is the catalog line, cut at 200 characters,
             # and the cut-off half is usually the "use this skill when" part.
             # The editor keeps reading `description`; the Skills tab's detail
@@ -403,6 +472,16 @@ class SkillCustomizationService:
                     return _fail("skill_name_unsafe", "unsafe user skill path")
                 root = skill.root.resolve()
                 if root != user_directory and root.is_relative_to(user_directory):
+                    # R7-REV-7: the whole directory or nothing. Removed an
+                    # entry at a time, a delete stopped at a part it could
+                    # not list or empty, after SKILL.md was gone.
+                    blocker = removal_blocker(root)
+                    if blocker:
+                        return _fail(
+                            "skill_write_failed",
+                            f"could not delete the Skill directory {root.name!r}: "
+                            f"{blocker}. Nothing was removed.",
+                        )
                     if self.versions is not None:
                         installation = self.versions.repository.get_installation(
                             skill.name,
@@ -421,7 +500,14 @@ class SkillCustomizationService:
                             shutil.rmtree(root, ignore_errors=True)
                     else:
                         shutil.rmtree(root, ignore_errors=True)
+                    still_there = _why_still_there(root)
                     self.loader.discover()
+                    if still_there:
+                        return _fail(
+                            "skill_write_failed",
+                            f"could not delete the Skill directory {root.name!r}: "
+                            f"{still_there}",
+                        )
                     return {"ok": True}
                 return _fail(
                     "skill_read_only", "only user-authored skills can be deleted"
@@ -481,6 +567,11 @@ class SkillCustomizationService:
             )
             readiness = item.get("readiness") if isinstance(item, dict) else None
             capabilities = item.get("capabilities") if isinstance(item, dict) else None
+            imported_from = (
+                str(item.get("imported_from") or "")
+                if isinstance(item, dict) and item_scope != "bundled"
+                else ""
+            )
             if not isinstance(readiness, dict):
                 # A loader that answers without a readiness block still gets
                 # one, from the same function the loader uses -- not a
@@ -517,10 +608,16 @@ class SkillCustomizationService:
             output.append(
                 {
                     "name": name,
-                    "displayName": (
-                        (item.get("displayName") or item.get("title") or name)
-                        if isinstance(item, dict)
-                        else name
+                    # G-122: the declared title, else a name made from the
+                    # id; the id itself stays `name`, the key and the row's
+                    # secondary text.
+                    "displayName": display_names.display_name(
+                        str(name or ""),
+                        (
+                            str(item.get("displayName") or item.get("title") or "")
+                            if isinstance(item, dict)
+                            else ""
+                        ),
                     ),
                     "description": (
                         (item.get("description") or "")
@@ -532,6 +629,14 @@ class SkillCustomizationService:
                         item.get("collection") if isinstance(item, dict) else None
                     ),
                     "scope": item_scope,
+                    # G-120: Featured (shipped with the product), Imported
+                    # (brought in from a paste or GitHub), Mine (written here).
+                    "group": (
+                        "featured"
+                        if item_scope == "bundled"
+                        else "imported" if imported_from else "mine"
+                    ),
+                    "importedFrom": imported_from or None,
                     "editable": editable.get(name, origin == "user"),
                     "enabled": name not in disabled_names,
                     # Beside `enabled`, never folded into it: a disabled Skill
@@ -668,11 +773,10 @@ class SkillCustomizationService:
         self.loader.discover()
         restored_skill = self._find_skill(name)
         if restored_skill is not None:
-            document = restored_skill.root / "SKILL.md"
-            try:
-                restored = document.read_text("utf-8") if document.exists() else ""
-            except OSError:
-                restored = ""
+            # R5-REV-5: read as discovery reads it. The version is activated
+            # by now; a document swapped for a FIFO since then held this
+            # request forever, and bytes that are not UTF-8 raised out of it.
+            restored, _unreadable = document_text(restored_skill.root / "SKILL.md")
             if restored:
                 result = {**result, "review": self._review_from_document(restored)}
         return result

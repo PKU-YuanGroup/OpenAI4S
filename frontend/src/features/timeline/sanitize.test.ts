@@ -294,6 +294,9 @@ describe("sanitizeExecutionQueue", () => {
       request_id: "web-1",
       model_profile_id: "mp",
       model_profile_revision: 3,
+      // G-48: steerable unless the server says otherwise; not marked.
+      steerable: true,
+      steer: false,
     });
     expect(safe.queue).toHaveLength(100);
     expect(safe.queue[0]?.owner.kind).toBe("agent");
@@ -515,6 +518,8 @@ describe("queueMetadata", () => {
       request_id: "",
       model_profile_id: "",
       model_profile_revision: null,
+      steerable: true,
+      steer: false,
     });
   });
 });

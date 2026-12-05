@@ -1,0 +1,11 @@
+/* R1-UIB-20: "No PDF: …" in the viewer header, where the PDF link would be. */
+.vh-note.vector-twin-omitted {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text-300, #55534e);
+  white-space: nowrap;
+  cursor: help;
+}

@@ -28,6 +28,8 @@ import html
 import re
 from typing import Any, Iterable, Mapping
 
+from openai4s.server.review_followup import label_text
+
 #: What the page may load: nothing but the images inlined in it.
 CONTENT_SECURITY_POLICY = (
     "default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
@@ -59,6 +61,7 @@ _COPY: dict[str, dict[str, str]] = {
         "example_project": "Example project",
         "user": "You",
         "assistant": "Assistant",
+        "review": "Automatic review",
         "cell": "Cell {0}",
         "failed": "failed",
         "output": "Output",
@@ -88,6 +91,7 @@ _COPY: dict[str, dict[str, str]] = {
         "example_project": "示例项目",
         "user": "你",
         "assistant": "助手",
+        "review": "自动审核",
         "cell": "单元 {0}",
         "failed": "失败",
         "output": "输出",
@@ -117,6 +121,7 @@ _STYLE = (
     ".note{background:#f1ecdf;border-radius:8px;padding:8px 14px;margin:16px 0;"
     "font-size:13px}.msg{margin:16px 0;padding:10px 14px;border-radius:10px}"
     ".user{background:#efe9de}.assistant{background:#fff;border:1px solid #e8e0d2}"
+    ".review{border:1px dashed #d8d0c0;color:#3d3c38;font-size:14px}"
     ".who{font-size:12px;color:#6c6a64;margin-bottom:2px}"
     "details{margin:12px 0;border:1px solid #e8e0d2;border-radius:10px;background:#fff}"
     "summary{cursor:pointer;padding:8px 14px;font-size:13px;color:#3d3c38}"
@@ -186,7 +191,20 @@ def _prose(text: str) -> str:
             )
             items.clear()
 
-    for line in text.splitlines():
+    lines = text.splitlines()
+    skip = 0
+    for index, line in enumerate(lines):
+        if skip:
+            skip -= 1
+            continue
+        table = _table_at(lines, index) if fence is None else None
+        if table is not None:
+            # G-104: a final answer's metrics and per-item results are tables.
+            flush()
+            html, used = table
+            blocks.append(html)
+            skip = used - 1
+            continue
         if fence is not None:
             if _FENCE.match(line):
                 blocks.append("<pre><code>" + _esc("\n".join(fence)) + "</code></pre>")
@@ -217,6 +235,43 @@ def _prose(text: str) -> str:
         blocks.append("<pre><code>" + _esc("\n".join(fence)) + "</code></pre>")
     flush()
     return "".join(blocks)
+
+
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def _table_at(lines: list[str], index: int) -> tuple[str, int] | None:
+    """A Markdown table starting at ``lines[index]``: ``(html, lines used)``."""
+
+    head = lines[index]
+    if "|" not in head or index + 1 >= len(lines):
+        return None
+    if not _TABLE_RULE.match(lines[index + 1]) or "|" not in lines[index + 1]:
+        return None
+
+    def cells(row: str) -> list[str]:
+        return [c.strip() for c in row.strip().strip("|").split("|")]
+
+    columns = cells(head)
+    html = [
+        "<table><tr>" + "".join(f"<th>{_inline(c)}</th>" for c in columns) + "</tr>"
+    ]
+    used = 2
+    for row in lines[index + 2 :]:
+        if "|" not in row or not row.strip():
+            break
+        values = cells(row)
+        html.append(
+            "<tr>"
+            + "".join(
+                f"<td>{_inline(values[i] if i < len(values) else '')}</td>"
+                for i in range(len(columns))
+            )
+            + "</tr>"
+        )
+        used += 1
+    html.append("</table>")
+    return "".join(html), used
 
 
 def _size(value: Any) -> str:
@@ -281,7 +336,14 @@ def render_page(
 
     def message(row: Mapping[str, Any]) -> str:
         role = "user" if row.get("role") == "user" else "assistant"
-        text, cut = budget.take(row.get("content"))
+        content = row.get("content")
+        followup = row.get("review_followup") if role == "user" else None
+        if isinstance(followup, Mapping):
+            # H-10: the automatic review handing findings back, in the page's
+            # language; never the follow-up prompt.
+            role = "review"
+            content = label_text(followup, "zh" if language == "zh" else "en")
+        text, cut = budget.take(content)
         note = f'<div class="label">{_esc(words["cut"])}</div>' if cut else ""
         return (
             f'<div class="msg {role}"><div class="who">{_esc(words[role])}</div>'

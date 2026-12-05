@@ -4,9 +4,10 @@ import {
 } from "../../stores/artifacts";
 import { currentId, projects, sessions } from "../../stores/session";
 import { activeTab, dock, openTabs, provMode } from "../../stores/ui";
-import { api, apiErrorText, bytes, callWindow, el, icon, translate } from "./api";
+import { api, apiErrorText, callWindow, el, icon, translate } from "./api";
 import { artifactTabKey, newerVersionThan } from "./cache";
-import { filesT } from "./copy";
+import { countText, filesT } from "./copy";
+import { FOLD_FIRST, FOLD_PAGE } from "./fold";
 import {
   parseArtifactDeepLink,
   rememberViewerVersion,
@@ -14,11 +15,15 @@ import {
   versionResolveMessage,
 } from "./deeplink";
 import { labTabLabel, mountLab } from "../lab";
-import { artifactKind, browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesReadFailed, isProcessFile, visibleArtifacts } from "./files-index";
+import { computeTabLabel, mountCompute } from "../compute";
+import { fitDockForArtifact } from "../chrome/resizer";
+import { browseFiles, currentFilesFilter, filesGridArtifacts, filesGridPending, filesListingIsCurrent, filesPanelCounted, filesReadFailed, sessionStripFiles, visibleArtifacts } from "./files-index";
+import { paintCards, paintSessionGroups, type CardActions } from "./files-view";
 import { loadArtifacts, loadProjectArtifacts } from "./load";
-import { answerVersionNote, filesIndexError, filesIndexItems, viewerVersionState } from "./state";
+import { answerVersionNote, filesIndexError, filesIndexItems, filesView, viewerVersionState } from "./state";
 import { abortPreviewReads } from "./api";
-import { pruneThumbReads, tileThumb, tileThumbBig } from "./thumbs";
+import { pruneThumbReads, tileThumb } from "./thumbs";
+import { bindFileTab, setTabStripRepaint } from "./tab-order";
 import type { ArtifactDeepLink, ArtifactRow, VersionResolve } from "./types";
 
 export function addOpenTab(a: ArtifactRow): void {
@@ -59,15 +64,71 @@ function artIcon(a: ArtifactRow): string {
  * VIEW-3: a pinned tab read "pca.png · v-7331c85411a5". It says which kind of
  * version it shows -- pinned, or an earlier one once the file has moved on --
  * and keeps the id for the tooltip.
+ *
+ * H-95: the title then read "probe_out/… · Pinned version", cut off before
+ * the file's own name. The label is the file name alone; the path, the kind
+ * of version and its id are the tooltip, and `version` says which small icon
+ * marks the tab (a pin, or a clock for an earlier version).
  */
-export function dockTabLabel(a: ArtifactRow): { label: string; title: string } {
-  const name = String(a.filename || "artifact");
-  if (!a._exactVersion) return { label: name, title: name };
-  const kind = filesT(newerVersionThan(a) ? "viewer.tab.older" : "viewer.version.pinned");
+export function dockTabLabel(a: ArtifactRow): {
+  label: string;
+  title: string;
+  version: "pinned" | "older" | null;
+} {
+  const path = String(a.filename || "artifact");
+  const label = path.split(/[\\/]/).filter(Boolean).pop() || path;
+  if (!a._exactVersion) return { label, title: path, version: null };
+  const older = !!newerVersionThan(a);
+  const kind = filesT(older ? "viewer.tab.older" : "viewer.version.pinned");
   return {
-    label: name + " · " + kind,
-    title: filesT("viewer.tab.versionTip", name, String(a.version_id || "")),
+    label,
+    title: filesT("viewer.tab.versionTip", path + " · " + kind, String(a.version_id || "")),
+    version: older ? "older" : "pinned",
   };
+}
+
+/**
+ * R1-UIB-15: what tells apart open tabs whose files share a name. H-95 put
+ * the path in the tooltip only, so `run_a/results.csv` and
+ * `run_b/results.csv` were two tabs reading "results.csv". For each tab
+ * whose file name another open tab also has (at a different path), this is
+ * the shortest end of its folder path no other such tab shares ("run_a",
+ * "x/same"), as editors show it; "" for every other tab, and for a file at
+ * the top, whose name alone then reads as the top one.
+ */
+export function dockTabHints(tabs: readonly ArtifactRow[]): string[] {
+  const parts = tabs.map((a) => String(a.filename || "artifact").split(/[\\/]/).filter(Boolean));
+  const base = (i: number) => (parts[i] as string[])[(parts[i] as string[]).length - 1] || "";
+  const dirs = (i: number) => (parts[i] as string[]).slice(0, -1);
+  return tabs.map((_a, i) => {
+    const mine = dirs(i);
+    const others = new Set<string>();
+    parts.forEach((_p, j) => {
+      const theirs = dirs(j);
+      if (base(j) === base(i) && theirs.join("/") !== mine.join("/")) others.add(theirs.join("/"));
+    });
+    if (!others.size || !mine.length) return "";
+    const theirs = [...others].map((path) => (path ? path.split("/") : []));
+    for (let k = 1; k <= mine.length; k++) {
+      const end = mine.slice(-k).join("/");
+      if (theirs.every((other) => other.slice(-k).join("/") !== end)) return end;
+    }
+    return mine.join("/");
+  });
+}
+
+/**
+ * A pane another feature adds to the dock (G-62: the plan's document tab).
+ * `tab` builds its tab button, or returns null while there is nothing to
+ * show; `render` paints `#dock-<id>` when the tab is selected. Registered
+ * from the feature, so this module imports none of them.
+ */
+export type DockPane = { id: string; tab: () => HTMLElement | null; render: () => void };
+
+const extraPanes: DockPane[] = [];
+
+export function registerDockPane(pane: DockPane): void {
+  if (!extraPanes.some((known) => known.id === pane.id)) extraPanes.push(pane);
 }
 
 function tabBtn(kind: "div" | "button", iconName: string, label: string): HTMLElement {
@@ -88,10 +149,24 @@ export function renderDockTabs(): void {
   // file tabs follow them. Every opened file used to be put in front, so two
   // of them pushed Timeline and Files out of view.
   const fileTabs: HTMLElement[] = [];
-  ((openTabs.value as ArtifactRow[]) || []).forEach((a) => {
+  const opened = (openTabs.value as ArtifactRow[]) || [];
+  const hints = dockTabHints(opened);
+  opened.forEach((a, index) => {
     const named = dockTabLabel(a);
     const tab = tabBtn("div", artIcon(a), named.label);
-    tab.title = named.title;
+    tab.title = named.title + "\n" + filesT("tab.reorder.hint");
+    // R1-UIB-15: a folder hint after the name, only where two names collide.
+    if (hints[index]) {
+      tab.appendChild(el("span", "t-dir", hints[index]));
+      tab.setAttribute("aria-label", named.label + " — " + hints[index]);
+    }
+    if (named.version) {
+      // H-95: which version the tab holds is a small icon, worded in the tooltip.
+      const mark = el("span", "t-ver t-ver-" + named.version);
+      mark.innerHTML = icon(named.version === "older" ? "clock" : "pin", 12);
+      mark.title = filesT(named.version === "older" ? "viewer.tab.older" : "viewer.version.pinned");
+      tab.appendChild(mark);
+    }
     if (activeTab.value === artifactTabKey(a)) tab.classList.add("active");
     const close = el("span", "t-close");
     close.innerHTML = icon("x", 14);
@@ -101,11 +176,14 @@ export function renderDockTabs(): void {
       closeTab(artifactTabKey(a));
     };
     tab.appendChild(close);
-    tab.onclick = () => {
+    const open = () => {
       dockArtifact.value = a;
       provMode.value = false;
       setActiveTab(artifactTabKey(a));
     };
+    tab.onclick = open;
+    // G-113: focusable, opens on Enter/Space, reorders by drag or Ctrl+Shift+←/→.
+    bindFileTab(tab, a, open);
     fileTabs.push(tab);
   });
   const notebook = tabBtn("button", "notebook", "Notebook");
@@ -122,6 +200,23 @@ export function renderDockTabs(): void {
   if (activeTab.value === "timeline") timeline.classList.add("active");
   timeline.onclick = () => setActiveTab("timeline");
   bar.appendChild(timeline);
+  for (const pane of extraPanes) {
+    const tab = pane.tab();
+    if (!tab) continue;
+    if (activeTab.value === pane.id) tab.classList.add("active");
+    tab.onclick = () => setActiveTab(pane.id);
+    bar.appendChild(tab);
+  }
+  // G-72: the kernel monitor joins the strip once it has been opened (from
+  // the sidebar summary or Settings → Compute), as Files does.
+  if (activeTab.value === "compute") computeTabShown = true;
+  if (computeTabShown) {
+    const compute = tabBtn("button", "grid", computeTabLabel());
+    if (compute.dataset) compute.dataset.dockTab = "compute";
+    if (activeTab.value === "compute") compute.classList.add("active");
+    compute.onclick = () => setActiveTab("compute");
+    bar.appendChild(compute);
+  }
   // ART-15: Files stays a tab once the dock has shown it, so opening a file
   // from the list no longer makes the way back disappear.
   if (activeTab.value === "files") filesTabShown = true;
@@ -140,12 +235,16 @@ export function renderDockTabs(): void {
   }
 }
 
+setTabStripRepaint(() => renderDockTabs());
+
 /** The Files tab joins the strip the first time the Files pane is shown. */
 let filesTabShown = false;
+/** Likewise the Compute tab (G-72). */
+let computeTabShown = false;
 
 export function showDockPane(pane: string): void {
   if (typeof document === "undefined") return;
-  ["viewer", "notebook", "lab", "timeline", "files"].forEach((p) => {
+  ["viewer", "notebook", "lab", "timeline", "files", "compute", ...extraPanes.map((x) => x.id)].forEach((p) => {
     const n = document.getElementById("dock-" + p);
     if (n) n.classList.toggle("hidden", p !== pane);
   });
@@ -198,8 +297,10 @@ export function setActiveTab(tab: string, selectArtifact = true): void {
   }
   dockOpen();
   renderDockTabs();
-  const pane =
-    tab === "notebook"
+  const extra = extraPanes.find((known) => known.id === tab);
+  const pane = extra
+    ? extra.id
+    : tab === "notebook"
       ? "notebook"
       : tab === "lab"
         ? "lab"
@@ -207,11 +308,15 @@ export function setActiveTab(tab: string, selectArtifact = true): void {
           ? "timeline"
           : tab === "files"
             ? "files"
-            : "viewer";
+            : tab === "compute"
+              ? "compute"
+              : "viewer";
   if (pane !== "viewer") abortPreviewReads(viewerEl());
   showDockPane(pane);
-  if (tab === "notebook") callWindow("renderNotebook");
+  if (extra) extra.render();
+  else if (tab === "notebook") callWindow("renderNotebook");
   else if (tab === "lab") mountLab();
+  else if (tab === "compute") mountCompute();
   else if (tab === "timeline") {
     callWindow("loadWorkbenchState", currentId.value);
     callWindow("renderActionTimeline");
@@ -257,7 +362,8 @@ export function renderConversationArtifacts(): void {
   // Repaint: reads whose tiles were just removed have no attached consumer.
   pruneThumbReads();
   const arts = visibleArtifacts();
-  if (!arts.length) return;
+  const generated = sessionStripFiles();
+  if (!arts.length && !generated.working.length) return;
   const mkTile = (a: ArtifactRow) => {
     const tile = el("div", "tile");
     tile.appendChild(tileThumb(a));
@@ -271,8 +377,31 @@ export function renderConversationArtifacts(): void {
     return tile;
   };
   const CAP = 6;
-  const section = (cls: string, label: string, list: ArtifactRow[], title?: string) => {
-    if (!list.length) return;
+  // H-26: the results come first in their order (starred, cited, figures and
+  // reports); `working` (process files) folds behind its own "Working files
+  // · N" tile. H-27: the heading counts both. R1-UIB-13: past FOLD_FIRST
+  // results (never a starred or cited one) the rest fold behind "+N more",
+  // which adds FOLD_PAGE tiles in place per click.
+  const fold = (tiles: HTMLElement, rows: ArtifactRow[], first: number, slack: number, cls: string, label: (left: number, opened: boolean) => string, title?: string) => {
+    if (!rows.length) return;
+    let next = 0;
+    const more = el("div", cls);
+    if (title) more.title = title;
+    const count = el("div", "tile-more-n");
+    more.appendChild(count);
+    tiles.appendChild(more);
+    const page = (size: number) => {
+      const end = rows.length - next - size <= slack ? rows.length : next + size;
+      rows.slice(next, end).forEach((a) => tiles.insertBefore(mkTile(a), more));
+      next = end;
+      if (next >= rows.length) more.remove();
+      else count.textContent = label(rows.length - next, next > 0);
+    };
+    more.onclick = () => page(FOLD_PAGE);
+    page(first);
+  };
+  const section = (cls: string, label: string, list: ArtifactRow[], title?: string, working: ArtifactRow[] = []) => {
+    if (!list.length && !working.length) return;
     // ART-9: the strips sat at the end of the conversation as two rows of
     // cards, ~60% of a 1024x768 viewport, pushing the running cell and the
     // latest narration out of view. They are one collapsed line now; the
@@ -280,7 +409,7 @@ export function renderConversationArtifacts(): void {
     // and tiles (and their thumbnail reads) are built only once opened.
     const g = el("details", cls) as HTMLDetailsElement;
     const key = `${currentId.value || ""}:${cls}`;
-    const heading = el("summary", "gen-label", `${label} · ${list.length}`);
+    const heading = el("summary", "gen-label", `${label} · ${list.length + working.length}`);
     if (title) heading.title = title;
     g.appendChild(heading);
     const tiles = el("div", "gen-tiles");
@@ -288,17 +417,22 @@ export function renderConversationArtifacts(): void {
     const build = () => {
       if (built) return;
       built = true;
-      if (list.length <= CAP) {
-        list.forEach((a) => tiles.appendChild(mkTile(a)));
+      const moreText = (left: number) => translate("gen.more", countText(left));
+      if (cls === "generated") {
+        // `list` is ordered starred, then cited, first: that prefix is never folded.
+        const pinned = list.filter((a) => (a.priority || 0) > 0 || a.cited === true).length;
+        fold(tiles, list, Math.max(FOLD_FIRST, pinned), 1, "tile tile-more", moreText);
+        fold(
+          tiles,
+          working,
+          0,
+          0,
+          "tile tile-more tile-working",
+          (left, opened) => (opened ? moreText(left) : filesT("art.session.working", countText(left))),
+          filesT("art.session.working.title"),
+        );
       } else {
-        list.slice(0, CAP - 1).forEach((a) => tiles.appendChild(mkTile(a)));
-        const more = el("div", "tile tile-more");
-        more.appendChild(el("div", "tile-more-n", translate("gen.more", list.length - (CAP - 1))));
-        more.onclick = () => {
-          more.remove();
-          list.slice(CAP - 1).forEach((a) => tiles.appendChild(mkTile(a)));
-        };
-        tiles.appendChild(more);
+        fold(tiles, list, CAP - 1, 1, "tile tile-more", moreText);
       }
     };
     g.ontoggle = () => {
@@ -325,8 +459,9 @@ export function renderConversationArtifacts(): void {
   section(
     "generated",
     filesT("art.session.files"),
-    arts.filter((a) => !a.is_user_upload),
+    generated.shown,
     filesT("art.session.files.title"),
+    generated.working,
   );
   callWindow("down");
 }
@@ -357,8 +492,12 @@ export function renderFilesGrid(): void {
   paintFilesGrid();
 }
 
-/** The reader's choice to unfold the process files, kept across repaints. */
-let processFilesOpen = false;
+/** What the Files cards do, and the name a session group shows. */
+const cardActions: CardActions = {
+  open: (a) => presentViewer(a),
+  unhide: (a) => void unhideArtifact(a),
+  sessionName: (frameId) => sessionNameFor(frameId),
+};
 
 function paintFilesGrid(): void {
   const list = document.getElementById("results-list");
@@ -372,7 +511,14 @@ function paintFilesGrid(): void {
   // The previous grid's cards are detached now: drop the tile reads no other
   // view still shows before painting their replacements.
   pruneThumbReads();
-  if (count) count.textContent = pending ? "…" : String(arts.length);
+  if (count) {
+    // H-27: every listed file, working files included; the parts are the tooltip.
+    // R1-UIB-5: in a session, every matching file, not only the cards shown so far.
+    // R1-UIB-12: in a project, every file the index says matches.
+    const counted = filesPanelCounted();
+    count.textContent = pending ? "…" : String(counted.total);
+    count.title = pending || !arts.length ? "" : counted.title;
+  }
   paintVersionBanner(list);
   if (readFailed) paintReadError(list, arts.length > 0);
   const indexErr = filesListingIsCurrent() ? filesIndexError.value : null;
@@ -394,50 +540,11 @@ function paintFilesGrid(): void {
     return;
   }
   // ART-4: scratch scripts and logs are how the results were made. They stay
-  // one click away, folded under the results and out of their count.
-  const working = arts.filter(isProcessFile);
-  if (count && working.length) count.textContent = String(arts.length - working.length);
-  const fold = working.length ? el("div", "files-process-grid") : null;
-  arts.forEach((a) => {
-    const hidden = (a.priority || 0) < 0;
-    const card = el("div", hidden ? "art art-hidden" : "art");
-    card.dataset.artifactId = a.id;
-    card.appendChild(tileThumbBig(a));
-    card.appendChild(
-      el("div", "a-name", ((a.priority || 0) > 0 ? "⭐ " : "") + (a.filename || "artifact")),
-    );
-    // ART-12: a kind a person reads ("表格"), not a MIME type that overflows.
-    const meta = el("div", "a-meta", filesT("files.filter.kind." + artifactKind(a)) + " · " + bytes(a.size_bytes));
-    meta.title = String(a.content_type || "");
-    card.appendChild(meta);
-    if (hidden) {
-      // Hidden used to be one-way: listed again only through "show hidden".
-      const row = el("div", "a-hidden");
-      row.appendChild(el("span", "a-hidden-badge", filesT("files.hiddenBadge")));
-      const unhide = el("button", "outline-btn small", filesT("artifact.unhide"));
-      unhide.setAttribute("type", "button");
-      unhide.onclick = (event: Event) => {
-        event.stopPropagation();
-        void unhideArtifact(a);
-      };
-      row.appendChild(unhide);
-      card.appendChild(row);
-    }
-    if (filesScope.value === "project") {
-      card.appendChild(el("div", "a-src", translate("files.fromSession", sessionNameFor(a.root_frame_id))));
-    }
-    card.onclick = () => presentViewer(a);
-    (fold && isProcessFile(a) ? fold : list).appendChild(card);
-  });
-  if (!fold) return;
-  const group = el("details", "files-process") as HTMLDetailsElement;
-  group.open = processFilesOpen;
-  group.ontoggle = () => {
-    processFilesOpen = group.open;
-  };
-  group.appendChild(el("summary", "files-process-label", filesT("files.process", working.length)));
-  group.appendChild(fold);
-  list.appendChild(group);
+  // one click away, folded under the results; H-27: the panel's count includes
+  // them, as the session's file area and the answer's total do.
+  // G-111: the project listing is grouped by session.
+  if (filesScope.value === "project") paintSessionGroups(list, arts, cardActions, filesView.value);
+  else paintCards(list, arts, "frame", cardActions, filesView.value);
 }
 
 /** ART-12: put a hidden file back in the list. */
@@ -491,6 +598,8 @@ export function presentViewer(a: ArtifactRow): void {
   rememberViewerVersion(viewerVersionFor(a));
   dockArtifact.value = a;
   provMode.value = false;
+  // H-94: room for the file, unless the reader has dragged the panel to a width.
+  fitDockForArtifact();
   addOpenTab(a);
   setActiveTab(artifactTabKey(a));
 }

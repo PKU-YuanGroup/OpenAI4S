@@ -6,7 +6,9 @@ import { localClock } from "../../features/chrome/dom";
 import type { StandardReadiness } from "../../features/customize/environment";
 import { hint } from "../../features/customize/host";
 import { ot } from "../../features/onboarding/copy";
+import { OPTIONAL_ENVIRONMENTS } from "../../features/onboarding/provision";
 import type { OnboardingNetwork, OnboardingStatus } from "../../features/onboarding/status";
+import { ProvisionPanel } from "./ProvisionPanel";
 
 export function CopyCommand({ item }: { item: { command: string; label: string } }) {
   const [copied, setCopied] = useState(false);
@@ -42,7 +44,11 @@ const SETUP_COMMAND = "openai4s setup";
 /** The card's one-line state, without "standard profile" or "readiness" jargon. */
 function environmentSummary(readiness: StandardReadiness): string {
   if (readiness.ready) return ot("onboarding.env.state.ready");
-  if (readiness.state === "needs_setup" || readiness.state === "needs_repair") {
+  if (
+    readiness.state === "needs_setup" ||
+    readiness.state === "needs_repair" ||
+    readiness.state === "runtime_mismatch"
+  ) {
     return ot("onboarding.env.state." + readiness.state);
   }
   return ot("onboarding.env.state.unavailable");
@@ -65,14 +71,32 @@ function environmentLabel(name: string): string {
  * sessions run on (the daemon's own, where they are installed), and nothing
  * said whether any of it mattered.
  */
+/** The standard environments a build should cover: the ones with a gap, else both. */
+export function environmentsToBuild(readiness: StandardReadiness): string[] {
+  const gaps = ["python", "r"].filter(
+    (name) =>
+      readiness.missing_environments.includes(name) ||
+      (readiness.missing_packages[name] || []).length > 0,
+  );
+  return gaps.length ? gaps : ["python", "r"];
+}
+
 export function EnvironmentCard({
   readiness,
   action,
+  canBuild = true,
+  onBuilt,
 }: {
   readiness: StandardReadiness;
   action?: ComponentChildren;
+  /** False for a team member: building is an administrator's action. */
+  canBuild?: boolean;
+  /** Re-read readiness once a build started here (or elsewhere) ends. */
+  onBuilt?: () => void;
 }) {
   const absent = readiness.missing_environments;
+  const mismatched = readiness.runtime_mismatch || [];
+  const gap = readiness.state === "needs_setup" || readiness.state === "needs_repair";
   return (
     <section class={"standard-readiness-card state-" + readiness.state}>
       <div class="standard-readiness-head">
@@ -92,6 +116,19 @@ export function EnvironmentCard({
           </ul>
         </div>
       ) : null}
+      {/* H-52: its own state and words; never "packages missing", never a rebuild. */}
+      {mismatched.length ? (
+        <div class="standard-readiness-gap" data-runtime-mismatch="">
+          <ul>
+            {mismatched.map((name) => (
+              <li key={name}>
+                {ot("onboarding.env.runtimeMismatch", name, name === "r" ? "R (Rscript)" : "Python")}
+              </li>
+            ))}
+          </ul>
+          <div class="standard-readiness-explicit">{ot("onboarding.env.runtimeMismatchWhat")}</div>
+        </div>
+      ) : null}
       {Object.entries(readiness.missing_packages).map(([environment, packages]) =>
         packages.length && !absent.includes(environment) ? (
           <div class="standard-readiness-gap" key={environment}>
@@ -106,9 +143,31 @@ export function EnvironmentCard({
           </div>
         ) : null,
       )}
+      {/* G-16: one click builds them; the terminal command stays below. */}
+      <ProvisionPanel
+        environments={environmentsToBuild(readiness)}
+        repair={readiness.state === "needs_repair"}
+        offerStart={gap}
+        canBuild={canBuild}
+        onFinished={onBuilt ? () => onBuilt() : undefined}
+      />
+      {/* H-53: opt-in, once Python and R are ready; nothing downloads until Add. */}
+      {readiness.ready ? (
+        <div class="standard-readiness-gap" data-optional-environment="deep-learning">
+          <div class="standard-readiness-label">{ot("onboarding.env.dl.title")}</div>
+          <div class="standard-readiness-explicit">{ot("onboarding.env.dl.what")}</div>
+          {/* R1-UIC-9: not `compact` (a second place for a job another panel
+              reports): no other panel reports this one's job, so a failed
+              build shows its failing lines, its log and "Try again" here. */}
+          <ProvisionPanel
+            environments={[...OPTIONAL_ENVIRONMENTS]}
+            label={ot("onboarding.env.dl.add")}
+            canBuild={canBuild}
+          />
+        </div>
+      ) : null}
       {readiness.ready ? null : (
-        // No route builds these environments from the browser (M-5), so the
-        // terminal step stays, one click away instead of a wall of text.
+        // The terminal step stays as the alternative to the button above.
         // FR-3: one instruction wherever environments are missing -- the CLI
         // banner's and `doctor`'s; the daemon's generation-repair commands
         // (`env plan` / `env apply`) are not a second path here.
@@ -239,7 +298,12 @@ export function ReadinessPanel({
   return (
     <div class="onb-readiness">
       {status.environment ? (
-        <EnvironmentCard readiness={status.environment} action={control} />
+        <EnvironmentCard
+          readiness={status.environment}
+          action={control}
+          canBuild={status.can_configure}
+          onBuilt={onRefresh}
+        />
       ) : onRefresh ? (
         // The daemon reported no environment projection at all. The refresh
         // action must still exist: re-reading is how it can come back.

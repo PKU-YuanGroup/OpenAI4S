@@ -1,8 +1,18 @@
 import { api } from "../customize/api";
 import { sanitizeOnboardingStatus, type OnboardingStatus } from "./status";
+import { researchProfile, sanitizeResearchProfile, type ResearchProfile } from "./profile";
 
 export async function fetchOnboarding(): Promise<OnboardingStatus> {
   return sanitizeOnboardingStatus(await api("/onboarding"));
+}
+
+/** G-30: save this reader's "about your work" answers; the server's copy wins. */
+export async function saveResearchProfile(profile: ResearchProfile): Promise<ResearchProfile> {
+  const saved = sanitizeResearchProfile(
+    await api("/onboarding/profile", { method: "PUT", body: JSON.stringify(profile) }),
+  );
+  researchProfile.value = saved;
+  return saved;
 }
 
 /**

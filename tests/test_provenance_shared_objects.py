@@ -97,7 +97,9 @@ def _inputs(state):
     [
         ('"\\n"', "\n"),
         ('""', ""),
-        ('"a"', "a"),
+        # chr(97), not the literal: 3.11 interns an identifier-like literal as
+        # an object of its own, while the parser hands back the shared "a".
+        ('"a"', chr(97)),
         ("false", False),
         ("true", True),
         ("null", None),

@@ -16,6 +16,8 @@ from openai4s import execution_principal
 from openai4s.config import Config
 from openai4s.host import resource_allowlist
 from openai4s.skills_loader import SkillLoader, SkillVersionService
+from openai4s.skills_loader.loader import document_text, entry_exists
+from openai4s.skills_loader.versions import removal_blocker
 
 
 class SkillService:
@@ -150,10 +152,27 @@ class SkillService:
             # refusal would confirm the skill is there, which is most of what
             # an enumerator wants from a name it guessed.
             return {"error": f"no such skill: {name!r}"}
-        try:
-            content = (skill.root / "SKILL.md").read_text("utf-8")
-        except Exception:  # noqa: BLE001 - loader doc is the compatibility fallback
-            content = getattr(skill, "doc", "") or ""
+        # R5-LEAD-1: discovery lists a Skill whose SKILL.md cannot be read and
+        # keeps the reason (R5-ROB-1), so it can be asked for. Answer with
+        # that reason: the read below waited forever on a FIFO, and for a
+        # directory handed back an empty recipe with no word of why.
+        unreadable = getattr(skill, "document_error", "")
+        if isinstance(unreadable, str) and unreadable:
+            return {"error": f"cannot load skill {skill.name!r}: {unreadable}"}
+        # R5-REV-3: read once, and judge the licence by this text. A document
+        # that turned unreadable after discovery ran used to be answered with
+        # the loader's copy, which the licence gate -- reading the file again,
+        # and reading what it cannot read as empty -- had let through: a
+        # Skill restricted to non-commercial use, loaded with no notice.
+        content, unreadable = document_text(skill.root / "SKILL.md")
+        if unreadable:
+            return {"error": f"cannot load skill {skill.name!r}: {unreadable}"}
+        # G-97: a skill whose model or data licence restricts commercial use
+        # carries a notice, and is refused under a commercial use intent until
+        # someone confirms a licence for it (Settings -> Licensing).
+        licence = self._licence_gate(skill, content)
+        if licence and "error" in licence:
+            return {"error": licence["error"]}
         network = getattr(skill, "network", None)
         payload = {
             "name": skill.name,
@@ -169,10 +188,31 @@ class SkillService:
         import_hint = getattr(skill, "import_hint", None)
         if isinstance(import_hint, str) and import_hint:
             payload["import"] = import_hint
+            # R2-4: and how each helper is called, so its arguments and
+            # return type are read rather than guessed a failed Cell at a time.
+            signatures = getattr(skill, "helper_signatures", None)
+            helpers = signatures() if callable(signatures) else []
+            if helpers:
+                payload["helpers"] = helpers
         if network is not None:
             payload["capabilities"] = network.public_dict()
             payload["network_manifest_digest"] = network.digest
+        if licence:
+            payload["license_notice"] = licence["license_notice"]
         return payload
+
+    def _licence_gate(self, skill: Any, text: str) -> dict | None:
+        from openai4s import licensing
+        from openai4s.store import get_store
+
+        root = getattr(skill, "root", None)
+        if root is None:
+            return None
+        try:
+            store = get_store(self.cfg.db_path)
+        except Exception:  # noqa: BLE001 - no store: no recorded intent either
+            return None
+        return licensing.gate(store, str(skill.name), root, text)
 
     def search(self, spec: dict) -> list:
         self.loader.discover()
@@ -372,7 +412,27 @@ class SkillService:
         # guarding a different object from the one that gets returned.
         if not self._permits(str(spec.get("name") or "")):
             raise KeyError(f"no such skill: {spec.get('name')!r}")
+        # R6-REV-2: the licence gate stood on `load` alone, and this method's
+        # default path is the recipe `load` had just refused.
+        refusal = self._licence_read_refusal(spec["name"])
+        if refusal:
+            raise PermissionError(refusal)
         return self.loader.read(spec["name"], spec.get("path", "SKILL.md"))
+
+    def _licence_read_refusal(self, name: Any) -> str | None:
+        from openai4s import licensing
+        from openai4s.store import get_store
+
+        # The lookup `loader.read` makes: the Skill judged is the one read.
+        skill = self.loader.get(name)
+        root = getattr(skill, "root", None)
+        if root is None:
+            return None
+        try:
+            store = get_store(self.cfg.db_path)
+        except Exception:  # noqa: BLE001 - no store: no recorded intent either
+            return None
+        return licensing.read_refusal(store, str(skill.name), root)
 
     def edit(self, spec: dict) -> dict:
         name = spec["name"]
@@ -428,7 +488,24 @@ class SkillService:
                 raise ValueError(f"unsafe skill name: {name!r}")
 
         target = self._safe_path(root, relative)
-        files = self.versions.read_package(root) if (root / "SKILL.md").exists() else {}
+        # R6-REV-5: "cannot be told" is not "no". For a directory that cannot
+        # be entered `exists()` answers False from Python 3.14 (it raised
+        # before), "no document" read as "a new Skill", and the edit swapped
+        # the whole directory for one holding what this call wrote.
+        document_present = entry_exists(root / "SKILL.md")
+        if document_present is None:
+            _text, reason = document_text(root / "SKILL.md")
+            raise PermissionError(
+                f"cannot edit skill {name!r}: {reason or 'cannot read SKILL.md'}. "
+                "The files it holds could not be read to be kept, so nothing "
+                "was written."
+            )
+        scope_root = self.versions.scope_root(scope=scope, project_id=project_id)
+        files = (
+            self.versions.read_package(root, within=scope_root)
+            if document_present
+            else {}
+        )
         if "SKILL.md" not in files and relative != "SKILL.md":
             files["SKILL.md"] = (
                 f"---\nname: {name}\ndescription: (draft)\norigin: draft\n---\n"
@@ -518,6 +595,12 @@ class SkillService:
             raise PermissionError(f"skill {name!r} is read-only")
         scope, project_id = self._writable_scope(skill)
         self._authorize_mutation(scope, project_id)
+        # R7-REV-7: the whole directory or nothing (`removal_blocker`).
+        blocker = removal_blocker(skill.root)
+        if blocker:
+            raise OSError(
+                f"cannot delete skill {name!r}: {blocker}. Nothing was removed."
+            )
         installation = self.versions.repository.get_installation(
             skill.name,
             scope=scope,

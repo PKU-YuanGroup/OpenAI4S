@@ -77,12 +77,24 @@ class ReadPlanTool(Tool):
 class UpdatePlanStepTool(Tool):
     name = "update_plan_step"
     host_method = "plan_update"
-    description = "Update one step of the approved plan with observed progress."
+    description = (
+        "Update one step of the approved plan with observed progress. When a "
+        "step ends, give its one-line result (the key numbers or finding), "
+        "shown under the step."
+    )
     parameters = {
         "properties": {
             "step_id": {"type": "string", "minLength": 1},
             "status": {"type": "string", "enum": _PLAN_STATUS},
             "note": {"type": "string", "maxLength": 4000},
+            "result": {
+                "type": "string",
+                "maxLength": 300,
+                "description": (
+                    "One line on what the step found or produced, e.g. "
+                    "'Rejection sets match statsmodels; r = 0.0001/0.4999'."
+                ),
+            },
         },
         "required": ["step_id", "status"],
     }

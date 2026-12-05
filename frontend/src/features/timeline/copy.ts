@@ -8,6 +8,7 @@
  */
 import { copyLookup, overrideLookup, type CopyTable } from "../../i18n/copy";
 import { toolDescription } from "../customize/permissions";
+import { publicText } from "../scrub/scrub";
 
 const COPY: CopyTable = {
   en: {
@@ -68,6 +69,17 @@ const QUEUE_COPY: CopyTable = {
     "queueRow.sendNowTitle": "Stop the running turn; the first queued message starts right away",
     "queueRow.stopping": "Stopping the current turn… then the {0} queued messages run, in order",
     "queueRow.stoppingOne": "Stopping the current turn… then the queued message runs",
+    // G-48: hand a queued message to the running turn without stopping it.
+    "queueRow.steer": "Insert at next step",
+    "queueRow.steerTitle":
+      "Give this message to the running turn at its next step, without stopping it. It never answers a pending question or approval",
+    "queueRow.steerUnsupported":
+      "A message with files, pinned comments, plan mode or a task mode runs as its own turn",
+    "queueRow.steerBadge": "Joins at the next step",
+    "queueRow.steerAsked": "It joins the running turn at its next step; if the turn ends first, it runs next",
+    "queueRow.steerFailed": "Could not insert the message: {0}",
+    "queueRow.steered": "Your message joined the running turn",
+    "queueRow.steeredBadge": "Sent during the turn",
   },
   zh: {
     "queueRow.headNote": "当前任务结束或被停止后依次运行",
@@ -88,6 +100,14 @@ const QUEUE_COPY: CopyTable = {
     "queueRow.sendNowTitle": "停止当前回合，排队的第一条消息随即开始",
     "queueRow.stopping": "正在停止当前任务… 排队的 {0} 条消息会接着依次运行",
     "queueRow.stoppingOne": "正在停止当前任务… 排队的消息会接着运行",
+    "queueRow.steer": "在下一步插入",
+    "queueRow.steerTitle": "不停止当前回合，在它的下一步把这条消息交给智能体。它不会回答任何待处理的提问或审批",
+    "queueRow.steerUnsupported": "带文件、标注、计划模式或任务模式的消息会作为单独一轮运行",
+    "queueRow.steerBadge": "将在下一步加入",
+    "queueRow.steerAsked": "这条消息会在当前回合的下一步加入；如果回合先结束，它会接着运行",
+    "queueRow.steerFailed": "无法插入这条消息：{0}",
+    "queueRow.steered": "你的消息已加入正在运行的回合",
+    "queueRow.steeredBadge": "回合进行中发送",
   },
 };
 
@@ -122,6 +142,8 @@ const WORKBENCH: CopyTable = {
     "wb.security.network": "内核联网",
     "wb.security.net.blocked": "已阻止：单元里的代码不能直接上网",
     "wb.security.net.allowed": "已放开：单元里的代码可以直接上网",
+    // G-76: raw network blocked, allowlisted HTTP(S) through the egress proxy.
+    "wb.security.net.proxy": "仅限允许的主机：单元里的代码经出网代理访问白名单主机（80/443 端口），其余一律阻止",
     "wb.security.net.unproven": "没有确认被阻止",
     "wb.security.net.unknown": "运行第一个单元后才能确认",
     "wb.security.approvals": "待批准",
@@ -164,6 +186,9 @@ const WORKBENCH: CopyTable = {
     "wb.security.network": "Kernel networking",
     "wb.security.net.blocked": "Blocked: code in cells cannot go online directly",
     "wb.security.net.allowed": "Open: code in cells can go online directly",
+    // G-76: raw network blocked, allowlisted HTTP(S) through the egress proxy.
+    "wb.security.net.proxy":
+      "Allowed hosts only: code in cells reaches allowlisted hosts (ports 80/443) through the egress proxy; everything else is blocked",
     "wb.security.net.unproven": "Not confirmed as blocked",
     "wb.security.net.unknown": "Confirmed once the first cell runs",
     "wb.security.approvals": "Approvals",
@@ -264,8 +289,23 @@ const TIMELINE_OVERRIDES: CopyTable = {
     "runtime.revision": "状态版本",
     "runtime.owner": "执行者",
     "runtime.queue": "排队",
+    // R1-UIA-16: a branch or recovery action's failure by the route's error code.
+    "actionError.not_found": "找不到这个会话、分支或检查点，可能已在别处删除；刷新时间线后再看。",
+    "actionError.branch_not_found": "这个分支已经不存在。",
+    "actionError.session_busy": "这个会话里有一轮或一个单元正在运行；等它结束后再试。",
+    "actionError.not_a_session_root": "这是子智能体的记录，不是会话本身；请在会话里操作。",
+    "actionError.internal": "应用内部出错，这次操作可能没有完成；刷新时间线查看当前状态。",
+    // R1-UIA-22: a sub-agent's page offers none of the session's branch or recovery controls.
+    "timeline.childFrame": "检查点、分支和内核恢复属于父会话，子智能体的页面上没有这些操作；请在父会话的行动时间线里使用。",
   },
   en: {
+    "timeline.childFrame":
+      "Checkpoints, branches and kernel recovery belong to the parent session; a sub-agent's page has none of them. Use them from the parent session's Action Timeline.",
+    "actionError.not_found": "The session, branch or checkpoint was not found; it may have been deleted elsewhere. Refresh the Timeline.",
+    "actionError.branch_not_found": "This branch no longer exists.",
+    "actionError.session_busy": "A turn or Cell is running in this session; try again when it has finished.",
+    "actionError.not_a_session_root": "This is a sub-agent's record, not the session; do this from the session.",
+    "actionError.internal": "The app hit an internal error and this may not have finished; refresh the Timeline to see where things stand.",
     "timeline.subtitle": "Every step the agent took in this session: code it ran, tools it called, approvals it waited for. Click a row for details.",
     "timeline.noBranch": "No branch or checkpoint information yet.",
     "timeline.noContext": "No context information yet.",
@@ -275,6 +315,26 @@ const TIMELINE_OVERRIDES: CopyTable = {
 };
 
 export const timelineT = overrideLookup(TIMELINE_OVERRIDES);
+
+/**
+ * R1-UIA-16: why a branch or recovery action failed, by the route's error
+ * code, in the UI language; a code with no wording of its own (a recovery's
+ * 409 carries its specific reason) keeps the server's sentence, which the
+ * banner puts after its localized lead-in.
+ */
+export function actionErrorText(error: unknown): string {
+  const failure = (error || {}) as { code?: unknown; status?: unknown; message?: unknown };
+  const code = String(failure.code || "");
+  const status = Number(failure.status) || 0;
+  const key = ["branch_not_found", "session_busy", "not_a_session_root"].includes(code)
+    ? code
+    : code === "not_found" || status === 404
+      ? "not_found"
+      : status >= 500
+        ? "internal"
+        : "";
+  return key ? timelineT("actionError." + key) : publicText(failure.message, 240);
+}
 
 /**
  * VIEW-1: a row's status in the UI language. The badge printed the server's

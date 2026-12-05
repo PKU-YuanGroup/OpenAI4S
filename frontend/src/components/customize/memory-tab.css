@@ -1,0 +1,164 @@
+/* Settings -> Memory: feature-local rules for MemoryTab.tsx. */
+
+/* G-125: the search box takes the row's width; the clear-all confirmation
+   sits under it, in the page rather than in a dialog. */
+#cust .mem-tools .cust-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+#cust .mem-clear-ask {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+
+/* H-47: "About you" and one group per project on the left, the chosen
+   group's proposals and saved entries on the right. Under 640px the groups
+   wrap into a row of chips above the entries. */
+#cust .mem-layout {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
+  gap: 20px;
+  margin-top: 12px;
+}
+#cust .mem-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-self: start;
+}
+#cust .mem-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-200, inherit);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+#cust .mem-group:hover {
+  background: var(--bg-200, #efe9de);
+}
+#cust .mem-group.on {
+  background: var(--bg-300, #e8e0d2);
+  color: var(--text-000);
+  font-weight: 500;
+}
+#cust .mem-group-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#cust .mem-group-tag,
+#cust .mem-group-count {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-400);
+}
+#cust .mem-group-tag {
+  margin-left: 6px;
+}
+#cust .mem-group-count {
+  font-variant-numeric: tabular-nums;
+}
+#cust .mem-group-review {
+  flex-basis: 100%;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--accent);
+}
+#cust .mem-group-body {
+  min-width: 0;
+}
+#cust .mem-group-hint {
+  font-size: 13px;
+  color: var(--text-400);
+}
+#cust .mem-review {
+  margin: 8px 0 4px;
+  padding: 10px 12px;
+  border: 1px dashed var(--accent-line, var(--border));
+  border-radius: 10px;
+}
+#cust .mem-review-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#cust .mem-review-head .cust-actrow {
+  margin-top: 0;
+}
+#cust .mem-group-body .cust-row > .info {
+  flex: 1 1 auto;
+}
+/* A saved entry keeps its three icons beside the text at any width (the
+   narrow-screen rule gives `.info` a 200px basis, which pushed them under). */
+#cust .mem-group-body .cust-row.mem-row:not(.prof-row) > .info {
+  flex: 1 1 0;
+}
+#cust .mem-row-acts {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+#cust .mem-review-row {
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+#cust .mem-review-row .cust-actrow {
+  flex: none;
+  margin-top: 0;
+}
+#cust .mem-review .cust-actrow button {
+  white-space: nowrap;
+}
+#cust .mem-review-row:last-child {
+  border-bottom: 0;
+}
+/* R1-UIC-16: a correction shows the memory it replaces, struck through */
+#cust .mem-review-old {
+  text-decoration: line-through;
+  color: var(--text-400);
+}
+#cust .mem-move {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+#cust .mem-move .cust-input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  #cust .mem-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  #cust .mem-groups {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  #cust .mem-group {
+    width: auto;
+    max-width: 100%;
+    padding: 6px 12px;
+    border: 1px solid var(--line-soft, #ebe6df);
+    border-radius: 999px;
+  }
+  #cust .mem-group-review {
+    flex-basis: auto;
+  }
+  #cust .mem-review-row {
+    flex-wrap: wrap;
+  }
+}

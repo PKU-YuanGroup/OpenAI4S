@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-本目录树共暴露 612 个内置 Skill：51 份由 OpenAI4S 筛选维护的配方，加上固定版本的
+本目录树共暴露 614 个内置 Skill：53 份由 OpenAI4S 筛选维护的配方，加上固定版本的
 GPTomics/bioSkills 全部 561 份配方。Skill 是一份 recipe——代码，加上把它跑起来所需的
 运维知识——而不是 provider 的 JSON Tool。披露是渐进的：精选 Skill 各占一行摘要，大型
 第三方集合合计只占一行，再通过搜索或精确名称展开。只有被选中的 `SKILL.md` 和可选
@@ -73,11 +73,13 @@ curl -L https://codeload.github.com/PKU-YuanGroup/OpenAI4S/tar.gz/refs/heads/mai
 | [`reaction-forward-prediction/`](reaction-forward-prediction/) | 用 ReactionT5v2 做正向产物预测和逆合成步骤的 round-trip recovery 检查。产物排名表示模型一致性，不表示实验可行性。 |
 | [`reaction-yield-estimation/`](reaction-yield-estimation/) | 对完整反应使用 ReactionT5v2 做有适用域门槛的收率筛选，不声称路线级成功概率。 |
 | [`rfdiffusion/`](rfdiffusion/) | 用于 de novo binder、hotspot 条件生成和 motif scaffolding 的骨架生成配方。它明确 Hydra 引号与 contig 语义，保留 `.trb` 映射和批次溯源，并强制后续序列设计及独立的单体/复合物验证；生成本身不是结合证据。 |
+| [`remote-compute-modal/`](remote-compute-modal/) | G-81：把任务派发到用户自己 Modal 账号里的 Modal Sandbox，可带 GPU 也可不带，与所有 byoc provider 共用同一套提交、轮询、回收契约。需要守护进程的解释器里装有 `modal` 包，并有一对 Modal 令牌；令牌只经凭据通道交给受限的 helper。尚未在真实的 Modal 服务上运行过。 |
 | [`remote-compute-nvidia/`](remote-compute-nvidia/) | 把任务派发到 NVIDIA NIM，两种形态共用同一套 job 契约。`self_hosted` 在你自己的 GPU 上跑 nvcr.io 容器；`hosted` 不需要本地 GPU，但每一次任务请求都会发往 NVIDIA 的托管网关。只有声明过的 key 变量才会转发给受限的 helper，并且会从离开沙箱的日志尾部里抹掉。 |
 | [`remote-compute-ssh/`](remote-compute-ssh/) | 在用户自己的 SSH 或 SLURM 主机上跑任务时的编排部分：分区、环境激活、作业脚本、文件暂存、结果回收、恢复。科学内容不归它管。每一次提交都会在用户面前弹出审批框，并且花掉他们的机时，所以一次好的运行应该是：先读已经记下来的主机信息，缺的一次问清，把第一次提交落地，再把学到的东西写下来。 |
 | [`retrosynthesis_planning/`](retrosynthesis_planning/) | 多步科学问题：AiZynthFinder 从目标搜索到声明的库存，然后对路线做规范化、去重、排序、结构审计和化学家评审渲染。单步、正向、映射、条件和收率问题各有自己的 Skill。 |
 | [`scgpt/`](scgpt/) | 面向单细胞数据的 transformer 基础模型：用于聚类的细胞 embedding、零样本或微调的细胞类型注释，以及可用于扰动或 GRN 分析的基因表示。checkpoint 是裸目录，不是 HuggingFace repo。代码是 MIT，但没有任何来源说明权重的许可证。 |
 | [`single-cell-rna-analysis/`](single-cell-rna-analysis/) | 面向人/鼠已完成 cell calling 的 10x scRNA-seq 与 snRNA-seq counts 的 CPU Scanpy 工作流：支持单样本描述性 QC/聚类或 donor-aware 对比推断、仅显式请求时使用 Harmony、证据辅助注释、检查点与带校验和的结果包。 |
+| [`skill-authoring/`](skill-authoring/) | G-124：引导智能体用 Host 编写接口把用户想复用的工作流做成个人技能（`host.skills.edit` 写成声明了联网方式的草稿，可选的 `kernel.py` 修改到通过编译检查，`host.skills.publish` 提升为 `personal`），并为用户起草专家的各个字段，由用户在 设置 → 专家 中添加——因为没有可以直接创建专家的 Host 调用。 |
 | [`scvi-tools/`](scvi-tools/) | `scgpt` 的概率式对应物：scVI 给出批次校正后的隐空间，scANVI 从部分标注的参考集迁移标签，还有贝叶斯差异表达。它需要的是原始整数 UMI counts。要做空间解卷积或映射，请改用 cell2location、DestVI 或 Tangram。 |
 | [`solublempnn/`](solublempnn/) | ProteinMPNN 的同一套架构，在可溶 PDB 子集上重训，使输出偏离全 PDB 模型乐于放置的表面疏水残基。设计出来的蛋白老是聚集、进包涵体时，用它。代价是牺牲几个百分点的原生序列回收率；而且仅凭序列的先验并不是一次可溶性测量。 |
 | [`single-step-retrosynthesis/`](single-step-retrosynthesis/) | 通过已有的隔离、manifest 校验 Syntheseus adapter 调用 RetroChimera，生成一步前体提案，并有意在库存搜索或递归规划前停止。 |

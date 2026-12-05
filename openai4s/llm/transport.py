@@ -36,15 +36,18 @@ from typing import Any
 from openai4s.http_deadline import (
     HTTPExchangeDeadline,
     HTTPExchangeTimeout,
+    ResponseHeaderTimeout,
     read_body_capped,
     response_body_exhausted,
     socket_timeout_setter,
 )
+from openai4s.observability import llm_event
 
 from .models import (
     LLMDeadlineExceeded,
     LLMError,
     LLMResponseTooLarge,
+    ResponseHeaderTimeoutError,
     StreamReadError,
     StreamTimeoutError,
     TransportError,
@@ -52,6 +55,11 @@ from .models import (
     parse_retry_after,
     status_is_retryable,
 )
+from .tooling import MAX_JSON_NESTING, nests_too_deep
+
+# A reply whose own structure is too deep to walk (R3-RUN-6). On the wires
+# that carry a tool call's arguments as an object, that is the arguments.
+_TOO_DEEP_REPLY = f"LLM response nests deeper than {MAX_JSON_NESTING} levels"
 
 
 def bind_call_context(fn, **context):
@@ -81,6 +89,20 @@ def bind_call_context(fn, **context):
         if takes_kwargs or name in parameters
     }
     return functools.partial(fn, **accepted) if accepted else fn
+
+
+def emit_reasoning(sink: Any, text: Any) -> None:
+    """Hand one streamed reasoning delta to ``sink`` (G-59).
+
+    A listener showing the model's thinking must never break the stream that
+    carries the answer, so anything it raises is dropped here.
+    """
+    if sink is None or not isinstance(text, str) or not text:
+        return
+    try:
+        sink(text)
+    except Exception:  # noqa: BLE001 - a status line never kills a reply
+        pass
 
 
 # The defaults below are also ``LLMConfig``'s (``OPENAI4S_LLM_MAX_RETRIES`` /
@@ -184,10 +206,29 @@ class CallState:
     #: silent (``_consume``). That replay happens once, whatever ``max_retries``
     #: is: each one costs a whole idle timeout and may be a second generation.
     silent_stream_replayed: bool = False
+    #: Whether this call already asked again after a send whose request was
+    #: written and which got no byte of a response before the read timeout
+    #: (``_no_response``). Once, for the same reasons as the silent stream.
+    header_timeout_replayed: bool = False
+    #: Such sends that were then made again, and that no reply has handed on
+    #: yet (``llm.chat`` spends the count with a reply). Each reached the
+    #: provider, which may have generated -- and billed -- a reply nobody
+    #: read, so each is a call of unknown usage beside the one the outcome
+    #: stands for. Counted when the next request is written (``mark_sent``):
+    #: a retry that never went out leaves the outcome standing for the
+    #: abandoned send itself.
+    unanswered_sends: int = 0
+    #: An unanswered send whose retry has not written its request yet.
+    unanswered_pending: bool = False
     #: Optional ``on_retry(error, next_attempt)``, called right before a
     #: backoff wait so the caller can show "retrying" instead of a silent
     #: pause. It runs on the thread making the call and must not raise.
     on_retry: Any = None
+    #: Optional ``on_reasoning(text)``, called with each streamed reasoning
+    #: or thinking delta (G-59), so the caller can show what the model is
+    #: thinking while the reply has no text yet. Streaming calls only; it
+    #: runs on the thread reading the stream and must not raise.
+    on_reasoning: Any = None
     deadline: float = field(init=False)
 
     def __post_init__(self) -> None:
@@ -226,6 +267,14 @@ class CallState:
         if remaining <= 0:
             raise self.deadline_error(provider, operation)
         return remaining
+
+    def mark_sent(self) -> None:
+        """Latch ``sent`` as a request is written, and settle a pending
+        unanswered send: the retry it was waiting for has now gone out."""
+        if self.unanswered_pending:
+            self.unanswered_pending = False
+            self.unanswered_sends += 1
+        self.sent = True
 
     def deadline_error(
         self, provider: str | None, operation: str
@@ -411,7 +460,7 @@ def _exchange(state, timeout, provider, operation):
             raise state.failure("cancelled before send", provider, operation)
         state.remaining(provider, operation)
         if phase == "send":
-            state.sent = True
+            state.mark_sent()
 
     exchange = HTTPExchangeDeadline(
         state.remaining(provider, operation),
@@ -514,6 +563,35 @@ def _url_error(
     # retry decision above is untouched.
     error.endpoint_unreachable = not sent and isinstance(e.reason, _UNREACHABLE_REASONS)
     return error
+
+
+def _no_response(
+    state: CallState, provider: str | None, operation: str
+) -> ResponseHeaderTimeoutError:
+    """A send whose request was written and that got no byte back in time.
+
+    Asked again once per logical call. The provider has the whole request and
+    may be generating -- and billing -- the reply, which is why a timeout used
+    to end the call outright; but a turn then ended on one stalled request.
+    Once, never a second time, and only for this case: a timeout after the
+    first response byte, a reset and any other failure keep their single
+    attempt. The retry policy still decides whether the one replay happens
+    (never when ``max_retries`` is 0), and the abandoned send is counted as a
+    call of its own once the replay goes out (``CallState.unanswered_sends``).
+    """
+    # ``ResponseHeaderTimeout`` comes from ``getresponse``, which urllib calls
+    # only once the whole request was written.
+    state.mark_sent()
+    replay = not state.header_timeout_replayed
+    if replay:
+        state.header_timeout_replayed = True
+    return ResponseHeaderTimeoutError(
+        "LLM response headers did not arrive: the provider sent no byte of a "
+        "response within the read timeout",
+        provider=provider,
+        operation=operation,
+        retryable=replay,
+    )
 
 
 #: How often a backoff wait looks up to see whether the turn was cancelled.
@@ -648,9 +726,26 @@ def _retry_loop(
     for attempt in range(1, local_attempts + 1):
         state.check_send(provider, operation)
         state.attempts += 1
+        # G-4: each attempt's start, end, failure and retry go to the
+        # always-on event log (ids, durations and reason codes only).
+        started = time.monotonic()
+        llm_event(
+            "llm.call.start",
+            provider=provider,
+            operation=operation,
+            attempt=state.attempts,
+        )
         try:
-            return attempt_fn()
+            result = attempt_fn()
         except TransportError as err:
+            llm_event(
+                "llm.call.error",
+                provider=provider,
+                operation=operation,
+                attempt=state.attempts,
+                started=started,
+                error=err,
+            )
             state.last_error = err
             # Recorded on every error this loop lets out, so a message can say
             # whether a retry happened without parsing this module's prose.
@@ -670,6 +765,15 @@ def _retry_loop(
                 raise
             delay = _sleep_for(err, state.attempts, base_backoff, cap)
             if state.spent + delay > budget:
+                llm_event(
+                    "llm.call.stopped",
+                    provider=provider,
+                    operation=operation,
+                    attempt=state.attempts,
+                    error=err,
+                    stop="budget",
+                    delay_s=round(delay, 2),
+                )
                 raise _give_up(
                     err,
                     f"retry budget of {budget}s exhausted; the provider asked "
@@ -683,6 +787,15 @@ def _retry_loop(
                 # Sleeping out the rest of the deadline only to fail with
                 # ``llm_deadline_exceeded`` would hide a rate limit behind a
                 # timeout after making the user wait for it. Say so now.
+                llm_event(
+                    "llm.call.stopped",
+                    provider=provider,
+                    operation=operation,
+                    attempt=state.attempts,
+                    error=err,
+                    stop="deadline",
+                    delay_s=round(delay, 2),
+                )
                 raise _give_up(
                     err,
                     f"the next retry wait of {delay:.1f}s does not fit in the "
@@ -691,6 +804,14 @@ def _retry_loop(
                     provider=provider,
                     operation=operation,
                 ) from err
+            llm_event(
+                "llm.call.retry",
+                provider=provider,
+                operation=operation,
+                attempt=state.attempts + 1,
+                error=err,
+                delay_s=round(delay, 2),
+            )
             if state.on_retry is not None:
                 try:
                     state.on_retry(err, state.attempts + 1)
@@ -702,7 +823,30 @@ def _retry_loop(
                 ) from err
             state.spent += delay
             state.retries += 1
+            if isinstance(err, ResponseHeaderTimeoutError):
+                # Settled into ``unanswered_sends`` when the replay's request
+                # is written, so a replay that never goes out adds no call.
+                state.unanswered_pending = True
             state.remaining(provider, operation)
+        except BaseException as exc:
+            llm_event(
+                "llm.call.error",
+                provider=provider,
+                operation=operation,
+                attempt=state.attempts,
+                started=started,
+                error=exc,
+            )
+            raise
+        else:
+            llm_event(
+                "llm.call.end",
+                provider=provider,
+                operation=operation,
+                attempt=state.attempts,
+                started=started,
+            )
+            return result
     raise AssertionError("unreachable")  # pragma: no cover
 
 
@@ -740,7 +884,7 @@ def post_json(
                         req, timeout=exchange.io_timeout(), exchange=exchange
                     )
                 except urllib.error.HTTPError as e:
-                    state.sent = True
+                    state.mark_sent()
                     raise _http_error(
                         e,
                         provider=provider,
@@ -748,7 +892,7 @@ def post_json(
                         exchange=exchange,
                         state=state,
                     ) from e
-                state.sent = True
+                state.mark_sent()
                 with resp:
                     body = _read_body(
                         resp,
@@ -760,8 +904,12 @@ def post_json(
                     )
                     try:
                         result = json.loads(body.decode("utf-8"))
+                    except RecursionError as error:
+                        raise LLMError(_TOO_DEEP_REPLY) from error
                     except (ValueError, UnicodeError) as error:
                         raise LLMError("LLM response contained invalid JSON") from error
+                    if nests_too_deep(result):
+                        raise LLMError(_TOO_DEEP_REPLY)
                     state.remaining(provider, "post_json")
                     return result
         except HTTPExchangeTimeout as e:
@@ -773,12 +921,15 @@ def post_json(
             ) from e
         except (OSError, http.client.HTTPException) as error:
             state.remaining(provider, "post_json")
+            if isinstance(error, ResponseHeaderTimeout):
+                raise _no_response(state, provider, "post_json") from error
             # Never replayed. urllib reports a failure to connect or to write
             # the request as ``URLError`` (handled above), so a raw error here
             # comes from ``getresponse`` or the body read: the provider already
             # has the whole request and may be generating -- and billing -- the
             # reply. "Nothing reached the caller" is not "nothing was sent"; a
             # replay would buy a second generation that no usage ledger sees.
+            # The one exception is above: no byte of a response at all.
             raise TransportError(
                 "LLM connection or response headers failed",
                 provider=provider,
@@ -826,7 +977,8 @@ def post_sse(
     rows. Tool calls are control-plane actions, so a malformed non-empty event
     is surfaced instead of being silently discarded.
 
-    The connect is retried, and so, once, is a stream that opened and then
+    The connect is retried, and so, once each, are a request that got no byte
+    of a response within the idle timeout and a stream that opened and then
     delivered no event for the whole idle timeout. The moment an event reaches
     ``on_event`` the caller has observed output, and replaying the request
     would re-emit it — so any failure from that point carries
@@ -848,7 +1000,7 @@ def post_sse(
                         req, timeout=exchange.io_timeout(), exchange=exchange
                     )
                 except urllib.error.HTTPError as e:
-                    state.sent = True
+                    state.mark_sent()
                     raise _http_error(
                         e,
                         provider=provider,
@@ -856,7 +1008,7 @@ def post_sse(
                         exchange=exchange,
                         state=state,
                     ) from e
-                state.sent = True
+                state.mark_sent()
                 _consume(
                     resp,
                     on_event,
@@ -874,6 +1026,8 @@ def post_sse(
             ) from e
         except (OSError, http.client.HTTPException) as error:
             state.remaining(provider, "post_sse")
+            if isinstance(error, ResponseHeaderTimeout):
+                raise _no_response(state, provider, "post_sse") from error
             # Never replayed, for the reason given in ``post_json``: this raw
             # error comes from ``getresponse``, after the request was written.
             # No event reached ``on_event`` yet, but the provider may already
@@ -959,10 +1113,14 @@ def _consume(
             )
         try:
             event = json.loads(chunk)
+        except RecursionError as e:
+            raise LLMError(_TOO_DEEP_REPLY) from e
         except ValueError as e:
             raise LLMError(f"invalid JSON in LLM event stream: {chunk[:400]}") from e
         if not isinstance(event, dict):
             raise LLMError("LLM event stream yielded a non-object JSON event")
+        if nests_too_deep(event):
+            raise LLMError(_TOO_DEEP_REPLY)
         committed = True
         try:
             stop = on_event(event)

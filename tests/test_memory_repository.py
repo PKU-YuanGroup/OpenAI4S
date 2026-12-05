@@ -35,6 +35,10 @@ def test_memory_repository_shares_store_boundary_and_preserves_filters(tmp_path)
         # "never edited", and a caller that has to tell a missing key from a
         # null one is a caller that will get it wrong.
         "updated_at": None,
+        # H-40: what a person or the agent writes is in effect at once.
+        "status": "confirmed",
+        # G-125: who wrote it (the default for a write with no source named).
+        "source": "user",
     }
     assert [item["memory_id"] for item in store.list_memories(project_id="all")] == [
         other["memory_id"],

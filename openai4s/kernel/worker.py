@@ -249,6 +249,9 @@ def _setup_protocol_channels() -> None:
         proto_in_fd = os.dup(0)
         proto_out_fd = os.dup(1)
         reserve_fd = os.dup(0)  # spare for one-shot recovery
+        # Pipes mean the manager spawned this worker, so its parent is the
+        # manager. A dialled-in remote worker's parent is only its launcher.
+        _watch_manager(os.getppid())
     for fd in (proto_in_fd, proto_out_fd, reserve_fd):
         if fd < 0:
             continue
@@ -289,6 +292,87 @@ def _setup_protocol_channels() -> None:
     # Shared locks, published so every SDK fragment grabs the SAME singletons.
     sys._openai4s_protocol_lock = threading.Lock()  # type: ignore[attr-defined]
     sys._openai4s_host_call_lock = threading.Lock()  # type: ignore[attr-defined]
+
+
+def _clear_parent_death_signal() -> None:
+    """Clear a parent-death signal this worker inherited, on Linux.
+
+    bubblewrap's ``--die-with-parent`` sets ``PR_SET_PDEATHSIG`` (SIGKILL) on
+    the command it runs, and exec keeps it. On a host where it reaches this
+    worker, bwrap's death with the manager kills this worker before its watch
+    can run, and the Cell's children and ``host.bash`` commands outlive both.
+    Cleared, ``_watch_manager`` stops those within about a second, then this
+    worker. The cost: a Cell holding the GIL in native code holds off the
+    watch until it lets go; the signal would have ended this worker at once,
+    though not its children. Best effort: if ``prctl`` fails, the inherited
+    signal still applies.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        PR_SET_PDEATHSIG = 1
+        libc.prctl(PR_SET_PDEATHSIG, 0, 0, 0, 0)
+    except Exception:  # noqa: BLE001 - the inherited signal then still applies
+        pass
+
+
+def _watch_manager(parent: int, interval: float = 1.0) -> None:
+    """Exit, with the work this worker started, once its manager is gone.
+
+    A manager killed with SIGKILL closes the protocol pipes, but a worker only
+    notices them on its next read or write. An idle worker reads EOF and
+    exits, and a Cell inside a ``host_call`` gets an error. A Cell in user
+    code runs on to its end, which may be never, with nobody to report to.
+
+    This thread notices instead (R1-RUN-14). It reads ``os.getppid()`` and
+    nothing else: the frame reader, the id-routed ``host_response`` and the
+    host-call lock are not touched. It is not ``PR_SET_PDEATHSIG``. On Linux
+    that follows the spawning thread, and the direct spawn path runs on a
+    request thread (kernel/transport.py). And that signal would end only this
+    worker, not the work it started, so on Linux the watch first clears one
+    this worker inherited (``_clear_parent_death_signal``).
+
+    On exit it kills, with SIGKILL:
+    - the ``host.bash`` groups still running (sdk/bash.py gives each command
+      a session of its own);
+    - the group the manager made for this kernel. That group holds whatever
+      a Cell started without a session of its own, as the manager's
+      ``kill()`` would. The manager starts its child in a new session, so the
+      group is that session, and its leader is the process Popen started:
+      this worker (macOS, or no sandbox), or single-user bubblewrap, which
+      runs this worker as its one child and makes no session of its own. In
+      the second case ``parent`` is bubblewrap, which ``--die-with-parent``
+      takes down with the manager, and this worker is only a member of the
+      group (PR #317: on Linux CI the Cell's child outlived its worker). A
+      parent that leads this worker's group but not its session did not get
+      that group from the manager, so the group is left alone.
+    """
+    if os.name != "posix" or parent <= 1:
+        return  # no parent to compare against: already orphaned, or pid 1
+    _clear_parent_death_signal()
+    # Bound now, so a Cell that rebinds these names cannot blind the watch.
+    getppid, getpid, getpgrp, killpg = os.getppid, os.getpid, os.getpgrp, os.killpg
+    getsid, exit_now, sleep, sigkill = os.getsid, os._exit, time.sleep, signal.SIGKILL
+
+    def watch() -> None:
+        while getppid() == parent:
+            sleep(interval)
+        bash = sys.modules.get("openai4s.sdk.bash")
+        groups = list(getattr(bash, "LIVE_GROUPS", ()))
+        group = getpgrp()
+        if group == getpid() or (group == parent and getsid(0) == parent):
+            groups.append(group)
+        for pgid in groups:
+            try:
+                killpg(pgid, sigkill)
+            except OSError:
+                pass
+        exit_now(0)
+
+    threading.Thread(target=watch, name="openai4s-manager-watch", daemon=True).start()
 
 
 def _fd_ident(fd: int) -> tuple[int, int]:
@@ -484,6 +568,9 @@ _FILE_READ_STATE: dict[str, object] = {
     "tag": None,
     "paths": [],
     "seen": set(),
+    # H-76: workspace files this Cell opened for writing, by the same proof.
+    "written": [],
+    "written_seen": set(),
 }
 
 
@@ -491,6 +578,18 @@ def _begin_file_read_observation(tag: str) -> None:
     _FILE_READ_STATE["tag"] = tag
     _FILE_READ_STATE["paths"] = []
     _FILE_READ_STATE["seen"] = set()
+    _FILE_READ_STATE["written"] = []
+    _FILE_READ_STATE["written_seen"] = set()
+
+
+def _take_files_written() -> list[str]:
+    """H-76: the Cell's observed write opens; a delegated child's own files."""
+    paths = _FILE_READ_STATE.get("written")
+    _FILE_READ_STATE["written"] = []
+    _FILE_READ_STATE["written_seen"] = set()
+    if type(paths) is not list:
+        return []
+    return [value for value in paths if type(value) is str]
 
 
 def _finish_file_read_observation() -> list[str]:
@@ -1256,6 +1355,7 @@ def _run_cell(
     error_call = None
     interrupted = False
     files_read: list[str] = []
+    files_written: list[str] = []
 
     # isolation guards: snapshot fragile global state before user code.
     guard = None
@@ -1324,6 +1424,7 @@ def _run_cell(
         error_lineno, error_call = _error_lineno(tb, tag)
     finally:
         _in_user_code[0] = False
+        files_written = _take_files_written()
         files_read = _finish_file_read_observation()
         _disarm_sigint()  # outside user code, a signal must not raise here
         sys.stdout, sys.stderr = real_out, real_err
@@ -1366,6 +1467,7 @@ def _run_cell(
         "trace": {"error_lineno": error_lineno, "error_call": error_call},
         "guards": guard_report,
         "files_read": files_read,
+        "files_written": files_written,
         "usage": {
             "wall_s": round(wall, 4),
             "cpu_s": round(cpu, 4),
@@ -1730,8 +1832,11 @@ def _install_file_read_audit_hook() -> None:
 
     CPython's ``open`` audit event fires at the operation, unlike source
     inspection: a dead branch emits nothing.  The event also exposes the mode
-    or OS flags, so write-only opens are excluded.  We additionally require the
-    active Cell's synthetic filename to appear in the caller stack.  That keeps
+    or OS flags, so write-only opens are excluded from reads; every opening
+    for writing is recorded separately as ``files_written`` (H-76: the files a
+    delegated child's own kernel wrote become its Artifacts).  We additionally
+    require the active Cell's synthetic filename to appear in the caller stack.
+    That keeps
     worker housekeeping and a persistent thread left behind by an earlier Cell
     from being attributed to whichever Cell happens to be running now.
 
@@ -1770,6 +1875,7 @@ def _install_file_read_audit_hook() -> None:
         _getframe=sys._getframe,
         _o_accmode=getattr(os, "O_ACCMODE", os.O_WRONLY | os.O_RDWR),
         _o_wronly=os.O_WRONLY,
+        _o_rdonly=os.O_RDONLY,
         _max_files=max_files,
         _max_chars=max_chars,
     ):  # noqa: ANN001 - CPython owns the audit-hook signature
@@ -1792,13 +1898,16 @@ def _install_file_read_audit_hook() -> None:
             if type(mode) is str:
                 # r/rb and every update mode read.  w/a/x without '+' are
                 # write-only and must not become input evidence.
-                if "r" not in mode and "+" not in mode:
-                    return
+                reads = "r" in mode or "+" in mode
+                writes = "w" in mode or "a" in mode or "x" in mode or "+" in mode
             elif type(flags) is int:
-                if (flags & _o_accmode) == _o_wronly:
-                    return
+                access = flags & _o_accmode
+                reads = access != _o_wronly
+                writes = access != _o_rdonly
             else:
-                # An unknown mode is not evidence of a read.
+                # An unknown mode is not evidence of a read or a write.
+                return
+            if not reads and not writes:
                 return
 
             # Require a synchronous call chain rooted in this Cell.  Bound the
@@ -1829,14 +1938,20 @@ def _install_file_read_audit_hook() -> None:
             if not relative or len(relative) > _max_chars:
                 return
 
-            paths = _state.get("paths")
-            seen = _state.get("seen")
-            if type(paths) is not list or type(seen) is not set:
-                return
-            if relative in seen or len(paths) >= _max_files:
-                return
-            seen.add(relative)
-            paths.append(relative)
+            for wanted, list_key, seen_key in (
+                (reads, "paths", "seen"),
+                (writes, "written", "written_seen"),
+            ):
+                if not wanted:
+                    continue
+                paths = _state.get(list_key)
+                seen = _state.get(seen_key)
+                if type(paths) is not list or type(seen) is not set:
+                    continue
+                if relative in seen or len(paths) >= _max_files:
+                    continue
+                seen.add(relative)
+                paths.append(relative)
         except BaseException:  # noqa: BLE001 - observation never blocks an open
             return
 

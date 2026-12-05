@@ -27,6 +27,24 @@ describe("step titles and summaries in the UI language (I18N-1)", () => {
     expect(stepSummaryText("Review unavailable")).toBe("审阅未完成");
     expect(stepSummaryText("No issues found")).toBe("未发现问题");
     expect(stepSummaryText("Review cancelled")).toBe("审阅已取消");
+    // H-68: the built-in DOI check.
+    expect(stepTitleText("Checking 14 DOIs")).toBe("核对 14 个 DOI");
+    // R1-LIT-9: the host words one of each in the singular.
+    expect(stepTitleText("Checking 1 DOI")).toBe("核对 1 个 DOI");
+    // H-72: the batch read of papers or pages.
+    expect(stepTitleText("Reading 12 documents")).toBe("读取 12 篇文档");
+    expect(stepTitleText("Reading 1 document")).toBe("读取 1 篇文档");
+    // H-67: the turn's skill suggestion and what it loaded.
+    expect(stepTitleText("Suggested skills: literature-review, figure-style")).toBe(
+      "建议技能：literature-review, figure-style",
+    );
+    expect(stepSummaryText("loaded literature-review · not loaded figure-style")).toBe(
+      "已加载 literature-review · 未加载 figure-style",
+    );
+    expect(stepSummaryText("not loaded literature-review")).toBe("未加载 literature-review");
+    // H-15: a re-check that found every handed-back finding closed.
+    expect(stepSummaryText("Re-check: 2 findings closed")).toBe("复查：2 条发现已关闭");
+    expect(stepSummaryText("Re-check: 1 finding closed")).toBe("复查：1 条发现已关闭");
   });
 
   it("says which lines a paged read returned, and names a spill file plainly (TURN-3)", async () => {

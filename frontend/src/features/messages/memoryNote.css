@@ -1,0 +1,18 @@
+/* H-51: the quiet line under an answer when its turn noted or changed a memory. */
+.mem-note{width:100%;max-width:var(--col);margin:6px auto 2px;display:flex;flex-direction:column;gap:2px;color:var(--text-400);font-size:12px;line-height:1.5}
+.mem-note-row{display:flex;align-items:baseline;gap:6px;min-width:0;flex-wrap:wrap}
+.mem-note-what{flex:none;color:var(--text-300)}
+.mem-note-what::after{content:":"}
+/* R1-UIA-6: Chinese takes the full-width colon (the runtime sets <html lang="zh">). */
+html:lang(zh) .mem-note-what::after{content:"："}
+/* R1-UIA-2: the whole wording, wrapped: a proposal is kept or dismissed as read, and a phone has no tooltip. */
+.mem-note-text{flex:1 1 12em;min-width:0;overflow-wrap:anywhere;color:var(--text-200)}
+/* R1-UIA-2: on a phone the label takes its own line, so the wording and its Keep / Dismiss (or Undo) share the next one; otherwise Dismiss fell under the row alone. */
+@media (max-width: 560px){.mem-note-what{flex-basis:100%}}
+.mem-note-row[data-state="undone"] .mem-note-text,.mem-note-row[data-state="dismissed"] .mem-note-text,.mem-note-row[data-state="gone"] .mem-note-text{text-decoration:line-through;color:var(--text-400)}
+.mem-note-btn{flex:none;padding:0 4px;border:0;border-radius:4px;background:transparent;font:inherit;font-size:12px;color:var(--accent);cursor:pointer}
+.mem-note-btn:hover{background:var(--bg-200)}
+.mem-note-btn:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px}
+.mem-note-btn:disabled{opacity:.5;cursor:default}
+.mem-note-status:empty{display:none}
+.mem-note-status.err{color:var(--danger)}
