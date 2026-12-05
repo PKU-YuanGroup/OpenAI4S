@@ -111,7 +111,12 @@ function RuleRow({ g, r, locked }: { g: ScopeMeta; r: Rule; locked: boolean }) {
         }),
       }),
     {
-      done: () => hint(t("toast.perm.ruleUpdated")),
+      done: () => {
+        hint(t("toast.perm.ruleUpdated"));
+        // R9-LOOK-1: a network rule is stored one way for an allow and
+        // another for a deny, so this row may hold another text now.
+        refreshCustTab("permissions");
+      },
       failed: (e) => hint(t("toast.perm.updateFailed", apiErrorText(e)), true),
     },
   );

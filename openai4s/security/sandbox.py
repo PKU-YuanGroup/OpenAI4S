@@ -63,6 +63,9 @@ _BWRAP_INFO_TIMEOUT_S = 5.0
 _BWRAP_CHILD_TIMEOUT_S = 5.0
 _BWRAP_CHILD_POLL_S = 0.01
 _BWRAP_PROC_MAX_BYTES = 64 * 1024
+#: The highest Linux signal number (SIGRTMAX). bubblewrap reports a command
+#: killed by signal N as 128 + N, so only 129..192 can stand for a signal.
+_LINUX_MAX_SIGNAL = 64
 
 Runner = Callable[..., Any]
 Which = Callable[[str], str | None]
@@ -1641,6 +1644,29 @@ class KernelSandbox:
             env.update(proxy_environment(self._egress_lease))
         return env
 
+    def worker_exit_status(self, returncode: int) -> int:
+        """The worker's exit status, from that of the process Popen started.
+
+        Under enforced bubblewrap that process is bwrap, which exits with
+        128 + N for a command killed by signal N (its ``propagate_exit_status``,
+        the shell convention). Popen spells the same death -N, and that is
+        what a worker reports everywhere else: Seatbelt execs it in place, and
+        an unenforced worker is Popen's own child. Read back here, a worker
+        killed with SIGKILL is -9 on every platform; on Linux CI it read 137
+        (PR #317), and SIGSEGV read "exit code 139" instead of its name.
+
+        bwrap reports a command that itself exited 128 + N the same way, so
+        that one reads as signal N too; the two cannot be told apart from here.
+        A bwrap that was itself killed by a signal is already negative.
+        """
+        if (
+            self.status.enforced
+            and self.status.backend == "bubblewrap"
+            and 128 < returncode <= 128 + _LINUX_MAX_SIGNAL
+        ):
+            return 128 - returncode
+        return returncode
+
     def interrupt_target_pid(
         self,
         launcher_pid: int,
@@ -1819,6 +1845,17 @@ class KernelSandbox:
         reason = self._interrupt_gap
         self._interrupt_gap = None
         return reason
+
+    def take_egress_refusals(self, cell_id: str) -> list[dict[str, Any]]:
+        """What the egress proxy refused for ``cell_id``, consumed once (H-63)."""
+
+        taker = getattr(self._egress_lease, "take_refusals", None)
+        if not callable(taker):
+            return []
+        try:
+            return list(taker(cell_id))
+        except Exception:  # noqa: BLE001 - a missing note must not fail a Cell
+            return []
 
     def close(self) -> None:
         if self._closed:

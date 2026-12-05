@@ -1,0 +1,4 @@
+{
+  "about": "The pattern openai4s.storage.permissions.installs_packages searched a bash command with until f304ec45e, verbatim. It backtracked (time quadratic in a long run of ';' or '(') and was replaced by a word-by-word reading; tests/test_permissions.py checks the two agree on a generated corpus. Data, not code: nothing reads a request with it.",
+  "pattern": "(?:^|[\\s;&|()`])(?:\\S*/)?(?:python[\\d.]*\\s+-m\\s+)?(?:pip[\\d.]*|pipx|uv(?:\\s+pip)?|poetry|conda|mamba|micromamba|npm|pnpm|yarn|gem|cargo|apt|apt-get|brew)(?:\\s+-\\S+)*\\s+(?:(?:env|tool)\\s+)?(?:install|add|sync|create|ci|i)(?=\\s|$)|install\\.packages\\s*\\(|BiocManager::install\\s*\\(|(?:remotes|devtools)::install_"
+}

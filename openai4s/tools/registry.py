@@ -30,6 +30,7 @@ from openai4s.tools.background import (
     ListBackgroundExecsTool,
     PeekBackgroundExecTool,
     SubmitBackgroundExecTool,
+    WaitBackgroundExecTool,
 )
 from openai4s.tools.base import Tool
 from openai4s.tools.capabilities import SearchCapabilitiesTool
@@ -64,6 +65,7 @@ from openai4s.tools.env_list import EnvListTool
 from openai4s.tools.env_use import EnvUseTool
 from openai4s.tools.glob_files import GlobFilesTool
 from openai4s.tools.list_directory import ListDirectoryTool
+from openai4s.tools.literature import VerifyDoisTool, WebFetchManyTool
 from openai4s.tools.mcp import (
     CallMCPTool,
     GetMCPPromptTool,
@@ -73,7 +75,11 @@ from openai4s.tools.mcp import (
     ListMCPToolsTool,
     ReadMCPResourceTool,
 )
-from openai4s.tools.memory import MemorySearchTool
+from openai4s.tools.memory import (
+    MemoryForgetTool,
+    MemorySearchTool,
+    MemoryUpdateTool,
+)
 from openai4s.tools.model_assets import StageModelAssetTool
 from openai4s.tools.network_access import RequestNetworkAccessTool
 from openai4s.tools.progress import (
@@ -150,6 +156,8 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     WebSearchTool,
     WebDownloadTool,
     WebFetchTool,
+    VerifyDoisTool,
+    WebFetchManyTool,
     ScienceListDatabasesTool,
     ScienceSearchTool,
     ScienceImportDatasetTool,
@@ -162,6 +170,8 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     SkillHistoryTool,
     RollbackSkillVersionTool,
     MemorySearchTool,
+    MemoryUpdateTool,
+    MemoryForgetTool,
     ListArtifactsTool,
     GetArtifactMetadataTool,
     ListArtifactVersionsTool,
@@ -191,6 +201,7 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     SubmitBackgroundExecTool,
     ListBackgroundExecsTool,
     PeekBackgroundExecTool,
+    WaitBackgroundExecTool,
     InterruptBackgroundExecTool,
     ListMCPServersTool,
     ListMCPToolsTool,

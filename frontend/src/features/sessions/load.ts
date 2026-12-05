@@ -32,7 +32,7 @@ import {
   sessionsLoading,
   sessionsLoadError,
 } from "../../stores/session";
-import { approvalCopy, approvalPendingFor } from "../messages/approval";
+import { approvalCopy, approvalPendingFor, questionPendingFor } from "../messages/approval";
 import { api, apiErrorText } from "./api";
 import { binds } from "./binds";
 import { paintSessionBranches } from "./branches";
@@ -456,12 +456,14 @@ export function sessionRow(f: SessionLike): HTMLElement {
   // A turn blocked on an approval request is not just "running": the server
   // says so for every session, and this tab knows it for the one on screen.
   const awaiting = !!f.awaiting_approval || (!!f.id && approvalPendingFor.value === f.id);
+  // H-80: or on the user's answer to the agent's question.
+  const asking = !awaiting && (!!f.awaiting_answer || (!!f.id && questionPendingFor.value === f.id));
   const d = el(
     "div",
     "session" +
       (f.id === currentId.value ? " active" : "") +
-      (f.running || awaiting ? " running" : "") +
-      (awaiting ? " awaiting" : ""),
+      (f.running || awaiting || asking ? " running" : "") +
+      (awaiting || asking ? " awaiting" : ""),
   );
   if (f.id) d.dataset.frameId = f.id;
   d.appendChild(el("div", "s-dot"));
@@ -470,6 +472,10 @@ export function sessionRow(f: SessionLike): HTMLElement {
     const b = el("span", "s-badge run approval", approvalCopy("badge"));
     b.title = approvalCopy("badgeTip");
     d.appendChild(b);
+  } else if (asking) {
+    const b = el("span", "s-badge run approval question", approvalCopy("question.badge"));
+    b.title = approvalCopy("question.badgeTip");
+    d.appendChild(b);
   } else if (f.running) {
     const b = el("span", "s-badge run", t("dash.badge.running"));
     b.title = t("session.badge.runningTip");
@@ -477,7 +483,7 @@ export function sessionRow(f: SessionLike): HTMLElement {
   } else {
     // SCI-17 / SYNC-28: a stopped or failed last turn says so on the row,
     // apart from the kernel dot (which is about the kernel, not the turn).
-    const outcome = lastTurnOutcome(f.status);
+    const outcome = lastTurnOutcome(f.status, f.status_reason);
     if (outcome) {
       const b = el("span", "s-badge outcome " + outcome.kind);
       b.appendChild(iconEl(outcome.icon, 11));

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+from openai4s import egress
 from openai4s.tools.base import Tool
 from openai4s.tools.contexts import ControlToolContext
 
@@ -30,6 +33,17 @@ class RequestNetworkAccessTool(Tool):
     permission_target_key = "domain"
     resource_key_prefix = "network_policy"
     resource_target_key = "domain"
+
+    def permission_target(self, arguments: Any) -> str:
+        """The host as every later ask names it (R1-NET-12).
+
+        A rule remembered from this card is matched against the Host's and
+        the kernel proxy's asks, which name the host lower case, without a
+        trailing dot or port, in its ASCII form; ``Example.COM.`` remembered
+        as written answered none of them.
+        """
+        target = super().permission_target(arguments)
+        return egress.domain_of(target) or target
 
     def execute(self, runtime: ControlToolContext, arguments: dict) -> dict:
         return runtime.invoke(self.host_method, dict(arguments))

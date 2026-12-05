@@ -22,7 +22,13 @@ import { scienceSourceStatus } from "../features/artifacts/science-results";
 import { publicText } from "../features/scrub/scrub";
 import { answerVersionNote, viewerVersionState } from "../features/artifacts/state";
 import type { ArtifactRow } from "../features/artifacts/types";
-import { appendVectorTwinLink, vectorTwinLink, type VectorTwin } from "../features/artifacts/vector-twin";
+import {
+  appendVectorTwinLink,
+  vectorTwinLink,
+  vectorTwinOmittedNote,
+  type VectorTwin,
+  type VectorTwinOmitted,
+} from "../features/artifacts/vector-twin";
 import { closeTab, openViewer } from "../features/artifacts/ui";
 import { locateInConversation } from "../features/artifacts/locate";
 import { detachArtifactEditor, renderArtifactEditor } from "../features/artifacts/editor-view";
@@ -54,6 +60,8 @@ type VersionRow = {
   retrieval_source?: Record<string, unknown>;
   /** G-101: an auto-captured figure's PDF twin; absent on older servers. */
   vector_twin?: VectorTwin;
+  /** R1-ART-19: why it has none, when it was too dense for one. */
+  vector_twin_omitted?: VectorTwinOmitted;
 };
 
 const RETRIEVAL_FIELD_ORDER = [
@@ -484,6 +492,11 @@ export async function showVersions(a: ArtifactRow): Promise<void> {
       }
       const pdf = vectorTwinLink(v.version_id, v.vector_twin, a.filename);
       if (pdf) acts.appendChild(pdf);
+      else {
+        // R1-UIB-20: a figure too dense for a PDF copy says so, and why.
+        const omitted = vectorTwinOmittedNote(v.vector_twin_omitted, "ver-meta", true);
+        if (omitted) info.appendChild(omitted);
+      }
       // Version diffs are served only by the Stage 9 workbench routes; with
       // the flag off every comparison answered 403 "artifact workbench is
       // disabled", so the button is not offered at all (ART-3).

@@ -24,8 +24,14 @@ export type SessionLike = {
   running?: boolean;
   /** How the session's last turn ended (`done`, `failed`, …), from `GET /frames`. */
   status?: string;
+  /** R2-21: why a `failed` turn ended when it was no failure (`daemon_restart`). */
+  status_reason?: string | null;
   /** A running turn blocked on an approval request (`GET /frames`). */
   awaiting_approval?: boolean;
+  /** H-80: the running turn waits on the user's answer to `ask_user`. */
+  awaiting_answer?: boolean;
+  /** H-87: what the running turn is doing now (a running Cell or host step). */
+  current_step?: { kind?: string; title?: string } | null;
   kernel_alive?: boolean;
 };
 export type FolderLike = { folder_id?: string; name?: string };

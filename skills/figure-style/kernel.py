@@ -225,7 +225,7 @@ def panel_letter(ax, letter, dx=-0.18, dy=1.02, case="lower", fontsize=None):
 
 
 def focal_palette(labels, focal, focal_color, other="muted", base_colors=None):
-    """section 4.2: map labels → colours with the focal series visually dominant.
+    """section 4.2: one colour per label, a list in label order, the focal series dominant.
 
     other='muted'   — desaturate base_colors (or a default cycle) toward grey
     other='grey'    — uniform light grey for all non-focal

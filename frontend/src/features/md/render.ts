@@ -18,6 +18,13 @@
 import { withBase } from "../../base-path";
 import { t } from "../../i18n/runtime";
 import { esc, escQuote } from "./esc";
+import {
+  collectFootnotes,
+  footnoteContext,
+  footnoteRef,
+  footnoteSection,
+  type FootnoteContext,
+} from "./footnotes";
 import { mdHighlight } from "./highlight";
 
 const COPY_ICON =
@@ -71,8 +78,13 @@ const mdCodeRestore = new RegExp(MDC0 + "(\\d+)" + MDC1, "g");
 const MDM0 = String.fromCharCode(0xe002);
 const MDM1 = String.fromCharCode(0xe003);
 const mdMathRestore = new RegExp(MDM0 + "(\\d+)" + MDM1, "g");
+const MDF0 = String.fromCharCode(0xe004);
+const MDF1 = String.fromCharCode(0xe005);
+const mdNoteRestore = new RegExp(MDF0 + "(\\d+)" + MDF1, "g");
+/** H-105: a footnote reference, `[^label]`. */
+const FOOTNOTE_REF = /\[\^([^\]\s]+)\]/g;
 
-/** Rendering options. Defaults keep every other markdown surface unchanged. */
+/** Rendering options. Omitted, every surface renders the same way (math included, H-36). */
 export type MdRenderOptions = {
   /**
    * `"none"` is the notebook-only mode (F7): the rendered markdown belongs to a
@@ -85,7 +97,10 @@ export type MdRenderOptions = {
   /**
    * TeX math (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) becomes an inert
    * `.md-math` element holding the escaped source, which `typesetMath`
-   * replaces later. Off by default: only Markdown Artifacts opt in.
+   * replaces later (the page watcher in `math.ts` does it for every surface).
+   * H-36: on by default, so the conversation, its previews and the file
+   * viewer share one configuration; `false` opts out, and the no-resources
+   * mode (`resources: "none"`) keeps it off unless it asks for `true`.
    */
   math?: boolean;
   /**
@@ -96,6 +111,14 @@ export type MdRenderOptions = {
   relativeImages?: boolean;
 };
 
+/** What `renderMd` hands its own inline calls: the document's footnotes (H-105). */
+type MdInternalOptions = MdRenderOptions & { footnotes?: FootnoteContext };
+
+/** H-36: whether these options render TeX (see `MdRenderOptions.math`). */
+function mathOn(options: MdRenderOptions): boolean {
+  return options.math ?? options.resources !== "none";
+}
+
 type MdMath = { tex: string; display: boolean };
 
 /** How far an inline `$` looks for its closing `$`: bounds the scan on long `$` runs. */
@@ -105,12 +128,43 @@ function isSpace(ch: string | undefined): boolean {
   return ch === undefined || /\s/.test(ch);
 }
 
+/** TeX's own characters, or a leading subscript: what a formula has and `$HOME/$USER` has not. */
+const TEX_MARK = /[\\^{]|^_/;
+
+/** An ordinal written straight onto a formula: "the $i$th row". */
+const ORDINAL = /^(?:th|st|nd|rd)(?![A-Za-z])/;
+
+/**
+ * R's accessor (`df$col`, `fit1$coef`, `summary(m)$r2`): a `$` a name runs
+ * into and a name follows. `H$_2$O` and `37$^\circ$C` are not that.
+ */
+function isAccessor(before: string, after: string): boolean {
+  return /[A-Za-z0-9_)\]]/.test(before) && /[A-Za-z]/.test(after);
+}
+
+/**
+ * Whether the `$` that ends `tex` closes it, by what comes `after`. Never
+ * before a digit (Pandoc). Before an ASCII letter only when `tex` is plainly
+ * TeX or the letters are an ordinal: a unit or an element set straight after
+ * a formula is how a scientist writes, two shell variables in a row are not.
+ */
+function closesMath(tex: string, after: string): boolean {
+  if (/^[0-9]/.test(after)) return false;
+  if (!/^[A-Za-z]/.test(after)) return true;
+  return TEX_MARK.test(tex) || ORDINAL.test(after);
+}
+
 /**
  * Tokenize TeX math out of one inline run, before any escaping or emphasis can
  * touch its `_`, `*`, `<` or `&`. Pandoc's rule decides a single `$`: the
  * opener is followed by a non-space, the closer is preceded by a non-space and
- * not followed by a digit, so "$5 and $10" stays text. `\$` is a literal
- * dollar. A delimiter with no partner is left exactly as written.
+ * not followed by a digit, so "$5 and $10" stays text. Three more keep prose
+ * dollars out of formulas (R1-UIA-1): R's accessor never opens (`isAccessor`),
+ * a closer an ASCII letter follows needs TeX in front of it (`closesMath`:
+ * `$\mu$M` and `H$_2$O` render, `$HOME/$USER` does not), and the first `$`
+ * the scan meets that cannot close ends it, so a price never pairs with a
+ * dollar further on. `\$` is a literal dollar. A delimiter with no partner is
+ * left exactly as written.
  */
 function tokenizeMath(t: string, out: MdMath[]): string {
   let result = "";
@@ -156,7 +210,7 @@ function tokenizeMath(t: string, out: MdMath[]): string {
       i += 2;
       continue;
     }
-    if (ch === "$" && !isSpace(next)) {
+    if (ch === "$" && !isSpace(next) && !isAccessor(t.charAt(i - 1), next)) {
       const limit = Math.min(t.length, i + 1 + INLINE_MATH_WINDOW);
       let close = -1;
       for (let j = i + 1; j < limit; j++) {
@@ -165,8 +219,8 @@ function tokenizeMath(t: string, out: MdMath[]): string {
           j++;
           continue;
         }
-        if (c === "$" && !isSpace(t.charAt(j - 1)) && !/\d/.test(t.charAt(j + 1))) {
-          close = j;
+        if (c === "$") {
+          if (!isSpace(t.charAt(j - 1)) && closesMath(t.slice(i + 1, j), t.slice(j + 1, j + 4))) close = j;
           break;
         }
       }
@@ -205,7 +259,17 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
     return MDC0 + (codes.length - 1) + MDC1;
   });
   const maths: MdMath[] = [];
-  if (options.math) t = tokenizeMath(t, maths);
+  if (mathOn(options)) t = tokenizeMath(t, maths);
+  const notes: string[] = [];
+  const footnotes = (options as MdInternalOptions).footnotes;
+  if (footnotes) {
+    t = t.replace(FOOTNOTE_REF, (m: string, label: string) => {
+      const ref = footnoteRef(footnotes, label, options.resources !== "none");
+      if (ref == null) return m;
+      notes.push(ref);
+      return MDF0 + (notes.length - 1) + MDF1;
+    });
+  }
   t = esc(t);
   // esc() now also escapes quotes (F-08). Capture groups interpolated into a
   // double-quoted HTML attribute still go through escQuote so an alt/href/src
@@ -267,6 +331,7 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
       return math ? mathElement(math.tex, math.display) : m;
     });
   }
+  if (notes.length) t = t.replace(mdNoteRestore, (m: string, k: string) => notes[+k] ?? m);
   return t;
 }
 
@@ -319,6 +384,28 @@ type MdListCursor = { v: number };
  */
 const MAX_NESTING = 32;
 
+/** H-37: a GFM task item, `[ ]` / `[x]` opening the item's text. */
+const TASK_ITEM = /^\[([ xX])\](?:[ \t]+|$)/;
+
+/**
+ * One list item's content. A task item becomes a read-only checkbox before
+ * its text (GFM task lists); the box is `disabled`, so the rendered answer
+ * can never be mistaken for an editable checklist.
+ */
+function mdListItem(text: string, nested: string, options: MdRenderOptions): string {
+  const task = TASK_ITEM.exec(text);
+  if (!task) return "<li>" + mdInline(text, options) + nested + "</li>";
+  const checked = task[1] !== " ";
+  return (
+    '<li class="md-task"><input type="checkbox" class="md-task-box" disabled' +
+    (checked ? " checked" : "") +
+    "> " +
+    mdInline(text.slice(task[0].length), options) +
+    nested +
+    "</li>"
+  );
+}
+
 function mdBuildList(
   items: MdListItem[],
   cur: MdListCursor,
@@ -340,7 +427,7 @@ function mdBuildList(
     let nested = "";
     const next = items[cur.v];
     if (next && next.indent > indent && nests) nested = mdBuildList(items, cur, depth + 1, options);
-    html += "<li>" + mdInline(text, options) + nested + "</li>";
+    html += mdListItem(text, nested, options);
   }
   return html + "</" + (ordered ? "ol" : "ul") + ">";
 }
@@ -385,7 +472,15 @@ export function renderMd(src: string | null | undefined, options: MdRenderOption
   const lines = String(src == null ? "" : src)
     .replace(/\r\n?/g, "\n")
     .split("\n");
-  return renderLines(lines, 0, options);
+  // H-105: footnote definitions leave the body and are listed at the end.
+  const notes = collectFootnotes(lines);
+  if (!notes) return renderLines(lines, 0, options);
+  const inner: MdInternalOptions = { ...options, footnotes: footnoteContext(notes.defs) };
+  const html = renderLines(notes.body, 0, inner);
+  return (
+    html +
+    footnoteSection(inner.footnotes!, (text) => mdInline(text, inner), options.resources !== "none")
+  );
 }
 
 function renderLines(lines: string[], quoteDepth: number, options: MdRenderOptions): string {
@@ -450,7 +545,7 @@ function renderLines(lines: string[], quoteDepth: number, options: MdRenderOptio
       i++;
       continue;
     }
-    if (options.math) {
+    if (mathOn(options)) {
       const block = mathBlock(lines, i, n);
       if (block) {
         html += mathElement(block.tex, true, true);
@@ -519,7 +614,7 @@ function renderLines(lines: string[], quoteDepth: number, options: MdRenderOptio
       !hrRe.test(lines[i] || "") &&
       !/^(#{1,6}[ \t]|\s*>)/.test(lines[i] || "") &&
       !looksTable(i) &&
-      !(options.math && /^\s*(\$\$|\\\[)/.test(lines[i] || ""))
+      !(mathOn(options) && /^\s*(\$\$|\\\[)/.test(lines[i] || ""))
     ) {
       para.push(lines[i] || "");
       i++;

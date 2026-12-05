@@ -87,6 +87,12 @@ const COPY: CopyTable = {
     "onboarding.env.state.ready": "已就绪：Python 和 R 科研环境里的常用包都已核对。",
     "onboarding.env.state.needs_setup": "这些可选环境还没有创建。",
     "onboarding.env.state.needs_repair": "环境已创建，但缺少一些软件包。",
+    // H-52: an environment of that name without its interpreter. Its packages
+    // were never read, and a rebuild is not offered for one we may not own.
+    "onboarding.env.state.runtime_mismatch": "找到了同名的环境，但里面没有它应有的解释器。",
+    "onboarding.env.runtimeMismatch": "「{0}」环境里没有 {1} 解释器。",
+    "onboarding.env.runtimeMismatchWhat":
+      "它可能是另一个同名、不是 OpenAI4S 构建的环境，也可能没有建完；它里面的软件包没有读取，所以这里不列缺包。",
     "onboarding.env.state.unavailable": "这台电脑上暂时无法检查这些环境。",
     "onboarding.env.optional":
       "这些是 OpenAI4S 管理的可选环境，装好了固定版本的常用科研包。没有它们时，Python 代码在 OpenAI4S 自己的 Python（内置环境 base）里运行，R 代码用这台电脑上找到的 R。只有管理员要求使用标准环境时，缺少它们才会阻止运行代码（那时工作台顶部会有提示）。",
@@ -107,6 +113,12 @@ const COPY: CopyTable = {
     "onboarding.env.building": "正在构建 {0} 环境…",
     "onboarding.env.buildStarting": "正在开始构建…",
     "onboarding.env.buildDone": "已构建好：{0}。新会话会在这些环境里运行。",
+    // H-53: an opt-in environment is not where new sessions run.
+    "onboarding.env.buildDoneOptional": "已构建好：{0}。在 Notebook 的环境选择器里选中它，会话就在其中运行。",
+    "onboarding.env.dl.title": "深度学习（可选）",
+    "onboarding.env.dl.what":
+      "一个单独的环境，包含 CPU 版 PyTorch、xgboost、lightgbm、pysam 和 PyMuPDF。点「加装」之前不会下载任何东西；它需要下载几 GB。构建好之后，在 Notebook 的环境选择器里选中「deep-learning」即可使用。",
+    "onboarding.env.dl.add": "加装深度学习环境",
     "onboarding.env.buildFailed": "构建失败：{0}",
     "onboarding.env.buildInterrupted": "OpenAI4S 停止时构建被中断了，没完成的环境保持原样。再次开始即可继续。",
     "onboarding.env.buildNoTool": "没有找到 conda、mamba 或 micromamba，无法构建。",
@@ -225,6 +237,13 @@ const COPY: CopyTable = {
     "onboarding.env.state.ready": "Ready: the common packages in the Python and R science environments were checked.",
     "onboarding.env.state.needs_setup": "These optional environments have not been created yet.",
     "onboarding.env.state.needs_repair": "The environments exist but are missing some packages.",
+    // H-52: an environment of that name without its interpreter. Its packages
+    // were never read, and a rebuild is not offered for one we may not own.
+    "onboarding.env.state.runtime_mismatch":
+      "An environment with the expected name was found, but it does not hold the interpreter it should.",
+    "onboarding.env.runtimeMismatch": "The “{0}” environment has no {1} interpreter.",
+    "onboarding.env.runtimeMismatchWhat":
+      "It may be another environment of the same name that OpenAI4S did not build, or one that was not finished; its packages were not read, so none are listed as missing.",
     "onboarding.env.state.unavailable": "These environments could not be checked on this computer right now.",
     "onboarding.env.optional":
       "These optional environments are managed by OpenAI4S and hold pinned versions of common science packages. Without them, Python code runs in OpenAI4S's own Python (the built-in base environment) and R code uses the R found on this computer. Missing environments block code only when an administrator requires the standard environments (the workbench then shows a notice at the top).",
@@ -245,6 +264,13 @@ const COPY: CopyTable = {
     "onboarding.env.building": "Building the {0} environment…",
     "onboarding.env.buildStarting": "Starting the build…",
     "onboarding.env.buildDone": "Built: {0}. New sessions run in these environments.",
+    // H-53: an opt-in environment is not where new sessions run.
+    "onboarding.env.buildDoneOptional":
+      "Built: {0}. Pick it in the Notebook's environment picker to run a session in it.",
+    "onboarding.env.dl.title": "Deep learning (optional)",
+    "onboarding.env.dl.what":
+      "A separate environment with CPU PyTorch, xgboost, lightgbm, pysam and PyMuPDF. Nothing downloads until you click Add; it downloads several gigabytes. Once built, pick “deep-learning” in the Notebook's environment picker to use it.",
+    "onboarding.env.dl.add": "Add deep learning",
     "onboarding.env.buildFailed": "The build failed: {0}",
     "onboarding.env.buildInterrupted":
       "The build stopped when OpenAI4S stopped; environments that had not finished are unchanged. Start it again to finish.",

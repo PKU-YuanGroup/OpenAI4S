@@ -246,8 +246,17 @@ class ShareService:
         shortened; no share row, no snapshot directory, no relay. Raises
         `SessionPackageError` when the view cannot be made safe to hand out.
         """
+        from openai4s.server.errors import GatewayError
         from openai4s.server.share_page import render_page
 
+        frame = self.store.get_frame(root_frame_id) or {}
+        if (frame.get("root_frame_id") or root_frame_id) != root_frame_id:
+            # R1-RUN-6: a sub-agent's page asks too; the ticket would 500.
+            raise GatewayError(
+                404,
+                "only a Session can be exported, not one of its sub-frames",
+                "not_a_session_root",
+            )
         branch = self._active_branch(root_frame_id)
 
         def _build(cancel_event: Any) -> ShareProjection:

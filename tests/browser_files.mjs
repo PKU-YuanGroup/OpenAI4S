@@ -28,10 +28,13 @@ async function kindOf(api, pid, row) {
   }
   throw new Error(`no kind lists ${row.filename}`);
 }
-async function grid(page, expected, more) {
+// `expected` cards are painted; the count beside them is `total`, every file
+// the filters match (R1-UIB-5 in a session, R1-UIB-12 in a project), which is
+// more than the cards while a page is still unloaded.
+async function grid(page, expected, more, total = expected) {
   let snapshot;
   try {
-    snapshot = await waitUntil(`${expected} cards/count and more=${more}`, async () => {
+    snapshot = await waitUntil(`${expected} cards, count ${total} and more=${more}`, async () => {
       // Read the whole DOM projection in one browser turn. Separate locator
       // awaits could observe cards from one render and empty from the next.
       snapshot = await page.evaluate(() => ({
@@ -45,11 +48,11 @@ async function grid(page, expected, more) {
         note: document.querySelector(".files-index-note")?.textContent,
         emptyText: document.querySelector(".files-empty")?.textContent,
       }));
-      return snapshot.ids.length === expected && snapshot.count === String(expected) &&
+      return snapshot.ids.length === expected && snapshot.count === String(total) &&
         snapshot.more === Number(more) && snapshot.empty === Number(expected === 0) ? snapshot : false;
     });
   } catch (error) {
-    throw new Error(`${error.message}; expected=${expected}, more=${more}; snapshot=${JSON.stringify(snapshot)}`);
+    throw new Error(`${error.message}; expected=${expected}, total=${total}, more=${more}; snapshot=${JSON.stringify(snapshot)}`);
   }
   assert.equal(new Set(snapshot.ids).size, snapshot.ids.length, "no duplicate artifact identities in the actual DOM");
   return snapshot.ids;
@@ -124,8 +127,9 @@ export async function filesChecks(page, api) {
   assert.equal((await api(`/artifacts/${hidden}/priority`, { method: "PATCH", data: { priority: -1 } })).status, 200);
   await openFiles(page, fid, pid);
   await filter(page);
-  assert.ok(!(await grid(page, 50, true)).includes(hidden));
-  await page.locator(".files-load-more").click(); await grid(page, 100, true);
+  // The hidden file is neither a card nor counted.
+  assert.ok(!(await grid(page, 50, true, 125)).includes(hidden));
+  await page.locator(".files-load-more").click(); await grid(page, 100, true, 125);
   await page.locator(".files-load-more").click(); await grid(page, 125, false);
   // All three filters are applied via actual controls and checked by identity.
   for (const [origin, count] of [["uploaded", 30], ["generated", 33]]) {
@@ -136,8 +140,8 @@ export async function filesChecks(page, api) {
   await filter(page, "missing-report", "table", "generated");
   await grid(page, 0, false);
   assert.match(await page.locator(".files-empty").textContent(), /No files match|没有匹配/);
-  await filter(page); await grid(page, 50, true);
-  await page.locator(".files-load-more").click(); await grid(page, 100, true);
+  await filter(page); await grid(page, 50, true, 125);
+  await page.locator(".files-load-more").click(); await grid(page, 100, true, 125);
   const refreshed = page.waitForResponse(async (response) => {
     if (new URL(response.url()).pathname !== `/api/v1/frames/${fid}/artifacts` || response.status() !== 200) return false;
     const body = await response.json();
@@ -147,12 +151,13 @@ export async function filesChecks(page, api) {
   // The real WS update plus read refresh must retain 100 loaded slots.
   await waitUntil("new artifact in the session's source", () => page.evaluate((id) => window.S.artifacts.some((a) => a.id === id), newId));
   await refreshed;
-  await grid(page, 100, true);
+  // ...and the count already includes the new file, before its card is loaded.
+  await grid(page, 100, true, 126);
   await page.locator(".files-load-more").click();
   assert.ok((await grid(page, 126, false)).includes(newId));
   // Scope changes discard cursors; project uses the real artifact-index.
-  await page.locator('.files-scope [data-scope="project"]').click(); await grid(page, 50, true);
-  await page.locator(".files-load-more").click(); await grid(page, 100, true);
+  await page.locator('.files-scope [data-scope="project"]').click(); await grid(page, 50, true, 126);
+  await page.locator(".files-load-more").click(); await grid(page, 100, true, 126);
   await page.locator(".files-load-more").click(); await grid(page, 126, false);
   const other = await api("/frames", { method: "POST", data: { project_id: pid } });
   const otherId = other.body.id || other.body.frame_id;
@@ -185,7 +190,7 @@ export async function filesChecks(page, api) {
   const original = rows.find((a) => a.filename === "report-uploaded-000.csv");
   assert.deepEqual(new Set(await grid(page, 2, false)), new Set([original.id, duplicate]));
   await filter(page);
-  await openFiles(page, fid, pid); await grid(page, 50, true);
+  await openFiles(page, fid, pid); await grid(page, 50, true, 126);
   return { frameId: fid, firstPages: [50, 100, 125], refreshed: 126, combinationCounts: [30, 33] };
 }
 

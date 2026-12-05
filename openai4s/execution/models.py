@@ -59,6 +59,9 @@ class CellExecutionResult:
     # loop's execution-evidence ledger reads this: a refused cell must never
     # count as finalize-time evidence.
     executed: bool = True
+    # H-3: this Cell ran in a different worker generation than the session's
+    # previous Cell in its language, so earlier variables and imports are gone.
+    kernel_restarted: bool = False
 
 
 __all__ = ["CaptureResult", "CellExecutionResult", "CellRequest"]

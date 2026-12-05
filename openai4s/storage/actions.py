@@ -172,6 +172,15 @@ def _json_load(value: str | None) -> Any:
         return value
 
 
+#: The error every attempt a daemon restart abandoned carries, byte for byte.
+_RESTART_ATTEMPT_ERROR = _json_dump(
+    {
+        "type": "daemon_restart",
+        "message": "execution interrupted by daemon restart",
+    }
+)
+
+
 def _required_text(name: str, value: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a non-empty string")
@@ -661,12 +670,7 @@ class ActionLedgerRepository:
 
         owner_instance_id = _required_text("owner_instance_id", owner_instance_id)
         now = self._clock_ms() if finished_at is None else finished_at
-        error = _json_dump(
-            {
-                "type": "daemon_restart",
-                "message": "execution interrupted by daemon restart",
-            }
-        )
+        error = _RESTART_ATTEMPT_ERROR
         with self._lock:
             try:
                 self._connection.execute("BEGIN IMMEDIATE")
@@ -693,6 +697,55 @@ class ActionLedgerRepository:
             except Exception:
                 self._connection.rollback()
                 raise
+
+    def restart_abandoned_cells(
+        self, *, owner_instance_id: str
+    ) -> list[dict[str, Any]]:
+        """R1-RUN-18: Cells an older daemon started and died under, unlogged.
+
+        Only an older daemon's own attempts (a CLI run's carry no owner and may
+        still be running) whose newest attempt started, was abandoned for a
+        restart, and has no execution-log row. The code is the group's
+        ``proposed`` event: the one record of a Cell that never returned.
+        """
+
+        owner_instance_id = _required_text("owner_instance_id", owner_instance_id)
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT a.producing_cell_id,a.state_revision,a.generation_id,"
+                "g.root_frame_id,(SELECT e.canonical_arguments FROM action_events "
+                "AS e WHERE e.group_id=a.group_id AND e.type='proposed' "
+                "ORDER BY e.sequence ASC LIMIT 1) AS canonical_arguments "
+                "FROM execution_attempts AS a JOIN action_groups AS g "
+                "ON g.group_id=a.group_id WHERE a.terminal_state='abandoned' "
+                "AND a.started_at IS NOT NULL AND a.owner_instance_id IS NOT NULL "
+                "AND a.owner_instance_id<>? AND a.error=? "
+                "AND a.attempt_ordinal=(SELECT MAX(b.attempt_ordinal) FROM "
+                "execution_attempts AS b WHERE b.producing_cell_id=a.producing_cell_id) "
+                "AND NOT EXISTS(SELECT 1 FROM execution_log AS l "
+                "WHERE l.producing_cell_id=a.producing_cell_id) "
+                "ORDER BY g.root_frame_id,a.state_revision,a.allocated_at",
+                (owner_instance_id, _RESTART_ATTEMPT_ERROR),
+            ).fetchall()
+        cells = []
+        for row in rows:
+            arguments = _json_load(row["canonical_arguments"])
+            if not isinstance(arguments, dict) or not isinstance(
+                arguments.get("code"), str
+            ):
+                continue
+            cells.append(
+                {
+                    "producing_cell_id": str(row["producing_cell_id"]),
+                    "root_frame_id": str(row["root_frame_id"]),
+                    "state_revision": row["state_revision"],
+                    "generation_id": row["generation_id"],
+                    "code": arguments["code"],
+                    "language": str(arguments.get("language") or "python"),
+                    "origin": str(arguments.get("origin") or "agent"),
+                }
+            )
+        return cells
 
     def mark_attempt_started(
         self, attempt_id: str, *, started_at: int | None = None

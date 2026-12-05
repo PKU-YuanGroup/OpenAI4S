@@ -6,11 +6,13 @@
  * code blocks use F-08 `mdHighlight` (documented F-08 visible change).
  */
 
+import { copyLookup, type CopyTable } from "../../i18n/copy";
 import { t } from "../../i18n/runtime";
 import { stepEls, stream as liveStream } from "../../stores/stream";
 import { bytes, looksBinary } from "../artifacts/api";
 import { artUrl } from "../artifacts/cache";
 import { filesT } from "../artifacts/copy";
+import { draftBadge } from "../artifacts/drafts";
 import { applyArtifactDeepLink, dockOpen } from "../artifacts/ui";
 import { mdHighlight } from "../md/highlight";
 import { renderMd } from "../md/render";
@@ -29,11 +31,17 @@ import { publicList } from "../timeline/sanitize";
 import { appendSemanticSkillSearch } from "../judgment/chips";
 import { sendCopy } from "./copy";
 import { questionStepBody } from "./questionCard";
+import { restartedBody, restartedMeta, restartedStep } from "./restarted";
 import {
+  childFiles,
+  childUsagePill,
   delegatedStepCount,
+  delegationDetails,
   delegationRoster,
   delegationSpecDetails,
   delegationTitle,
+  frameRefLink,
+  inputsVerdict,
   nestInSubagent,
   repaintSubagents,
   roleBadge,
@@ -49,12 +57,8 @@ import {
   stepNetworkLabel,
   stepNetworkMeta,
 } from "./skill-network";
-import {
-  reviewFailureText,
-  reviewFirstRunText,
-  reviewOutcomeText,
-  reviewResolutionText,
-} from "./review-copy";
+import { reviewIssuesBody } from "../messages/reviewCard";
+import { reviewFailureText, reviewFirstRunText, reviewResolutionText, reviewerText } from "./review-copy";
 import { stepSummaryFromParts, stepSummaryText, stepTitleText } from "./step-title";
 
 export type Step = {
@@ -258,6 +262,32 @@ export function outputBlock(
   box.appendChild(out);
 }
 
+/** R1-UIA-15: the shell card's own words (feature-local, bilingual). */
+const SHELL_COPY: CopyTable = {
+  en: {
+    "shell.cut": "{0}: showing {1} of {2} characters",
+    "shell.exit": "Exit code {0}",
+  },
+  zh: {
+    "shell.cut": "{0}：共 {2} 个字符，这里显示 {1} 个",
+    "shell.exit": "退出码 {0}",
+  },
+};
+const shellT = copyLookup(SHELL_COPY);
+
+/**
+ * One stream of a shell step: the text to show and how long the stream was.
+ * `host/bash.py` stores `{preview, chars, seen_chars, retained_chars, …}`;
+ * an older record (or a live event) may carry the plain string.
+ */
+function shellStream(value: unknown): { text: string; total: number } {
+  if (typeof value === "string") return { text: value, total: value.length };
+  const stream = rec(value);
+  const text = typeof stream.preview === "string" ? stream.preview : "";
+  const total = Math.max(Number(stream.seen_chars) || 0, Number(stream.chars) || 0, text.length);
+  return { text, total };
+}
+
 /**
  * Rebuild the scheme from a literal so untrusted result data can only reach
  * the URL suffix. Preserves mixed-case HTTP(S) inputs without allowing
@@ -308,26 +338,27 @@ function delegateResultRow(view: Record<string, unknown>, compact: boolean): HTM
   const label = view.title || (view.name !== view.role ? view.name : "") || view.child_id;
   if (label) head.appendChild(el("span", "dlg-name", publicText(label, 120)));
   if (typeof view.role === "string" && view.role) head.appendChild(roleBadge(view.role));
-  if (view.turns != null && view.max_turns) {
-    head.appendChild(el("span", "dlg-pill", t("step.delegate.turns", view.turns, view.max_turns)));
-  }
+  // H-75: the turn budget is an internal counter, not card text.
+  const usage = childUsagePill(view);
+  if (usage) head.appendChild(usage);
   const environment = rec(view.environment);
   const envName = environment.env_name || environment.python;
   if (envName) head.appendChild(el("span", "dlg-pill", publicText(envName, 80)));
-  if (view.frame_id) {
-    const ref = el("span", "dlg-pill dlg-frame-ref", shortRuntime(view.frame_id));
-    ref.title = publicText(view.frame_id, 96);
-    head.appendChild(ref);
+  // H-74: the frame id opens that sub-agent's own page.
+  if (typeof view.frame_id === "string" && view.frame_id) {
+    head.appendChild(frameRefLink(view.frame_id, shortRuntime(view.frame_id)));
   }
   row.appendChild(head);
   if (view.summary) row.appendChild(el("div", "dlg-summary", publicText(view.summary, 600)));
   if (view.error) row.appendChild(el("div", "dlg-error", publicText(view.error, 400)));
-  if (Array.isArray(view.artifacts) && view.artifacts.length) {
+  // H-76: the files the child's own kernel wrote are its artifacts too.
+  const files = childFiles(view);
+  if (files.length) {
     row.appendChild(
       el(
         "div",
         "dlg-meta",
-        t("step.delegate.artifacts") + ": " + publicList(view.artifacts, 20, 120).join(", "),
+        t("step.delegate.artifacts") + ": " + publicList(files, 20, 120).join(", "),
       ),
     );
   }
@@ -363,23 +394,11 @@ function delegateStepBody(_inp: Record<string, unknown>, out: Record<string, unk
   } else {
     wrap.appendChild(delegateResultRow(out, false));
   }
-  const raw =
-    typeof out.raw === "string" && out.raw ? out.raw : JSON.stringify(out, null, 2);
-  const details = el("div", "s-out");
-  const tgl = el("button", "s-out-tgl", t("step.delegate.showDetails"));
-  const json = el("div", "s-json");
-  json.textContent = raw;
-  json.style.display = "none";
-  tgl.onclick = () => {
-    const show = json.style.display === "none";
-    json.style.display = show ? "block" : "none";
-    tgl.textContent = show
-      ? t("step.delegate.hideDetails")
-      : t("step.delegate.showDetails");
-  };
-  details.appendChild(tgl);
-  details.appendChild(json);
-  wrap.appendChild(details);
+  // H-77: whether every child ran the attached inputs' recorded bytes.
+  const verdict = inputsVerdict(out);
+  if (verdict) wrap.appendChild(verdict);
+  // H-75: a label/value table per child; the raw envelope is "Copy raw data".
+  wrap.appendChild(delegationDetails(out));
   return wrap;
 }
 
@@ -388,6 +407,19 @@ export function stepBody(step: Step): HTMLElement {
   const inp = rec(step.input);
   const out = rec(step.output);
   const box = el("div", "s-inner");
+  // R1-UIC-12: cut short by a restart -- the page's words, never the daemon's.
+  const restarted = restartedStep(step);
+  if (restarted) {
+    // R1-UIA-14: any other step says what it was doing, then why it stopped.
+    if (restarted === "step") {
+      if (inp.command) {
+        box.appendChild(codeBlock(String(inp.command), { term: true, lang: "bash", langLabel: "shell" }));
+      } else if (inp.query) box.appendChild(el("div", "s-q", "“" + String(inp.query) + "”"));
+      else if (inp.url) box.appendChild(el("div", "s-q", String(inp.url)));
+    }
+    box.appendChild(restartedBody(step, restarted));
+    return box;
+  }
   // G-61: a question card's answers, collapsed; changeable while the plan is a draft.
   if (k === "question" && Array.isArray(out.answers)) {
     box.appendChild(questionStepBody(step));
@@ -442,30 +474,8 @@ export function stepBody(step: Step): HTMLElement {
     box.appendChild(networkNoticeBody(notice));
     return box;
   }
-  if (k === "review") {
-    const issues = Array.isArray(out.issues) ? out.issues : [];
-    if (out.verdict === "pass") return box;
-    // G-103: each finding handed back to the agent shows how it ended.
-    const resolved = Array.isArray(rec(out.resolution).items) ? (rec(out.resolution).items as unknown[]) : [];
-    issues.forEach((raw, index) => {
-      const issue = rec(raw);
-      const row = el("div", "review-issue " + (issue.severity || "medium"));
-      const head = el("div", "review-issue-head");
-      head.appendChild(el("span", "review-severity", String(issue.severity || "medium")));
-      head.appendChild(el("strong", null, String(issue.title || sendCopy("reviewFinding"))));
-      const settled = resolved.map(rec).find((item) => item.finding === index + 1);
-      const outcome = settled ? reviewOutcomeText(settled.outcome) : "";
-      if (outcome) head.appendChild(el("span", "review-outcome " + String(settled!.outcome), outcome));
-      row.appendChild(head);
-      if (settled && settled.note) row.appendChild(el("div", "review-outcome-note", String(settled.note)));
-      if (issue.detail) row.appendChild(el("div", "review-detail", String(issue.detail)));
-      if (issue.evidence) {
-        row.appendChild(el("div", "review-evidence", String(issue.evidence)));
-      }
-      box.appendChild(row);
-    });
-    return box;
-  }
+  // G-103/H-12: the findings, each with how it ended (messages/reviewCard.ts).
+  if (k === "review") return reviewIssuesBody(out, box);
   if (k === "search") {
     if (inp.query) box.appendChild(el("div", "s-q", "“" + String(inp.query) + "”"));
     const results = Array.isArray(out.results) ? out.results : [];
@@ -562,8 +572,24 @@ export function stepBody(step: Step): HTMLElement {
     if (inp.command) {
       box.appendChild(codeBlock(String(inp.command), { term: true, lang: "bash", langLabel: "shell" }));
     }
-    const o = (String(out.stdout || "") + (out.stderr ? "\n" + String(out.stderr) : "")).trim();
-    if (o) outputBlock(box, o, { err: !!out.stderr && !out.stdout });
+    // R1-UIA-15: the host stores each stream as `{preview, chars, seen_chars,
+    // …}`; the card read "[object Object]". The previews as text, the host's
+    // one-line note when it sent one, how much was not shown, the exit code.
+    if (typeof out.note === "string" && out.note.trim()) {
+      box.appendChild(el("div", "s-note", publicText(out.note, 600)));
+    }
+    const stdout = shellStream(out.stdout);
+    const stderr = shellStream(out.stderr);
+    const o = (stdout.text + (stderr.text ? "\n" + stderr.text : "")).trim();
+    if (o) outputBlock(box, o, { err: !!stderr.text && !stdout.text });
+    for (const [name, stream] of [["stdout", stdout], ["stderr", stderr]] as const) {
+      if (stream.total > stream.text.length) {
+        box.appendChild(
+          el("div", "s-note", shellT("shell.cut", name, stream.text.length.toLocaleString("en-US"), stream.total.toLocaleString("en-US"))),
+        );
+      }
+    }
+    if (typeof out.exit_code === "number") box.appendChild(el("div", "s-note", shellT("shell.exit", out.exit_code)));
     return box;
   }
   if (k === "edit") {
@@ -748,6 +774,9 @@ function figureThumb(a: Record<string, unknown>): HTMLElement {
     fig.appendChild(el("div", "s-note s-fig-note", filesT("files.version.unrecorded")));
   }
   if (a.filename) fig.appendChild(el("figcaption", "s-fig-cap", String(a.filename)));
+  // H-38: which draft of the figure this step saved, and whether it is the
+  // final one. Empty, and hidden, while the file has a single version.
+  fig.appendChild(draftBadge(a, "s-fig-draft"));
   const check = figureCheckNote(a.figure_check);
   if (check) fig.appendChild(check);
   if (typeof a.size_bytes === "number") fig.title += " · " + bytes(a.size_bytes);
@@ -805,6 +834,27 @@ function paintReviewNotice(handle: StepHandle): void {
     card.insertBefore(note, handle.body);
   }
   note.textContent = reviewFirstRunText(inp.model);
+}
+
+/**
+ * H-13: who reviewed the answer -- the reviewer model, or that the model which
+ * wrote the answer reviewed it too -- under the head, so a collapsed card says it.
+ */
+function paintReviewer(handle: StepHandle): void {
+  const { card, step } = handle;
+  if (step.kind !== "review") return;
+  const stored = rec(rec(step.output).reviewer);
+  const text = reviewerText(Object.keys(stored).length ? stored : rec(step.input).reviewer);
+  let label = ownChild(card, "review-by");
+  if (!text) {
+    label?.remove();
+    return;
+  }
+  if (!label) {
+    label = el("div", "s-note review-by");
+    card.insertBefore(label, handle.body);
+  }
+  label.textContent = text;
 }
 
 /**
@@ -911,7 +961,9 @@ function stepOutcome(step: Step) {
   // Denied by the user, refused by a rule, or cancelled by a Stop while it
   // waited for approval: a refusal, shown neutrally, never as a failure.
   const declined = status === "error" && !blocked ? declinedStep(step.output) : null;
-  return { status, blocked, declined };
+  // R1-UIC-12: neither a pass nor a failed check: amber, with its own words.
+  const restarted = restartedStep(step);
+  return { status, blocked, declined, restarted };
 }
 
 /**
@@ -921,7 +973,7 @@ function stepOutcome(step: Step) {
  */
 function paintStepWords(handle: StepHandle): void {
   const { card, meta, step } = handle;
-  const { status, declined } = stepOutcome(step);
+  const { status, declined, restarted } = stepOutcome(step);
   meta.textContent =
     status === "running"
       ? step.kind === "review"
@@ -929,6 +981,7 @@ function paintStepWords(handle: StepHandle): void {
         : ""
       : stepNetworkMeta(step) ||
         (declined ? declinedMeta(declined) : "") ||
+        (restarted ? restartedMeta(restarted) : "") ||
         stepSummaryWords(step) ||
         (step.output && rec(step.output).error ? t("step.status.failed") : "");
   const label = card.querySelector(".s-lbl") as HTMLElement | null;
@@ -950,7 +1003,9 @@ export function relabelStepCards(): void {
   for (const handle of Object.values(registry)) {
     if (!handle.card.isConnected) continue;
     paintStepWords(handle);
+    paintCellArtifacts(handle);
     paintReviewNotice(handle);
+    paintReviewer(handle);
     paintReviewResolution(handle);
     if (handle.step.kind === "delegate") {
       paintChildCount(handle.card);
@@ -964,14 +1019,16 @@ export function relabelStepCards(): void {
 
 export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void {
   const { card, ic, step } = handle;
-  const { status, blocked, declined } = stepOutcome(step);
+  const { status, blocked, declined, restarted } = stepOutcome(step);
   // SCI-22: a sub-agent's own failed attempt (a probe of a path that is not
   // there) is amber, not the red of a failed turn: the sub-agent carried on,
   // and its delegation card says how it ended.
   const childSlip = status === "error" && !blocked && !declined && card.classList.contains("step-child");
+  // R1-UIA-13: a question the person's Stop ended is neither amber nor red.
+  const stopped = restarted === "stopped";
   card.classList.toggle("running", status === "running");
-  card.classList.toggle("err", status === "error" && !blocked && !declined && !childSlip);
-  card.classList.toggle("warn", status === "warning" || blocked || childSlip);
+  card.classList.toggle("err", status === "error" && !blocked && !declined && !childSlip && !restarted);
+  card.classList.toggle("warn", status === "warning" || blocked || childSlip || (!!restarted && !stopped));
   card.classList.toggle("declined", !!declined);
   if (status === "running") {
     ic.innerHTML = icon("loader", 14, "spin");
@@ -979,24 +1036,30 @@ export function applyStepState(handle: StepHandle, paint: StepPaint = {}): void 
     ic.innerHTML = icon(
       blocked
         ? "lock"
-        : declined
-          ? declined.kind === "stopped"
+        : restarted
+          ? stopped
             ? "stop"
-            : "lock"
-          : status === "error"
-            ? childSlip
-              ? "alert-triangle"
-              : "x"
-            : status === "warning"
-              ? "alert-triangle"
-              : stepIcon(step.kind),
+            : "alert-triangle"
+          : declined
+            ? declined.kind === "stopped"
+              ? "stop"
+              : "lock"
+            : status === "error"
+              ? childSlip
+                ? "alert-triangle"
+                : "x"
+              : status === "warning"
+                ? "alert-triangle"
+                : stepIcon(step.kind),
       14,
     );
   }
   // I18N-1: the host words titles in English; an update can retitle a card.
   paintStepWords(handle);
   paintFigureStrip(handle);
+  paintCellArtifacts(handle);
   paintReviewNotice(handle);
+  paintReviewer(handle);
   paintReviewResolution(handle);
   card.classList.toggle("s-net-limited", marksNetworkLimit(step));
   // A Saving step stays collapsed (M-50): its title and "N artifacts" say what
@@ -1146,6 +1209,62 @@ export function foldDownloadDecision(card: HTMLElement, request: { tool?: unknow
   return true;
 }
 
+/**
+ * H-25: one row per cell. A cell that saved files left two rows with the same
+ * title: its own card and the capture's "Saving … · 2 artifacts" step right
+ * under it (the gateway emits that step after the cell's output, before its
+ * finish). A Saving step whose turn's last card is a Cell's own card, with no
+ * words written since, goes inside that card: the card's head ends with
+ * "· 2 artifacts", the step's own head is not shown, its figures stay under
+ * the cell's head (CHAT-4) and its file list opens with the cell. A step that
+ * failed keeps its head, so the failure is still said.
+ */
+function cellThatSaved(step: Step, turn: Element | null | undefined): HTMLElement | null {
+  if (step.kind !== "artifact" || !turn) return null;
+  const kids = Array.from(turn.children) as HTMLElement[];
+  for (let i = kids.length - 1; i >= 0; i -= 1) {
+    const node = kids[i] as HTMLElement;
+    if (node.classList.contains("md")) {
+      if ((node.textContent || "").trim()) return null;
+      continue;
+    }
+    const cell = node.classList.contains("activity") && !node.classList.contains("subagent");
+    return cell && !ownChild(node, "a-saved") ? node : null;
+  }
+  return null;
+}
+
+function nestInCell(cell: HTMLElement, handle: StepHandle): void {
+  const box = el("div", "a-saved");
+  cell.insertBefore(box, ownChild(cell, "a-body") || null);
+  box.appendChild(handle.card);
+  // Its file list is part of the cell's opened body, painted now.
+  handle.card.classList.add("open");
+  if (handle.bodyStale) paintStepBody(handle);
+  paintCellArtifacts(handle);
+}
+
+/** "· 2 artifacts" on the head of the cell card a Saving step is merged into. */
+function paintCellArtifacts(handle: StepHandle): void {
+  const box = handle.card.parentElement;
+  if (!box || !box.classList.contains("a-saved")) return;
+  const head = ownChild(box.parentElement as HTMLElement, "a-head");
+  if (!head) return;
+  // The words the step's own row said ("2 artifacts", 2 个产物), in the UI language.
+  const words = handle.step.status === "done" ? stepSummaryWords(handle.step) : "";
+  let badge = ownChild(head, "a-artifacts");
+  if (!words) {
+    badge?.remove();
+    return;
+  }
+  if (!badge) {
+    badge = el("span", "a-artifacts");
+    const meta = ownChild(head, "meta");
+    head.insertBefore(badge, (meta && (meta.nextSibling as HTMLElement | null)) || null);
+  }
+  badge.textContent = words;
+}
+
 function ownChild(node: HTMLElement, cls: string): HTMLElement | undefined {
   return (Array.from(node.children) as HTMLElement[]).find((kid) => kid.classList.contains(cls));
 }
@@ -1168,7 +1287,9 @@ function paintChildCount(card: HTMLElement): void {
 }
 
 function isNested(card: HTMLElement): boolean {
-  // Directly in a card's `.s-children`, or in a sub-agent's sub-card there.
+  // Directly in a card's `.s-children`, or in a sub-agent's sub-card there;
+  // or merged into its Cell's card (H-25).
+  if (card.parentElement?.classList.contains("a-saved")) return true;
   for (let up = card.parentElement, hops = 0; up && hops < 3; up = up.parentElement, hops++) {
     if (up.classList.contains("s-children")) return true;
   }
@@ -1251,11 +1372,14 @@ export function addLiveStep(m: Record<string, unknown>): void {
   // Read before this step is registered: "the step just before" is not itself.
   const delegation = delegationParent(step);
   const download = delegation ? null : downloadThatSaved(step);
+  // H-25: words streamed since the cell, not painted yet, count as written.
+  const cell = delegation || download || st.text.trim() ? null : cellThatSaved(step, st.wrap);
   const handle = buildStepCard(step, LAZY_BODY);
   if (m.step_id) stepRegistry()[String(m.step_id)] = handle;
-  if (delegation || download) {
+  if (delegation || download || cell) {
     if (delegation) nestUnderDelegation(delegation, handle.card, step);
     else if (download) nestInStep(download, handle.card);
+    else if (cell) nestInCell(cell, handle);
     liveStream.value = st;
     down();
     return;
@@ -1310,6 +1434,9 @@ export function renderStoredStep(s: Step, target?: ParentNode | null): HTMLEleme
   if (merged) return merged.card;
   const delegation = delegationParent(s);
   const download = delegation ? null : downloadThatSaved(s);
+  // H-25: as the stream merged it into its Cell's card.
+  const sink = target as { turn?: Element | null; proseAfter?: boolean } | null | undefined;
+  const cell = delegation || download || sink?.proseAfter ? null : cellThatSaved(s, sink?.turn);
   const handle = buildStepCard(s, LAZY_BODY);
   if (s.step_id) stepRegistry()[String(s.step_id)] = handle;
   handle.card.dataset.ts = String(s.created_at || 0);
@@ -1323,6 +1450,10 @@ export function renderStoredStep(s: Step, target?: ParentNode | null): HTMLEleme
   }
   if (download) {
     nestInStep(download, handle.card);
+    return handle.card;
+  }
+  if (cell) {
+    nestInCell(cell, handle);
     return handle.card;
   }
   (target || (typeof document !== "undefined" ? document.getElementById("messages") : null))?.appendChild(

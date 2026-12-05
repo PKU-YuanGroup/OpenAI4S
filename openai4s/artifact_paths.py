@@ -22,6 +22,11 @@ _PROCESS_DIRS = ("project-inputs/", "inputs/", "__pycache__/", ".openai4s")
 #: made -- a fetched paper's XML, a helper CSV -- not a result. Only `temp`
 #: itself: `temp_curves/` is as likely to mean temperature.
 _SCRATCH_TOP_DIR = re.compile(r"(?:(?:scratch|tmp)(?:[_-][^/]*)?|temp)/")
+#: H-24: the top-level folder the after-Cell capture saves figures a Cell left
+#: open and unsaved into (`server/artifacts.py`, `_capture_snippet`). They are
+#: intermediate drawings, not deliverables: the files the Cell wrote itself
+#: are. An answer that cites one makes it a deliverable again.
+AUTO_FIGURE_DIR = "auto_figures"
 
 
 _ROLES = frozenset({"internal", "process", "deliverable"})
@@ -52,7 +57,8 @@ def artifact_role(filename: str | None, marked: str | None = None) -> str:
         return "process"
     if lower.startswith(_PROCESS_DIRS) or any(f"/{d}" in lower for d in _PROCESS_DIRS):
         return "process"
-    if _SCRATCH_TOP_DIR.match(lower[2:] if lower.startswith("./") else lower):
+    top = lower[2:] if lower.startswith("./") else lower
+    if _SCRATCH_TOP_DIR.match(top) or top.startswith(AUTO_FIGURE_DIR + "/"):
         return "process"
     return "deliverable"
 

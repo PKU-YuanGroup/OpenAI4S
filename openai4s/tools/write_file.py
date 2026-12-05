@@ -67,7 +67,9 @@ class WriteFileTool(Tool):
             "The file is written; nothing has run it. Analysis code belongs "
             f"directly in a cell: to run it now, reply with one fenced ```{fence} "
             f"cell and no tool calls that contains the code itself, not {loader} "
-            "of this file. The Notebook records only the code a cell contains."
+            "of this file. The Notebook records only the code a cell contains. "
+            "Only the one standalone pipeline script that wraps up a finished "
+            "analysis is run as a whole file, once, to check it."
         )
 
     def execute(self, workspace: WorkspaceToolContext, arguments: dict) -> dict:

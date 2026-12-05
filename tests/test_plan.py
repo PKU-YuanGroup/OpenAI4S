@@ -329,8 +329,11 @@ def test_a_workbench_plan_prompt_does_not_title_the_session(monkeypatch, tmp_pat
         runner.run_message(fid, "default", request, plan=True)
 
         summary = store.get_frame(fid)["task_summary"]
-        assert summary == task, summary
-        assert titled == [(task, task)]
+        # H-34: the instant title is the rule-made one, from the task alone.
+        from openai4s.server.titles import heuristic_title
+
+        assert summary == heuristic_title(task), summary
+        assert titled == [(task, heuristic_title(task))]
         # Model input and the durable row are exactly what they were.
         agent = _agent_calls(calls)
         assert agent and _last_user_content(agent[0]).startswith(request)

@@ -28,14 +28,64 @@ import time
 import uuid
 from typing import Any, Callable
 
-from openai4s.storage.permissions import installs_packages
+from openai4s.storage.permissions import (
+    RuleChangeRefused,
+    installs_packages,
+    network_rule_text,
+)
+
+#: The unattended policy's refusal (no UI attached, nothing decides for the user).
+_UNATTENDED_REFUSAL = "approval required but no interactive channel is attached"
+#: R1-NET-9: tools whose unattended refusal is remembered per (session, target):
+#: a network ask names only a host, so a Cell looping over URLs on one host
+#: asked once per call and left one durable row each.
+_COALESCED_UNATTENDED = frozenset({"request_network_access"})
+#: Unattended refusals remembered at once; the oldest is forgotten past this.
+_MAX_UNATTENDED_REFUSALS = 4096
 
 _SCOPES = ("once", "conversation", "project", "global")
 _TRUE = frozenset({"1", "true", "yes", "on"})
+#: H-62: why a request ended when its caller's ``abandon`` event was set.
+ABANDONED_MESSAGE = "the request that asked stopped waiting"
 
 
 def _scope(value: str | None) -> str:
     return value if value in _SCOPES else "once"
+
+
+def _remember_rule(
+    store, *, scope: str, scope_id: str, tool: str, pattern: str, decision: str
+) -> None:
+    """Store the answer of a card that is to be remembered, as a rule.
+
+    R9-LOOK-3: the Store is handed the text on the card as Settings hands
+    it a rule whose decision is changed, and it refuses a change that
+    would take another rule's text or would not come back (R9-LOOK-2). An
+    answer on a card changes no rule the user is looking at, and there is
+    nowhere to show them the refusal: it is stored as a rule typed anew
+    is, under the text that decision stores. The live path dropped the
+    refusal with every other error, so the card said the answer was
+    remembered and no rule was; after a restart the decision was recorded
+    and answered "unknown or expired decision".
+    """
+
+    try:
+        store.set_permission_rule(
+            scope=scope,
+            scope_id=scope_id,
+            tool=tool,
+            pattern=pattern,
+            decision=decision,
+        )
+    except RuleChangeRefused:
+        # Only the change of a network rule is refused.
+        store.set_permission_rule(
+            scope=scope,
+            scope_id=scope_id,
+            tool=tool,
+            pattern=network_rule_text(pattern, decision),
+            decision=decision,
+        )
 
 
 def _daemon_config():
@@ -597,6 +647,9 @@ class PermissionBroker:
         self._channels: dict[str, dict] = {}  # root_frame_id -> {emit, cancel}
         self._pending: dict[str, _Pending] = {}  # decision_id -> _Pending
         self._by_root: dict[str, set[str]] = {}  # root_frame_id -> {decision_id}
+        #: R1-NET-9: (session, tool, target, reason) -> (decision_id, message)
+        #: of an unattended refusal of a coalesced tool, oldest first.
+        self._unattended_refusals: dict[tuple[str, str, str, str], tuple[str, str]] = {}
 
     # --- UI channel registration (called by the web gateway) --------------
     def register_channel(
@@ -984,6 +1037,74 @@ class PermissionBroker:
         }
 
     # --- the gate (called by HostDispatcher, on the turn thread) ----------
+    def _unattended_key(
+        self,
+        root: str | None,
+        method: str,
+        target: str,
+        file_policy_reason: str | None,
+        guardian_requested: bool,
+    ) -> tuple[str, str, str, str] | None:
+        """R1-NET-9: the memory key when this ask would be refused unattended."""
+
+        if method not in _COALESCED_UNATTENDED or not root:
+            return None
+        if file_policy_reason is not None or guardian_requested:
+            return None
+        unattended = os.environ.get("OPENAI4S_UNATTENDED_APPROVAL", "deny")
+        if unattended.strip().lower() == "allow":
+            return None
+        with self._lock:
+            if self._channels.get(root) is not None:
+                return None
+        return (str(root), method, str(target), _UNATTENDED_REFUSAL)
+
+    def _known_unattended_refusal(
+        self,
+        store: Any,
+        root: str | None,
+        method: str,
+        target: str,
+        file_policy_reason: str | None,
+        guardian_requested: bool,
+    ) -> tuple[str, str] | None:
+        key = self._unattended_key(
+            root, method, target, file_policy_reason, guardian_requested
+        )
+        if key is None:
+            return None
+        with self._lock:
+            known = self._unattended_refusals.get(key)
+        if known is None:
+            return None
+        # Only while that refusal is still this Store's record: a deleted
+        # session, or another Store, asks afresh.
+        try:
+            row = store.get_permission_request(known[0]) or {}
+        except Exception:  # noqa: BLE001 - an unreadable record is no answer
+            row = {}
+        if (
+            row.get("state") != "denied"
+            or row.get("resolution_context") != "unattended"
+            or str(row.get("root_frame_id") or "") != key[0]
+        ):
+            with self._lock:
+                self._unattended_refusals.pop(key, None)
+            return None
+        return known
+
+    def _remember_unattended_refusal(
+        self, root: str | None, method: str, target: str, did: str, message: str
+    ) -> None:
+        key = self._unattended_key(root, method, target, None, False)
+        if key is None:
+            return
+        with self._lock:
+            self._unattended_refusals.pop(key, None)
+            self._unattended_refusals[key] = (did, message)
+            while len(self._unattended_refusals) > _MAX_UNATTENDED_REFUSALS:
+                self._unattended_refusals.pop(next(iter(self._unattended_refusals)))
+
     def gate(
         self,
         *,
@@ -1006,7 +1127,15 @@ class PermissionBroker:
         approvals_reviewer: str | None = None,
         timeout: float | None = None,
         choices: list[dict] | None = None,
+        abandon: threading.Event | None = None,
+        also_asked: tuple[str, ...] = (),
     ) -> dict:
+        # ``also_asked`` (R9-RULE-3): other texts a deny or an ask for this
+        # call is asked about (``webtools.also_asked``); the card, and a rule
+        # remembered from it, are for ``target``.
+        # ``abandon`` (H-62): set by a caller whose request stopped waiting --
+        # the kernel egress proxy, when the last connection that asked is
+        # gone. The card is withdrawn as ``cancelled``; it never allows.
         # ``choices`` turns the card into "allow, using which one": each entry
         # is {"id", "label"}, the person picks one, and the chosen id is both
         # the returned ``choice`` and the pattern of any remembered rule.
@@ -1019,6 +1148,7 @@ class PermissionBroker:
                 project_id=proj or "default",
                 tool=method,
                 pattern_input=target,
+                also_asked=also_asked,
             )
         except Exception:  # noqa: BLE001
             decision = "ask"
@@ -1089,6 +1219,19 @@ class PermissionBroker:
             return {
                 "allow": True,
                 "continuation_decision_id": restart_once_grant.get("decision_id"),
+            }
+        # R1-NET-9: no one is attending and nothing decides for the user, so
+        # this ask would be refused by the unattended policy again; a
+        # network ask already refused that way for this session and host
+        # answers with that decision rather than a new durable row per call.
+        known_refusal = self._known_unattended_refusal(
+            store, root, method, target, file_policy_reason, guardian_requested
+        )
+        if known_refusal is not None:
+            return {
+                "allow": False,
+                "decision_id": known_refusal[0],
+                "message": known_refusal[1],
             }
 
         # decision == "ask": allocate the durable identity before deciding how
@@ -1338,7 +1481,7 @@ class PermissionBroker:
                 message = (
                     "allowed by explicit unattended approval policy"
                     if allowed
-                    else "approval required but no interactive channel is attached"
+                    else _UNATTENDED_REFUSAL
                 )
             state = "allowed" if allowed else "denied"
             try:
@@ -1358,6 +1501,8 @@ class PermissionBroker:
             except Exception:  # noqa: BLE001
                 allowed = False
                 message = "approval persistence failed closed"
+            if not allowed and message == _UNATTENDED_REFUSAL:
+                self._remember_unattended_refusal(root, method, target, did, message)
             return {
                 "allow": allowed,
                 "decision_id": did,
@@ -1365,18 +1510,25 @@ class PermissionBroker:
             }
 
         cancel_ev = chan.get("cancel")
-        if cancel_ev is not None and cancel_ev.is_set():
+        early_cancel = (
+            "turn cancelled"
+            if cancel_ev is not None and cancel_ev.is_set()
+            else (
+                ABANDONED_MESSAGE if abandon is not None and abandon.is_set() else None
+            )
+        )
+        if early_cancel is not None:
             try:
                 store.resolve_permission_request(
                     did,
                     state="cancelled",
                     scope="once",
-                    message="turn cancelled",
+                    message=early_cancel,
                     resolution_context="live_thread",
                 )
             except Exception:  # noqa: BLE001
                 pass
-            return {"allow": False, "message": "turn cancelled"}
+            return {"allow": False, "message": early_cancel}
 
         pend = _Pending(
             payload,
@@ -1415,6 +1567,9 @@ class PermissionBroker:
                 if cancel_ev is not None and cancel_ev.is_set():
                     pend.allow, pend.message = False, "turn cancelled"
                     break
+                if abandon is not None and abandon.is_set():
+                    pend.allow, pend.message = False, ABANDONED_MESSAGE
+                    break
                 if time.time() >= deadline:
                     pend.allow, pend.message = False, "approval timed out"
                     break
@@ -1434,7 +1589,7 @@ class PermissionBroker:
                 if requested_allow
                 else (
                     "cancelled"
-                    if pend.message == "turn cancelled"
+                    if pend.message in ("turn cancelled", ABANDONED_MESSAGE)
                     else (
                         "timed_out"
                         if pend.message == "approval timed out"
@@ -1479,7 +1634,8 @@ class PermissionBroker:
                     "global": "",
                 }.get(pend.scope, "")
                 try:
-                    store.set_permission_rule(
+                    _remember_rule(
+                        store,
                         scope=pend.scope,
                         scope_id=scope_id,
                         tool=method,
@@ -1827,7 +1983,8 @@ class PermissionBroker:
                         "project": request.get("project_id") or "default",
                         "global": "",
                     }[normalized_scope]
-                    durable_store.set_permission_rule(
+                    _remember_rule(
+                        durable_store,
                         scope=normalized_scope,
                         scope_id=scope_id,
                         tool=str(request.get("tool") or ""),

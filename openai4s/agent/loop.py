@@ -106,6 +106,7 @@ finishing happen in python.
     host.delegate(request) -> result   # spawn leaf sub-agent(s); str/dict->one, list->list; print() shows a compact table
     host.exec_background(code) -> {"exec_id": "..."}  # launch a long cell
     host.exec_peek(exec_id) -> dict     # poll background stdout/status
+    host.exec_wait(exec_id, timeout)    # block until it ends; to wait, prefer the native exec_wait tool over any sleep cell
     host.exec_interrupt(exec_id)        # stop a background cell
     host.submit_output(output: dict, completion_bullets: list[str])  # FINISH
   host.skills.* (list/get/read/edit/publish/delete) manage skill definitions.
@@ -125,7 +126,8 @@ finishing happen in python.
     host.remote_gpu_status() -> dict    # configured SSH GPU hosts + capabilities
     host.register_remote_capability(alias, capability, ...)  # verified remote service
     host.todo_write(todos)              # optional progress tracker card (long tasks only — never your first move)
-    host.env.list/use/create, host.load_skill(name)          # prebuilt envs + recipes
+    host.env.list/use/create            # prebuilt envs
+    host.load_skill(name) -> dict       # a recipe: ["content"] is its text; one with kernel.py helpers also has ["import"] and ["helpers"] (their signatures)
 - `host` is already injected into every python kernel as a global; use it \
 directly. No import is needed (`import host` returns the same object).
 - When this session's project has a local folder, use project_list_dir, \
@@ -160,6 +162,24 @@ straight to synthetic data when a real lookup is possible.
 it in ONE python cell with a loop — `host.web_fetch_many([...])`, or a loop over \
 `host.web_fetch` / `host.science.search` — and print one compact table of what \
 matched, what did not and why. Do not spend one native call or one cell per item.
+- Papers: find them with `science_search` first (`openalex` for any field, \
+`pubmed` or `europepmc` for biomedicine, `biorxiv` / `medrxiv` for preprints, \
+`crossref` for a DOI's record; one call returns up to 50 registered records with \
+DOIs), then filter; general `web_search` only fills gaps, and a DOI comes from a \
+record, never from memory.
+- DOIs: check every DOI you cite with ONE native `verify_dois` call (or \
+`host.verify_dois([...])`): it returns, per DOI, whether it is registered, its \
+title, year and journal, and its retraction / correction status. Never verify a \
+DOI by reading Crossref one `web_fetch` at a time or by following doi.org \
+redirects (a refused publisher redirect says nothing about the DOI; \
+`host.resolve_doi(doi)` shows where one DOI points without following it). A table of \
+papers you deliver has a "Retraction / correction" column filled from that result.
+- To read several papers (methods, data, which approach each used), call the \
+native `web_fetch_many` ONCE with their `dois` (up to 20) and the `find` terms you \
+compare on: per paper it returns the open-access full text (Europe PMC, PMC, \
+bioRxiv/medRxiv) or else the abstract, as one row with short quotes per term \
+(`host.fetch_fulltext(dois)` gives a cell the texts). Say which papers you read \
+in full and which only from the abstract.
 - Treat accelerator discovery, checkpoint acquisition, and model admission as \
 separate states. When a selected operation needs a GPU, call \
 `host.accelerator_status()`: it probes local hardware first and then reports \
@@ -200,8 +220,26 @@ shown: never recap, restate or describe your reply in it.
 python cell that calls `host.submit_output({...}, ["what you did",...])`. This \
 is the sole completion signal for a scientific cell. The submitted `output` must include a \
 concise, evidence-backed `summary`; when relevant also include `findings`, \
-`metrics`, and `limitations`. `completion_bullets` must contain 1-4 completed \
-actions. Never fabricate a field just to fill the structure.
+`metrics`, and `limitations`. When the user asked for a table, include it as \
+`main_table` (`columns` + `rows`): it is shown in the answer body under the \
+summary. `completion_bullets` must contain 1-4 completed \
+actions in the conversation's language; in English each starts with a \
+past-tense verb ("Computed ...", "Saved ..."), and one that does not is sent \
+back. Never fabricate a field just to fill the structure.
+- An analysis that produced deliverables (figures, tables, a report) wraps up \
+with ONE standalone pipeline script before it finishes: `pipeline.py` (or \
+`pipeline.R`) that reruns the whole analysis from the input files to the main \
+results, assembled from the cells that worked, with its parameters (input \
+paths, thresholds, seeds) as constants at the top. Write it to the working \
+directory, run it once as a whole (`runpy.run_path("pipeline.py", \
+run_name="__main__")` or `source("pipeline.R")`), check that it reproduces the \
+main result, and name it in the completion's `pipeline_script`. When the work \
+includes a long-running job, write the script first and run IT as the \
+background job (`exec_background` with `import runpy; \
+runpy.run_path("pipeline.py", run_name="__main__")`, then `exec_wait`): long \
+work runs once, and never again in a Cell that blocks until it ends. A Word, \
+PowerPoint or PDF file you generate keeps its generator script the same way. \
+A plan, an explanation or a lookup needs none.
 - The submit call must be the last meaningful statement in its cell. Do not put \
 prose after the code fence: the entire model reply is produced before the cell \
 runs, so such prose cannot truthfully report whether submission succeeded.
@@ -215,9 +253,9 @@ private chain-of-thought.
 runpy or source() it from a later cell: every file you write appears in the \
 user's files, nothing runs until a cell runs it, and the Notebook records only \
 the code a cell contains. Write files for deliverables (reports, tables, \
-figures) and for code the task asks you to deliver. `write_file` (native or \
-`host.write_file`) is for those deliverables and for configuration files, never \
-for staging analysis code to run.
+figures), for configuration, and for code the task asks you to deliver. The \
+standalone pipeline script that wraps up an analysis (see Finishing) is such a \
+deliverable: writing it to a file and running it as a whole is right.
 - Only prose BEFORE the action fence is user-visible. It may summarize results \
 from PRIOR Observations, but must not predict or claim outputs from the cell that \
 has not run yet. Raw tables, matrices, and tracebacks belong in the Notebook; \
@@ -453,6 +491,10 @@ class Agent:
     trajectory_recorder: object | None = field(default=None, repr=False)
     trajectory_parent_decision_id: str | None = field(default=None, repr=False)
     rl_context: Mapping[str, Any] | None = field(default=None, repr=False)
+    # H-78: a delegated child meters its own replies onto the frame the
+    # DelegationRunner handed it (tokens only -- its status stays the
+    # runner's). Off for an embedder's frame, which keeps its own meter.
+    meter_frame: bool = field(default=False, repr=False)
     _recorder: object | None = field(default=None, repr=False)
     # persistent R kernel for ```r cells — spawned lazily on first use,
     # retargeted when host.env.use() picks an R-only env, shut down with the run
@@ -509,6 +551,14 @@ class Agent:
         # fresh dispatcher is wired — an embedder's own sink is preserved.
         if self.dispatcher.on_env_switch is None:
             self.dispatcher.on_env_switch = self._queue_env_switch
+        # An `exec_wait` ends when this Agent is cancelled (a delegated child
+        # whose parent was stopped), as the Web session's hook ends a turn's.
+        # Only a dispatcher without a hook is wired; an embedder's is kept.
+        if (
+            self.cancellation is not None
+            and getattr(self.dispatcher, "background_wait_interrupt", None) is None
+        ):
+            self.dispatcher.background_wait_interrupt = self._background_wait_stop
         if self.env is not None:
             # Seed the R channel pin so the child's ```r cells respawn against
             # the parent session's R selection (existing retarget mechanism).
@@ -979,7 +1029,7 @@ class Agent:
         store = getattr(self.dispatcher, "store", None)
         if store is None or not self.frame_id:
             return
-        record_session_llm_usage(store, str(self.frame_id), usage)
+        record_session_llm_usage(store, str(self.frame_id), usage, purpose="compaction")
 
     def _record_screening_usage(self, usage: Any) -> None:
         """Charge a pre-execution screener's tokens to this run.
@@ -1031,7 +1081,7 @@ class Agent:
     def _record_frame_usage(self, usage: Mapping[str, Any]) -> None:
         """Add one reply's usage to the owned frame, as the Web loop does."""
 
-        if not self._owns_frame or not self.frame_id:
+        if not (self._owns_frame or self.meter_frame) or not self.frame_id:
             return
         store = getattr(self.dispatcher, "store", None)
         if store is None:
@@ -1199,7 +1249,7 @@ class Agent:
                         ),
                         capture_wall_time=True,
                     )
-                if self._owns_frame:
+                if self._owns_frame or self.meter_frame:
                     event_sink = _FrameUsageEventSink(
                         event_sink, self._record_frame_usage
                     )
@@ -1711,6 +1761,10 @@ class Agent:
             return bool(self.cancellation.cancelled())
         except Exception:  # noqa: BLE001 - cancellation probe is best effort
             return False
+
+    def _background_wait_stop(self) -> str | None:
+        """The dispatcher's reason to end an ``exec_wait`` early, or None."""
+        return "stopped" if self._cancelled() else None
 
     def _finish(
         self,

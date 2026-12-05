@@ -37,6 +37,19 @@ from openai4s.agent.child_model import (
     CredentialResolver,
     child_llm_config,
 )
+from openai4s.agent.delegation_files import (
+    ChildWriteCollector,
+    ChildWriteRegistry,
+    files_written_field,
+)
+from openai4s.agent.delegation_inputs import (
+    InputError,
+    check_inputs,
+    compare_inputs,
+    declared_deviations,
+    inputs_brief,
+    resolve_inputs,
+)
 from openai4s.agent.delegation_workspace import (
     materialize_outputs_into_parent,
     prepare_child_scratch,
@@ -1002,6 +1015,9 @@ class _DelegationTree:
         # Read at each delegation, so a change applies to the next child.
         self.default_model = default_model
         self.clock = clock
+        # H-76: which child frame wrote each workspace file, for the parent's
+        # Artifact sweep (see `openai4s.agent.delegation_files`).
+        self.written_files = ChildWriteRegistry()
 
     def allocate(
         self, *, parent_child_id: str | None, depth: int, count: int
@@ -1682,6 +1698,8 @@ class DelegationRunner:
         token = _ACTIVE_DELEGATION.set((self._tree, child.child_id))
         agent: Any | None = None
         step_forwarder: _ChildStepForwarder | None = None
+        # R1-RUN-9: the background jobs the child left running, stopped at its end.
+        background_stopped: list[str] = []
         scratch = None
         child_workspace = self.workspace
         if self.private_scratch and self.workspace:
@@ -1692,6 +1710,14 @@ class DelegationRunner:
                 parent_workspace=self.workspace,
             )
             child_workspace = str(scratch.directory)
+        # H-76: the files this child's own kernel opened for writing.
+        write_collector = (
+            ChildWriteCollector(
+                self._tree.written_files, child_frame_id, child_workspace
+            )
+            if child_frame_id
+            else None
+        )
         try:
             from openai4s.agent.loop import Agent
 
@@ -1719,7 +1745,9 @@ class DelegationRunner:
                 context_policy=_SteeringContextPolicy(child_cfg, child, self._tree),
                 workspace=child_workspace,
                 read_isolation=self.read_isolation,
-                cell_execution_hooks=compose_cell_hooks(recorder, capture_hooks),
+                cell_execution_hooks=compose_cell_hooks(
+                    recorder, write_collector, capture_hooks
+                ),
                 delegated_cell_hooks_factory=self.cell_hooks_factory,
                 env=self.env,
                 # Child kernel lifetimes become durable generation rows under
@@ -1729,6 +1757,8 @@ class DelegationRunner:
                 # G-70: the first turn says what is already in the working
                 # directory, so the child does not probe for it.
                 first_turn_note=workspace_manifest(child_workspace).strip(),
+                # H-78: the child's replies are charged to its own frame row.
+                meter_frame=child_frame_id is not None,
             )
             if trajectory_recorder is not None:
                 agent_kwargs.update(
@@ -1767,6 +1797,7 @@ class DelegationRunner:
                 return child.stopped_result()
             result = agent.run(_spec_to_task(spec))
         except BaseException as error:  # noqa: BLE001 - child failure is a result
+            background_stopped = _stop_child_background(agent)
             if trajectory_recorder is not None:
                 try:
                     if child.stop_event.is_set():
@@ -1797,6 +1828,10 @@ class DelegationRunner:
                 "limitations": [],
                 "artifacts": self._child_artifacts(child_frame_id),
                 "artifact_refs": self._publish_scratch(child, scratch, child_frame_id),
+                **self._child_usage(child, child_frame_id),
+                **_input_report(spec, child_workspace, None),
+                **files_written_field(write_collector),
+                **_background_stopped_field(background_stopped),
             }
             self._attach_artifact_evidence(failed, child_frame_id)
             child.finish_failed(detail, failed)
@@ -1805,6 +1840,7 @@ class DelegationRunner:
             return failed
         finally:
             if agent is not None:
+                background_stopped += _stop_child_background(agent)
                 child.detach_agent(agent)
             if step_forwarder is not None:
                 step_forwarder.flush()
@@ -1848,6 +1884,10 @@ class DelegationRunner:
             "artifact_refs": artifact_refs,
             "request_id": child.request_id,
             "attempt_id": child.attempt_id,
+            **self._child_usage(child, child_frame_id),
+            **_input_report(spec, child_workspace, submitted.get("output")),
+            **files_written_field(write_collector),
+            **_background_stopped_field(background_stopped),
         }
         self._attach_artifact_evidence(out, child_frame_id)
         schema = spec.get("output_schema")
@@ -1937,6 +1977,29 @@ class DelegationRunner:
                 if environment.get("environment_root") is not None:
                     info["env_root"] = environment["environment_root"]
         return info
+
+    def _child_usage(self, child: _Child, child_frame_id: str | None) -> dict[str, Any]:
+        """H-78: how long the child ran and the tokens its own frame recorded.
+
+        ``usage`` is read back from the child's ``frames`` row -- the row the
+        child page's header reads -- so the card and that header cannot
+        disagree. No store or frame omits it rather than reporting zero.
+        """
+        extra: dict[str, Any] = {}
+        if child.started_at is not None:
+            elapsed = self._tree.clock() - child.started_at
+            extra["duration_s"] = round(max(0.0, elapsed), 1)
+        if self.store is None or not child_frame_id:
+            return extra
+        try:
+            frame = self.store.get_frame(child_frame_id) or {}
+        except Exception:  # noqa: BLE001 - a usage read must not fail the child
+            return extra
+        extra["usage"] = {
+            "input_tokens": int(frame.get("input_tokens") or 0),
+            "output_tokens": int(frame.get("output_tokens") or 0),
+        }
+        return extra
 
     def _child_artifacts(self, child_frame_id: str | None) -> list[str]:
         """Artifact names the store attributes to the child frame — never
@@ -2178,6 +2241,9 @@ class DelegationRunner:
                     "retries requires wait: true — collect an asynchronous "
                     "child and re-delegate explicitly instead"
                 )
+        # H-77: hash every attached file once, before budget or rows; a file
+        # that cannot be named by its bytes refuses the call.
+        self._resolve_attached_inputs(child_specs)
         identity = delegation_identity(spec)
         if identity is not None and len(child_specs) == 1:
             with self._tree.lock:
@@ -2257,7 +2323,29 @@ class DelegationRunner:
             for child, future in zip(children, futures):
                 child.set_future(future)
             results = [future.result() for future in futures]
+        results = _with_inputs_check(results)
         return results if is_list else results[0]
+
+    def _resolve_attached_inputs(self, child_specs: list[dict[str, Any]]) -> None:
+        """H-77: record each attached file's hash on the child specs.
+
+        One call's children that name the same inputs share one resolution,
+        so a fan-out compares every child against the same recorded bytes.
+        """
+        resolved: dict[str, list[dict]] = {}
+        for child_spec in child_specs:
+            # Runner-owned: a caller-supplied `_inputs` would be a forged hash.
+            child_spec.pop("_inputs", None)
+            raw = child_spec.get("inputs")
+            if raw is None:
+                continue
+            key = repr(raw)
+            if key not in resolved:
+                try:
+                    resolved[key] = resolve_inputs(raw, self.workspace)
+                except InputError as error:
+                    raise DelegationError(f"delegate inputs: {error}") from error
+            child_spec["_inputs"] = resolved[key]
 
     def children(self) -> list[dict[str, Any]]:
         with self._tree.lock:
@@ -2287,6 +2375,11 @@ class DelegationRunner:
         """Update the shared tree's atomic capture lifetime."""
 
         self._tree.trusted_capture_lease = lease
+
+    def producer_for(self, path: str | os.PathLike[str]) -> str | None:
+        """H-76: the child frame whose kernel wrote ``path``, if unchanged since."""
+
+        return self._tree.written_files.producer_for(path)
 
     def collect(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         """Wait within one call-wide budget, then snapshot every target."""
@@ -2905,6 +2998,8 @@ def _normalize_item(item: Any, parent_spec: dict[str, Any]) -> dict[str, Any]:
             "unrestricted",
             "require_artifacts",
             "retries",
+            # H-77: a fan-out's attached files are every child's inputs.
+            "inputs",
             "_rl_parent_context",
             # SCI-21: each item carries the same specialist persona prefix.
             "_persona_chars",
@@ -3117,7 +3212,93 @@ def workspace_manifest(directory: str | os.PathLike[str] | None) -> str:
     )
 
 
+def _input_report(
+    spec: Mapping[str, Any], workspace: str | Path | None, output: Any
+) -> dict[str, Any]:
+    """H-77: the attached files re-hashed where the child ran, and what it
+    declared. Empty for a child given no inputs, so its envelope is as before."""
+    attached = spec.get("_inputs")
+    if not isinstance(attached, list) or not attached:
+        return {}
+    return {
+        "inputs": check_inputs(attached, workspace),
+        "deviations": declared_deviations(output),
+    }
+
+
+def _with_inputs_check(results: list[Any]) -> list[Any]:
+    """H-77: stamp the call's cross-child input comparison on each envelope
+    that carries an input check, so the parent reads the verdict directly."""
+    check = compare_inputs(results)
+    if check is None:
+        return results
+    return [
+        (
+            {**result, "inputs_check": check}
+            if isinstance(result, dict) and result.get("inputs")
+            else result
+        )
+        for result in results
+    ]
+
+
+#: R1-RUN-9: how long a sub-agent's end waits for each background job it
+#: stops: the Stop's SIGINT, then its exact kill at 5 s, plus a margin.
+_CHILD_BACKGROUND_STOP_WAIT_S = 7.0
+
+
+def _stop_child_background(agent: Any) -> list[str]:
+    """R1-RUN-9: stop the background jobs a sub-agent leaves running; their ids.
+
+    The child's dispatcher holds them, and it ends with the child: nothing
+    could wait for, read or stop them afterwards, and they ran on to their
+    end. Each gets the Stop a person's Stop gives (``stop_requested``,
+    SIGINT, then the exact kill), and the child's end waits for them,
+    bounded, so its result is not published while they still run. Only this
+    child's own executor is touched; the parent's jobs are in another.
+    """
+    dispatcher = getattr(agent, "dispatcher", None)
+    executor = getattr(dispatcher, "_bg_executor", None)
+    if executor is None:
+        return []
+    try:
+        running = [
+            str(job["exec_id"])
+            for job in executor.list_jobs()
+            if job.get("status") == "running"
+        ]
+    except Exception:  # noqa: BLE001 - the child's result still stands
+        return []
+    stopped: list[str] = []
+    for exec_id in running:
+        try:
+            if executor.stop(exec_id).get("ok"):
+                stopped.append(exec_id)
+        except Exception:  # noqa: BLE001 - one job never blocks the others
+            pass
+    for exec_id in stopped:
+        try:
+            executor.wait(exec_id, _CHILD_BACKGROUND_STOP_WAIT_S)
+        except Exception:  # noqa: BLE001 - the stop is already under way
+            pass
+    return stopped
+
+
+def _background_stopped_field(stopped: list[str]) -> dict[str, Any]:
+    """The child result's ``background_stopped`` -- the cancel route's word."""
+    return {"background_stopped": list(stopped)} if stopped else {}
+
+
 def _spec_to_task(spec: dict[str, Any]) -> str:
+    task = _spec_to_task_text(spec)
+    attached = spec.get("_inputs")
+    if isinstance(attached, list) and attached:
+        # H-77: the attached files, by hash, and the rule for using them.
+        task = task + "\n\n" + inputs_brief(attached)
+    return task
+
+
+def _spec_to_task_text(spec: dict[str, Any]) -> str:
     structured = _structured_brief(spec)
     if structured is not None:
         return structured

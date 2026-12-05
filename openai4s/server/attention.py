@@ -36,6 +36,7 @@ from typing import Any
 
 from openai4s.server import compute_tasks
 from openai4s.server.errors import GatewayError
+from openai4s.server.session_recovery import interruption_reason
 
 #: How many visible root sessions one GET may inspect. Past this the
 #: remainder wait for a later request rather than an unbounded N+1.
@@ -45,10 +46,25 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
 
 SOURCE_KINDS = frozenset(
-    {"running", "queued", "approval", "recovery", "blocked", "compute"}
+    {
+        "running",
+        "queued",
+        "approval",
+        "question",
+        "recovery",
+        "blocked",
+        "compute",
+        # H-88: a turn that failed, was stopped or was blocked, and the
+        # session has not been opened since.
+        "failed",
+        # H-89: a turn that finished, and the session has not been opened
+        # since.
+        "finished",
+    }
 )
 SURFACES = frozenset({"session"})
-DOCKS = frozenset({"timeline", "recovery", "security", "compute"})
+#: `conversation` (H-88) opens the session itself and no pane.
+DOCKS = frozenset({"timeline", "recovery", "security", "compute", "conversation"})
 SEVERITIES = frozenset({"high", "medium", "low"})
 
 #: Execution-owner kinds that count as "the session is running". Recovery
@@ -61,25 +77,46 @@ _DOCK = {
     "running": "timeline",
     "queued": "timeline",
     "approval": "security",
+    # H-80: the card is in the conversation; this dock opens it there (as for
+    # an approval) rather than the timeline pane.
+    "question": "security",
     "recovery": "recovery",
     "blocked": "recovery",
     "compute": "compute",
+    "failed": "conversation",
+    "finished": "conversation",
 }
 _HINT = {
     "running": "watch",
     "queued": "watch",
     "approval": "approve",
+    "question": "answer",
     "recovery": "restore",
     "blocked": "inspect",
     "compute": "inspect",
+    "failed": "open",
+    "finished": "open",
 }
 _SEVERITY = {
     "running": "medium",
     "queued": "low",
     "approval": "high",
+    "question": "high",
     "recovery": "high",
     "blocked": "medium",
     "compute": "medium",
+    "failed": "high",
+    "finished": "low",
+}
+#: H-88/H-89: how an unseen ended session's turn ended, as its card's kind,
+#: `state` and severity. A Stop is the person's own act; a failure or a block
+#: is not. A finished turn is news, not a problem: low. (Items stay newest
+#: first for the keyset cursor; the board puts decisions above endings.)
+_ENDED = {
+    "failed": ("failed", "failed", "high"),
+    "cancelled": ("failed", "stopped", "medium"),
+    "blocked_by_guardian": ("failed", "blocked", "high"),
+    "done": ("finished", "done", "low"),
 }
 _SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
 
@@ -142,12 +179,16 @@ class AttentionService:
         limit: int = DEFAULT_LIMIT,
         cursor: str | None = None,
         visible_to_user_id: str | None = None,
+        viewer_user_id: str | None = None,
     ) -> dict[str, Any]:
+        """One page of cards. ``viewer_user_id`` is the team user asking (None
+        without team mode): whose seen marks decide the ended-session cards,
+        which in team mode cover only that user's own sessions."""
         limit = _parse_limit(limit)
         fingerprint = _scope_fingerprint(visible_to_user_id)
         cursor_key = _decode_cursor(cursor, fingerprint)
         sessions = self._visible_sessions(visible_to_user_id)
-        items = self._collect(sessions)
+        items = self._collect(sessions, viewer_user_id=viewer_user_id)
         items.sort(key=lambda item: (item["updated_at"], item["id"]), reverse=True)
         if cursor_key is not None:
             cursor_t, cursor_id = cursor_key
@@ -194,8 +235,11 @@ class AttentionService:
                 break
         return out[:MAX_SCAN_SESSIONS]
 
-    def _collect(self, sessions: list[dict]) -> list[dict[str, Any]]:
+    def _collect(
+        self, sessions: list[dict], *, viewer_user_id: str | None = None
+    ) -> list[dict[str, Any]]:
         merged: dict[tuple[str, str], dict[str, Any]] = {}
+        carded: set[str] = set()
         for frame in sessions:
             frame_id = str(frame.get("frame_id") or "")
             if not frame_id:
@@ -207,11 +251,70 @@ class AttentionService:
             if not isinstance(snapshot, Mapping):
                 snapshot = {}
             for item in self._items_for(frame, snapshot):
+                carded.add(frame_id)
                 key = (item["source_kind"], item["source_id"])
                 previous = merged.get(key)
                 if previous is None or _better(item, previous):
                     merged[key] = item
+        # One place per session: an ended session that already has a card
+        # (a recovery to restore, a held turn) is not listed twice.
+        for item in self._ended_items(
+            [f for f in sessions if str(f.get("frame_id") or "") not in carded],
+            viewer_user_id,
+        ):
+            merged[(item["source_kind"], item["source_id"])] = item
         return list(merged.values())
+
+    def _ended_items(
+        self, sessions: list[dict], viewer_user_id: str | None
+    ) -> list[dict[str, Any]]:
+        """H-88: sessions whose last turn ended and that the viewer has not
+        opened since (``store.session_seen``). One batched read for the page;
+        in team mode only the viewer's own sessions, so a colleague's ending
+        never lands on someone else's board."""
+        ended = [f for f in sessions if str(f.get("status") or "") in _ENDED]
+        if not ended:
+            return []
+        try:
+            unseen = self.store.session_seen.unseen_endings(
+                [str(f.get("frame_id") or "") for f in ended],
+                viewer_user_id or "",
+            )
+        except Exception:  # noqa: BLE001 - an unreadable mark is not a card
+            return []
+        items: list[dict[str, Any]] = []
+        for frame in ended:
+            frame_id = str(frame.get("frame_id") or "")
+            ended_at = unseen.get(frame_id)
+            if ended_at is None:
+                continue
+            if viewer_user_id is not None and not self._owned_by(
+                frame_id, viewer_user_id
+            ):
+                continue
+            kind, state, severity = _ENDED[str(frame.get("status") or "")]
+            if state == "failed" and interruption_reason(self.store, frame_id):
+                # R3-RUN-3: a turn the daemon's restart ended is `failed` too
+                # (R2-21); nothing failed in it, so it is no high failure.
+                state, severity = "interrupted", "medium"
+            items.append(
+                self._card(
+                    frame,
+                    source_kind=kind,
+                    source_id=frame_id,
+                    state=state,
+                    updated_at=_as_ms(ended_at),
+                    severity=severity,
+                )
+            )
+        return items
+
+    def _owned_by(self, frame_id: str, user_id: str) -> bool:
+        try:
+            owner = self.store.team.session_owner(frame_id)
+        except Exception:  # noqa: BLE001 - undecidable is not the viewer's
+            return False
+        return isinstance(owner, Mapping) and str(owner.get("user_id")) == user_id
 
     def _items_for(
         self, frame: Mapping[str, Any], snapshot: Mapping[str, Any]
@@ -220,6 +323,7 @@ class AttentionService:
         items: list[dict[str, Any]] = []
         items.extend(self._execution_items(frame, snapshot))
         items.extend(self._approval_items(frame))
+        items.extend(self._question_items(frame))
         items.extend(self._recovery_items(frame))
         items.extend(self._compute_items(frame))
         items.extend(self._delegation_items(frame))
@@ -312,6 +416,36 @@ class AttentionService:
                     source_id=frame_id,
                     state="pending",
                     updated_at=_as_ms(frame.get("updated_at")),
+                )
+            )
+        return items
+
+    def _question_items(self, frame: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """H-80: a question the agent is waiting on the user to answer.
+
+        Read from the in-process question broker (what the open card is
+        waiting on); one card per waiting question.
+        """
+        frame_id = str(frame.get("frame_id") or "")
+        try:
+            from openai4s.questions import question_broker
+
+            waiting = question_broker().pending_events(frame_id)
+        except Exception:  # noqa: BLE001 — an unreadable broker is not a card
+            waiting = []
+        items: list[dict[str, Any]] = []
+        for event in waiting:
+            question_id = str(event.get("question_id") or "")
+            if not question_id:
+                continue
+            items.append(
+                self._card(
+                    frame,
+                    source_kind="question",
+                    source_id=question_id,
+                    state="waiting",
+                    updated_at=_as_ms(event.get("created_at")),
+                    step=_question_step(event),
                 )
             )
         return items
@@ -599,6 +733,28 @@ def _approval_step(row: Mapping[str, Any]) -> dict[str, Any] | None:
         program = raw.split()[0].rsplit("/", 1)[-1]
         target = program if _PROGRAM_RE.fullmatch(program) else None
     return {"tool": tool, "target": target}
+
+
+def _question_step(event: Mapping[str, Any]) -> dict[str, Any]:
+    """H-87: what a waiting question asks, for the card's "stuck at" line.
+
+    The first question's short header (or, without one, its text), through
+    the same scrub as a title: no URL, path or secret, and one line.
+    R1-REV-8: ``asked_by_app`` when the app asked it (the broker's mark).
+    """
+    questions = event.get("questions")
+    first = (
+        questions[0]
+        if isinstance(questions, list)
+        and questions
+        and isinstance(questions[0], Mapping)
+        else {}
+    )
+    topic = _safe_text(first.get("header") or first.get("question"), 80)
+    step: dict[str, Any] = {"tool": "ask_user", "target": topic}
+    if event.get("asked_by_app") is True:
+        step["asked_by_app"] = True
+    return step
 
 
 def _title(frame: Mapping[str, Any]) -> str:

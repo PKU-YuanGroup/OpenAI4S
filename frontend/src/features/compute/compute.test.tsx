@@ -12,10 +12,11 @@ vi.mock("./index", async (original) => ({
   mountCompute,
 }));
 
+import { setLang } from "../../i18n/runtime";
 import { KernelCard, MonitorBody, SessionBlock } from "./ComputePanel";
 import { openKernelMonitor } from "./index";
 import { ComputeSummary, summaryText } from "./Summary";
-import { computeT } from "./copy";
+import { computeCount, computeT } from "./copy";
 import {
   formatBytes,
   groupKernels,
@@ -275,9 +276,21 @@ describe("G-72 kernel monitor panel", () => {
     const busy = parseMonitor(view([row()]))!;
     const text = textOf(MonitorBody({ view: busy, error: "" }));
     expect(text).toContain(computeT("compute.host", 18, "48.0 GB"));
-    expect(text).toContain(computeT("compute.totals", 1, "412.0 MB"));
+    expect(text).toContain(computeCount("compute.totals", 1, "412.0 MB"));
     expect(text).toContain(computeT("compute.project", "Atlas"));
     const empty = parseMonitor(view([]))!;
     expect(textOf(MonitorBody({ view: empty, error: "" }))).toContain(computeT("compute.empty"));
+  });
+
+  it("H-61: one kernel and one cell are singular, two are plural", async () => {
+    await setLang("en");
+    const one = parseMonitor(view([row({ cells_run: 1 })]))!;
+    expect(textOf(MonitorBody({ view: one, error: "" }))).toContain("1 kernel · 412.0 MB");
+    expect(textOf(MonitorBody({ view: one, error: "" }))).not.toContain("1 kernels");
+    expect(textOf(KernelCard({ row: one.kernels[0]! }))).toContain("1 cell");
+    expect(textOf(KernelCard({ row: one.kernels[0]! }))).not.toContain("1 cells");
+    const two = parseMonitor(view([row(), row({ key: "gen-2", cells_run: 2 })]))!;
+    expect(textOf(MonitorBody({ view: two, error: "" }))).toContain("2 kernels · 824.0 MB");
+    expect(textOf(KernelCard({ row: two.kernels[1]! }))).toContain("2 cells");
   });
 });

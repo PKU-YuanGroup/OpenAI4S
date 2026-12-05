@@ -1,0 +1,28 @@
+/* H-96: the read-only execution log of another session, and the way there. */
+.prov-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--text-300, #55534e);
+}
+.prov-source-note {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.prov-source-open {
+  flex: none;
+}
+/* R1-UIB-13: "+N more" after a row's first files, listing the rest in place. */
+.prov-pill-more {
+  color: var(--accent);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.prov-pill-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

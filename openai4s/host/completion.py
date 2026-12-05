@@ -21,38 +21,62 @@ from openai4s.host.code_evidence import (
 #: up-/pre- prefix may attach to ("overwrote", "rebuilt", "undid", "upheld").
 _MARKED_IRREGULAR_PAST = frozenset(
     {
+        "arose",
+        "awoke",
         "became",
         "began",
-        "bound",
+        "bent",
+        "bit",
+        "bled",
+        "blew",
+        "bore",
         "bought",
+        "bound",
+        "bred",
         "broke",
         "brought",
         "built",
+        "burnt",
         "came",
         "caught",
         "chose",
+        "clung",
+        "crept",
         "dealt",
         "did",
+        "dove",
+        "drank",
         "drew",
         "drove",
         "dug",
+        "dwelt",
+        "fed",
+        "fell",
         "felt",
+        "fled",
         "flew",
-        "fought",
+        "flung",
+        "forbade",
         "forgave",
         "forgot",
+        "forwent",
+        "fought",
         "found",
         "froze",
         "gave",
         "got",
         "grew",
+        "ground",
         "heard",
         "held",
         "hid",
         "hung",
         "kept",
+        "knelt",
         "knew",
         "laid",
+        "leapt",
+        "learnt",
         "led",
         "left",
         "lent",
@@ -63,39 +87,67 @@ _MARKED_IRREGULAR_PAST = frozenset(
         "met",
         "paid",
         "ran",
+        "rang",
         "reran",
         "rode",
         "rose",
         "said",
+        "sang",
+        "sank",
         "sat",
         "saw",
         "sent",
+        "shone",
         "shook",
+        "shot",
         "shown",
+        "shrank",
         "slept",
         "slid",
+        "slung",
+        "smelt",
         "sold",
         "sought",
+        "sped",
+        "spelt",
         "spent",
+        "spilt",
+        "spoke",
+        "sprang",
         "spun",
+        "stole",
         "stood",
+        "strode",
+        "strove",
         "struck",
         "stuck",
+        "stung",
+        "swam",
         "swept",
+        "swore",
+        "swung",
         "taught",
         "thought",
         "threw",
         "told",
         "took",
         "tore",
+        "trod",
         "understood",
+        "undertook",
+        "underwent",
+        "went",
+        "wept",
         "withdrew",
         "withheld",
+        "withstood",
         "woke",
         "won",
         "wore",
         "wound",
+        "wove",
         "wrote",
+        "wrung",
     }
 )
 
@@ -114,6 +166,7 @@ _UNMARKED_IRREGULAR_PAST = frozenset(
         "put",
         "quit",
         "read",
+        "refit",
         "reread",
         "reset",
         "set",
@@ -144,7 +197,14 @@ _PAST_TENSE_PREFIXES = ("over", "out", "mis", "pre", "re", "un", "up")
 
 #: Words that split into a prefix plus a marked past form but are not past
 #: tenses themselves ("pre" + "sent", "re" + "lent").
-_PREFIXED_NON_PAST = frozenset({"present", "relent"})
+_PREFIXED_NON_PAST = frozenset({"present", "relent", "upshot"})
+#: What a bullet's first word may carry that is not part of the word: an
+#: opening quote, bracket or Markdown mark, and the punctuation that follows a
+#: verb in "Merged, deduplicated and sorted" or "**Computed** the score".
+_WORD_EDGE = "\"'`*_()[]{}.,;:!?"
+#: R3-CMP-3: the hyphen (U+2010) and non-breaking hyphen (U+2011) some models
+#: write in "Re‑ran", read as the ASCII hyphen the rules below know.
+_HYPHENS = str.maketrans({"‐": "-", "‑": "-"})
 _CJK_START = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
 #: The machine-readable completion vocabulary shared by ``host.submit_output``,
@@ -163,8 +223,12 @@ def first_english_word(bullet: Any) -> str | None:
     """
     if not isinstance(bullet, str) or not bullet.strip():
         return None
-    first = re.split(r"\s+", bullet.strip())[0].lower()
-    return None if _CJK_START.match(first) else first
+    first = re.split(r"\s+", bullet.strip())[0].lower().translate(_HYPHENS)
+    if _CJK_START.match(first):
+        return None
+    # "Merged," and "**Computed**" are the words "merged" and "computed": a
+    # correct bullet was refused for the comma, and the model sent it again.
+    return first.strip(_WORD_EDGE) or first
 
 
 def _is_past_tense_starter(word: str) -> bool:
@@ -176,10 +240,19 @@ def _is_past_tense_starter(word: str) -> bool:
     "present" do not. Future ("will"), progressive ("computing") and base
     forms ("compute", "rerun") never match either rule.
     """
-    if word.endswith("ed") or word in PAST_TENSE_STARTERS:
-        return True
+    if word.endswith(("ed", "'d", "\u2019d")) or word in PAST_TENSE_STARTERS:
+        return True  # "'d": "QC'd the reads"
     if word in _PREFIXED_NON_PAST:
         return False
+    if "-" in word:
+        # A hyphenated verb is past when it is written joined ("re-ran" is
+        # "reran", "re-read" is "reread") or when its last part is
+        # ("double-checked", "log-transformed", "re-fit"). "Re-ran the stats"
+        # was refused in a real run and cost a whole model call.
+        tail = word.rsplit("-", 1)[1]
+        return _is_past_tense_starter(word.replace("-", "")) or (
+            tail.endswith("ed") or tail in PAST_TENSE_STARTERS
+        )
     return any(
         word.startswith(prefix) and word[len(prefix) :] in _MARKED_IRREGULAR_PAST
         for prefix in _PAST_TENSE_PREFIXES
@@ -217,6 +290,47 @@ def validate_completion_bullets(bullets: list) -> str | None:
             return (
                 f"completion bullet {bullet!r} must start with a past-tense verb "
                 f"(e.g. 'Computed...', 'Saved...')"
+            )
+    return None
+
+
+def main_table_shape_error(table: Any) -> str | None:
+    """Why a ``main_table``'s inline rows do not fit its columns, or ``None``.
+
+    The answer body draws one cell per column: a longer row was cut and a
+    shorter one padded, without a word, and a row that is not a list was
+    dropped. A real completion repeated one cell (5 cells under 4 columns),
+    so the table showed a group's mean in its SD column, and it took an
+    automatic review and a repair turn to find. Said here, the model fixes
+    the row in the same step. With no ``columns`` the first row is the header,
+    as the renderer reads it.
+    """
+    if not isinstance(table, Mapping):
+        return None
+    rows = table.get("rows")
+    if not isinstance(rows, (list, tuple)) or not rows:
+        return None
+    columns = table.get("columns")
+    if isinstance(columns, (list, tuple)) and columns:
+        header, first = list(columns), 1
+    elif isinstance(rows[0], (list, tuple)) and rows[0]:
+        header, rows, first = list(rows[0]), rows[1:], 2
+    else:
+        header, first = [], 1
+    width = len(header)
+    for number, row in enumerate(rows, first):
+        if not isinstance(row, (list, tuple)):
+            return (
+                f"main_table row {number} is not a list of cells: give each "
+                "row as a list with one cell per column, in column order"
+            )
+        if width and len(row) != width:
+            names = ", ".join(str(item) for item in header)[:200]
+            cells = f"{len(row)} cell" + ("" if len(row) == 1 else "s")
+            return (
+                f"main_table row {number} has {cells} but the table has "
+                f"{width} columns ({names}): give every row exactly one cell "
+                "per column"
             )
     return None
 
@@ -854,6 +968,12 @@ class CompletionService:
             error = validate_output_schema(spec.get("output"), schema)
             if error:
                 return {"error": error}
+
+        output = spec.get("output")
+        if isinstance(output, Mapping):
+            error = main_table_shape_error(output.get("main_table"))
+            if error:
+                return {"error": error + ", then call host.submit_output again"}
 
         code_error, file_seal = self._verify_code_claims_with_seal(spec)
         if code_error:

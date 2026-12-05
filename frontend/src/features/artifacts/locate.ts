@@ -19,7 +19,9 @@
 import { dockArtifact } from "../../stores/artifacts";
 import { cells, kernelFilter, liveCells } from "../../stores/notebook";
 import { currentId } from "../../stores/session";
+import { _messagesFollow } from "../../stores/ui";
 import { cellCardOnScreen } from "../messages/cellCard";
+import { processHead } from "../messages/turnProcess";
 import { API } from "../../base-path";
 import { api, callWindow } from "./api";
 import { filesT } from "./copy";
@@ -125,6 +127,12 @@ function hasClass(node: Element | null | undefined, name: string): boolean {
  * flash it.
  */
 export function revealInTranscript(node: HTMLElement): void {
+  // R1-UIC-8: a card folded in a finished turn's process ("Worked through …")
+  // is opened by pressing that turn's own row first.
+  if (hasClass(node, "tp-hidden")) {
+    const head = processHead(node.parentElement);
+    if (head && head.getAttribute("aria-expanded") !== "true" && typeof head.click === "function") head.click();
+  }
   if (hasClass(node, "sg-hidden") && node.id) {
     let head = node.previousElementSibling as HTMLElement | null;
     while (head && !(hasClass(head, "step-group-head") &&
@@ -140,6 +148,9 @@ export function revealInTranscript(node: HTMLElement): void {
   }
   const reduce = typeof window !== "undefined" && typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // R1-UIC-8: the reader asked for this node, not the end: a transcript that
+  // was following would take the view back down as the opened rows grow.
+  _messagesFollow.value = false;
   if (typeof node.scrollIntoView === "function") {
     node.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
   }

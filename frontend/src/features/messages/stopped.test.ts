@@ -9,6 +9,7 @@ import { setNotebookRenderImpl } from "../notebook/scroll";
 import { turnDone } from "../send/turn";
 import { onEvent, resetWsHandlers } from "../ws/registry";
 import { renderStored as renderOlderPage } from "../sessions/transcript";
+import { isContinuePrompt } from "./failure";
 import { renderStored } from "./list";
 import { finishStoppedStream } from "./stopped";
 import { feed, startStream, type LiveStream } from "./stream";
@@ -443,7 +444,7 @@ describe("stopped turn marker", () => {
     }
   });
 
-  it("offers Continue beside the stop marker, which sends 继续 to this session (CHAT-8)", async () => {
+  it("offers Continue beside the stop marker, which sends the continuation to this session (CHAT-8, H-85)", async () => {
     await setLang("zh");
     currentId.value = "stopped-frame";
     const send = vi.fn().mockResolvedValue(undefined);
@@ -467,7 +468,10 @@ describe("stopped turn marker", () => {
     composer.value = "";
     await click();
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]![0]).toBe("继续");
+    // H-85: not a bare "继续": the continuation that asks the model to build
+    // on the recorded results, which reopens as the "Continued" marker.
+    expect(send.mock.calls[0]![0]).toContain("请基于已完成的工作继续");
+    expect(isContinuePrompt(send.mock.calls[0]![0])).toBe(true);
     // A newer message follows: the old marker's button no longer sends, and retires.
     renderStored({ role: "user", content: "next question", message_id: "m-2" });
     await click();
@@ -484,7 +488,8 @@ describe("stopped turn marker", () => {
     expect(again.textContent).toBe("Continue");
     await (again.onclick as () => Promise<void>)();
     expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[1]![0]).toBe("Continue");
+    expect(send.mock.calls[1]![0]).toContain("Continue from the completed work");
+    expect(isContinuePrompt(send.mock.calls[1]![0])).toBe(true);
   });
 });
 

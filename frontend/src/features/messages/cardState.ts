@@ -20,13 +20,23 @@ import { LANG, t } from "../../i18n/runtime";
 import { paintIcon } from "../icons/paths";
 import { nbT } from "../notebook/copy";
 import type { WsMessage } from "../ws/types";
+import { digestCard, streamedOutput } from "./cellDigest";
 import { declinedCell, declinedMeta, type Declined } from "./declined";
 import { messagesHost } from "./dom";
 import { refreshCardTurn } from "./turnProcess";
 import { noteTurnActivity } from "./turnStatus";
 
 /** Feature-local copy: en.ts / zh.ts are generated extracts. */
-type CardCopyKey = "cardTitle" | "runningTitle" | "stopped" | "failed" | "noR" | "rJsonlite";
+type CardCopyKey =
+  | "cardTitle"
+  | "runningTitle"
+  | "stopped"
+  | "failed"
+  | "noR"
+  | "rJsonlite"
+  | "egressBlocked"
+  | "egressBlockedOne"
+  | "egressBlockedTitle";
 const COPY: Record<"en" | "zh", Record<CardCopyKey, string>> = {
   en: {
     cardTitle: "Analysis · cell {0}",
@@ -37,6 +47,10 @@ const COPY: Record<"en" | "zh", Record<CardCopyKey, string>> = {
       "No R is available to this session. Choose one under {0}, build the prebuilt R environment with `openai4s setup`, or install R so Rscript is on PATH.",
     rJsonlite:
       "This R does not have the jsonlite package the R kernel needs. Choose an R that has it under {0}, or run install.packages(\"jsonlite\") in this R.",
+    egressBlocked: "{0} requests blocked by network policy",
+    egressBlockedOne: "1 request blocked by network policy",
+    egressBlockedTitle:
+      "The kernel's egress proxy refused requests this cell made; the agent was told which hosts and why.",
   },
   zh: {
     cardTitle: "分析 · 单元 {0}",
@@ -45,6 +59,9 @@ const COPY: Record<"en" | "zh", Record<CardCopyKey, string>> = {
     failed: "失败",
     noR: "本会话没有可用的 R。可以在 {0} 里选择一个 R，用 `openai4s setup` 构建预置的 R 环境，或安装 R 并让 Rscript 位于 PATH 上。",
     rJsonlite: "这个 R 缺少 R 内核需要的 jsonlite 包。可以在 {0} 里换一个装有它的 R，或在这个 R 中运行 install.packages(\"jsonlite\")。",
+    egressBlocked: "{0} 个请求被网络策略拦下",
+    egressBlockedOne: "1 个请求被网络策略拦下",
+    egressBlockedTitle: "内核出网代理拒绝了这个单元发出的请求；智能体已被告知是哪些主机以及原因。",
   },
 };
 
@@ -272,6 +289,34 @@ export function settleLiveCellCard(event: WsMessage | null | undefined): void {
     null;
   if (!card) return;
   applyCellOutcome(card, String(event.status || (event.error ? "error" : "ok")), event.error);
+  // H-30: the head ends with what the cell printed, or its exception.
+  const stdout = typeof event.stdout === "string" ? event.stdout : streamedOutput(card);
+  digestCard(card, { stdout, error: event.error });
+  markEgressBlocked(card, event.egress_blocked);
+}
+
+/**
+ * H-64: the card head says how many of its Cell's requests the network policy
+ * refused: `egress_blocked` on `notebook_cell_finished` live, and on the
+ * Cell's execution-log entry when a session is reopened (`settleStoredCellCard`).
+ * Idempotent; a later count wins.
+ */
+export function markEgressBlocked(card: HTMLElement, count: unknown): void {
+  const n = Math.floor(Number(count));
+  if (!Number.isFinite(n) || n <= 0 || typeof document === "undefined") return;
+  card.dataset.egressBlocked = String(n);
+  const head = card.querySelector(".a-head") as HTMLElement | null;
+  if (!head) return;
+  let badge = head.querySelector(".a-egress") as HTMLElement | null;
+  if (!badge) {
+    badge = document.createElement("span");
+    badge.className = "a-note a-egress";
+    const meta = head.querySelector(".meta");
+    if (meta && meta.nextSibling) head.insertBefore(badge, meta.nextSibling);
+    else head.appendChild(badge);
+  }
+  badge.textContent = n === 1 ? copy("egressBlockedOne") : copy("egressBlocked").replace("{0}", String(n));
+  badge.title = copy("egressBlockedTitle");
 }
 
 /**
@@ -314,7 +359,8 @@ function applyCellOutcome(card: HTMLElement, status: string, error: unknown): vo
 /**
  * A reopened Cell's card (`cellCard.ts`): the identity, outcome and duration
  * its execution-log record names, painted as the live card ended up -- the
- * same glyph, "Failed · N output lines" meta and "Analysis · cell N" title.
+ * same glyph, "Failed · N output lines" meta, "Analysis · cell N" title and
+ * blocked-request note (H-64).
  */
 export function settleStoredCellCard(
   card: HTMLElement,
@@ -322,9 +368,11 @@ export function settleStoredCellCard(
     producing_cell_id?: unknown;
     cell_index?: unknown;
     status?: unknown;
+    stdout?: unknown;
     error?: unknown;
     started_at?: unknown;
     finished_at?: unknown;
+    egress_blocked?: unknown;
   },
 ): void {
   if (typeof cell.producing_cell_id === "string") card.dataset.cellId = cell.producing_cell_id.slice(0, 128);
@@ -341,6 +389,9 @@ export function settleStoredCellCard(
   applyCellOutcome(card, String(cell.status || (cell.error ? "error" : "ok")), cell.error);
   // A record whose outcome none of the above names claims nothing.
   if (!cardSettled(card)) markCardEnded(card);
+  // H-30: as the live card ended up, from the record's own output.
+  digestCard(card, cell);
+  markEgressBlocked(card, cell.egress_blocked);
 }
 
 /** Terminal fallback: no card on screen outlives its turn as "running". */

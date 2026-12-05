@@ -21,7 +21,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from openai4s.host.questions import validated_answers
+from openai4s.host.questions import answers_note, validated_answers
 from openai4s.questions import AGENT_DECIDES, ANSWERED, question_broker
 from openai4s.server import contract
 from openai4s.server.errors import GatewayError
@@ -105,7 +105,11 @@ def edit(store: Any, frame_id: str, step_id: str, raw: Any) -> dict[str, Any]:
         raise GatewayError(
             400, "the answers do not fit the questions", "invalid_answers"
         )
-    output = dict(step.get("output") or {})
+    # R1-REV-14: the answers' one-line note leads, and follows the edit.
+    output = {
+        "note": answers_note(answers),
+        **{k: v for k, v in (step.get("output") or {}).items() if k != "note"},
+    }
     status = (
         ANSWERED
         if any(answer["decided_by"] == "user" for answer in answers)

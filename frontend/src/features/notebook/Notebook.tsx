@@ -80,12 +80,14 @@ import {
   takeJumpToLatest,
 } from "./scroll";
 import { bytes, exactSnapshotGone } from "../artifacts/api";
-import { filesT } from "../artifacts/copy";
+import { countText, filesT } from "../artifacts/copy";
+import { FOLD_FIRST, citedArtifactIds, foldItems } from "../artifacts/fold";
 import { applyArtifactDeepLink } from "../artifacts/ui";
 import { openCustomize } from "../customize";
 import { iconSvg } from "../icons/paths";
 import type { KernelEnvRow, KernelStatus, NotebookCell, NotebookOutputArtifact, ScrollBox } from "./types";
 import { nbLabelT, nbT } from "./copy";
+import { cellHeadLabel } from "./backgroundJob";
 import { ReplHistory, caretOnFirstLine, caretOnLastLine, indent, type EditorState } from "./editor";
 import { envLanguage, envSelectable, envSourceLabel } from "./envmenu";
 import { managedRProvides } from "./managedR";
@@ -461,21 +463,28 @@ export function cellIoFiles(cell: NotebookCell): { written: string[]; read: stri
 }
 
 export function CellIo({ cell }: { cell: NotebookCell }) {
+  // R1-UIB-13: a Cell that wrote 1000 files listed 1000 chips. The first
+  // FOLD_FIRST show, and every file an answer cited; "+N more" shows the rest.
+  const [unfolded, setUnfolded] = useState(false);
   const { written, read, readAndWritten } = cellIoFiles(cell);
   if (!written.length && !read.length) return null;
+  const cited = citedArtifactIds();
+  const chips = [...written.map((f) => ({ f, w: true })), ...read.map((f) => ({ f, w: false }))];
+  const { shown, hidden } = unfolded
+    ? { shown: chips, hidden: 0 }
+    : foldItems(chips, FOLD_FIRST, (chip) => chip.w && cited.has(notebookArtifactState(cell, chip.f).artifact?.artifact_id || ""));
   return (
     <div class="nbc-io">
-      {written.map((f) => {
+      {shown.map(({ f, w }) => {
+        if (!w) return <span key={"r:" + f} class="io-r">
+          <span>{f}</span>
+        </span>;
         const result = notebookArtifactState(cell, f);
         return <span key={"w:" + f} class="io-w" title={readAndWritten.has(f) ? nbT("nb.io.readAndWritten") : undefined}>
           {result.artifact ? <a href={result.artifact.url} download={f}>{f}</a> : <span>{f + " · " + filesT("nb.artifact." + result.state)}</span>}
         </span>;
       })}
-      {read.map((f) => (
-        <span key={"r:" + f} class="io-r">
-          <span>{f}</span>
-        </span>
-      ))}
+      {hidden ? <button type="button" class="nbc-io-more" onClick={() => setUnfolded(true)}>{t("gen.more", countText(hidden))}</button> : null}
     </div>
   );
 }
@@ -607,13 +616,12 @@ function CellShell({
 function CellCode({ cell, live }: { cell: NotebookCell; live: boolean }) {
   const rec = live ? cellOutput(nbCellKey(cell)) : null;
   const k = cell.kernel_id || "python";
-  const idx = cell.cell_index != null ? cell.cell_index : "…";
   return (
     <CodeBlock
       cacheKey={nbCellKey(cell)}
       source={rec ? rec.source.value : cell.source || ""}
       lang={cell.language || k}
-      langLabel={kernelLabel(cell.language || k) + " [" + idx + "]"}
+      langLabel={cellHeadLabel(cell)}
       status={rec ? rec.status.value || "running" : cell.status || "ok"}
       env={cell.environment || cell.env}
     />
@@ -1407,7 +1415,6 @@ export function cellNode(e: NotebookCell): HTMLElement {
   c.setAttribute("data-kernel", k);
   c.setAttribute("data-producing-cell", e.producing_cell_id || "");
   const st = e.status || (e.live ? "running" : "ok");
-  const idx = e.cell_index != null ? e.cell_index : "…";
   const cellState = notebookCellState(e);
   // M-54: a cell whose results hold carries no badge.
   if (cellState.key !== "current") {
@@ -1420,7 +1427,7 @@ export function cellNode(e: NotebookCell): HTMLElement {
   const wrap = el("div", "os-code");
   const head = el("div", "oc-head");
   const lg = el("span", "oc-lang");
-  lg.appendChild(el("span", null, kernelLabel(e.language || k) + " [" + idx + "]"));
+  lg.appendChild(el("span", null, cellHeadLabel(e)));
   head.appendChild(lg);
   // G-55: the Cell's own title (the model's description), unless the code
   // below already opens with it as a comment.

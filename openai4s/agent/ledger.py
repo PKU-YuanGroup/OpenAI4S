@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from openai4s.llm.capabilities import calculate_usage_cost_usd, get_model_capabilities
+from openai4s.llm.tooling import nests_too_deep
 from openai4s.storage.branch_projection import project_branch_records
 from openai4s.tools import get_tool
 
@@ -209,9 +210,12 @@ def _redact_raw_arguments(raw: Any, secret_keys: frozenset[str]) -> Any:
         return _redact_value(raw, secret_keys)
     try:
         parsed = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         # Malformed arguments still matter for diagnosis.  Apply a conservative
         # textual pass for conventional keys and bearer credentials.
+        return _redact_free_text(raw, secret_keys)
+    if nests_too_deep(parsed):
+        # Decoded, but too deep to walk (R3-RUN-6): redacted as text as well.
         return _redact_free_text(raw, secret_keys)
     return json.dumps(
         _redact_value(parsed, secret_keys),
@@ -328,6 +332,9 @@ class RuntimeActionLedger:
     branch_id: str | None = None
     tool_resolver: ToolResolver | None = field(default=None, repr=False)
     tool_policy_resolver: ToolPolicyResolver | None = field(default=None, repr=False)
+    #: H-57: what this turn's model calls are for (``agent`` when unset; a
+    #: delegated child's turn is ``delegation`` whatever this says).
+    purpose: str | None = None
     current_group_id: str | None = field(default=None, init=False)
     terminal_recorded: bool = field(default=False, init=False)
     _reply: ModelReply | None = field(default=None, init=False, repr=False)
@@ -359,6 +366,21 @@ class RuntimeActionLedger:
             provider=self.provider,
             model=self.model,
             assistant_message=_redact_message(normalized, frozenset()),
+        )
+
+    def append_system(self, content: str) -> dict:
+        """One host note between model calls, rebuilt where it was sent (H-86)."""
+
+        return self.store.append_action_group(
+            root_frame_id=self.root_frame_id,
+            branch_id=self.branch_id,
+            turn_id=self.turn_id,
+            kind="system",
+            provider=self.provider,
+            model=self.model,
+            # The Action Timeline titles the row with it.
+            assistant_content=str(content),
+            assistant_message={"role": "system", "content": str(content)},
         )
 
     def emit(self, event: AgentEvent) -> None:
@@ -545,7 +567,14 @@ class RuntimeActionLedger:
         # per-frame counters and never the ledger the quota check reads.
         from openai4s.storage.governance import record_session_llm_usage
 
-        record_session_llm_usage(self.store, self.root_frame_id, usage)
+        record_session_llm_usage(
+            self.store,
+            self.root_frame_id,
+            usage,
+            purpose=self.purpose or "agent",
+            model=self.model,
+            turn_id=self.turn_id,
+        )
 
     def record_abandoned_usage(self, usage: Mapping[str, Any] | None) -> None:
         """Meter a cancelled provider call whose late reply cannot be replayed.

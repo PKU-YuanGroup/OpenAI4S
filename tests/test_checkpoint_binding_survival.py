@@ -115,8 +115,26 @@ def test_a_restored_memory_keeps_the_time_it_was_last_corrected(session):
     assert edited["updated_at"], "the fixture never recorded an edit"
 
     checkpoint = service.create_checkpoint(frame_id, reason="bindings")
-    store._conn.execute("UPDATE memories SET updated_at=NULL")
-    store._conn.commit()
+    # R1-MEM: a restore rewrites only what this session changed, so the
+    # session's agent corrects the memory again after the checkpoint; the
+    # restore must then write back the earlier correction's time too.
+    from openai4s.host import memory as memory_service
+
+    def sink(event):
+        if event.get("phase") == "begin":
+            store.add_step(
+                step_id=event["step_id"], frame_id=frame_id, kind=event["kind"]
+            )
+        else:
+            store.update_step(event["step_id"], output=event.get("output"))
+
+    changed = memory_service.update(
+        store,
+        frame_id,
+        {"memory_id": saved["memory_id"], "content": "use the 2027 protocol"},
+        on_step=sink,
+    )
+    assert changed.get("ok"), changed
 
     store.restore_checkpoint_state_snapshot(
         checkpoint_id=checkpoint["checkpoint_id"],
@@ -125,9 +143,10 @@ def test_a_restored_memory_keeps_the_time_it_was_last_corrected(session):
     )
 
     row = store._conn.execute(
-        "SELECT created_at, updated_at FROM memories WHERE memory_id=?",
+        "SELECT content, created_at, updated_at FROM memories WHERE memory_id=?",
         (saved["memory_id"],),
     ).fetchone()
+    assert row["content"] == "use the 2026 protocol"
     assert row["updated_at"] == edited["updated_at"], (
         "the restore dropped the edit time; retention will expire the "
         "correction on the clock of the thing it replaced"

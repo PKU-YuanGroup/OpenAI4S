@@ -1142,10 +1142,11 @@ describe("a turn's code cells, live and reopened", () => {
     expect(live).toEqual([
       "process(closed)",
       "md :: Loading the plate.",
-      "activity.has-steps.ok :: Load the plate3 output lines",
-      "step.step-artifact :: Load the plate2 artifacts",
+      // H-30: each head ends with its last printed line or its exception.
+      // H-25: the cell's Saving step is "· 2 artifacts" on its own row.
+      "activity.ok :: Load the plate3 output lines2 artifactsrow 2",
       "md :: The plate loaded.",
-      "activity.failed :: Fit the modelFailed · 3 output lines",
+      "activity.failed :: Fit the modelFailed · 3 output linesValueError: bad shape",
       "md :: This cell failed.",
       "msg-actions",
     ]);
@@ -1195,7 +1196,7 @@ describe("a turn's code cells, live and reopened", () => {
         { producing_cell_id: "c-4", cell_index: 4, origin: "notebook", source: "x", status: "ok", started_at: Date.parse(at(2)) },
       ],
     ));
-    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Analysis · cell 31:05"]);
+    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Analysis · cell 3ok1:05"]);
   });
 
   it("shows the example session's cells as cards on reopen, as it streamed them (SCI-03)", async () => {
@@ -1211,7 +1212,7 @@ describe("a turn's code cells, live and reopened", () => {
         },
       ],
     ));
-    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Fetch the family records"]);
+    expect(turnCards()).toEqual(["process(open)", "activity.ok :: Fetch the family recordsok"]);
   });
 
   it("streams a reopened running turn's replay into the cards the reload drew", async () => {
@@ -1235,9 +1236,9 @@ describe("a turn's code cells, live and reopened", () => {
     expect(messages().querySelectorAll(".activity")).toHaveLength(1);
     expect(transcriptShape()).toEqual(["msg user", "turn:process(open),md,activity ok,md"]);
     // The title is on the head, not echoed as the body's first line (CHAT-6).
-    expect(messages().querySelector(".activity pre")?.textContent).toBe(
-      CODE_1 + "\n----- output -----\nrow 0\nrow 1\nrow 2\n",
-    );
+    // H-35: the code and the output are two blocks, without the divider.
+    expect(messages().querySelector(".activity pre.a-src")?.textContent).toBe(CODE_1);
+    expect(messages().querySelector(".activity pre.a-out")?.textContent).toBe("row 0\nrow 1\nrow 2\n");
   });
 
   it("keeps a recorded Cell's duration when the replay streams into its reopened card (NB-4)", async () => {
@@ -1400,7 +1401,7 @@ describe("the running turn's status row", () => {
     onEvent({ type: "text_reset", root_frame_id: "f-1" });
     expect(label()).toBe("Waiting for the model");
     onEvent(chunk("Loading the plate"));
-    expect(label()).toBe("The model is writing");
+    expect(label()).toBe("Writing the answer");
     // A cell ran: the next model call waits for its first words again.
     _liveCell.value = { status: "running", source: "x = 1" };
     _liveCell.value = null;
@@ -1411,7 +1412,7 @@ describe("the running turn's status row", () => {
     onEvent(chunk("\n\n_模型长时间没有返回数据，正在重新请求（第 3 次）…_\n\n"));
     expect(label()).toBe("Retrying (attempt 3)");
     onEvent(chunk("Back to the fit."));
-    expect(label()).toBe("The model is writing");
+    expect(label()).toBe("Writing the answer");
   });
 
   it("says its words again in the language just picked, without waiting for its next tick (I18N-1)", async () => {
@@ -1749,7 +1750,7 @@ describe("a finished cell's note", () => {
     expect(live).toEqual([
       "process(closed)",
       "md :: Counting.",
-      "activity.ok :: Count the wells9 output lines2 stderr lines",
+      "activity.ok :: Count the wells9 output lines2 stderr lineswell 8",
       "md :: Nine wells.",
       "msg-actions",
     ]);
@@ -2025,7 +2026,7 @@ describe("a long model wait", () => {
     expect(note()).toBe("the model sent nothing for too long");
     // The model's words: no longer a retry, nothing to explain.
     onEvent(chunk("Back to the fit."));
-    expect(label()).toBe("The model is writing");
+    expect(label()).toBe("Writing the answer");
     expect(note()).toBe("");
   });
 
@@ -2112,7 +2113,7 @@ describe("the model's reasoning while it thinks", () => {
     await setLang("en");
     // The model's reply text: the thinking line is over.
     onEvent(chunk("The four-parameter fit is better."));
-    expect(label()).toBe("The model is writing");
+    expect(label()).toBe("Writing the answer");
     expect(summary()?.textContent).toBe("");
   });
 
@@ -2241,9 +2242,11 @@ describe("a turn's process", () => {
     expect(head?.textContent).toBe("Worked through 4 steps: ran 2 cells, searched once, looked at 1 file · 1 failed");
     // Only the row, the answer and the action row are in view.
     expect(inView(live)).toEqual(["process", "md :: " + ANSWER, "msg-actions"]);
-    // The row controls exactly the eight blocks before the answer.
+    // The row controls exactly the eight blocks before the answer, and the
+    // group row their four narrated cards form (H-31: each sentence is on its
+    // card, so the cards are adjacent).
     const controlled = String(head?.getAttribute("aria-controls")).split(" ");
-    expect(controlled).toHaveLength(8);
+    expect(controlled).toHaveLength(9);
     expect(controlled.every((id) => document.getElementById(id)?.classList.contains("tp-hidden"))).toBe(true);
     // Copy and the rating key still read the whole turn's prose.
     const copied = turnTextKey(live._messageText || "");
@@ -2383,11 +2386,17 @@ describe("a turn's process", () => {
     Object.defineProperty((activeDoc as FakeDoc).body, "onbeforematch", { value: null, configurable: true });
     await paintHistory(storedTurn());
     const hidden = Array.from(turn().querySelectorAll(".tp-hidden")) as unknown as FakeEl[];
-    expect(hidden).toHaveLength(8);
+    // H-31: the eight blocks and the row of the group the narrated cards form.
+    expect(hidden).toHaveLength(9);
     expect(hidden.every((node) => node.getAttribute("hidden") === "until-found")).toBe(true);
-    // Find-in-page matched inside the third block: the process opens.
-    listeners.get(hidden[2] as FakeEl)?.();
+    // Find-in-page matched inside a card its closed group also hides: the
+    // process and that group open (H-31: the narration is on that card now).
+    const grouped = hidden.find((node) => node.classList.contains("sg-hidden")) as FakeEl;
+    expect(grouped).toBeTruthy();
+    listeners.get(grouped)?.();
     expect(processHeadOf(turn())?.getAttribute("aria-expanded")).toBe("true");
+    expect(turn().querySelector(".step-group-head")?.getAttribute("aria-expanded")).toBe("true");
+    expect(grouped.classList.contains("sg-hidden")).toBe(false);
     expect(hidden.every((node) => node.getAttribute("hidden") === null)).toBe(true);
   });
 });

@@ -579,6 +579,27 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _read_regular(path: Path, limit: int) -> bytes | None:
+    """At most ``limit + 1`` bytes of ``path`` if it is a regular file.
+
+    R1-ART-11: a version without a snapshot is read at its workspace path,
+    where a Cell can leave a FIFO (``read_bytes`` waited forever for a
+    writer) or a link to a device that never ends.
+    """
+
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read(limit + 1)
+    except OSError:
+        return None
+
+
 def _fsync_directory(path: Path) -> None:
     descriptor = os.open(
         path,
@@ -2115,10 +2136,7 @@ class SessionPackageService:
                 record["filename"] = filename
                 data: bytes | None = None
                 if candidate:
-                    try:
-                        data = Path(str(candidate)).read_bytes()
-                    except OSError:
-                        data = None
+                    data = _read_regular(Path(str(candidate)), MAX_ENTRY_BYTES)
                 if (
                     data is None
                     or len(data) > MAX_ENTRY_BYTES
@@ -2485,6 +2503,9 @@ class SessionPackageService:
                 task_summary=source_summary or "Imported scientific Session",
                 runtime_env=session.get("frame", {}).get("runtime_env"),
                 status="done",
+                # H-89: an import is not a turn that ended here; stamping it
+                # would list every imported session as finished and unread.
+                ended_at=None,
             )
             import_root = self.data_dir / "session-imports" / new_root
             _mkdir_durable(import_root, exist_ok=False)
@@ -4061,6 +4082,9 @@ class SessionPackageService:
                     if isinstance(path, str) and not _is_secret_path(path)
                 ],
                 generation_id=generation_id,
+                # H-64: the recorded count, kept like the usage above; the
+                # store keeps only a positive integer.
+                egress_blocked=item.get("egress_blocked"),
             )
         return mapping, revision_map
 
@@ -4678,7 +4702,16 @@ class SessionPackageService:
             ("project", new_project, permissions.get("project") or []),
             ("conversation", new_root, permissions.get("conversation") or []),
         ):
-            for item in rows:
+            # R9-IMP-1: a deny is written last. Two rows of a package can be
+            # one rule here (`*.example.org` and `*.example.org:443`), and
+            # the row written later gave it its decision: an allow, which
+            # is imported as an ask, made the deny before it an ask.
+            for item in sorted(
+                rows,
+                key=lambda item: (
+                    _import_permission_decision(item.get("decision")) == "deny"
+                ),
+            ):
                 decision = _import_permission_decision(item.get("decision"))
                 self.store.set_permission_rule(
                     scope=scope,
@@ -4855,12 +4888,28 @@ class SessionPackageService:
                 self.store.update_plan(
                     plan["plan_id"], step_status=dict(item["step_status"])
                 )
+        # R1-MEM-29: a memory forgotten on this installation is not brought
+        # back in effect by importing a package exported before the forget.
+        from openai4s.server.memory_capture import closest
+        from openai4s.storage.memories import FORGOTTEN, GLOBAL_SCOPE
+
+        scopes = [str(p.get("project_id")) for p in self.store.list_projects()]
+        forgotten = [
+            row
+            for row in self.store.memories.candidates(
+                list(dict.fromkeys([*scopes, "default", GLOBAL_SCOPE]))
+            )
+            if row.get("status") == FORGOTTEN
+        ]
         for item in memories.get("memories") or []:
+            content = str(item.get("content") or "")
+            if forgotten and closest(content, forgotten) is not None:
+                continue
             try:
                 self.store.add_memory(
                     project_id=new_project,
                     block=str(item.get("block") or "general"),
-                    content=str(item.get("content") or ""),
+                    content=content,
                 )
             except MemoryLimitError:
                 # An imported package is someone else's data and may carry rows

@@ -1,0 +1,79 @@
+/* H-102: the Table / Raw JSON tabs and the collapsible JSON tree. */
+.json-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 12px 0;
+  border-bottom: 0.5px solid var(--border, #e6dfd8);
+}
+.json-tab {
+  padding: 5px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-400, #6c6a64);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.json-tab.active {
+  border-bottom-color: var(--accent, #cc785c);
+  color: var(--text-000, #141413);
+}
+.json-pane[hidden] {
+  display: none;
+}
+.json-tree {
+  padding: 12px 16px;
+  font: 12.5px/1.58 var(--mono, ui-monospace, monospace);
+  color: var(--text-200, #3d3d3a);
+}
+.json-node > .json-summary {
+  cursor: pointer;
+}
+.json-children {
+  padding-left: 18px;
+  border-left: 0.5px solid var(--border, #e6dfd8);
+  margin-left: 4px;
+}
+.json-leaf {
+  padding-left: 14px;
+  overflow-wrap: anywhere;
+}
+.json-key {
+  color: var(--text-000, #141413);
+}
+.json-key::after {
+  content: ": ";
+  color: var(--text-400, #6c6a64);
+}
+.json-brace,
+.json-count {
+  color: var(--text-400, #6c6a64);
+}
+.json-count {
+  margin-left: 6px;
+}
+/* Values use the code highlighter's string / number colours. */
+.json-string {
+  color: #3f833b;
+}
+.json-number,
+.json-boolean,
+.json-null {
+  color: #986801;
+}
+.json-more {
+  margin: 4px 0 4px 18px;
+}
+/* `.outline-btn` sets its own display, which beats the UA `[hidden]` rule. */
+.json-more[hidden] {
+  display: none;
+}
+html[data-theme="dark"] .json-string {
+  color: #98c379;
+}
+html[data-theme="dark"] .json-number,
+html[data-theme="dark"] .json-boolean,
+html[data-theme="dark"] .json-null {
+  color: #d19a66;
+}

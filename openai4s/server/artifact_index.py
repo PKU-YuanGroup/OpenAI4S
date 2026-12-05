@@ -4,7 +4,9 @@ The Files dock needs to search and page hundreds of artifacts without
 loading the whole project array the legacy ``GET /projects/{pid}/artifacts``
 route still returns. This module owns the new page: query parsing, the
 cursor that is invalid the moment the filter set changes, and the
-``{artifacts, next_cursor, has_more}`` envelope.
+``{artifacts, next_cursor, has_more, total}`` envelope (``total``, R1-UIB-12:
+every row the filter matches, across all pages; R1-UIB-22: on the first page
+only, the one without a cursor).
 
 The sort key is ``(created_at, artifact_id)`` descending. ``created_at`` is
 a millisecond clock; two captures in the same millisecond are ordinary,
@@ -26,13 +28,19 @@ import base64
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from pathlib import Path
+from typing import Any, Iterable, Mapping
 from urllib.parse import unquote
 
 from openai4s.artifact_paths import artifact_role
 from openai4s.server.artifact_notes import with_descriptions
 from openai4s.server.errors import GatewayError
-from openai4s.storage.artifacts import ARTIFACT_KIND_NAMES
+from openai4s.storage.artifacts import (
+    ARTIFACT_KIND_NAMES,
+    file_kind,
+    has_page_preview,
+    row_kind,
+)
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
@@ -82,6 +90,103 @@ def offered_artifacts(rows: list[dict]) -> list[dict]:
     """Rows a listing offers: the platform's own spill files are not Artifacts
     to anyone browsing (ART-4). They stay stored and readable by id."""
     return [row for row in rows if artifact_role(row.get("filename")) != "internal"]
+
+
+def session_file_rows(
+    rows: list[dict],
+    versions: Mapping[str, list[Mapping[str, Any]]],
+    workspace: Path | str | None,
+    *,
+    cited: Iterable[str] = (),
+) -> list[dict]:
+    """A session's file list as it is on disk (H-23).
+
+    H-26: ``cited`` names the Artifacts an answer cited or the user asked for
+    (the ``deliverable`` marks of `Store.artifact_role_marks`); their rows
+    carry ``cited: true`` so the session's file area can put them first.
+
+    The agent deleted two intermediate figures and the list still showed
+    them, ahead of the final figure. Each row gains ``exists``: False when the
+    file its current version was captured from lay inside the session's
+    working directory and is gone. Only a local working directory is judged;
+    a file elsewhere (an upload, another machine's path) is never called
+    deleted. Deleted rows keep their order among themselves and move after
+    the rest. ``versions`` is `Store.list_root_artifact_versions`.
+
+    H-38: each row also carries ``version_count`` (how many drafts the file
+    has) and ``version_number`` (which of them the current version is, 1 for
+    the first), so a step that saved one draft can say "draft 2 of 3" or
+    "final" by comparing its own version with this row's.
+
+    R1-UIB-11: each row also carries ``version_created_at``, when its current
+    version was saved. The row's ``created_at`` is when the Artifact was first
+    made, so "Newest first" put a file rewritten a minute ago below one
+    created after its first draft.
+    """
+
+    root: Path | None = None
+    if workspace is not None:
+        try:
+            candidate = Path(workspace).resolve()
+            root = candidate if candidate.is_dir() else None
+        except OSError:
+            root = None
+    named = {str(artifact_id) for artifact_id in cited}
+    out: list[dict] = []
+    for row in rows:
+        exists = True
+        head = str(row.get("version_id") or "")
+        # Newest first, so the first version is the last entry.
+        history = list(versions.get(str(row.get("artifact_id") or ""), ()))
+        index = next(
+            (
+                i
+                for i, v in enumerate(history)
+                if str(v.get("version_id") or "") == head
+            ),
+            None,
+        )
+        path = history[index].get("path") if index is not None else None
+        if root is not None and path:
+            try:
+                live = Path(str(path)).resolve()
+                exists = not live.is_relative_to(root) or live.is_file()
+            except (OSError, RuntimeError):
+                # R1-ART-5: Python before 3.13 raises RuntimeError for a link
+                # loop the agent left at the file's path.
+                exists = True
+        listed = {
+            **row,
+            "exists": exists,
+            "version_count": len(history) or None,
+            "version_number": len(history) - index if index is not None else None,
+            "version_created_at": (
+                _iso(history[index].get("created_at")) if index is not None else None
+            ),
+        }
+        # H-28: where the content decides the category (an empty file, a PDF
+        # figure or document), the row says so; otherwise the name decides.
+        name = str(row.get("filename") or "")
+        size = row.get("size_bytes")
+        if size == 0 or name.lower().endswith(".pdf"):
+            head_version = history[index] if index is not None else {}
+            listed["kind"] = file_kind(
+                name,
+                row.get("content_type"),
+                path=head_version.get("snapshot_path") or head_version.get("path"),
+                size_bytes=size if isinstance(size, int) else None,
+                # R1-ART-7: reuse the verdict for these bytes, not re-read them.
+                checksum=head_version.get("checksum"),
+            )
+            # H-90: the card shows the PDF's first page when one was kept.
+            if name.lower().endswith(".pdf") and has_page_preview(head_version):
+                listed["page_preview"] = True
+        if str(row.get("artifact_id") or "") in named:
+            listed["cited"] = True
+        out.append(listed)
+    return [row for row in out if row["exists"]] + [
+        row for row in out if not row["exists"]
+    ]
 
 
 def filter_fingerprint(
@@ -243,16 +348,46 @@ def browse_index(
         )
     offered = offered_artifacts(page)
     marks = store.artifact_role_marks(row["artifact_id"] for row in offered)
-    return {
+    listed = []
+    for row in offered:
+        item = artifact_row_json(row, marks)
+        # H-28: as in the session listing, a PDF or an empty file says the
+        # category its content decided, which is the one `kind=` filters by.
+        name = str(row.get("filename") or "").lower()
+        if row.get("size_bytes") == 0 or name.endswith(".pdf"):
+            item["kind"] = row_kind(row)
+        # H-90: the card shows the PDF's first page when one was kept.
+        if name.endswith(".pdf") and has_page_preview(row):
+            item["page_preview"] = True
+        listed.append(item)
+    # R1-UIB-12: how many rows match this filter in all, counted as the pages
+    # list them (the platform's own spill files left out), so the Files panel
+    # can say "1,036" while it shows the first 50. R1-UIB-22: the count is an
+    # unpaged read, so only the first page (no cursor) makes it; a later page
+    # leaves `total` out and the client keeps the first page's number.
+    envelope = {
         # Dropped after the cursor is cut from the full page, so `has_more`
         # and the next page stay sound; this page is merely shorter.
         # G-105: a delivered file's one-line description, when one is kept.
-        "artifacts": with_descriptions(
-            store, [artifact_row_json(row, marks) for row in offered]
-        ),
+        "artifacts": with_descriptions(store, listed),
         "next_cursor": next_cursor,
         "has_more": has_more,
     }
+    if before is None:
+        envelope["total"] = sum(
+            1
+            for name in store.browse_artifact_filenames(
+                project_id=project_id,
+                filename_query=filename_query or None,
+                content_type=content_type or None,
+                origin=origin or None,
+                visible_to_user_id=visible_to_user_id,
+                kind=kind or None,
+                include_hidden=hidden,
+            )
+            if artifact_role(name) != "internal"
+        )
+    return envelope
 
 
 def project_id_from_path(raw: str) -> str:

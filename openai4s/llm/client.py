@@ -237,7 +237,23 @@ def chat(
         error.llm_not_started = getattr(error, "llm_not_started", False) or (
             not state.sent and not observed
         )
-        error.usage = normalize_usage(observed, capabilities.usage_mapping)
+        error.usage = _with_model(
+            normalize_usage(observed, capabilities.usage_mapping), model
+        )
         raise
-    reply["usage"] = normalize_usage(reply.get("usage"), capabilities.usage_mapping)
+    reply["usage"] = _with_model(
+        normalize_usage(reply.get("usage"), capabilities.usage_mapping), model
+    )
     return reply
+
+
+def _with_model(usage: Any, model: str) -> Any:
+    """H-57: which model the counters came from, for a meter that has no config.
+
+    An attribute, not a key: JSON and every counter reader see what they saw.
+    """
+    try:
+        usage.model = str(model or "")
+    except AttributeError:
+        pass
+    return usage

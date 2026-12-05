@@ -8,6 +8,33 @@ from typing import Any
 
 from .models import LLMError
 
+# How deep JSON from a model may nest (R3-RUN-6). Deeper than any tool schema
+# asks for, and far inside what the code that walks a reply afterwards can
+# follow: the ledger copies each reply and redacts it, each of those recurses
+# per level, and about 450 levels already exhausts the interpreter's stack.
+MAX_JSON_NESTING = 100
+TOO_DEEP_ARGUMENTS = f"tool arguments nest deeper than {MAX_JSON_NESTING} levels"
+
+
+def nests_too_deep(value: Any, limit: int = MAX_JSON_NESTING) -> bool:
+    """Whether decoded JSON nests more than ``limit`` containers deep.
+
+    Never recurses: it is asked about values nothing else can walk.
+    """
+    pending = [(value, 1)]
+    while pending:
+        node, depth = pending.pop()
+        if isinstance(node, dict):
+            children: Any = node.values()
+        elif isinstance(node, (list, tuple)):
+            children = node
+        else:
+            continue
+        if depth > limit:
+            return True
+        pending.extend((child, depth + 1) for child in children)
+    return False
+
 
 def _tool_attr(tool: Any, name: str, default: Any = None) -> Any:
     if isinstance(tool, dict):
@@ -68,9 +95,16 @@ def _parse_tool_arguments(value: Any) -> tuple[str, dict | None, str | None]:
         raw = value
         try:
             decoded = json.loads(value)
+        except RecursionError:
+            return raw, None, TOO_DEEP_ARGUMENTS
         except (TypeError, ValueError) as e:
             return raw, None, f"invalid JSON arguments: {e}"
+        if nests_too_deep(decoded):
+            return raw, None, TOO_DEEP_ARGUMENTS
     else:
+        if nests_too_deep(value):
+            # Not written out: `json.dumps` and `str` both recurse into it.
+            return "{}", None, TOO_DEEP_ARGUMENTS
         try:
             raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         except (TypeError, ValueError) as e:
@@ -131,9 +165,9 @@ def _tool_result_object(content: Any, *, is_error: bool = False) -> dict:
     if isinstance(content, str):
         try:
             decoded = json.loads(content)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             decoded = None
-        if isinstance(decoded, dict):
+        if isinstance(decoded, dict) and not nests_too_deep(decoded):
             return decoded
     return {"output": _tool_result_text(content)}
 

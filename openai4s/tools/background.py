@@ -136,6 +136,50 @@ class PeekBackgroundExecTool(Tool):
         return runtime.invoke(self.host_method, exec_id)
 
 
+class WaitBackgroundExecTool(Tool):
+    """Wait for one job to end without holding a kernel Cell (H-84)."""
+
+    name = "exec_wait"
+    host_method = "exec_wait"
+    description = (
+        "Wait for one background job to finish instead of polling it with a "
+        "sleep cell. No kernel is held while waiting. Returns when the job "
+        "ends, when timeout_s passes (default 600, at most 3600), or early "
+        "when the user sends a message or stops the turn; ended_by says "
+        "which. The answer has the status, duration_s and the last lines of "
+        "output (output_tail); exec_peek returns the full output."
+    )
+    parameters = {
+        "properties": {
+            "exec_id": {"type": "string", "minLength": 1, "maxLength": 256},
+            "timeout_s": {"type": "number", "minimum": 0, "maximum": 3600},
+        },
+        "required": ["exec_id"],
+    }
+    requires_approval = False
+    resource_key_prefix = "background_exec"
+    resource_target_key = "exec_id"
+
+    def resource_keys(self, arguments: Any) -> tuple[str, ...]:
+        exec_id = (
+            arguments
+            if isinstance(arguments, str)
+            else (arguments or {}).get("exec_id")
+        )
+        return (resource_key("background_exec", exec_id),)
+
+    def execute(
+        self,
+        runtime: ControlToolContext,
+        arguments: dict | str,
+    ) -> dict:
+        if isinstance(arguments, str):
+            return runtime.invoke(self.host_method, arguments)
+        return runtime.invoke(
+            self.host_method, arguments["exec_id"], arguments.get("timeout_s")
+        )
+
+
 class InterruptBackgroundExecTool(Tool):
     """Stop one exact job through BackgroundExecutor's idempotent interrupt."""
 
@@ -180,4 +224,5 @@ __all__ = [
     "ListBackgroundExecsTool",
     "PeekBackgroundExecTool",
     "SubmitBackgroundExecTool",
+    "WaitBackgroundExecTool",
 ]

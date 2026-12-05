@@ -27,7 +27,7 @@
 
 import { publicText as scrubbedText } from "../scrub/scrub";
 import { el } from "./api";
-import { filesT } from "./copy";
+import { countKey, countText, filesT } from "./copy";
 import { downloadLink } from "./partial";
 import type { ArtifactRow } from "./types";
 
@@ -377,7 +377,9 @@ export function renderScienceResults(
   shell.appendChild(jsonPane);
   container.appendChild(shell);
 
-  recordsPane.appendChild(noteBox(filesT("science.records.saved", search.records.length.toLocaleString())));
+  recordsPane.appendChild(
+    noteBox(filesT(countKey("science.records.saved", search.records.length), countText(search.records.length))),
+  );
   if (search.conflicts.length) {
     recordsPane.appendChild(
       noteBox(filesT("science.conflictNote", search.conflicts.join(", "))),

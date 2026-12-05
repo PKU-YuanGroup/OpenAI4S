@@ -161,4 +161,8 @@ def test_the_routes_are_contract_inventory():
     assert {spec.name for spec in network_routes.ROUTES} == {
         "network.settings.get",
         "network.settings.put",
+        # R1-NET-5: revoke a process-wide grant.
+        "network.grants.revoke",
+        # R3-NET-3: revoke one session's grant, for that session alone.
+        "network.session_grants.revoke",
     }

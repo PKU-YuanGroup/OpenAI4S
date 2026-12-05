@@ -642,6 +642,213 @@ def _wrap_matplotlib_figure(module: Any) -> None:
         _mark_figure_saves(figure)
 
 
+#: H-24: what each figure showed when a Cell saved it to a file, by content:
+#: the digest of its RGBA rendering at a fixed resolution -> the saved path.
+#: The after-Cell capture (`server/artifacts.py`, `_capture_snippet`) looks an
+#: unsaved figure's digest up here, so the same drawing made again -- a new
+#: Figure object from re-run code, or one a no-op call marked changed -- is
+#: not stored a second time beside the file the Cell wrote. Kernel lifetime,
+#: oldest entries dropped first.
+FIGURE_DIGEST_DPI = 72
+#: The digest render's longest side, in pixels: a poster-sized figure is
+#: rendered smaller rather than as a huge buffer (the same rule both sides).
+_FIGURE_DIGEST_MAX_PIXELS = 1600
+_SAVED_FIGURE_DIGESTS: dict[str, str] = {}
+_SAVED_FIGURE_DIGESTS_MAX = 256
+
+
+def figure_digest(fig: Any) -> str | None:
+    """sha256 of ``fig`` rendered to raw RGBA, or None when it cannot render.
+
+    The unwrapped ``Figure.savefig`` renders into a buffer, so neither the
+    lineage writer nor the save mark sees it.
+    """
+    try:
+        import hashlib
+        import inspect
+        import io
+
+        width, height = fig.get_size_inches()
+        dpi = min(
+            FIGURE_DIGEST_DPI, _FIGURE_DIGEST_MAX_PIXELS / max(width, height, 1e-6)
+        )
+        buffer = io.BytesIO()
+        inspect.unwrap(type(fig).savefig)(fig, buffer, format="rgba", dpi=dpi)
+        return hashlib.sha256(buffer.getvalue()).hexdigest()
+    except Exception:  # noqa: BLE001 - no digest is "not known to be saved"
+        return None
+
+
+def remember_saved_figure(digest: str | None, target: Any) -> None:
+    if not digest:
+        return
+    try:
+        path = os.path.abspath(os.fsdecode(os.fspath(target)))
+    except (TypeError, ValueError):
+        return
+    _SAVED_FIGURE_DIGESTS.pop(digest, None)
+    _SAVED_FIGURE_DIGESTS[digest] = path
+    while len(_SAVED_FIGURE_DIGESTS) > _SAVED_FIGURE_DIGESTS_MAX:
+        _SAVED_FIGURE_DIGESTS.pop(next(iter(_SAVED_FIGURE_DIGESTS)))
+
+
+def saved_figure_path(digest: str | None) -> str | None:
+    """The file a Cell saved this exact drawing to, while that file exists."""
+    path = _SAVED_FIGURE_DIGESTS.get(digest) if digest else None
+    return path if path and os.path.isfile(path) else None
+
+
+#: H-21: a figure a Cell saves as a raster image also gets a PDF copy, staged
+#: where the after-Cell capture freezes it beside that image's version as its
+#: vector twin (`server/artifacts.py`, `attach_vector_twin`; the same staging
+#: folder and name rules, pinned equal by a test). Written here, while the
+#: Figure still exists: a Cell usually closes it right after.
+VECTOR_TWIN_STAGING = (".openai4s", "figure-vectors")
+#: R1-ART-19: what a PDF copy costs is the number of marks it draws one by one
+#: -- a marker on a line, a collection item (scatter point, segment, mesh
+#: cell), a patch -- at about 5-25 us apiece, against about 0.2 us for each
+#: vertex of a plain line (measured with matplotlib 3.11). The copy was made
+#: on every savefig below 200,000 points counted the line way, so a 150,000-
+#: point scatter cost about 0.7 s a save (3.4 s coloured) and a pcolormesh
+#: was not counted at all. Past either limit the figure keeps only its raster
+#: and a note says why (`VECTOR_TWIN_OMITTED_SUFFIX`).
+VECTOR_TWIN_MAX_MARKS = 10_000
+VECTOR_TWIN_MAX_POINTS = 200_000
+#: The note staged in place of the PDF: ``<staged pdf name>`` + this.
+VECTOR_TWIN_OMITTED_SUFFIX = ".omitted.json"
+_NO_MARKER = (None, "None", "none", "", " ")
+_RASTER_FORMATS = frozenset({"png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp"})
+#: The savefig options that decide what the image shows, carried to the copy.
+_TWIN_OPTIONS = (
+    "bbox_inches",
+    "pad_inches",
+    "transparent",
+    "facecolor",
+    "edgecolor",
+    "bbox_extra_artists",
+)
+
+
+def vector_twin_staged_name(relative: str) -> str:
+    """The flat staging name of ``relative``'s vector twin (no sub-folders)."""
+    stem = os.path.splitext(str(relative).replace(os.sep, "/"))[0]
+    return stem.replace("/", "__") + ".pdf"
+
+
+def figure_marks(fig: Any) -> tuple[int, int]:
+    """``(marks, line vertices)`` a PDF of ``fig`` would draw.
+
+    Counted from the artists, without rendering. A QuadMesh is counted by its
+    cells: asking it for its paths would build one per cell.
+    """
+    marks = vertices = 0
+    for ax in fig.axes:
+        for line in ax.get_lines():
+            count = len(line.get_xydata())
+            vertices += count
+            if line.get_marker() not in _NO_MARKER:
+                marks += count
+        for coll in ax.collections:
+            coordinates = getattr(coll, "get_coordinates", None)
+            if callable(coordinates):
+                rows, cols = coordinates().shape[:2]
+                marks += max(rows - 1, 0) * max(cols - 1, 0)
+            else:
+                marks += max(len(coll.get_offsets()), len(coll.get_paths()))
+        marks += len(ax.patches)
+    return marks, vertices
+
+
+def vector_twin_omission(fig: Any) -> dict | None:
+    """Why ``fig`` gets no vector copy, or None when it gets one."""
+    marks, vertices = figure_marks(fig)
+    if marks > VECTOR_TWIN_MAX_MARKS:
+        return {"reason": "marks", "count": marks, "limit": VECTOR_TWIN_MAX_MARKS}
+    if vertices > VECTOR_TWIN_MAX_POINTS:
+        return {"reason": "points", "count": vertices, "limit": VECTOR_TWIN_MAX_POINTS}
+    return None
+
+
+def stage_vector_twin(fig: Any, target: Any, options: dict) -> None:
+    """Stage a PDF of ``fig`` for the raster file it was just saved to.
+
+    A figure past the limits stages a note saying why instead. Whichever of
+    the two a save stages, the other one, left by an earlier save to the same
+    file, no longer describes it and is removed.
+    """
+    try:
+        relative = os.path.relpath(os.path.abspath(os.fsdecode(os.fspath(target))))
+        if relative.startswith("..") or os.path.isabs(relative):
+            return
+        fmt = str(options.get("format") or os.path.splitext(relative)[1][1:]).lower()
+        if fmt not in _RASTER_FORMATS:
+            return
+        staging = os.path.join(*VECTOR_TWIN_STAGING)
+        staged = os.path.join(staging, vector_twin_staged_name(relative))
+        note = staged + VECTOR_TWIN_OMITTED_SUFFIX
+        omission = vector_twin_omission(fig)
+        os.makedirs(staging, exist_ok=True)
+        try:
+            os.unlink(staged if omission is not None else note)
+        except OSError:
+            pass
+        if omission is not None:
+            with _real_open(note, "w", encoding="utf-8") as handle:
+                handle.write(_json.dumps(omission))
+            return
+        import inspect
+
+        inspect.unwrap(type(fig).savefig)(
+            fig,
+            staged,
+            format="pdf",
+            **{name: options[name] for name in _TWIN_OPTIONS if name in options},
+        )
+    except Exception:  # noqa: BLE001 - a missing copy never fails the save
+        pass
+
+
+#: H-90: a figure a Cell saves as a PDF also gets a small PNG of what its page
+#: shows, staged where the after-Cell capture freezes it beside the PDF's
+#: version as the card's thumbnail (`server/artifacts.py`,
+#: `attach_page_preview`; same folder and name rule, pinned equal by a test).
+PAGE_PREVIEW_STAGING = (".openai4s", "figure-previews")
+#: The preview's longest side, in pixels (a card is about 240 px wide).
+PAGE_PREVIEW_EDGE = 480
+
+
+def page_preview_staged_name(relative: str) -> str:
+    """The flat staging name of ``relative``'s page preview."""
+    stem = os.path.splitext(str(relative).replace(os.sep, "/"))[0]
+    return stem.replace("/", "__") + ".png"
+
+
+def stage_page_preview(fig: Any, target: Any, options: dict) -> None:
+    """Stage a small PNG of ``fig`` for the PDF file it was just saved to."""
+    try:
+        relative = os.path.relpath(os.path.abspath(os.fsdecode(os.fspath(target))))
+        if relative.startswith("..") or os.path.isabs(relative):
+            return
+        fmt = str(options.get("format") or os.path.splitext(relative)[1][1:]).lower()
+        if fmt != "pdf":
+            return
+        width, height = fig.get_size_inches()
+        dpi = max(10.0, min(100.0, PAGE_PREVIEW_EDGE / max(width, height, 0.1)))
+        staging = os.path.join(*PAGE_PREVIEW_STAGING)
+        os.makedirs(staging, exist_ok=True)
+        import inspect
+
+        inspect.unwrap(type(fig).savefig)(
+            fig,
+            os.path.join(staging, page_preview_staged_name(relative)),
+            format="png",
+            dpi=dpi,
+            **{name: options[name] for name in _TWIN_OPTIONS if name in options},
+        )
+    except Exception:  # noqa: BLE001 - a missing preview never fails the save
+        pass
+
+
 def _mark_figure_saves(figure: type) -> None:
     """Have each Figure know whether it is on disk as it now looks.
 
@@ -681,6 +888,12 @@ def _mark_figure_saves(figure: type) -> None:
         target = args[0] if args else kwargs.get("fname")
         # A buffer (an inline display) is not a file the Cell delivered.
         to_file = isinstance(target, (str, bytes)) or hasattr(target, "__fspath__")
+        if to_file:
+            # H-24: remembered by content. Before `mark`: the render changes
+            # the dpi for a moment, which raises the stale callback.
+            remember_saved_figure(figure_digest(self), target)
+            stage_vector_twin(self, target, kwargs)
+            stage_page_preview(self, target, kwargs)
         try:
             mark(self, to_file or was_saved)
             if to_file:

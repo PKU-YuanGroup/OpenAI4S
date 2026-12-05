@@ -22,7 +22,11 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator, Protocol
 
-from openai4s.artifact_paths import artifact_role, ignored_artifact_path
+from openai4s.artifact_paths import (
+    AUTO_FIGURE_DIR,
+    artifact_role,
+    ignored_artifact_path,
+)
 from openai4s.artifact_restore import (
     ArtifactRestoreDenied,
     ArtifactRestoreRefused,
@@ -33,11 +37,19 @@ from openai4s.artifact_restore import (
     trusted_snapshot_roots,
 )
 from openai4s.execution import CaptureResult
-from openai4s.security.fsprobe import lstat_is_symlink
+from openai4s.security.fsprobe import (
+    lstat_is_symlink,
+    open_file_nofollow,
+    open_folder_nofollow,
+    unlink_file_nofollow,
+    write_file_nofollow,
+)
 from openai4s.server.errors import record_diagnostic
 from openai4s.storage.artifacts import (
     LEGACY_PYTHON_KERNEL_MODES,
+    PAGE_PREVIEW_SUFFIX,
     ArtifactDeliveryReferenceError,
+    page_preview_path,
 )
 
 _EMBEDDED_IMAGE_TYPES = frozenset(
@@ -914,7 +926,12 @@ def _md_fence(body: str) -> str:
 
 
 def _write_confined_text(workspace: Path, relative: Path, content: str) -> Path:
-    """Write under ``workspace`` without following a final-component symlink."""
+    """Write under ``workspace`` without following a symlink.
+
+    R1-ART-25: the text goes to a new file in the held folder, renamed over
+    the name, so a name a Cell made a hard link to another file is replaced
+    rather than truncated and written through.
+    """
     root = workspace.expanduser().resolve()
     directory = root / relative.parent
     directory.mkdir(parents=True, exist_ok=True)
@@ -926,29 +943,12 @@ def _write_confined_text(workspace: Path, relative: Path, content: str) -> Path:
     if target.is_symlink():
         raise OSError("artifact target must not be a symlink")
     target.resolve(strict=False).relative_to(root)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    directory_descriptor: int | None = None
-    try:
-        if os.open in os.supports_dir_fd:
-            directory_flags = (
-                os.O_RDONLY
-                | getattr(os, "O_DIRECTORY", 0)
-                | getattr(os, "O_NOFOLLOW", 0)
-            )
-            directory_descriptor = os.open(resolved_directory, directory_flags)
-            descriptor = os.open(
-                relative.name,
-                flags,
-                0o600,
-                dir_fd=directory_descriptor,
-            )
-        else:  # pragma: no cover - native Windows kernels are unsupported
-            descriptor = os.open(target, flags, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(content)
-    finally:
-        if directory_descriptor is not None:
-            os.close(directory_descriptor)
+    write_file_nofollow(
+        root,
+        (*resolved_directory.relative_to(root).parts, relative.name),
+        content.encode("utf-8"),
+        mode=0o600,
+    )
     if target.is_symlink() or not target.resolve(strict=True).is_relative_to(root):
         raise OSError("artifact target escaped its workspace")
     return target
@@ -2159,28 +2159,103 @@ class ArtifactManager:
     def _vector_twin_target(self, meta: Mapping[str, Any] | None) -> Path | None:
         """The twin path, only when it is a direct child of trusted storage."""
 
-        target = vector_twin_path(meta)
+        return self._trusted_beside(vector_twin_path(meta))
+
+    def _trusted_beside(self, target: Path | None) -> Path | None:
+        """``target`` (a file beside a snapshot), only when it is a direct
+        child of trusted storage."""
+
         if target is None:
             return None
         root = Path(os.path.abspath(self.data_dir / "artifact-versions"))
         target = Path(os.path.abspath(target))
         return target if target.parent == root else None
 
+    def attach_page_preview(
+        self, version_id: str, workspace: Path, relative: str
+    ) -> dict | None:
+        """H-90: freeze the PNG the kernel's savefig hook staged for a PDF
+        figure (`stage_page_preview`) beside the snapshot of ``version_id``;
+        returns ``{"format": "png", "size_bytes"}``. The staged copy is
+        removed whatever happens; a symlink, a non-regular file, an oversized
+        one or bytes that are not a PNG are ignored."""
+
+        staged = page_preview_staged_name(relative)
+        folder = _staging_folder(workspace, PAGE_PREVIEW_STAGING)
+        if folder is None:
+            return None
+        try:
+            try:
+                info = os.stat(staged, dir_fd=folder, follow_symlinks=False)
+            except OSError:
+                return None
+            if not stat.S_ISREG(info.st_mode) or not (
+                8 <= info.st_size <= _PAGE_PREVIEW_MAX_BYTES
+            ):
+                return None
+            target = self._trusted_beside(
+                page_preview_path(dict(self.store.version_meta(version_id) or {}))
+            )
+            if target is None:
+                return None
+            if not target.exists():
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                descriptor = os.open(staged, flags, dir_fd=folder)
+                with os.fdopen(descriptor, "rb") as handle:
+                    data = handle.read(_PAGE_PREVIEW_MAX_BYTES + 1)
+                if len(data) > _PAGE_PREVIEW_MAX_BYTES or not data.startswith(
+                    b"\x89PNG\r\n\x1a\n"
+                ):
+                    return None
+                pending = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+                try:
+                    pending.write_bytes(data)
+                    os.replace(pending, target)
+                finally:
+                    pending.unlink(missing_ok=True)
+            return {"format": "png", "size_bytes": target.stat().st_size}
+        except OSError as error:
+            record_diagnostic(error, surface="artifacts:page_preview")
+            return None
+        finally:
+            _consume_staged(folder, staged)
+
+    def page_preview_file(self, meta: Mapping[str, Any] | None) -> Path | None:
+        """H-90: the version's page preview as a regular file in trusted storage."""
+
+        target = self._trusted_beside(page_preview_path(dict(meta or {})))
+        if target is None:
+            return None
+        try:
+            info = os.lstat(target)
+        except OSError:
+            return None
+        return target if stat.S_ISREG(info.st_mode) else None
+
     def attach_vector_twin(
         self, version_id: str, workspace: Path, figure: str
     ) -> dict | None:
-        """G-101: freeze the staged PDF of auto-captured ``figure`` beside the
-        snapshot of ``version_id``; returns ``{"format", "size_bytes"}``.
+        """G-101: freeze the staged PDF of ``figure`` beside the snapshot of
+        ``version_id``; returns ``{"format", "size_bytes"}``. The PDF is staged
+        by the capture snippet for an auto-captured figure and, H-21, by the
+        kernel's savefig hook for a raster image a Cell saved itself.
 
         The staged copy is removed whatever happens. A symlink, a non-regular
         file, an oversized one or bytes that are not a PDF are ignored.
+        R1-ART-19: with no PDF staged, the kernel's note saying why (a figure
+        too dense for one) is frozen beside the snapshot instead.
         """
 
-        staged = Path(workspace, *VECTOR_TWIN_STAGING, Path(figure).stem + ".pdf")
+        staged = vector_twin_staged_name(figure)
+        note = staged + VECTOR_TWIN_OMITTED_SUFFIX
+        folder = _staging_folder(workspace, VECTOR_TWIN_STAGING)
+        if folder is None:
+            return None
         try:
             try:
-                info = os.lstat(staged)
+                info = os.stat(staged, dir_fd=folder, follow_symlinks=False)
             except OSError:
+                self._freeze_twin_omission(version_id, folder, note)
                 return None
             if not stat.S_ISREG(info.st_mode) or not (
                 5 <= info.st_size <= _VECTOR_TWIN_MAX_BYTES
@@ -2191,7 +2266,7 @@ class ArtifactManager:
                 return None
             if not target.exists():
                 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                descriptor = os.open(staged, flags)
+                descriptor = os.open(staged, flags, dir_fd=folder)
                 with os.fdopen(descriptor, "rb") as handle:
                     data = handle.read(_VECTOR_TWIN_MAX_BYTES + 1)
                 if len(data) > _VECTOR_TWIN_MAX_BYTES or not data.startswith(b"%PDF-"):
@@ -2208,9 +2283,70 @@ class ArtifactManager:
             return None
         finally:
             try:
-                staged.unlink(missing_ok=True)
+                os.unlink(note, dir_fd=folder)
             except OSError:
                 pass
+            _consume_staged(folder, staged)
+
+    def _freeze_twin_omission(self, version_id: str, folder: int, note: str) -> None:
+        """Freeze what a staged note says beside the snapshot of ``version_id``.
+
+        Read without following a link, as a regular file of at most 1 KiB;
+        only the three fields of a well-formed note are kept.
+        """
+
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            flags |= getattr(os, "O_NONBLOCK", 0)
+            descriptor = os.open(note, flags, dir_fd=folder)
+        except OSError:
+            return
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return
+            raw = handle.read(_VECTOR_TWIN_NOTE_MAX_BYTES + 1)
+        if len(raw) > _VECTOR_TWIN_NOTE_MAX_BYTES:
+            return
+        omission = _vector_twin_omission(raw)
+        target = self._vector_twin_omitted_target(self.store.version_meta(version_id))
+        if omission is None or target is None:
+            return
+        pending = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            pending.write_text(json.dumps(omission), encoding="utf-8")
+            os.replace(pending, target)
+        except OSError as error:
+            record_diagnostic(error, surface="artifacts:vector_twin")
+        finally:
+            pending.unlink(missing_ok=True)
+
+    def _vector_twin_omitted_target(
+        self, meta: Mapping[str, Any] | None
+    ) -> Path | None:
+        snapshot = (meta or {}).get("snapshot_path")
+        return self._trusted_beside(
+            Path(str(snapshot) + VECTOR_TWIN_OMITTED_SIDECAR) if snapshot else None
+        )
+
+    def vector_twin_omitted(self, meta: Mapping[str, Any] | None) -> dict | None:
+        """R1-ART-19: why the version has no vector copy, when it was too dense
+        for one: ``{"reason": "marks" | "points", "count", "limit"}``."""
+
+        if self.vector_twin_file(meta) is not None:
+            return None
+        target = self._vector_twin_omitted_target(meta)
+        if target is None:
+            return None
+        try:
+            info = os.lstat(target)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > (
+                _VECTOR_TWIN_NOTE_MAX_BYTES
+            ):
+                return None
+            raw = target.read_bytes()
+        except OSError:
+            return None
+        return _vector_twin_omission(raw)
 
     def vector_twin_file(self, meta: Mapping[str, Any] | None) -> Path | None:
         """The version's vector twin as a regular file in trusted storage."""
@@ -3541,13 +3677,14 @@ class ArtifactManager:
             trusted_roots.append(self.workspace_for(root_frame_id))
         else:
             trusted_roots.append(self.data_dir / "uploads")
+        versions_root = self.versions_dir().resolve()
         for path in stale_paths:
             try:
                 candidate = Path(os.path.abspath(Path(path).expanduser()))
                 if lstat_is_symlink(candidate):
                     continue
                 resolved = candidate.resolve(strict=False)
-                allowed = False
+                allowed: Path | None = None
                 for root in trusted_roots:
                     lexical_root = Path(os.path.abspath(root))
                     resolved_root = root.resolve()
@@ -3556,11 +3693,29 @@ class ArtifactManager:
                     ) and (
                         resolved == resolved_root or resolved_root in resolved.parents
                     ):
-                        allowed = True
+                        allowed = resolved_root
                         break
-                if not allowed:
+                if allowed is None:
                     continue
-                candidate.unlink()
+                # R1-ART-17: removed inside its folder, opened below the
+                # trusted root without following a link and held, so a
+                # folder swapped for a link after the checks above is
+                # refused rather than followed.
+                parts = resolved.relative_to(allowed).parts
+                try:
+                    unlink_file_nofollow(allowed, parts)
+                finally:
+                    # R1-ART-23: a snapshot's sidecars go with it, as they do
+                    # when the whole session is deleted; only in snapshot
+                    # storage, where a name with the suffix is never the user's.
+                    if allowed == versions_root:
+                        for suffix in SNAPSHOT_SIDECAR_SUFFIXES:
+                            try:
+                                unlink_file_nofollow(
+                                    allowed, (*parts[:-1], parts[-1] + suffix)
+                                )
+                            except OSError:
+                                pass
             except OSError:
                 pass
         self._notify(
@@ -4234,7 +4389,15 @@ class ArtifactManager:
         honor_delegated_claims: bool = True,
         artifact_receipts: Mapping[str, Mapping[str, Any]] | None = None,
         cell_failed: bool = False,
+        producer_for_path: Callable[[Path], str | None] | None = None,
     ) -> CaptureResult:
+        """Register the files a Cell changed.
+
+        ``producer_for_path`` (H-76) names, per changed file, a delegated
+        child frame whose own kernel wrote it; that file is registered under
+        the child frame with the child's environment, every other file under
+        ``producer_frame_id`` as before.
+        """
         receipt_map = (
             artifact_receipt_map(artifact_receipts.values())
             if artifact_receipts
@@ -4383,6 +4546,7 @@ class ArtifactManager:
                 if changed
                 else None
             )
+            child_env_snapshots: dict[str, str | None] = {}
             for path in sorted(
                 changed,
                 key=lambda item: (
@@ -4401,13 +4565,31 @@ class ArtifactManager:
                     if relative in frozen_receipts
                     else None
                 )
+                producer = producer_frame_id
+                file_env_snapshot_id = env_snapshot_id
+                child = None
+                if producer_for_path is not None and relative not in receipt_map:
+                    try:
+                        child = producer_for_path(path)
+                    except Exception:  # noqa: BLE001 - attribution is best-effort
+                        child = None
+                if child:
+                    producer = child
+                    if child not in child_env_snapshots:
+                        # The child's own Python kernel wrote it (the write
+                        # audit is Python-only); the parent Cell's remote
+                        # entries are not known to be the child's.
+                        child_env_snapshots[child] = self.capture_environment(
+                            None, root_frame_id=child, language="python"
+                        )
+                    file_env_snapshot_id = child_env_snapshots[child]
                 metadata = self.register_file(
                     session,
                     path,
                     cell_id,
                     emit,
-                    env_snapshot_id=env_snapshot_id,
-                    producer_frame_id=producer_frame_id,
+                    env_snapshot_id=file_env_snapshot_id,
+                    producer_frame_id=producer,
                     source=receipt.get("source"),
                     input_version_ids=receipt_lineage.get(relative),
                     expected_checksum=(
@@ -4420,12 +4602,25 @@ class ArtifactManager:
                     if check is not None:
                         # G-99: shown on the figure's thumbnail in the card.
                         metadata["figure_check"] = check
-                    if relative in figure_set and metadata.get("version_id"):
+                    # H-21: a raster image the Cell saved itself has a twin
+                    # when its savefig staged one (`stage_vector_twin`).
+                    if metadata.get("version_id") and (
+                        relative in figure_set
+                        or relative.lower().endswith(_RASTER_TWIN_SUFFIXES)
+                    ):
                         twin = self.attach_vector_twin(
                             str(metadata["version_id"]), session.workspace, relative
                         )
                         if twin is not None:
                             metadata["vector_twin"] = twin
+                    # H-90: a PDF figure the Cell saved has a first-page PNG
+                    # when its savefig staged one (`stage_page_preview`).
+                    if metadata.get("version_id") and relative.lower().endswith(".pdf"):
+                        preview = self.attach_page_preview(
+                            str(metadata["version_id"]), session.workspace, relative
+                        )
+                        if preview is not None:
+                            metadata["page_preview"] = True
                     artifacts.append(metadata)
                 if relative not in figure_set:
                     files_written.append(relative)
@@ -4433,9 +4628,37 @@ class ArtifactManager:
             for frozen in frozen_receipts.values():
                 frozen.path.unlink(missing_ok=True)
             raise
+        # H-23: the file list is reconciled with the working directory at the
+        # end of each Cell. A Cell that deleted one of the session's files
+        # sends the bare refresh signal, so the list re-reads which still exist.
+        if self._removed_session_file(session, before, after):
+            emit({"type": "artifact_created", "root_frame_id": session.root_frame_id})
         return CaptureResult(
             figures, files_written, artifacts, figure_checks=figure_checks
         )
+
+    #: How many deleted paths one Cell's reconciliation looks up at most.
+    _REMOVED_LOOKUP_MAX = 64
+
+    def _removed_session_file(
+        self,
+        session: ArtifactSession,
+        before: WorkspaceSnapshot,
+        after: WorkspaceSnapshot,
+    ) -> bool:
+        """Whether a file of this session's Artifacts was deleted in the Cell."""
+
+        removed = [path for path in before if path not in after]
+        for raw in removed[: self._REMOVED_LOOKUP_MAX]:
+            try:
+                relative = str(Path(raw).relative_to(session.workspace))
+                if self.store.artifact_by_filename(
+                    relative, session.root_frame_id, strict=True
+                ):
+                    return True
+            except Exception as error:  # noqa: BLE001 - a refresh is optional
+                record_diagnostic(error, surface="artifacts:capture:removed")
+        return False
 
     def capture_environment(
         self,
@@ -4718,7 +4941,12 @@ class BackgroundCaptureLifetime:
         except Exception as error:  # noqa: BLE001 — the job's outcome stands
             record_diagnostic(error, surface="artifacts:record:background")
         finally:
-            return self._lease.__exit__(*exc_info)
+            # R6-LEAD-1: released here, answered below. `return` in this
+            # block discarded a KeyboardInterrupt or SystemExit that arrived
+            # while the cell was written, and from 3.14 it is a SyntaxWarning
+            # (PEP 765) that `-W error` turns into a daemon that cannot start.
+            released = self._lease.__exit__(*exc_info)
+        return released
 
 
 #: The Notebook runtime segment a background cell is shown under. It ran in a
@@ -4835,8 +5063,18 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
     #
     # SCI-28: "figure_cell3_1.png" said nothing about the figure, and a
     # report citing it could not be matched to it. The figure's own title
-    # (its suptitle, else its first axes title) is appended to the name; the
-    # "figure_cellN_" prefix stays, because image annotations read N from it.
+    # (its suptitle, else its first axes title) names the file.
+    #
+    # H-16: the name carried the Cell number too, so re-running the same code
+    # in a revision round left a second full set (`figure_cell6_*` and
+    # `figure_cell28_*`). The name is now the title alone, at most 40
+    # characters (`auto_figures/<title>.png`, `_2`, `_3` for a repeat within
+    # one Cell), or for an untitled figure a hash of its PNG
+    # (`auto_figures/figure_<10 hex>.png`). The PNG is rendered into memory
+    # first: bytes equal to the file already at that name are not written
+    # again, so the same figure joins the Artifact it already has without a
+    # new version (after a kernel restart too); a changed figure with the
+    # same title rewrites the file and becomes that Artifact's next version.
     #
     # G-99: before a figure is saved and closed, the figure-style Skill's
     # geometry check runs on it (`capture_check`: overlapping labels, labels
@@ -4846,10 +5084,25 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
     # it or without matplotlib the check is skipped and nothing else changes.
     # A failed Cell's figures are not checked, as they are not saved.
     #
+    # H-24: "what it shows is not already in a file" is also answered by
+    # content. The kernel remembers the digest of every figure a Cell saved to
+    # a file (`provenance.figure_digest`, its RGBA rendering at a fixed dpi);
+    # an unmarked figure whose digest names a file that still exists is kept,
+    # not saved again -- the same drawing made by re-run code, or marked
+    # changed by a call that changed nothing, was stored as a second file of
+    # identical content. A figure that is saved goes into the top-level
+    # `auto_figures/` folder, which `artifact_role` classes as an intermediate
+    # (process) file: the deliverables are the files the Cell wrote itself.
+    # The capture's own save goes through the unwrapped `savefig` and records
+    # its digest, so the same drawing in a later Cell is not saved again
+    # either; that earlier file is still reported as the Cell's figure.
+    #
     # G-101: an auto-saved figure is written at 200 dpi, and also as a PDF
     # staged under the workspace's hidden `.openai4s/figure-vectors/`, which
-    # `capture` freezes beside the PNG version's snapshot as its vector twin
-    # (a dense figure, past `_VECTOR_TWIN_MAX_POINTS`, keeps only the PNG).
+    # `capture` freezes beside the PNG version's snapshot as its vector twin.
+    # R1-ART-19: staged by the kernel's own `stage_vector_twin`, so one rule
+    # decides which figures are too dense for one (they keep only the PNG and
+    # a note says why) for a figure the Cell saved and one saved here.
     return (
         "import json as __oj\n"
         "import re as __ore\n"
@@ -4870,10 +5123,15 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "try:\n"
         " import sys as __sys\n"
         " import os as __oos\n"
+        " import inspect as __ins\n"
         " __plt=__sys.modules.get('matplotlib.pyplot')\n"
+        " __pv=__sys.modules.get('openai4s.kernel.provenance')\n"
+        " import hashlib as __ohl\n"
+        " import io as __oio\n"
+        " __used=set()\n"
         " if __plt is not None:\n"
         "  for __n in list(__plt.get_fignums()):\n"
-        f"   __nm='figure_cell{index}_'+str(__n)+'.png'\n"
+        "   __nm=None\n"
         "   __t=''\n"
         "   try:\n"
         "    __f=__plt.figure(__n)\n"
@@ -4882,15 +5140,39 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "     __t=(__st.get_text() if __st is not None else '') or next("
         "(__a.get_title() for __a in __f.axes if __a.get_title()),'')\n"
         "     __t=__ore.sub(r'\\W+','_',str(__t)).strip('_')[:40].strip('_')\n"
-        f"     if __t: __nm='figure_cell{index}_'+str(__n)+'_'+__t+'.png'\n"
         "    except Exception: pass\n"
         "    __kept=getattr(__f,'_openai4s_saved',False) is True\n"
         "    __drawn=any(getattr(__f,__a,None) for __a in ('axes','texts',"
         "'lines','patches','images','legends','artists','subfigs'))\n"
+        "    __d=None\n"
+        "    __auto=False\n"
+        f"    if {bool(save)} and __drawn and not __kept and __pv is not None:\n"
+        "     try:\n"
+        "      __d=__pv.figure_digest(__f)\n"
+        "      __hit=__pv.saved_figure_path(__d)\n"
+        "      if __hit:\n"
+        "       __kept=True\n"
+        "       __f._openai4s_saved_path=__hit\n"
+        "       __hr=__oos.path.relpath(__hit)\n"
+        f"       __auto=__hr.startswith({AUTO_FIGURE_DIR!r}+__oos.sep)\n"
+        "       if __auto: __osfigs.append(__hr)\n"
+        "     except Exception: pass\n"
+        "    __sv=__ins.unwrap(type(__f).savefig)\n"
+        f"    if {bool(save)} and __drawn and not __kept:\n"
+        "     __buf=__oio.BytesIO()\n"
+        "     __sv(__f,__buf,format='png',dpi=200,bbox_inches='tight')\n"
+        "     __png=__buf.getvalue()\n"
+        "     __base=__t or 'figure_'+__ohl.sha256(__png).hexdigest()[:10]\n"
+        f"     __nm={AUTO_FIGURE_DIR!r}+'/'+__base+'.png'\n"
+        "     __k=2\n"
+        "     while __nm in __used:\n"
+        f"      __nm={AUTO_FIGURE_DIR!r}+'/'+__base+'_'+str(__k)+'.png'\n"
+        "      __k+=1\n"
+        "     __used.add(__nm)\n"
         f"    if {bool(save)} and __drawn:\n"
         "     try:\n"
         "      __chk=__osfigcheck().capture_check(__f,__t or 'figure '+str(__n),"
-        "bbox_inches=(None if __kept else 'tight'))\n"
+        "bbox_inches=(None if __kept and not __auto else 'tight'))\n"
         "      __src=getattr(__f,'_openai4s_saved_path',None) if __kept else __nm\n"
         "      if __src:\n"
         "       __src=__oos.path.relpath(__oos.path.abspath(__src))\n"
@@ -4900,18 +5182,20 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
         "      __oschecks.append(__chk)\n"
         "     except Exception: pass\n"
         f"    if {bool(save)} and __drawn and not __kept:\n"
-        "     __f.savefig(__nm,dpi=200,bbox_inches='tight')\n"
+        "     __same=False\n"
+        "     if __oos.path.isfile(__nm):\n"
+        "      try:\n"
+        "       with open(__nm,'rb') as __fh: __same=__fh.read()==__png\n"
+        "      except OSError: pass\n"
         "     __osfigs.append(__nm)\n"
-        "     try:\n"
-        "      __pts=sum(len(__l.get_xydata()) for __a in __f.axes"
-        " for __l in __a.get_lines())+sum(len(__c.get_offsets())"
-        " for __a in __f.axes for __c in __a.collections)\n"
-        f"      if __pts<={_VECTOR_TWIN_MAX_POINTS}:\n"
-        f"       __vd=__oos.path.join(*{VECTOR_TWIN_STAGING!r})\n"
-        "       __oos.makedirs(__vd,exist_ok=True)\n"
-        "       __f.savefig(__oos.path.join(__vd,__nm[:-4]+'.pdf'),"
-        "format='pdf',bbox_inches='tight')\n"
-        "     except Exception: pass\n"
+        "     if __d: __pv.remember_saved_figure(__d,__nm)\n"
+        "     if not __same:\n"
+        f"      __oos.makedirs({AUTO_FIGURE_DIR!r},exist_ok=True)\n"
+        "      with open(__nm,'wb') as __fh: __fh.write(__png)\n"
+        "      try:\n"
+        "       if __pv is not None:\n"
+        "        __pv.stage_vector_twin(__f,__nm,{'bbox_inches':'tight'})\n"
+        "      except Exception: pass\n"
         "    __plt.close(__n)\n"
         "   except Exception: pass\n"
         "except Exception: pass\n"
@@ -4927,9 +5211,125 @@ def _capture_snippet(index: int, *, save: bool = True) -> str:
 VECTOR_TWIN_SUFFIX = ".vector.pdf"
 VECTOR_TWIN_STAGING = (".openai4s", "figure-vectors")
 _VECTOR_TWIN_MAX_BYTES = 32 * 1024 * 1024
-#: A figure with more plotted points than this keeps only its PNG: a vector
-#: copy of a dense scatter is slower to write and larger than the raster.
-_VECTOR_TWIN_MAX_POINTS = 200_000
+#: R1-ART-19: a figure too dense for a vector copy (the kernel's
+#: `provenance.vector_twin_omission`) stages a note in place of the PDF,
+#: ``<staged pdf name>`` + this; capture freezes what it says beside the
+#: snapshot (``<snapshot>`` + `VECTOR_TWIN_OMITTED_SIDECAR`), so the version
+#: can say why it has no PDF.
+VECTOR_TWIN_OMITTED_SUFFIX = ".omitted.json"
+VECTOR_TWIN_OMITTED_SIDECAR = ".vector.omitted.json"
+#: R1-ART-23: the files that live beside a version's snapshot
+#: (``<snapshot>`` + suffix) and die with it: the PDF twin, H-90's page
+#: preview and the omission note. Deleting one Artifact and deleting a whole
+#: session both remove exactly these, so a new kind is named here once.
+SNAPSHOT_SIDECAR_SUFFIXES = (
+    VECTOR_TWIN_SUFFIX,
+    PAGE_PREVIEW_SUFFIX,
+    VECTOR_TWIN_OMITTED_SIDECAR,
+)
+_VECTOR_TWIN_NOTE_MAX_BYTES = 1024
+_VECTOR_TWIN_OMISSION_REASONS = frozenset({"marks", "points"})
+
+
+def _vector_twin_omission(raw: bytes) -> dict | None:
+    """The ``{"reason", "count", "limit"}`` a note says, or None if malformed."""
+
+    try:
+        note = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(note, dict) or note.get("reason") not in (
+        _VECTOR_TWIN_OMISSION_REASONS
+    ):
+        return None
+    numbers = [note.get("count"), note.get("limit")]
+    if not all(type(n) is int and 0 <= n < 2**53 for n in numbers):
+        return None
+    return {"reason": note["reason"], "count": numbers[0], "limit": numbers[1]}
+
+
+def _staging_folder(workspace: Path, parts: tuple[str, ...]) -> int | None:
+    """A descriptor for the staging folder ``workspace/<parts>``, or None.
+
+    R1-ART-1: the kernel owns the workspace and can replace ``.openai4s`` or a
+    staging folder with a link to anywhere. The daemon is not sandboxed, so
+    every step below the workspace is opened without following a link, and
+    the staged file is then read and removed relative to that descriptor:
+    a link only ever names something inside the folder actually opened.
+    The walk itself is ``fsprobe.open_folder_nofollow`` (R1-ART-16).
+    """
+
+    return open_folder_nofollow(workspace, parts)
+
+
+def write_workspace_file(workspace: Path, relative: str, data: bytes) -> Path:
+    """Write ``workspace/<relative>`` without following a link a Cell left.
+
+    R1-ART-13: the daemon writes into a workspace the kernel owns. The
+    folder is opened as R1-ART-1 opens a staging folder (no link below the
+    workspace is followed), the bytes go to a new file in it (O_EXCL and
+    O_NOFOLLOW), and a rename within that folder then replaces whatever held
+    the name -- a link included -- instead of writing through it.
+    """
+
+    parts = PurePosixPath(str(relative).replace("\\", "/")).parts
+    if not parts or any(part in ("", ".", "..", "/") for part in parts):
+        raise OSError(f"not a workspace file name: {relative!r}")
+    write_file_nofollow(workspace, parts, data)
+    return Path(workspace, *parts)
+
+
+def open_workspace_file(workspace: Path, parts: tuple[str, ...], flags: int) -> int:
+    """Open ``workspace/<parts>`` with ``flags`` without following a link below it.
+
+    R1-ART-14: the reading side of ``write_workspace_file``. The folders are
+    opened and held as R1-ART-1 opens a staging folder, and the file is opened
+    in the last one with O_NOFOLLOW added, so the descriptor is of the file
+    that was inside the workspace when it was opened, whatever a Cell renames
+    afterwards. Raises ``OSError`` when a component is a link, is missing or
+    is not a folder.
+    """
+
+    return open_file_nofollow(workspace, parts, flags)
+
+
+def _consume_staged(folder: int, name: str) -> None:
+    """Remove the staged entry ``name`` of ``folder`` and close ``folder``."""
+
+    try:
+        os.unlink(name, dir_fd=folder)
+    except OSError:
+        pass
+    finally:
+        os.close(folder)
+
+
+def vector_twin_staged_name(relative: str) -> str:
+    """The flat name ``relative``'s twin is staged under (H-21: a Cell's own
+    image can sit in a sub-folder; the staging folder has none, so a link
+    there cannot lead the daemon elsewhere). Mirrors the kernel's
+    ``provenance.vector_twin_staged_name``."""
+
+    stem = str(PurePosixPath(str(relative).replace("\\", "/")).with_suffix(""))
+    return stem.replace("/", "__") + ".pdf"
+
+
+#: H-21: the extensions of a raster image that can have a vector twin.
+_RASTER_TWIN_SUFFIXES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp")
+
+#: H-90: where the kernel's savefig hook stages a PDF figure's first page as
+#: a PNG (`provenance.stage_page_preview`; same folder and name rule, pinned
+#: equal by a test). Frozen beside the PDF version's snapshot.
+PAGE_PREVIEW_STAGING = (".openai4s", "figure-previews")
+_PAGE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+
+
+def page_preview_staged_name(relative: str) -> str:
+    """The flat name ``relative``'s page preview is staged under. Mirrors the
+    kernel's ``provenance.page_preview_staged_name``."""
+
+    stem = str(PurePosixPath(str(relative).replace("\\", "/")).with_suffix(""))
+    return stem.replace("/", "__") + ".png"
 
 
 def vector_twin_path(meta: Mapping[str, Any] | None) -> Path | None:

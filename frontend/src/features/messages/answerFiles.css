@@ -36,6 +36,33 @@
   border-color: var(--accent-line);
 }
 
+/* R1-UIA-20: "+N more" after the first cards; it adds the next ones in place. */
+.md ul.answer-files > li.af-more-item {
+  display: flex;
+  margin: 0;
+}
+
+.answer-files .af-more-files {
+  flex: 1;
+  min-height: 44px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-100);
+  color: var(--text-200);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.answer-files .af-more-files:hover {
+  background: var(--bg-200);
+}
+
+.answer-files .af-more-files:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
 .af-card .af-thumb {
   position: relative;
   box-sizing: border-box;

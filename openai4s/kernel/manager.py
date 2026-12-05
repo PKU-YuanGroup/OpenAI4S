@@ -100,6 +100,36 @@ _STDERR_TAIL_BYTES = 64 * 1024
 #: the transport to wake the existing (and only) frame reader; it never starts
 #: a competing reader.
 _SKILL_SIDECAR_INITIALIZATION_TIMEOUT_S = 15.0
+#: Starts of one local worker while bubblewrap keeps exiting at a file its
+#: command masked that was gone by the time it mounted (`_vanished_mask_target`).
+_VANISHED_MASK_SPAWN_ATTEMPTS = 3
+
+
+def _vanished_mask_target(wrapped_command: list[str], stderr: str) -> str | None:
+    """The file this command masked that bubblewrap exited at, if it did.
+
+    `_bwrap_read_masks` masks a secret file with ``--ro-bind /dev/null
+    <file>`` only if the file exists when the command is built. A SQLite
+    rollback journal exists only while a write transaction is open, so it can
+    be there then and gone when bubblewrap mounts. bubblewrap then has to
+    create the mount point under the read-only root, cannot, and exits before
+    the worker starts; its last line is ``bwrap: Can't create file at <file>:
+    Read-only file system``. Any other ending, or a file this command did not
+    mask, gives None.
+    """
+    lines = stderr.strip().splitlines()
+    prefix, suffix = "bwrap: Can't create file at ", ": Read-only file system"
+    if not lines or not (lines[-1].startswith(prefix) and lines[-1].endswith(suffix)):
+        return None
+    named = lines[-1][len(prefix) : -len(suffix)]
+    # bubblewrap's own options only: what follows `--` is the worker's argv.
+    options = list(wrapped_command)
+    if "--" in options:
+        options = options[: options.index("--")]
+    for index in range(len(options) - 2):
+        if options[index : index + 3] == ["--ro-bind", "/dev/null", named]:
+            return named
+    return None
 
 
 class _StderrTail:
@@ -389,27 +419,53 @@ class Kernel:
 
         command = self.argv or [self.python, "-u", str(_WORKER)]
         child_environment = self._child_env()
-        wrapped_command = self._sandbox.wrap_command(command)
-        pass_fds_for = getattr(self._sandbox, "popen_pass_fds", None)
-        adopt_process = getattr(self._sandbox, "adopt_process", None)
-        pass_fds = tuple(pass_fds_for()) if callable(pass_fds_for) else ()
-        self._transport = PipeTransport(
-            wrapped_command,
-            cwd=self.cwd,
-            env=self._sandbox.apply_environment(child_environment),
-            stderr_tail_factory=lambda: _StderrTail(_STDERR_TAIL_BYTES),
-            pass_fds=pass_fds,
-            # The process-adoption callback exists solely for the inherited
-            # bubblewrap ``--info-fd`` channel. Keeping it off the ordinary
-            # Seatbelt/single-user path preserves the historical Popen
-            # contract (including lightweight process fakes in embedders).
-            process_started=(
-                adopt_process if pass_fds and callable(adopt_process) else None
-            ),
-        )
-        self._stderr_tail = self._transport.stderr_tail
-        if is_python_worker:
-            self._initialize_skill_sidecar_attestation()
+        for attempt in range(1, _VANISHED_MASK_SPAWN_ATTEMPTS + 1):
+            wrapped_command = self._sandbox.wrap_command(command)
+            pass_fds_for = getattr(self._sandbox, "popen_pass_fds", None)
+            adopt_process = getattr(self._sandbox, "adopt_process", None)
+            pass_fds = tuple(pass_fds_for()) if callable(pass_fds_for) else ()
+            self._transport = PipeTransport(
+                wrapped_command,
+                cwd=self.cwd,
+                env=self._sandbox.apply_environment(child_environment),
+                stderr_tail_factory=lambda: _StderrTail(_STDERR_TAIL_BYTES),
+                pass_fds=pass_fds,
+                # The process-adoption callback exists solely for the inherited
+                # bubblewrap ``--info-fd`` channel. Keeping it off the ordinary
+                # Seatbelt/single-user path preserves the historical Popen
+                # contract (including lightweight process fakes in embedders).
+                process_started=(
+                    adopt_process if pass_fds and callable(adopt_process) else None
+                ),
+            )
+            self._stderr_tail = self._transport.stderr_tail
+            if is_python_worker:
+                try:
+                    self._initialize_skill_sidecar_attestation()
+                except RuntimeError:
+                    # bubblewrap exited before the worker started, at a file
+                    # this command masked that was gone when it mounted (see
+                    # `_vanished_mask_target`). Nothing ran, so build the
+                    # command again, which recomputes its masks, and start it
+                    # again. Any other failure, and the last attempt, fail as
+                    # they always have.
+                    if (
+                        attempt == _VANISHED_MASK_SPAWN_ATTEMPTS
+                        or _vanished_mask_target(
+                            wrapped_command, "".join(self._stderr_tail or [])
+                        )
+                        is None
+                    ):
+                        raise
+                    _kernel_event(
+                        "kernel.spawn.retry",
+                        self,
+                        is_python_worker=is_python_worker,
+                        attempt=attempt + 1,
+                        reason="mask_target_vanished",
+                    )
+                    continue
+            break
         _kernel_event("kernel.spawn", self, is_python_worker=is_python_worker)
         return self._transport.process
 
@@ -433,6 +489,10 @@ class Kernel:
         failure: BaseException | None = None
         timed_out = False
         finished = False
+        # What came back instead of the answer, for the failure's message: an
+        # answer that never came is otherwise indistinguishable from a worker
+        # that exited at start, sent some other frame, or only logged.
+        received: str | None = None
         timer_state_lock = threading.Lock()
 
         def _expire_initialization() -> None:
@@ -467,6 +527,7 @@ class Kernel:
             while diagnostic_frames <= 8:
                 frame = self._readline()
                 if not isinstance(frame, dict):
+                    received = "eof" if frame is None else type(frame).__name__
                     break
                 if frame.get("type") == "log":
                     diagnostic_frames += 1
@@ -475,7 +536,11 @@ class Kernel:
                     frame.get("type") == "initialized"
                     and frame.get("id") == initialization_id
                 )
+                if not initialized:
+                    received = f"a {frame.get('type')!r} frame"
                 break
+            else:
+                received = f"{diagnostic_frames} log frames"
         except BaseException as exc:  # cleanup also covers cancellation/exit
             failure = exc
         finally:
@@ -497,9 +562,38 @@ class Kernel:
         message = "kernel worker attestation initialization failed"
         if timed_out:
             message += f" after {_SKILL_SIDECAR_INITIALIZATION_TIMEOUT_S:g}s deadline"
+        elif failure is not None:
+            message += f": {type(failure).__name__}: {failure}"
+            if isinstance(failure, (BrokenPipeError, ConnectionResetError)):
+                # The pipe closed under the initialize frame: the worker (or
+                # what starts it) has already gone, so say how, as below.
+                message += "; " + self._early_exit_detail()
+        elif received == "eof":
+            message += ": " + self._early_exit_detail(" before it answered")
+        elif received is not None:
+            message += f": the worker sent {received} instead of its answer"
         if failure is not None:
             raise RuntimeError(message) from failure
         raise RuntimeError(message)
+
+    def _early_exit_detail(self, when: str = "") -> str:
+        """How a worker that went away during its handshake exited.
+
+        Its status and the end of its stderr, as a Cell's unexpected exit
+        reports them (and, like that, ``public_exception`` keeps the stderr
+        from a user). ``when`` follows the status, before the stderr.
+        """
+        import time as _time
+
+        _time.sleep(0.05)  # let the drain thread flush the last lines
+        err = "".join(getattr(self, "_stderr_tail", None) or []).strip()
+        code = self._exit_code_after_eof()
+        detail = (
+            f"the worker exited (exit code {'unknown' if code is None else code}){when}"
+        )
+        if err:
+            detail += f"; its stderr ended: {err[-2000:]}"
+        return detail
 
     def _child_env(self) -> dict:
         # Build from a strict runtime allowlist: daemon LLM/provider keys,
@@ -528,7 +622,25 @@ class Kernel:
         line = line.strip()
         if not line:
             return {}
-        return json.loads(line)
+        try:
+            return json.loads(line)
+        except RecursionError:
+            # R4-DEEP-1: a worker on another interpreter (or one that raised
+            # its recursion limit) encodes deeper than this one decodes. A
+            # host_call it sends must still get its answer, or the worker
+            # waits for it while every later Cell queues behind.
+            from openai4s.kernel.protocol import (
+                UNREADABLE_HOST_CALL,
+                unreadable_host_call,
+            )
+
+            call_id = unreadable_host_call(line)
+            if call_id is None:
+                raise
+            self._respond(
+                {"type": "host_response", "id": call_id, "error": UNREADABLE_HOST_CALL}
+            )
+            return {}
 
     def execute(
         self,
@@ -669,6 +781,12 @@ class Kernel:
                         # change for information the worker does not have to
                         # produce.
                         frame.setdefault("cwd", str(self.cwd))
+                        # H-63: what the egress proxy refused for this Cell,
+                        # host-side like ``cwd``; absent when nothing was.
+                        taker = getattr(self._sandbox, "take_egress_refusals", None)
+                        refusals = taker(cell_id) if callable(taker) else None
+                        if isinstance(refusals, list) and refusals:
+                            frame["egress_refusals"] = refusals
                         return frame
                     if ftype == "host_call":
                         self._service_host_call(frame)
@@ -810,6 +928,16 @@ class Kernel:
         absence a reader can see.
         """
         return self._proc.pid if self._proc is not None else None
+
+    @property
+    def executing_cell_id(self) -> str | None:
+        """The Cell this kernel runs right now, or None between Cells.
+
+        Read from another thread by the egress proxy (H-62), which lets a
+        connection waiting for approval go once its Cell has ended.
+        """
+        value = getattr(self, "_inflight_execute_cell_id", None)
+        return value if isinstance(value, str) and value else None
 
     @property
     def sandbox_status(self) -> dict[str, Any]:
@@ -1012,12 +1140,27 @@ class Kernel:
         else:
             spec["executionCellId"] = self.UNATTRIBUTED_EXECUTION_CELL
 
+    def _respond(self, frame: dict) -> None:
+        """Send one ``host_response``; a worker that died meanwhile is not an error here.
+
+        The host can spend minutes on a call (a sub-agent, a model call, a
+        wait). A worker killed in that time has closed its end of the pipe, and
+        writing the answer raised ``BrokenPipeError`` out of ``execute``, so the
+        Cell failed as an internal error instead of a kernel death (H-1). The
+        reader's next read sees the end of the stream and raises
+        ``KernelWorkerExited`` with the exit status, as for any other death.
+        """
+        try:
+            self._send(frame)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
     def _service_host_call(self, frame: dict) -> None:
         call_id = frame.get("id")
         method = frame.get("method", "")
         args = frame.get("args", [])
         if self.dispatcher is None:
-            self._send(
+            self._respond(
                 {
                     "type": "host_response",
                     "id": call_id,
@@ -1067,13 +1210,13 @@ class Kernel:
             # soft-fail contract: a single-key {"error": msg} return is a
             # soft failure the worker must raise, not a normal result.
             if isinstance(data, dict) and set(data.keys()) == {"error"}:
-                self._send(
+                self._respond(
                     {"type": "host_response", "id": call_id, "error": data["error"]}
                 )
             else:
-                self._send({"type": "host_response", "id": call_id, "data": data})
+                self._respond({"type": "host_response", "id": call_id, "data": data})
         except Exception as e:  # noqa: BLE001
-            self._send({"type": "host_response", "id": call_id, "error": str(e)})
+            self._respond({"type": "host_response", "id": call_id, "error": str(e)})
 
     def restart(self) -> None:
         """Tear down the worker and spawn a clean one — a brand-new namespace.
@@ -1147,7 +1290,9 @@ class Kernel:
 
         Bounded: EOF normally means the process is exiting, but one that closed
         stdout and kept running must not hold up the cell's failure. A remote
-        worker has no local process, so its status is unknown.
+        worker has no local process, so its status is unknown. Under Linux
+        bubblewrap ``process`` is bwrap, not the worker; the sandbox reads
+        bwrap's 128 + N back to the worker's -N.
         """
         process = getattr(self._transport, "process", None)
         if process is None or not callable(getattr(process, "wait", None)):
@@ -1157,7 +1302,10 @@ class Kernel:
         except Exception:  # noqa: BLE001 - still running, or not ours to reap
             return None
         _kernel_event("kernel.exit", self, reason="eof", returncode=code)
-        return code if isinstance(code, int) else None
+        if not isinstance(code, int):
+            return None
+        worker_exit_status = getattr(self._sandbox, "worker_exit_status", None)
+        return worker_exit_status(code) if callable(worker_exit_status) else code
 
     def shutdown(self) -> None:
         _kernel_event("kernel.exit", self, reason="shutdown")

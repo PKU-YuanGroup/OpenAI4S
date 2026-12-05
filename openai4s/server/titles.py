@@ -43,6 +43,31 @@ _CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯]")
 _EDGE_NOISE = " \t,，、:：-—*#>`\"'“”‘’"
 
 
+#: H-34: the lowest reasoning effort, which turns Ark's thinking off and asks
+#: the other reasoning wires for their least.
+TITLE_REASONING_EFFORT = "low"
+#: The one mapping where "low" would switch thinking ON for a model that
+#: does not think by default (an older Claude's fixed budget): left alone.
+_RAISES_THINKING = frozenset({"thinking.budget_tokens"})
+
+
+def _thinking_can_be_lowered(llm_cfg: Any, model: str = "") -> bool:
+    """Whether the title call can ask this model to think less (H-34)."""
+    try:
+        from openai4s.llm.reasoning import effort_support
+
+        support = effort_support(
+            str(getattr(llm_cfg, "provider", "") or ""),
+            model or str(getattr(llm_cfg, "model", "") or ""),
+            str(getattr(llm_cfg, "base_url", "") or ""),
+        )
+    except Exception:  # noqa: BLE001 - a title never refuses on capabilities
+        return False
+    return bool(support.get("supported")) and (
+        support.get("parameter") not in _RAISES_THINKING
+    )
+
+
 def _discard_delta(*_args: Any, **_kwargs: Any) -> None:
     """A title is read whole; the stream only keeps the request answering."""
 
@@ -114,7 +139,11 @@ class SessionTitleService:
         return source() if callable(source) else source
 
     def _title_config(self, llm_cfg):
-        """The session's config, with the title model when one is named."""
+        """The session's config, with the title model when one is named.
+
+        H-34: and with as little thinking as the provider allows, since a
+        title is a few words and a reasoning model spent tens of seconds on it.
+        """
         model = ""
         getter = getattr(self._store(), "get_setting", None)
         if callable(getter):
@@ -123,10 +152,17 @@ class SessionTitleService:
             except Exception:  # noqa: BLE001 - a title never refuses on settings
                 model = ""
         model = model or os.environ.get(TITLE_MODEL_ENV, "").strip()
-        if not model or not dataclasses.is_dataclass(llm_cfg):
+        if not dataclasses.is_dataclass(llm_cfg):
+            return llm_cfg
+        changes: dict[str, Any] = {}
+        if model:
+            changes["model"] = model
+        if _thinking_can_be_lowered(llm_cfg, model):
+            changes["reasoning_effort"] = TITLE_REASONING_EFFORT
+        if not changes:
             return llm_cfg
         try:
-            titled = dataclasses.replace(llm_cfg, model=model)
+            titled = dataclasses.replace(llm_cfg, **changes)
         except Exception:  # noqa: BLE001 - keep the session's own model
             return llm_cfg
         # `__post_init__` refills an empty key from the environment; the

@@ -16,6 +16,12 @@ function paintTabChrome(tab: CustTab): void {
     const on = (btn as HTMLElement).dataset.tab === tab;
     btn.classList.toggle("active", on);
     btn.setAttribute("aria-selected", on ? "true" : "false");
+    // R2-23: opened on a tab other than the first (a "Network settings"
+    // link), the dialog put keyboard focus on General while this tab was the
+    // one shown, and Enter then left the page the link had opened. The modal
+    // focuses the element carrying this mark (chrome/modal.ts).
+    if (on) btn.setAttribute("data-autofocus", "");
+    else btn.removeAttribute("data-autofocus");
   });
 }
 

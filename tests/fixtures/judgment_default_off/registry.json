@@ -417,10 +417,21 @@
     }
   },
   {
-    "description": "Fetch a URL and return its content as markdown/text/html/json.",
+    "description": "Fetch a URL and return its content as markdown/text/html/json. A JSON answer shows its structure and first items; pass `fields` to get values.",
     "name": "web_fetch",
     "parameters": {
       "properties": {
+        "fields": {
+          "description": "For a JSON answer: the field paths to return, e.g. [\"message.items[].DOI\", \"message.items[].title\"] ([] = every item of a list, [0] = one item). Without it a JSON answer shows only its structure and first items.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "type": "array"
+        },
         "format": {
           "description": "One of markdown|text|html|json (default markdown).",
           "enum": [
@@ -472,6 +483,121 @@
     }
   },
   {
+    "description": "Check up to 100 DOIs in one call against their registration records (Crossref, then DataCite, then doi.org): per DOI whether it is registered, its title, year, journal and type, and whether it was retracted, corrected or has an expression of concern. When you check a reference someone cited, put it in `references` as {doi, title, first_author, year} instead of in `dois`, so a DOI whose record has another title, first author or year is reported as MISMATCH. Rows come back in order: `dois` first, then `references`.",
+    "name": "verify_dois",
+    "parameters": {
+      "properties": {
+        "dois": {
+          "description": "DOIs, bare or as doi.org links.",
+          "items": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "references": {
+          "description": "Cited references to compare with each DOI's record: {doi, title, first_author, year}.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "doi": {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              "first_author": {
+                "maxLength": 300,
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              "year": {
+                "maximum": 2100,
+                "minimum": 1500,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "doi"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "timeout": {
+          "description": "Seconds per request (default 30).",
+          "maximum": 120,
+          "minimum": 1,
+          "type": "number"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "description": "Read up to 20 papers or pages in one call and get one row per document. `dois`: the open-access full text (Europe PMC, PMC, bioRxiv/medRxiv), else the abstract, with section headings. `urls`: each page through web_fetch. `find`: terms to count and quote in each text, to compare papers (e.g. which methods each used).",
+    "name": "web_fetch_many",
+    "parameters": {
+      "properties": {
+        "dois": {
+          "description": "Papers by DOI; the open-access text is found for you.",
+          "items": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "find": {
+          "description": "Terms to look for in every text: each row gets the count and a few short quotes per term.",
+          "items": {
+            "maxLength": 100,
+            "minLength": 2,
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "max_chars": {
+          "description": "With summary=false, text kept per document.",
+          "maximum": 400000,
+          "minimum": 200,
+          "type": "integer"
+        },
+        "summary": {
+          "description": "true (default): one row per document. false: also the text, up to max_chars each.",
+          "type": "boolean"
+        },
+        "timeout": {
+          "description": "Seconds per request (default 30).",
+          "maximum": 120,
+          "minimum": 1,
+          "type": "number"
+        },
+        "urls": {
+          "description": "Pages or API URLs, each read like web_fetch.",
+          "items": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": []
+    }
+  },
+  {
     "description": "List structured public scientific databases, query hints, and filters.",
     "name": "science_list_dbs",
     "parameters": {
@@ -513,6 +639,11 @@
             "openalex",
             "string",
             "bindingdb",
+            "crossref",
+            "europepmc",
+            "biorxiv",
+            "medrxiv",
+            "geo",
             "clinvar",
             "pubmed",
             "clinicaltrials"
@@ -827,7 +958,7 @@
     }
   },
   {
-    "description": "Search the user's long-term memory (preferences, facts about their work, project conventions) for a topic, e.g. 'plot style' or 'survival analysis'. Use it at the start of a task whose conventions the user may have stated before, before asking them again. Returns at most 10 short entries from this project and the global tier.",
+    "description": "Search the user's long-term memory (preferences, facts about their work, project conventions) for a topic, e.g. 'plot style' or 'survival analysis'. Use it at the start of a task whose conventions the user may have stated before, before asking them again. Returns at most 10 short entries from this project and the global tier, each with the `memory_id` that memory_update and memory_forget take.",
     "name": "memory_search",
     "parameters": {
       "properties": {
@@ -838,7 +969,7 @@
           "type": "integer"
         },
         "query": {
-          "description": "Words to look for; every word must match.",
+          "description": "A few topic words, English or Chinese; entries matching more of them, and rarer ones, come first.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string"
@@ -846,6 +977,61 @@
       },
       "required": [
         "query"
+      ]
+    }
+  },
+  {
+    "description": "Correct one saved memory of this project or the global tier when it is wrong or out of date (a reviewer or the user pointed it out, or this task proved otherwise). Find it with memory_search first and pass its `memory_id` with the corrected `content` (one short sentence) and/or `block`. The user sees the change in the conversation and can undo it.",
+    "name": "memory_update",
+    "parameters": {
+      "properties": {
+        "block": {
+          "description": "user, project, preference, fact or general.",
+          "maxLength": 32,
+          "minLength": 1,
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "memory_id": {
+          "description": "The memory's `memory_id`, as memory_search returned it.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reason": {
+          "description": "One short line on why, shown to the user with the change.",
+          "maxLength": 300,
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory_id"
+      ]
+    }
+  },
+  {
+    "description": "Forget one saved memory of this project or the global tier that is wrong, no longer true, or that the user asked you to forget. Find it with memory_search first and pass its `memory_id`. It stops being used in every session; the user sees this in the conversation and can undo it. To fix wording, use memory_update instead.",
+    "name": "memory_forget",
+    "parameters": {
+      "properties": {
+        "memory_id": {
+          "description": "The memory's `memory_id`, as memory_search returned it.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reason": {
+          "description": "One short line on why, shown to the user with the change.",
+          "maxLength": 300,
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory_id"
       ]
     }
   },
@@ -1231,7 +1417,7 @@
     }
   },
   {
-    "description": "Ask the user up to 4 questions before acting, each with 2-4 options (label, optional description, pros, cons; mark at most one recommended). The user can also answer in their own words or let you decide. Use it only when a design choice would change the conclusion and the request does not settle it; otherwise decide and say so. In plan mode it is the one tool you may call.",
+    "description": "Ask the user up to 4 questions before acting, each with 2-4 options (label, optional description, pros, cons; mark at most one recommended). The user can also answer in their own words or let you decide. Use it when a design choice would change the conclusion and the request does not settle it, and when you are blocked by a constraint (a missing library for a requested export, a blocked host or download) and several workable routes remain: offer the routes as options instead of ending your turn with a prose question. Otherwise decide and say so. In plan mode it is the one tool you may call.",
     "name": "ask_user",
     "parameters": {
       "properties": {
@@ -1430,6 +1616,15 @@
           "maxLength": 20000,
           "type": "string"
         },
+        "inputs": {
+          "description": "Working-directory files (a script, data) the child must use unchanged; their sha256 is recorded before it starts and re-checked when it ends.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
         "max_steps": {
           "maximum": 1000,
           "minimum": 1,
@@ -1611,6 +1806,27 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        }
+      },
+      "required": [
+        "exec_id"
+      ]
+    }
+  },
+  {
+    "description": "Wait for one background job to finish instead of polling it with a sleep cell. No kernel is held while waiting. Returns when the job ends, when timeout_s passes (default 600, at most 3600), or early when the user sends a message or stops the turn; ended_by says which. The answer has the status, duration_s and the last lines of output (output_tail); exec_peek returns the full output.",
+    "name": "exec_wait",
+    "parameters": {
+      "properties": {
+        "exec_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "timeout_s": {
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "number"
         }
       },
       "required": [

@@ -17,12 +17,20 @@
  * is discarded. Hidden rows (`priority < 0`) stay out. A user dismiss
  * (Escape, blur, pick) bumps the generation so a late page cannot reopen
  * the popup. An empty paint inside `showFilePopup` does not.
+ *
+ * "This session's files" are the artifact list accepted for the session on
+ * screen (`artifactsFrameId` and its view generation, as the Files grid
+ * reads it). Right after a switch the store still holds the previous
+ * session's list until the new read lands; those rows are not offered. A
+ * switch also closes the popup, so nothing built for the previous session
+ * stays on screen, and its late page is dropped.
  */
 
 import "./autocomplete.css";
+import { effect, untracked } from "@preact/signals";
 import { t } from "../../i18n/runtime";
-import { artifacts, dockArtifact } from "../../stores/artifacts";
-import { currentId, projects, sessions } from "../../stores/session";
+import { artifacts, artifactsFrameGeneration, artifactsFrameId, dockArtifact } from "../../stores/artifacts";
+import { _openGen, currentId, projects, sessions } from "../../stores/session";
 import { api, fetchArtifactIndexPage } from "../artifacts/api";
 import { filesT } from "../artifacts/copy";
 import { effProject } from "../customize/host";
@@ -132,7 +140,15 @@ function isShownArtifact(row: ArtifactLike | null | undefined): row is ArtifactL
   return !(typeof priority === "number" && priority < 0);
 }
 
+/**
+ * The open session's own files: the store's artifact list, only while it is
+ * this session's in this view. Until the new read lands after a switch, the
+ * store still holds the previous session's list, and this session has no
+ * files to offer yet.
+ */
 function sessionCandidates(): ArtifactLike[] {
+  const fid = currentId.value;
+  if (!fid || artifactsFrameId.value !== fid || artifactsFrameGeneration.value !== _openGen.value) return [];
   return ((artifacts.value || []) as ArtifactLike[]).filter(isShownArtifact);
 }
 
@@ -939,8 +955,34 @@ function onComposerKeydown(e: KeyboardEvent): void {
 
 const boundComposers = new WeakSet<HTMLTextAreaElement>();
 let autocompleteWatching = false;
+let stopFollowingSession: (() => void) | null = null;
+
+/**
+ * A session switch hands the composer that session's draft without an input
+ * event (chrome/drafts.ts). The popup on screen, the rows it applied, an
+ * armed Enter and a search in flight were built for the session that was
+ * shown: close them, so none of its rows is offered in the next session and
+ * its late page is dropped.
+ */
+function followSession(): void {
+  if (stopFollowingSession) return;
+  let shown = sessionKey();
+  stopFollowingSession = effect(() => {
+    const next = currentId.value || "";
+    if (next === shown) return;
+    shown = next;
+    untracked(acClose);
+  });
+}
+
+/** Tests: stop following the session on screen, as before a composer was bound. */
+export function _stopFollowingSession(): void {
+  if (stopFollowingSession) stopFollowingSession();
+  stopFollowingSession = null;
+}
 
 function attachComposer(c: HTMLTextAreaElement): void {
+  followSession();
   if (boundComposers.has(c)) return;
   boundComposers.add(c);
   ensureComposerAc();

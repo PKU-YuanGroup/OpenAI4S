@@ -365,6 +365,14 @@ class HTTPExchangeDeadline:
         before_send: Callable[[str], None] | None = None,
     ) -> None:
         self.before_send = before_send
+        #: R9-REV-1: ``checked_addresses(host, port)`` gives the address rows
+        #: a connection to the request's own host may try, in ``getaddrinfo``
+        #: form. Set by a caller that checked which addresses the host has,
+        #: so the connection dials those and not a second answer for the
+        #: name. ``None`` asks the resolver, as does a connection to a proxy.
+        self.checked_addresses: (
+            Callable[[str, int], Iterable[tuple[Any, ...]]] | None
+        ) = None
         self.timeout = float(timeout)
         self.idle_timeout = None if idle_timeout is None else float(idle_timeout)
         if self.idle_timeout is not None and (
@@ -487,19 +495,27 @@ class HTTPExchangeDeadline:
         address: tuple[str, int],
         timeout: Any = None,
         source_address: tuple[str, int] | None = None,
+        *,
+        proxied: bool = False,
     ) -> socket.socket:
         """``socket.create_connection`` with the socket registered pre-connect.
 
         ``timeout`` is accepted for the ``HTTPConnection`` callback contract;
         every concrete socket instead receives the smaller, current absolute
         budget.  DNS remains synchronous for the reason in the module docstring.
+
+        ``proxied``: ``address`` is a proxy's, which resolves the request's
+        host itself, so ``checked_addresses`` has nothing to say about it.
         """
 
         del timeout
         host, port = address
         last_error: OSError | None = None
-        addresses: Iterable[tuple[Any, ...]] = socket.getaddrinfo(
-            host, port, 0, socket.SOCK_STREAM
+        checked = None if proxied else self.checked_addresses
+        addresses: Iterable[tuple[Any, ...]] = (
+            socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+            if checked is None
+            else checked(host, port)
         )
         for family, socktype, proto, _canonname, sockaddr in addresses:
             sock: socket.socket | None = None
@@ -653,6 +669,14 @@ class HTTPExchangeDeadline:
 class _DeadlineSend:
     """Optional pre-send guard, inactive for existing HTTP helper callers."""
 
+    def _dial(self, address: tuple[str, int], *args: Any, **kwargs: Any) -> Any:
+        # R9-REV-1: urllib addressed this connection to a proxy, or tunnels
+        # through one (``_tunnel_host`` is set after the connection is made).
+        proxied = bool(self._proxied or self._tunnel_host)
+        return self._absolute_deadline.create_connection(
+            address, *args, proxied=proxied, **kwargs
+        )
+
     def _tunnel(self) -> None:
         # CONNECT only establishes the HTTPS proxy tunnel. It does not send
         # the application request, and a refused tunnel or failed subsequent
@@ -673,10 +697,17 @@ class _DeadlineSend:
 
 
 class _DeadlineHTTPConnection(_DeadlineSend, http.client.HTTPConnection):
-    def __init__(self, *args: Any, deadline: HTTPExchangeDeadline, **kwargs: Any):
+    def __init__(
+        self,
+        *args: Any,
+        deadline: HTTPExchangeDeadline,
+        proxied: bool = False,
+        **kwargs: Any,
+    ):
         super().__init__(*args, **kwargs)
         self._absolute_deadline = deadline
-        self._create_connection = deadline.create_connection
+        self._proxied = proxied
+        self._create_connection = self._dial
 
     def connect(self) -> None:
         super().connect()
@@ -686,10 +717,17 @@ class _DeadlineHTTPConnection(_DeadlineSend, http.client.HTTPConnection):
 
 
 class _DeadlineHTTPSConnection(_DeadlineSend, http.client.HTTPSConnection):
-    def __init__(self, *args: Any, deadline: HTTPExchangeDeadline, **kwargs: Any):
+    def __init__(
+        self,
+        *args: Any,
+        deadline: HTTPExchangeDeadline,
+        proxied: bool = False,
+        **kwargs: Any,
+    ):
         super().__init__(*args, **kwargs)
         self._absolute_deadline = deadline
-        self._create_connection = deadline.create_connection
+        self._proxied = proxied
+        self._create_connection = self._dial
 
     def connect(self) -> None:
         # Calling the HTTP base performs TCP connect and an optional proxy
@@ -722,6 +760,7 @@ class _DeadlineHTTPHandler(urllib.request.HTTPHandler):
         connection = functools.partial(
             self._connection_class,
             deadline=self._deadline,
+            proxied=request.has_proxy(),
         )
         return self.do_open(connection, request)
 
@@ -741,6 +780,7 @@ class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
         connection = functools.partial(
             self._connection_class,
             deadline=self._deadline,
+            proxied=request.has_proxy(),
         )
         connection_args = {"context": self._context}
         # Python 3.10/3.11 carry this compatibility field; newer stdlib

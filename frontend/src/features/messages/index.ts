@@ -11,6 +11,7 @@ import { isReady } from "../../compat/stub";
 import "./messages.css";
 import { registerMessageHandlers } from "./handlers";
 import { insertMessageByTime, renderStored } from "./list";
+import { bindProposedMemories } from "./memoryNote";
 import { openConversation, recoverConversation, alignHistoryAfterTurn, bindTranscriptLanguage, reconcileFinishedTurn } from "./open";
 import { down, updateJumpPill } from "./scroll";
 import { feed, flushRender, startStream, _mdStableCut } from "./stream";
@@ -104,6 +105,8 @@ export function installMessages(
   target._mdStableCut = _mdStableCut;
   // DOM-free: a language switch re-reads the open conversation (SYNC-20).
   bindTranscriptLanguage();
+  // H-51: each committed transcript read shows the session's open proposals.
+  bindProposedMemories();
 }
 
 const hostWindow = (globalThis as unknown as { window?: MessagesTarget }).window;

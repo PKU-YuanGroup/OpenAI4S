@@ -70,6 +70,7 @@ vi.mock("../../features/customize/host", async (importOriginal) => ({
 }));
 
 import { teamUser } from "../../features/chrome/team-identity";
+import { customizeOpen, customizeRefresh, customizeTab } from "../../features/customize/state";
 import { currentId } from "../../stores/session";
 import { PermissionsTab } from "./PermissionsTab";
 
@@ -156,6 +157,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   currentId.value = null;
+  customizeOpen.value = false;
+  customizeRefresh.value = {};
   vi.unstubAllGlobals();
 });
 
@@ -188,6 +191,33 @@ describe("PermissionsTab rule decision", () => {
     expect(decision().props!.value).toBe("ask");
     expect(decision().props!.disabled).toBe(false);
     expect(mocks.hint).toHaveBeenCalledWith("toast.perm.updateFailed locked", true);
+  });
+
+  // R9-LOOK-1: a network rule is stored one way for an allow and another for
+  // a deny, so the row may hold another text once its decision is changed.
+  it("reads the rules again once a decision is changed, and not when it is refused", async () => {
+    customizeOpen.value = true;
+    customizeTab.value = "permissions";
+    const reads = () =>
+      mocks.fetch.mock.calls.filter((call) => call[0] === "/api/v1/frames/f-1/permissions" && !call[1]?.method).length;
+    serve(() => Promise.resolve(response({ ok: true })));
+    render();
+    await settle();
+    const before = reads();
+    expect(before).toBeGreaterThan(0);
+
+    choose("deny");
+    await settle();
+    render();
+    await settle();
+    expect(reads()).toBe(before + 1);
+
+    serve(() => Promise.resolve(response({ error: "locked" }, 409)));
+    choose("allow");
+    await settle();
+    render();
+    await settle();
+    expect(reads()).toBe(before + 1);
   });
 });
 

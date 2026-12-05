@@ -1358,6 +1358,28 @@ def _without_printed_stdout(observation: str, printed: str) -> str:
     )
 
 
+def _kernel_exited_result(cell_id: str, exc: BaseException, printed: str) -> dict:
+    """R1-RUN-10: the Web path's failed-Cell result for a worker that died.
+
+    The Web Cell service's shape and sentence (``KERNEL_EXITED_MESSAGE`` with
+    the exit status, then the stable code), plus what the Cell had printed.
+    The CLI has no request id to add; nothing the worker wrote is quoted.
+    """
+    from openai4s.server.cell_run import (
+        KERNEL_TURN_FAILURE_CODE,
+        _error_result,
+        _worker_failure_text,
+    )
+
+    result = _error_result(
+        cell_id, _worker_failure_text(exc, {"code": KERNEL_TURN_FAILURE_CODE})
+    )
+    partial = printed or str(getattr(exc, "partial_stdout", "") or "")
+    if partial:
+        result["stdout"] = partial
+    return result
+
+
 @dataclass
 class LocalActionExecutor:
     """Execute one selected action against a run-scoped local runtime."""
@@ -1385,6 +1407,9 @@ class LocalActionExecutor:
     # G-70: a delegated child's circuit owes one corrective note before the
     # error and malformed rules stop it. False keeps a root run unchanged.
     corrective_grace: bool = False
+    # R1-RUN-10: kernel deaths in a row with no Cell finishing between them
+    # (the Web turn's H-1 counter); the limit ends the run as it ends a turn.
+    consecutive_kernel_deaths: int = field(default=0, init=False)
 
     def policy_tools(self, messages: Sequence[Mapping[str, Any]]) -> tuple[Any, ...]:
         """Expose this executor's current native declarations to RL samplers."""
@@ -1667,6 +1692,7 @@ class LocalActionExecutor:
                 result["_openai4s_artifact_receipts"] = list(artifact_receipts)
         except BaseException as exc:
             from openai4s.egress import is_boundary_refusal
+            from openai4s.kernel.errors import KernelWorkerExited
 
             # What a cell Ctrl-C stopped had printed stays with it (CLI-29).
             printed = (
@@ -1687,10 +1713,23 @@ class LocalActionExecutor:
                     if attempt is not None:
                         self._finish_code_attempt(attempt, "egress_boundary_refused")
                 return self._egress_boundary_outcome(exc)
+            # R1-RUN-10: the Python worker died mid-Cell. The Cell is recorded
+            # with the Web path's result (H-1/H-4 wording and shape), and the
+            # model reads it instead of the run ending, until the deaths repeat.
+            died = action.language != "r" and isinstance(exc, KernelWorkerExited)
+            died_result = (
+                _kernel_exited_result(attempt[2] if attempt else "", exc, printed)
+                if died
+                else None
+            )
             try:
                 if hooks is not None:
-                    failed_result = (
-                        {
+                    if attempt is None:
+                        failed_result = None
+                    elif died_result is not None:
+                        failed_result = dict(died_result)
+                    else:
+                        failed_result = {
                             "id": attempt[2],
                             "error": "host-side execution failure",
                             **({"stdout": printed} if printed else {}),
@@ -1700,16 +1739,17 @@ class LocalActionExecutor:
                                 else {}
                             ),
                         }
-                        if attempt is not None
-                        else None
-                    )
                     hooks.after(action, token, failed_result)
             finally:
                 if attempt is not None:
                     self._finish_code_attempt(
                         attempt, attempt_state_for_exception(exc, otherwise="failed")
                     )
+            if died_result is not None:
+                return self._kernel_died(exc, died_result, reply, state)
             raise
+        # H-1: a Cell that finished ends a run of kernel deaths.
+        self.consecutive_kernel_deaths = 0
         if live is not None:
             live.end()
         try:
@@ -1740,6 +1780,14 @@ class LocalActionExecutor:
                 self.dispatcher, attempt[2] if attempt is not None else None
             ),
         )
+        from openai4s.security.egress_proxy import egress_refusal_note
+
+        refused = egress_refusal_note(
+            result.get("egress_refusals") if isinstance(result, dict) else None
+        )
+        if refused:
+            # H-63: the cell's HTTP client hid the egress proxy's 403.
+            observation += "\n\n" + refused
         if count_code_blocks(reply.content) > 1 or has_incomplete_code_block(
             reply.content
         ):
@@ -1757,6 +1805,50 @@ class LocalActionExecutor:
             completion=completion,
             images=take_viewed_images(self.dispatcher),
         )
+
+    def _kernel_died(
+        self, exc: BaseException, result: dict, reply: ModelReply, state: RunState
+    ) -> ExecutionOutcome:
+        """R1-RUN-10: H-1 for the CLI -- the dead Cell's observation, or the raise.
+
+        The Web turn hands the model the recorded failed Cell plus
+        ``KERNEL_DIED_NOTE`` and goes on; a run of
+        ``MAX_CONSECUTIVE_KERNEL_DEATHS`` deaths with no Cell finishing between
+        them ends it. The CLI ended at the first death with a traceback. Same
+        note, same result, same limit here; the dead worker's generation row
+        ends and the next Cell spawns a fresh worker.
+        """
+        from openai4s.server.agent_run import (
+            KERNEL_DIED_NOTE,
+            MAX_CONSECUTIVE_KERNEL_DEATHS,
+        )
+
+        self.consecutive_kernel_deaths += 1
+        if self.consecutive_kernel_deaths >= MAX_CONSECUTIVE_KERNEL_DEATHS:
+            # H-4: the failure says how many deaths ended it.
+            exc.consecutive_deaths = self.consecutive_kernel_deaths  # type: ignore[attr-defined]
+            raise exc
+        if self.generation_recorder is not None:
+            self.generation_recorder.close(language="python", reason="worker_died")
+        shutdown = getattr(self.kernel, "shutdown", None)
+        if callable(shutdown):
+            # A LazyKernel detaches its dead worker; the next Cell spawns anew.
+            try:
+                shutdown()
+            except Exception:  # noqa: BLE001 - the worker is already gone
+                pass
+        self.log(f"[kernel] {result['error']}")
+        note_execution_evidence(state.metadata, cells=1)
+        observation = format_observation(
+            result,
+            cell_id=evidence_cell_id(self.dispatcher, result.get("id") or None),
+        )
+        observation += "\n\n" + KERNEL_DIED_NOTE
+        if count_code_blocks(reply.content) > 1 or has_incomplete_code_block(
+            reply.content
+        ):
+            observation += MULTI_CELL_NOTE
+        return self._user_observation(observation)
 
     def _allocate_code_attempt(self) -> tuple[Any, str, str] | None:
         """Allocate a durable CLI Cell attempt before its worker can run."""

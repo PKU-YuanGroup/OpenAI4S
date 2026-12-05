@@ -130,7 +130,9 @@ def is_completion_only_cell(cell: CodeCell | str, language: str = "python") -> b
         return False
     try:
         tree = ast.parse(code)
-    except (SyntaxError, TypeError, ValueError):
+    except (SyntaxError, TypeError, ValueError, MemoryError, RecursionError):
+        # R3-RUN-5: a Cell nested too deep to read raises RecursionError, and
+        # this runs on every Cell of a Web turn before the kernel sees it.
         return False
     if len(tree.body) != 1 or not isinstance(tree.body[0], ast.Expr):
         return False

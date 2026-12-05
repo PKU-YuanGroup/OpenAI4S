@@ -175,6 +175,44 @@ export function groupKernels(rows: readonly KernelRow[]): ProjectGroup[] {
   return projects;
 }
 
+/** H-93: the other sessions, summed for their folded row. */
+export type OtherSessions = {
+  groups: ProjectGroup[];
+  sessions: number;
+  kernels: number;
+  /** Their kernels' memory; null when none of them could be read. */
+  rss_bytes: number | null;
+};
+
+/**
+ * H-93: take the session `frameId` out of `groups` and sum the rest. A
+ * project left with no session is dropped from the others' list.
+ */
+export function splitCurrentSession(
+  groups: readonly ProjectGroup[],
+  frameId: string,
+): { current: SessionGroup | null; others: OtherSessions } {
+  let current: SessionGroup | null = null;
+  const others: OtherSessions = { groups: [], sessions: 0, kernels: 0, rss_bytes: null };
+  for (const project of groups) {
+    const rest = project.sessions.filter((session) => {
+      if (session.frame_id !== frameId) return true;
+      current = session;
+      return false;
+    });
+    if (!rest.length) continue;
+    others.groups.push({ ...project, sessions: rest });
+    for (const session of rest) {
+      others.sessions += 1;
+      for (const row of session.kernels) {
+        others.kernels += 1;
+        if (row.rss_bytes != null) others.rss_bytes = (others.rss_bytes || 0) + row.rss_bytes;
+      }
+    }
+  }
+  return { current, others };
+}
+
 /** "412.0 MB", "1.6 GB"; "—" when unknown. */
 export function formatBytes(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";

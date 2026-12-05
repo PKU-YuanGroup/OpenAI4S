@@ -33,6 +33,21 @@ class SettingsRepository:
             ).fetchone()
         return row["value"] if row else default
 
+    def get_many(self, keys: list[str]) -> dict[str, str]:
+        """The values of the keys that are set, read in chunks of 200."""
+
+        found: dict[str, str] = {}
+        for start in range(0, len(keys), 200):
+            chunk = keys[start : start + 200]
+            marks = ",".join("?" for _ in chunk)
+            with self._lock:
+                rows = self._connection.execute(
+                    f"SELECT key,value FROM settings WHERE key IN ({marks})",
+                    tuple(chunk),
+                ).fetchall()
+            found.update({row["key"]: row["value"] for row in rows})
+        return found
+
     def set(self, key: str, value: str) -> None:
         self._execute(
             "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "

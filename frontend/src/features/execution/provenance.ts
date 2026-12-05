@@ -13,13 +13,17 @@ import { isReady } from "../../compat/stub";
 import { t } from "../../i18n/runtime";
 import { artifactMetadataCacheKey, artifactMetadataTarget, artifactMetadataUrl, artifactTabKey } from "../artifacts/cache";
 import { bytes } from "../artifacts/api";
-import { filesT } from "../artifacts/copy";
+import { countText, filesT } from "../artifacts/copy";
+import { foldItems } from "../artifacts/fold";
 import { addOpenTab, setActiveTab } from "../artifacts/ui";
 import { renderReviewTab, reviewTabLabel } from "../artifacts/review-tab";
 import { mountReproduction } from "../artifacts/repro-panel";
 import type { ArtifactRow } from "../artifacts/types";
 import { renderMd } from "../md/render";
 import { resayProgress } from "../messages/progress";
+import { backgroundJob, backgroundJobProducedBy } from "../notebook/backgroundJob";
+import { nbT } from "../notebook/copy";
+import { kernelLabel } from "../notebook/labels";
 import { iconEl, notebookExportLink } from "../notebook/chrome";
 import { cellNode, renderNotebook } from "../notebook/Notebook";
 import type { NotebookCell } from "../notebook/types";
@@ -29,7 +33,9 @@ import { ago } from "../sessions/dom";
 import { fetchRecentMessages, type ChatMessage } from "../sessions/messages";
 import { api, apiErrorText, ApiError } from "./api";
 import { provenanceT } from "./copy";
+import "./provenance.css";
 import { validateEnvironment, validateLineage } from "./validation";
+import { buildWroteRow } from "./wrote";
 import {
   captureInRootNotebook,
   emptyLineage,
@@ -64,11 +70,27 @@ export async function loadLineage(a: ArtifactRow | null | undefined): Promise<Li
   return validateLineage(await api(artifactMetadataUrl(target, "lineage")), target);
 }
 
+/**
+ * A labelled row of file pills. R1-UIB-13: past FOLD_FIRST files the rest
+ * fold behind "+N more", which lists them in place (a Cell that wrote 1000
+ * files listed 1000 pills under "wrote").
+ */
 function provRow(label: string, files: string[]): HTMLElement {
   const d = el("div", "prov-row");
   d.appendChild(el("span", "prov-lbl", label));
   const box = el("div", "prov-files");
-  (files || []).forEach((f) => box.appendChild(el("span", "prov-pill", f)));
+  const all = files || [];
+  const { shown, hidden } = foldItems(all);
+  shown.forEach((f) => box.appendChild(el("span", "prov-pill", f)));
+  if (hidden) {
+    const more = el("button", "prov-pill prov-pill-more", t("gen.more", countText(hidden))) as HTMLButtonElement;
+    more.type = "button";
+    more.onclick = () => {
+      more.remove();
+      all.slice(shown.length).forEach((f) => box.appendChild(el("span", "prov-pill", f)));
+    };
+    box.appendChild(more);
+  }
   d.appendChild(box);
   return d;
 }
@@ -194,14 +216,20 @@ export function renderProvenanceInto(v: HTMLElement, a: unknown): void {
       if (recorded) renderProvReview(body, art, lin);
     }
   } else if (provSub.value === "exec") {
-    if (!art.root_frame_id || art.root_frame_id !== currentId.value) {
-      body.appendChild(el("div", "dock-empty", provenanceT(art.root_frame_id ? "otherNotebook" : "unknownSession")));
+    if (!art.root_frame_id) {
+      body.appendChild(el("div", "dock-empty", provenanceT("unknownSession")));
+      return;
+    }
+    if (art.root_frame_id !== currentId.value) {
+      // H-96: opened from the library or another session -- that session's
+      // log, read-only, instead of "belongs to another session".
+      void renderSourceExecLog(body, art);
       return;
     }
     body.appendChild(notebookExportLink(art.root_frame_id));
     const list = (cells.value || []) as NotebookCell[];
     if (!list.length) body.appendChild(el("div", "dock-empty", t("prov.exec.noRecords")));
-    list.forEach((e) => body.appendChild(cellNode(e)));
+    list.forEach((e) => body.appendChild(execLogCell(e)));
   } else if (provSub.value === "environment") {
     void renderProvEnvironment(body, art);
   } else if (provSub.value === "messages") {
@@ -378,6 +406,83 @@ async function renderProvEnvironment(body: HTMLElement, a: ArtifactRow): Promise
   body.appendChild(wrap);
 }
 
+let execLogRequest = 0;
+let execLogRead: PendingRead<NotebookCell[]> | null = null;
+
+/** The cells of a session's execution log (`GET /frames/{fid}/execution-log`). */
+function execLogEntries(value: unknown): NotebookCell[] {
+  const entries = value && typeof value === "object" ? (value as { entries?: unknown }).entries : null;
+  return Array.isArray(entries) ? (entries.filter((cell) => cell && typeof cell === "object") as NotebookCell[]) : [];
+}
+
+/**
+ * H-96: the execution log of the session that produced an artifact opened
+ * from the library or from another session. It was "This artifact belongs to
+ * another session", and reading it meant leaving for that session. The log is
+ * read from the artifact's source session -- its root frame, also for a file
+ * a sub-agent wrote -- and shown read-only, with the notebook download and a
+ * way to open that session. Nothing here opens, subscribes to or marks that
+ * session seen, and the open session's own Notebook is untouched. In team
+ * mode the server answers 404 for a session the reader may not see; that is
+ * said as "not available", never as an empty log.
+ */
+async function renderSourceExecLog(body: HTMLElement, art: ArtifactRow): Promise<void> {
+  const target = artifactMetadataTarget(art);
+  const owner = readOwner(target);
+  const request = ++execLogRequest;
+  const current = () => request === execLogRequest && ownsRead(owner) && provSub.value === "exec";
+  const frameId = String(target.root_frame_id || "");
+  body.appendChild(el("div", "dock-empty", t("common.loading")));
+  let list: NotebookCell[];
+  try {
+    if (!sameRead(execLogRead, owner)) {
+      execLogRead = {
+        ...owner,
+        promise: api(`/frames/${encodeURIComponent(frameId)}/execution-log`).then(execLogEntries),
+      };
+    }
+    list = await execLogRead!.promise;
+  } catch (e) {
+    if (!current()) return;
+    if (e instanceof ApiError && e.status === 404) {
+      body.innerHTML = "";
+      body.appendChild(el("div", "dock-empty", provenanceT("sourceUnavailable")));
+      return;
+    }
+    readFailure(body, e, () => {
+      if (current()) { execLogRead = null; body.innerHTML = ""; void renderSourceExecLog(body, target); }
+    });
+    return;
+  }
+  if (!current()) return;
+  body.innerHTML = "";
+  const head = el("div", "prov-source");
+  head.appendChild(el("span", "prov-source-note", provenanceT("execSource")));
+  const open = el("button", "outline-btn small prov-source-open", provenanceT("openSource"));
+  open.onclick = () => {
+    const call = (globalThis as { openConversation?: unknown }).openConversation;
+    if (isReady(call)) void (call as (fid: string, pid: string | null) => unknown)(frameId, target.project_id || null);
+  };
+  head.appendChild(open);
+  body.appendChild(head);
+  body.appendChild(notebookExportLink(frameId));
+  if (!list.length) body.appendChild(el("div", "dock-empty", t("prov.exec.noRecords")));
+  list.forEach((cell) => body.appendChild(execLogCell(cell)));
+}
+
+/**
+ * R1-UIB-14: a cell of the Execution Log tab with the files it wrote. H-39
+ * put the "Wrote" row under each cell of Notebook -> Executed code only, so
+ * this tab showed the same cell without it; the row comes from the same
+ * record (`files_written`, `figures`, `output_artifacts`).
+ */
+function execLogCell(cell: NotebookCell): HTMLElement {
+  const node = cellNode(cell);
+  const wrote = buildWroteRow(cell);
+  if (wrote) node.appendChild(wrote);
+  return node;
+}
+
 async function renderProvMessages(body: HTMLElement, art: ArtifactRow): Promise<void> {
   const target = artifactMetadataTarget(art);
   const owner = readOwner(target);
@@ -534,6 +639,39 @@ function recordedCodeLink(a: ArtifactRow, producer: Record<string, unknown> | nu
   });
 }
 
+/**
+ * R1-UIA-19: the producer's record in words. "turn frame · f-…" and
+ * "delegate frame · f-…" printed the server's frame kind; a turn frame is the
+ * session, a delegate frame a sub-agent (R1-UIA-17). Another kind keeps it.
+ */
+function producerFrameText(kind: unknown, frameId: unknown): string {
+  const id = publicText(frameId, 96);
+  const name = publicText(kind || "unknown", 32);
+  if (name === "delegate") return provenanceT("delegateFrame", id);
+  if (name === "turn") return provenanceT("sessionFrame", id);
+  return t("prov.review.producerFrame", name, id);
+}
+
+const CELL_STATUSES = ["ok", "error", "running", "interrupted", "cancelled"];
+
+/**
+ * R1-UIA-19: the producing Cell's runtime and outcome, "Python · 完成", not
+ * "python · ok · python" (the kernel id repeated the language). A conda
+ * env's kernel is still named; a background job's ("python — background")
+ * is not, as the heading already names the job.
+ */
+function cellMetaText(
+  cell: { language?: unknown; kernel_id?: unknown; exit_status?: unknown; status?: unknown },
+  isJob: boolean,
+): string {
+  const language = String(cell.language || "python");
+  const status = String(cell.exit_status || cell.status || "ok");
+  const word = CELL_STATUSES.includes(status) ? nbT("nb.cell.status." + status) : publicText(status, 32);
+  const kernel = String(cell.kernel_id || "");
+  const extra = !kernel || isJob || kernel.toLowerCase() === language.toLowerCase() ? "" : " · " + kernelLabel(kernel);
+  return kernelLabel(language) + " · " + word + extra;
+}
+
 export function renderProvReview(
   body: HTMLElement,
   a: ArtifactRow,
@@ -565,21 +703,31 @@ export function renderProvReview(
   }
   const card = el("div", "prov-card");
   if (cell) {
-    card.appendChild(
-      el("div", "prov-h", t("prov.review.producedBy", cell.cell_index != null ? cell.cell_index : "?")),
-    );
+    // R1-UIA-10: a background job's Notebook row is that job, not "cell 2".
+    const job = backgroundJob({
+      kernel_id: cell.kernel_id,
+      producing_cell_id: producer?.producing_cell_id,
+      status: cell.exit_status || cell.status,
+    });
+    // R1-UIA-17: R2-8 binds a sub-agent's file to the Cell that delegated it;
+    // "produced by cell 1" read as if that Cell's own code wrote it.
+    const delegated = producer?.frame_kind === "delegate" && !!producer.frame_id;
+    const index = cell.cell_index != null ? cell.cell_index : "?";
     card.appendChild(
       el(
         "div",
-        "prov-meta",
-        (cell.language || "python") +
-          " · " +
-          (cell.exit_status || cell.status || "ok") +
-          (cell.kernel_id ? " · " + cell.kernel_id : ""),
+        "prov-h",
+        job
+          ? backgroundJobProducedBy(job)
+          : delegated
+            ? provenanceT("delegatedBy", index)
+            : t("prov.review.producedBy", index),
       ),
     );
+    card.appendChild(el("div", "prov-meta", cellMetaText(cell, !!job)));
     const wrote = Array.isArray(cell.files_written) ? cell.files_written.map((f) => publicText(f, 160)).filter(Boolean) : [];
-    if (wrote.length) card.appendChild(provRow("wrote", wrote));
+    // R1-UIA-11: the row's label in the UI language (it was the bare word "wrote").
+    if (wrote.length) card.appendChild(provRow(t("prov.review.wrote"), wrote));
     if (model.readVersions || model.unlinkedReads) {
       // P0-3: only versions an edge binds are inputs; the rest were observed.
       const bound = (model.readVersions || []).map(readVersionLabel);
@@ -592,7 +740,8 @@ export function renderProvReview(
     } else if (cellInputs.length) card.appendChild(provRow(provenanceT("inputs"), cellInputs));
     const link = recordedCodeLink(a, producer);
     if (link) card.appendChild(link);
-    if (producer?.frame_id) card.appendChild(el("div", "prov-meta", t("prov.review.producerFrame", producer.frame_kind || "unknown", producer.frame_id)));
+    if (producer?.frame_id)
+      card.appendChild(el("div", "prov-meta", producerFrameText(producer.frame_kind, producer.frame_id)));
 
   } else if (inputs.length) card.appendChild(provRow(provenanceT("inputs"), inputs));
   if (cell || inputs.length) body.appendChild(card);
@@ -614,14 +763,7 @@ export function renderProvReview(
       capture.capture_kind === "head_checksum_reused"
         ? t("prov.review.sameBytesCapture")
         : t("prov.review.versionCapture");
-    const frameMeta = capture.frame_id
-      ? " · " +
-        t(
-          "prov.review.producerFrame",
-          publicText(capture.frame_kind || "unknown", 32),
-          publicText(capture.frame_id, 96),
-        )
-      : "";
+    const frameMeta = capture.frame_id ? " · " + producerFrameText(capture.frame_kind, capture.frame_id) : "";
     captureCard.appendChild(el("div", "prov-meta", captureKind + " · " + identity + frameMeta));
     if (Array.isArray(capture.inputs) && capture.inputs.length)
       captureCard.appendChild(
@@ -642,15 +784,7 @@ export function renderProvReview(
     producerCard.appendChild(el("div", "prov-h", producerHeading));
     if (producer.frame_id)
       producerCard.appendChild(
-        el(
-          "div",
-          "prov-meta",
-          t(
-            "prov.review.producerFrame",
-            publicText(producer.frame_kind || "unknown", 32),
-            publicText(producer.frame_id, 96),
-          ),
-        ),
+        el("div", "prov-meta", producerFrameText(producer.frame_kind, producer.frame_id)),
       );
     body.appendChild(producerCard);
   }

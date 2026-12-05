@@ -291,6 +291,22 @@ class _Query:
         return self._call("query_schema", [])
 
 
+class _SkillGuidance(dict):
+    """What ``host.load_skill`` returns: the result dict, sliceable as its text.
+
+    R2-10: a model writes ``print(host.load_skill(name)[:3000])`` -- the first
+    3,000 characters of the guidance -- and a plain dict answers that with
+    ``KeyError: slice(None, 3000, None)``. A slice is that slice of
+    ``content``; every key, and everything else a dict does, is unchanged.
+    """
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, slice):
+            content = self.get("content")
+            return (content if isinstance(content, str) else "")[key]
+        return super().__getitem__(key)
+
+
 class _LineageEntry(dict):
     """Return type of host.lineage[vid] — a dict with attribute access."""
 
@@ -990,6 +1006,14 @@ class _Host:
         """Non-blocking read of a backgrounded cell's accumulated stdout."""
         return self._call("exec_peek", [exec_id])
 
+    def exec_wait(self, exec_id: str, timeout: float = 600) -> dict:
+        """Block until a backgrounded cell ends or ``timeout`` seconds pass.
+
+        Returns its state and output tail; ``ended_by`` says why the wait
+        ended. Prefer the native ``exec_wait`` tool: this call holds the cell.
+        """
+        return self._call("exec_wait", [{"exec_id": exec_id, "timeout_s": timeout}])
+
     def exec_interrupt(self, exec_id: str) -> dict:
         """Stop a backgrounded cell (one-shot SIGINT; kernel stays alive)."""
         return self._call("exec_interrupt", [exec_id])
@@ -1018,6 +1042,7 @@ class _Host:
         unrestricted: bool | None = None,
         require_artifacts: list[str] | None = None,
         retries: int | None = None,
+        inputs: list[str] | None = None,
         wait: bool = True,
     ) -> Any:
         """Spawn sub-agent(s). str/dict -> single; list -> list of results.
@@ -1037,7 +1062,11 @@ class _Host:
         globs) the child must have produced — missing ones downgrade its
         task_status to at most partial. retries (0-2, clamped; wait=True only)
         re-runs a partial/blocked/failed child with its previous limitations
-        appended to the request.
+        appended to the request. inputs (H-77) names working-directory files
+        every child must use as given (a script, data): their sha256 is
+        recorded before any child starts and checked when each ends; each
+        result carries `inputs` (unchanged or not), the child's declared
+        `deviations`, and `inputs_check.same_bytes` across the call.
 
         The answer is the result dict (a list of them for a fan-out), and
         printing it shows one compact row per child (G-71); read fields by
@@ -1065,6 +1094,7 @@ class _Host:
                         "unrestricted": unrestricted,
                         "require_artifacts": require_artifacts,
                         "retries": retries,
+                        "inputs": inputs,
                         "wait": wait,
                     }
                 ],
@@ -1174,9 +1204,12 @@ class _Host:
         """Load a skill's full SKILL.md guidance by name (fuzzy). Surfaces a
         'Loading <skill> skill guidance' step. Returns {name, description,
         content, ...}; a skill with kernel.py helpers also carries `import`,
-        the line that imports them -- they are not imported for you. Read
-        it, then follow it while doing the analysis."""
-        return self._call("load_skill", [name])
+        the line that imports them -- they are not imported for you -- and
+        `helpers`, their signatures. Read `content`, then follow it while
+        doing the analysis. A slice of the result (``loaded[:3000]``) is that
+        slice of `content`."""
+        loaded = self._call("load_skill", [name])
+        return _SkillGuidance(loaded) if isinstance(loaded, dict) else loaded
 
     # --- opencode-parity harness tools -----------------------------------
     # A Code-as-Action cell can call these directly; they mirror opencode's
@@ -1307,8 +1340,12 @@ class _Host:
         method: str = "GET",
         user_agent: str | None = None,
         offset: int = 0,
+        fields: list[str] | None = None,
     ) -> dict:
         """Fetch a URL and return its content as markdown/text/html/json.
+
+        ``fields`` (H-69) picks values out of a JSON answer by path, e.g.
+        ``["message.items[].DOI"]``; they come back under ``result["fields"]``.
 
         ``method="HEAD"`` asks only whether the resource exists and returns
         ``{"exists": True, ...}`` with no content. ``user_agent`` overrides the
@@ -1337,6 +1374,117 @@ class _Host:
                     "user_agent": user_agent,
                     # Omitted at 0, so a default call's wire spec is unchanged.
                     "offset": offset or None,
+                    "fields": list(fields) if fields else None,
+                }
+            ],
+        )
+
+    def verify_dois(self, dois: list[str | dict], *, timeout: float = 30) -> dict:
+        """Check many DOIs in one call against their registration records.
+
+        Crossref first (up to twenty DOIs per request), then DataCite (one
+        request per DOI; title, creators and year, no retraction status) and
+        doi.org (one HEAD, redirects not followed) for the DOIs Crossref does
+        not hold. Returns
+        ``{"results": [...], "count", "registered", "not_registered",
+        "unverified", "retracted", ...}`` with one row per DOI, in order:
+        ``registered`` (True / False / None = could not be checked),
+        ``title``, ``year``, ``journal``, ``type``, ``first_author``,
+        ``retraction`` (``none`` / ``retracted`` / ``withdrawn`` /
+        ``reinstated`` / ``expression_of_concern`` / ``corrected`` /
+        ``unknown``), the dated
+        ``updates`` behind it, and ``verified_by``. A DOI that cannot be
+        checked has an ``error``; it never fails the batch. At most 100.
+
+        A registered DOI may still be another paper's. Pass a reference as
+        ``{"doi", "title", "first_author", "year"}`` (any of the last three)
+        to compare it with the record: its row gets ``citation``
+        (``matches`` / ``mismatch`` / ``not compared``) and
+        ``citation_mismatch`` ([{field, cited, record}], the record's values
+        to correct with); the result counts ``mismatched``. Its ``note`` says
+        in a sentence how many are registered, for how many of those the
+        retraction status was read, and what it was.
+        """
+        targets = [dois] if isinstance(dois, (str, dict)) else list(dois)
+        return self._call("verify_dois", [{"dois": targets, "timeout": timeout}])
+
+    def resolve_doi(self, doi: str, *, timeout: float = 15) -> dict:
+        """Where one DOI points: one HEAD to doi.org, redirect not followed (H-65).
+
+        Returns ``{"doi", "registered", "status", "target_url", "target_host",
+        "target_access", "note"}``. ``registered`` is True for doi.org's
+        redirect (or 2xx), False for its 404, None when it could not be asked.
+        ``target_access`` (``allowed`` / ``needs approval`` / ``blocked``) is
+        this session's network access to the publisher's host: a blocked
+        publisher is not an invalid DOI. Following the redirect yourself
+        (``requests.head(..., allow_redirects=True)``) fails at the egress
+        boundary for exactly that reason. For many DOIs use ``verify_dois``.
+        """
+        import re
+        import urllib.parse
+
+        text = str(doi or "").strip()
+        text = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", text, flags=re.I)
+        out: dict = {"doi": text, "registered": None, "status": None}
+        if not re.match(r"^10\.\d{4,9}/\S+$", text):
+            out["error"] = f"not a DOI: {doi!r} (a DOI looks like 10.1234/abc)"
+            return out
+        url = "https://doi.org/" + urllib.parse.quote(text, safe="/:;._-()")
+        try:
+            answer = self.web_fetch(url, method="HEAD", timeout=timeout)
+        except RuntimeError as error:
+            if "host channel closed" in str(error):
+                raise
+            out["error"] = f"doi.org could not be asked: {error}"
+            return out
+        status = answer.get("status") if isinstance(answer, dict) else None
+        out["status"] = status
+        if isinstance(status, int):
+            if 200 <= status < 400:
+                out["registered"] = True
+            elif status == 404:
+                out["registered"] = False
+                out["note"] = "doi.org has no such DOI: a typo or an invented DOI."
+        if isinstance(answer, dict) and answer.get("location"):
+            out["target_url"] = answer["location"]
+            out["target_host"] = answer.get("location_host")
+            out["target_access"] = answer.get("location_access")
+            if answer.get("note"):
+                out["note"] = answer["note"]
+        return out
+
+    def fetch_fulltext(
+        self,
+        dois: list[str],
+        *,
+        find: list[str] | None = None,
+        summary: bool = False,
+        max_chars: int = 200_000,
+        timeout: float = 30,
+    ) -> dict:
+        """The open-access text of up to 20 papers, one row each (H-72).
+
+        The same call as the native ``web_fetch_many`` tool with ``dois``: per
+        DOI the Europe PMC / PMC full text, else the bioRxiv / medRxiv JATS,
+        else the abstract. Each row of ``result["results"]`` has ``doi``,
+        ``text_level`` (``full_text`` / ``abstract`` / ``none``), ``source``,
+        ``title``, ``year``, ``journal``, ``sections``, ``chars``, ``excerpt``,
+        ``matches`` for the ``find`` terms (count and short quotes), and with
+        ``summary=False`` the headed plain ``text`` (up to ``max_chars``; a
+        cut text has ``truncated``, ``total_chars`` and ``returned_chars`` and
+        ends with a sentence saying so, and ``find`` reads the whole text).
+        A DOI with no open-access copy is a row that says what was tried.
+        """
+        targets = [dois] if isinstance(dois, str) else list(dois)
+        return self._call(
+            "web_fetch_many",
+            [
+                {
+                    "dois": targets,
+                    "find": list(find) if find else None,
+                    "summary": bool(summary),
+                    "max_chars": max_chars,
+                    "timeout": timeout,
                 }
             ],
         )

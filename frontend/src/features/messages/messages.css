@@ -63,6 +63,22 @@
   flex: none;
 }
 
+/* H-86: a background job's end (messages/backgroundNote.ts). */
+.bg-exec-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  width: 100%;
+  max-width: var(--col);
+  margin: 8px auto 2px;
+  color: var(--text-400);
+  font-size: 13px;
+}
+
+.bg-exec-note .bg-exec-last {
+  overflow-wrap: anywhere;
+}
+
 /* CHAT-8: "Continue" beside the stopped marker; only the newest row may continue. */
 .msg-stopped .msg-continue {
   margin-inline-start: 0.75rem;
@@ -117,8 +133,33 @@
   white-space: nowrap;
   font-style: italic;
 }
-.turn-status .ts-summary:empty {
+.turn-status .ts-summary:empty,
+.turn-status .ts-summary[hidden],
+.turn-status .ts-reason[hidden] {
   display: none;
+}
+/* H-32: the reasoning line is behind this button, closed by default. */
+.turn-status .ts-reason {
+  flex: none;
+  margin: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-400);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.turn-status .ts-reason:hover {
+  color: var(--text-200);
+  background: var(--bg-200);
+}
+.turn-status .ts-reason:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 1px;
 }
 .turn-status .ts-dot {
   flex: none;
@@ -330,6 +371,7 @@
 .step > .s-thumbs .s-fig{max-width:180px}
 .step > .s-thumbs .s-fig img{max-height:120px}
 .step > .s-thumbs .s-fig-cap{padding:4px 8px}
+.step > .s-thumbs .s-fig-draft{padding:0 8px 4px;font-size:11px;color:var(--text-300);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 
 /* G-57: what a cell's folded note adds to its card head (cellNote.ts). */
 .activity .a-head .a-note {
@@ -344,16 +386,261 @@
   content: "· ";
 }
 
+/* H-25: a cell's Saving step merged into its card (send/step.ts): "· 2
+   artifacts" on the cell's head, no second head for the step, its figures
+   under the cell's head, its file list only while the cell card is open. A
+   failed or limited capture keeps its own head, so it is still said. */
+.activity .a-head .a-artifacts {
+  flex: none;
+  margin-inline-start: -6px;
+  color: var(--text-400);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.activity .a-head .a-artifacts::before {
+  content: "· ";
+}
+
+.activity > .a-saved > .step {
+  max-width: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.activity > .a-saved > .step:not(.err):not(.warn) > .s-head {
+  display: none;
+}
+
+.activity:not(.open) > .a-saved > .step > .s-body {
+  display: none;
+}
+
+.activity > .a-saved > .step > .s-thumbs {
+  padding-inline-start: 30px;
+}
+
+/* H-30: the cell's last printed line or its exception, at the end of its head
+   (cellDigest.ts). It gives way to the title, then is cut with an ellipsis. */
+.activity .a-head .a-digest {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 42%;
+  margin-inline-start: -6px;
+  overflow: hidden;
+  color: var(--text-400);
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity .a-head .a-digest::before {
+  content: "· ";
+}
+
+.activity.failed .a-head .a-digest {
+  color: var(--danger);
+}
+
+/* A one-line cell has no line count: nothing before the badge or digest, so
+   no leading dot. */
+.activity .a-head .meta:empty + .a-digest::before,
+.activity .a-head .meta:empty + .a-artifacts::before,
+.activity .a-head .meta:empty + .a-note::before {
+  content: none;
+}
+
+/* On a phone the head has no room for title, count and digest on one line:
+   the title went first. The digest takes a line of its own under the title. */
+@media (max-width: 560px) {
+  .activity .a-head:has(> .a-digest) {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-bottom: 6px;
+  }
+
+  /* After the chevron (order 1, style.css), which stays on the first line. */
+  .activity .a-head .a-digest {
+    order: 2;
+    flex-basis: 100%;
+    max-width: none;
+    margin-inline-start: 28px;
+  }
+
+  .activity .a-head .a-digest::before {
+    content: none;
+  }
+}
+
+/* H-64: the blocked-request note is a sentence, not a count. On a phone it
+   squeezed the title beside it down to one letter, so it takes a line of its
+   own under the title as well, above the digest (same order, earlier in the
+   head). */
+@media (max-width: 560px) {
+  .activity .a-head:has(> .a-egress) {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-bottom: 6px;
+  }
+
+  .activity .a-head .a-egress {
+    order: 2;
+    flex: 0 1 100%;
+    min-width: 0;
+    margin-inline-start: 28px;
+    white-space: normal;
+  }
+
+  .activity .a-head .a-egress::before {
+    content: none;
+  }
+}
+
 /* G-58: the running cell's last lines of output, without opening its card
    (cardState.ts `showLiveTail`). The column is bottom-aligned, so what does
    not fit is clipped at the top and the newest line stays in view. */
-.activity.live-tail:not(.open) pre {
+.activity.live-tail:not(.open) > .a-body {
+  display: block;
+}
+
+.activity.live-tail:not(.open) > .a-body > .a-code,
+.activity.live-tail:not(.open) .a-output > .a-out-head {
+  display: none;
+}
+
+.activity.live-tail:not(.open) .a-output > pre.a-out {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   line-height: 1.5;
   max-height: 6em;
   overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/*
+ * H-35: an opened cell card's code and output, two blocks (cellBody.ts). The
+ * code block's header names the language and environment and has a Copy
+ * button; the numbers are a separate column that is never selected, and the
+ * code does not wrap, so each number stays on its line (a long line scrolls).
+ */
+.activity > .a-body {
+  display: none;
+  min-width: 0;
+  margin: 2px 6px 8px 30px;
+}
+
+.activity.open > .a-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.activity > .a-body > [hidden] {
+  display: none;
+}
+
+.activity .a-code .oc-head {
+  min-height: 0;
+  padding: 4px 6px 4px 12px;
+}
+
+/* `.os-code` is the dark code window (style.css): the code, its numbers and
+   Copy use that window's colours, not the page's ink. */
+.activity .a-code .a-copy {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--dark);
+  color: var(--on-dark-soft);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.activity .a-code .a-copy:hover {
+  color: var(--on-dark);
+}
+
+.activity .a-code .a-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.activity .a-code .a-lines {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  max-height: 280px;
+  overflow: auto;
+  background: var(--dark-soft);
+}
+
+.activity .a-code .a-lines > .a-gutter,
+.activity .a-code .a-lines > pre.a-src {
+  margin: 0;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.activity .a-code .a-lines > .a-gutter {
+  padding-left: 10px;
+  padding-right: 8px;
+  border-right: 0.5px solid var(--dark-elevated);
+  color: var(--on-dark-soft);
+  text-align: right;
+  white-space: pre;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.activity .a-code .a-lines > pre.a-src {
+  display: block;
+  max-height: none;
+  overflow-x: auto;
+  padding-left: 10px;
+  padding-right: 10px;
+  color: var(--on-dark);
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.activity .a-output > .a-out-head {
+  margin: 0 0 4px;
+  color: var(--text-400);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.activity .a-output > pre.a-out {
+  display: block;
+  max-height: 280px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 0.5px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-100);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 560px) {
+  .activity > .a-body {
+    margin-inline-start: 8px;
+  }
 }
 
 /*
@@ -363,6 +650,22 @@
  */
 .msg.assistant > .sg-hidden {
   display: none;
+}
+
+/* H-31: a one-line narration shares its card's row (narration.ts): the block
+   is hidden in place and its words are the card's first line, aligned with
+   the title under the card's icon. */
+.msg.assistant > .md.said {
+  display: none;
+}
+
+.activity > .card-said,
+.step > .card-said {
+  padding: 8px 16px 0 44px;
+  color: var(--text-300);
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .step-group-head {
@@ -428,4 +731,25 @@
   .step-group-head .sg-chev {
     transition: none;
   }
+}
+
+/*
+ * R1-UIA-18: a step row's status kept the space the title left over, so at
+ * 375px "已停止：运行期间应用重启了" was cut to "已停止：运行期间应…" beside a
+ * short title. The title gives way first (it ellipsizes, style.css); the
+ * status keeps its width up to four fifths of the row, and the chevron stays
+ * at the right edge.
+ */
+.step > .s-head > .s-lbl {
+  flex: 0 1 auto;
+  min-width: 2em;
+}
+
+.step > .s-head > .s-meta {
+  flex: 0 0 auto;
+  max-width: 80%;
+}
+
+.step > .s-head > .s-chev {
+  margin-left: auto;
 }

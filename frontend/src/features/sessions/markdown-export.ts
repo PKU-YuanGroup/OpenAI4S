@@ -9,11 +9,16 @@
  */
 
 import { copyLookup } from "../../i18n/copy";
+import { followupView, type FollowupView } from "../messages/reviewFollowup";
+import { reviewFollowupLabel } from "../send/review-copy";
 
 export const markdownT = copyLookup({
   en: {
     user: "User",
     assistant: "Assistant",
+    review: "Automatic review",
+    reviewBare: "Review findings",
+    finding: "Finding {0} ({1}): {2}",
     cell: "Code · cell {0}",
     background: " (background task)",
     output: "Output",
@@ -21,10 +26,17 @@ export const markdownT = copyLookup({
     more: "… {0} more characters not shown",
     artifacts: "Artifacts",
     tooLarge: "{0} — not embedded ({1}); it is in the session's artifacts",
+    // R1-UIC-7: the words Provenance → Review's finding cards use.
+    "severity.high": "High",
+    "severity.medium": "Medium",
+    "severity.low": "Low",
   },
   zh: {
     user: "用户",
     assistant: "助手",
+    review: "自动审核",
+    reviewBare: "审核发现",
+    finding: "发现 {0}（{1}）：{2}",
     cell: "代码 · 单元 {0}",
     background: "（后台任务）",
     output: "输出",
@@ -32,10 +44,19 @@ export const markdownT = copyLookup({
     more: "…… 另有 {0} 个字符未显示",
     artifacts: "产物",
     tooLarge: "{0} — 未内嵌（{1}），见会话产物",
+    "severity.high": "高",
+    "severity.medium": "中",
+    "severity.low": "低",
   },
 });
 
-export type MarkdownMessage = { role?: string; content?: unknown; created_at?: unknown };
+export type MarkdownMessage = {
+  role?: string;
+  content?: unknown;
+  created_at?: unknown;
+  /** H-10: the label a review follow-up row carries (REST `review_followup`). */
+  review_followup?: unknown;
+};
 export type MarkdownCell = {
   producing_cell_id?: string;
   cell_index?: number | null;
@@ -90,6 +111,36 @@ function names(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
+/**
+ * H-10: a review follow-up row is the automatic review handing findings back
+ * to the agent. Its label line and findings, never the prompt it was sent
+ * with (which carries instructions meant for the agent only).
+ */
+function followupSection(view: FollowupView): string {
+  let md = `## 🔎 ${markdownT("review")}\n\n`;
+  md += (view.findings ? reviewFollowupLabel(view.findings) : markdownT("reviewBare")) + "\n\n";
+  for (const item of view.items) {
+    const severity = SEVERITIES.has(item.severity) ? markdownT(`severity.${item.severity}`) : item.severity;
+    const line = markdownT("finding", item.id, severity, item.title.replace(/\s+/g, " ").trim());
+    const [first = "", ...rest] = item.detail.trim().split(/\r?\n/);
+    md += `- ${line}${first.trim() ? ` — ${first.trim()}` : ""}\n`;
+    for (const more of rest) md += more.trim() ? `  ${literalLine(more.trim())}\n` : "\n";
+  }
+  return view.items.length ? md + "\n" : md;
+}
+
+const SEVERITIES = new Set(["high", "medium", "low"]);
+
+/**
+ * R1-UIC-7: a further line of a finding's detail (model text), indented under
+ * its list item. A line-start marker that would make it a heading, item, rule,
+ * quote, fence, table or HTML block of the export is escaped to stay text.
+ */
+function literalLine(line: string): string {
+  if (/^\d+[.)]/.test(line)) return line.replace(/^(\d+)/, "$1\\");
+  return /^[#>+*=_|<~`-]/.test(line) ? "\\" + line : line;
+}
+
 export function buildSessionMarkdown(input: {
   title: string;
   truncatedNote?: string | null;
@@ -116,6 +167,12 @@ export function buildSessionMarkdown(input: {
   for (const item of items) {
     if (item.kind === "message") {
       const message = item.value as MarkdownMessage;
+      const followup = message.role === "user" ? followupView(message.review_followup) : null;
+      if (followup) {
+        md += followupSection(followup);
+        lastRole = "review";
+        continue;
+      }
       const body = portableLinks(text(message.content)).trim();
       if (!body) continue;
       const role = message.role === "user" ? "user" : "assistant";

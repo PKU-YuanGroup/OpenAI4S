@@ -33,6 +33,10 @@ from openai4s.security.fsprobe import lstat_is_symlink
 #: for a command that failed, the end is what explains it.
 _STDOUT_BUDGET_CHARS = 30_000
 _STDERR_BUDGET_CHARS = 8_000
+#: The process groups of the commands still running. The worker's manager
+#: watch (kernel/worker.py `_watch_manager`) kills them when the manager is
+#: gone: each has a session of its own, so the worker's group signal misses it.
+LIVE_GROUPS: set[int] = set()
 
 
 def _shell_executable() -> str:
@@ -467,6 +471,8 @@ class BashExecutor:
                 pgid: int | None = os.getpgid(proc.pid)
             except (OSError, AttributeError):
                 pgid = None
+            if pgid is not None:
+                LIVE_GROUPS.add(pgid)
             # Drained as it is produced. `capture_output=True` held the whole
             # of both streams in worker memory before the slices below ever
             # ran, so the cap described what the caller saw and not what was
@@ -512,12 +518,16 @@ class BashExecutor:
                 # signals never reach it and nothing else holds its pid: the
                 # cell reported "interrupted" while `python train.py` kept the
                 # GPU. Stop the group before letting the interrupt go on.
-                stop_process_group(proc, pgid)
+                try:
+                    stop_process_group(proc, pgid)
+                finally:
+                    LIVE_GROUPS.discard(pgid)  # type: ignore[arg-type]
                 raise
             if proc.poll() is None or group_alive(pgid):
                 status = "timed_out"
                 stop_process_group(proc, pgid)
                 timeout_error = RuntimeError(f"bash: timed out after {timeout_s:g}s")
+            LIVE_GROUPS.discard(pgid)  # type: ignore[arg-type]
             for thread in drains:
                 # The pipes are closed once the group is gone, so this is a
                 # join on threads that are already finishing, not a wait on

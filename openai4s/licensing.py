@@ -21,9 +21,14 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any, Iterable
+
+from openai4s.skills_loader.loader import (
+    _parse_frontmatter,
+    document_text,
+    entry_exists,
+)
 
 INTENT_SETTING = "use_intent"
 CONFIRMED_SETTING = "licensing_confirmed_skills"
@@ -69,24 +74,43 @@ def set_confirmed(store: Any, name: Any, confirmed: Any) -> list[str]:
 
 
 def _frontmatter(text: str) -> dict[str, str]:
-    """The flat ``key: value`` lines of a SKILL.md frontmatter block."""
-    match = re.match(r"\A---\s*\n(.*?)\n---\s*(\n|\Z)", text, re.S)
-    if not match:
-        return {}
-    out: dict[str, str] = {}
-    for line in match.group(1).splitlines():
-        found = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
-        if found:
-            out[found.group(1)] = found.group(2).strip().strip("'\"")
-    return out
+    """The top-level keys of a SKILL.md frontmatter block, as the loader reads them.
+
+    R6-REV-1: this was a second reader, stricter than the loader's. A value
+    followed by a comment, a key in another case or with a space before its
+    colon, a block scalar, a comment on a fence line: the loader read each
+    as ``commercial_use: restricted`` and this read nothing, so the Skill
+    loaded under a commercial use intent with no notice. One parser now.
+
+    A byte-order mark before the opening fence is skipped here, which the
+    loader does not do: an editor that writes one does not change what the
+    document declares. A value is taken without the quotes around it.
+    """
+    meta, _body = _parse_frontmatter(text.lstrip("\ufeff"))
+    return {
+        str(key): str(value).strip().strip("'\"").strip() for key, value in meta.items()
+    }
 
 
-def skill_restriction(skill_root: Path) -> dict[str, str] | None:
-    """The skill's declared commercial-use restriction, or None."""
-    try:
-        meta = _frontmatter((Path(skill_root) / "SKILL.md").read_text("utf-8"))
-    except OSError:
-        return None
+def skill_restriction(
+    skill_root: Path, text: str | None = None
+) -> dict[str, str] | None:
+    """The skill's declared commercial-use restriction, or None.
+
+    R5-LEAD-1: read as discovery reads it. An ordinary read waited forever
+    on a FIFO named SKILL.md behind each ``host.load_skill``, and bytes that
+    are not UTF-8 raised out of it there and out of ``GET /licensing``. What
+    cannot be read reads as empty: it declares nothing, and it is not loaded
+    either.
+
+    R5-REV-3: ``text`` is the document when the caller has read it. A load
+    is judged by the text it returns; read a second time here, a document
+    that had turned unreadable in between declared nothing, and a restricted
+    Skill was loaded from the loader's copy with no notice.
+    """
+    if text is None:
+        text, _unreadable = document_text(Path(skill_root) / "SKILL.md")
+    meta = _frontmatter(text)
     if meta.get("commercial_use", "").lower() != "restricted":
         return None
     return {
@@ -97,22 +121,41 @@ def skill_restriction(skill_root: Path) -> dict[str, str] | None:
 
 
 def restricted_skills(skill_roots: Iterable[Path]) -> list[dict[str, str]]:
-    rows = []
+    """Each restricted Skill among ``skill_roots``, under the loader's name for it.
+
+    R6-LEAD-2: a row was named after the Skill's directory. The gate asks
+    about the name the loader gives the Skill -- the ``name`` it declares, or
+    its directory's when it declares none -- so for a Skill whose two names
+    differ, the confirmation recorded from the row was never the one the gate
+    asked for: Settings read "confirmed" and every load was still refused.
+
+    One row for a name, the first found (R6-LEAD-8): a confirmation is
+    recorded for a name, and holds for every Skill that goes by it. The same
+    Skill installed in two projects is one thing to confirm.
+    """
+    rows: dict[str, dict[str, str]] = {}
     for root in skill_roots:
-        restriction = skill_restriction(root)
+        text, _unreadable = document_text(Path(root) / "SKILL.md")
+        restriction = skill_restriction(root, text)
         if restriction:
-            rows.append({"name": Path(root).name, **restriction})
-    return sorted(rows, key=lambda row: row["name"])
+            # The loader's expression, on the loader's reading of the block.
+            meta, _body = _parse_frontmatter(text)
+            name = str(meta.get("name") or Path(root).name)
+            rows.setdefault(name, {"name": name, **restriction})
+    return sorted(rows.values(), key=lambda row: row["name"])
 
 
-def gate(store: Any, name: str, skill_root: Path) -> dict[str, Any] | None:
+def gate(
+    store: Any, name: str, skill_root: Path, text: str | None = None
+) -> dict[str, Any] | None:
     """What loading this skill adds or refuses under the use intent.
 
     None for an unrestricted skill; ``{"license_notice": ...}`` to attach to
     the load; ``{"error": ...}`` when the intent is commercial and nobody
-    confirmed a licence for it.
+    confirmed a licence for it. ``text`` is the document being loaded
+    (R5-REV-3, :func:`skill_restriction`).
     """
-    restriction = skill_restriction(skill_root)
+    restriction = skill_restriction(skill_root, text)
     if restriction is None:
         return None
     notice = (
@@ -127,6 +170,31 @@ def gate(store: Any, name: str, skill_root: Path) -> dict[str, Any] | None:
             "they can confirm it in Settings -> Licensing."
         }
     return {"license_notice": notice}
+
+
+def read_refusal(store: Any, name: str, skill_root: Path) -> str | None:
+    """Why this Skill's files are not read out under the use intent, or None.
+
+    R6-REV-2: :func:`gate` stood on ``host.load_skill`` alone. ``host.skills.
+    read`` and the ``read_skill_file`` tool returned a refused Skill's
+    SKILL.md whole -- it is their default path -- and each file beside it.
+    A read returns a file's text and has nowhere to carry a notice, so only
+    the refusal applies: a commercial intent with no licence confirmed.
+
+    Under that intent a document that cannot be read keeps the Skill's other
+    files in too: what it declares cannot be known.
+    """
+    if use_intent(store) != "commercial" or name in confirmed_skills(store):
+        return None
+    text, unreadable = document_text(Path(skill_root) / "SKILL.md")
+    if unreadable:
+        return (
+            f"cannot read skill {name!r}: {unreadable}. Its licence terms cannot "
+            "be read and the use intent is commercial, so none of its files "
+            "were read out. Tell the user."
+        )
+    answer = gate(store, name, skill_root, text)
+    return answer.get("error") if answer else None
 
 
 # --- third-party notices ------------------------------------------------------
@@ -152,6 +220,9 @@ _FRONTEND = (
     {"name": "Preact", "license": "MIT", "used_for": "workbench UI"},
     {"name": "@preact/signals", "license": "MIT", "used_for": "workbench UI"},
     {"name": "KaTeX", "license": "MIT", "used_for": "math in Markdown files"},
+    # H-97: loaded as its own chunk when a genome file opens. It bundles
+    # DOMPurify (Apache-2.0 / MPL-2.0) and pako (MIT AND Zlib).
+    {"name": "igv.js", "license": "MIT", "used_for": "genome browser"},
 )
 
 
@@ -184,7 +255,10 @@ def third_party(skills_dir: Path | str | None = None) -> list[dict[str, Any]]:
             licence_file = root / "LICENSE"
             upstream = root / "UPSTREAM.json"
             manifest = root / "MANIFEST.json"
-            if not (licence_file.exists() or upstream.exists() or manifest.exists()):
+            # R6-LEAD-5: `exists()` raises for a directory that cannot be
+            # entered (to Python 3.13). Nothing of it can be listed here.
+            has_licence = bool(entry_exists(licence_file))
+            if not (has_licence or entry_exists(upstream) or entry_exists(manifest)):
                 continue
             source = ""
             for meta_path in (upstream, manifest):
@@ -208,9 +282,7 @@ def third_party(skills_dir: Path | str | None = None) -> list[dict[str, Any]]:
                 {
                     "name": root.name,
                     "kind": "skill",
-                    "license": (
-                        _first_line(licence_file) if licence_file.exists() else ""
-                    ),
+                    "license": _first_line(licence_file) if has_licence else "",
                     "source": source,
                     "used_for": "bundled skill",
                     "version": "",

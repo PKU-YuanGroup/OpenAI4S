@@ -260,7 +260,11 @@ INSTANCE_CONFIG_PATHS = frozenset(
 )
 
 #: Prefixes under which every addressed resource is instance-global too.
-INSTANCE_CONFIG_PREFIXES = ("/model-profiles/",)
+INSTANCE_CONFIG_PREFIXES = (
+    "/model-profiles/",
+    # R1-NET-5: a process-wide network grant is every member's allowlist.
+    "/network/grants/",
+)
 
 #: Daemon-level operations: things done *as the daemon* on the machine it
 #: runs on, with no session and no owner. Admin-only in every verb, reads

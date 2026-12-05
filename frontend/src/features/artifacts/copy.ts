@@ -1,4 +1,5 @@
 import { copyLookup, type CopyTable } from "../../i18n/copy";
+import { LANG } from "../../i18n/runtime";
 import { ApiError, ArtifactReadError, bytes, isSnapshotUnavailable } from "./api";
 
 /**
@@ -124,6 +125,32 @@ const COPY: CopyTable = {
     "viewer.kind.download": "暂无内置预览",
     "viewer.kind.spreadsheet": "Excel 工作簿",
     "viewer.kind.compressed": "压缩文件（gzip）",
+    // H-100: the audio player.
+    "viewer.kind.audio": "音频",
+    "viewer.audio.unplayable": "浏览器无法播放这个音频文件（格式不受支持或读取失败）。可以下载后用其他软件打开。",
+    // H-104: the Word preview (its other strings are in viewer-copy.ts).
+    "viewer.kind.word": "Word 文档",
+    // H-98: interval coordinates as the file writes them.
+    "viewer.genome.coords.oneBased": "坐标从 1 开始、闭区间（与文件一致）",
+    "viewer.genome.coords.zeroBased": "坐标从 0 开始、半开区间（与文件一致）",
+    "viewer.genome.col.position": "位置（{0}）",
+    "viewer.genome.col.type": "类型",
+    "viewer.genome.col.name": "名称",
+    // H-101: numbered source.
+    "viewer.text.goToLine": "跳到行",
+    "viewer.text.lineNumber": "行号",
+    "viewer.text.go": "跳转",
+    "viewer.text.lineShown": "第 {0} 行",
+    "viewer.text.lineOutOfRange": "没有第 {0} 行：显示的文本共 {1} 行。",
+    // H-102: a JSON file's table plus the whole document as a tree.
+    "viewer.kind.json": "JSON",
+    "viewer.json.table": "表格",
+    "viewer.json.raw": "原始 JSON",
+    "viewer.json.key": "1 个键",
+    "viewer.json.keys": "{0} 个键",
+    "viewer.json.item": "1 项",
+    "viewer.json.items": "{0} 项",
+    "viewer.json.more": "显示更多（还有 {0} 项）",
     "sheet.filter.ph": "筛选：任意列包含…，或 列名:值",
     "sheet.filter.label": "筛选表格行",
     "sheet.filtered": "筛选出 {0} / {1} 行",
@@ -132,12 +159,16 @@ const COPY: CopyTable = {
     "sheet.columns.first": "只显示前 {0} 列",
     "sheet.sort.hint": "点击列名排序：升序、降序、原始顺序",
     "sheet.noMatch": "没有匹配的行。",
+    // R1-UIB-10: a cell value nested deeper than the table writes out.
+    "sheet.cell.nested": "（嵌套 {0} 层）",
     "viewer.encoding.detected": "按 {0} 编码显示（自动识别，非 UTF-8）",
     "files.thumb.row": "{0} 行",
     "files.thumb.rows": "{0} 行",
     "files.thumb.col": "{0} 列",
     "files.thumb.cols": "{0} 列",
     "files.thumb.encoding": "按 {0} 编码解码",
+    // R1-UIB-8: a data tile whose shape cannot be read.
+    "files.thumb.data": "数据",
     "viewer.text.complete": "已展示完整原文。",
     "nb.artifact.saving": "正在保存输出…",
     "nb.artifact.unconfirmed": "历史版本无法确认",
@@ -169,6 +200,8 @@ const COPY: CopyTable = {
     "art.session.inputs": "本会话输入",
     "art.session.files": "本会话产物",
     "art.session.files.title": "本会话所有回合生成的文件，不只是最近一轮",
+    "art.session.working": "过程文件 · {0}",
+    "art.session.working.title": "脚本、日志和输入副本：结果是怎么做出来的",
     "files.filter.kind.all": "全部类型",
     "files.filter.kind.table": "表格",
     "files.filter.kind.image": "图片",
@@ -183,6 +216,19 @@ const COPY: CopyTable = {
     "files.showHidden": "显示已隐藏",
     "files.hiddenBadge": "已隐藏",
     "files.process": "过程文件 · {0}",
+    // H-27: the Files count is the total the strip and the answer give, with its parts.
+    "files.count.total": "共 {0} 个文件：{1}",
+    // R1-UIB-4: English needs a singular; Chinese reads the same either way.
+    "files.count.totalOne": "共 {0} 个文件：{1}",
+    "files.count.join": "，",
+    "files.count.results": "结果 {0} 个",
+    "files.count.result": "结果 {0} 个",
+    "files.count.working": "过程文件 {0} 个",
+    "files.count.inputs": "输入 {0} 个",
+    "files.count.input": "输入 {0} 个",
+    // R1-UIB-12: a project listing loaded page by page; {0} is every match, {1} the rows loaded.
+    "files.count.loaded": "共 {0} 个文件；已载入 {1} 个",
+    "files.count.loaded.1": "共 {0} 个文件；已载入 {1} 个",
     "artifact.unhide": "在列表中显示",
     "artifact.unhidden": "已重新显示：{0}",
     "artifact.unhideFailed": "无法重新显示：{0}",
@@ -195,6 +241,9 @@ const COPY: CopyTable = {
     "files.version.notFound": "找不到该 Artifact 或指定 version。",
     "files.version.unrecorded": "历史版本未记录",
     "files.version.imageUnavailable": "无法显示此版本的图像。",
+    "files.draft.of": "第 {0} 稿（共 {1} 稿）",
+    "files.draft.final": "终稿（第 {0} 稿，共 {1} 稿）",
+    "files.draft.earlier": "较早的一稿（共 {0} 稿）",
     "files.version.snapshotUnavailable": "此版本的快照不可用：保存的字节已缺失或未通过校验。可在“文件”中打开当前文件。",
     "versions.snapshotUnavailable": "快照不可用",
     "nb.artifact.snapshotUnavailable": "此版本的快照不可用",
@@ -267,6 +316,8 @@ const COPY: CopyTable = {
     "repro.check": "这是模型生成的重建脚本，不是实际运行过的代码；使用前请核对。",
     "repro.truncated": "依赖的单元太多，只用了离这个文件最近的一部分。",
     "repro.rawLabel": "生成这个版本的单元（实际运行的代码）",
+    "repro.rawLabel.job": "后台任务 {0}（{1}）运行的脚本，这个版本由它生成（实际运行的代码）",
+    "repro.rawLabel.delegated": "单元 {0} 的代码：它把这项工作委派给了子智能体，这个文件由子智能体写出，而不是由这段代码写出",
     "repro.reason.noModel": "还没有配置模型。请在「设置 → 模型」中添加。",
     "repro.reason.noCell": "这个版本不是由本会话的 Python 或 R 单元写出的，没有可以整理的代码。",
     "repro.reason.busy": "这个版本的脚本正在生成。",
@@ -276,6 +327,27 @@ const COPY: CopyTable = {
     "repro.reason.failed": "无法生成脚本：{0}",
     "repro.readFailed": "无法读取复现脚本的状态：{0}",
     "repro.retry": "重试",
+    // R1-UIB-7: counts of exactly one (see `countKey`); Chinese does not inflect.
+    "viewer.table.shape.1n": "共 {0} 行 × {1} 列",
+    "viewer.table.shape.n1": "共 {0} 行 × {1} 列",
+    "viewer.table.shape.11": "共 {0} 行 × {1} 列",
+    "nb.table.rowsHidden.1": "… {0} 行未显示",
+    "nb.table.colsHidden.1": "… {0} 列未显示",
+    "nb.table.bothHidden.1n": "… {0} 行、{1} 列未显示",
+    "nb.table.bothHidden.n1": "… {0} 行、{1} 列未显示",
+    "nb.table.bothHidden.11": "… {0} 行、{1} 列未显示",
+    "viewer.genome.features.1n": "{0} 个特征 · {1} 条染色体/序列",
+    "viewer.genome.features.n1": "{0} 个特征 · {1} 条染色体/序列",
+    "viewer.genome.features.11": "{0} 个特征 · {1} 条染色体/序列",
+    "viewer.genome.invalid.1": "忽略 {0} 条无效记录",
+    "viewer.sequence.omitted.1": "为保持界面流畅，其余 {0} 个残基未展开。",
+    "science.records.saved.1": "本文件保存 {0} 条记录。",
+    "notebook.meta.1": "{0} 个单元 · 语言 {1}",
+    "notebook.cellsOmitted.1": "另有 {0} 个单元未显示（上限 200 个）。",
+    "notebook.outputsOmitted.1": "此单元另有 {0} 个输出未显示（每个单元上限 20 个）。",
+    "notebook.showMore.1": "显示更多（还有 {0} 个单元）",
+    "viewer.text.lineOutOfRange.1": "没有第 {0} 行：显示的文本共 {1} 行。",
+    "sheet.filtered.1": "筛选出 {0} / {1} 行",
   },
   en: {
     "artifact.invalidMetadata": "The response does not contain valid artifact metadata. Export stopped.",
@@ -393,6 +465,27 @@ const COPY: CopyTable = {
     "viewer.kind.download": "No built-in preview",
     "viewer.kind.spreadsheet": "Excel workbook",
     "viewer.kind.compressed": "Compressed file (gzip)",
+    "viewer.kind.audio": "Audio",
+    "viewer.audio.unplayable": "The browser cannot play this audio file (unsupported format or a failed read). Download it to open it elsewhere.",
+    "viewer.kind.word": "Word document",
+    "viewer.genome.coords.oneBased": "1-based, closed coordinates (as in the file)",
+    "viewer.genome.coords.zeroBased": "0-based, half-open coordinates (as in the file)",
+    "viewer.genome.col.position": "Position ({0})",
+    "viewer.genome.col.type": "Type",
+    "viewer.genome.col.name": "Name",
+    "viewer.text.goToLine": "Go to line",
+    "viewer.text.lineNumber": "Line number",
+    "viewer.text.go": "Go",
+    "viewer.text.lineShown": "Line {0}",
+    "viewer.text.lineOutOfRange": "There is no line {0}: the text shown has {1} lines.",
+    "viewer.kind.json": "JSON",
+    "viewer.json.table": "Table",
+    "viewer.json.raw": "Raw JSON",
+    "viewer.json.key": "1 key",
+    "viewer.json.keys": "{0} keys",
+    "viewer.json.item": "1 item",
+    "viewer.json.items": "{0} items",
+    "viewer.json.more": "Show more ({0} left)",
     "sheet.filter.ph": "Filter: any column contains…, or column:value",
     "sheet.filter.label": "Filter table rows",
     "sheet.filtered": "{0} of {1} rows match",
@@ -401,12 +494,16 @@ const COPY: CopyTable = {
     "sheet.columns.first": "Show only the first {0} columns",
     "sheet.sort.hint": "Click a column name to sort: ascending, descending, original order",
     "sheet.noMatch": "No rows match.",
+    // R1-UIB-10: a cell value nested deeper than the table writes out.
+    "sheet.cell.nested": "(nested {0} levels)",
     "viewer.encoding.detected": "Shown as {0} (detected encoding, not UTF-8)",
     "files.thumb.row": "{0} row",
     "files.thumb.rows": "{0} rows",
     "files.thumb.col": "{0} column",
     "files.thumb.cols": "{0} columns",
     "files.thumb.encoding": "Decoded as {0}",
+    // R1-UIB-8: a data tile whose shape cannot be read.
+    "files.thumb.data": "data",
     "viewer.text.complete": "Showing complete text.",
     "nb.artifact.saving": "Saving output…",
     "nb.artifact.unconfirmed": "Historical version could not be confirmed",
@@ -438,6 +535,8 @@ const COPY: CopyTable = {
     "art.session.inputs": "This session's inputs",
     "art.session.files": "This session's files",
     "art.session.files.title": "Everything this session has produced, in all of its turns, not only the last one",
+    "art.session.working": "Working files · {0}",
+    "art.session.working.title": "Scripts, logs and input copies: how the results were made",
     "files.filter.kind.all": "All types",
     "files.filter.kind.table": "Tables",
     "files.filter.kind.image": "Images",
@@ -452,6 +551,16 @@ const COPY: CopyTable = {
     "files.showHidden": "Show hidden",
     "files.hiddenBadge": "Hidden",
     "files.process": "Working files · {0}",
+    "files.count.total": "{0} files: {1}",
+    "files.count.totalOne": "{0} file: {1}",
+    "files.count.join": ", ",
+    "files.count.results": "{0} results",
+    "files.count.result": "{0} result",
+    "files.count.working": "{0} working",
+    "files.count.inputs": "{0} inputs",
+    "files.count.input": "{0} input",
+    "files.count.loaded": "{0} files; {1} loaded so far",
+    "files.count.loaded.1": "{0} file; {1} loaded so far",
     "artifact.unhide": "Show in list",
     "artifact.unhidden": "Shown again: {0}",
     "artifact.unhideFailed": "Could not show it again: {0}",
@@ -464,6 +573,9 @@ const COPY: CopyTable = {
     "files.version.notFound": "This artifact or version was not found.",
     "files.version.unrecorded": "Historical version not recorded",
     "files.version.imageUnavailable": "This version's image could not be shown.",
+    "files.draft.of": "Draft {0} of {1}",
+    "files.draft.final": "Final · draft {0} of {1}",
+    "files.draft.earlier": "Earlier draft (of {0})",
     "files.version.snapshotUnavailable": "This version's snapshot is unavailable: its saved bytes are missing or failed verification. The Files tab can still open the current file.",
     "versions.snapshotUnavailable": "Snapshot unavailable",
     "nb.artifact.snapshotUnavailable": "This version's snapshot is unavailable",
@@ -530,6 +642,9 @@ const COPY: CopyTable = {
     "repro.check": "A model's reconstruction, not code that actually ran: check it before relying on it.",
     "repro.truncated": "This file depends on many cells; only the ones nearest it were used.",
     "repro.rawLabel": "The cell that produced this version (the code that actually ran)",
+    "repro.rawLabel.job": "The script of background job {0} ({1}), which produced this version (the code that actually ran)",
+    "repro.rawLabel.delegated":
+      "The code of cell {0}, which delegated this work to a sub-agent: the sub-agent wrote this file, not this code",
     "repro.reason.noModel": "No model is configured. Add one in Settings → Models.",
     "repro.reason.noCell": "This version was not written by a Python or R cell of its session, so there is no code to build a script from.",
     "repro.reason.busy": "A script for this version is already being generated.",
@@ -539,10 +654,51 @@ const COPY: CopyTable = {
     "repro.reason.failed": "Could not generate the script: {0}",
     "repro.readFailed": "Could not read the reproduction script's state: {0}",
     "repro.retry": "Retry",
+    // R1-UIB-7: counts of exactly one (see `countKey`).
+    "viewer.table.shape.1n": "{0} row × {1} columns",
+    "viewer.table.shape.n1": "{0} rows × {1} column",
+    "viewer.table.shape.11": "{0} row × {1} column",
+    "nb.table.rowsHidden.1": "… {0} row not shown",
+    "nb.table.colsHidden.1": "… {0} column not shown",
+    "nb.table.bothHidden.1n": "… {0} row and {1} columns not shown",
+    "nb.table.bothHidden.n1": "… {0} rows and {1} column not shown",
+    "nb.table.bothHidden.11": "… {0} row and {1} column not shown",
+    "viewer.genome.features.1n": "{0} feature · {1} chromosomes/sequences",
+    "viewer.genome.features.n1": "{0} features · {1} chromosome/sequence",
+    "viewer.genome.features.11": "{0} feature · {1} chromosome/sequence",
+    "viewer.genome.invalid.1": "Ignored {0} invalid record",
+    "viewer.sequence.omitted.1": "{0} additional residue is collapsed to keep the viewer responsive.",
+    "science.records.saved.1": "This file contains {0} record.",
+    "notebook.meta.1": "{0} cell · language {1}",
+    "notebook.cellsOmitted.1": "{0} more cell is not shown (limit 200).",
+    "notebook.outputsOmitted.1": "{0} more output in this cell is not shown (limit 20 per cell).",
+    "notebook.showMore.1": "Show more ({0} more cell)",
+    "viewer.text.lineOutOfRange.1": "There is no line {0}: the text shown has {1} line.",
+    "sheet.filtered.1": "{0} of {1} row matches",
   },
 };
 
 export const filesT = copyLookup(COPY);
+
+/**
+ * R1-UIB-7: a count as the page's language writes numbers ("20,000"); the
+ * viewer printed some counts bare ("20000 chromosomes/sequences").
+ */
+export function countText(n: number): string {
+  return Number(n).toLocaleString(LANG === "zh" ? "zh-CN" : "en-US");
+}
+
+/**
+ * R1-UIB-7: the key whose wording fits these counts. A string with one count
+ * of exactly one takes `<key>.1`; with two counts, `<key>.1n`, `.n1` or `.11`
+ * by which of them is one. Every other case is `key` itself, so the plural
+ * wording stays where it always was (the generated dictionaries, or this
+ * table), and English reads "1 row × 3 columns", not "1 rows × 3 columns".
+ */
+export function countKey(key: string, ...counts: number[]): string {
+  if (!counts.some((n) => n === 1)) return key;
+  return key + "." + counts.map((n) => (n === 1 ? "1" : "n")).join("");
+}
 
 /**
  * The honest one-line reason a bounded preview read stopped: over the limit,

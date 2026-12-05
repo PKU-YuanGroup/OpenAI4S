@@ -13,11 +13,17 @@ status, stop reason, turns, artifact count and a one-line output.
 ``result.raw`` is a plain copy for code that wants the full structure
 printed anyway.
 
+R4-LEAD-4: under the rows the table names the keys of each child's output,
+as they are typed. The hint said to read ``['output']`` by key and no line
+said which keys, so a parent that had asked for ``twentieth_prime`` and got
+``metrics`` {``'Twentieth prime'``} learned it from two failed cells.
+
 Stdlib only: this module is imported inside the kernel worker.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from typing import Any
 
@@ -25,10 +31,24 @@ from typing import Any
 _WIDTHS = {"name": 28, "status": 10, "stop": 12, "turns": 7, "artifacts": 9}
 _OUTPUT_WIDTH = 72
 
+#: R4-LEAD-4: how much of an output's keys the table spells out. A cut of
+#: keys, inner keys, shapes or names says how many were left out; a key cut
+#: to _KEY_WIDTH and a line cut to _KEYS_WIDTH are marked by "…" with no
+#: count (R5-REV-9).
+_KEY_WIDTH = 40
+_KEYS_SHOWN = 12
+_INNER_KEYS_SHOWN = 6
+_KEYS_WIDTH = 320
+_SHAPES_SHOWN = 4
+_NAMES_SHOWN = 3
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
 
 def _one_line(value: Any, limit: int) -> str:
-    text = " ".join(str(value).split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    return _cut(" ".join(str(value).split()), limit)
 
 
 def _name(child: dict) -> str:
@@ -73,11 +93,84 @@ def _summary(child: dict) -> str:
     if isinstance(output, str):
         return _one_line(output, _OUTPUT_WIDTH)
     try:
-        return _one_line(
-            json.dumps(output, ensure_ascii=False, default=str), _OUTPUT_WIDTH
+        try:
+            text = json.dumps(output, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            text = str(output)
+    except RecursionError:
+        # R4-LEAD-5: nested deeper than the interpreter recurses. This is a
+        # repr: raising here made `print(result)` raise.
+        return "(nested too deep to show on one line)"
+    return _one_line(text, _OUTPUT_WIDTH)
+
+
+def _keys(mapping: dict, shown: int, inner: bool) -> str:
+    """A dict's keys as they are typed, in its own order; one level down for
+    a key that holds a dict."""
+    parts = []
+    for key in itertools.islice(mapping, shown):
+        text = repr(key)
+        if len(text) > _KEY_WIDTH:
+            # Its closing quote stays, so a cut key still reads as a key.
+            text = text[: _KEY_WIDTH - 2] + "…" + text[-1]
+        value = mapping[key]
+        if inner and isinstance(value, dict) and value:
+            text += " {" + _keys(value, _INNER_KEYS_SHOWN, False) + "}"
+        parts.append(text)
+    if len(mapping) > shown:
+        parts.append(f"… +{len(mapping) - shown}")
+    return ", ".join(parts)
+
+
+def _structure(output: dict) -> tuple:
+    """Every key of an output as typed, in order, with the keys one level
+    below a key that holds a dict: what two outputs must share to be alike."""
+    return tuple(
+        (repr(key), tuple(map(repr, value)) if isinstance(value, dict) else ())
+        for key, value in output.items()
+    )
+
+
+def _output_keys(children: list) -> list[str]:
+    """One line per distinct set of output keys, with whose it is unless every
+    row answered alike (R4-LEAD-4).
+
+    R5-REV-9: children are grouped by all of their keys, not by the cut text,
+    so outputs that differ past a cut are never one nameless line. A line
+    whose cut text repeats one above it says that they differ in what was cut.
+    """
+    shapes: dict[tuple, tuple[str, list[str]]] = {}
+    rows = 0
+    for child in children:
+        if not isinstance(child, dict):
+            continue
+        rows += 1
+        output = child.get("output")
+        if isinstance(output, dict) and output:
+            structure = _structure(output)
+            if structure not in shapes:
+                text = _cut(_keys(output, _KEYS_SHOWN, True), _KEYS_WIDTH)
+                shapes[structure] = (text, [])
+            shapes[structure][1].append(_one_line(_name(child), _WIDTHS["name"]))
+    lines = []
+    shown: set[str] = set()
+    for text, names in itertools.islice(shapes.values(), _SHAPES_SHOWN):
+        whose = ""
+        if len(shapes) > 1 or len(names) < rows:
+            whose = " · " + ", ".join(names[:_NAMES_SHOWN])
+            if len(names) > _NAMES_SHOWN:
+                whose += f", +{len(names) - _NAMES_SHOWN}"
+        line = f"output keys{whose}: {text}"
+        if text in shown:
+            line += " (differs from a line above in what was cut)"
+        shown.add(text)
+        lines.append(line)
+    if len(shapes) > _SHAPES_SHOWN:
+        lines.append(
+            f"output keys: … +{len(shapes) - _SHAPES_SHOWN} more shapes "
+            "(read each row's ['output'])"
         )
-    except (TypeError, ValueError):
-        return _one_line(output, _OUTPUT_WIDTH)
+    return lines
 
 
 def table(children: list) -> str:
@@ -113,6 +206,7 @@ def table(children: list) -> str:
     )
     lines = [f"{title} · {done} completed", line(header)]
     lines.extend(line(row) for row in rows)
+    lines.extend(_output_keys(children))
     lines.append(
         "(each row is a dict: read ['output'], ['limitations'], ['artifacts'] "
         "by key; .raw is the full structure)"

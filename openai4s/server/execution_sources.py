@@ -45,7 +45,7 @@ import io
 import json
 import time
 import zipfile
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from openai4s.server.urls import artifact_version_url
 from openai4s.storage.branch_projection import project_branch_records
@@ -106,6 +106,24 @@ _README_ZH = """# 已执行代码源文件
 """
 
 
+def last_writers(cells: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """R2-8: filename -> the Cell, among ``cells`` in order, that wrote it last.
+
+    From each Cell's stored ``files_written`` (the worker's own write audit),
+    so it names the Cell whose bytes the file still holds.
+    """
+    writers: dict[str, str] = {}
+    for cell in cells:
+        cell_id = cell.get("producing_cell_id")
+        written = cell.get("files_written")
+        if not isinstance(cell_id, str) or not cell_id or not isinstance(written, list):
+            continue
+        for name in written:
+            if isinstance(name, str) and name:
+                writers[name] = cell_id
+    return writers
+
+
 def output_artifact_bindings(
     store: Any,
     frame_id: str,
@@ -114,6 +132,7 @@ def output_artifact_bindings(
     producer_frame_id: str | None = None,
     producer_frames: Mapping[str, str] | None = None,
     newest_only: bool = False,
+    delegated_writers: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """Read capture relationships once, bounded by the owning session and Cells.
 
@@ -127,6 +146,16 @@ def output_artifact_bindings(
     store recorded last (``created_at``, then version ordinal). A cell that
     calls ``host.save_artifact`` and then keeps writing the same file owns two
     versions of it, and the file it left behind is the newer one.
+
+    R2-8: a file a delegated child's kernel wrote is registered by its
+    ancestor's sweep (H-76): the ancestor Cell is the row's producer and the
+    child is its ``frame_id``. Such a row binds to its producing Cell when its
+    frame was delegated from that Cell's own frame -- a frame the store does
+    not know, or one outside that line, still binds nothing. And
+    ``delegated_writers`` (sub-frame -> :func:`last_writers` of its Cells)
+    binds it to the child Cell that wrote the file as well: the one join by
+    name, held to a single delegated frame the row itself names, and never
+    made for a row one of that frame's own Cells produced.
     """
     artifact_reader = getattr(store, "list_artifacts", None)
     version_reader = getattr(store, "list_versions", None)
@@ -143,6 +172,50 @@ def output_artifact_bindings(
     observation_reader = getattr(store, "list_artifact_capture_observations", None)
     bindings: dict[str, dict[tuple[str, str, str], dict[str, str]]] = {}
     ranks: dict[str, dict[tuple[str, str, str], tuple[int, int]]] = {}
+    lines: dict[str, tuple[str, ...]] = {}
+    if isinstance(frame, Mapping) and not frame.get("parent_id"):
+        lines[frame_id] = ()  # already read: the viewed frame is no sub-frame
+
+    def delegated_from(sub_frame: str) -> tuple[str, ...]:
+        """The frames ``sub_frame`` was delegated from, nearest first."""
+        line = lines.get(sub_frame)
+        if line is None:
+            found: list[str] = []
+            current = sub_frame
+            while callable(frame_reader) and len(found) <= _MAX_DEPTH:
+                parent = (frame_reader(current) or {}).get("parent_id")
+                if (
+                    not isinstance(parent, str)
+                    or not parent
+                    or parent == sub_frame
+                    or parent in found
+                ):
+                    break
+                found.append(parent)
+                current = parent
+            line = lines[sub_frame] = tuple(found)
+        return line
+
+    def under(row_frame: Any, owner: str) -> bool:
+        """A row with no frame, the owner's own, or one delegated from it."""
+        if row_frame is None or row_frame == owner:
+            return True
+        return isinstance(row_frame, str) and owner in delegated_from(row_frame)
+
+    def child_writer(row_frame: Any, cell_id: str, filename: str) -> str | None:
+        """The delegated frame's Cell that wrote ``filename``, for a row an
+        ancestor's sweep registered under that frame."""
+        if not delegated_writers or not isinstance(row_frame, str):
+            return None
+        names = delegated_writers.get(row_frame)
+        if not names or not delegated_from(row_frame):
+            return None
+        if producer_frames is not None:
+            own = producer_frames.get(cell_id) == row_frame
+        else:
+            own = cell_ids is not None and cell_id in cell_ids
+        return None if own else names.get(filename)
+
     for artifact in artifact_reader({"root_frame_id": owning_root}):
         artifact_id = artifact.get("artifact_id")
         if not artifact_id or artifact.get("root_frame_id", owning_root) != owning_root:
@@ -173,32 +246,40 @@ def output_artifact_bindings(
                     for value in (cell_id, version_id, filename)
                 )
                 or version_id not in valid_versions
-                or (cell_ids is not None and cell_id not in cell_ids)
-                or (
-                    producer_frames is not None
-                    and (
-                        cell_id not in producer_frames
-                        or row.get("frame_id") not in (None, producer_frames[cell_id])
+            ):
+                continue
+            row_frame = row.get("frame_id")
+            bound_to: list[str] = []
+            if (
+                (cell_ids is None or cell_id in cell_ids)
+                and (
+                    producer_frames is None
+                    or (
+                        cell_id in producer_frames
+                        and under(row_frame, producer_frames[cell_id])
                     )
                 )
-                or (
-                    producer_frame_id is not None
-                    and row.get("frame_id") not in (None, producer_frame_id)
-                )
+                and (producer_frame_id is None or under(row_frame, producer_frame_id))
             ):
+                bound_to.append(cell_id)
+            writer = child_writer(row_frame, cell_id, filename)
+            if writer and writer not in bound_to:
+                bound_to.append(writer)
+            if not bound_to:
                 continue
             try:
                 url = artifact_version_url(version_id)
             except ValueError:
                 continue  # An unrepresentable imported ID is not a latest link.
             key = (filename, str(artifact_id), version_id)
-            bindings.setdefault(cell_id, {})[key] = {
-                "filename": filename,
-                "artifact_id": str(artifact_id),
-                "version_id": version_id,
-                "url": url,
-            }
-            ranks.setdefault(cell_id, {})[key] = recency.get(version_id, (0, 0))
+            for bound in bound_to:
+                bindings.setdefault(bound, {})[key] = {
+                    "filename": filename,
+                    "artifact_id": str(artifact_id),
+                    "version_id": version_id,
+                    "url": url,
+                }
+                ranks.setdefault(bound, {})[key] = recency.get(version_id, (0, 0))
     if newest_only:
         for cell_id, rows in bindings.items():
             newest: dict[str, tuple[str, str, str]] = {}
@@ -463,7 +544,22 @@ class ExecutionSourcesService:
             for cell in frame["cells"]
             if cell["_producer_id"]
         }
-        artifact_links = self._artifact_links(root_frame_id, producer_frames)
+        # R2-8: a delegated frame's Cells also link the files they wrote that
+        # an ancestor's sweep registered under their frame.
+        delegated_writers = {
+            frame["frame_id"]: last_writers(
+                {
+                    "producing_cell_id": cell["_producer_id"],
+                    "files_written": cell["_files_written"],
+                }
+                for cell in frame["cells"]
+            )
+            for frame in frames
+            if frame["parent_id"]
+        }
+        artifact_links = self._artifact_links(
+            root_frame_id, producer_frames, delegated_writers
+        )
         for frame in frames:
             for cell in frame["cells"]:
                 cell["artifacts"] = artifact_links.get(cell["_producer_id"], [])
@@ -531,6 +627,7 @@ class ExecutionSourcesService:
                 {
                     "id": cell_id,
                     "_producer_id": row.get("producing_cell_id"),
+                    "_files_written": row.get("files_written"),
                     "order": order,
                     "language": "r" if language == "r" else "python",
                     "status": self._status(row),
@@ -572,7 +669,10 @@ class ExecutionSourcesService:
         )
 
     def _artifact_links(
-        self, root_frame_id: str, producer_frames: Mapping[str, str]
+        self,
+        root_frame_id: str,
+        producer_frames: Mapping[str, str],
+        delegated_writers: Mapping[str, Mapping[str, str]] | None = None,
     ) -> dict[str, list[str]]:
         """producing_cell_id -> artifact version ids, versions + observations.
 
@@ -584,7 +684,10 @@ class ExecutionSourcesService:
         return {
             cell_id: sorted({row["version_id"] for row in rows})
             for cell_id, rows in output_artifact_bindings(
-                self.store, root_frame_id, producer_frames=producer_frames
+                self.store,
+                root_frame_id,
+                producer_frames=producer_frames,
+                delegated_writers=delegated_writers,
             ).items()
         }
 

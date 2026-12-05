@@ -22,6 +22,10 @@ to read the model list, which NVIDIA serves to anyone: a made-up key answered
 200 and the button said "Connected". The list is now read without the key,
 only to learn a model to ask, and the key is judged on a one-token chat
 request. Tests inject the opener; the offline suite never reaches the network.
+
+Neither request follows a redirect (R7-LEAD-7). ``urlopen`` did, and took the
+``Authorization`` header along to whichever host the answer named: one the
+egress check was never asked about and the key was not saved for.
 """
 
 from __future__ import annotations
@@ -158,6 +162,21 @@ def save(store: Any, names: list[str], name: Any, value: Any) -> None:
 Opener = Callable[..., Any]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect names a host the key was not saved for: it is the answer."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def _test_opener() -> urllib.request.OpenerDirector:
+    """What the connection test is sent with: the host it names, no further."""
+
+    from openai4s import tls_trust
+
+    return urllib.request.build_opener(_NoRedirect, tls_trust.https_handler())
+
+
 def _candidates(body: bytes) -> list[str]:
     """Model ids from an OpenAI-style list, likely chat models first."""
 
@@ -205,7 +224,7 @@ def connectivity_test(
         egress.check_url(base + "/models")
     except Exception as exc:  # noqa: BLE001 - EgressBlocked and friends
         return {"ok": False, "code": "egress_blocked", "detail": str(exc)}
-    open_url = opener or urllib.request.urlopen
+    open_url = opener or _test_opener().open
 
     def ask(request: urllib.request.Request) -> tuple[int, bytes]:
         try:

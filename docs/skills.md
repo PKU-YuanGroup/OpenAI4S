@@ -126,6 +126,7 @@ nothing. `OPENAI4S_EXPERIMENTAL_JUDGMENT=0` is the kill switch.
    `python scripts/render_skill_install_sections.py` to stamp the pair's
    Install section; `tests/test_skills_installer_contract.py` fails until you do.
 4. That's it — the loader discovers it on the next run and surfaces its one-line summary to the agent. Bundled skills (`origin: openai4s`) are read-only; skills you author or import are editable from the UI (**Settings → Skills**).
+   A directory whose name starts with a dot is not a Skill: saves and deletes stage their own copies beside a Skill under such names (`.<name>.stage-<id>`, `.<name>.backup-<id>`, `.<name>.delete-<id>`), and one left behind by a daemon that stopped mid-save can be removed by hand.
 
 GPU/model Skills (`requirements: [gpu]`) run their heavy step on a remote GPU through [`host.compute`](compute.md); everything else runs directly in the kernel.
 
@@ -140,10 +141,26 @@ commercial_use_note: The model weights are released for non-commercial research 
 ```
 
 Loading it then always carries a `license_notice`. When Settings → Licensing
-records the intended use as commercial, the Skill is not loaded until someone
-confirms there that they hold a licence allowing that use. No bundled Skill
-declares a restriction today; the field is for Skills you import or write, and
-for bundled ones whose upstream terms call for it.
+records the intended use as commercial, the Skill is not loaded, and none of
+its files is read out through `host.skills.read` or the `read_skill_file`
+tool, until someone confirms there that they hold a licence allowing that
+use. No bundled Skill declares a restriction today; the field is for Skills
+you import or write, and for bundled ones whose upstream terms call for it.
+
+Settings → Licensing lists the restricted Skills by the name each goes by:
+the bundled ones, the members of a collection, the personal ones, and those
+installed for a project. In team mode a member reads the rows of their own
+projects; an administrator reads every project's, and is the one who
+confirms. A confirmation is recorded for a name, so a name has one row, and
+confirming it holds for every Skill that goes by that name.
+
+The declaration is read the way the rest of the frontmatter is read: the key
+in any case, the value quoted or not, with a comment after it, or written as
+a block scalar. `restricted` is the one value that restricts; any other value
+(`no` and `non-commercial` included) declares nothing. The gate covers the
+recipe and the files beside it. It does not stop a kernel from importing the
+Skill's `kernel.py`: that import gate is built when the kernel starts and does
+not read the licence.
 
 ### Network manifest
 

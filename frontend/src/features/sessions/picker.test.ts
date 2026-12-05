@@ -64,6 +64,11 @@ describe("the # picker's rows", () => {
     expect(sessionStateLabel({ running: true, awaiting_approval: true })).toBe(approvalCopy("badge"));
     expect(sessionStateLabel({ running: true })).toBe(t("dash.badge.running"));
     expect(sessionStateLabel({ status: "cancelled" })).toBe(dashCopy("dash.status.cancelled"));
+    // R2-21: a turn the app's restart ended is "Interrupted", not "Failed".
+    expect(sessionStateLabel({ status: "failed" })).toBe(dashCopy("dash.status.failed"));
+    expect(sessionStateLabel({ status: "failed", status_reason: "daemon_restart" })).toBe(
+      dashCopy("dash.status.interrupted"),
+    );
     expect(sessionStateLabel({})).toBe("");
   });
 });

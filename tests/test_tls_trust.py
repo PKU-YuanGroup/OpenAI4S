@@ -154,12 +154,22 @@ def test_nothing_to_add_is_exactly_the_default_context():
 
 
 @pytest.mark.parametrize("variable", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
-def test_an_operator_pinned_trust_store_is_left_alone(variable):
-    """An explicit bundle is the whole answer, not a floor to add roots to."""
+def test_an_operator_pinned_trust_store_is_left_alone(variable, tmp_path):
+    """An explicit bundle is the whole answer, not a floor to add roots to.
+
+    The location must be readable (R1-NET-14); OpenSSL itself reads the
+    process environment, which this mapping leaves untouched, so the context
+    comes back with the defaults and without the extra roots.
+    """
+    bundle = tmp_path / "corporate.pem"
+    bundle.write_text(TEST_ROOT_PEM, encoding="utf-8")
+    location = str(bundle if variable == "SSL_CERT_FILE" else tmp_path)
     context = tls_trust.default_context(
-        environ={variable: "/some/corporate/bundle"}, extra_roots=TEST_ROOT_PEM
+        environ={variable: location}, extra_roots=TEST_ROOT_PEM
     )
     assert not _trusts_test_root(context)
+    with pytest.raises(tls_trust.CABundleUnreadable):
+        tls_trust.default_context(environ={variable: "/some/corporate/bundle"})
 
 
 def test_an_unparseable_export_keeps_the_defaults():
@@ -260,21 +270,33 @@ def test_telemetry_transport_trusts_the_system_roots(system_root, monkeypatch):
     assert _trusts_test_root(handler._context)
 
 
-def test_share_bundle_download_trusts_the_system_roots(system_root, monkeypatch):
+@pytest.mark.parametrize("checked", [None, ("203.0.113.5",)])
+def test_share_bundle_download_trusts_the_system_roots(
+    system_root, monkeypatch, checked
+):
     from openai4s.share import fetch
 
-    seen = {}
+    seen = []
 
-    def urlopen(_request, **kwargs):
-        seen.update(kwargs)
-        raise OSError("stop before the network")
+    class _Opener:
+        def open(self, _request, timeout=None):
+            raise OSError("stop before the network")
 
-    monkeypatch.setattr(fetch, "urlopen", urlopen)
-    monkeypatch.setattr(fetch, "_reject_private", lambda _host: None)
+    def build_opener(*handlers):
+        seen.extend(handlers)
+        return _Opener()
+
+    # The download goes out through an opener of its own, which follows no
+    # redirect (`urlopen` follows any); with the addresses its host was
+    # checked at, through the handler that dials them.
+    monkeypatch.setattr(fetch, "build_opener", build_opener)
+    monkeypatch.setattr(fetch, "_reject_private", lambda _host: checked)
 
     with pytest.raises(fetch.BundleFetchError):
         fetch.fetch_bundle("https://share.invalid/bundle")
-    assert _trusts_test_root(seen["context"])
+    [handler] = [h for h in seen if isinstance(h, urllib.request.HTTPSHandler)]
+    assert (type(handler).__name__ == "_PinnedHTTPSHandler") is bool(checked)
+    assert _trusts_test_root(handler._context)
 
 
 def test_share_tunnel_trusts_the_system_roots(system_root, monkeypatch):
@@ -311,21 +333,29 @@ def test_share_tunnel_trusts_the_system_roots(system_root, monkeypatch):
     assert hostname == "relay.invalid"
 
 
-def test_managed_endpoint_probe_trusts_the_system_roots(system_root, monkeypatch):
+def test_managed_endpoint_probe_trusts_the_system_roots(system_root):
     from openai4s.host import endpoints
 
-    seen = {}
+    # R7-LEAD-4: the probe has an opener of its own (it follows a redirect
+    # only within the origin it was sent to).
+    handler = _https_handler_of(endpoints._probe_opener())
+    assert _trusts_test_root(handler._context)
+    # R9-REV-1: so does the opener that dials the addresses the SSRF check
+    # found, which is the one every endpoint but the daemon's own is sent with.
+    pinned = _https_handler_of(
+        endpoints._probe_opener(("endpoint.example", ("93.184.216.34",)))
+    )
+    assert type(pinned).__name__ == "_PinnedHTTPSHandler"
+    assert _trusts_test_root(pinned._context)
 
-    def urlopen(_url, **kwargs):
-        seen.update(kwargs)
-        raise urllib.error.URLError("stop before the network")
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+def test_provider_key_test_trusts_the_system_roots(system_root):
+    from openai4s.compute import credentials
 
-    ready = endpoints.probe_ready("http://127.0.0.1:18999", "/health", own_port=18999)
-
-    assert ready is False
-    assert _trusts_test_root(seen["context"])
+    # R7-LEAD-7: it named ``urlopen`` without calling it, so the scan below
+    # never saw it and it verified against the bundled roots alone.
+    handler = _https_handler_of(credentials._test_opener())
+    assert _trusts_test_root(handler._context)
 
 
 # --------------------------------------------------------------------------

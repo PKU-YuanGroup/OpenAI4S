@@ -145,7 +145,7 @@ _ALIASES: dict[str, frozenset[str]] = {
         }
     ),
     "background": frozenset(
-        {"exec_background", "exec_list", "exec_peek", "exec_interrupt"}
+        {"exec_background", "exec_list", "exec_peek", "exec_wait", "exec_interrupt"}
     ),
     "mcp": frozenset(
         {
@@ -203,7 +203,9 @@ _ALIASES: dict[str, frozenset[str]] = {
             "credentials_set",
         }
     ),
-    "memory": frozenset({"remember", "memory_search"}),
+    "memory": frozenset(
+        {"remember", "memory_search", "memory_update", "memory_forget"}
+    ),
     "dynamic": frozenset(
         {
             "dynamic_tool_define",

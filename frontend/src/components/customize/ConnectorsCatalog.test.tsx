@@ -26,11 +26,13 @@ describe("the built-in science sources (G-115)", () => {
   });
 
   it("describes every source the daemon ships in Chinese, and keeps the daemon's English", async () => {
-    const sources = ["science.py", "stage10_science.py"]
+    const sources = ["science.py", "science_more.py", "stage10_science.py"]
       .map((file) => readFileSync(join(REPO, "openai4s", "host", file), "utf8"))
       .join("\n");
     const ids = [...sources.matchAll(/ScienceDatabase\(\s*"([a-z0-9_]+)",/g)].map((m) => m[1]!);
     expect(ids.length).toBeGreaterThan(10);
+    // H-58: Crossref, Europe PMC, bioRxiv, medRxiv and GEO are among them.
+    expect(ids).toEqual(expect.arrayContaining(["crossref", "europepmc", "biorxiv", "medrxiv", "geo"]));
     await setLang("zh");
     const english = (text: string) => /^[\x20-\x7e]*$/.test(text);
     expect(ids.filter((id) => english(scienceSourceDescription({ id, description: "x" })))).toEqual([]);

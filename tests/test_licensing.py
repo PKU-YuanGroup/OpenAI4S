@@ -153,6 +153,8 @@ def test_third_party_notices_are_read_from_what_ships(tmp_path):
     assert names["3Dmol.js"]["license"] == "BSD-3-Clause"
     assert names["Ketcher"]["version"] == "3.7.0"
     assert names["KaTeX"]["license"] == "MIT"
+    # H-97: the genome browser's library ships in the build.
+    assert names["igv.js"]["license"] == "MIT"
     # The bundled collection and adapted skills, from their own metadata.
     assert names["bioskills"]["license"].startswith("MIT")
     assert names["is-qualitative-analysis"]["kind"] == "skill"

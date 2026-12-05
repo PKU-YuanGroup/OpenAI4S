@@ -275,7 +275,7 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.defaults.subagentDesc": "The model a sub-agent runs on when its task names none.",
     "composer2.defaults.review": "Review model",
     "composer2.defaults.reviewDesc": "The model that reviews a finished answer when review is on.",
-    "composer2.defaults.reviewSame": "Same as the agent",
+    "composer2.defaults.reviewSame": "Automatic: another saved model, else the agent's",
     "composer2.defaults.title": "Title model",
     "composer2.defaults.titleDesc":
       "A cheaper model on each session's own provider for writing session titles. Empty uses the session's model.",
@@ -355,7 +355,7 @@ const COMPOSER_COPY: CopyTable = {
     "composer2.defaults.subagentDesc": "子智能体的任务没有指定模型时使用的模型。",
     "composer2.defaults.review": "审阅模型",
     "composer2.defaults.reviewDesc": "开启审阅时用来审阅最终回答的模型。",
-    "composer2.defaults.reviewSame": "与智能体相同",
+    "composer2.defaults.reviewSame": "自动：另一个已保存的模型，没有则用智能体的模型",
     "composer2.defaults.title": "标题模型",
     "composer2.defaults.titleDesc": "在每个会话自己的服务商上用于生成会话标题的更便宜的模型。留空则使用会话的模型。",
     "composer2.defaults.titlePlaceholder": "与会话的模型相同",

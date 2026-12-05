@@ -156,7 +156,7 @@ inside the sandbox.
 | **`dlopen` audit hook** | `OPENAI4S_SAFETY_AUDIT_HOOK` (on) | `sys.addaudithook` refuses `ctypes.dlopen` of a `.so` from an agent-writable path |
 | **Biosecurity screener** | `OPENAI4S_BIOSECURITY` (on) | trajectory screener (ALLOW / ESCALATE / BLOCK) on biosecurity-relevant content |
 | **Injection detector** | `OPENAI4S_INJECTION_SCAN` (on) | annotates tool-returned content (web / PDF / MCP) so the model treats it as **data, not instructions** |
-| **Egress allowlist** | `OPENAI4S_EGRESS`, else the Settings → Network switch (`egress_mode` setting, read per request; default `ask`) | `ask` (G-87): the agent's `web_fetch` / `web_download` to a host outside the categories switched on in Settings → Network raises the domain approval card, and an unattended run is refused naming the host and the setting; loopback never asks, nothing is hard-blocked for the Host tools, and Cell admission is unchanged. A Cell's own HTTP(S) through the egress proxy is held to the same lists in `ask` and `allowlist`, with a 403 naming `request_network_access` instead of a card (G-76). `allowlist`: application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
+| **Egress allowlist** | `OPENAI4S_EGRESS`, else the Settings → Network switch (`egress_mode` setting, read per request; default `ask`) | `ask` (G-87): the agent's `web_fetch` / `web_download` to a host outside the categories switched on in Settings → Network raises the domain approval card, and an unattended run is refused naming the host and the setting; every redirect hop the Host follows is decided the same way, so a listed host's 302 to an unlisted one raises a card naming that host before it is reached, and is not followed unless approved (R1-NET-3; `verify_dois` / `web_fetch_many` by DOI never ask and refuse such a hop; `verify_dois` reaches only `api.crossref.org`, `api.datacite.org` (R1-LIT-21) and `doi.org`, all in the Literature & preprints category); loopback never asks, nothing is hard-blocked for the Host tools, and Cell admission is unchanged. A Cell's own HTTP(S) through the egress proxy is held to the same lists (G-76): in `ask` a request to another host waits on the same domain card, one per host per session, and an unattended run is refused at once (H-62); in `allowlist` it gets a 403 naming `request_network_access` instead of a card. `allowlist`: application policy for `web_fetch` / `web_search` and authorized `host.bash`; the OS sandbox is the separate raw-network boundary. Under allowlist a new Cell is admitted only when that sandbox has proven it blocks raw network (`enforced`, self-test passed, and `network_policy` `blocked`); otherwise the Cell is refused before it runs, with `egress_boundary_unavailable`. A remote kernel is always refused |
 | **Fake-IP DNS bridge** | `OPENAI4S_ALLOW_FAKE_IP_DNS` (`off`) | accepts RFC 2544 `198.18.0.0/15` proxy answers only for a hostname in the built-in/user-approved egress catalog; IP literals and every other private/metadata range remain blocked |
 | **Remote-compute confinement** | `OPENAI4S_COMPUTE_CONFINEMENT` (`auto`) | the provider helper runs inside a real OS boundary — Seatbelt on macOS, bubblewrap on Linux — that puts the user's home out of reach — a `tmpfs` over it on Linux; on macOS a denial of `file-read-data` *and* `file-read-xattr`, since an xattr on macOS routinely holds the file's own bytes and `getxattr` was serving what `open` refused — confines writes to the job's stage directory, and (macOS) denies the keychain services, because the credential is read *by securityd* and no file rule covers that. `available()` proves it by establishing a boundary and probing it from inside, with the interpreter the helper runs under, not by `which`; the helper re-checks from inside before reading a credential and exits 71 without acting if it does not hold. **The network is deliberately not isolated** (`network_isolated: false`) — calling a provider's REST API is the helper's whole job, so outbound egress is a separate capability and is not enabled. `enforce` refuses `byoc:*` ops only where no boundary can be established: no `bwrap`/`sandbox-exec` on `PATH`, a host that fails the self-test (e.g. unprivileged user namespaces disabled, or an interpreter under `$HOME` that cannot start inside the boundary), or a platform with no backend — and it refuses on *every* op, not just submit. `auto` degrades visibly in those same cases; `off` skips the wrapping entirely (see [`docs/compute.md`](compute.md)) |
 | **Secret store** | `OPENAI4S_SECRET_STORE` (`auto`) | credentials behind an opaque reference in the system keychain (after a real round-trip self-test) or the process environment; `auto` **fails closed** when neither is available. Plaintext is reachable only by asking for it by name, and no obfuscated-file fallback exists |
@@ -169,11 +169,190 @@ Crossref or OpenAlex (`mailto`) and Europe PMC REST (`email`), matched exactly
 (`network_prefs.CONTACT_RECIPIENTS`): a look-alike or child host, another path,
 plain HTTP or another port gets nothing. It is removed from the final URL and
 from a failure's message before either reaches the transcript.
+With none saved, the first request in a session that would carry it asks the
+user once on the question card (H-60): an address typed there is saved as that
+setting, and a skip is remembered for the session. Only text that is exactly
+one address is saved; nothing is inferred. No UI attached, an Auto Mode run and
+team mode (where only an administrator changes the Network page) skip without
+asking, and the answer never passes through the model.
 
 `web_fetch` rejects loopback and private-network targets by default to reduce
-SSRF risk. `OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
+SSRF risk. An address is such a target when `ipaddress` calls it private,
+loopback, link-local, reserved, multicast or unspecified, or when the kernel's
+egress proxy would refuse it: as not globally routable (R8-REV-5), or as
+site-local (`fec0::/10`, which `ipaddress` counts as global; R10-REV-3). So
+the Host's tools are never laxer than the proxy. None of the six flags is set for
+100.64.0.0/10, the shared address space where a carrier-grade NAT, one
+cloud's metadata service (100.100.100.200) and the peers of a mesh VPN live;
+every release from 0.1.0 to 1.0.2 asked the flags alone and fetched from it.
+`openai4s share import` makes the same two checks. The check resolves each hop's host once
+and the request dials the
+addresses it checked (R1-NET-4), so a resolver whose second answer is
+loopback gets no second lookup; HTTPS still verifies the certificate against
+the host name, and a name that did not resolve at check time is checked
+again when it is dialled. Through a proxy none of that holds: the check is
+made on what this machine's resolver answers and the proxy looks the name
+up for itself, so a name the two answer differently, or one only the proxy
+resolves, goes where the proxy takes it. A proxy from the system's network
+settings (macOS, Windows) counts as one, and refusing private addresses is
+then the proxy's to do. A proxy written `https://` is not spoken to over
+TLS by a checked request to an `https://` URL: the request starts with a
+`CONNECT` in the clear, which carries the user name and password from the
+proxy's URL where it holds both (the upgrade notes say when that is new).
+The endpoint probe and an HTTP MCP connector open their URL with a client of
+their own, and each dials the addresses the check hands back as well
+(R9-REV-1). From 0.2.0 to 1.0.2 each looked the name up a second time, so a
+name that answered a public address, or nothing, to the check and
+169.254.169.254 afterwards was probed, and the connector's first POST went
+there with the headers configured for it; `web_fetch` returned such a page's
+body in every release from 0.1.0 to 1.0.2. The search tools that share the
+check call a fixed vendor address and resolve it themselves. The
+host that is checked is the one the client dials (R7-LEAD-3): the check asks
+urllib's own client, which decodes the authority before it looks for the
+port and takes a `user@` for part of the name. Read any other way,
+`http://127.0.0.1%3A8760/` was checked as a name no resolver knows and
+dialled as 127.0.0.1. With no proxy in between, a checked connection dials
+the checked host and no other. A
+guarded hop therefore always takes the standard-library transport, and the
+optional `requests` one only carries a request the guard does not check, and
+of those only a URL whose authority every client reads one way: a name or a
+bracketed address in ASCII with a port in digits (R7-LEAD-5). `requests`
+ends an authority at a backslash, keeps most escapes in a host name and
+encodes an international name by IDNA 2008. In 0.2.0 to 1.0.2, where it
+was installed, it carried every hop of a `GET` through this client (a
+`web_fetch`, a `web_download`, the daemon's other such requests), while
+`web_probe`, a `HEAD` `web_fetch` and a keyed `web_search` `POST` went
+through the standard library; `http://127.0.0.1:8760\@public.example/`
+passed this check as `public.example` and was fetched from 127.0.0.1.
+A host that is not ASCII is written in ASCII before any of this (R9-IDN-1),
+as the name the rules read: in lower case, then spelled by the standard
+library's codec. urllib sends a host the way the URL writes it, so such a
+name failed where the `Host` header is put together, or went out in raw
+Latin-1 bytes; `requests` had spelled it itself, and stopped carrying a
+checked hop with R1-NET-4. So the resolver, `Host`, TLS and the approval
+card are given one name. Only a host and a port in digits are rewritten,
+and only where the name comes out as a plain one and is what a resolver is
+asked for the host in lower case. A host in the percent-escapes of its
+UTF-8 bytes is read as that text first, and a redirect's `Location` is
+written the same way (R9-IDN-2), so a later hop is checked, resolved and
+greeted under one name as the first is. A hop that is still not in ASCII
+after that is not requested (R9-IDN-3): it is refused before the rules are
+asked or anything is resolved, and the refusal says to write the host in
+ASCII. A `web_fetch` or `web_download` call whose URL is refused for the way
+it is written, so or by the guard (a user name, two readings, a host in
+numbers, a port that is none), is refused by the Host before it raises an
+approval card for the call (R9-CARD-2): the domain card of `ask` mode named
+the host the rules read in a URL that was never requested. Each hop of a
+redirect is refused for its writing the same way, before the rules are
+asked about it (R9-CARD-3): no card is raised for a `Location` written so,
+and under `allowlist` the answer is that refusal and not the list's. What
+is judged for a host that is not ASCII is what the client would put in
+`Host`: the host, a user name before it and the port after it, with the
+escapes decoded.
+Handed on as they were written, most of these were refused further down or
+failed
+where `Host` is put together, after the rules and the resolver had been
+asked about them, and the rest were sent with `Host` in raw bytes: a name
+within Latin-1 with an escape, a no-break space or a character like `!`
+beside it (`bücher%65.example`, which the client reads as
+`büchere.example`), and a name in ASCII with a no-break space beside its
+port, which `int` reads past. Of 2,956 authorities, every character of
+Latin-1 typed and in escapes in five places, 134 were sent that way and 282
+ended in a `UnicodeEncodeError`; 1.0.2 sent 770 of them that way without
+`requests`, and none with it. Now 1,457 are refused first and none is sent
+under a `Host` that is not ASCII. The host is rewritten,
+and refused, where `web_fetch`, `web_download` and `web_probe` open a URL
+and where the web tools make their other requests by GET. An endpoint's
+readiness probe and an HTTP MCP connector check a URL with the same guard,
+`share import` checks one with its own, and each hands the URL to its client
+as it was configured: none of them rewrites the host.
+Nor is a port read where it is not written as one (R9-PORT-1). `http.client`
+reads a port with `int`, which takes white space around the digits, a sign
+before them and an underscore between them, and the client named the server
+by the text that was typed: `plain.example:%208080` was dialled on 8080 under
+`Host: plain.example: 8080`, `:+8080` and `:8_080` as they stand, and
+`:%0D%0A%098080` under a `Host` header folded over two lines. A line feed or
+a carriage return alone raised `http.client`'s bare `ValueError`. A port
+above 65535 was the resolver's to read: glibc takes it modulo 65536, so a
+URL that named a port 65536 above the one a server listens on reached that
+server and named it by the number written, while the macOS resolver answers
+nothing for such a port. The guard now reads a host only where what follows
+it is nothing, or a colon and a port in ASCII digits no greater than 65535.
+Any other URL names no host and port a request can be sent to, as one with
+a port that is no number already did, and nothing is resolved or dialled
+for it; an endpoint's readiness probe, which asks the same guard, reports
+it as not ready. 1.0.2 sent these the same way from `web_probe`, and from
+`web_fetch` where `requests` is not installed; where it is, `requests`
+refused them itself.
+The network rules read that same host (R7-REV-1): a URL host's
+percent-escapes are decoded before the allowlist, a deny rule or the approval
+card sees it, so `http://gr%61nted.example/` is checked as `granted.example`,
+the host it is fetched from, and a URL pasted as a rule is stored the same
+way. A URL the rules and the client still read differently is not requested
+at all, and nothing is resolved for it: one with a user name before the host,
+one whose escapes decode to a `/`, an `@` or a space in the host, one the
+client has no host for, one the rules read no host in. Nor is one whose host
+is written as numbers and is not an address in dotted form (R7-LEAD-6):
+a resolver dials `16843009`, `0x01010101` and `1.1.257` as 1.1.1.1, and
+`2130706433` and `127.1` as loopback, while the rules read the text, so a
+rule denying `1.1.1.1` said nothing about `http://16843009/` (0.2.0 to 1.0.2
+read and dial it the same way). Which numbers a resolver takes differs by
+platform, so none is read as its address: write `a.b.c.d`. The kernel's
+egress proxy takes no such host either. That refusal comes
+before the override below.
+`OPENAI4S_ALLOW_PRIVATE_FETCH=1` is an explicit trusted-local
 override (useful for testing a service on `127.0.0.1`); it does not weaken the
 kernel OS sandbox or authorize arbitrary worker networking.
+
+Every hop of a Host-side web request is an `http://` or `https://` URL,
+written as one (R7-LEAD-2). A redirect to anything else -- `file:`, `data:`,
+`ftp:`, or a URL in the `URL:` wrapper that only urllib strips -- is refused
+before anything is asked, resolved or opened, and the opener these requests go
+through has no handler for a file, an FTP server or a `data:` URL. Redirects
+are followed by hand so that every hop is checked, and a hop used to be opened
+like a first URL: `Location: file:///...` returned a file of the daemon's
+machine as the page wherever the standard library carried the hop, under
+every egress mode (`requests` has no adapter for another scheme).
+
+A managed endpoint's readiness probe is checked the same way before it is
+sent, and it stays on the origin it was sent to (R7-LEAD-4): a redirect is
+followed only to the same scheme, host and port, as urllib reads them and
+as they are written (`host:443` and `host` are two), and the probe is sent
+to an `http(s)` URL or not at all. `urlopen` followed a
+redirect wherever it pointed, so an endpoint that answered its live route
+with `Location: http://127.0.0.1:<port>/` turned the probe's yes-or-no into
+whether that loopback port answers. The daemon's own endpoint, whose URL is
+exempt from the check, could send the probe the same way.
+
+A host longer than a name can be, 253 characters, is refused (R10-REV-1).
+The IDNA and Punycode codecs that spell a host take time that grows with the
+square of a label's length, and a call reads its host several times over:
+for its rule, for each text a deny is asked about, for the card and for the
+request. A cell's own URL, or any server's `Location`, could hold a call for
+many seconds that way, and each host a deny for a fetch was asked about
+stayed in a cache at whatever length it came. Such a host is refused before
+a rule or a resolver is asked, a rule for a fetch reads it as it is written,
+and no codec is handed it. A label under `xn--` longer than 63 is not
+decoded, and a host of 253 characters or fewer that holds one is still
+requested.
+
+Nor does a request header carry a line break (R10-REV-5). `user_agent` is
+the caller's text, and `http.client` refuses a bare line break in a header
+while it lets one through that a space or a tab follows: the folded form of
+a header, which goes out as a second line. A header with either character
+in its name or value is refused before anything is sent.
+
+A response that ends before the `Content-Length` it declared is an error,
+not a body (R10-REV-2). `http.client` hands back what arrived, and a
+download cut in half would otherwise take the place of the file that was
+there.
+
+Settings -> Compute's connection test follows no redirect at all (R7-LEAD-7).
+It carries a provider's saved key in `Authorization`, and `urlopen` re-sent a
+redirected request, with that header on it, to whichever host the answer
+named: a host `egress.check_url` was never asked about, and not the one the
+key was saved for. A redirect is now reported as the HTTP status it is, and
+the test's HTTPS client verifies against the system roots like the others.
 
 The Windows launcher separately detects Clash-style Fake-IP DNS inside WSL and
 sets the narrower `OPENAI4S_ALLOW_FAKE_IP_DNS=1` process flag. This is not a
@@ -321,6 +500,43 @@ it out exactly. The explicit allow-everything `*`, every `deny` rule and every
 wildcard `ask` rule keep their full reach, so `rm *` → ask still asks for
 `rm -rf x; echo y` even under an allow-everything rule.
 
+A rule for `web_fetch` or `web_download` is asked about the host the request
+goes to (R9-RULE-1), as the network rules read it: in lower case and in
+ASCII, without a leading `www.`, and with the port where the URL names one
+that is not its scheme's own (`plain.example`, `plain.example:8443`,
+`[::1]:8080`). That is the target on the approval card and what a wider
+scope stores. It was the URL as typed, cut at the first slash after
+`http://` or `https://`: a deny answered for one spelling of a host, and a
+URL written after `HTTPS://` was asked about, and remembered, as `HTTPS:`.
+A deny or an ask is matched against the host in whatever spelling the rule
+holds, short of percent-escapes in a rule typed without a scheme and of
+numbers that are not an address in dotted form (a deny of `pl%61in.example`
+or of `16843009` answers only for a URL written so), for every port where
+it names none and for its own where it names one. It is asked about two
+more texts as well (R9-RULE-3), so that it never answers for less than it
+did: the host with the `www.` the request names,
+which a pattern such as `*.plain.example` needs, and the text every release
+asked by, which a deny remembered from an earlier card holds
+(`pl%61in.example`, `HTTP:`). An allow answers for the text it holds, and is
+asked about the host alone. Where that text begins with an IPv6 address in
+brackets (`[2001:db8::1]:8443`, as the card of such a URL stores it), it must
+match with the brackets read as text as well (R9-RULE-4): read as a set of
+characters alone, the allow also answered for a host named by one character
+of the address on that port (`d:8443`).
+
+A deny of the tool is asked about every redirect of the call as well
+(R9-RULE-2), by the same texts: a redirect to a host it denies is not
+followed, whatever the network rules say of that host, and no approval card
+is raised for it. The rule was asked about the first URL alone, so a server
+it let through could send the request on to a host it denies. An ask is for
+the call: it is asked about the first URL and not again for a redirect. Only
+a call of the two tools is asked this way; a fetch the daemon makes for
+another tool (a paper by its DOI, a dataset import) follows redirects as
+before. So does a page fetched by the Ollama web tools, where those are
+configured: that service is handed the URL of the call and follows a
+redirect on its own side, where neither the network rules nor this deny is
+asked about it.
+
 ### Egress allowlist requires a proven kernel boundary
 
 `OPENAI4S_EGRESS=allowlist` keeps host-side `web_fetch`, `web_search`, and the
@@ -467,14 +683,292 @@ percent-escape, `@` or non-ASCII look-alike is refused before matching), and it
 must match the allowlist by the catalog's rule (suffix with the boundary dot,
 exact for the managed exact entries); an IP literal passes only an exact grant.
 Mode, categories and grants are read per request, so a switch on the Network
-page or an approval applies at the next request. Anything refused gets a 403
+page or an approval applies at the next request. Every grant in effect is
+listed by the route the Network page reads (`GET /network/settings`,
+`grants`): `request_network_access` grants with the session they came from,
+saved allow rules for that tool, and a running Cell's "once" approvals, each
+with its scope. A grant is revoked with `DELETE /network/grants/{host}` (an
+administrator's in team mode, and it takes the host from every session), and
+the next request, from the Host tools or this proxy, asks again (R1-NET-5). A
+grant bound to one session is listed with
+`DELETE /frames/{session}/network-grants/{host}` instead, which takes it from
+that session alone and is open to whoever controls the session, a team member
+included (R3-NET-3). An approval reaches only as far as its card
+said (R1-NET-13): one answered "once" (or allowed with no rule saved) is a grant
+bound to the session that asked, scope `session`, consulted with the asking
+session's id, so another session, another member's, or a caller that names no
+session is asked as before; one answered for the session, the project or
+"always" is its saved rule alone, which the Host tools and this proxy read on
+every request, so it covers what its scope says, survives a restart, and goes
+when the rule is removed. Only a rule that names the host is read this way
+(R2-13): a wildcard rule (`*`, `*.example.org`, or one written for every tool)
+still answers the request card without asking, as it always did, and what that
+request puts in effect is a grant bound to the asking session; read live it
+would open every host it matches to the session's kernel with no request made.
+Each row of the list says which it is in `effect` (R2-16): `grant` for a host
+that is reachable, `auto_approve` for such a wildcard rule, whose `host` field
+holds its pattern, and the Network page lists those apart from the hosts. An
+allow rule written for every tool (`*`) answers this tool's card too, and is
+listed the same way with `tool: "*"`; every rule row names its `tool` (R3-NET-2).
+So is a rule whose tool is a glob this tool's name matches (`request_*`,
+`*_access`): the gate matches a rule's tool the way it matches its pattern, and
+the list reads the rules the gate reads. Looked up under the two names alone,
+such a rule approved every request and was no row (R6-REV-6).
+Each approval is one row with one revoke, and a grant bound to a session goes
+with the session when it is deleted (R2-17). A saved deny rule for
+`request_network_access` wins over a grant as it does over a rule (R3-NET-1):
+a grant answers a host only when no deny for the asking session matches the
+host or a name between it and the granted one. A row listed as a `grant` whose
+host such a deny closes carries `closed_by_deny: true`, and the Network page
+says the host cannot be reached (R3-NET-8); before that the list went on
+reading it as a host in effect. A host in a switched-on category is never
+marked: the catalog answers it before any rule is read, so a deny does not
+close it (R4-GATE-2). A grant covers the names below
+it the way such a rule does (R3-NET-4): from a name below the top label (a
+grant of `com` opens `com` alone), and an address only whole. A grant and
+a saved rule are kept under the host as a client dials it: lower case, without
+a trailing dot or port, and an international name in its ASCII (IDNA) form, so
+`Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one
+grant, listed once and revoked by any of those spellings (R1-NET-12). A rule
+for `request_network_access` typed by hand -- in the card's pattern box or on
+Settings -> Permissions -- is stored the same way (R3-NET-6); as typed,
+`Example.ORG` or a URL matched no request, so an allow listed as a host opened
+nothing and a deny denied nothing. A rule that reaches the card through its
+tool name's glob (`*`, `request_*`, no tool name) is kept as typed, since for
+another tool its pattern may be a file path or a command, and a rule saved
+before this keeps its spelling until it is written again. For the card, the
+gate reads such a pattern both ways, as it is stored and as a network rule
+would be stored (R7-REV-3). A deny or an ask applies where either reading
+matches the host: typed `Example.ORG`, as a URL or with a port it denied no
+network request, and now it denies that host. An allow applies only where both
+readings match, so it approves nothing it did not approve as typed
+(`Example.ORG` still opens nothing until it is written again), and an allow
+`[::1]*` kept as typed is no longer the character class that approved every
+host beginning with `1` or `:`. Settings -> Network lists such an allow only
+when some request can match both readings. A full
+stop typed by an input method at the end of a name (`。`, `．`, `｡`) is that
+trailing dot (R4-LEAD-1): the IDNA codec reads it as a label separator, and a
+deny typed that way was stored as `name.` and denied nothing. The same holds
+wherever an input method's forms are typed (R5-REV-1, R5-REV-2): two stops at
+the end of a name or one before it, and a stop at the end of a glob or after a
+bracketed address, are stored as the ASCII spelling is, and a URL as its host
+whatever path or query follows it. Typed those ways a deny denied nothing, and
+`[::1]。` was stored as the empty pattern, which is `*`: a rule for every host.
+What is stored is the text it would be stored as again (R7-LEAD-8): a dot before
+an international name in a URL (`https://.bücher.example/`), a space and a dot
+between a name and its colon, a character no screen shows written as an escape
+in a URL's host, and a URL with a stop in its scheme and a wildcard in its path
+were each stored as text no request names, and are stored as the host now.
+So are two more (R8-REV-4): a name with a space beside a character the IDNA
+codec reads a dot in (a one-dot leader, an ellipsis, a small full stop), which
+was stored with the space, and a URL with a Kelvin sign in its scheme, a `k` in
+lower case, which was stored as a glob and read as a URL when stored again.
+Dots and spaces go from around what the codec gives back, and a scheme is read
+in lower case.
+A pattern is read in its ASCII spelling throughout (R6-REV-7): the full-width
+form of an ASCII character (`＊`, `：`, `［`, a full-width letter or digit) is
+that character, and a character a screen shows nothing for (a soft hyphen, a
+zero-width space or joiner, a direction mark, a byte-order mark, a variation
+selector) is dropped. With one of those in it, a glob such as
+`*.blocked.example` or a name with a port was kept as typed and, as a deny,
+denied nothing. What follows a host's colon is a port and what stands before
+`://` is a scheme, or the text names no host and is kept as typed (R6-REV-3):
+`2001:db8::1` pasted with an invisible character, or set between the brackets
+of a URL with a zone id no interface has, was stored as the host `2001`, which
+an allow then opened and a deny closed in place of the address. A pattern that
+begins with a bracket group holding a colon is read as a bracketed address;
+when it is not one, or other text follows it (`[::1]*`, a slip for `[::1]:*`),
+its bracket is stored as a literal one (`[[]::1]*`) and the rule matches no
+host (R6-REV-4). Kept as typed, the group was a character class, and that rule
+answered every host that begins with `1` or `:`. That reading is an allow's,
+which is never wider than what was typed. A deny or an ask typed with a
+character class keeps its ASCII spelling as typed (R7-REV-6): stored the
+allow's way, `[!:]*` denied no host and `[!A-Z]*`, in lower case, only those
+that do not begin with a letter, with nothing to say so. The gate reads it
+both ways (R7-REV-3) and denies what either reading matches; a bracketed
+address is the address for a deny too. The zone id of an address is
+an interface's name or index (letters, digits, `.` `-` `_` `~`), and a dot
+after an address ends a sentence as it does after a name (R6-REV-8); a request
+for an address with any other zone id is checked as the address without it.
+What is stored is never wider than the ASCII spelling of what was typed -- only
+the empty pattern and a star alone are `*`, only a pattern typed with a
+wildcard is a glob, and a dot is dropped from the end of a glob only after a
+letter or digit (`*.` matches no host). A rule no request can match -- a
+pattern of only spaces or of only invisible characters, a path with no scheme
+such as `10.0.0.0/8`, a spelling saved before R3-NET-6 and never written again,
+or in a rule for every tool a file path -- is in effect for nothing here and is
+not a row of the list (R4-LEAD-2); Settings -> Permissions still shows and
+removes it. A glob is judged the same way where it is certain (R5-REV-7,
+R6-REV-9). A request names a host in lower case that does not begin with a
+bracket, holds none of `/` `]` `@` `#` `?` and no input method's stop, and has
+no dot at its end; a glob that asks for one of those literally matches none
+(`data/*.csv` and `/Users/me/project/*` in a rule for every tool,
+`data/[0-9]*.csv`, `*.Example.ORG` saved before R3-NET-6, `*.`) and is not a
+row. What stands in a character class of two characters or more is not judged,
+and any other glob is listed as a rule that answers the card; before that every
+glob was listed, whatever it could match.
+A glob typed with a port is stored as the glob, as a name typed with one is
+stored as the name (R8-REV-2). `*.blocked.example:443` and `blocked.example:*`
+were kept whole and asked for a colon after a name, which no request's host
+has: as a deny each denied nothing, and as an allow each was a row of the list
+that opened nothing. The port goes only where text that no address holds
+stands before it (a dot, a hyphen, a letter past `f`). `2001:*`, `fe80*:1`
+and `*:443` may be an address's and are kept as typed; without its port
+`*:443` would be `*`, a rule for every host. A request's host has a colon only
+as an IPv6 address, with nothing but hex digits and colons before the last
+one, so a glob that asks for a colon after anything else -- one saved with its
+port by an earlier build -- matches none and is not a row. As a deny it is
+read both ways by the gate (R7-REV-3) and denies.
+A deny or an ask typed with a character class and a port is kept without the
+port too, in the spelling it was typed in (R9-REV-6). Kept whole,
+`[a-c].blocked.example:443` denied by the second of those readings, and
+`[!:]*.evil.example:443` by neither: a first group that holds a colon is
+read there as a bracketed address that is none (R6-REV-4), and the port
+stays on it. The gate reads a deny or an ask a third way as well, as a deny
+typed with that text is stored today, so a row kept with its port by an
+earlier build denies what the same text saved again denies. An allow is
+stored as before, and with a first group that holds a colon opens nothing.
+A character class is put in lower case only where that is no wider than the
+class typed (R9-REV-5). An allow is stored in lower case, as a request names
+its host, and a class went with the text around it: `[0-Z]` became `[0-z]`,
+which has `_` and five more signs in it; `[_-A]`, a range that matches
+nothing, became `[_-a]`; and `[!Z-a]` became `[!z-a]`, which leaves nothing
+out. An allow typed with such a class opened hosts that no reading of it
+names. A class is now stored in lower case where every ASCII character it
+then matches is one the typed class matches, as typed or written as a
+capital -- for a negated class, which names what it leaves out, as typed
+alone -- and in the spelling it was typed in otherwise. The text around it
+is put in lower case either way, and `[A-C]` is stored as `[a-c]`, as it
+was. A deny or an ask, kept as typed, is read by the gate with its classes
+in lower case too, and with them as typed in a name in lower case
+(`egress.deny_readings`), and denies what any reading matches: it is no
+narrower than it was, and `[!A-Z]*.Example.ORG` now denies `x.example.org`,
+which neither the text as typed nor all of it in lower case matches.
+An international label in a glob is stored in its ASCII form, as it is in a
+name (R8-REV-3). A request for `shop.bücher.example` is asked about as
+`shop.xn--bcher-kva.example`, and `*.bücher.example` was only put in lower
+case: as a deny it denied nothing, and as an allow it was a row of the list
+that opened nothing. Each label of a glob is now spelled by the codec that
+spells a request's host, where the codec makes a label of it. It makes none
+of a label with a wildcard or a character class in it (`bü*.example`): the
+ASCII form of part of a label is no part of the label's ASCII form, so such a
+label is kept as typed and matches no host a client dials. A glob with a dot
+inside a character class is kept whole. A rule saved earlier with the raw
+label keeps its text. Read both ways by the gate (R7-REV-3), as a deny it
+denies and as an allow it answers nothing; the list leaves it out where its
+two readings begin or end with different text, and still shows one with a
+wildcard at both ends (`*.bücher.*`).
+A name is stored as Python's codec spells it, which follows IDNA 2003, and
+IDNA 2008 spells four characters another way (R9-REV-3): a sharp s is `ss`
+in 2003 and itself in 2008, a final sigma is a sigma, and the zero-width
+non-joiner and joiner are dropped. The daemon's own tools dial the 2003
+name. `requests`, `httpx` and a curl built with libidn2 dial the 2008 one:
+for `straße.de` that is `xn--strae-oqa.de`, where a deny typed with that
+name is stored as `strasse.de`. The two are two names to a resolver, so with
+a rule allowing every host a Cell reached the name the deny was typed for.
+A deny or an ask is now asked about a host in both spellings: as the client
+named it, and as the 2003 codec spells the name its `xn--` labels stand for
+(`egress.asked_readings`). A deny is the wider of the two here as elsewhere:
+one typed `strasse.de` covers `xn--strae-oqa.de` as well. An allow is asked
+as before and opens the one name it stores, so a client that follows 2008
+asks for the name it dials, and a rule typed in the 2008 ASCII form names
+that host alone. The reading goes by no list of characters, so it covers
+the letters the two fold another way by their case as well: a capital sharp
+s, which a rule stores as `ss` and a 2008 client dials as a sharp s, and the
+Cherokee letters, which a rule stores small and IDNA 2008 writes in
+capitals: a curl built with libidn2 dials `xn--58dc.example` for the name
+typed in either case, and `requests` and `httpx`, which refuse it typed in
+letters, dial that host when they are given its ASCII form. A rule and the
+name a host's `xn--` labels stand for are both put in lower case before the
+codec spells them (R9-LINUX-2), because what the codec makes of such a
+capital is not the same in every interpreter: Python 3.12.16 leaves alone a
+capital whose small letter is newer than Unicode 3.2, and 3.12.14 lowers it.
+It does not cover a character newer than Unicode 3.2 that a current client
+folds to other letters by compatibility, such as a modifier letter or a
+squared one: a deny typed `ᴬb.example` is stored as `xn--b-p8l.example`,
+that client dials `ab.example`, and nothing in that name says what was
+typed. Type such a name in plain letters.
+A URL typed for a rule is read without the full stop of the sentence it was
+pasted from, whatever stands in its authority (R9-REV-2). That stop went only
+from a text with no `*`, `?` or `[` in it, and a URL has a bracket around an
+IPv6 host: `https://[2606:4700:4700::1111]:443.` named no host (`443.` is no
+port) and was kept as a glob. As a deny it denied nothing, and as an allow it
+was stored a second time as the address. So was a URL with a `*` before an
+`@`. A stop inside the authority (`:443./x`) is no sentence's: that text is
+still kept and matches nothing.
+An IPv6
+address is one host, with or without its brackets (R3-NET-5): it was cut at its
+first `:`, so the Host tools read every address in `2001::/16` as the host
+`2001`, and one beginning with `::` as no host at all. It is read in one
+spelling however it is written (R8-REV-1): the compressed lower-case form of
+RFC 5952, and for an IPv4-mapped address (`::ffff:1.1.1.1`) the IPv4 address
+the system dials for it. A request, a saved rule, a grant and the proxy all
+read it that way, so a deny for `2606:4700:4700::1111` applies to
+`[2606:4700:4700:0::1111]`, and one for `1.1.1.1` to `[::ffff:1.1.1.1]`; read
+as typed, each spelling was a host of its own and a wider allow let it
+through. A zone id stays only on a link-local or multicast address. A NAT64
+or 6to4 address is an IPv6 destination to the rules, not the IPv4 address
+inside it. Anything refused gets a 403
 whose reason phrase (what `requests`, `urllib`, `pip` and `curl` print for a
-failed tunnel) and body say to call `request_network_access`. The proxy never
-raises an approval card and never waits for one. An allowed host is resolved
+failed tunnel) and body say why and, where asking can help, to call
+`request_network_access`. In `allowlist` mode a host outside the lists is
+refused at once and the proxy never raises an approval card. A client library
+can still hide that reason (`requests` reports a `ProxyError`), so the proxy
+also records each policy refusal against the Cell running at the time; the
+kernel attaches them to that Cell's result as `egress_refusals`, and the
+model's observation of the Cell ends with one `[Network]` line naming each
+host, why it was refused and whether `request_network_access` can help
+(H-63).
+
+**In `ask` mode a host outside the lists is asked about (H-62).** A request to
+such a host from a running Cell is held while the same domain approval card the
+Host's `web_fetch` raises is answered: the permission broker's gate with
+`request_network_access` and the host, so the same durable `permission_requests`
+row, the same `await_permission` / `permission_resolved` events, the same
+standing rules and Guardian review, in the session whose kernel asked
+([`security/egress_ask.py`](../openai4s/security/egress_ask.py)). The card
+carries the host and fixed text only, never a path, header or body the Cell
+wrote, so a Cell cannot address whoever reviews it. Connections waiting on the
+same host in the same session share one card. A refusal by a person (or the
+Guardian) is remembered for that session until the daemon stops, so a later
+connection is refused without a second card. An approval is kept as wide as it
+was given (R1-NET-1): "once" covers the Cell that asked, whose other
+connections to that host need no second card, and the next Cell asks again; a
+wider scope is the standing rule in Settings → Permissions, consulted on every
+ask, so removing it takes effect at once. A timeout or a stopped turn is not
+remembered, and the answer never widens the process-wide allowlist, nor any
+session's grants (an approved `request_network_access` grant for this session,
+or its saved rule, widens that session, and is checked first). An unattended run is refused at once under
+`OPENAI4S_UNATTENDED_APPROVAL` (default `deny`), exactly as for `web_fetch`.
+That refusal is kept for the Cell that asked, as "once" is (R1-NET-6): a
+client that retries is refused from memory, so a Cell leaves one durable
+`permission_requests` row per host however many requests it makes, while the
+Cell's `[Network]` line still names the host and counts every refusal; the
+next Cell asks again. While no one attends, the permission broker answers a
+later network ask for the same session and host from that first refusal
+(R1-NET-9), for the Host's own `web_fetch` / `web_download` too, so an
+unattended session leaves one row per host rather than one per call; a
+standing rule is still read first, and once someone attends the next ask
+raises the card.
+Nothing is asked about a loopback name, a non-public IP literal, a request made
+while no Cell runs, or while a declared `host_only` Skill is bound: those are
+refused at once. The host is not looked up until it is approved, so a held
+request offers no DNS channel. A held connection is let go, and when it was the
+last one waiting the card withdrawn (`cancelled`), when its client goes away,
+its Cell ends or is interrupted, its kernel restarts or closes, the turn is
+stopped, the proxy stops, or five minutes pass without an answer. At most 16
+connections wait at once (8 per kernel), well below the 64 the proxy serves, so
+a held connection never takes the place another needs; one more is refused at
+once. While a card is open the Cell watchdog's clock is paused, as it is for any
+approval.
+
+An allowed host is resolved
 once; every answer must be globally routable -- loopback, RFC 1918, link-local
 (including 169.254.169.254), CGNAT (100.64/10, another cloud's metadata),
-multicast, reserved and documentation ranges, and IPv4 inside IPv6 (mapped,
-NAT64, 6to4) are refused, Teredo outright -- and the connection goes to an
+multicast, reserved and documentation ranges, the retired site-local range
+(`fec0::/10`, which `ipaddress` counts as global; R10-REV-3), and IPv4
+inside IPv6 (mapped, NAT64, 6to4) are refused, Teredo outright -- and the
+connection goes to an
 address from that same answer, so a rebinding resolver gets no second look.
 `OPENAI4S_ALLOW_PRIVATE_FETCH` does not apply here; the Fake-IP DNS bridge
 does, on the Host tools' terms. Redirects are not followed: a 3xx goes back to
@@ -484,7 +978,11 @@ headers, with `Connection: close`, so one connection carries exactly one
 decided request; a `Host` header that names a different authority than the URL
 is refused. The log line -- a `kernel.egress` event in the always-on
 `<data_dir>/logs/events.log`, so `openai4s logs` shows it -- is the host and the
-decision, never a path, query, header, body or token. At most 64 connections
+decision, plus the session's `frame_id` and the running Cell's `cell_id` when
+the kernel has them (H-64), never a path, query, header, body or token. A
+Cell whose requests were refused says "N requests blocked by network policy"
+on its chat card; the count is kept with the Cell's execution record, so the
+card still says it after the session is reopened. At most 64 connections
 are served at once; an idle
 tunnel closes after five minutes.
 
@@ -511,11 +1009,12 @@ forwarder. `tests/test_g76_egress_bridge.py` carries the bubblewrap case as a
 platform-guarded test, so the Linux CI job exercises it wherever `bwrap` can
 establish a boundary.
 
-**Team mode is not supported, on purpose.** Approved domains
-(`request_network_access` grants) are process-wide, not per member, so one
-member's approval would widen every member's Cells. The proxy is therefore not
-offered to a team kernel; the Host tools, which check per request, remain the
-path.
+**Team mode is not supported, on purpose.** Approved domains used to be
+process-wide, so one member's approval would have widened every member's Cells.
+Since R1-NET-13 a grant is bound to the session that asked and a saved rule
+covers only its own scope, but a project or "always" rule still reaches every
+member of that project or daemon. The proxy is therefore still not offered to
+a team kernel; the Host tools, which check per request, remain the path.
 
 **What it does not protect against.** These are residuals, stated rather than
 implied:
@@ -538,8 +1037,16 @@ implied:
 - The proxy dials directly. A proxy saved on Settings → Network (for package
   installs) is not chained, so on a network that only allows egress through a
   corporate proxy the kernel proxy's connections fail (`connect_failed`, 502).
-- DNS for an allowed host is resolved by the daemon. Only allowlisted names are
-  ever resolved, so the proxy offers no DNS channel for arbitrary names.
+- DNS for an allowed host is resolved by the daemon. Only allowlisted names, and
+  in `ask` mode names the user approved, are ever resolved, so the proxy offers
+  no DNS channel for arbitrary names.
+- An approval wider than "once" outlives the Cell that asked. "Once" on the
+  proxy's card covers that Cell alone and the next Cell asks again
+  (R1-NET-1). An answer for the session, the project or always is a standing
+  rule: it covers that host for every later Cell in its scope, including one
+  the user did not watch being written, until the rule is removed in
+  Settings → Permissions or revoked on the Network page. A "deny" given on
+  the card is remembered for the session until the daemon stops.
 - On Linux the unix socket is a shared door. Every single-user sandbox sees
   the host read-only, so every kernel (and every same-UID process) can connect
   to it; what separates one kernel from another, and any of them from an open
@@ -600,6 +1107,16 @@ frame-scoped rule when the request's same-origin `Referer` names the report,
 so a figure does not render in one preview mode and 404 in the other.
 All served bytes must pass snapshot checksum verification, and a missing or
 damaged snapshot does not fall back to a mutable workspace file.
+An exact-version read (`/api/v1/artifacts/versions/<version-id>`,
+`/preview/versions/<version-id>`) larger than the in-memory limit is hashed in
+full once; after that the daemon serves the same file without hashing it again
+while its device, inode, size, mtime and ctime stay those it verified (up to 64
+files, each last changed at least two seconds before that check), re-checking
+them after every chunk it sends. Until the daemon restarts, such a file is no
+longer checked for bytes changed on disk with no timestamp moving (a failing
+disk) or for a second write through a shared mapping within one dirty-page
+cycle, which Linux does not stamp. A file put back after its Artifact was
+deleted, and the new snapshot of a restored version, are hashed in full.
 
 The granted response and upgraded iframe use
 `sandbox="allow-scripts allow-same-origin"`. This lets a report execute its

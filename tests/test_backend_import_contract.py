@@ -34,7 +34,10 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
     "openai4s.host_dispatch": frozenset(
         # `step_view`: the chat's step-card wording of a Host call, which the
         # Action Timeline reuses so both name a call alike (VIEW-1).
-        {"HostDispatcher", "build_dispatcher", "step_view"}
+        # `delegate_child_view`: the step card's bounded view of one child
+        # result, which the sub-agent's own page reuses so both describe a
+        # child alike (H-74).
+        {"HostDispatcher", "build_dispatcher", "delegate_child_view", "step_view"}
     ),
     # `open_store`: the already-open singleton for a path, or None -- for
     # passive Diagnostics reads that must never open or migrate a Store (SET-3).
@@ -93,12 +96,37 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # alternative was `host/endpoints.py` reaching for `_guard_url`
             # across a package boundary, which this test refused.
             "guard_url",
+            # R9-REV-1: what a caller of `guard_url` dials with. The guard
+            # hands back the addresses it checked, and a caller that opens the
+            # URL with a client of its own must dial those: the endpoint probe
+            # builds a urllib opener (`pinned_handlers`), the HTTP MCP
+            # connector a deadline connection that asks for address rows
+            # (`pinned_records`). Without them each client resolved the name a
+            # second time and dialled that answer unchecked.
+            "pinned_handlers",
+            "pinned_records",
             # G-94: the Host adds a key saved on Settings -> Credentials to a
             # fetch addressed to exactly that key's API host, per redirect hop,
             # inside `_open_guarded_response`. The context manager is how the
             # dispatcher says which keys apply without the key ever being a
             # `web_fetch` argument a cell could see or pass.
             "bound_headers",
+            # R9-CARD-1: the URL a fetch asks for first, as the tools read
+            # what a cell wrote. The approval card is asked about the host in
+            # it; read with a rule of the card's own, a host written before
+            # ``://`` was requested with no card.
+            "first_request",
+            # R9-CARD-2: the refusal the tools give a URL for the way it is
+            # written, raised for whoever asks a user about a call first.
+            "refuse_as_written",
+            # R9-RULE-1: the text a rule for a fetch or a download is asked
+            # about, read once for the two tools, the gate and the step
+            # titles: the host the request goes to, not the URL as typed.
+            "rule_target",
+            # R9-RULE-3: what a deny or an ask for one is asked about besides
+            # that: the host with the ``www.`` the request names, and the
+            # text every release asked by. An allow is asked about neither.
+            "also_asked",
             "network_allowed",
             # Shared transfer preflight and cancellation are consumed by both
             # the URL downloader and the exact dataset importer.
@@ -143,6 +171,43 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # G-87: the domain card for a host outside the enabled categories.
             "ask_host_for_call",
             "ask_refusal",
+            # R9-CARD-2: a call whose URL no request is made for is refused
+            # before that card, or the tool's own, is raised.
+            "unsent_for_call",
+            # R1-NET-3: a redirect hop is decided by that same rule.
+            "ASK_TOOLS",
+            "check_redirect_hop",
+            "hop_access",
+            "redirect_hops_decided_by",
+            # R1-NET-5: the Network page lists and revokes process-wide grants.
+            "grant_records",
+            "revoke_domain",
+            # R1-NET-13: the proxy asks about an address for the session it serves.
+            "address_granted",
+            # R2-16: the Network page tells a rule that names a host from a glob.
+            "rule_names_host",
+            # R2-17: a deleted session takes its grants with it.
+            "forget_session",
+            # R3-NET-3: one session's grant is revoked for that session alone.
+            "revoke_session_grant",
+            # R3-NET-6: a network rule is stored under the host it names.
+            "rule_pattern",
+            # R7-REV-6: a deny or an ask keeps a character class as typed.
+            "deny_rule_pattern",
+            # R9-REV-5: the gate reads a deny or an ask each way it may be meant.
+            "deny_readings",
+            # R9-REV-3: and is asked about a host in each spelling of its name.
+            "asked_readings",
+            # R3-NET-8: the Network page says when a deny closes a listed grant.
+            "closed_by_deny",
+            # R4-LEAD-2: the Network page leaves out a rule no request can match.
+            "rule_matches_nothing",
+            # R7-REV-1: a fetch is sent only to the host the rules read in its URL.
+            "reads_as",
+            # R7-LEAD-6: a host written as numbers is asked about by nobody.
+            "numbers_for_an_address",
+            # R10-REV-1: nor is a host longer than a name can be.
+            "LONGEST_HOST_NAME",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

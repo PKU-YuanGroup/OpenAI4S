@@ -15,7 +15,10 @@ const COPY = {
       "These reads were observed, but nothing ties them to an exact version: the Cell changed the file, it was too large to verify, or no saved version holds those bytes. That is missing evidence, not proof that there was no dependency.",
     noInputs: "No inputs were recorded. This does not establish that there were no dependencies.",
     noLineage: "No lineage was recorded for this version.",
-    otherNotebook: "This artifact belongs to another session. Its recorded source is available in Code and Review.",
+    // H-96: the execution log of the session that produced the file, read-only.
+    execSource: "Read-only: the cells run in the session that produced this file.",
+    openSource: "Open in the original session",
+    sourceUnavailable: "The session that produced this file is not available to you.",
     unknownSession: "The owning session is not available in this view.",
     unknownEnvironment: "Not recorded",
     packages: "Recorded packages",
@@ -68,6 +71,15 @@ const COPY = {
     roleUser: "User",
     roleAssistant: "Assistant",
     roleSystem: "System",
+    // H-39: under each cell of the execution log, the files it wrote.
+    wrote: "Wrote:",
+    wroteOpen: "Open {0}",
+    wroteNotSaved: "{0} was not saved as an artifact",
+    // R1-UIA-17: a file a sub-agent wrote, bound to the Cell that delegated it (R2-8).
+    delegatedBy: "Written by a sub-agent (cell {0} delegated the work)",
+    delegateFrame: "Sub-agent record: {0}",
+    // R1-UIA-19: a producer in the session's own turn frame.
+    sessionFrame: "Session record: {0}",
   },
   zh: {
     invalid: "响应未包含有效的溯源记录。",
@@ -82,7 +94,9 @@ const COPY = {
       "已观察到这些读取，但没有证据把它们对应到确切版本：单元改写过该文件、文件过大无法核对，或没有已保存的版本含有这些字节。这表示缺少证据，并不说明没有依赖。",
     noInputs: "未记录输入。这不能证明没有依赖。",
     noLineage: "此版本未记录溯源信息。",
-    otherNotebook: "此产物属于其他会话。可在代码和审查中查看已记录来源。",
+    execSource: "只读：生成此文件的会话所运行的单元。",
+    openSource: "在原会话中打开",
+    sourceUnavailable: "生成此文件的会话对你不可见。",
     unknownSession: "此视图未包含所属会话信息。",
     unknownEnvironment: "未记录",
     packages: "已记录的包",
@@ -133,6 +147,12 @@ const COPY = {
     roleUser: "用户",
     roleAssistant: "助手",
     roleSystem: "系统",
+    wrote: "写出：",
+    wroteOpen: "打开 {0}",
+    wroteNotSaved: "{0} 没有保存为产物",
+    delegatedBy: "由子智能体写出（单元 {0} 委派了这项工作）",
+    delegateFrame: "子智能体记录：{0}",
+    sessionFrame: "会话记录：{0}",
   },
 };
 
@@ -168,6 +188,10 @@ const BRANCH: CopyTable = {
     "branch.cp.beforeMessage": "提问前 · {0}",
     "branch.cp.cell": "单元运行后 · {0}",
     "branch.cp.other": "{0} · {1}",
+    // R1-UIA-12: the daemon's 409 for a fork from a point with no cursor checkpoint.
+    "branch.noCheckpoint":
+      "没有创建分支：这一点没有自己的检查点，无法重建会话当时的状态。可以改从行动时间线里的检查点创建分支。",
+    "branch.noCheckpointShort": "这里没有检查点，无法分支",
     "recovery.what.restore": "重启内核，并按检查点重新运行可以安全重放的单元。",
     "recovery.what.retry": "再试一次上次没有完成的恢复。",
     "recovery.what.restart_fresh": "启动一个空的新内核：变量清空，对话、Notebook 和文件保留。",
@@ -201,6 +225,9 @@ const BRANCH: CopyTable = {
     "branch.cp.beforeMessage": "Just before a question · {0}",
     "branch.cp.cell": "After a cell ran · {0}",
     "branch.cp.other": "{0} · {1}",
+    "branch.noCheckpoint":
+      "No branch was made: this point has no checkpoint of its own, so the session's state there cannot be rebuilt. Branch from a checkpoint in the Action Timeline instead.",
+    "branch.noCheckpointShort": "No checkpoint here to branch from",
     "recovery.what.restore": "Restarts the kernel and re-runs the cells the checkpoint marks safe to replay.",
     "recovery.what.retry": "Tries the last unfinished recovery again.",
     "recovery.what.restart_fresh": "Starts an empty kernel: variables are cleared; the conversation, Notebook and files are kept.",

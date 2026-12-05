@@ -562,6 +562,33 @@ def _webui_host_accounted(path: str, host: str, near: str) -> bool:
     return True
 
 
+#: A third-party library the build puts in a chunk of its own, by chunk-name
+#: prefix. It is upstream code in the sense `vendor/` is -- a URL inside it is
+#: the library's, not the client choosing to call it -- but it sits in
+#: `dist/assets/` among the client's own bundles, so it is exempted by name,
+#: one library per row, and
+#: `test_the_bundled_igv_chunk_is_igv_and_stays_on_this_origin` pins what the
+#: name is allowed to mean.
+_WEBUI_BUNDLED_LIBRARIES = {
+    "igv-entry-": "igv.js, the genome browser VCF / BED / GFF files open in "
+    "(H-97), imported whole from the pinned npm package by "
+    "frontend/src/features/artifacts/igv-entry.ts. It names the services of "
+    "the stand-alone genome browser it is written for (UCSC downloads, a BLAT "
+    "proxy, ClinVar lookups, Google and Dropbox file pickers). The workbench "
+    "opens it on in-memory File objects with its hosted genome list, locus "
+    "web service and URL parameters switched off, and the shell's CSP refuses "
+    "a request or a script off this origin",
+}
+
+
+def _webui_bundled_library(path: Path) -> bool:
+    return (
+        path.parent == _WEBUI / "dist" / "assets"
+        and path.suffix == ".js"
+        and path.name.startswith(tuple(_WEBUI_BUNDLED_LIBRARIES))
+    )
+
+
 def _webui_sources() -> list[Path]:
     return [
         path
@@ -569,6 +596,7 @@ def _webui_sources() -> list[Path]:
         if path.is_file()
         and path.suffix in {".js", ".html", ".css"}
         and "vendor" not in path.relative_to(_WEBUI).parts
+        and not _webui_bundled_library(path)
     ]
 
 
@@ -679,3 +707,89 @@ def test_the_loopback_hosts_count_only_inside_the_built_origin_resolver():
     # Unscoped rows keep their tree-wide reason; unknown hosts stay refused.
     assert _webui_host_accounted("server/webui/app.js", "www.w3.org", "")
     assert not _webui_host_accounted("server/webui/app.js", "evil.example", resolver)
+
+
+def test_the_bundled_igv_chunk_is_igv_and_stays_on_this_origin():
+    """What lets one chunk of `dist/assets/` skip the two URL checks above.
+
+    The first build that carried igv.js failed both of them: the library names
+    eleven hosts, and three of those sit beside a `fetch(` (a BLAT proxy and a
+    ClinVar lookup, both reached only from an alignment track with a reference
+    sequence, which the viewer never loads). None of them is a request the
+    workbench makes, and each clause below is one of the reasons. When a
+    clause stops holding the exemption has stopped being true, so it fails
+    here instead of staying quietly granted.
+    """
+    import re
+
+    from openai4s.server.security_headers import content_security_policy
+
+    assets = _WEBUI / "dist" / "assets"
+    chunks = [path for path in sorted(assets.iterdir()) if _webui_bundled_library(path)]
+    assert len(chunks) == 1, [path.name for path in chunks]
+    chunk = chunks[0].read_text("utf-8", errors="replace")
+
+    # The chunk is the library and its licence notice, and nothing of ours: it
+    # exports those two names, imports no other chunk, and calls no route.
+    assert "igv.js 3.8.10, MIT License" in chunk
+    assert re.search(r"export\{\w+ as IGV_NOTICE,\w+ as default\};?\s*$", chunk)
+    assert not re.search(r"""\b(?:from|import)\s*["']\.{1,2}/""", chunk)
+    assert "/api/v1" not in chunk
+
+    # Our side of it is one import and the re-export.
+    source = _PACKAGE.parent / "frontend" / "src"
+    entry = (source / "features" / "artifacts" / "igv-entry.ts").read_text("utf-8")
+    assert re.findall(r"^import .*$", entry, flags=re.M) == ['import igv from "igv";']
+    assert [
+        line.split("=")[0].strip()
+        for line in re.findall(r"^export .*$", entry, flags=re.M)
+    ] == ["export default igv;", "export const IGV_NOTICE"]
+
+    # One module loads it, and hands it nothing to fetch: the hosted genome
+    # list, the locus web service and URL parameters are off, and both the
+    # reference and the track are File objects built from text already read.
+    loaders = sorted(
+        str(path.relative_to(source))
+        for path in source.rglob("*.ts*")
+        if ".test." not in path.name
+        and re.search(
+            r"""(?:\bfrom\s*|\bimport\s*\(?\s*)["'](?:[./\w-]*/)?igv(?:-entry)?["']""",
+            path.read_text("utf-8"),
+        )
+    )
+    assert loaders == [
+        "features/artifacts/genome-browser.ts",
+        "features/artifacts/igv-entry.ts",
+    ]
+    browser = (source / "features" / "artifacts" / "genome-browser.ts").read_text(
+        "utf-8"
+    )
+    for switch in (
+        "loadDefaultGenomes: false",
+        "search: false",
+        "queryParametersSupported: false",
+    ):
+        assert switch in browser, switch
+    assert re.findall(r"\b(\w*(?:URL|url))\s*:\s*(\S+)", browser) == [
+        ("fastaURL", "new"),
+        ("url", "new"),
+    ]
+    assert browser.count("new File(") == 2
+
+    # And the page that loads the chunk could not reach those hosts if it
+    # tried: no request, script, image or worker off this origin.
+    policy = dict(
+        part.strip().split(" ", 1) for part in content_security_policy().split(";")
+    )
+    assert policy["default-src"] == "'self'"
+    assert policy["connect-src"] == "'self'"
+    assert policy["script-src"] == "'self' 'wasm-unsafe-eval'"
+    assert policy["img-src"] == "'self' data: blob:"
+    assert policy["worker-src"] == "'self' blob:"
+
+    # The exemption is that one chunk, not a name anywhere in the tree.
+    assert _webui_bundled_library(assets / "igv-entry-AbCd1234.js")
+    assert not _webui_bundled_library(assets / "index-AbCd1234.js")
+    assert not _webui_bundled_library(assets / "igv-entry-AbCd1234.css")
+    assert not _webui_bundled_library(_WEBUI / "dist" / "igv-entry-AbCd1234.js")
+    assert not _webui_bundled_library(_WEBUI / "igv-entry-AbCd1234.js")

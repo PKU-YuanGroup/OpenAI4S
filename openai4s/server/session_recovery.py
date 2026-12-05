@@ -7,14 +7,67 @@ auditable; no code here deserializes objects or claims that memory survived.
 
 from __future__ import annotations
 
+import json
 import math
 import os
+import sys
 import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from openai4s.process_instance import PROCESS_INSTANCE_ID
+
+#: R1-RUN-8: what a turn the daemon died under says, and each step of it that
+#: was still running. Nothing resumes either: the process that ran them is gone.
+#: The reason a turn, a step or a card the daemon's restart ended carries.
+RESTART_REASON = "daemon_restart"
+
+
+def interruption_reason(store: Any, root_frame_id: str) -> str | None:
+    """Why a failed session's last turn ended, when it was not a failure (R2-21).
+
+    A turn the daemon died under ends ``failed``, as a crashed turn does
+    (R1-RUN-8), so a session list showed the red "Failed" of a real error for
+    a session that was only interrupted. Its closing line carries
+    ``metadata.interrupted``; while that line is the session's newest message
+    the row says ``daemon_restart``. A later turn adds its own messages, so
+    the mark does not outlive the turn it describes.
+    """
+
+    try:
+        # R3-RUN-1: one row through an index, not a sort of the session's
+        # messages -- the session list asks this of every failed row.
+        newest = store.newest_message_head(root_frame_id)
+    except Exception:  # noqa: BLE001 - a row is never refused over this mark
+        return None
+    if not newest or newest.get("role") != "assistant":
+        return None
+    metadata = newest.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return None
+    mark = metadata.get("interrupted") if isinstance(metadata, dict) else None
+    reason = mark.get("reason") if isinstance(mark, dict) else None
+    return reason if reason == RESTART_REASON else None
+
+
+RESTART_TURN_TEXT = {
+    "en": "The app restarted while this turn was running, so it did not finish.",
+    "zh": "本轮运行期间应用重启了，所以本轮没有完成。",
+}
+RESTART_STEP_TEXT = {
+    "en": "The app restarted while this was running; it did not finish.",
+    "zh": "运行期间应用重启了；这一步没有完成。",
+}
+RESTART_STEP_SUMMARY = {
+    "en": "Not finished: the app restarted",
+    "zh": "未完成：应用已重启",
+}
+#: R1-RUN-12: the error a recovery attempt the daemon died under ends with.
+RESTART_RECOVERY_ERROR = "the app restarted while this recovery was running"
 
 
 def kernel_idle_ttl(
@@ -95,6 +148,14 @@ class SessionRecoveryService:
         # process death in that gap has no run for the ledger sweep to find, so
         # the exact message/delivery recovery is projected separately.
         self.reconciled_auto_mode_candidates: list[dict[str, Any]] = []
+        # R1-REV-6: how many review/question cards start-up settled.
+        self.settled_waits = 0
+        # R1-RUN-12: the recovery attempts start-up ended, one entry each.
+        self.settled_recoveries: list[dict[str, Any]] = []
+        # R1-RUN-15: old workers whose pid still answered, listed, not stopped.
+        self.leftover_workers: list[dict[str, Any]] = []
+        # R1-RUN-18: the Cells the restart killed, now in the execution log.
+        self.restart_logged_cells: list[str] = []
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -107,6 +168,14 @@ class SessionRecoveryService:
         """Mark only older-daemon live rows abandoned, never recovered."""
 
         now = self.now_ms()
+        try:
+            left_live = list(
+                self.store.live_kernel_generations_elsewhere(
+                    owner_instance_id=self.owner_instance_id
+                )
+            )
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            left_live = []
         generations = self.store.abandon_live_kernel_generations(
             owner_instance_id=self.owner_instance_id,
             reason="daemon_restart",
@@ -120,6 +189,10 @@ class SessionRecoveryService:
                 owner_instance_id=self.owner_instance_id,
                 finished_at=now,
             )
+        try:
+            self.restart_logged_cells = self._log_restart_killed_cells()
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.restart_logged_cells = []
         # Same reasoning as the kernel generations above: a turn cannot outlive
         # the daemon that started it, so anything still `executing` here was
         # left behind by a previous process and nothing is going to finish it.
@@ -159,7 +232,302 @@ class SessionRecoveryService:
                 )
             except Exception:  # noqa: BLE001 — isolate optional boot recovery
                 self.reconciled_auto_mode_candidates = []
+        # R1-REV-6: and the waits a turn left on screen. A review, a question
+        # or findings handed back to a follow-up were held by this process
+        # alone, so nothing would ever settle their cards.
+        try:
+            self.settled_waits = self._settle_interrupted_waits()
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.settled_waits = 0
+        try:
+            self.settled_recoveries = self._settle_recovery_journal(now)
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.settled_recoveries = []
+        try:
+            self.leftover_workers = self._record_leftover_workers(left_live)
+        except Exception:  # noqa: BLE001 — boot must not fail on this
+            self.leftover_workers = []
         return generations
+
+    @staticmethod
+    def _record_leftover_workers(rows: list[Any]) -> list[dict[str, Any]]:
+        """R1-RUN-15: name the old workers that may still run. Stop none.
+
+        A Python worker exits by itself once its manager is gone
+        (kernel/worker.py `_watch_manager`). A single-threaded R worker runs
+        its Cell to the end first, and a Cell may never end. The generation
+        row keeps only a pid and the daemon's own clock, and a pid can be
+        reused, so nothing here proves the process is the old worker:
+        signalling it could stop an unrelated program. A pid that answers is
+        listed here and on stderr (the daemon log the support bundle reads),
+        for the operator to check.
+        """
+
+        if os.name != "posix":  # os.kill(pid, 0) terminates on Windows
+            return []
+        found: list[dict[str, Any]] = []
+        for row in rows:
+            pid = row.get("worker_pid")
+            if type(pid) is not int or pid <= 1:
+                continue
+            try:
+                os.kill(pid, 0)
+            except OSError:  # gone, or another user's: not this daemon's worker
+                continue
+            entry = {
+                "generation_id": row.get("generation_id"),
+                "root_frame_id": row.get("root_frame_id"),
+                "language": row.get("language"),
+                "worker_pid": pid,
+                "stopped": False,
+                "reason": "identity_unproven",
+            }
+            found.append(entry)
+            print(
+                f"[openai4s] a {entry['language']} kernel worker from before the "
+                f"restart may still be running: pid {pid}, session "
+                f"{entry['root_frame_id']}. It was not stopped, because a pid "
+                "alone does not prove it is the same process.",
+                file=sys.stderr,
+                flush=True,
+            )
+        return found
+
+    def _settle_recovery_journal(self, now: int) -> list[dict[str, Any]]:
+        """R1-RUN-12: end the recovery attempts no process is running any more.
+
+        The journal is the only record of a recovery, and only the process
+        that ran it appends to it. An attempt whose newest event is a running
+        phase (replaying, validating, ...) was the dead daemon's: left as it
+        is, the card says it is still running and every recovery action stays
+        disabled for good. It ends with a terminal ``restore: failed`` event
+        whose detail names ``reason: daemon_restart``, so retry and a fresh
+        restart are offered. A workspace revert is left alone: its own
+        barrier setting already reports it as recoverable work.
+
+        R1-RUN-13: an attempt that finished (``active``) published a kernel
+        that went with the old process. It gets ``release: completed``
+        (``reason: daemon_restart``) and reads ``ended``: restore and a
+        fresh restart are offered, and the next Cell starts a fresh kernel.
+        """
+
+        from openai4s.server.recovery_control import RUNNING_STATES, journal_state
+
+        latest = getattr(self.store, "latest_recovery_events", None)
+        if not callable(latest):
+            return []
+        settled: list[dict[str, Any]] = []
+        for row in latest():
+            state = journal_state([row])
+            if row.get("phase") == "revert_workspace":
+                continue
+            if state in RUNNING_STATES:
+                phase, status, settled_as = "restore", "failed", "failed"
+                detail = {"reason": "daemon_restart", "error": RESTART_RECOVERY_ERROR}
+            elif state == "active":
+                phase, status, settled_as = "release", "completed", "ended"
+                detail = {"reason": "daemon_restart"}
+            else:
+                continue
+            self.store.append_recovery_event(
+                recovery_id=str(row["recovery_id"]),
+                root_frame_id=str(row["root_frame_id"]),
+                branch_id=str(row["branch_id"]),
+                source_generation_id=row.get("source_generation_id"),
+                candidate_generation_id=row.get("candidate_generation_id"),
+                phase=phase,
+                status=status,
+                detail=detail,
+                created_at=now,
+            )
+            settled.append(
+                {
+                    "recovery_id": str(row["recovery_id"]),
+                    "root_frame_id": str(row["root_frame_id"]),
+                    "branch_id": str(row["branch_id"]),
+                    "state": state,
+                    "settled_as": settled_as,
+                    "reason": "daemon_restart",
+                }
+            )
+        return settled
+
+    def _log_restart_killed_cells(self) -> list[str]:
+        """R1-RUN-18: log each Cell the dead daemon was still running.
+
+        A Cell gets its execution-log row only when its kernel returns, so one
+        still running at the kill -- a long computation, or one blocked on an
+        approval card -- had none, and the conversation, the Notebook and the
+        execution log, all drawn from that log, showed nothing of it; only the
+        Action Ledger kept its code. Each is logged ``interrupted`` at the
+        revision it reserved, with R1-RUN-8's words in the session's language.
+        """
+
+        from openai4s.host.contact_ask import session_language
+
+        restart_cells = getattr(self.store, "restart_abandoned_cells", None)
+        if not callable(restart_cells):
+            return []
+        logged: list[str] = []
+        for cell in restart_cells(owner_instance_id=self.owner_instance_id):
+            root = cell["root_frame_id"]
+            frame = self.store.get_frame(root) or {}
+            lang = "zh" if session_language(self.store, root) == "zh" else "en"
+            revision = cell["state_revision"]
+            try:
+                self.store.log_cell(
+                    frame_id=root,
+                    root_frame_id=root,
+                    code=cell["code"],
+                    result={
+                        "id": cell["producing_cell_id"],
+                        "error": RESTART_STEP_TEXT[lang],
+                        "interrupted": True,
+                    },
+                    origin=cell["origin"],
+                    cell_seq=revision,
+                    cell_index=revision,
+                    state_revision=revision,
+                    project_id=str(frame.get("project_id") or "default"),
+                    kernel_id=cell["language"],
+                    language=cell["language"],
+                    generation_id=cell["generation_id"],
+                )
+            except Exception:  # noqa: BLE001 — one bad row must not stop the rest
+                continue
+            logged.append(cell["producing_cell_id"])
+        return logged
+
+    def _settle_interrupted_waits(self) -> int:
+        """Settle the review and question cards of turns no process runs now.
+
+        Only sessions still marked as working or waiting are read; a session
+        that was waiting on its user is marked ``cancelled``, which is what a
+        graceful stop leaves.
+
+        R1-RUN-8: and a session still marked working whose newest turn never
+        ended in its Action Ledger had a turn the dead process was running.
+        It ends ``failed``, as a crashed turn does --
+        never ``done`` -- with a closing line saying the app restarted; its
+        sub-agents' frames end ``stopped`` (the delegation record's own word
+        for a restart); every step still running in any of them is closed
+        with the same reason. A paused plan, an approval a person can still
+        decide, and the kernel's own recovery state are not touched: each of
+        those resumes through its own control.
+        """
+
+        from openai4s.host.contact_ask import session_language
+        from openai4s.host.questions import AWAITING_USER_RESPONSE
+        from openai4s.host.questions import settle_after_restart as settle_question
+        from openai4s.server.reviews import settle_after_restart as settle_review
+
+        browse = getattr(self.store, "browse_frames", None)
+        if not callable(browse):
+            return 0
+        settled = 0
+        for status in ("processing", AWAITING_USER_RESPONSE):
+            before = None
+            while True:
+                frames = browse(
+                    project_id="all", status=status, limit=200, before=before
+                )
+                for frame in frames:
+                    frame_id = str(frame["frame_id"])
+                    language = session_language(self.store, frame_id)
+                    lang = "zh" if language == "zh" else "en"
+                    branch = (
+                        self._open_turn_branch(frame_id)
+                        if status == "processing"
+                        else None
+                    )
+                    turn_left = branch is not None
+                    members = [frame_id]
+                    if turn_left:
+                        members += [
+                            str(row["frame_id"])
+                            for row in self.store.list_session_frames(frame_id)
+                            if row["frame_id"] != frame_id
+                            and row.get("status") == "processing"
+                        ]
+                    ended = turn_left or status == AWAITING_USER_RESPONSE
+                    for member in members:
+                        start = 0
+                        while True:
+                            steps = self.store.list_steps(member, start=start)
+                            for step in steps:
+                                if step.get("kind") == "review":
+                                    settled += settle_review(self.store, step, language)
+                                elif step.get("kind") == "question":
+                                    settled += settle_question(
+                                        self.store, step, language
+                                    )
+                                elif ended and step.get("status") == "running":
+                                    self.store.update_step(
+                                        str(step["step_id"]),
+                                        status="cancelled",
+                                        output={
+                                            "error": RESTART_STEP_TEXT[lang],
+                                            "reason": "daemon_restart",
+                                        },
+                                        summary=RESTART_STEP_SUMMARY[lang],
+                                    )
+                                    settled += 1
+                            if len(steps) < 800:
+                                break
+                            start += len(steps)
+                    if status == AWAITING_USER_RESPONSE:
+                        self.store.update_frame(frame_id, status="cancelled")
+                    elif turn_left:
+                        for child in members[1:]:
+                            self.store.update_frame(child, status="stopped")
+                        self.store.add_message(
+                            root_frame_id=frame_id,
+                            branch_id=branch,
+                            role="assistant",
+                            content=RESTART_TURN_TEXT[lang],
+                            frame_id=frame_id,
+                            # R2-21: what the session's row is told apart by.
+                            metadata={"interrupted": {"reason": RESTART_REASON}},
+                        )
+                        self.store.update_frame(frame_id, status="failed")
+                if len(frames) < 200:
+                    break
+                before = (int(frames[-1]["created_at"] or 0), frames[-1]["frame_id"])
+        return settled
+
+    def _open_turn_branch(self, root_frame_id: str) -> str | None:
+        """R1-RUN-8: the active branch, when its newest turn never ended.
+
+        Every turn's Action Ledger ends with a ``terminal`` group (completed,
+        failed or cancelled); the turn a killed daemon was running has none.
+        A frame marked ``processing`` without that evidence -- ``new_frame``'s
+        default status, a ledger-less import -- is not taken for one.
+        """
+
+        branch = self.store.active_session_branch(root_frame_id) or root_frame_id
+        ordinal = self.store.latest_action_group_ordinal(
+            root_frame_id, branch_id=branch
+        )
+        if ordinal is None:
+            return None
+        newest = self.store.list_action_groups(
+            root_frame_id,
+            branch_id=branch,
+            after_ordinal=ordinal - 1,
+            limit=1,
+            include_events=False,
+        )
+        if not newest or not newest[0].get("turn_id"):
+            return None
+        ended = self.store.list_action_groups(
+            root_frame_id,
+            branch_id=branch,
+            turn_id=str(newest[0]["turn_id"]),
+            kind="terminal",
+            limit=1,
+            include_events=False,
+        )
+        return None if ended else branch
 
     def start(self) -> bool:
         """Start one explicit sweeper thread when TTL release is enabled."""

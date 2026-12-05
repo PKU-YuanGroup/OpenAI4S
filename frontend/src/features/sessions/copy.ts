@@ -174,6 +174,8 @@ export const dashCopy = copyLookup({
     "dash.status.cancelled": "Stopped",
     "dash.status.blocked_by_guardian": "Blocked",
     "dash.status.failed.tip": "The last turn failed",
+    "dash.status.interrupted": "Interrupted",
+    "dash.status.interrupted.tip": "The app restarted while the last turn was running, so it did not finish. Nothing failed: send the request again to continue.",
     "dash.status.cancelled.tip": "The last turn was stopped before it finished",
     "dash.status.blocked_by_guardian.tip": "The last turn was blocked by a safety check",
     "dash.example.project": "Example project",
@@ -202,6 +204,8 @@ export const dashCopy = copyLookup({
     "dash.status.cancelled": "已停止",
     "dash.status.blocked_by_guardian": "已拦截",
     "dash.status.failed.tip": "上一轮失败了",
+    "dash.status.interrupted": "已中断",
+    "dash.status.interrupted.tip": "上一轮运行期间应用重启了，所以没有完成。这不是出错：重新发送请求即可继续。",
     "dash.status.cancelled.tip": "上一轮在完成前被停止",
     "dash.status.blocked_by_guardian.tip": "上一轮被安全检查拦截",
     "dash.example.project": "示例项目",
@@ -284,14 +288,13 @@ export function optionsMenuCopy(
     | "groupSession"
     | "groupSettings"
     | "runtimeDesc"
-    | "computeDesc"
     | "delegationDesc"
     | "autoReviewDesc"
     | "reviewerModelDesc"
     | "reviewFollowup"
     | "reviewFollowupDesc"
-    | "memoryDesc"
-    | "specialistDesc",
+    | "memoryOffInSettings"
+    | "noSpecialists",
 ): string {
   const copy = LANG === "en" ? {
     groupModes: "How the agent works",
@@ -299,29 +302,28 @@ export function optionsMenuCopy(
     groupSession: "This session",
     groupSettings: "Open Settings",
     runtimeDesc: "Pick the Python / R environment this session's code runs in",
-    computeDesc: "Settings → Compute: environment status, installed packages, remote GPU, background jobs",
     // SCI-34: every row says what it does, not only the two modes.
     delegationDesc: "Hands parts of a task to sub-agents in parallel",
     autoReviewDesc: "A second model checks each answer",
     reviewerModelDesc: "The model that does that check",
     reviewFollowup: "Fix review findings",
     reviewFollowupDesc: "Hands what the review found back to the agent once to verify and fix",
-    memoryDesc: "What the agent keeps between sessions",
-    specialistDesc: "Roles the agent can hand work to",
+    // H-59: the session's switch cannot turn on what Settings turned off.
+    memoryOffInSettings: "off in Settings",
+    noSpecialists: "No specialists to choose from",
   } : {
     groupModes: "工作方式",
     groupReview: "审阅",
     groupSession: "本会话",
     groupSettings: "打开设置",
     runtimeDesc: "选择这个会话的代码在哪个 Python / R 环境里运行",
-    computeDesc: "设置 → 计算：环境状态、已装的包、远程 GPU、后台任务",
     delegationDesc: "把任务的一部分交给并行的子智能体",
     autoReviewDesc: "由另一个模型检查每次回答",
     reviewerModelDesc: "做这次检查的模型",
     reviewFollowup: "修复审核发现",
     reviewFollowupDesc: "把审核发现交回智能体核实并修正一次",
-    memoryDesc: "智能体在会话之间记住的内容",
-    specialistDesc: "智能体可以把工作交给的角色",
+    memoryOffInSettings: "已在设置中关闭",
+    noSpecialists: "没有可选的专家",
   };
   return copy[key];
 }
@@ -442,9 +444,20 @@ export const branchDeleteCopy = copyLookup({
  */
 export function lastTurnOutcome(
   status: string | null | undefined,
-): { kind: "failed" | "cancelled" | "blocked_by_guardian"; label: string; tip: string; icon: string } | null {
+  reason?: string | null,
+): { kind: "failed" | "cancelled" | "blocked_by_guardian" | "interrupted"; label: string; tip: string; icon: string } | null {
   const icons = { failed: "alert-triangle", cancelled: "stop-square", blocked_by_guardian: "lock" } as const;
   if (status !== "failed" && status !== "cancelled" && status !== "blocked_by_guardian") return null;
+  // R2-21: a turn the app's restart ended is stored `failed`, as a crashed
+  // turn is; the row's `status_reason` tells them apart, and the row says
+  // "Interrupted" rather than the red "Failed" of a real error.
+  if (status === "failed" && reason === "daemon_restart")
+    return {
+      kind: "interrupted",
+      label: dashCopy("dash.status.interrupted"),
+      tip: dashCopy("dash.status.interrupted.tip"),
+      icon: icons.cancelled,
+    };
   return {
     kind: status,
     label: dashCopy("dash.status." + status),

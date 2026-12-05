@@ -8,10 +8,21 @@ export const computeT = copyLookup({
     "compute.host": "本机：{0} 核 · {1} 内存",
     "compute.disk": "数据目录所在磁盘：剩余 {0}，共 {1}",
     "compute.totals": "{0} 个内核 · {1}",
+    // H-61: English says "1 kernel"; Chinese has one form, kept per key so
+    // the lookup never falls back to the English singular.
+    "compute.totals.one": "{0} 个内核 · {1}",
     "compute.empty": "没有正在运行的内核。会话运行第一个单元时启动内核。",
     "compute.unavailable": "这台机器上读不到进程信息，内存和 CPU 显示为“—”。",
     "compute.loadFailed": "无法读取内核状态：{0}",
     "compute.project": "项目：{0}",
+    // H-93: the open session first, the others folded into one row.
+    "compute.current": "当前会话",
+    "compute.currentNone": "这个会话没有运行中的内核。",
+    "compute.others": "其他会话：{0} · {1} · {2}",
+    "compute.sessionCount": "{0} 个会话",
+    "compute.sessionCount.one": "{0} 个会话",
+    "compute.kernelCount": "{0} 个内核",
+    "compute.kernelCount.one": "{0} 个内核",
     "compute.untitled": "未命名会话",
     "compute.lang.python": "Python",
     "compute.lang.r": "R",
@@ -24,6 +35,7 @@ export const computeT = copyLookup({
     "compute.cpuUnknown": "CPU —",
     "compute.idleFor": "空闲 {0}",
     "compute.cells": "{0} 个单元",
+    "compute.cells.one": "{0} 个单元",
     "compute.processes": "{0} 个进程",
     "compute.lastCell": "最近的单元：{0}",
     "compute.lastCellNumbered": "单元 [{0}]",
@@ -57,10 +69,18 @@ export const computeT = copyLookup({
     "compute.host": "This machine: {0} cores · {1} memory",
     "compute.disk": "Data folder's disk: {0} free of {1}",
     "compute.totals": "{0} kernels · {1}",
+    "compute.totals.one": "{0} kernel · {1}",
     "compute.empty": "No kernel is running. A session starts one when it runs its first cell.",
     "compute.unavailable": "Process figures cannot be read on this machine; memory and CPU show “—”.",
     "compute.loadFailed": "Could not read the kernels: {0}",
     "compute.project": "Project: {0}",
+    "compute.current": "This session",
+    "compute.currentNone": "This session has no kernel running.",
+    "compute.others": "Other sessions: {0} · {1} · {2}",
+    "compute.sessionCount": "{0} sessions",
+    "compute.sessionCount.one": "{0} session",
+    "compute.kernelCount": "{0} kernels",
+    "compute.kernelCount.one": "{0} kernel",
     "compute.untitled": "Untitled session",
     "compute.lang.python": "Python",
     "compute.lang.r": "R",
@@ -73,6 +93,7 @@ export const computeT = copyLookup({
     "compute.cpuUnknown": "CPU —",
     "compute.idleFor": "Idle {0}",
     "compute.cells": "{0} cells",
+    "compute.cells.one": "{0} cell",
     "compute.processes": "{0} processes",
     "compute.lastCell": "Last cell: {0}",
     "compute.lastCellNumbered": "cell [{0}]",
@@ -101,3 +122,11 @@ export const computeT = copyLookup({
     "compute.open": "Open kernel monitor",
   },
 });
+
+/**
+ * H-61: a count with its noun, "1 kernel" / "2 kernels". `key + ".one"` is
+ * the form for exactly one (each language carries it); the count is `{0}`.
+ */
+export function computeCount(key: string, count: number, ...rest: unknown[]): string {
+  return computeT(count === 1 ? key + ".one" : key, count, ...rest);
+}

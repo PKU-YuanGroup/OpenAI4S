@@ -24,6 +24,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
+from openai4s import network_prefs
 from openai4s.config import Config, get_config
 from openai4s.doubao_search import DoubaoSearchService
 from openai4s.host.bash import BashAuthorizationService, redact_shell_text
@@ -56,7 +57,6 @@ from openai4s.llm import chat
 from openai4s.observability import reset_delegate_step, set_delegate_step
 from openai4s.rl.host_events import HostCallLifecycle
 from openai4s.rl.models import Episode, ExecutionEvent, Segment
-from openai4s.storage.memories import MemoryLimitError
 from openai4s.storage.metadata import DERIVABLE_HOST_CALLS
 from openai4s.store import SECRET_ARG_HOST_CALLS, get_store
 from openai4s.tools.catalog import SessionToolCatalog
@@ -155,7 +155,10 @@ def _full_json_text(v: Any) -> str:
 
 
 def _domain(url: str) -> str:
-    return re.sub(r"^https?://(www\.)?", "", url or "").split("/")[0]
+    # R9-RULE-1: the host a request for it goes to, as the web tools read it.
+    from openai4s import webtools
+
+    return webtools.rule_target(url or "")
 
 
 def _configured_bash_allowed_roots() -> list[str]:
@@ -246,6 +249,29 @@ def _step_begin(method: str, args: list) -> tuple[str, str, dict] | None:
                 "path": a.get("path", ""),
                 "max_bytes": a.get("max_bytes") or DEFAULT_MAX_BYTES,
             },
+        )
+    if method == "verify_dois":
+        raw_dois = a.get("dois")
+        dois: list[Any] = raw_dois if isinstance(raw_dois, list) else []
+        # R1-LIT-22: the native tool's cited references are checked too.
+        raw_refs = a.get("references")
+        refs: list[Any] = raw_refs if isinstance(raw_refs, list) else []
+        recorded: dict[str, Any] = {"dois": dois[:100]}
+        if refs:
+            recorded["references"] = refs[:100]
+        title = f"Checking {_plural(len(dois) + len(refs), 'DOI')}"
+        return ("search", title, recorded)
+    if method == "web_fetch_many":
+        docs: list[Any] = [
+            item
+            for key in ("dois", "urls")
+            if isinstance(a.get(key), list)
+            for item in a[key]
+        ]
+        return (
+            "fetch",
+            f"Reading {_plural(len(docs), 'document')}",
+            {"documents": docs[:40]},
         )
     if method == "science_import_dataset":
         return (
@@ -677,6 +703,17 @@ _MCP_SERVER_METHODS = frozenset(
 )
 
 
+def _also_asked(method: str, args: list) -> tuple[str, ...]:
+    """What a deny or an ask for a fetch is asked about besides its target
+    (R9-RULE-3, ``webtools.also_asked``); nothing for another call."""
+    from openai4s import egress, webtools
+
+    if method not in egress.ASK_TOOLS:
+        return ()
+    spec = args[0] if args and isinstance(args[0], dict) else {}
+    return webtools.also_asked(str(spec.get("url") or ""))
+
+
 def _gate_target(method: str, args: list) -> str:
     """The tool-specific string a permission pattern is matched against
     (path for file tools, domain for fetch, …)."""
@@ -1008,6 +1045,15 @@ def _delegate_summary_text(result: dict) -> str:
     return ""
 
 
+def delegate_child_view(result: dict) -> dict:
+    """The step card's bounded view of one child result.
+
+    Public so the sub-agent's own page (H-74) describes a child exactly as
+    its card does, without reaching into this facade's private helpers.
+    """
+    return _delegate_child_view(result)
+
+
 def _delegate_child_view(result: dict) -> dict:
     """Bounded structured projection of one child result for the step card."""
     environment = result.get("environment")
@@ -1039,9 +1085,31 @@ def _delegate_child_view(result: dict) -> dict:
     }
     if result.get("error"):
         view["error"] = str(result["error"])[:600]
+    # H-78: the child's own wall-clock time and the tokens its frame recorded.
+    if isinstance(result.get("duration_s"), (int, float)):
+        view["duration_s"] = result["duration_s"]
+    if isinstance(result.get("usage"), dict):
+        view["usage"] = {
+            key: int(result["usage"].get(key) or 0)
+            for key in ("input_tokens", "output_tokens")
+        }
+    # H-77: the attached inputs re-hashed after the child, what it declared,
+    # and the call's cross-child comparison.
+    for key in ("inputs", "deviations", "inputs_check"):
+        if result.get(key) is not None:
+            view[key] = result[key]
     missing = result.get("missing_artifacts")
     if isinstance(missing, list) and missing:
         view["missing_artifacts"] = [str(item)[:200] for item in missing[:50]]
+    # H-76: the files the child's own kernel wrote; they become its Artifacts
+    # at the parent Cell's capture, after this envelope was built.
+    written = result.get("files_written")
+    if isinstance(written, list) and written:
+        view["files_written"] = [str(item)[:200] for item in written[:50]]
+    # R1-RUN-17: the background jobs stopped when the child ended (R1-RUN-9).
+    stopped = result.get("background_stopped")
+    if isinstance(stopped, list) and stopped:
+        view["background_stopped"] = [str(item)[:200] for item in stopped[:50]]
     return view
 
 
@@ -1085,11 +1153,34 @@ def _delegate_step_projection(result: Any, ok: bool) -> tuple[dict, str, str]:
         summary = (
             f"{len(result)} children: {breakdown}"[:200] if result else "0 children"
         )
-        return ({"children": children, "raw": _short(safe, 2000)}, summary, worst)
+        # R1-REV-13: which children did not complete, and why, first.
+        from openai4s.host.step_evidence import delegate_note
+
+        note = delegate_note(
+            list(projected),
+            [_delegate_result_status(item) for item in result],
+            [_delegate_result_word(item) for item in result],
+        )
+        return (
+            {
+                **({"note": note} if note else {}),
+                "children": children,
+                "raw": _short(safe, 2000),
+            },
+            summary,
+            worst,
+        )
     if isinstance(result, dict):
+        from openai4s.host.step_evidence import delegate_note
+
         view = _delegate_child_view(safe if isinstance(safe, dict) else result)
         view["raw"] = _short(safe, 2000)
-        return (view, _delegate_result_word(result), _delegate_result_status(result))
+        status = _delegate_result_status(result)
+        word = _delegate_result_word(result)
+        note = delegate_note([safe if isinstance(safe, dict) else {}], [status], [word])
+        if note:
+            view = {"note": note, **view}
+        return (view, word, status)
     return ({"raw": _short(safe, 2000)}, "malformed result", "error")
 
 
@@ -1194,8 +1285,14 @@ def _step_end_view(
     r = result if isinstance(result, dict) else {}
     if kind == "search":
         raw = result if isinstance(result, list) else r.get("results")
+        shown = (raw or [])[:8]
+        if method == "verify_dois" and isinstance(raw, list):
+            # R2-6: the rows that need a look first, not the first eight.
+            from openai4s.host.literature import card_rows
+
+            shown = card_rows(raw)
         items = []
-        for x in (raw or [])[:8]:
+        for x in shown:
             if isinstance(x, dict):
                 items.append(
                     {
@@ -1211,7 +1308,15 @@ def _step_end_view(
         if src:
             parts.append({"key": "text", "text": str(src)})
         return (
-            {"results": items, "note": note, "source": src},
+            # R2-6: the note first. A reader of a bounded copy of this (the
+            # Reviewer) keeps it; after the rows it was the part cut off.
+            # R1-REV-10: and whether this was only a page of the hits.
+            {
+                "note": note,
+                "source": src,
+                **({"more_results": True} if r.get("next_cursor") else {}),
+                "results": items,
+            },
             _plural(n, "result") + (f" · {src}" if src else ""),
             parts,
         )
@@ -1225,10 +1330,18 @@ def _step_end_view(
             f"{size:,} bytes",
             [_count_part(size, "byte")],
         )
+    if method in ("web_fetch_many", "science_import_dataset"):
+        # R1-REV-9: neither returns a page; each read "0 chars" here.
+        from openai4s.host import step_evidence
+
+        if method == "web_fetch_many":
+            return step_evidence.fetch_many_view(r)
+        return step_evidence.dataset_import_view(r)
     if kind == "fetch":
         text = r.get("content") or r.get("text") or r.get("markdown") or ""
         return (
-            {"content": text[:8000], "url": r.get("url")},
+            # R1-REV-9: where a cut page was cut, first (R2-6's rule).
+            {"note": r.get("note"), "url": r.get("url"), "content": text[:8000]},
             f"{len(text):,} chars",
             [_count_part(len(text), "char")],
         )
@@ -1254,8 +1367,12 @@ def _step_end_view(
             [_count_part(size, "byte")],
         )
     if kind == "read":
+        from openai4s.host.step_evidence import read_note
+
+        note = read_note(r)  # R1-REV-11: binary, or cut by the size budget
         return (
             {
+                **({"note": note} if note else {}),
                 "path": r.get("path"),
                 "total_lines": r.get("total_lines"),
                 "content": (r.get("content") or "")[:6000],
@@ -1264,10 +1381,13 @@ def _step_end_view(
             _read_summary_parts(r),
         )
     if kind == "files":
+        from openai4s.host.step_evidence import files_note
+
         rows = r.get("matches") or r.get("entries") or []
         n = int(r.get("count") or len(rows))
+        note = files_note(r)  # R1-REV-12: what stopped it, ahead of the rows
         return (
-            {"matches": rows[:200], "count": n},
+            {**({"note": note} if note else {}), "count": n, "matches": rows[:200]},
             _plural(n, "item"),
             [_count_part(n, "item")],
         )
@@ -1678,6 +1798,10 @@ class HostDispatcher:
         self.background_execution_lease: Callable[[], Any] | None = (
             self._artifact_writer_coordinator.background
         )
+        # H-84: the session's reason to end an ``exec_wait`` early ("stopped",
+        # "user_message"), or None. The Web session installs it; a CLI wait
+        # ends on the job, the timeout, or nothing else.
+        self.background_wait_interrupt: Callable[[], str | None] | None = None
         # optional replay recorder: if set, every host_call is taped.
         self.recorder: Any | None = None
         # remote-compute transport, built lazily on first compute_* call.
@@ -2966,6 +3090,10 @@ class HostDispatcher:
                 }
                 ok = False
                 return result
+            # R1-NET-3: how a redirect hop of this call that would ask is decided.
+            redirect_decider: Callable[[str], None] | None = None
+            # R9-RULE-2: and what refuses a hop the tool's own rule denies.
+            redirect_refuser: Callable[[str], None] | None = None
             if requires_approval:
                 # A refusal no approval can change is answered before anyone
                 # is asked. A loaded Skill's network manifest refused the
@@ -3076,7 +3204,53 @@ class HostDispatcher:
                         }
                         ok = False
                         return result
-                gate = permission_broker.gate(**gate_arguments)
+                if method in _egress.ASK_TOOLS:
+                    # R1-NET-3: a redirect to a host outside the categories
+                    # raises the same card, naming that host, before it is
+                    # reached; refused (unattended included) it is not followed.
+                    def redirect_decider(host: str) -> None:
+                        hop_gate = permission_broker.gate(
+                            **{
+                                **gate_arguments,
+                                "method": "request_network_access",
+                                "target": host,
+                            }
+                        )
+                        if not hop_gate.get("allow", False):
+                            raise _egress.EgressBlocked(
+                                f"Permission denied: the request was redirected "
+                                f"to {host!r}, which was not followed. "
+                                + _egress.ask_refusal(host, hop_gate.get("message"))
+                            )
+
+                    # R9-RULE-2: the tool's rule was asked about the first URL
+                    # of the call alone, so a server it lets through could
+                    # send the request on to a host it denies. A deny is
+                    # asked of every hop, by the text the first URL is asked
+                    # by and in the scope it is; an ask is for the call, and
+                    # is not asked again.
+                    def redirect_refuser(url: str) -> None:
+                        hop_target = _gate_target(permission_method, [{"url": url}])
+                        scope = self.store.resolve_frame_scope(self.frame_id)
+                        hop_decision = self.store.resolve_permission(
+                            root_frame_id=scope.get("root_frame_id"),
+                            project_id=scope.get("project_id") or "default",
+                            tool=permission_method,
+                            pattern_input=hop_target,
+                            also_asked=_also_asked(permission_method, [{"url": url}]),
+                        )
+                        if hop_decision == "deny":
+                            raise _egress.EgressBlocked(
+                                f"Permission denied: the request was redirected "
+                                f"to {hop_target!r}, which was not followed: "
+                                f"{permission_method} to it is blocked by a "
+                                "standing 'deny' permission rule"
+                            )
+
+                gate = permission_broker.gate(
+                    **gate_arguments,
+                    also_asked=_also_asked(permission_method, args),
+                )
                 # Keep an alias approval when the main gate decided by rule.
                 permission_decision_id = (
                     gate.get("decision_id")
@@ -3091,7 +3265,17 @@ class HostDispatcher:
             # RL lifecycle starts only after all child/file/approval gates pass;
             # denied credential calls must not leave RL evidence behind.
             rl_handle = self._rl_call_begin(method, args)
-            result = handler(*args)
+            # H-60: a request in this call that would carry the contact e-mail,
+            # with none saved, asks this session's user once (provide / skip).
+            from openai4s import egress as _hop_egress
+
+            with (
+                network_prefs.contact_prompt_bound(self._contact_email_prompt),
+                _hop_egress.redirect_hops_decided_by(
+                    redirect_decider, redirect_refuser
+                ),
+            ):
+                result = handler(*args)
             if method in NATIVE_ARTIFACT_RECEIPT_METHODS:
                 result = self._commit_or_queue_artifact_receipt(result)
             if (
@@ -3187,6 +3371,17 @@ class HostDispatcher:
                         # card either.
                         step_ok = ok and _declared_failure_reason(step_result) is None
                         step_status = "done" if step_ok else "error"
+                    if (
+                        view[0] == "question"
+                        and isinstance(step_result, dict)
+                        and step_result.get("status") == "cancelled"
+                    ):
+                        # R1-RUN-7: Stop ended the wait; nobody decided.
+                        from openai4s.host.questions import stopped_step_end
+
+                        output, summary, step_status = stopped_step_end(
+                            self.store, self.frame_id
+                        )
                     self.on_step(
                         {
                             "phase": "end",
@@ -3411,7 +3606,7 @@ class HostDispatcher:
             )
         except Exception:  # noqa: BLE001 - metering never breaks the call
             pass
-        record_session_llm_usage(store, str(frame_id), usage)
+        record_session_llm_usage(store, str(frame_id), usage, purpose="kernel_llm")
 
     def _record_screening_usage(self, usage: Any) -> None:
         """Charge a pre-execution screener's tokens to this frame.
@@ -3700,6 +3895,12 @@ class HostDispatcher:
             refusal = unattended_refusal(self.store, self.frame_id)
             if refusal is not None:
                 return refusal
+        # R9-CARD-2: a URL no request is made for, however it is decided.
+        from openai4s import egress
+
+        unsent = egress.unsent_for_call(method, args)
+        if unsent is not None:
+            return unsent
         try:
             if method == "authorize_bash":
                 return self._bash_authorization.policy_refusal(spec)
@@ -3798,12 +3999,30 @@ class HostDispatcher:
                 "error": "request_network_access: a 'domain' (e.g. "
                 "'example.org') is required"
             }
-        egress.grant_domain(domain)
+        try:
+            root = self.store.resolve_frame_scope(self.frame_id).get("root_frame_id")
+        except Exception:  # noqa: BLE001 - the origin is a label, never a gate
+            root = None
+        # R1-NET-5: where the grant came from, for Settings -> Network.
+        egress.grant_domain(
+            domain,
+            origin={
+                "source": "request_network_access",
+                "frame_id": self.frame_id,
+                "root_frame_id": root or self.frame_id,
+            },
+        )
+        granted = set(egress.granted_domains())
+        if egress.domain_in_allowlist(domain):
+            # R2-13: a saved rule naming the host is the grant itself
+            # (R1-NET-13) and adds no runtime grant; the answer still names
+            # the host, so the model does not read it as refused.
+            granted.add(domain)
         return {
             "ok": True,
             "domain": domain,
             "mode": egress.egress_mode(),
-            "granted": sorted(egress.granted_domains()),
+            "granted": sorted(granted),
         }
 
     def _m_todo_write(self, spec: dict) -> dict:
@@ -3995,28 +4214,48 @@ class HostDispatcher:
     def _m_remember(self, spec: dict) -> dict:
         """Persist a durable memory the daemon injects into future sessions
         (only when memory is enabled in Settings → Memory)."""
-        content = (spec.get("content") or "").strip()
-        if not content:
-            return {"error": "remember: empty content"}
-        pid = "default"
-        try:
-            fr = self.store.get_frame(self.frame_id) if self.frame_id else None
-            pid = (fr or {}).get("project_id") or "default"
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            rec = self.store.add_memory(
-                content=content,
-                block=spec.get("block") or "general",
-                project_id=pid,
-                source="agent",  # G-125: labelled as the agent's
-            )
-        except MemoryLimitError as error:
-            # Soft-fail, so the cell gets a RuntimeError it can act on. Letting
-            # this escape would kill the cell over a refused *side effect*,
-            # losing the analysis the agent was in the middle of.
-            return {"error": f"remember: {error}"}
-        return {"ok": True, "memory_id": rec["memory_id"]}
+        # H-45: in `host/memory.py` -- confirmed, source "agent", not saved
+        # twice, and recorded as an undoable `memory` step. A refused write is
+        # a soft-fail, so the cell gets a RuntimeError it can act on instead
+        # of dying over a refused *side effect*.
+        from openai4s.host import memory as memory_service
+
+        return memory_service.remember(
+            self.store,
+            self.frame_id,
+            spec.get("content"),
+            spec.get("block"),
+            root_frame_id=self._memory_root_frame_id(),
+            on_step=self.on_step,
+        )
+
+    def _memory_root_frame_id(self) -> str | None:
+        scope = self.store.resolve_frame_scope(self.frame_id)
+        return str(scope.get("root_frame_id") or self.frame_id or "") or None
+
+    def _m_memory_update(self, spec: dict) -> dict:
+        """H-45: the agent corrects a memory (``memory_update`` tool)."""
+        from openai4s.host import memory as memory_service
+
+        return memory_service.update(
+            self.store,
+            self.frame_id,
+            spec,
+            team_mode=bool(self.cfg.team_mode),
+            on_step=self.on_step,
+        )
+
+    def _m_memory_forget(self, spec: dict) -> dict:
+        """H-45: the agent forgets a memory, undoably (``memory_forget`` tool)."""
+        from openai4s.host import memory as memory_service
+
+        return memory_service.forget(
+            self.store,
+            self.frame_id,
+            spec,
+            team_mode=bool(self.cfg.team_mode),
+            on_step=self.on_step,
+        )
 
     def _m_memory_search(self, spec: dict) -> dict:
         """G-126: the session's memories matching a topic (``host/memory.py``)."""
@@ -4206,7 +4445,7 @@ class HostDispatcher:
 
     # --- questions to the user (G-61) ----------------------------
     def _m_ask_user(self, spec: dict) -> Any:
-        from openai4s.host.questions import QuestionService
+        from openai4s.host.questions import QuestionService, mark_frame_waiting
         from openai4s.permissions import broker
 
         return QuestionService(
@@ -4216,7 +4455,15 @@ class HostDispatcher:
             delegated=lambda: self._child_execution_policy is not None,
             # Bound only around a kernel worker's Host call (kernel/manager).
             in_cell=lambda: hasattr(self._bash_generation_local, "generation"),
+            # H-80: the frame says it waits on the user while the card is open.
+            mark_waiting=lambda root, on: mark_frame_waiting(self.store, root, on),
         ).ask(spec)
+
+    def _contact_email_prompt(self) -> str:
+        """H-60: the contact address this session's user gives now, or ``""``."""
+        from openai4s.host.contact_ask import contact_asks
+
+        return contact_asks().ask(store=self.store, frame_id=self.frame_id)
 
     # --- delegation + steering -----------------------------------
     def _m_delegate(self, spec: dict) -> Any:
@@ -4667,6 +4914,50 @@ class HostDispatcher:
 
             return project_receipt(row)
 
+    def _m_exec_wait(self, exec_id: str, timeout: Any = None) -> dict:
+        """H-84: wait for one background job without holding a kernel.
+
+        The wait ends early when the session's ``background_wait_interrupt``
+        hook gives a reason (the Web turn was stopped, or the user sent a
+        message). A job this process no longer holds answers from its receipt
+        at once: there is nothing live to wait on.
+        """
+        import math
+
+        from openai4s.kernel.background import (
+            DEFAULT_WAIT_S,
+            MAX_WAIT_S,
+            wait_report,
+        )
+
+        if timeout is None:
+            timeout = DEFAULT_WAIT_S
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or not 0 <= timeout <= MAX_WAIT_S
+        ):
+            return {
+                "error": (
+                    "exec_wait timeout must be a number of seconds between 0 "
+                    f"and {int(MAX_WAIT_S)}"
+                )
+            }
+        executor = self._bg()
+        try:
+            return executor.wait(
+                exec_id, float(timeout), should_end=self.background_wait_interrupt
+            )
+        except KeyError:
+            receipts = getattr(executor, "receipts", None)
+            row = receipts.get(str(exec_id)) if receipts is not None else None
+            if row is None:
+                raise
+            from openai4s.storage.background_execs import project_receipt
+
+            return wait_report(project_receipt(row), "not_live", 0.0)
+
     def _m_exec_interrupt(self, exec_id: str) -> dict:
         executor = self._bg()
         try:
@@ -4799,14 +5090,22 @@ class HostDispatcher:
         left the freeze one synonym wide: an already-admitted Cell that reads
         instead of loads got the recipe with no bind and no refusal. The bind
         is the same one, so the requirement is recorded either way.
+
+        R6-LEAD-3: the file is read first, as `load_skill` reads the document
+        first. Bound first, a read the allowlist then answered "no such
+        skill", or one whose path left the Skill's directory, kept the
+        Skill's requirement on the frame for a Skill nobody had been given;
+        and a Skill this version blocks answered with that refusal, which
+        told a caller scoped away from it that it exists.
         """
 
+        text = self._skill_service.read(spec)
         name = str(spec.get("name") or "")
         if name:
             refusal = self._bind_loaded_skill({"name": name}, source="skills_read")
             if refusal is not None:
                 return {"error": refusal}
-        return self._skill_service.read(spec)
+        return text
 
     def _m_skills_edit(self, spec: dict) -> dict:
         return self._skill_service.edit(spec)

@@ -105,6 +105,19 @@ describe("SCI-17 / SYNC-28: a session row says how its last turn ended", () => {
     expect(texts(blocked)).toContain(dashCopy("dash.status.blocked_by_guardian"));
   });
 
+  it("says a turn the app's restart ended was interrupted, not that it failed (R2-21)", () => {
+    const cut = sessionRow({ id: "f-7", name: "Fit", status: "failed", status_reason: "daemon_restart" }) as unknown as FakeNode;
+    expect(badge(cut)?.className).toBe("s-badge outcome interrupted");
+    expect(texts(cut)).toContain(dashCopy("dash.status.interrupted"));
+    expect(texts(cut)).not.toContain(dashCopy("dash.status.failed"));
+    expect((badge(cut) as unknown as { title: string }).title).toBe(dashCopy("dash.status.interrupted.tip"));
+    // The reason belongs to a failed turn only, and only this one is worded.
+    const other = sessionRow({ id: "f-8", name: "Fit", status: "failed", status_reason: "something_else" }) as unknown as FakeNode;
+    expect(badge(other)?.className).toBe("s-badge outcome failed");
+    const stopped = sessionRow({ id: "f-9", name: "Fit", status: "cancelled", status_reason: "daemon_restart" }) as unknown as FakeNode;
+    expect(badge(stopped)?.className).toBe("s-badge outcome cancelled");
+  });
+
   it("says nothing extra for a finished, running or new session", () => {
     for (const row of [
       { id: "f-4", name: "Fit", status: "done" },

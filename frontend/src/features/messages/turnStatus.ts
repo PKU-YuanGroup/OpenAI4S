@@ -30,7 +30,7 @@ import { S } from "../timeline/s";
 import { currentId } from "../../stores/session";
 import { running, stepEls, stream as liveStream } from "../../stores/stream";
 import { onSessionEvent } from "../ws/connect";
-import { approvalPendingFor } from "./approval";
+import { approvalPendingFor, pendingApprovalCard, pendingQuestionCard, questionPendingFor } from "./approval";
 import { el, messagesHost } from "./dom";
 import { isProgressLine } from "./progress";
 import { down } from "./scroll";
@@ -39,7 +39,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
   en: {
     thinking: "Waiting for the model",
     reasoning: "The model is thinking",
-    generating: "The model is writing",
+    generating: "Writing the answer",
     retrying: "Retrying (attempt {0})",
     retryingOf: "Retrying (attempt {0} of {1})",
     reviewing: "Reviewing the answer",
@@ -53,6 +53,9 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     running: "Running the cell",
     tool: "Waiting for the tool",
     approval: "Waiting for your approval",
+    question: "Waiting for your answer",
+    reasonShow: "Show reasoning",
+    reasonHide: "Hide reasoning",
     line: "{0} line so far",
     lines: "{0} lines so far",
     seconds: "{0} s",
@@ -61,7 +64,7 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
   zh: {
     thinking: "等待模型响应",
     reasoning: "模型正在思考",
-    generating: "正在生成",
+    generating: "正在写回答",
     retrying: "正在重试（第 {0} 次）",
     retryingOf: "正在重试（第 {0} 次，共 {1} 次）",
     reviewing: "正在审阅回答",
@@ -75,6 +78,9 @@ const COPY: Record<"en" | "zh", Record<string, string>> = {
     running: "正在运行单元",
     tool: "等待工具返回",
     approval: "等待你的审批",
+    question: "等待你的回答",
+    reasonShow: "查看思考过程",
+    reasonHide: "收起思考过程",
     line: "已 {0} 行",
     lines: "已 {0} 行",
     seconds: "已 {0} 秒",
@@ -90,7 +96,7 @@ function copy(key: string, ...args: Array<string | number>): string {
   return text;
 }
 
-export type TurnPhase = "thinking" | "writing" | "running" | "tool" | "reviewing" | "approval";
+export type TurnPhase = "thinking" | "writing" | "running" | "tool" | "reviewing" | "approval" | "question";
 
 type LiveCell = { draft?: unknown; status?: unknown; source?: unknown; origin?: unknown };
 type StepHandle = { card?: Node; step?: { status?: unknown; kind?: unknown } };
@@ -101,13 +107,59 @@ type StepHandle = { card?: Node; step?: { status?: unknown; kind?: unknown } };
  * rather than waiting on a tool (G-59), else "tool"; null when none runs.
  */
 function stepRunning(): "tool" | "reviewing" | null {
-  const wrap = (liveStream.value as { wrap?: HTMLElement } | null)?.wrap;
-  if (!wrap) return null;
-  const busy = Object.values((stepEls.value || {}) as Record<string, StepHandle | undefined>).filter(
-    (handle) => !!handle && !!handle.card && handle.step?.status === "running" && wrap.contains(handle.card),
-  );
+  const busy = runningSteps();
   if (!busy.length) return null;
   return busy.some((handle) => handle?.step?.kind === "review") ? "reviewing" : "tool";
+}
+
+function liveWrap(): HTMLElement | null {
+  return (liveStream.value as { wrap?: HTMLElement } | null)?.wrap || null;
+}
+
+/** The steps running inside the live turn. */
+function runningSteps(): StepHandle[] {
+  const wrap = liveWrap();
+  if (!wrap) return [];
+  return Object.values((stepEls.value || {}) as Record<string, StepHandle | undefined>).filter(
+    (handle): handle is StepHandle =>
+      !!handle && !!handle.card && handle.step?.status === "running" && wrap.contains(handle.card),
+  );
+}
+
+/** A positive time (ms) stamped on a card, else 0. */
+function stamped(node: Node | null | undefined, key: "ts" | "startedAt"): number {
+  const value = Number((node as HTMLElement | null | undefined)?.dataset?.[key]);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * R1-UIA-8: when the wait on screen began, by its own record, or 0: the open
+ * question's time (its event's `created_at`), the open approval's (a reopen
+ * draws it from the stored request), the running cell's start, the running
+ * step's (a reopen draws it from the stored step). A reload draws these
+ * again, so the row counts on instead of starting at "1 s".
+ */
+function recordedPhaseStart(phase: TurnPhase): number {
+  if (phase === "approval") return stamped(pendingApprovalCard(), "ts");
+  if (phase === "question") return stamped(pendingQuestionCard(), "ts");
+  let times: number[] = [];
+  if (phase === "tool" || phase === "reviewing") times = runningSteps().map((handle) => stamped(handle.card, "ts"));
+  else if (phase === "running") {
+    const wrap = liveWrap();
+    const cards = wrap && typeof wrap.querySelectorAll === "function" ? Array.from(wrap.querySelectorAll(".activity")) : [];
+    times = (cards as HTMLElement[])
+      .filter((card) => card.dataset && card.dataset.state === "running")
+      .map((card) => stamped(card, "startedAt"));
+  }
+  times = times.filter(Boolean);
+  // The steps: the first still running; the cells: the latest one started.
+  return !times.length ? 0 : phase === "running" ? Math.max(...times) : Math.min(...times);
+}
+
+/** When the phase began: its recorded start, when earlier than when this page first saw it. */
+function phaseSince(phase: TurnPhase, now: number): number {
+  const recorded = recordedPhaseStart(phase);
+  return recorded > 0 && recorded <= now ? Math.min(since, recorded) : since;
 }
 
 /** The phase the screen's own state implies, and the cell lines drafted so far. */
@@ -116,6 +168,8 @@ export function turnPhase(): { phase: TurnPhase; lines: number } | null {
   const cell = (_liveCell.value as LiveCell | null) || null;
   const lines = cell && cell.draft && typeof cell.source === "string" && cell.source ? cell.source.split("\n").length : 0;
   if (approvalPendingFor.value && approvalPendingFor.value === currentId.value) return { phase: "approval", lines: 0 };
+  // H-80: `ask_user` blocks on the person, not on a tool.
+  if (questionPendingFor.value && questionPendingFor.value === currentId.value) return { phase: "question", lines: 0 };
   const step = stepRunning();
   if (step) return { phase: step, lines: 0 };
   if (cell && !cell.draft && cell.status === "running" && cell.origin !== "notebook") return { phase: "running", lines: 0 };
@@ -136,6 +190,10 @@ let note: HTMLElement | null = null;
 let shownNote = "";
 let summary: HTMLElement | null = null;
 let shownSummary = "";
+/** H-32: the button that shows the reasoning line, and whether the reader opened it. */
+let reasonToggle: HTMLElement | null = null;
+let shownToggle = "";
+let reasonOpen = false;
 let shown: TurnPhase | null = null;
 let shownWords = "";
 let since = 0;
@@ -350,13 +408,27 @@ function build(): void {
   // polite region reads it once.
   note = el("span", "ts-note");
   // G-59: the model's latest reasoning line. It changes every second or so,
-  // so it is kept out of the polite region's announcements.
+  // so it is kept out of the polite region's announcements. H-32: it is
+  // behind a button, closed by default: streamed into the row it read as
+  // fragments of the model's English reasoning in a Chinese session.
   summary = el("span", "ts-summary");
+  summary.id = "turn-status-reasoning";
   summary.setAttribute("aria-live", "off");
+  summary.hidden = true;
+  reasonToggle = el("button", "ts-reason");
+  reasonToggle.setAttribute("type", "button");
+  reasonToggle.setAttribute("aria-controls", summary.id);
+  reasonToggle.setAttribute("aria-expanded", "false");
+  reasonToggle.hidden = true;
+  reasonToggle.onclick = () => {
+    reasonOpen = !reasonOpen;
+    syncTurnStatus();
+  };
   row.appendChild(dot);
   row.appendChild(label);
   row.appendChild(detail);
   row.appendChild(note);
+  row.appendChild(reasonToggle);
   row.appendChild(summary);
 }
 
@@ -375,6 +447,23 @@ function stop(): void {
   if (timer) clearInterval(timer);
   timer = null;
   row?.remove();
+  // H-33: the row is reused by the next turn, and its parts are written only
+  // when their text changes. Forgetting what was written without clearing it
+  // left "request sent, no reply yet" beside the next turn's streaming answer.
+  for (const part of [label, detail, note, summary]) {
+    if (part) part.textContent = "";
+  }
+  if (summary) {
+    summary.title = "";
+    summary.hidden = true;
+  }
+  if (reasonToggle) {
+    reasonToggle.textContent = "";
+    reasonToggle.hidden = true;
+    reasonToggle.setAttribute("aria-expanded", "false");
+  }
+  shownToggle = "";
+  reasonOpen = false;
   shown = null;
   shownWords = "";
   shownNote = "";
@@ -422,7 +511,7 @@ export function syncTurnStatus(now: number = Date.now()): void {
   }
   if (detail) {
     const lines = state.lines === 1 ? "line" : "lines";
-    const from = model ? modelPhaseSince(now) : since;
+    const from = model ? modelPhaseSince(now) : phaseSince(state.phase, now);
     const parts = [state.lines ? copy(lines, state.lines) : "", elapsedText(now - from)];
     detail.textContent = parts.filter(Boolean).join(" · ");
   }
@@ -439,6 +528,18 @@ export function syncTurnStatus(now: number = Date.now()): void {
       summary.textContent = line;
       summary.title = line;
       shownSummary = line;
+    }
+    // H-32: the status word and the time are the row; the reasoning line is
+    // there only for a reader who asks for it.
+    summary.hidden = !(line && reasonOpen);
+    if (reasonToggle) {
+      reasonToggle.hidden = !line;
+      const words = line ? copy(reasonOpen ? "reasonHide" : "reasonShow") : "";
+      if (words !== shownToggle) {
+        reasonToggle.textContent = words;
+        shownToggle = words;
+      }
+      reasonToggle.setAttribute("aria-expanded", reasonOpen && line ? "true" : "false");
     }
   }
   place();
@@ -470,6 +571,7 @@ export function bindTurnStatus(): void {
       void running.value;
       void _liveCell.value;
       void approvalPendingFor.value;
+      void questionPendingFor.value;
       void currentId.value;
       void liveStream.value;
       untracked(() => syncTurnStatus());
@@ -493,4 +595,7 @@ export function resetTurnStatus(): void {
   detail = null;
   note = null;
   summary = null;
+  reasonToggle = null;
+  shownToggle = "";
+  reasonOpen = false;
 }

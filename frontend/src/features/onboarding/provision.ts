@@ -39,7 +39,9 @@ export type ProvisionStatus = {
 };
 
 const STATES = new Set(["idle", "running", "succeeded", "failed", "interrupted"]);
-const ENVIRONMENTS = new Set(["python", "r"]);
+/** H-53: built only when asked; never where new sessions run by default. */
+export const OPTIONAL_ENVIRONMENTS: readonly string[] = ["deep-learning"];
+const ENVIRONMENTS = new Set(["python", "r", ...OPTIONAL_ENVIRONMENTS]);
 
 function lines(value: unknown, limit: number): string[] {
   return (Array.isArray(value) ? value : [])
@@ -202,7 +204,13 @@ export function provisionHeadline(status: ProvisionStatus | null): string {
       : ot("onboarding.env.buildStarting");
   }
   if (status.state === "succeeded") {
-    return ot("onboarding.env.buildDone", envList(status.environments));
+    const optional =
+      status.environments.length > 0 &&
+      status.environments.every((name) => OPTIONAL_ENVIRONMENTS.includes(name));
+    return ot(
+      optional ? "onboarding.env.buildDoneOptional" : "onboarding.env.buildDone",
+      envList(status.environments),
+    );
   }
   if (status.state === "interrupted") return ot("onboarding.env.buildInterrupted");
   const code = status.error_code;

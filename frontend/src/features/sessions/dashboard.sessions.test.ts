@@ -100,6 +100,7 @@ import { approvalCopy } from "../messages/approval";
 import { beginNavigation } from "./navigation";
 import { dashCopy, displayProjectName } from "./copy";
 import { LANG, setLang } from "../../i18n/runtime";
+import { runCardActivity } from "./run-activity";
 
 /** Every text painted under `node`. */
 function texts(node: FakeEl | null | undefined): string[] {
@@ -310,6 +311,25 @@ describe("one place per session on the home page", () => {
     expect(labels(2)).not.toContain(dashCopy("dash.status.cancelled"));
   });
 
+  it("says a turn the app's restart ended was interrupted, not that it failed (R2-21)", () => {
+    attentionCards.value = [];
+    renderDashRecent([
+      { id: "f-cut", name: "Cut fit", status: "failed", status_reason: "daemon_restart", message_count: 2, updated_at: "2026-11-18T07:00:00Z" },
+      { id: "f-bad", name: "Broken fit", status: "failed", message_count: 2, updated_at: "2026-11-18T06:00:00Z" },
+    ]);
+    type Node = { cls: string; title?: string; textContent: string; children?: Node[] };
+    const rows = dom["#dash-sessions"]!.children as unknown as Array<{ children: Node[] }>;
+    const text = (node: Node): string => node.textContent + (node.children || []).map(text).join("");
+    const tag = (index: number) => rows[index]!.children.find((node) => node.cls.startsWith("d-status"))!;
+    expect(tag(0).cls).toBe("d-status interrupted");
+    expect(text(tag(0))).toBe(dashCopy("dash.status.interrupted"));
+    expect(tag(0).title).toBe(dashCopy("dash.status.interrupted.tip"));
+    expect(rows[0]!.children[0]!.cls).toBe("d-dot");
+    // A turn that really failed is as it was.
+    expect(tag(1).cls).toBe("d-status failed");
+    expect(rows[1]!.children[0]!.cls).toBe("d-dot failed");
+  });
+
   it("does not repeat the session's name under a Running card's title", () => {
     const project = { project_id: "p1", name: "qPCR project" };
     expect(runCardSubtitle({ name: "ΔΔCt analysis", task_summary: "ΔΔCt analysis of the plate" }, project)).toBe(
@@ -495,6 +515,17 @@ describe("the Running list is its own read", () => {
     expect(runningTitles()).toEqual(["Old long fit"]);
     expect(recentNames()).not.toContain("Waiting fit");
     expect(dom["#dash-running-count"]!.textContent).toBe(t("dash.running.count", 1));
+  });
+
+  it("says under a Running card's title what the session is doing now (H-87)", async () => {
+    running = () =>
+      PAGE([{ ...OLD, current_step: { kind: "step", title: "Searching the web" } }, { ...OLD, id: "f-idle", name: "Idle" }]);
+    await loadDashboard();
+    const lines = byClass(dom["#dash-running"], "run-step").map((n) => n.text);
+    expect([...lines].sort()).toEqual(["Searching the web", runCardActivity({ running: true })].sort());
+    // The fixed "active now" is gone from every card.
+    expect(byClass(dom["#dash-running"], "run-when")).toEqual([]);
+    expect(texts(dom["#dash-running"])).not.toContain(t("dash.running.activeNow"));
   });
 
   it("says a running session waits for approval when no attention card covers it", async () => {
@@ -732,6 +763,21 @@ describe("the header's waiting count", () => {
     const node = dom["#dash-waiting-count"]!;
     expect(node.textContent).toBe(dashCopy("dash.count.waiting", 2));
     expect(node.classList.contains("hidden")).toBe(false);
+  });
+
+  it("does not count a session whose card only says how its turn ended (H-88)", () => {
+    attentionCards.value = [
+      { frameId: "f-wait", sourceKind: "approval" } as AttentionCardModel,
+      { frameId: "f-failed", sourceKind: "failed" } as AttentionCardModel,
+    ];
+    renderDashRunning([{ id: "f-run", name: "Running fit", running: true }]);
+    expect(dom["#dash-waiting-count"]!.textContent).toBe(dashCopy("dash.count.waiting", 1));
+  });
+
+  it("does not count a finished session not opened yet (H-89)", () => {
+    attentionCards.value = [{ frameId: "f-done", sourceKind: "finished" } as AttentionCardModel];
+    renderDashRunning([{ id: "f-run", name: "Running fit", running: true }]);
+    expect(dom["#dash-waiting-count"]!.classList.contains("hidden")).toBe(true);
   });
 
   it("is hidden when nothing waits", () => {

@@ -219,7 +219,13 @@ def _owner(group: Mapping[str, Any]) -> str:
     kind = str(group.get("kind") or "")
     if kind == "user":
         return "user"
-    if kind in {"terminal", "permission_resolution", "checkpoint", "recovery"}:
+    if kind in {
+        "terminal",
+        "permission_resolution",
+        "checkpoint",
+        "recovery",
+        "system",
+    }:
         return "system"
     return "agent"
 

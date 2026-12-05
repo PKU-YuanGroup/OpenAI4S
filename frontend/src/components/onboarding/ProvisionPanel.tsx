@@ -40,12 +40,18 @@ export function ProvisionPanel({
 }) {
   const [starting, setStarting] = useState(false);
   useEffect(() => watchProvision(onFinished), []);
-  const status = provisionStatus.value;
+  const job = provisionStatus.value;
   const error = provisionError.value;
-  const running = !!(status && status.running);
-  const headline = provisionHeadline(status);
+  const running = !!(job && job.running);
+  // H-53: a failed job retries from a panel that builds what it built, so
+  // a failed deep-learning add-on never offers to rebuild Python and R.
+  const mine = !!job && job.environments.some((name) => environments.includes(name));
+  // R1-UIC-2: and only that panel reports how it ended. A running job still
+  // names itself in the other one, which says why it offers no button.
+  const status = mine ? job : null;
+  const headline = provisionHeadline(mine || running ? job : null);
   const results = compact ? [] : provisionResultLines(status);
-  const failed = !!status && (status.state === "failed" || status.state === "interrupted");
+  const failed = mine && !!status && (status.state === "failed" || status.state === "interrupted");
   const showStart = canBuild && !running && (offerStart || failed);
   const buttonLabel =
     failed && !compact

@@ -15,6 +15,7 @@
       hidden: "hidden non-scientific cell(s)", download: "Download",
       footer: "A read-only snapshot shared via OpenAI4S. The link is a credential — anyone with it can view this content.",
       langToggle: "中文",
+      review: "Automatic review", followupLabel: "Review findings · {0} to check", followupBare: "Review findings",
     },
     zh: {
       runLocally: "在本地运行", runTitle: "在本地查看或继续该会话",
@@ -25,6 +26,7 @@
       hidden: "个非科学单元已隐藏", download: "下载",
       footer: "经 OpenAI4S 分享的只读快照。链接即凭据——任何持有链接的人都能查看本内容。",
       langToggle: "EN",
+      review: "自动审核", followupLabel: "审核发现 · 待核实 {0} 条", followupBare: "审核发现",
     },
   };
   var lang = (navigator.language || "en").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
@@ -90,9 +92,37 @@
     return p;
   }
 
+  /* H-10: the automatic review handing findings back to the agent. Its label
+   * and findings, never the follow-up prompt (which the view no longer
+   * carries); the speaker is the review, not the person. */
+  function followupBox(label) {
+    var items = Array.isArray(label.items) ? label.items : [];
+    var count = typeof label.findings === "number" && label.findings > 0 ? label.findings : items.length;
+    var box = el("div", "msg review-followup");
+    box.appendChild(el("div", "role", t("review")));
+    var body = el("div", "msg-body");
+    body.appendChild(el("p", "muted", count ? t("followupLabel").split("{0}").join(String(count)) : t("followupBare")));
+    var list = el("ul");
+    items.forEach(function (item) {
+      if (!item || typeof item.id !== "number") return;
+      var li = el("li");
+      li.appendChild(el("strong", null, String(item.severity || "medium")));
+      li.appendChild(document.createTextNode(" " + String(item.title || "")));
+      if (item.detail) li.appendChild(el("div", "muted", String(item.detail)));
+      list.appendChild(li);
+    });
+    if (list.childNodes.length) body.appendChild(list);
+    box.appendChild(body);
+    return box;
+  }
+
   function renderMessages(view) {
     var host = document.getElementById("messages");
     (view.messages || []).forEach(function (m) {
+      if (m.role === "user" && m.review_followup && typeof m.review_followup === "object") {
+        host.appendChild(followupBox(m.review_followup));
+        return;
+      }
       var box = el("div", "msg " + (m.role === "user" ? "user" : "assistant"));
       box.appendChild(el("div", "role", m.role));
       var body = el("div", "msg-body");

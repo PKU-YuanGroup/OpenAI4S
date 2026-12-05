@@ -54,6 +54,10 @@ from urllib.parse import urlparse
 #: CLI-only: they are large, domain-specific and not what "ready" means.
 STANDARD_ENVIRONMENTS: tuple[str, ...] = ("python", "r")
 
+#: H-53: built here only when a request names it ("Add deep learning"); a
+#: request that names nothing still builds the standard pair alone.
+OPTIONAL_ENVIRONMENTS: tuple[str, ...] = ("deep-learning",)
+
 #: Opt-in: start the build at the serving daemon's first start.
 AUTO_PROVISION_ENV = "OPENAI4S_AUTO_PROVISION_ENVS"
 
@@ -427,6 +431,14 @@ class Provisioner:
             return record
         if self._running_here() or _lock_held(self.lock_path):
             return record
+        # R6-LEAD-4: the job writes its last state and only then lets go of
+        # the lock, so the record read above can be older than the file.
+        # Judged from that first read, a build that ended between the read
+        # and the check had "interrupted" written over the result it had
+        # just recorded, for good. Nobody holds the lock now: read again.
+        record = self._read_state()
+        if record is None or record.get("state") != RUNNING:
+            return record
         record = dict(record)
         record.update(
             {
@@ -561,11 +573,11 @@ class Provisioner:
     ) -> dict[str, Any]:
         """Start building ``environments`` in the background; return status."""
         names = list(dict.fromkeys(environments or STANDARD_ENVIRONMENTS))
-        unknown = [name for name in names if name not in STANDARD_ENVIRONMENTS]
+        buildable = STANDARD_ENVIRONMENTS + OPTIONAL_ENVIRONMENTS
+        unknown = [name for name in names if name not in buildable]
         if not names or unknown:
             raise ProvisionRefused(
-                "only these environments can be built here: "
-                + ", ".join(STANDARD_ENVIRONMENTS)
+                "only these environments can be built here: " + ", ".join(buildable)
             )
         with self._lock:
             if self._running_here():
@@ -923,6 +935,7 @@ __all__ = [
     "INTERRUPTED",
     "Provisioner",
     "ProvisionBusy",
+    "OPTIONAL_ENVIRONMENTS",
     "ProvisionRefused",
     "RUNNING",
     "SETTING_CHANNEL_ALIAS",

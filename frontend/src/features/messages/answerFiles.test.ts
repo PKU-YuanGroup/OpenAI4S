@@ -8,6 +8,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "../../i18n/runtime";
+import { artifacts } from "../../stores/artifacts";
 import {
   cardAnswerFiles,
   codeLanguage,
@@ -488,5 +489,116 @@ describe("a finished answer's files (G-114)", () => {
     expect(cardAnswerFiles(live as unknown as ParentNode)).toBe(0);
     embedArtifactFigures(live);
     expect(cards(live)).toHaveLength(4);
+  });
+});
+
+describe("a delivered Word file's card (H-104)", () => {
+  const SUMMARY_URL = "/api/v1/artifacts/a-doc/word-preview?version_id=v-doc";
+
+  afterEach(() => {
+    artifacts.value = [];
+    delete BYTES[SUMMARY_URL];
+  });
+
+  it("shows the text the server read from the document, set as text", async () => {
+    expect(fileKind("brief.docx")).toBe("word");
+    artifacts.value = [{ id: "a-doc", filename: "brief.docx", version_id: "v-doc" }];
+    BYTES[SUMMARY_URL] = JSON.stringify({
+      word_count: 6,
+      excerpt: "Quarterly brief\n<b>Results</b> improved.",
+      truncated: false,
+    });
+    const md = renderAnswer(["Artifacts:", `- [brief.docx](${V("v-doc")}) — The brief`].join("\n"));
+    const card = cards(md)[0] as FakeEl;
+    expect(card.className).toBe("af-card af-word");
+    await settle();
+    const box = card.querySelector(".af-word") as FakeEl;
+    expect(box.querySelectorAll("p").map((p) => p.textContent)).toEqual(["Quarterly brief", "<b>Results</b> improved."]);
+    expect(box.querySelectorAll("b")).toHaveLength(0);
+    // The zip's own bytes are never read for a picture.
+    expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0])).toEqual([SUMMARY_URL]);
+  });
+
+  it("falls back to the file's kind and extension when there is no excerpt", async () => {
+    const md = renderAnswer(["Artifacts:", `- [brief.docx](${V("v-doc")})`].join("\n"));
+    await settle();
+    const card = cards(md)[0] as FakeEl;
+    expect(card.querySelector(".af-thumb")?.classList.contains("af-plain")).toBe(true);
+    expect(card.querySelector(".af-ext")?.textContent).toBe("DOCX");
+    // The session knows no such file: nothing is asked for.
+    expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
+  });
+});
+
+describe("an answer that delivered hundreds of files (R1-UIA-20)", () => {
+  /** What `server/completions.py` writes for a Cell that wrote `n` tables. */
+  const MANY = (n: number): string =>
+    ["Wrote the tables.", "", "Artifacts:", ...Array.from({ length: n }, (_, i) => `- [table_${i}.csv](${V(`v-${i}`)})`)].join("\n");
+  const names = (md: FakeEl): string[] => cards(md).map((card) => card.querySelector("a.af-name")?.textContent || "");
+  const moreButton = (md: FakeEl): FakeEl | null => md.querySelector("button.af-more-files");
+  const press = (button: FakeEl | null): void => (button?.onclick as () => void)();
+  const reads = (): number => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length;
+
+  afterEach(() => {
+    artifacts.value = [];
+  });
+
+  it("shows the first 12 cards and one '+N more' that adds 48 in place, reading only what it shows", async () => {
+    const md = renderAnswer(MANY(300));
+    expect(names(md)).toEqual(Array.from({ length: 12 }, (_, i) => `table_${i}.csv`));
+    const button = moreButton(md) as FakeEl;
+    expect(button.textContent).toBe("+288 more");
+    // The control is the grid's last item, so the list stays a list.
+    const grid = md.querySelector("ul.answer-files") as FakeEl;
+    expect(grid.children.at(-1)?.className).toBe("af-more-item");
+    await settle();
+    expect(reads()).toBe(12);
+
+    press(button);
+    expect(names(md)).toHaveLength(60);
+    expect(names(md)[59]).toBe("table_59.csv");
+    expect(button.textContent).toBe("+240 more");
+    expect(grid.children.at(-1)?.className).toBe("af-more-item");
+    await settle();
+    expect(reads()).toBe(60);
+
+    for (let i = 0; i < 5; i += 1) press(button);
+    expect(names(md)).toEqual(Array.from({ length: 300 }, (_, i) => `table_${i}.csv`));
+    expect(moreButton(md)).toBeNull();
+  });
+
+  it("folds nothing at 13 files, and never leaves one file behind '+1 more'", () => {
+    expect(names(renderAnswer(MANY(13)))).toHaveLength(13);
+    const md = renderAnswer(MANY(61));
+    expect(moreButton(md)?.textContent).toBe("+49 more");
+    press(moreButton(md));
+    expect(names(md)).toHaveLength(61);
+    expect(moreButton(md)).toBeNull();
+  });
+
+  it("keeps a starred or cited file out of the fold, also when the file list arrives after the answer", () => {
+    artifacts.value = [
+      { id: "a-200", filename: "table_200.csv", version_id: "v-200", cited: true },
+      { id: "a-201", filename: "table_201.csv", version_id: "v-201", priority: 1 },
+    ];
+    const live = renderAnswer(MANY(300));
+    expect(names(live).slice(12)).toEqual(["table_200.csv", "table_201.csv"]);
+    expect(moreButton(live)?.textContent).toBe("+286 more");
+
+    // Reopened: the messages are drawn first, the session's files after.
+    artifacts.value = [];
+    const reopened = renderAnswer(MANY(300));
+    expect(names(reopened)).toHaveLength(12);
+    artifacts.value = [
+      { id: "a-200", filename: "table_200.csv", version_id: "v-200", cited: true },
+      { id: "a-201", filename: "table_201.csv", version_id: "v-201", priority: 1 },
+    ];
+    expect(names(reopened)).toEqual(names(live));
+    expect(moreButton(reopened)?.textContent).toBe("+286 more");
+  });
+
+  it("words the control in the page's language", async () => {
+    await setLang("zh");
+    expect(moreButton(renderAnswer(MANY(300)))?.textContent).toBe("+288 更多");
   });
 });

@@ -135,8 +135,9 @@ describe("G-111 project Files grouped by session", () => {
     renderFilesGrid();
     const groups = byClass(list, "files-session");
     expect(groups).toHaveLength(2);
-    // Results only in the count; the process file is folded under its group.
-    expect(count.textContent).toBe("3");
+    // H-27: every listed file in the count (as the session strip and the
+    // answer total do); the process file is still folded under its group.
+    expect(count.textContent).toBe("4");
     // Session scope keeps one grid of cards.
     filesScope.value = "frame";
     renderFilesGrid();

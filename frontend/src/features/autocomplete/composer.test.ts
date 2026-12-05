@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { artifacts } from "../../stores/artifacts";
+import { artifacts, artifactsFrameGeneration, artifactsFrameId } from "../../stores/artifacts";
 import { skillsCatalog } from "../../stores/customize";
-import { currentId, project, sessions } from "../../stores/session";
+import { _openGen, currentId, project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { filesT } from "../artifacts/copy";
 import { bindComposer } from "../send/send";
@@ -21,6 +21,7 @@ import {
   acRender,
   acUpdate,
   bindComposerAutocomplete,
+  _stopFollowingSession,
 } from "./composer";
 import { clearMentions, composerMentions } from "./mentions";
 
@@ -158,6 +159,13 @@ function page(rows: unknown[]): unknown {
   return { artifacts: rows, next_cursor: null, has_more: false };
 }
 
+/** What `loadArtifacts` publishes: the open session's files, marked as that session's in this view. */
+function sessionFiles(rows: unknown[]): void {
+  artifacts.value = rows;
+  artifactsFrameId.value = currentId.value;
+  artifactsFrameGeneration.value = _openGen.value;
+}
+
 function art(partial: {
   id: string;
   filename: string;
@@ -281,6 +289,7 @@ afterEach(() => {
   }
   inflight = [];
   acClose();
+  _stopFollowingSession();
   vi.clearAllTimers();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -349,7 +358,7 @@ describe("composer @ mentions use one artifact-index page", () => {
   it("does not show a page fetched for a project the user has left", async () => {
     project.value = "proj/1";
     currentId.value = "sess";
-    artifacts.value = [art({ id: "local", filename: "ab-local.txt", version_id: "v-local" })];
+    sessionFiles([art({ id: "local", filename: "ab-local.txt", version_id: "v-local" })]);
     const pending = pendingIndex();
     type("@ab");
     const update = acUpdate();
@@ -370,13 +379,13 @@ describe("composer @ mentions use one artifact-index page", () => {
   it("does not show a page fetched for a session the user has left", async () => {
     project.value = "proj";
     currentId.value = "sess-a";
-    artifacts.value = [art({ id: "local", filename: "ab-local.txt", version_id: "v-local" })];
+    sessionFiles([art({ id: "local", filename: "ab-local.txt", version_id: "v-local" })]);
     const pending = pendingIndex();
     type("@ab");
     const update = acUpdate();
     await vi.advanceTimersByTimeAsync(AC_DEBOUNCE_MS);
     currentId.value = "sess-b";
-    artifacts.value = [art({ id: "other", filename: "ab-other.txt", version_id: "v-other" })];
+    sessionFiles([art({ id: "other", filename: "ab-other.txt", version_id: "v-other" })]);
     pending[0]!.resolve(page([art({ id: "old", filename: "ab-server.txt", version_id: "v-server" })]));
     await update;
     expect(labels()).toEqual(["ab-other.txt"]);
@@ -386,7 +395,7 @@ describe("composer @ mentions use one artifact-index page", () => {
   it("keeps this session's files and shows the error when the index request fails", async () => {
     project.value = "proj";
     currentId.value = "sess";
-    artifacts.value = [art({ id: "local", filename: "abc-local.txt", version_id: "v-local" })];
+    sessionFiles([art({ id: "local", filename: "abc-local.txt", version_id: "v-local" })]);
     const urls: string[] = [];
     vi.stubGlobal("fetch", (input: unknown) => {
       urls.push(String(input));
@@ -406,7 +415,8 @@ describe("composer @ mentions use one artifact-index page", () => {
 
   it("lists a shared artifact once, pinning the index page's version", async () => {
     project.value = "proj";
-    artifacts.value = [art({ id: "a1", filename: "plot.png", version_id: "v-session" })];
+    currentId.value = "sess";
+    sessionFiles([art({ id: "a1", filename: "plot.png", version_id: "v-session" })]);
     const pending = pendingIndex();
     type("@plot");
     const update = acUpdate();
@@ -487,10 +497,11 @@ describe("composer @ mentions use one artifact-index page", () => {
 
   it("leaves hidden artifacts out of the popup", async () => {
     project.value = "proj";
-    artifacts.value = [
+    currentId.value = "sess";
+    sessionFiles([
       art({ id: "hidden-session", filename: "abc-hidden.txt", version_id: "v-h", priority: -1 }),
       art({ id: "shown-session", filename: "abc-shown.txt", version_id: "v-s", priority: 1 }),
-    ];
+    ]);
     const pending = pendingIndex();
     type("@abc");
     const update = acUpdate();
@@ -508,7 +519,8 @@ describe("composer @ mentions use one artifact-index page", () => {
 
   it("shows the searching line with this session's files while the page is in flight", async () => {
     project.value = "proj";
-    artifacts.value = [art({ id: "local", filename: "abc-local.txt", version_id: "v-local" })];
+    currentId.value = "sess";
+    sessionFiles([art({ id: "local", filename: "abc-local.txt", version_id: "v-local" })]);
     const pending = pendingIndex();
     type("@abc");
     const update = acUpdate();
@@ -519,6 +531,82 @@ describe("composer @ mentions use one artifact-index page", () => {
     await update;
     // G-49: this conversation's own file first, then the project's.
     expect(labels()).toEqual(["abc-local.txt", "abc-remote.txt"]);
+    expect(hintText()).toBe("");
+  });
+});
+
+describe("after a session switch", () => {
+  it("offers none of the previous session's files while the new one's list and page are in flight", async () => {
+    project.value = "proj";
+    currentId.value = "sess-a";
+    sessionFiles(
+      Array.from({ length: 25 }, (_, i) =>
+        art({
+          id: `a-${i}`,
+          filename: `nvw-${String(i).padStart(2, "0")}.txt`,
+          version_id: `v-a-${i}`,
+          root_frame_id: "sess-a",
+        }),
+      ),
+    );
+    // B opens. Its own list has not landed yet, so the store still holds A's
+    // 25 rows. CI's browser_p1_controls saw eight of them in B's popup.
+    currentId.value = "sess-b";
+    _openGen.value += 1;
+    const pending = pendingIndex(true);
+    const updates: Promise<void>[] = [];
+    for (const value of ["@", "@n", "@nv", "@nvw"]) {
+      type(value);
+      updates.push(acUpdate());
+      expect(labels()).toEqual([]);
+    }
+    await vi.advanceTimersByTimeAsync(AC_DEBOUNCE_MS);
+    expect(pending).toHaveLength(1);
+    expectHint("searching");
+    expect(labels()).toEqual([]);
+    // B's own list lands, empty, while the page is still in flight.
+    sessionFiles([]);
+    type("@nvw-");
+    updates.push(acUpdate());
+    expect(labels()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(AC_DEBOUNCE_MS);
+    expect(pending).toHaveLength(2);
+    expectHint("searching");
+    expect(labels()).toEqual([]);
+    // The project page may list A's file, as a project file, not as B's own.
+    pending[1]!.resolve(
+      page([art({ id: "a-3", filename: "nvw-03.txt", version_id: "v-a-3", root_frame_id: "sess-a" })]),
+    );
+    await Promise.all(updates);
+    expect(labels()).toEqual(["nvw-03.txt"]);
+    expect(ac.items.map((item) => item.section)).toEqual(["project"]);
+  });
+
+  it("closes the popup the previous session opened, and its late page does not reopen it", async () => {
+    project.value = "proj";
+    currentId.value = "sess-a";
+    sessionFiles([art({ id: "a1", filename: "ab-a.txt", version_id: "v-a1", root_frame_id: "sess-a" })]);
+    bindComposerAutocomplete();
+    const pending = pendingIndex();
+    type("@ab");
+    const update = acUpdate();
+    await vi.advanceTimersByTimeAsync(AC_DEBOUNCE_MS);
+    expect(labels()).toEqual(["ab-a.txt"]);
+    expect(acPending()).toBe(true);
+    // Browser Back to another session: no blur and no input event reach the
+    // composer, and the store still holds A's list.
+    currentId.value = "sess-b";
+    _openGen.value += 1;
+    expect(ac.open).toBe(false);
+    expect(labels()).toEqual([]);
+    expect(acPending()).toBe(false);
+    expect(hintText()).toBe("");
+    pending[0]!.resolve(
+      page([art({ id: "a2", filename: "ab-server.txt", version_id: "v-a2", root_frame_id: "sess-a" })]),
+    );
+    await update;
+    expect(ac.open).toBe(false);
+    expect(labels()).toEqual([]);
     expect(hintText()).toBe("");
   });
 });
@@ -701,10 +789,10 @@ describe("applied rows stay up while the next @ search is in flight", () => {
   it("keeps the highlighted insert across a notice redraw and a reorder", async () => {
     project.value = "proj";
     currentId.value = "sess";
-    artifacts.value = [
+    sessionFiles([
       art({ id: "plot", filename: "plot.png", version_id: "v-plot" }),
       art({ id: "plan", filename: "plan.md", version_id: "v-plan" }),
-    ];
+    ]);
     const pending = pendingIndex();
     type("@p");
     const update = acUpdate();
@@ -753,7 +841,7 @@ describe("a dismiss invalidates a late page", () => {
   async function startSearch(respectAbort: boolean): Promise<{ pending: Pending[]; update: Promise<void> }> {
     project.value = "proj-dismiss";
     currentId.value = "sess";
-    artifacts.value = [art({ id: "local", filename: "abc-local.txt", version_id: "v-local" })];
+    sessionFiles([art({ id: "local", filename: "abc-local.txt", version_id: "v-local" })]);
     const pending = pendingIndex(respectAbort);
     type("@abc");
     const update = acUpdate();
@@ -830,7 +918,7 @@ describe("Enter waits for the in-flight page", () => {
   it("does not send, then completes from the highlighted row once the page lands", async () => {
     project.value = "proj";
     currentId.value = "sess";
-    artifacts.value = [art({ id: "plot", filename: "plot.png", version_id: "v-session" })];
+    sessionFiles([art({ id: "plot", filename: "plot.png", version_id: "v-session" })]);
     const pending = pendingIndex();
     const keys = bindKeys();
     type("@plot");
@@ -896,7 +984,7 @@ describe("an index request that times out", () => {
   it("shows the failure hint and does not treat a user abort as that failure", async () => {
     project.value = "proj";
     currentId.value = "sess";
-    artifacts.value = [art({ id: "local", filename: "abc-local.txt", version_id: "v-local" })];
+    sessionFiles([art({ id: "local", filename: "abc-local.txt", version_id: "v-local" })]);
     vi.stubGlobal("fetch", (_input: unknown, init?: { signal?: AbortSignal }) => {
       return new Promise((_resolve, reject) => {
         const signal = init?.signal;
@@ -981,7 +1069,7 @@ describe("a pending @ search across entry points and engines", () => {
     withoutAbortSignalAny(async () => {
       project.value = "proj";
       currentId.value = "sess";
-      artifacts.value = [art({ id: "local", filename: "plot-local.txt", version_id: "v-local" })];
+      sessionFiles([art({ id: "local", filename: "plot-local.txt", version_id: "v-local" })]);
       pendingIndex(true);
       type("@plot");
       const update = acUpdate();
@@ -1077,10 +1165,10 @@ describe("a pending @ search across entry points and engines", () => {
   it("the highlighted file stays highlighted when the index returns a newer version", async () => {
     project.value = "proj";
     currentId.value = "sess";
-    artifacts.value = [
+    sessionFiles([
       art({ id: "plot", filename: "plot.png", version_id: "v-plot" }),
       art({ id: "plan", filename: "plan.md", version_id: "v-plan-old" }),
-    ];
+    ]);
     const pending = pendingIndex();
     const { fire } = bindKeys();
     type("@p");

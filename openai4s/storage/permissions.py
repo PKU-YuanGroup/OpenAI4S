@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import ipaddress
 import json
 import re
 import sqlite3
@@ -158,6 +159,184 @@ def _matches_prefix_rule_stem(text: str, pattern: str) -> bool:
         return False
 
 
+#: The tools whose target is the host of the URL they request
+#: (``webtools.rule_target``); ``egress.ASK_TOOLS`` names the same two.
+_FETCHES = frozenset({"web_fetch", "web_download"})
+
+
+def _before_a_port(text: str) -> tuple[str, int | None]:
+    """``text`` cut at a port written after it: what stands before, and the port.
+
+    A port is digits after the last colon, where that colon follows a name
+    or a bracket. An address written bare has other colons before it, and
+    its last group is no port.
+    """
+
+    head, colon, digits = text.rpartition(":")
+    if not (colon and head and digits.isascii() and digits.isdigit()):
+        return text, None
+    if ":" in head and not head.endswith("]"):
+        return text, None
+    try:
+        return head, int(digits)
+    except ValueError:  # more digits than ``int`` reads
+        return text, None
+
+
+def _address_in_brackets_as_text(pattern: str) -> str:
+    """``pattern`` with an address in brackets at its head read as that text.
+
+    R9-RULE-4: the target of a fetch holds an IPv6 address in brackets where
+    the URL names a port (``[2001:db8::1]:8443``). The approval card offers
+    that text to remember, and brackets in a pattern hold a set of
+    characters. Here the opening bracket matches itself, where what the
+    brackets hold is an address. (A bracket that is never closed is text
+    to a pattern already.)
+    """
+
+    if not pattern.startswith("["):
+        return pattern
+    try:
+        ipaddress.IPv6Address(pattern[1:].partition("]")[0])
+    except ValueError:
+        return pattern
+    return "[[]" + pattern[1:]
+
+
+def _names_the_host_of(pattern: str, target: str) -> bool:
+    """Whether a deny or an ask for a fetch names the host of a call (R9-RULE-1).
+
+    The target of a fetch or a download is the host its request goes to
+    (``webtools.rule_target``). A deny or an ask is read against that host
+    as one for the network card is (R7-REV-3, ``egress.deny_readings``): in
+    whatever spelling it was typed, or stored from the card of a URL in
+    capitals, with a port, with ``www.`` -- which matched the text of that
+    one spelling and now would match no call. So a deny typed the way a
+    person types a host is one for that host. (A rule whose text is no
+    host's name in any spelling, or needs the ``www.`` of the request, is
+    not read here: it is asked about the texts of ``webtools.also_asked``
+    as well, R9-RULE-3.)
+
+    A rule that names no port is one for every port of the host. One that
+    names a port is one for that port: another port is another service. A
+    target holds no port where the URL asks on its scheme's own, so a rule
+    typed with 80 or 443 is one for it too.
+    """
+
+    from openai4s.egress import (
+        LONGEST_HOST_NAME,
+        asked_readings,
+        deny_readings,
+        domain_of,
+    )
+
+    named, port = _before_a_port(pattern)
+    asked, asked_port = _before_a_port(target)
+    if port is not None and port != asked_port:
+        if asked_port is not None or port not in (80, 443):
+            return False
+    host = domain_of(asked)
+    if not host:
+        return False
+    readings = [named, *deny_readings(named)]
+    # The target is a host without ``www.``; a name typed with it is read so.
+    readings += [
+        read[4:]
+        for read in readings
+        if read[:4].lower() == "www." and _is_literal_pattern(read[4:])
+    ]
+    # R10-REV-1: a text longer than a host's name is asked about as it is
+    # written. Its other spelling is never worked out, and it is not kept
+    # in the cache of those: a redirect chooses the text, and each one held
+    # there stayed in memory at whatever length it came.
+    spellings = asked_readings(host) if len(host) <= LONGEST_HOST_NAME else (host,)
+    # A reading with nothing in it names no host (``www.`` alone): `perm_match`
+    # reads no pattern as every target.
+    return any(
+        perm_match(spelled, read) for spelled in spellings for read in readings if read
+    )
+
+
+def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
+    """Whether a rule's pattern matches a call's target, for what the rule decides.
+
+    R7-REV-3: a pattern typed for the network card is stored the way a
+    network rule is read (``set_rule``), under the host it names. Two kinds
+    of rule reach that card with their pattern as typed: one written for a
+    tool name that covers the card (``request_*``, ``*``, no name at all),
+    kept so because for another tool the pattern may be a file path or a
+    command; and one saved before patterns were stored that way. Matched
+    against a host as it stood, an allow ``[::1]*`` was a character class
+    that approved every host beginning with ``1`` or ``:``, and a deny typed
+    the way a person types a host (``Example.ORG``, a URL, a name with a
+    port) denied no network request.
+
+    For that card a pattern is read both ways, as it is stored and as a
+    network rule is stored: an allow matches where both readings do, a deny
+    or an ask where either does. No allow is wider than it was, and no deny
+    narrower. A pattern stored the network way reads one way, as before.
+
+    R9-REV-6: a deny or an ask is read a third way, as a deny typed with
+    that text is stored today. A deny typed with a character class is kept
+    in its own spelling (R7-REV-6), which is neither of the two above: kept
+    with a port by an earlier build, ``[!:]*.evil.example:443`` matched no
+    host in either, and denied nothing where the same text saved again
+    denies.
+
+    R9-REV-5: and with its classes in lower case, and as typed with the
+    text around them in lower case (``egress.deny_readings``). An allow's
+    class is no longer put in lower case where that is wider than the
+    class typed, and a deny is not made narrower by that.
+
+    R9-REV-3: a deny or an ask is asked about the host in each spelling of
+    its name as well (``egress.asked_readings``): as the client named it,
+    and as IDNA 2003, which a rule's name is stored by, spells the name its
+    ``xn--`` labels stand for. A client that follows IDNA 2008 asks for a
+    name with a sharp s in it as ``xn--strae-oqa.de``, and the deny typed
+    with that name is stored as ``strasse.de``.
+
+    R9-RULE-1: a deny or an ask written for a fetch or a download is read
+    against the host of the call the same way (:func:`_names_the_host_of`).
+    An allow for one answers for the text it holds.
+
+    R9-RULE-3: and such a rule is asked about more than one ``text``
+    (:meth:`PermissionRuleRepository.resolve`).
+
+    R9-RULE-4: an allow for one, stored from the card of an address in
+    brackets with a port (``[2001:db8::1]:8443``), answered for a host of
+    one letter on that port too (``d:8443``): the brackets were a set of
+    characters. It is read as the address as well, and answers where both
+    readings match (:func:`_address_in_brackets_as_text`).
+    """
+
+    typed = perm_match(text, pattern)
+    if tool in _FETCHES and decision != "allow":
+        return typed or _names_the_host_of(pattern, text)
+    if tool in _FETCHES:
+        # R9-RULE-4: both ways, so never wider than the pattern typed.
+        read = _address_in_brackets_as_text(pattern)
+        return typed and (read == pattern or perm_match(text, read))
+    if tool != "request_network_access":
+        return typed
+    from openai4s.egress import (
+        LONGEST_HOST_NAME,
+        asked_readings,
+        deny_readings,
+        rule_pattern,
+    )
+
+    if decision == "allow":
+        read = rule_pattern(pattern)
+        return typed and (read == pattern or perm_match(text, read))
+    if typed:
+        return True
+    readings = (pattern, *deny_readings(pattern))
+    # R10-REV-1: as in `_names_the_host_of`, a text longer than a host's name
+    # is asked about as it is written and is not kept in the cache.
+    spellings = asked_readings(text) if len(text) <= LONGEST_HOST_NAME else (text,)
+    return any(perm_match(asked, other) for asked in spellings for other in readings)
+
+
 #: Shell control characters that join, redirect or group commands when they
 #: appear outside quotes.
 _SHELL_CONTROL = frozenset(";&|<>()\n\r")
@@ -254,13 +433,53 @@ ONCE_ONLY_TOOLS = frozenset({"env_setup", "env_create_task"})
 #: install``, ``python -m pip install``, ``uv add``, ``conda env create``,
 #: ``npm i`` ...), or R's installers. Over-matching only makes a card ask once
 #: more; it never lets anything through.
-_PACKAGE_INSTALL = re.compile(
-    r"(?:^|[\s;&|()`])(?:\S*/)?(?:python[\d.]*\s+-m\s+)?"
-    r"(?:pip[\d.]*|pipx|uv(?:\s+pip)?|poetry|conda|mamba|micromamba|npm|pnpm|yarn"
-    r"|gem|cargo|apt|apt-get|brew)"
-    r"(?:\s+-\S+)*\s+(?:(?:env|tool)\s+)?(?:install|add|sync|create|ci|i)(?=\s|$)"
-    r"|install\.packages\s*\(|BiocManager::install\s*\(|(?:remotes|devtools)::install_"
+#:
+#: The command is read a word at a time (``_asks_to_install``). One pattern
+#: did this before, and it backtracked: a long run of ``;`` or ``(``, or of
+#: options that also name a manager, took time quadratic in its length, and
+#: the command or rule comes from a request. The answers are the same.
+_PACKAGE_MANAGER = re.compile(
+    r"pip[\d.]*|pipx|uv|poetry|conda|mamba|micromamba|npm|pnpm|yarn"
+    r"|gem|cargo|apt|apt-get|brew"
 )
+#: A command word starts a shell word or follows one of these inside it:
+#: ``a;pip``, ``a&&pip``, ``(pip``, `` `pip``, ``/usr/bin/pip``.
+_COMMAND_WORD_AFTER = ";&|()`/"
+_INSTALL_VERBS = frozenset({"install", "add", "sync", "create", "ci", "i"})
+_R_INSTALL = re.compile(
+    r"install\.packages\s*\(|BiocManager::install\s*\(|(?:remotes|devtools)::install_"
+)
+
+
+def _names_package_manager(word: str) -> bool:
+    """``word`` ends in a package manager's name that is a command word."""
+
+    start = max(word.rfind(mark) for mark in _COMMAND_WORD_AFTER) + 1
+    return _PACKAGE_MANAGER.fullmatch(word, start) is not None
+
+
+def _asks_to_install(command: str) -> bool:
+    """A package manager's word, any options, then an install verb.
+
+    The verb may follow ``env`` or ``tool`` (``conda env create``, ``uv tool
+    install``). ``python -m pip install`` and ``uv pip install`` need nothing
+    of their own: their ``pip`` is a command word as well.
+    """
+
+    # "manager": after a manager's word and any options; "subcommand": after
+    # those and then `env` or `tool`; "": neither.
+    state = ""
+    for word in command.split():
+        if state and word in _INSTALL_VERBS:
+            return True
+        if state == "manager" and word in ("env", "tool"):
+            state = "subcommand"
+        elif state == "manager" and len(word) > 1 and word.startswith("-"):
+            continue  # an option between the manager and its verb
+        else:
+            state = "manager" if _names_package_manager(word) else ""
+    return False
+
 
 INSTALL_RULE_REFUSAL = (
     "Package installs ask every time, so an 'allow' rule for them is not saved. "
@@ -274,6 +493,41 @@ class InstallRuleRefused(ValueError):
     code = "install_rule_refused"
 
 
+#: Read on the page after a rule's decision is changed there, and after a
+#: rule is added with a text that is a rule already: both name the rule.
+RULE_TEXT_HELD = (
+    "Not changed: a rule with this text is there already ({was}). Changed to "
+    "{to}, it would be stored as {stored!r}, and another rule ({held}) already "
+    "holds that text. Change or delete that rule, or delete this one."
+)
+RULE_WOULD_NOT_COME_BACK = (
+    "Not changed: a rule with this text is there already ({was}). Changed to "
+    "{to}, it would be stored as {stored!r}, which is another rule, and "
+    "changing it back would not give the rule there is now. To replace the "
+    "rule, delete it and add the one you want."
+)
+
+
+class RuleChangeRefused(ValueError):
+    """A network rule's decision that cannot be changed in the rule itself."""
+
+    code = "rule_change_refused"
+
+
+def network_rule_text(text: str, decision: str) -> str:
+    """The text a network rule typed ``text`` is stored under, with ``decision``.
+
+    Under the host it names (R3-NET-6), one way for an allow and another
+    for a deny or an ask (R7-REV-6).
+    """
+
+    from openai4s.egress import deny_rule_pattern, rule_pattern
+
+    if decision == "allow":
+        return rule_pattern(text)
+    return deny_rule_pattern(text)
+
+
 def installs_packages(tool: str, target: str = "") -> bool:
     """True when a call (or a rule's pattern) installs packages.
 
@@ -284,7 +538,10 @@ def installs_packages(tool: str, target: str = "") -> bool:
 
     if tool in ONCE_ONLY_TOOLS:
         return True
-    return tool == "bash" and bool(_PACKAGE_INSTALL.search(target or ""))
+    command = target or ""
+    return tool == "bash" and (
+        _asks_to_install(command) or _R_INSTALL.search(command) is not None
+    )
 
 
 # Gentle defaults for the local research daemon.  The kernel can already run
@@ -419,19 +676,89 @@ class PermissionRuleRepository:
         pattern: str = "*",
         decision: str,
     ) -> str:
-        """Upsert a rule while retaining its identity for the same key."""
+        """Upsert a rule while retaining its identity for the same key.
+
+        R9-LOOK-1: a network rule's text is stored one way for an allow and
+        another for a deny or an ask, so the key a rule is stored under can
+        differ from the text that was sent for it. The page changes a rule's
+        decision by sending its text back: the row holding exactly that
+        text, under another decision, is the rule being changed. It is
+        stored as a rule typed with that text and the new decision would
+        be, in the same row. Looked up by the new key alone, a deny kept as
+        ``Example.ORG`` and changed to an allow was not found, a second row
+        was written, and the deny went on denying.
+
+        R9-LOOK-2: and no other rule is changed for it. Two changes are
+        refused (`RuleChangeRefused`), with nothing written:
+
+        * where another row already holds the key. That row was given the
+          new decision and the changed row removed: a deny nobody had
+          touched became an allow.
+        * where the row would not come back. Stored as an allow stores it,
+          a deny typed with a character class is another rule
+          (``[!A-Z]*.Example.ORG`` closes every host of example.org, and
+          ``[!a-z]*.example.org`` the few that begin with no letter), and
+          changed back it was a deny of that other text. So a row is
+          rewritten only where the old decision stores the new text as it
+          stores the old one. Changed back, a row this build stored is
+          then the row it was. A row an older build kept as typed comes
+          back as its text is stored today (``Example.ORG`` as
+          ``example.org``): a deny or an ask answers as it did, and an
+          allow as one typed today does, which can open a host the kept
+          row did not (kept as ``Example.ORG`` it matched no host).
+        """
         scope_id = scope_id or ""
         pattern = pattern or "*"
+        sent = pattern
+        if tool == "request_network_access":
+            # R3-NET-6: under the host it names, as the card and the Host
+            # tools ask about it; typed otherwise it matched no request.
+            # R7-REV-6: a deny or an ask keeps a character class as typed.
+            stored = network_rule_text
+
+            # R9-LOOK-2: as text. To a TEXT column the number 5 is the text
+            # "5", and to Python it is not: the row holding "5" was both the
+            # rule being changed and the one in its way.
+            sent = str(pattern)
+            pattern = stored(sent, decision)
         if decision == "allow" and installs_packages(tool, pattern):
             raise InstallRuleRefused(INSTALL_RULE_REFUSAL)
         now = self._clock_ms()
         with self._lock:
             row = self._connection.execute(
-                "SELECT rule_id FROM permission_rules WHERE scope=? AND "
-                "scope_id=? AND tool=? AND pattern=?",
+                "SELECT rule_id, decision FROM permission_rules WHERE scope=? "
+                "AND scope_id=? AND tool=? AND pattern=?",
                 (scope, scope_id, tool, pattern),
             ).fetchone()
-            if row:
+            changed = None
+            if sent != pattern:
+                changed = self._connection.execute(
+                    "SELECT rule_id, decision FROM permission_rules WHERE "
+                    "scope=? AND scope_id=? AND tool=? AND pattern=? AND "
+                    "decision<>?",
+                    (scope, scope_id, tool, sent, decision),
+                ).fetchone()
+            if changed:
+                was = changed["decision"]
+                if row:
+                    raise RuleChangeRefused(
+                        RULE_TEXT_HELD.format(
+                            was=was, to=decision, stored=pattern, held=row["decision"]
+                        )
+                    )
+                if stored(pattern, was) != stored(sent, was):
+                    raise RuleChangeRefused(
+                        RULE_WOULD_NOT_COME_BACK.format(
+                            was=was, to=decision, stored=pattern
+                        )
+                    )
+                rule_id = changed["rule_id"]
+                self._connection.execute(
+                    "UPDATE permission_rules SET pattern=?, decision=?, "
+                    "updated_at=? WHERE rule_id=?",
+                    (pattern, decision, now, rule_id),
+                )
+            elif row:
                 rule_id = row["rule_id"]
                 self._connection.execute(
                     "UPDATE permission_rules SET decision=?, updated_at=? "
@@ -481,6 +808,25 @@ class PermissionRuleRepository:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def rules_for_tool(self, tool: str) -> list[dict]:
+        """Every rule for ``tool`` in any scope (R1-NET-5: network grants).
+
+        R6-REV-6: as :meth:`resolve` reads "for". A rule's tool is matched
+        the way its pattern is, so a rule written for ``request_*`` or for
+        ``*`` is one for ``request_network_access``, and one saved with no
+        tool name is one for every tool. Looked up by equal name, a rule
+        that reached the tool through a glob was missing here and still
+        answered. The rules written for the tool by name come first; then by
+        scope, in the order saved.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM permission_rules "
+                "ORDER BY tool<>?, scope, scope_id, updated_at, rowid",
+                (tool,),
+            ).fetchall()
+        return [dict(row) for row in rows if perm_match(tool, row["tool"])]
+
     def list_for_frame(
         self,
         *,
@@ -509,14 +855,22 @@ class PermissionRuleRepository:
         project_id: str | None = None,
         tool: str,
         pattern_input: str = "",
+        also_asked: tuple[str, ...] = (),
     ) -> str:
         """Resolve a call to ``allow``, ``ask``, or ``deny``.
 
         Any matching deny is an absolute veto.  Otherwise the most specific
         tool and target pattern wins, followed by narrower scope and recency.
         A package install is never answered by an allow rule: it asks.
+        For the network card a pattern is read both as stored and as a
+        network rule is stored (R7-REV-3, :func:`_target_matches`).
+
+        R9-RULE-3: ``also_asked`` holds other texts the call is asked about
+        (``webtools.also_asked``). A deny or an ask answers where it matches
+        any of them; an allow answers for ``pattern_input`` alone.
         """
         once_only = installs_packages(tool, pattern_input or "")
+        asked = (pattern_input or "", *also_asked)
         candidates = list(self.get_rules(scope="global", scope_id=""))
         if project_id:
             candidates += self.get_rules(scope="project", scope_id=project_id)
@@ -534,7 +888,10 @@ class PermissionRuleRepository:
             rule_pattern = rule["pattern"] or "*"
             if not perm_match(tool, rule_tool):
                 continue
-            if not perm_match(pattern_input or "", rule_pattern):
+            if not any(
+                _target_matches(tool, rule["decision"], text, rule_pattern)
+                for text in (asked[:1] if rule["decision"] == "allow" else asked)
+            ):
                 continue
             if rule["decision"] == "deny":
                 return "deny"

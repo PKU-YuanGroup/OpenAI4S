@@ -26,6 +26,7 @@ import {
   setMessageForkRefresh,
   type ForkResult,
 } from "../execution/branch";
+import { branchT } from "../execution/copy";
 import { scheduleWorkbenchRefresh } from "../notebook/kernel";
 import { paintIcon } from "../icons/paths";
 import { renderMd } from "../md/render";
@@ -39,7 +40,8 @@ import { teamUser } from "../chrome/team-identity";
 import { historyT } from "./copy";
 import { renderSentAttachments } from "./attachments";
 import { renderMemoriesMark } from "./memories";
-import { reviewFollowupLabel } from "../send/review-copy";
+import { noteStoredMemoryStep, placeMemoryNoteLast, stepMemoryChange } from "./memoryNote";
+import { followupView, reviewFollowupMarker } from "./reviewFollowup";
 import { skillSuggestionChip } from "./skillSuggestion";
 import { el, messagesHost } from "./dom";
 import { continueMarker, failureMeta, isContinuePrompt } from "./failure";
@@ -53,6 +55,8 @@ import { cancelFrame, scheduleFrame } from "./raf";
 import { isPlanModeRequest, planModeRequestText, planSeed, planSeedMarker } from "./planPrompt";
 import { isProgressLine, resayProgress } from "./progress";
 import { cancelledIdentity, stoppedMarker } from "./stopped";
+import { backgroundExecRecord, backgroundNoteRow } from "./backgroundNote";
+import { continuationNoteRow, continuationRecord } from "./continuationNote";
 import { cellCardOnScreen, chatCells, renderStoredCell, type StoredCell } from "./cellCard";
 import { foldCellNote } from "./cellNote";
 import { noteProse } from "./stepGroup";
@@ -87,6 +91,10 @@ export type StoredMessage = {
   skill_suggestion?: unknown;
   failure?: { request_id?: unknown; code?: unknown; output_committed?: unknown } | null;
   cancelled?: { request_id?: unknown; execution_id?: unknown; reason?: unknown } | null;
+  /** H-86: this row records a background job's end (`backgroundNote.ts`). */
+  background_exec?: unknown;
+  /** H-79: this session continues another (`continuationNote.ts`). */
+  continuation?: unknown;
   review_status?: unknown;
   metadata?: { review_status?: unknown };
   [key: string]: unknown;
@@ -286,6 +294,8 @@ export function addMsgActions(wrap: HTMLElement, text: string): void {
  */
 export function finishTurnGroup(wrap: HTMLElement, text: string): void {
   dropEmptyProse(wrap);
+  // H-51: the memory line follows the answer, whatever came after it.
+  placeMemoryNoteLast(wrap);
   (wrap as HTMLElement & { _messageText?: string })._messageText = text;
   if (turnTextKey(text)) addMsgActions(wrap, text);
 }
@@ -365,9 +375,10 @@ function settleForkButton(
   }
   if (busyHintOwner === owner) busyHintOwner = "";
   if (result && result.ok === false && result.presentation.noCheckpoint) {
-    const reason = result.presentation.message || historyT("history.forkMessage.failed");
-    button.textContent = reason;
-    button.title = reason;
+    // R1-UIA-12: said in the UI language; the server's English stays on the
+    // Timeline's stored branch error, not on the button.
+    button.textContent = branchT("branch.noCheckpointShort");
+    button.title = branchT("branch.noCheckpoint");
     button.removeAttribute("aria-busy");
     return;
   }
@@ -430,6 +441,20 @@ export function renderStored(
 ): HTMLElement | null {
   const text = messageText(m);
   if (!text.trim()) return null;
+  const ended = m.role !== "user" ? backgroundExecRecord(m.background_exec) : null;
+  if (ended) {
+    const row = backgroundNoteRow(ended);
+    row.dataset.ts = String(new Date(String(m.created_at || "")).getTime() || 0);
+    (target || messagesHost())?.appendChild(row);
+    return row;
+  }
+  const carried = m.role !== "user" ? continuationRecord(m.continuation) : null;
+  if (carried) {
+    const row = continuationNoteRow(carried);
+    row.dataset.ts = String(new Date(String(m.created_at || "")).getTime() || 0);
+    (target || messagesHost())?.appendChild(row);
+    return row;
+  }
   const stopped = m.role !== "user" ? cancelledIdentity(m.cancelled) : null;
   if (stopped) {
     // The stopped marker row renders as the marker the live stream showed.
@@ -459,6 +484,18 @@ export function renderStored(
     (target || messagesHost())?.appendChild(marker);
     return marker;
   }
+  const followup = m.role === "user" ? followupView(m.review_followup) : null;
+  if (followup) {
+    // G-103/H-10: the platform's hand-back of review findings, not the user's
+    // words: the label and its findings, never the prompt. Still a user row,
+    // so the live event finds and adopts it.
+    const marker = el("div", "msg user review-followup");
+    rememberCandidateIdentity(marker, m);
+    marker.appendChild(reviewFollowupMarker(followup));
+    marker.dataset.ts = String(new Date(String(m.created_at || "")).getTime() || 0);
+    (target || messagesHost())?.appendChild(marker);
+    return marker;
+  }
   const w = el("div", "msg " + (m.role === "user" ? "user" : "assistant"));
   rememberCandidateIdentity(w, m);
   (w as HTMLElement & { _messageText?: string })._messageText = text;
@@ -468,14 +505,6 @@ export function renderStored(
     // version (ART-16). Rows stored before SYNC-5 also hide the product's
     // annotation instructions. The stored row is unchanged.
     b.textContent = stripProjectRefSyntax(stripRefVersions(userBubbleText(planModeRequestText(text))));
-    const followup = m.review_followup;
-    if (followup && typeof followup === "object") {
-      // G-103: the platform's hand-back of review findings, not the user's words.
-      w.classList.add("review-followup");
-      w.appendChild(
-        el("div", "review-followup-label", reviewFollowupLabel((followup as { findings?: unknown }).findings)),
-      );
-    }
     w.appendChild(b);
     renderMessageRefChips(w, m.artifact_refs);
     renderProjectRefChips(w, text);
@@ -720,6 +749,9 @@ export function historyTurns(): HistoryTurns {
       // The turn a card would join: a plan update repaints that turn's plan
       // card instead of appending another (`send/step.ts`).
       turn: group ? group.wrap : null,
+      // H-25: words written since the turn's last card, not painted yet: a
+      // Saving step after them is not that card's Cell's (`send/step.ts`).
+      proseAfter: run.length > 0,
       appendChild(node: Node): Node {
         const g = turn(target, ts);
         flush();
@@ -737,15 +769,22 @@ export function historyTurns(): HistoryTurns {
       latest();
       return;
     }
+    // H-51: a memory change is a line under the turn's answer, not a card.
+    if (item.kind === "step" && stepMemoryChange(item.v)) {
+      noteStoredMemoryStep(turn(target, item.t).wrap, item.v);
+      return;
+    }
     if (item.kind !== "msg") {
       const render = item.kind === "perm" ? renderStoredPermissionImpl : renderStoredStepImpl;
-      if (render) render(item.v, cardSink(target, item.t));
+      const card = render ? render(item.v, cardSink(target, item.t)) : null;
       // A review follows the answer, minutes later when it is run on demand:
       // its time is not part of how long the turn's work took.
       if (!(item.kind === "step" && (item.v as { kind?: unknown } | null)?.kind === "review")) latest();
       // As live: a step after a Cell's card makes that card its quieter head
-      // (`send/step.ts` `demoteToolCard`).
-      if (item.kind === "step" && group) {
+      // (`send/step.ts` `demoteToolCard`); a Saving step merged into the
+      // Cell's own row does not (H-25).
+      const merged = !!(card as Element | null)?.parentElement?.classList.contains("a-saved");
+      if (item.kind === "step" && group && !merged) {
         const cells = group.wrap.querySelectorAll(":scope > .activity");
         cells[cells.length - 1]?.classList.add("has-steps");
       }
@@ -754,6 +793,25 @@ export function historyTurns(): HistoryTurns {
     const m = item.v as StoredMessage;
     const text = messageText(m);
     if (!text.trim()) return;
+    // H-86: a background job's end is a note where it happened, not prose of
+    // the turn it lands in, and not part of how long that turn took.
+    const ended = m.role !== "user" ? backgroundExecRecord(m.background_exec) : null;
+    if (ended) {
+      // R1-UIA-9: with a prose block of its own after it, as live places it,
+      // so the words the model wrote after the job ended read below the note.
+      if (group) {
+        flush();
+        placeCardInTurn(group, backgroundNoteRow(ended));
+      } else target.appendChild(backgroundNoteRow(ended));
+      return;
+    }
+    // H-79: a continued session's link back is a note, not an answer.
+    const carried = m.role !== "user" ? continuationRecord(m.continuation) : null;
+    if (carried) {
+      flush();
+      (group ? group.wrap : target).appendChild(continuationNoteRow(carried));
+      return;
+    }
     if (m.role === "user") {
       end();
       renderStored(m, target);
@@ -824,6 +882,8 @@ export function lastStoredTurnKey(rows: StoredMessage[]): string | null {
     const text = messageText(m);
     if (!text.trim()) continue;
     if (m.role === "user") return turnTextKey(prose.join("\n\n"));
+    if (backgroundExecRecord(m.background_exec)) continue;
+    if (continuationRecord(m.continuation)) continue;
     // A stopped marker ends its turn: rows after it are a turn of their own.
     if (cancelledIdentity(m.cancelled)) {
       if (prose.length) return turnTextKey(prose.join("\n\n"));

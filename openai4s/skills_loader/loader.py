@@ -22,13 +22,16 @@ determines whether a skill is writable.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
+import os
 import re
+import stat
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Sequence, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -307,6 +310,36 @@ def _tokenize(*texts: str) -> set[str]:
     return toks
 
 
+#: R6-LEAD-7: a Skill's keywords, by the document they were read from.
+_KEYWORD_CACHE: dict[tuple[str, str], frozenset[str]] = {}
+#: Entries kept. A catalogue is hundreds of documents; past this the cache
+#: is emptied and filled again by the next discovery.
+_KEYWORD_CACHE_LIMIT = 4096
+
+
+def _keywords(digest: str, name: str, description: str, body: str) -> frozenset[str]:
+    """What discovery indexes a Skill under, worked out once per document.
+
+    R6-LEAD-7: ``discover`` runs before every ``load_skill``, search and
+    read, and it tokenized the whole body of every Skill each time, to build
+    a set that had not changed since the last run. Over the bundled
+    catalogue that was most of the run.
+
+    ``digest`` is the SHA-256 of the document the description and ``body``
+    were read from, so it stands for both. The name is in the key beside it:
+    a document that declares none goes by its directory's. The set is
+    frozen: every loader that discovers the document is handed the same one.
+    """
+
+    key = (digest, name)
+    cached = _KEYWORD_CACHE.get(key)
+    if cached is None:
+        if len(_KEYWORD_CACHE) >= _KEYWORD_CACHE_LIMIT:
+            _KEYWORD_CACHE.clear()
+        cached = _KEYWORD_CACHE[key] = frozenset(_tokenize(name, description, body))
+    return cached
+
+
 def _summary_tokens(name: str, description: str) -> frozenset[str]:
     """The tokens that earn a Skill the name/description boost.
 
@@ -457,7 +490,7 @@ class Skill:
     # origin remains lifecycle/display metadata and is intentionally unable to
     # make a bundled directory writable.
     source: str = "bundled"
-    keywords: set[str] = field(default_factory=set)
+    keywords: Set[str] = field(default_factory=set)
     #: What this Skill needs before it can actually run — `requirements: [gpu]`
     #: in the frontmatter. Fourteen bundled Skills have declared this since they
     #: were written and nothing read it, so a GPU-only Skill looked identical
@@ -481,6 +514,10 @@ class Skill:
     #: ``github:owner/repo@commit/path``); "" for one written here. Only a
     #: writable Skill carries it.
     imported_from: str = ""
+    #: R5-ROB-1: why this Skill's SKILL.md could not be read ("" when it was).
+    #: Such a Skill stays listed with an empty recipe, and `sidecar_gate`
+    #: reports this the way it reports a broken sidecar.
+    document_error: str = ""
 
     @property
     def display_name(self) -> str:
@@ -512,6 +549,30 @@ class Skill:
             f"# '{mod}' isn't a valid identifier; import * won't work"
         )
 
+    def helper_signatures(self) -> list[str]:
+        """The sidecar's public callables as written: ``name(args) -- what it does``.
+
+        R2-4: read from the source and never by importing it (the daemon does
+        not run a Skill's code). A model told only that helpers exist guesses
+        their arguments and return types, one failed Cell at a time.
+        """
+        if not self.has_kernel:
+            return []
+        path = self.root / "kernel.py"
+        try:
+            # Bytes, as `sidecar_gate` reads them (R3-CMP-7), and compiled
+            # before they are parsed (R3-CMP-8): a source too deep to compile
+            # is refused there on every interpreter, where `ast.parse` has no
+            # depth limit on Python 3.10 and takes the process down on one.
+            payload = _sidecar_source(path)
+            compile(payload, str(path), "exec")
+            tree = ast.parse(payload)
+        except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
+            # `sidecar_gate` is what reports a sidecar that is broken. R3-CMP-6:
+            # one too deep to read is not listed, and the Skill still loads.
+            return []
+        return _helper_signatures(tree)
+
     def summary_line(self) -> str:
         return f"- {self.name}: {self.description or '(no description)'}"
 
@@ -521,15 +582,26 @@ class Skill:
         Returns {"ok": bool, "error": str|None}. A skill with no sidecar is
         trivially ok. This catches syntax errors BEFORE the agent tries to
         import the sidecar mid-task.
+
+        R3-CMP-7: the file's bytes are compiled, as the kernel's sidecar
+        loader compiles them, so a byte-order mark or a coding line is read
+        the way ``import`` reads it. Read as UTF-8 text, a sidecar in another
+        encoding raised here instead of being reported -- and this runs for
+        every Skill when a kernel's bootstrap is built, so one such file
+        stopped every session's kernel. A source too deep to compile is
+        reported the same way, and so is one larger than the kernel imports
+        (R4-GATE-3), without being read past that size or compiled.
+        R5-ROB-1: so is a SKILL.md that could not be read.
         """
+        if self.document_error:
+            return {"ok": False, "error": self.document_error}
         if not self.has_kernel:
             return {"ok": True, "error": None}
         path = self.root / "kernel.py"
         try:
-            src = path.read_text("utf-8")
-            compile(src, str(path), "exec")
+            compile(_sidecar_source(path), str(path), "exec")
             return {"ok": True, "error": None}
-        except SyntaxError as e:
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
             return {"ok": False, "error": f"{e.__class__.__name__}: {e}"}
         except OSError as e:
             return {"ok": False, "error": f"cannot read sidecar: {e}"}
@@ -561,6 +633,184 @@ class Skill:
                 "loaded": False,
             },
         }
+
+
+#: The largest sidecar the kernel's tracked loader imports: the generated
+#: ``exec_module`` below refuses a larger one before compiling it.
+_SIDECAR_MAX_BYTES = 2_000_000
+
+
+def _sidecar_source(path: Path) -> bytes:
+    """A sidecar's bytes, refused past what the kernel imports (R4-GATE-3).
+
+    Read no further than one byte past the limit: the gate runs for every
+    Skill at each kernel bootstrap and on every search hit, and compiling a
+    50 MB ``kernel.py`` took the daemon 50 s and 4 GB for an answer ("ok")
+    the kernel then contradicted.
+    """
+
+    payload = _regular_file_bytes(path, _SIDECAR_MAX_BYTES + 1)
+    if len(payload) > _SIDECAR_MAX_BYTES:
+        raise ValueError(
+            f"kernel.py is larger than {_SIDECAR_MAX_BYTES:,} bytes, "
+            "the most the kernel imports"
+        )
+    return payload
+
+
+def _regular_file_bytes(path: Path, limit: int = -1) -> bytes:
+    """A file's bytes, refused with ``OSError`` when it is not a regular file.
+
+    R5-ROB-1: discovery reads every Skill's files at each kernel bootstrap,
+    each turn's prompt and each Skill search, and a person can leave anything
+    under ``user-skills``. An ordinary ``open`` of a FIFO waits for a writer,
+    so one FIFO named ``SKILL.md`` or ``kernel.py`` held all of those forever.
+    Opened non-blocking (inert for a regular file) and judged by ``fstat`` on
+    the descriptor that is then read, so nothing can be swapped in between.
+    """
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"{path.name} is not a regular file")
+        handle = os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with handle:
+        return handle.read(limit)
+
+
+def entry_exists(path: Path) -> bool | None:
+    """``path.exists()``, with "cannot be told" kept apart from "no".
+
+    True, False, or None when the question has no answer: an entry of a
+    directory this process may not enter.
+
+    R6-LEAD-5: ``Path.exists`` raised ``PermissionError`` there up to Python
+    3.13 and answers False from 3.14. Raised out of discovery, one closed
+    directory took the whole catalogue with it; answered False, the
+    directory left the catalogue without a word.
+    """
+
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+    return True
+
+
+def document_text(path: Path) -> tuple[str, str]:
+    """A SKILL.md as ``read_text`` decodes it, and why not when it cannot be.
+
+    Returns ``(text, "")`` or ``("", reason)``; the reason is what the Skill's
+    gate reports (R5-ROB-1). Newlines are translated as ``read_text`` does,
+    so a document's digest, and the manifest built from it, do not move.
+
+    R5-LEAD-1: whatever reads a SKILL.md as the Skill's document goes through
+    here, not only discovery: the licence reader, ``host.load_skill``, and
+    Settings -> Skills (its read, the save that rewrites what it read, and
+    the review after a rollback, R5-REV-5). A Skill discovery lists can be
+    asked for, and a reader that opened the file the ordinary way waited on
+    the FIFO discovery refused.
+
+    Two readers take it as one file of the Skill's directory and do not come
+    here. ``SkillLoader.read`` (``host.skills.read``, any file by path)
+    refuses what is not a regular file the same way and raises the codec's
+    own error for bytes that are not UTF-8. ``SkillVersionService.
+    read_package`` reads bytes, and refuses an entry that is not a file.
+    """
+
+    try:
+        payload = _regular_file_bytes(path)
+    except OSError as error:
+        return "", f"cannot read SKILL.md: {error.strerror or error}"
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return "", (
+            f"cannot read SKILL.md: SKILL.md is not UTF-8 text "
+            f"(byte {payload[error.start]:#04x} at offset {error.start})"
+        )
+    return _universal_newlines(text), ""
+
+
+def _universal_newlines(text: str) -> str:
+    """``\\r\\n`` and ``\\r`` read as ``\\n``, as text-mode ``open`` reads them."""
+
+    if "\r" not in text:  # the common case costs one scan, not two copies
+        return text
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+#: R2-4: how many helpers one sidecar lists, and how long one line may be.
+_HELPER_LIMIT = 200
+_HELPER_LINE_CHARS = 240
+
+
+def _exported_names(tree: ast.Module) -> set[str] | None:
+    """A literal ``__all__``, which is what ``import *`` binds; else None."""
+
+    exported = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        ):
+            try:
+                exported = {str(item) for item in ast.literal_eval(node.value)}
+            except (ValueError, TypeError, SyntaxError):
+                exported = None
+    return exported
+
+
+def _class_arguments(node: ast.ClassDef) -> str:
+    """What a class is called with: its ``__init__``, else its annotated fields."""
+
+    for item in node.body:
+        if isinstance(item, ast.FunctionDef) and item.name == "__init__":
+            return re.sub(r"^self(?:,\s*)?", "", ast.unparse(item.args))
+    return ", ".join(
+        ast.unparse(item)
+        for item in node.body
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+    )
+
+
+def _helper_signatures(tree: ast.Module) -> list[str]:
+    exported = _exported_names(tree)
+    lines: list[str] = []
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        try:
+            if isinstance(node, ast.ClassDef):
+                line = f"{node.name}({_class_arguments(node)})"
+            else:
+                line = f"{node.name}({ast.unparse(node.args)})"
+                if node.returns is not None:
+                    line += f" -> {ast.unparse(node.returns)}"
+        except RecursionError:
+            # R3-CMP-6: `ast.unparse` recurses per level, so a long operator
+            # chain in a default or annotation that compiles fine raised out
+            # of the Skill's load. Name the helper; leave its arguments out.
+            line = f"{node.name}(...)"
+        if node.name.startswith("_"):
+            continue
+        if exported is not None and node.name not in exported:
+            continue
+        summary = (ast.get_docstring(node) or "").strip().split("\n", 1)[0].strip()
+        if summary:
+            line += f" -- {summary}"
+        if len(line) > _HELPER_LINE_CHARS:
+            line = line[: _HELPER_LINE_CHARS - 2].rstrip() + " …"
+        lines.append(line)
+        if len(lines) >= _HELPER_LIMIT:
+            break
+    return lines
 
 
 #: A collection declares itself with this file at its own root.
@@ -602,9 +852,12 @@ def _read_collection(root: Path) -> SkillCollection | None:
     """Return the collection a bundled subdirectory declares, if any."""
 
     marker = root / COLLECTION_MARKER
-    if not marker.is_file():
-        return None
     try:
+        # R6-LEAD-5: inside the `try`. For a directory that cannot be entered
+        # `is_file` raises up to Python 3.13; such a directory declares
+        # nothing that can be read, and is no collection.
+        if not marker.is_file():
+            return None
         declared = json.loads(marker.read_text("utf-8"))
     except (OSError, ValueError):
         return None
@@ -789,7 +1042,7 @@ def _bootstrap_runtime_code(
         "        source = get_data(source_path)\n"
         "        if not _isinstance(source, _bytes):\n"
         "            raise _ImportError('Skill sidecar loader returned non-bytes')\n"
-        "        if _len(source) > 2_000_000:\n"
+        f"        if _len(source) > {_SIDECAR_MAX_BYTES:_}:\n"
         "            raise _ImportError('Skill sidecar exceeds 2MB capture limit')\n"
         "        captured = _sum(\n"
         "            _len(item.get('source_b64'))\n"
@@ -1331,10 +1584,20 @@ class SkillLoader:
                 continue
             is_writable = source in {"user", "project"}
             for child in sorted(base.iterdir()):
-                if not child.is_dir():
+                # R6-LEAD-6: a hidden directory is not a Skill. A save and a
+                # delete stage their copies here as `.<name>.stage-<id>`,
+                # `.<name>.backup-<id>` and `.<name>.delete-<id>`; each holds
+                # a SKILL.md declaring the Skill's own name and sorts before
+                # the Skill, so it claimed the name and the Skill's own
+                # directory was dropped below as the duplicate. No directory
+                # name the product makes starts with a dot (`versions._slug`).
+                if child.name.startswith(".") or not child.is_dir():
                     continue
                 md = child / "SKILL.md"
-                if not md.exists():
+                # R6-LEAD-5: only a "no" skips the directory. One that cannot
+                # be entered is a Skill whose document cannot be read: listed,
+                # with the reason `document_text` gives below (R5-ROB-1).
+                if entry_exists(md) is False:
                     continue
                 if not is_writable and child.name in collection_root_names:
                     raise ValueError(
@@ -1351,7 +1614,9 @@ class SkillLoader:
                         f"duplicate bundled skill directory {child.name!r}: "
                         f"{previous.root} and {child}"
                     )
-                raw = md.read_text("utf-8")
+                # R5-ROB-1: a document that cannot be read costs this Skill
+                # only; it stays listed, and its gate says why.
+                raw, document_error = document_text(md)
                 meta, body = _parse_frontmatter(raw)
                 origin = (meta.get("origin") or "unknown").lower()
                 if is_writable:
@@ -1406,12 +1671,12 @@ class SkillLoader:
                 # One stat, reused below for `has_kernel`. Across hundreds of
                 # skills, duplicating `(child / "kernel.py").exists()` added
                 # hundreds of syscalls on a path walked by every Host skill RPC.
-                has_sidecar = sidecar.exists()
+                has_sidecar = bool(entry_exists(sidecar))
                 sidecar_sha256 = None
                 if has_sidecar:
                     try:
                         sidecar_sha256 = hashlib.sha256(
-                            sidecar.read_bytes()
+                            _regular_file_bytes(sidecar)
                         ).hexdigest()
                     except OSError:
                         sidecar_sha256 = None
@@ -1433,7 +1698,7 @@ class SkillLoader:
                     description=description,
                     origin=origin,
                     source=source,
-                    keywords=_tokenize(name, description, body),
+                    keywords=_keywords(document_sha256, name, description, body),
                     requirements=_requirements(meta.get("requirements")),
                     version=version,
                     document_sha256=document_sha256,
@@ -1446,6 +1711,7 @@ class SkillLoader:
                         if is_writable
                         else ""
                     ),
+                    document_error=document_error,
                 )
                 for kind, identity, spelling in current_identities:
                     claimed_identities[identity] = (
@@ -1582,7 +1848,8 @@ class SkillLoader:
         target = (root / path).resolve()
         if target != root and root not in target.parents:
             raise ValueError(f"path escapes skill dir: {path!r}")
-        return target.read_text("utf-8")
+        # R5-ROB-1: a FIFO here is refused, not waited on.
+        return _universal_newlines(_regular_file_bytes(target).decode("utf-8"))
 
     def bootstrap_manifest(self, *, persist: bool = True) -> dict:
         """Build the exact enabled/disabled skill snapshot for a kernel.
@@ -1814,7 +2081,9 @@ class SkillLoader:
         """Lightweight listing (name/description/origin) — no full docs."""
         rows = []
         for s in self.skills(include_disabled=include_disabled).values():
-            readiness = compose_readiness(s.requirements, s.network)
+            readiness = compose_readiness(
+                s.requirements, s.network, document_error=s.document_error
+            )
             rows.append(
                 {
                     "name": s.name,

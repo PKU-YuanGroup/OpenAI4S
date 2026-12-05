@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
 import { api, apiErrorText } from "../../features/customize/api";
@@ -22,7 +22,7 @@ export const netT = copyLookup({
     "egress.desc.off": "关闭：应用联网不受下列分组限制。",
     "egress.desc.ask": "白名单外询问（默认）：域名不在下面已开启的分类里时，先弹出审批卡。",
     "egress.more.ask":
-      "适用于智能体读取网页和下载文件。无人值守的运行会被拒绝，并写明域名和这项设置。不阻止任何请求，也不影响单元运行；本机地址从不询问。",
+      "适用于智能体读取网页和下载文件，也适用于单元代码经内核出网代理发出的请求：请求会等你在审批卡上作答。对单元代码，“仅此一次”只放行发出请求的那个单元，更宽的范围会保存成规则；拒绝在本会话内一直有效。无人值守的运行会被拒绝，并写明域名和这项设置。本机地址从不询问。",
     "egress.more.allowlist":
       "智能体的网页读取、搜索和下载只能访问下列分类里的域名和你批准过的域名，其他域名直接被拒绝，智能体可以申请放行。新的单元还要求内核沙盒已证明能阻止直接联网。",
     "egress.more.off": "不检查域名。内核里的代码仍由沙盒阻止直接联网，这一页的设置不会放开它。",
@@ -52,6 +52,28 @@ export const netT = copyLookup({
     "contact.ph": "name@example.org",
     "contact.saved": "联系邮箱已保存",
     "contact.cleared": "联系邮箱已清除",
+    "grants.name": "当前额外放行的域名",
+    "grants.desc": "在上面的设置之外，经审批或已保存的规则放行的域名。",
+    "grants.empty": "除了上面保存的设置，目前没有额外放行任何域名。",
+    "grants.scope.process": "服务器停止前对所有会话放行",
+    "grants.scope.session_grant": "为一个会话批准，服务器停止前有效",
+    "grants.scope.session": "为一个会话保存的规则",
+    "grants.scope.saved_rule": "为项目或所有会话保存的规则",
+    "grants.scope.once": "仅此一次，用于正在运行的单元",
+    "grants.scope.auto_approve": "不经询问就批准联网申请的规则（批准的主机只对提出申请的会话放行）",
+    "grants.rule.conversation": "用于一个会话",
+    "grants.rule.project": "用于一个项目",
+    "grants.rule.global": "用于所有会话",
+    "grants.everyTool": "为所有工具写的规则，撤销后其他工具也会重新询问",
+    "grants.toolGlob": "为名字匹配 {0} 的所有工具写的规则，撤销后那些工具也会重新询问",
+    "grants.closedByDeny": "有一条拒绝规则关掉了这个主机，现在访问不到",
+    "grants.endsWithCell": "这个单元结束时失效，无需撤销",
+    "grants.revoke": "撤销",
+    "grants.revoking": "正在撤销…",
+    "grants.revoked": "已撤销 {0}",
+    "grants.failed": "没有撤销：{0}",
+    "grants.forbidden": "你没有权限撤销这项放行，请联系管理员。",
+    "grants.ownerOnly": "只有这个会话的所有者或管理员可以撤销这项放行。",
   },
   en: {
     "egress.name": "Outbound allowlist",
@@ -62,7 +84,7 @@ export const netT = copyLookup({
     "egress.desc.ask":
       "Ask outside the lists (default): a host outside the categories switched on below asks you first.",
     "egress.more.ask":
-      "Applies to the agent reading pages and downloading files. An unattended run is refused, naming the host and this setting. Nothing is blocked outright, cells are not affected, and local addresses never ask.",
+      "Applies to the agent reading pages and downloading files, and to requests code in cells makes through the kernel's egress proxy: the request waits for your answer on the approval card. For a cell, \"Once\" lets that cell through and a wider scope saves a rule; a refusal stands for the session. An unattended run is refused, naming the host and this setting. Local addresses never ask.",
     "egress.more.allowlist":
       "The agent's page reads, searches and downloads reach only the domains in the categories below and the ones you approved; any other domain is refused and the agent can ask for it. A new cell also needs a kernel sandbox proven to block direct network.",
     "egress.more.off": "No domain is checked. Code in cells is still kept off the network by the kernel sandbox; nothing here opens it.",
@@ -95,6 +117,29 @@ export const netT = copyLookup({
     "contact.ph": "name@example.org",
     "contact.saved": "Contact email saved",
     "contact.cleared": "Contact email cleared",
+    "grants.name": "Hosts allowed beyond this setting",
+    "grants.desc": "Hosts let through by an approval or a saved rule, on top of the setting above.",
+    "grants.empty": "Nothing is allowed beyond the saved setting above.",
+    "grants.scope.process": "Allowed for every session until the server stops",
+    "grants.scope.session_grant": "Approved for one session, until the server stops",
+    "grants.scope.session": "Saved rules for one session",
+    "grants.scope.saved_rule": "Saved rules for a project or every session",
+    "grants.scope.once": "Allowed once, for a running Cell",
+    "grants.scope.auto_approve":
+      "Rules that approve a network request without asking (the host is then allowed for the session that asked)",
+    "grants.rule.conversation": "For one session",
+    "grants.rule.project": "For one project",
+    "grants.rule.global": "For every session",
+    "grants.everyTool": "A rule for every tool; revoked, other tools ask again too",
+    "grants.toolGlob": "A rule for every tool named like {0}; revoked, those tools ask again too",
+    "grants.closedByDeny": "A deny rule closes this host; it cannot be reached now",
+    "grants.endsWithCell": "Ends when that Cell finishes; nothing to revoke",
+    "grants.revoke": "Revoke",
+    "grants.revoking": "Revoking…",
+    "grants.revoked": "{0} revoked",
+    "grants.failed": "Not revoked: {0}",
+    "grants.forbidden": "You may not revoke this grant. Ask an administrator.",
+    "grants.ownerOnly": "Only this session's owner or an administrator can revoke this grant.",
   },
 });
 
@@ -122,13 +167,58 @@ export type ContactState = { email: string; recipients: string[] };
 /** G-87: one allowlist category and whether it is switched on. */
 export type CategoryState = { id: string; name: string; enabled: boolean; domains: string[] };
 
+/**
+ * R1-UIC-15: one network grant in effect. `revoke` is the row's own route as
+ * the server wrote it; the page never builds one. `null` when it has none.
+ */
+export type GrantRow = {
+  key: string;
+  host: string;
+  scope: string;
+  ruleScope: string;
+  /** R2-16: "auto_approve" for a glob rule, which opens no host by itself. */
+  effect: string;
+  /**
+   * R3-NET-2: a rule's tool; "*" for a rule written for every tool.
+   * R6-REV-6: or a glob this tool's name matches ("request_*").
+   */
+  tool: string;
+  /** R3-NET-8: a saved deny rule closes this host; the grant opens nothing. */
+  closedByDeny: boolean;
+  revoke: { method: string; path: string } | null;
+};
+
 /** The whole `GET /network/settings` body, as the page uses it. */
 export type NetworkSettings = {
   egress: EgressState;
   categories: CategoryState[];
   install: InstallState;
   contact: ContactState;
+  /** `null` when the daemon does not list grants (an older one). */
+  grants: GrantRow[] | null;
 };
+
+function readGrants(raw: unknown): GrantRow[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw
+    .map((item) => asRecord(item))
+    .filter((item) => typeof item.host === "string" && item.host)
+    .map((item, index) => {
+      const revoke = asRecord(item.revoke);
+      const method = asString(revoke.method).toUpperCase();
+      const path = asString(revoke.path);
+      return {
+        key: [asString(item.scope), asString(item.rule_id), asString(item.cell_id), String(item.host), index].join("|"),
+        host: String(item.host),
+        scope: asString(item.scope),
+        ruleScope: asString(item.rule_scope),
+        effect: asString(item.effect),
+        tool: asString(item.tool),
+        closedByDeny: item.closed_by_deny === true,
+        revoke: method && path.startsWith("/") && !path.startsWith("//") ? { method, path } : null,
+      };
+    });
+}
 
 function readCategories(raw: unknown): CategoryState[] {
   return asList(raw)
@@ -173,6 +263,7 @@ export function readNetworkSettings(body: unknown): NetworkSettings | null {
       email: asString(asRecord(asRecord(body).contact).email),
       recipients: asList(asRecord(asRecord(body).contact).recipients).map((host) => String(host)),
     },
+    grants: readGrants(asRecord(body).grants),
   };
 }
 
@@ -501,5 +592,197 @@ export function CategoryToggle({
       title={readOnly ? roleT("role.adminOnly") : undefined}
       onClick={() => void flip()}
     />
+  );
+}
+
+const GRANT_SCOPES = ["process", "session_grant", "session", "saved_rule", "once", "auto_approve"];
+/** The tool whose card these rules answer; a row names any other tool it was written for. */
+const NETWORK_TOOL = "request_network_access";
+
+/**
+ * R2-14: the group a row is listed under. The server's scope "session" is two
+ * things since R1-NET-13: a saved rule for one session (it names its rule's
+ * scope), and an approval given to one session with no rule saved, which
+ * lasts until the server stops. The second was listed under "Saved rules for
+ * one session", although nothing was saved and a restart ends it.
+ *
+ * R2-16: a saved rule whose pattern is a glob (`*`, `*.example.org`) opens no
+ * host by itself since R2-13; it answers a request without a card. Listed
+ * among the hosts it read "* is allowed", so it has a group of its own.
+ */
+function grantGroup(row: GrantRow): string {
+  if (row.effect === "auto_approve") return "auto_approve";
+  return row.scope === "session" && !row.ruleScope ? "session_grant" : row.scope;
+}
+
+/** A known scope in plain words; an unknown one under its stored name. */
+function grantScopeLabel(scope: string): string {
+  const key = "grants.scope." + scope;
+  const label = netT(key);
+  return label === key ? scope || "?" : label;
+}
+
+function grantRuleLabel(ruleScope: string): string {
+  const key = "grants.rule." + ruleScope;
+  const label = netT(key);
+  return label === key ? "" : label;
+}
+
+function groupGrants(grants: GrantRow[]): Array<[string, GrantRow[]]> {
+  const groups = new Map<string, GrantRow[]>();
+  for (const scope of GRANT_SCOPES) groups.set(scope, []);
+  for (const row of grants) {
+    const group = grantGroup(row);
+    const rows = groups.get(group) || [];
+    rows.push(row);
+    groups.set(group, rows);
+  }
+  return [...groups].filter(([, rows]) => rows.length > 0);
+}
+
+function revokeRefusal(error: unknown): string {
+  const refusal = error && typeof error === "object" ? (error as { status?: unknown; code?: unknown }) : null;
+  if (refusal?.status !== 403) return netT("grants.failed", apiErrorText(error));
+  // A session's grant or rule is its owner's to take back (`owner_only`);
+  // an instance-wide one is an administrator's.
+  return netT(refusal.code === "owner_only" ? "grants.ownerOnly" : "grants.forbidden");
+}
+
+/** What `refocusAfterRevoke` reads of the list: the page's element, or a stand-in. */
+export type RevokeList = {
+  querySelectorAll(selector: string): ArrayLike<unknown>;
+  querySelector(selector: string): unknown;
+  contains(node: unknown): boolean;
+};
+
+/**
+ * R4-LEAD-3: where the keyboard goes once a Revoke has answered. The pressed
+ * button is disabled while the request runs and its row is then removed, so
+ * focus fell to the page's body and the next Tab started from the top of the
+ * page. `place` is the pressed row's place among the Revoke buttons: after a
+ * revoke that is the row that moved up into it (the last row when there is no
+ * such row), after a refusal the same row. With no button left, the line that
+ * says nothing is allowed, or the list's name. Focus the person has moved
+ * somewhere else meanwhile is left where they put it.
+ */
+export function refocusAfterRevoke(list: RevokeList | null, place: number, active: unknown, body: unknown): void {
+  if (!list || place < 0) return;
+  if (active && active !== body && !list.contains(active)) return;
+  const buttons = list.querySelectorAll("button[data-grant-revoke]");
+  const target = buttons.length
+    ? buttons[Math.min(place, buttons.length - 1)]
+    : (list.querySelector("[data-network-grants-empty]") ?? list.querySelector("[data-network-grants-name]"));
+  (target as { focus(): void } | null)?.focus();
+}
+
+/**
+ * R1-UIC-15: the network grants in effect, by scope. Revoke sends the row's
+ * own `revoke` route once (a second press while it runs does nothing), then
+ * reads the settings again. A `once` row has no revoke: it ends with its Cell.
+ */
+export function NetworkGrants({
+  grants,
+  onSaved,
+}: {
+  grants: GrantRow[] | null;
+  onSaved: (next: NetworkSettings) => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<ActionNote>(null);
+  const running = useRef(false);
+  const list = useRef<HTMLDivElement | null>(null);
+  if (!grants) return null;
+  const revoke = async (row: GrantRow): Promise<void> => {
+    if (!row.revoke || running.current) return;
+    running.current = true;
+    // R4-LEAD-3: this row's place among the Revoke buttons, in the order drawn.
+    const place = groupGrants(grants)
+      .flatMap(([, rows]) => rows)
+      .filter((item) => item.revoke)
+      .findIndex((item) => item.key === row.key);
+    setBusy(row.key);
+    setNote(null);
+    try {
+      await api(row.revoke.path, { method: row.revoke.method });
+      setNote({ text: netT("grants.revoked", row.host) });
+    } catch (error) {
+      setNote({ text: revokeRefusal(error), err: true });
+    }
+    try {
+      const next = readNetworkSettings(await api("/network/settings"));
+      if (next) onSaved(next);
+    } catch {
+      /* the list stays as it was read */
+    }
+    running.current = false;
+    setBusy(null);
+    // The list is drawn again before a timer runs.
+    setTimeout(() => {
+      const drawn = list.current;
+      if (drawn) refocusAfterRevoke(drawn, place, drawn.ownerDocument.activeElement, drawn.ownerDocument.body);
+    }, 0);
+  };
+  return (
+    <div class="cust-row net-grants" data-network-grants="" ref={list}>
+      <div class="info">
+        <div class="nm" data-network-grants-name="" tabIndex={-1}>
+          {netT("grants.name")}
+        </div>
+        <div class="ds">{netT("grants.desc")}</div>
+        {grants.length ? (
+          groupGrants(grants).map(([scope, rows]) => (
+            <div class="net-grant-group" data-grant-scope={scope} key={scope}>
+              <div class="net-grant-scope">{grantScopeLabel(scope)}</div>
+              <ul class="net-grant-list">
+                {rows.map((row) => {
+                  // The "session" group's heading already says whose rule it is.
+                  const rule = scope === "session" ? "" : grantRuleLabel(row.ruleScope);
+                  return (
+                    <li class="net-grant" data-grant-host={row.host} key={row.key}>
+                      <span class="net-grant-host">{row.host}</span>
+                      {rule ? <span class="ds">{rule}</span> : null}
+                      {row.tool === "*" ? (
+                        <span class="ds">{netT("grants.everyTool")}</span>
+                      ) : row.tool && row.tool !== NETWORK_TOOL ? (
+                        <span class="ds" data-grant-tool={row.tool}>
+                          {netT("grants.toolGlob", row.tool)}
+                        </span>
+                      ) : null}
+                      {row.closedByDeny ? (
+                        <span class="ds" data-grant-closed="">
+                          {netT("grants.closedByDeny")}
+                        </span>
+                      ) : null}
+                      {row.revoke ? (
+                        <button
+                          type="button"
+                          class="outline-btn small"
+                          data-grant-revoke=""
+                          disabled={busy !== null}
+                          onClick={() => void revoke(row)}
+                          // A held key is one revoke: focus now lands on the next row's button.
+                          onKeyDown={(event) => {
+                            if (event.repeat) event.preventDefault();
+                          }}
+                        >
+                          {netT(busy === row.key ? "grants.revoking" : "grants.revoke")}
+                        </button>
+                      ) : row.scope === "once" ? (
+                        <span class="ds">{netT("grants.endsWithCell")}</span>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))
+        ) : (
+          <div class="ds" data-network-grants-empty="" tabIndex={-1}>
+            {netT("grants.empty")}
+          </div>
+        )}
+        <ActionStatus note={note} />
+      </div>
+    </div>
   );
 }

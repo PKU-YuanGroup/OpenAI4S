@@ -14,6 +14,7 @@ from openai4s.kernel.readiness import (
     NEEDS_REPAIR,
     NEEDS_SETUP,
     READY,
+    RUNTIME_MISMATCH,
     UNAVAILABLE,
     load_standard_profile_requirements,
     readiness_failure_message,
@@ -537,7 +538,9 @@ def test_requirements_digest_is_stable_across_environment_locations(tmp_path):
     assert first_result["requirements_digest"] == second_result["requirements_digest"]
 
 
-def test_wrong_runtime_is_repairable_but_never_claimed_ready(tmp_path):
+def test_wrong_runtime_is_its_own_state_and_never_claimed_ready(tmp_path):
+    # H-52: a runtime mismatch used to be NEEDS_REPAIR with the whole manifest
+    # listed as missing, which read as "the R environment lacks its packages".
     found = _complete_environments(tmp_path)
     r = found[1]
     r.language = "python"
@@ -546,8 +549,10 @@ def test_wrong_runtime_is_repairable_but_never_claimed_ready(tmp_path):
 
     result = standard_profile_readiness(enabled=True, discover=lambda: found)
 
-    assert result["state"] == NEEDS_REPAIR
-    assert result["missing_packages"]["r"] == list(R_REQUIREMENTS)
+    assert result["state"] == RUNTIME_MISMATCH
+    assert result["ready"] is False
+    assert "r" not in result["missing_packages"]
+    assert result["remediation"] is None
     assert result["environments"][1]["issue"] == "runtime_mismatch"
 
 

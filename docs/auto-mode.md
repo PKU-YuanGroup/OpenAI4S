@@ -993,7 +993,9 @@ the Audit view, hint composition with the send lane), by
 `tests/test_auto_mode_browser_fixture.py` (SQLite seeds pinned against the
 real `AutoModeService`), and by `tests/browser_auto_mode_status.mjs`, which
 drives a real gateway in English and Chinese and fails on any non-GET the
-surface makes. The service assertions and menu cases below are the contract
+surface makes (the seen mark that opening a session writes,
+`POST /frames/{id}/seen`, is the session list's and is counted apart). The
+service assertions and menu cases below are the contract
 those files check; the rows about PATCH, clear, revision conflict and the
 autonomous confirm belong to the section 4 editor and stay open until it is
 built.

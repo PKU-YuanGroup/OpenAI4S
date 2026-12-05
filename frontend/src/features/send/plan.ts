@@ -65,16 +65,30 @@ const PLAN_COPY: Record<"zh" | "en", Record<string, string>> = {
   zh: {
     "plan.eyebrow.unconfirmed": "计划已结束，有步骤未确认完成",
     "plan.status.unconfirmed": "执行已结束（{0}/{1}），{2} 个步骤开始后未确认完成",
+    "plan.status.unmarked": "执行已结束（{0}/{1}），{2} 个步骤没有标记为完成",
     "plan.step.unconfirmed": "已开始，未确认完成",
     "plan.scope.title": "范围与风险",
+    "plan.scope.only": "范围",
+    "plan.risks.title": "风险",
+    "plan.decisions.title": "需要你决定的事",
     "plan.parallel": "并行运行 · {0} 个智能体",
+    "plan.conf.high": "高置信度",
+    "plan.conf.medium": "中等置信度",
+    "plan.conf.low": "低置信度",
   },
   en: {
     "plan.eyebrow.unconfirmed": "PLAN ENDED — STEPS NOT CONFIRMED",
     "plan.status.unconfirmed": "Execution ended ({0}/{1}); {2} started step(s) not confirmed",
+    "plan.status.unmarked": "Execution ended ({0}/{1}); {2} step(s) not marked done",
     "plan.step.unconfirmed": "Started, not confirmed",
     "plan.scope.title": "Scope and risks",
+    "plan.scope.only": "Scope",
+    "plan.risks.title": "Risks",
+    "plan.decisions.title": "Decisions for you",
     "plan.parallel": "Runs in parallel · {0} agents",
+    "plan.conf.high": "high confidence",
+    "plan.conf.medium": "medium confidence",
+    "plan.conf.low": "low confidence",
   },
 };
 
@@ -84,6 +98,20 @@ export function planT(key: string, ...args: unknown[]): string {
   return args.length
     ? String(s).replace(/\{(\d+)\}/g, (m, i) => (args[+i] != null ? String(args[+i]) : m))
     : s;
+}
+
+/**
+ * R1-UIC-20: the confidence badge's words. The server stores the plan's own
+ * word (`server/plans.py` asks for `high|medium|low` and turns a number into
+ * one of them); those three are worded in the page's language. Any other
+ * stored word keeps its own text ("high 置信度" was the stored English word
+ * on a Chinese page). A number, or a numeric string, gets its level's words.
+ */
+export function planConfText(c: unknown): string {
+  const word = typeof c === "string" ? c.trim().toLowerCase() : "";
+  if (word === "high" || word === "medium" || word === "low") return planT("plan.conf." + word);
+  if (typeof c === "string" && isNaN(parseFloat(c))) return t("plan.confidenceSuffix", c);
+  return planT("plan.conf." + planConfLevel(c));
 }
 
 /**
@@ -118,6 +146,18 @@ export function planCardLabels(
     return {
       eyebrow: planT("plan.eyebrow.unconfirmed"),
       status: planT("plan.status.unconfirmed", done, total, open),
+      statusCls: "unconfirmed",
+    };
+  }
+  // R1-UIC-11: the server keeps `completed` for an execution turn that ended
+  // normally with steps never marked (`pending`: no `host.plan_update` for
+  // them). That is a run that ended, not a plan carried out: "PLAN COMPLETE"
+  // over "0/2" said both.
+  const unmarked = steps.filter((s) => !planStepSettled(s.status)).length;
+  if (st === "completed" && unmarked > 0) {
+    return {
+      eyebrow: planT("plan.eyebrow.unconfirmed"),
+      status: planT("plan.status.unmarked", done, total, unmarked),
       statusCls: "unconfirmed",
     };
   }
@@ -169,6 +209,10 @@ export type Plan = {
   confidence?: unknown;
   /** G-66: what the plan covers and what limits its conclusions. */
   scope_and_risks?: unknown;
+  /** H-83: one risk per item. */
+  risks?: unknown;
+  /** H-83: one choice left to the user per item. */
+  decisions?: unknown;
   status?: string;
   steps?: PlanStep[];
   [key: string]: unknown;
@@ -218,18 +262,7 @@ export function planHead(p: Plan, eyebrow: string): HTMLElement {
   if (p.confidence) {
     const lvl = planConfLevel(p.confidence);
     const badge = el("span", "pc-conf " + lvl);
-    badge.appendChild(
-      el(
-        "span",
-        null,
-        t(
-          "plan.confidenceSuffix",
-          typeof p.confidence === "string" && isNaN(parseFloat(p.confidence))
-            ? p.confidence
-            : lvl,
-        ),
-      ),
-    );
+    badge.appendChild(el("span", null, planConfText(p.confidence)));
     head.appendChild(badge);
   }
   return head;
@@ -383,13 +416,60 @@ export function updatePlanProgress(m: Record<string, unknown>): void {
   down();
 }
 
-/** G-66: the plan's scope and risks, under its steps; null when it has none. */
-export function planScopeSection(plan: { scope_and_risks?: unknown }): HTMLElement | null {
-  const text = typeof plan.scope_and_risks === "string" ? plan.scope_and_risks.trim() : "";
-  if (!text) return null;
+// R1-UIC-3: "1." is a marker, "0.5" is a number.
+const POINT_BULLET = /^\s*(?:[-*•·]|\(?\d{1,2}(?:[)、]|\.(?!\d))|[①-⑩])\s*/;
+// R1-UIC-3: a period after an abbreviation or an initial ("et al. (2020)",
+// "e.g. HeLa", "Fig. S2", "U.S. Census") ends no sentence; a numbered marker
+// still starts a point.
+const POINT_SPLIT =
+  /(?<=[。；;])\s*|(?<=\.)\s+(?=\d{1,2}[).、]\s)|(?<=\.)(?<!\b(?:e\.g|i\.e|et al|cf|vs|approx|ca|[Ff]igs?|[Ee]qs?|[Rr]efs?|[Ss]uppl|[Ss]ec|Dr|Prof|St|[A-Z])\.)\s+(?=[A-Z(])/;
+
+/**
+ * H-83: short points from a list, or from text written one per line -- and
+ * a one-paragraph text cut after each sentence, so five caveats run
+ * together read as five lines.
+ */
+export function planPoints(value: unknown): string[] {
+  let parts: string[] = [];
+  if (Array.isArray(value)) parts = value.map((item) => String(item ?? ""));
+  else if (typeof value === "string" && value.trim()) {
+    const lines = value.split(/\n+/).filter((line) => line.trim());
+    parts = lines.length > 1 ? lines : value.split(POINT_SPLIT);
+  }
+  return parts.map((part) => part.replace(POINT_BULLET, "").trim()).filter(Boolean);
+}
+
+/**
+ * G-66: the plan's scope and risks, under its steps; null when it has none.
+ * H-83: one line per point, and the risks apart from the decisions the
+ * plan leaves to the user, each under its own heading.
+ */
+export function planScopeSection(plan: {
+  scope_and_risks?: unknown;
+  risks?: unknown;
+  decisions?: unknown;
+}): HTMLElement | null {
+  const scope = planPoints(plan.scope_and_risks);
+  const risks = planPoints(plan.risks);
+  const decisions = planPoints(plan.decisions);
+  if (!scope.length && !risks.length && !decisions.length) return null;
   const box = el("div", "pc-scope");
-  box.appendChild(el("div", "pc-scope-h", planT("plan.scope.title")));
-  box.appendChild(el("div", "pc-scope-t", text));
+  const group = (title: string, points: string[], kind: string): void => {
+    if (!points.length) return;
+    box.appendChild(el("div", "pc-scope-h", title));
+    if (points.length === 1 && kind === "scope") {
+      box.appendChild(el("div", "pc-scope-t", points[0]!));
+      return;
+    }
+    const list = el("ul", "pc-scope-l " + kind);
+    for (const point of points) list.appendChild(el("li", "pc-scope-i", point));
+    box.appendChild(list);
+  };
+  // With its own lists beside it, the scope text is the scope only.
+  const split = risks.length > 0 || decisions.length > 0;
+  group(planT(split ? "plan.scope.only" : "plan.scope.title"), scope, "scope");
+  group(planT("plan.risks.title"), risks, "risks");
+  group(planT("plan.decisions.title"), decisions, "decisions");
   return box;
 }
 

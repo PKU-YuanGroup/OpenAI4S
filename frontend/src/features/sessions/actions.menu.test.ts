@@ -372,12 +372,11 @@ describe("Session options menu", () => {
         .map((item) => item.node as unknown as FakeNode | undefined)
         .filter((node) => node && node.className === "ctx-heading")
         .map((node) => node!.textContent);
-      expect(headings).toEqual(
-        (["groupModes", "groupReview", "groupSession", "groupSettings"] as const).map(optionsMenuCopy),
-      );
+      // H-59: no "Open Settings" group any more; one gear item instead.
+      expect(headings).toEqual((["groupModes", "groupReview", "groupSession"] as const).map(optionsMenuCopy));
       const compute = items.find((item) => item.label === t("composer.option.compute"))!;
       const runtime = items.find((item) => item.label === nbT("nb.env.menuItem"))!;
-      expect(compute.desc).toBe(optionsMenuCopy("computeDesc"));
+      expect(compute.desc).toBeUndefined();
       expect(runtime.desc).toBe(optionsMenuCopy("runtimeDesc"));
       // The status block closes the menu, after a separator; it titles itself.
       expect(items.at(-1)!.node).toBe(autoModeNode);

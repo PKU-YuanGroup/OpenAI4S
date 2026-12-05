@@ -67,9 +67,10 @@ def all_sources() -> tuple[Any, ...]:
     """Every built-in source this version ships, in catalog order."""
 
     from openai4s.host.science import DATABASES
+    from openai4s.host.science_more import MORE_DATABASES
     from openai4s.host.stage10_science import STAGE10_DATABASES
 
-    return DATABASES + STAGE10_DATABASES
+    return DATABASES + MORE_DATABASES + STAGE10_DATABASES
 
 
 def known_source_ids() -> tuple[str, ...]:

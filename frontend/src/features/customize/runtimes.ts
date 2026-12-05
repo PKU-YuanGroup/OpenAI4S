@@ -32,7 +32,11 @@ const COPY: CopyTable = {
     "rt.r.unchecked": "Could not check which R packages load.",
     "rt.r.managedHint":
       "The managed R environment includes them: build it with “Build managed R environment” below. OpenAI4S does not install R packages one by one.",
-    "rt.packages.name": "Common Python packages in the built-in environment",
+    // H-55: the list is read from the environment new sessions run in (it
+    // was the daemon's own venv, labelled "the built-in environment").
+    "rt.packages.name": "Common Python packages in the “{0}” environment",
+    "rt.packages.where": "Where new sessions run · Python {0}",
+    "rt.packages.unavailable": "Could not read the package list of the “{0}” environment.",
     "rt.packages.installing": "installing…",
     "rt.packages.detail": "{0} of {1} installed: {2}",
     "rt.packages.missing": "Not installed: {0}",
@@ -64,7 +68,10 @@ const COPY: CopyTable = {
     "rt.r.pkgMissing": "{0} 不可用",
     "rt.r.unchecked": "无法检测 R 包是否可用。",
     "rt.r.managedHint": "托管的 R 环境自带这些包：用下方的「构建托管的 R 环境」构建它。OpenAI4S 不会逐个安装 R 包。",
-    "rt.packages.name": "内置环境里的常用 Python 包",
+    // H-55
+    "rt.packages.name": "「{0}」环境里的常用 Python 包",
+    "rt.packages.where": "新会话默认在这里运行 · Python {0}",
+    "rt.packages.unavailable": "无法读取「{0}」环境的软件包列表。",
     "rt.packages.installing": "安装中…",
     "rt.packages.detail": "已安装 {0} / {1} 个：{2}",
     "rt.packages.missing": "未安装：{0}",

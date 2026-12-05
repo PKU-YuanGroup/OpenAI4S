@@ -97,7 +97,7 @@ def test_two_concurrent_resume_posts_start_exactly_one_turn(tmp_path):
     lock = threading.Lock()
     turns: list[str] = []
 
-    def _run_message(root_frame_id, project_id, seed, model, plan=False):
+    def _run_message(root_frame_id, project_id, seed, model, plan=False, origin=None):
         del project_id, model, plan
         with lock:
             turns.append(seed)
@@ -321,7 +321,7 @@ def test_two_concurrent_approve_posts_start_exactly_one_turn(tmp_path):
     lock = threading.Lock()
     turns: list[str] = []
 
-    def _run_message(root_frame_id, project_id, seed, model, plan=False):
+    def _run_message(root_frame_id, project_id, seed, model, plan=False, origin=None):
         del project_id, model, plan
         with lock:
             turns.append(seed)

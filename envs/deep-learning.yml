@@ -1,0 +1,54 @@
+# deep-learning — opt-in: CPU PyTorch, gradient boosting, genomics IO and PDF
+# reading on Python 3.11 (H-53).
+#
+# Nothing builds it unless asked: not `openai4s setup`, not `--profile full`,
+# not the first-run step. Ask with `openai4s setup --profile deep-learning`
+# or "Add deep learning" in the environment card. A session runs in it once
+# it is picked in the Notebook's environment picker; packages are still not
+# installable from inside a session.
+#
+# CPU only: the `cpu*` build strings keep conda-forge from choosing a CUDA
+# build of PyTorch. A GPU build belongs in an environment of its own.
+name: deep-learning
+channels:
+  - conda-forge
+  - bioconda
+  # Never the Anaconda `defaults` channel a user's .condarc may add: its
+  # terms of service stop a non-interactive solve, and it is not conda-forge.
+  - nodefaults
+dependencies:
+  - python=3.11
+  # deep learning, CPU build
+  - pytorch=*=cpu*
+  # gradient boosting
+  - xgboost
+  - lightgbm
+  # genomics IO (bioconda) and PDF reading
+  - pysam
+  - pymupdf
+  # The kernel's common baseline (kernel/preinstall.py CORE_PACKAGES), so a
+  # session in this environment never reports one of them missing.
+  - numpy
+  - pandas<3
+  - scipy
+  - matplotlib
+  - seaborn
+  - scikit-learn
+  - statsmodels
+  - sympy
+  - networkx
+  - biopython
+  - pillow
+  - requests
+  - httpx
+  - beautifulsoup4
+  - lxml
+  - openpyxl
+  - tabulate
+  - tqdm
+  - pyyaml
+  - plotly
+  - h5py
+  - pyarrow
+  - python-dateutil
+  - regex

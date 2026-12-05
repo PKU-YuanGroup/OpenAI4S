@@ -1,0 +1,73 @@
+/* H-101: numbered source. The gutter shares the source's font, line height
+   and top padding so each number sits on its line; it is never selected or
+   copied. Numbered source does not wrap (a wrapped line would misalign every
+   later number); a long line scrolls sideways. */
+.renderer-goto {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 0.5px solid var(--border, #e6dfd8);
+  font-size: 12px;
+  color: var(--text-400, #6c6a64);
+}
+.renderer-goto-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.renderer-goto-input {
+  width: 7em;
+  padding: 3px 6px;
+  border: 0.5px solid var(--border, #e6dfd8);
+  border-radius: var(--radius, 8px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.renderer-goto-status:empty {
+  display: none;
+}
+.renderer-lines {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+}
+.renderer-lines > .renderer-gutter {
+  box-sizing: border-box;
+  padding-left: 12px;
+  padding-right: 10px;
+  border-right: 0.5px solid var(--border, #e6dfd8);
+  color: var(--text-400, #6c6a64);
+  text-align: right;
+  white-space: pre;
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* One set of line metrics for both columns, pinned here: the viewer's
+   `.viewer-body pre` (12px, 14px padding) outranks `.renderer-source`
+   (12.5px, 16px), and a gutter that copied either one drifted off its
+   lines by a pixel a line. This selector outranks both. */
+.renderer-lines > .renderer-gutter,
+.renderer-lines > pre.renderer-source {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.58;
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+.renderer-lines > .renderer-source {
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}
+.renderer-line-mark {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: rgba(204, 120, 92, 0.16);
+  pointer-events: none;
+}

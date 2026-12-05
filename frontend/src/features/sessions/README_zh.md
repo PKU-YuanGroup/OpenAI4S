@@ -8,7 +8,7 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 
 | 文件 | 职责 |
 | --- | --- |
-| [`actions.ts`](actions.ts) | 会话菜单、导入导出、标题、取消。app.js:7411-7793。会话选项菜单里有运行环境选择（`notebook/envmenu.ts`）。 G-37：会话菜单的“置顶 / 取消置顶”。 |
+| [`actions.ts`](actions.ts) | 会话菜单、导入导出、标题、取消。app.js:7411-7793。会话选项菜单里有运行环境选择（`notebook/envmenu.ts`）。 G-37：会话菜单的“置顶 / 取消置顶”。 R1-UIC-13：对子智能体的帧，上下文用量对话框不读取 `/context`。 |
 | [`api.ts`](api.ts) | `API`、`ApiError`、`api()`、`apiErrorText`。app.js:84-119。 |
 | [`binds.ts`](binds.ts) | 迟绑定，避免 dashboard 与 conversation 互相 import。 |
 | [`boot.ts`](boot.ts) | window 导出、`setLoadSessionsImpl`、工作台点击接线。Shell 的事件立即绑定，但首个视图要等语言分块加载完成（或加载失败、或超过 `I18N_ROUTE_WAIT_MS`）才路由：仪表盘列表、侧栏和打开的会话经 `t()` 渲染，字典到达后不会重绘。若等待超时，这些列表（仪表盘、侧栏、空会话）会在字典真正到达时重绘一次。切换语言时（app.js `rerenderI18n`）用已有数据重绘仪表盘列表、项目菜单、侧栏、未命名标题、空会话、输入框占位符（运行中的回合保留排队文案）、排队条、转录中的文件条和右侧面板，不发新请求。 G-38：绑定阅读游标（`bindReadCursor`）。 G-42：启动通知（`bootNotifications`）；G-37：读取置顶。 |
@@ -23,6 +23,7 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`conversation.identity.test.ts`](conversation.identity.test.ts) | 断言这些 re-export 与拥有车道装上的是同一个函数对象。 |
 | [`conversation.newsession.test.ts`](conversation.newsession.test.ts) | `newSession` 在发布新 id 之前先释放上一个对话（取消订阅、Notebook 缓存）；共享路径只在对话真正打开后才 resolve；只有 `reuseEmpty` 请求才会让服务器复用未使用的会话。 |
 | [`actions.menu.test.ts`](actions.menu.test.ts) | M-9：「+」菜单只负责附加或选择文件；请求审核、另存为技能、上下文用量在当前会话的会话菜单里。菜单项都接到真实实现：「存为技能」以当前对话为种子打开设置里的技能编辑器，「运行位置」打开运行位置对话框，项目研究视图的时间线把各会话的动作组画成卡片，上下文用量卡片用当前语言标注。「另存为技能」读取执行日志，用真正跑过的单元（跳过失败的尝试）生成 Procedure，并附上其中函数的 kernel.py 草稿（M-84）。 |
+| [`actions.r1.test.ts`](actions.r1.test.ts) | R1-UIC-1：在子智能体的只读页面上，顶栏的会话菜单只提供「导出为 Markdown」和「下载产物」；普通会话保留完整菜单。 |
 | [`actions.directory.test.ts`](actions.directory.test.ts) | 会话菜单操作让侧栏目录保持真实：「新建文件夹并移入」建的文件夹会被列出，而不是被缓存的文件夹列表挡掉；删除当前会话后即使随后的列表刷新失败，也不会重新打开被删的会话。 |
 | [`actions.cancel.test.ts`](actions.cancel.test.ts) | 取消回执只有在它命名的执行仍是本客户端正在运行的那个时，才切换到「正在停止…」。 |
 | [`dashboard.ts`](dashboard.ts) | 首页列表、项目搜索 / 加载更多 / 重试、示例 CTA 轮询绑视图生命周期，以及仪表盘唯一的 4 秒轮询，其他功能经 `onDashPoll` 搭载。 「运行中」（卡片、页眉计数和项目徽标）有自己的读取：`/frames?running=1`，按每页 50 条最多走 4 页（超出时显示「N+」）；「最近会话」读历史页 `/frames?limit=50`。运行读取成功过一次之后，什么在运行只以它为准（P1-1）。轮询只读运行列表，只有运行集合变化或历史上次读取失败时才重读历史。每次读取都有 10 秒期限、请求令牌和在途保护：失败时保留上次确认的列表，提示确认时间并提供重试；被取代的读取或离开视图后到达的响应会被丢弃；列表只有在读取成功后才会显示为空。等待审批、又没有「需要处理」卡片的运行卡片显示待批准徽标。 每个会话只列一次：等你决定的只在「需要处理」里，运行中的只在「运行中」卡片里，其余在「最近会话」（其他会话都在上方时会说明，而不是显示「还没有会话」）；运行中卡片的副标题是项目名，任务摘要只在比标题多说了内容时才显示。示例分析会保留一条状态提示（运行中，之后是已完成或「6 个单元中有 N 个没有完成」，来自 `/example/session` 的 `result`），带打开会话的按钮；示例按钮是有样式的主按钮。 G-35：页头的 `#dash-waiting-count`（`waitingFrameIds`：每张待处理卡片的会话加上等待批准的运行中会话，各计一次）。 |
@@ -34,6 +35,16 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`dom.ts`](dom.ts) | `$` / `el` / `ago` / `navURL` / composer 辅助；`FRAME_ROUTE` / `PROJECT_ROUTE` / `routesToWorkspace` 由 `routeInitialView` 与 Shell 首帧共用。`setTitle` 从静态 `data-i18n-val` 标签手中接管 `#conv-title`，并按 `displayWidth` 设宽度：一个汉字按两个拉丁字符计（VIEW-4）；`clipTitle` 截短浏览器标签页上的会话名。 `ago` 使用共享的、随界面语言变化的相对时间（`chrome/dom.ts`）。 |
 | [`icon.ts`](icon.ts) | 本车道菜单、行和 `[data-icon]` 标记用的 `icon` / `iconEl` / `paintIcons`。图形路径取自共享的 `icons/paths.ts` 表。 |
 | [`imported.ts`](imported.ts) | M-66：当打开的会话是被隔离的导入副本（读 `/kernel` 状态，再跟随 Recovery 动作）时，在对话上方显示“只读副本”横幅，并可打开 Recovery 面板里需确认的「全新重启」；输入框和发送按钮被禁用并说明原因，切到其他会话时恢复；没有消息的副本显示只读说明，而不是「开始新的分析」的示例卡片。由 `boot.ts` 安装。 |
+| [`subagent.ts`](subagent.ts) | H-74：当打开的帧是被委派的子智能体（`GET /frames/{id}/subagent` 返回 200）时，用它自己的只读页面代替空白的“开始新的分析”：横幅写出父会话并带“返回父会话”，下面是任务书、结果、它运行的 Cell、转发给它的步骤和它的文件（点开在查看器里打开）。页面显示期间输入框、发送按钮和标题都不可用，页面标题是子智能体的名字而不是它的角色；其他帧保持原来的视图。R1-UIC-1：附件、会话选项、语音输入、发送菜单和模型选择也都不可用，拖到输入框上的文件会被拒收，顶栏的会话菜单只提供导出（`subagentPageShown`）。由 `boot.ts` 安装；中英文文案在它自己的表里。 R1-UIC-6：不再每打开一个会话就请求子智能体页面（根会话回答 404，每次都在控制台记一条错误）：会话列表里显示为根会话的（`knownRoot`，没有 `parent_frame_id`）不再请求；列表读取期间先等待；其他会话先读一次 `GET /frames/{id}`，只有带父会话的才请求页面，每次打开最多一次。 R1-UIC-8：“返回父会话”（`backToParent`）落在启动这个子智能体的委派卡片上（`delegationCardFor`：屏幕上子任务里含这个会话的委派步骤），在父会话自己滚到末尾的那一帧之后，通过 `revealInTranscript` 定位。 R1-UIC-13：父帧判断改用 `frameKind.ts` 的读取，与工作台共用。 R1-UIC-14：结果部分说明一次子智能体结束时停止了几个后台任务（`result.background_stopped`）。 R1-UIC-17：与页面一起读取一次子会话的 `GET /frames/{id}/execution-log`；每个单元下方（折叠区之外）列出它写出的文件，与 `execution/wrote.ts` 的做法相同（已保存的文件打开对应的版本，未保存的显示为普通文字并加以说明），按 `cell_index` 对应；读不到执行日志时什么也不加。 |
+| [`subagent.css`](subagent.css) | 子智能体页面的样式；页面显示期间隐藏 `#messages`（空会话视图）。 |
+| [`subagent.test.ts`](subagent.test.ts) | 子帧显示任务书、结果、Cell 和文件，并写出父会话；输入框、发送和标题只读，“返回父会话”打开父会话；普通会话不受影响，从子帧回来后一切恢复；页面有中文文案。 |
+| [`subagent.r1.test.ts`](subagent.r1.test.ts) | R1-UIC-1：在子智能体页面上，附件、会话选项、语音输入、发送菜单和模型选择都不可用（有东西把其中一个重新启用时会再锁上），拖到输入框上的文件被拒收；回到普通会话后全部恢复。 |
+| [`subagent.probe.r1.test.ts`](subagent.probe.r1.test.ts) | R1-UIC-6：列表里显示为根会话的不发请求；子智能体每次打开只请求一次，列表刷新不会再请求；深链接会等列表读完；列表里还没有的新会话只读会话本身，不请求页面。 |
+| [`frameKind.ts`](frameKind.ts) | R1-UIC-13：判断一个帧是子智能体的（子帧）还是会话的根帧：会话列表里列出的是根帧，其他帧读一次 `GET /frames/{id}`，结果保留。`ROOT_ONLY_VIEWS` 列出子帧会返回 `404 not_a_session_root` 的视图（branches、context、security、delegations）。`childFrameIfAsked` 让工作台等待已经开始的读取，而不自己发起读取。 |
+| [`frameKind.r1.test.ts`](frameKind.r1.test.ts) | R1-UIC-13：对子帧，工作台不读取这四个只属于根帧的视图（子帧判断仍在进行时也一样），对根帧四个都读取；在子智能体页面上，上下文用量对话框不读取 `/context`。 |
+| [`subagent.bgstopped.r1.test.ts`](subagent.bgstopped.r1.test.ts) | R1-UIC-14：子结果的 `background_stopped` 在委派卡片的详情里和子智能体页面上（只出现一次）显示为“已结束，并停止了它启动的 N 个后台任务”（英文同理）；字段缺失、为空或不是列表时什么也不显示。 |
+| [`subagent.wrote.r1.test.ts`](subagent.wrote.r1.test.ts) | R1-UIC-17：页面和执行日志各读取一次；“写出：”一行紧跟写出这些文件的单元，已保存的文件打开对应的版本，未保存的是普通文字并加以说明；页面级的文件列表不变；没有执行日志时页面与之前相同。 |
+| [`subagent.back.r1.test.ts`](subagent.back.r1.test.ts) | R1-UIC-8：返回按钮打开父会话并落在启动这个子智能体的卡片上（展开回合过程、卡片居中并闪烁、停止跟随末尾）；能找到并行委派中的这个子智能体，不在屏幕上的卡片不算；打开落到别处或没有父会话时不再做别的。 |
 | [`imported.test.ts`](imported.test.ts) | 隔离的副本显示横幅并禁用输入框；普通会话不受影响；切到下一个普通会话时恢复输入框；已不在打开状态的会话的迟到结果被忽略。 |
 | [`index.ts`](index.ts) | 对外 re-export；import 时挂 window 名字。 |
 | [`lane.ts`](lane.ts) | 用 `isReady` 包一层，调用后续车道的 window 名字。 |
@@ -48,8 +59,10 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`messages.ts`](messages.ts) | `fetchRecentMessages` / `fetchOlderMessages` / `fetchAllMessages` / 更早消息条。 |
 | [`package.ts`](package.ts) | 会话包导入对话框（文件、校验、校验结果、导入，然后打开会话或给出导入器拒绝的原因；TEAM-20），以及会话包 / 产物 zip 的导出：先取回字节，被拒绝时显示原因，完成时说明保存了什么（TEAM-13）。`flash` 是会自动消失的状态行。 |
 | [`package.test.ts`](package.test.ts) | 导入被拒绝时在对话框里显示（而不只写进隐藏的输入框提示），校验失败不会导入，校验通过则打开会话；导出会话包报告大小，409 会被报告而不是被下载。 |
-| [`markdown-export.ts`](markdown-export.ts) | “导出为 Markdown”（TEAM-12）：每个回合一节，按执行顺序附上每个单元的源码和截断后的输出，图片产物以 data URI 内嵌在产生它的单元下，站内链接只保留文字。 |
+| [`markdown-export.ts`](markdown-export.ts) | “导出为 Markdown”（TEAM-12）：每个回合一节，按执行顺序附上每个单元的源码和截断后的输出，图片产物以 data URI 内嵌在产生它的单元下，站内链接只保留文字。H-10：审核跟进行（REST 的 `review_followup`）导出为“自动审核”一节，只有标签行和发现，从不导出提示原文。 R1-UIC-7：发现说明的后续各行缩进在它的列表项下，行首的 Markdown 标记（`#`、`-`、`1.`、`---`、代码围栏、`>` 等）被转义，保持为文字（以前一个代码围栏会吞掉导出的剩余部分）；标题合为一行；严重程度用“溯源 → 审核”里的词（高/中/低，英文 High/Medium/Low），不认识的值原样保留。 |
 | [`markdown-export.test.ts`](markdown-export.test.ts) | 每个回合一个标题、代码与输出按顺序且不含完成调用、图片内嵌在其单元下且不留 `/api/` 链接、长输出被截断、只在预算内内嵌图片。 |
+| [`markdown-export.h10.test.ts`](markdown-export.h10.test.ts) | H-10：审核跟进行在两种界面语言下都导出为自动审核一节（标签行，以及带严重程度、标题和说明的发现），没有协议词，也没有用户标题；H-10 之前存的行只显示标签行；看起来相似的用户消息仍是用户自己的。 |
+| [`markdown-export.r1.test.ts`](markdown-export.r1.test.ts) | R1-UIC-7：多行的发现（空行、标题、列表项、有序项、分隔线、代码围栏、引用）留在自己的列表项里，导出只有它自己的标题；两种语言下严重程度都是审核卡片上的词；不认识的严重程度原样保留。 |
 | [`paging.test.ts`](paging.test.ts) | 分页常量、会话排序、走页/去重、仪表盘过滤。 |
 | [`picker.ts`](picker.ts) | G-41：输入框 `#` 选择器的条目：先列本项目的会话（侧栏列表），再列其他项目的会话（一次 `/frames?limit=50` 读取，缓存一分钟；`otherProjectSessions` 最多等 1.5 秒），每条带项目名、最近活动时间和状态（`sessionStateLabel`）。 |
 | [`picker.test.ts`](picker.test.ts) | 按项目分组并带项目、时间和状态；一分钟最多读一次；读取失败或太慢时不列其他项目；分组标题不影响高亮行。 |
@@ -64,6 +77,7 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`actions.export.test.ts`](actions.export.test.ts) | Markdown 导出要求读取成功及结构有效，并固定会话标题。 |
 | [`projects.navigation.test.ts`](projects.navigation.test.ts) | 已过期的项目导航不能覆盖当前会话及会话/文件夹列表；菜单筛选会取消待处理的项目打开（包含 A→B→A 重复筛选），该次打开随即把视图交还——重新加载被它在入口处退役了读取的那个会话；若工作区已显示而没有会话，则打开菜单所选的项目；当前导航将所有权交给其会话。列表读取以所属项目为界，而不是视图代际：同一项目的刷新即使被打开会话或回到 Home 抢先，也照样生效。没有列出任何会话的项目会请求复用未使用的会话。 |
 | [`share.test.ts`](share.test.ts) | 只有剪贴板确认写入后，复制才提示“已复制”；写入被拒绝时如实报告失败，并选中链接以便手动复制。中转服务器未连接时，在链接上方（以及创建之前）说明并附最近的错误；毫秒时间戳的 `expires_at` 按日期显示；显示快照的条目数；撤销在对话框内确认，不用 `confirm()`。 |
+| [`sessionOptions.h59.test.ts`](sessionOptions.h59.test.ts) | H-59：会话选项菜单里的记忆、专家和计算环境各占一行，都只作用于本会话：记忆是开关，修改本会话的 `memory_enabled`；专家打开一个逐个打勾的选择菜单，修改本会话的 `specialists`；计算环境打开本会话的运行位置对话框。三者都不再打开设置页，只有一个齿轮项通往设置；设置里关闭了记忆时，记忆一行会说明并打开设置的记忆页，而不是给出一个打不开记忆的开关。 |
 | [`share.ts`](share.ts) | 分享对话框：创建、复制、更新或撤销会话的只读链接。app.js:7560-7697。显示中转隧道是否连接（打开期间每 4 秒重读）、快照发布了什么，更新后对话框保持打开。 |
 | [`skill-draft.test.ts`](skill-draft.test.ts) | 步骤说明、哪些尝试算数、函数提取（含装饰器，后定义的覆盖先定义的）、按保留步骤生成的正文、一步不留时的通用回退，以及代码里含有围栏的情形。 |
 | [`skill-draft.ts`](skill-draft.ts) | M-84：用会话执行过的单元「另存为技能」。每个单元最新一次成功的尝试成为 Procedure 的一步（一句说明取自第一行注释，否则取它写出的文件，再附上代码）；保留步骤中的顶层 Python 函数放进 SKILL.md 的「kernel.py (draft)」一节——网页编辑器只保存 SKILL.md，不写任何可执行文件。`buildSkillBody` 按用户保留的步骤重建正文。 |
@@ -72,6 +86,8 @@ F-13 仪表盘 / 项目 / 会话。分页与排序是纯函数。窗口契约名
 | [`read-cursor.ts`](read-cursor.ts) | G-38：每个会话的阅读游标（页面可见时屏幕上最后一条已保存消息），存在有保护的浏览器存储里，最多 200 个会话，只向前移动；重新打开的会话加载完历史后，`#read-cursor` 显示“你上次离开后有 N 条新消息”，并提供“跳到上次读到的位置”和“跳到我的最后一条消息”。 |
 | [`read-cursor.css`](read-cursor.css) | G-38：对话上方的“N 条新消息”提示条；窄屏时换行。 |
 | [`read-cursor.test.ts`](read-cursor.test.ts) | 新消息数和两个跳转、首次访问或没有新内容时不显示、游标只向前且页面隐藏时不移动、200 个会话上限和存储不可用、历史加载后显示提示条。 |
+| [`run-activity.ts`](run-activity.ts) | H-87：运行卡的第二行，取代固定的“刚刚活跃”：`/frames` 行带的 `current_step`（用界面语言；单元用它自己的标题，或“正在分析 · 单元 N”），正在等待的回合在等什么，或者模型正在考虑下一步。 |
+| [`run-activity.h87.test.ts`](run-activity.h87.test.ts) | H-87：步骤、有标题和只有编号的单元、还没有步骤、带步骤和不带步骤的批准、问题各自的那一行；中英文；从不显示“active now”。 |
 | [`project-files.ts`](project-files.ts) | 本地源文件夹选择器与只读项目文件浏览器：子文件夹浏览、“显示隐藏文件夹”开关、限长文本预览、重试，以及避免过期读取覆盖界面的请求序号。`projectFolderErrorText` 按错误码把被拒绝的文件夹（保存或选择器）以界面语言说明。项目文件弹窗有自己的带内边距的面板，可直接在某个文件夹或文件处打开（UP-5）。 |
 | [`project-history.ts`](project-history.ts) | 本地 `.openai4s/` 保存状态、立即保存、历史对话与版本、纯文本对话/代码/设置视图、文件版本下载和遗漏文件提示。继续对话前重新检查当前数据库归属，不恢复内核内存。 |
 | [`project-history.test.ts`](project-history.test.ts) | 真实保存状态与失败、重试、仅有存档的对话、继续前重新检查、版本切换、安全文本/下载链接，以及过期或已关闭视图的响应。 |

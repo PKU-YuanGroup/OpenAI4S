@@ -40,13 +40,17 @@ from openai4s.agent.finalize import (
 )
 from openai4s.agent.models import ExecutionOutcome, ModelReply, RunState
 from openai4s.agent.runtime import evidence_cell_id, format_observation
+from openai4s.kernel.errors import KernelWorkerExited
 from openai4s.llm.images import take_viewed_images
+from openai4s.security.egress_proxy import egress_refusal_note
 from openai4s.server.artifacts import figure_check_observation
+from openai4s.server.cell_run import kernel_cell_death_narration
 from openai4s.server.completions import (
     action_narration,
     llm_retry_notice,
     outcome_narration,
 )
+from openai4s.server.pipeline_wrapup import with_wrapup
 from openai4s.tools import (
     MAX_TOOL_CALLS_PER_TURN,
     execute_tool_call,
@@ -56,6 +60,28 @@ from openai4s.tools import (
     scan_fenced_blocks,
     strip_fenced_blocks,
     tool_validation_error,
+)
+
+#: H-1: one kernel death is a failed Cell the model can recover from; a run of
+#: this many deaths in a row, with no Cell finishing between them, ends the turn.
+MAX_CONSECUTIVE_KERNEL_DEATHS = 3
+
+#: The line the model reads after the Cell whose kernel died. It says what the
+#: Cell's own error text cannot: that the turn goes on, and what was lost.
+KERNEL_DIED_NOTE = (
+    "[Kernel restarted] The kernel process died while this cell ran. A fresh "
+    "kernel runs the next cell: variables and imports from earlier cells are "
+    "gone, so re-run the imports and reload what the next step needs. Files "
+    "already written to the workspace and recorded results are unaffected; do "
+    "not redo finished steps."
+)
+
+#: H-3: the first line of the observation of a Cell that ran in a different
+#: kernel generation than the session's previous Cell in its language.
+KERNEL_RESTARTED_NOTE = (
+    "[Kernel restarted] This cell ran in a new kernel: the kernel was restarted "
+    "since the previous cell, so variables and imports from earlier cells are "
+    "gone unless this cell defined them again."
 )
 
 
@@ -509,6 +535,11 @@ class WebEventSink:
     # and the same status line is not said twice in a row.
     _actions_routed: int = field(default=0, init=False)
     _last_visible: str = field(default="", init=False)
+    # H-4: the exit status of the Cell whose kernel just died, set by the
+    # executor and read once by the next outcome narration.
+    kernel_death: tuple[int | None] | None = field(default=None, init=False)
+    # H-9: what to say for a Cell handed back as its recorded result.
+    held_narration: str | None = field(default=None, init=False)
 
     def emit(self, event: AgentEvent) -> None:
         # Persist the canonical engine event before projecting it to transient
@@ -578,14 +609,22 @@ class WebEventSink:
         elif isinstance(event, OutcomeProduced):
             if self._code_draft is not None:
                 self._code_draft.clear("action_finished")
-            if self.narrate_actions and not self.cancelled():
+            death, self.kernel_death = self.kernel_death, None
+            held, self.held_narration = self.held_narration, None
+            if held is not None and self.narrate_actions and not self.cancelled():
+                self._publish(held, before_action=False)
+            elif self.narrate_actions and not self.cancelled():
                 self._publish(
-                    outcome_narration(
-                        self._current_action,
-                        event.outcome,
-                        self.language,
-                        had_public_prose=bool(self.model_prose),
-                        local_paths=self.local_paths,
+                    (
+                        kernel_cell_death_narration(death[0], self.language)
+                        if death is not None
+                        else outcome_narration(
+                            self._current_action,
+                            event.outcome,
+                            self.language,
+                            had_public_prose=bool(self.model_prose),
+                            local_paths=self.local_paths,
+                        )
                     ),
                     before_action=False,
                 )
@@ -663,6 +702,17 @@ def _only_questions(action: Action | None) -> bool:
     )
 
 
+def _only_plan_entry(action: Action | None) -> bool:
+    """H-73: a reply whose one action is the ``enter_plan_mode`` call."""
+    from openai4s.server.plans import ENTER_PLAN_MODE_NAME
+
+    return (
+        isinstance(action, NativeToolBatch)
+        and len(action.calls) == 1
+        and action.calls[0].name == ENTER_PLAN_MODE_NAME
+    )
+
+
 @dataclass
 class WebActionExecutor:
     """Execute routed actions through the gateway's persistent session runtime."""
@@ -685,11 +735,22 @@ class WebActionExecutor:
     explore_mode: bool = False
     plan_mode: bool = False
     finalize_plan: Callable[[ModelReply, str], None] | None = None
+    # H-73: switches the turn into plan mode and returns the call's result,
+    # or None when no one can approve a plan here (`plans.enter_plan_turn`).
+    enter_plan: Callable[[], str | None] | None = None
     cancelled: Callable[[], bool] = _never_cancelled
     tool_catalog: Any = None
     # The gateway binds this short-lived context to the session while the
     # current Engine action crosses the native-tool or kernel boundary.
     rl_context_sink: Callable[[RunState | None], None] | None = None
+    # H-22: the turn's one wrap-up reminder (`PipelineWrapup.check`), asked at
+    # both completion doors; it records in ``state.metadata`` that it was given.
+    wrapup_check: Callable[[Any, Any], str | None] | None = None
+    # H-1: kernel deaths since the last Cell that finished; one executor per turn.
+    consecutive_kernel_deaths: int = field(default=0, init=False)
+    # H-9: in a review follow-up, `RecordedCellGuard.check`: a Cell this session
+    # already ran comes back as its recorded result instead of running again.
+    rerun_guard: Callable[[CodeCell], Any] | None = None
 
     def execute(
         self, action: Action | None, reply: ModelReply, state: RunState
@@ -717,13 +778,24 @@ class WebActionExecutor:
                     stop_reason="cancelled",
                 )
             return ExecutionOutcome(stop_reason="cancelled")
+        if (
+            not self.plan_mode
+            and self.enter_plan is not None
+            and isinstance(action, NativeToolBatch)
+            and _only_plan_entry(action)
+        ):
+            return self._enter_plan(action)
         if self.plan_mode and not _only_questions(action):
             return self._capture_plan(action, reply)
         if isinstance(action, FinalizeAction):
             return execute_finalize_action(
                 action,
                 evidence=execution_evidence(state.metadata),
-                code_evidence=getattr(self.dispatcher(), "verify_code_evidence", None),
+                code_evidence=with_wrapup(
+                    getattr(self.dispatcher(), "verify_code_evidence", None),
+                    self.wrapup_check,
+                    state.metadata,
+                ),
                 reply_content=reply.content,
             )
         if isinstance(action, NativeToolBatch):
@@ -772,11 +844,21 @@ class WebActionExecutor:
                 return outcome
             return self._apply_trailing_pending(outcome)
         if isinstance(action, CodeCell):
+            held = self.rerun_guard(action) if self.rerun_guard is not None else None
+            if held is not None:
+                # H-9: nothing runs; the model reads the recorded result.
+                self.events.held_narration = held.narration
+                return self._user_observation(held.observation)
             self.admit_cell(action)
             self.apply_pending()
             # G-98: what an earlier, failed Cell viewed is not this Cell's.
             take_viewed_images(self.dispatcher())
-            cell_outcome = self.execute_cell(action)
+            try:
+                cell_outcome = self.execute_cell(action)
+            except KernelWorkerExited as exc:
+                cell_outcome = self._kernel_died(exc)
+            else:
+                self.consecutive_kernel_deaths = 0
             # ``execute_cell`` returns the gateway's full outcome dict; legacy
             # fakes (and any embedder) may still hand back the bare kernel
             # result, which always came from a real execution.
@@ -794,11 +876,22 @@ class WebActionExecutor:
                     result.get("id") if executed and isinstance(result, dict) else None,
                 ),
             )
+            refused = egress_refusal_note(
+                result.get("egress_refusals") if isinstance(result, dict) else None
+            )
+            if refused:
+                # H-63: the cell's HTTP client hid the egress proxy's 403.
+                observation += "\n\n" + refused
             if isinstance(cell_outcome, dict):
                 # G-99: the after-cell geometry check of the Cell's figures.
                 observation += figure_check_observation(
                     cell_outcome.get("figure_checks")
                 )
+                if cell_outcome.get("kernel_died"):
+                    observation += "\n\n" + KERNEL_DIED_NOTE
+                if cell_outcome.get("kernel_restarted"):
+                    # H-3: first, so it is read before an error it explains.
+                    observation = KERNEL_RESTARTED_NOTE + "\n\n" + observation
             if count_code_blocks(reply.content) > 1 or has_incomplete_code_block(
                 reply.content
             ):
@@ -812,12 +905,43 @@ class WebActionExecutor:
                     + str(post_capture_error)
                 )
             completion = getattr(dispatcher, "last_output", None)
+            if completion is not None and self.wrapup_check is not None:
+                # H-22: the same one reminder as the finalize door; the
+                # submission is withdrawn so the turn continues.
+                reminder = self.wrapup_check(completion, state.metadata)
+                if reminder:
+                    dispatcher.last_output = None
+                    completion = None
+                    observation += "\n\n" + reminder
             return self._user_observation(
                 observation,
                 completion=completion,
                 images=take_viewed_images(dispatcher),
             )
         return self._legacy_or_nudge(reply, state)
+
+    def _kernel_died(self, exc: KernelWorkerExited) -> dict:
+        """H-1: the recorded failed Cell, or the raise once deaths repeat.
+
+        The Cell service has already persisted the Cell and its terminal
+        observation before raising. Without that record (a raise from some
+        other path) nothing can be handed back, so the turn fails as before.
+        """
+        executed = getattr(exc, "cell_execution", None)
+        self.consecutive_kernel_deaths += 1
+        if (
+            executed is None
+            or self.consecutive_kernel_deaths >= MAX_CONSECUTIVE_KERNEL_DEATHS
+        ):
+            # H-4: the turn's failure sentence says how many deaths ended it.
+            exc.consecutive_deaths = self.consecutive_kernel_deaths  # type: ignore[attr-defined]
+            raise exc
+        self.events.kernel_death = (exc.exit_code,)
+        return {
+            "result": dict(getattr(executed, "result", None) or {}),
+            "executed": True,
+            "kernel_died": True,
+        }
 
     def _capture_plan(
         self, action: Action | None, reply: ModelReply
@@ -835,6 +959,40 @@ class WebActionExecutor:
                 stop_reason="plan",
             )
         return ExecutionOutcome(stop_reason="plan")
+
+    def _enter_plan(self, action: NativeToolBatch) -> ExecutionOutcome:
+        """H-73: the sole ``enter_plan_mode`` call, answered here.
+
+        Accepted, the rest of the turn is a plan turn: the next reply is
+        captured as the draft (``_capture_plan``), and the gateway offers
+        only what the Plan-first switch offers. Refused, the model carries on
+        with the task.
+        """
+        assert self.enter_plan is not None
+        call = action.calls[0]
+        text = self.enter_plan()
+        if text is None:
+            content = (
+                f"[Tool error] {call.name}: no one can approve a plan in this "
+                "run; carry on with the task"
+            )
+        else:
+            content = text
+            self.plan_mode = True
+            # A plan turn narrates nothing (see the gateway's WebEventSink).
+            self.events.narrate_actions = False
+        message: dict[str, Any] = {
+            "role": "tool",
+            "tool_call_id": call.id,
+            "wire_id": call.wire_id,
+            "name": call.name,
+            "content": content,
+        }
+        if text is None:
+            message["is_error"] = True
+        return ExecutionOutcome(
+            (message,), observation=finalize_tool_batch([content], 1, [])
+        )
 
     @staticmethod
     def _refuse_native(

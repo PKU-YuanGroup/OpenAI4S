@@ -18,7 +18,10 @@ from openai4s.execution.dependencies import (
 )
 from openai4s.server.cell_run import activity_title
 from openai4s.server.download_provenance import download_view
-from openai4s.server.execution_sources import output_artifact_bindings
+from openai4s.server.execution_sources import (
+    last_writers,
+    output_artifact_bindings,
+)
 from openai4s.storage.branch_projection import project_branch_records
 
 
@@ -97,6 +100,9 @@ class ExecutionViewService:
                 if cell.get("producing_cell_id")
             },
             newest_only=True,
+            # R2-8: read only when this frame is a delegated child's -- the
+            # files its own Cells wrote, registered by an ancestor's sweep.
+            delegated_writers={root_frame_id: last_writers(cells)},
         )
         stale_projection = compute_stale_cells(cells)
         for ordinal, (cell, stale) in enumerate(zip(cells, stale_projection), 1):
@@ -161,6 +167,10 @@ class ExecutionViewService:
                     "inlined_script": cell.get("inlined_script"),
                     "cpu_seconds": cell.get("cpu_s"),
                     "peak_rss_kb": cell.get("peak_rss_kb"),
+                    # H-64: how many of the Cell's requests the egress proxy
+                    # refused, under the name `notebook_cell_finished` uses, so
+                    # a reopened card draws the live card's line (null: none).
+                    "egress_blocked": cell.get("egress_blocked"),
                     # The conversation's card for this Cell (M-69): its title as
                     # the live card had it, and when it ran, so a reopened turn
                     # puts the card where the live turn showed it. A record with

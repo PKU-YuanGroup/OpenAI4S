@@ -159,7 +159,8 @@ export function stepKind(node: Element): string {
 /** What one child of a turn is, for grouping. */
 export function turnItem(node: HTMLElement): TurnItem {
   if (has(node, "md")) {
-    if (!(node.textContent || "").trim()) return { type: "empty" };
+    // H-31: a narration whose words are on the card after it is empty here.
+    if (has(node, "said") || !(node.textContent || "").trim()) return { type: "empty" };
     return node.dataset && node.dataset.progress === "1" ? { type: "progress" } : { type: "other" };
   }
   if (has(node, "activity")) {
@@ -170,8 +171,9 @@ export function turnItem(node: HTMLElement): TurnItem {
   }
   if (has(node, "step")) {
     const kind = stepKind(node);
-    // The plan and a review say what the turn is doing: always in view.
-    if (kind === "plan" || kind === "review") return { type: "other" };
+    // The plan and a review say what the turn is doing: always in view. A
+    // memory change is not a step of work and is never grouped with them.
+    if (kind === "plan" || kind === "review" || kind === "memory") return { type: "other" };
     const status: CardStatus = has(node, "running")
       ? "running"
       : has(node, "declined")
@@ -257,6 +259,14 @@ export function regroupTurn(wrap: HTMLElement | null | undefined): void {
   if (!spans.length && !heads.length) return;
   const used = new Set<HTMLElement>();
   const grouped = new Set<HTMLElement>();
+  // H-31: while the turn runs, its newest card stays in view under a closed
+  // group, as the running one does: only the steps before it fold.
+  let newest = -1;
+  if (!(wrap.dataset && wrap.dataset.turnEnd)) {
+    items.forEach((item, i) => {
+      if (item.type === "card") newest = i;
+    });
+  }
   for (const span of spans) {
     const first = nodes[span.start] as HTMLElement;
     let head = heads.find((h) => !used.has(h) && firstOf.get(h) === first) || null;
@@ -273,8 +283,10 @@ export function regroupTurn(wrap: HTMLElement | null | undefined): void {
       grouped.add(node);
       node.classList.add("sg-member");
       const item = items[span.start + offset] as TurnItem;
-      // The running step stays in view while its group is closed.
-      const keep = open || (item.type === "card" && item.status === "running");
+      // The running step stays in view while its group is closed, and so
+      // does a running turn's newest step (H-31).
+      const keep =
+        open || (item.type === "card" && (item.status === "running" || span.start + offset === newest));
       node.classList.toggle("sg-hidden", !keep);
     });
     head.setAttribute("aria-controls", members.map(memberId).join(" "));
