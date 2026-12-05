@@ -133,8 +133,11 @@ default) or `allowlist`, or a deny rule for `web_fetch` or for
 project or global, a rule written for every tool included), the daemon
 fetches the page itself instead and checks every redirect hop as it checks
 its own fetches: against the `web_fetch` deny, and under `ask` or
-`allowlist` against the network rules. Ollama fetches a page only under the
-mode `off` with no such deny. A page the daemon fetches is converted to
+`allowlist` against the network rules. Under the mode `off` nothing asks a
+`request_network_access` deny about the page or its redirects (the network
+rules are asked about no fetch in that mode, and of each hop only the
+`web_fetch` deny is asked), so there that deny changes only who fetches the
+page. Ollama fetches a page only under the mode `off` with no such deny. A page the daemon fetches is converted to
 markdown by OpenAI4S, not by Ollama. Results from Ollama carry `source: "ollama"`, and
 `raw_sha256` / `raw_bytes` describe the Ollama API response. All returned
 page prose stays inside the existing untrusted-content screening boundary.
@@ -173,8 +176,10 @@ User-Agent 保留直接抓取。目标 URL 与 API 均遵守网络、egress 和 
 `allowlist` 时，或会话适用 `web_fetch` 或 `request_network_access` 的拒绝规则时
 （本对话、本项目或全局的，包括为所有工具写的规则），改由守护进程自己抓取网页，
 每一跳重定向都按它检查自己抓取的方式检查：对照 `web_fetch` 的拒绝规则，`ask` 或
-`allowlist` 模式下还对照联网规则。只有出网模式为 `off` 且没有这样的拒绝规则时，才由
-Ollama 抓取网页。守护进程自己抓取的网页由 OpenAI4S 而不是 Ollama 转成 markdown。来自 Ollama 的结果标记 `source: "ollama"`，
+`allowlist` 模式下还对照联网规则。出网模式为 `off` 时，没有任何检查会拿
+`request_network_access` 的拒绝规则去问这个网页或它的重定向（这个模式下联网规则不问
+任何抓取，每一跳只问 `web_fetch` 的拒绝规则），所以那条拒绝规则在这里只改变由谁去抓取。
+只有出网模式为 `off` 且没有这样的拒绝规则时，才由 Ollama 抓取网页。守护进程自己抓取的网页由 OpenAI4S 而不是 Ollama 转成 markdown。来自 Ollama 的结果标记 `source: "ollama"`，
 哈希与字节数描述 API 响应，全部网页正文进入现有不可信内容筛查。
 支持自动函数调用，不支持强制 `tool_choice`；探测通过提示请求工具并校验
 实际返回。核心仍为纯标准库。

@@ -854,7 +854,11 @@ What changes with no route to show it:
   even where those are configured: the daemon fetches the page itself, so
   that every redirect is checked as one of its own fetches is, against the
   `web_fetch` deny and, under `ask` or `allowlist`, against the network
-  rules. `ask` is the default mode, so with the defaults the daemon fetches
+  rules. Under the mode `off` nothing asks a deny for
+  `request_network_access` about the page or its redirects: in that mode
+  the network rules are asked about no fetch, and of each hop only the
+  `web_fetch` deny is asked. There that deny changes only who fetches the
+  page. `ask` is the default mode, so with the defaults the daemon fetches
   every such page itself. The cost is the conversion: such a page is turned
   into markdown by the daemon's own converter, not by that service, and its
   result carries no `source: "ollama"`. Under the mode `off` with no such

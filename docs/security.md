@@ -507,8 +507,11 @@ its project or global, a rule written for every tool included), the daemon
 fetches the page itself, and every hop is checked as one of its own fetches
 is: against the tool's deny, and under `ask` or `allowlist` against the
 network rules (owner decision 23 added `ask` and the deny for
-`request_network_access`). A page is handed to the service only under the
-mode `off` with no such deny.
+`request_network_access`). Under the mode `off` nothing asks a deny for
+`request_network_access` about the page or its redirects: in that mode the
+network rules are asked about no fetch, and of each hop only the deny for
+`web_fetch` is asked. There that deny changes only who fetches the page. A
+page is handed to the service only under the mode `off` with no such deny.
 
 ### Egress allowlist requires a proven kernel boundary
 

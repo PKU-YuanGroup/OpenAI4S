@@ -2759,8 +2759,11 @@ class HostDispatcher:
         the egress mode is ``ask`` or ``allowlist``, or a deny rule for
         ``web_fetch`` or for ``request_network_access`` stands in this
         call's scopes (owner decision 23), the daemon fetches the page
-        itself and every hop is checked as one of its own fetches is. A
-        rule that cannot be read is no proof that none denies.
+        itself and every hop is checked as one of its own fetches is. Under
+        the mode ``off`` nothing asks a deny for ``request_network_access``
+        about the page or a hop of it (only the deny for ``web_fetch`` is
+        asked of each hop), so there that deny changes only who fetches the
+        page. A rule that cannot be read is no proof that none denies.
         """
         from openai4s import egress
 
