@@ -830,7 +830,11 @@ What changes with no route to show it:
   whatever rule stands, with a message saying to name the one host. The
   card used to read `*`, and "always allow" saved a rule that answered
   every later request without a card. A person can still write a wildcard
-  rule in Settings -> Permissions.
+  rule in Settings -> Permissions. The domain is judged as a client dials
+  it, in ASCII, and as the rule its card would remember is stored, so a
+  name the IDNA codec cannot spell as a host in ASCII is refused the same
+  way: `＊.com.` (a full-width star) with a soft hyphen after the last dot
+  raised a card, and "always allow" saved the rule `*.com`.
 - A `web_fetch` or `web_download` URL whose host has a `*` in it
   (`http://*.example/x`, `https://*/x`, or `%2A` in the host) is refused
   for the way it is written, before any card, as one with a user name

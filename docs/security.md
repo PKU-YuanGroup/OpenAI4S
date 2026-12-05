@@ -667,7 +667,13 @@ domain has a wildcard in it (`*`, `*.example.org`) or names no host is refused
 before any card, through the model's tool and from a Cell alike, whatever rule
 stands. Asked, `*` raised a card that read `*`, and "always allow" saved a rule
 that answered every request without a card; a person can still write such a
-rule in Settings -> Permissions. An approval reaches only as far as its card
+rule in Settings -> Permissions. The domain is judged as a client dials it and
+as the rule its card would remember is stored: refused too is a name the IDNA
+codec cannot spell as a host in ASCII, and one whose rule would be a glob or
+would not be saved because it matches no request (item 14). `＊.com.` (a
+full-width star) with a soft hyphen after the last dot had no ASCII wildcard
+in it: it raised a card that read it as typed, and "always allow" was stored
+in its ASCII spelling as `*.com`. An approval reaches only as far as its card
 said (R1-NET-13): one answered "once" (or allowed with no rule saved) is a grant
 bound to the session that asked, scope `session`, consulted with the asking
 session's id, so another session, another member's, or a caller that names no
