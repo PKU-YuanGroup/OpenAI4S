@@ -38,10 +38,12 @@ as in "Upgrading to 1.0.1" below.
 This release requires Python 3.11 or newer; 1.0.2 also ran on 3.10. pip on
 Python 3.10 does not install it, so a PyPI installation on 3.10 needs a new
 virtual environment, made with Python 3.11 or newer, to install this release
-into. For a source checkout, run `./setup.sh` again: it rebuilds `.venv` on
-Python 3.11 or newer. The macOS app, the Linux and Windows packages and the
-container image bring their own Python (3.13, and 3.14 in the image), so
-this does not change anything for them.
+into. On 3.10, `pip install --upgrade openai4s` reports the requirement as
+already satisfied and stays on 1.0.2; `openai4s --version` shows which release
+is installed. For a source checkout, run `./setup.sh` again: it rebuilds
+`.venv` on Python 3.11 or newer. The macOS app, the Linux and Windows packages
+and the container image bring their own Python (3.13, and 3.14 in the image),
+so this does not change anything for them.
 
 The first command that opens the database migrates it from schema 45 to 52.
 Each migration records itself in `schema_migrations`. The first six (46 to

@@ -36,6 +36,8 @@ Source = "https://github.com/PKU-YuanGroup/OpenAI4S"
 # matplotlib is Python >=3.11 only. It depends on Pillow, Pillow 13 is the
 # first release that closes the current Pillow advisories, and Pillow 13 does
 # not support 3.10. Leaving matplotlib on 3.10 would lock Pillow 12.3.0.
+# The python_version >= '3.11' markers are redundant with the 3.11 floor and
+# kept because tests/test_container_deployment.py pins the seaborn marker.
 science = [
     "numpy>=1.24",
     "pandas>=2.0",
@@ -70,6 +72,8 @@ singlecell = [
 # publish wheels for every platform supported by the core/science environment.
 # RDKit depends on Pillow, so it takes the same Python >=3.11 floor as
 # matplotlib — a 3.10 resolve would keep Pillow 12.3.0 in the lock.
+# The python_version >= '3.11' markers are redundant with the 3.11 floor and
+# kept because tests/test_container_deployment.py pins the seaborn marker.
 # Install where available with: uv sync --extra chemistry
 chemistry = [
     "rdkit>=2024.9; python_version >= '3.11'",
@@ -109,6 +113,8 @@ dev = [
     # filelock, and the filelock releases that close the current advisories
     # (4.2.1 and newer) require 3.11. Installing the CLI on 3.10 would lock a
     # still-vulnerable filelock next to the patched one.
+    # The python_version >= '3.11' markers are redundant with the 3.11 floor and
+    # kept because tests/test_container_deployment.py pins the seaborn marker.
     "pre-commit>=3.2; python_version >= '3.11'",
     # Workflow tests parse Actions YAML on every interpreter. Pre-commit used
     # to bring PyYAML along; on 3.10 that CLI is absent, so the tests name it.

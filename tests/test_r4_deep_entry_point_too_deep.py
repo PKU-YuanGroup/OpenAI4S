@@ -8,8 +8,9 @@ catch. Through ``host.submit_output`` that error reached the Cell; through a
 native ``finalize_response`` nothing caught it, and the Web turn ended
 "internal error" instead of telling the model what to fix.
 
-The source below fails to compile on every supported interpreter (3.10 at
-about 3k terms, 3.12/3.13 at about 10k, 3.14 at about 75k).
+The source below fails to compile on every supported interpreter (3.10,
+supported through 1.0.2, and 3.11 at about 3k terms, 3.12/3.13 at about 10k,
+3.14 at about 75k).
 """
 
 from __future__ import annotations
