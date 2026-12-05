@@ -825,7 +825,11 @@ What changes with no route to show it:
   says the request is being sent once more. The call's `model_call`
   record names it in `retried_after` (`header_timeout`), and a turn that
   the second request ends says that the one automatic retry got no
-  response either.
+  response either. In `<data_dir>/logs/events.log` such a request's
+  `llm.call.error` line has `reason` `timeout` and `error`
+  `ResponseHeaderTimeoutError`, where it had `transport` and
+  `TransportError`, and the `llm.call.retry` line before the second
+  request has the same `reason`.
 - A sub-agent given `output_schema` is told the fields it must return:
   its brief lists them, with the type and description `properties`
   gives each, and says how to return them. `finalize_response` takes an
