@@ -361,10 +361,9 @@ What changes with no route to show it:
   does not fit its columns, and is sent back once when it cites a DOI that
   nothing in the turn checked, or one that every check of it found is not
   registered (doi.org has no such DOI: a typo or an invented one), to be
-  corrected or dropped. A DOI that is registered but whose record differs
-  from the reference given is not sent back for that: the answer may
-  correct the reference or say how it differs. A run gets one such closing
-  reminder in all (the pipeline script, the project's facts, a DOI), not
+  corrected or dropped. A DOI the check found registered but whose record
+  differs from the reference given passes as before. A run gets one such
+  closing reminder in all (the pipeline script, the project's facts, a DOI), not
   one for each. The reminder to run the pipeline script once as a whole asks for
   that run as a background job when the turn itself used one, instead of a
   Cell that blocks until it ends; starting a background job is not that
