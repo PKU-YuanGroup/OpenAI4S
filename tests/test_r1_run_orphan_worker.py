@@ -22,7 +22,12 @@ Ubuntu CI runners the default is single-user bubblewrap, and there the
 which leads the group the manager created, so the worker's watch did not kill
 that group and the Cell's child outlived everything. ``bwrap`` runs the same
 states through ``tests/_bwrap_launcher.py``, which reproduces that shape
-without bubblewrap, so it is checked on every platform.
+without bubblewrap, so it is checked on every platform. ``bwrap-pdeathsig``
+(Linux only) adds what ``--die-with-parent`` is documented to do to
+bubblewrap's command: ``PR_SET_PDEATHSIG`` (SIGKILL), which exec keeps. A
+worker that kept it would die with its launcher before its watch ran, and the
+Cell's child and the ``host.bash`` command would outlive it; the worker clears
+it when the watch starts.
 
 Under bubblewrap, and behind the stand-in, ``kernel.pid`` is the launcher's,
 and the launcher dies with the manager whatever the worker does. So the first
@@ -57,7 +62,8 @@ _MANAGER = textwrap.dedent("""
     from openai4s.host_dispatch import build_dispatcher
     from openai4s.kernel import Kernel
 
-    state, workspace, repository = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+    state, workspace = sys.argv[1], Path(sys.argv[2])
+    variant, repository = sys.argv[3], sys.argv[4]
 
     def blocking(method, args):
         if method == "block":
@@ -79,7 +85,7 @@ _MANAGER = textwrap.dedent("""
             pattern="*", decision="allow",
         )
     sandbox = None
-    if repository:
+    if variant:
         # Single-user bubblewrap's process shape, without bubblewrap.
         sys.path.insert(0, repository)
         from tests._bwrap_launcher import bwrap_shaped_sandbox, write_launcher
@@ -87,7 +93,7 @@ _MANAGER = textwrap.dedent("""
         temp = workspace.parent / "kernel-temp"
         temp.mkdir()
         launcher = write_launcher(workspace.parent)
-        sandbox = bwrap_shaped_sandbox(launcher, workspace, temp)
+        sandbox = bwrap_shaped_sandbox(launcher, workspace, temp, variant)
     kernel = Kernel(dispatcher=dispatcher, cwd=str(workspace), sandbox=sandbox)
     first = kernel.execute("import os; print(os.getpid())")
     assert first["error"] is None, first
@@ -155,42 +161,56 @@ def _survivors(pids: list[int], bound: float) -> list[int]:
 
 _REPOSITORY = str(Path(__file__).resolve().parent.parent)
 
+#: The launcher variant behind each process shape; ``platform`` has none.
+_VARIANTS = {"platform": "", "bwrap": "plain", "bwrap-pdeathsig": "pdeathsig"}
+_LINUX_ONLY = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's"
+)
 
-@pytest.mark.parametrize("shape", ["platform", "bwrap"])
+
+@pytest.mark.parametrize(
+    "shape", ["platform", "bwrap", pytest.param("bwrap-pdeathsig", marks=_LINUX_ONLY)]
+)
 @pytest.mark.parametrize("state", ["idle", "user_code", "host_call", "bash"])
 def test_a_worker_whose_manager_was_killed_exits_with_its_work(tmp_path, state, shape):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     script = tmp_path / "manager.py"
     script.write_text(_MANAGER)
-    repository = _REPOSITORY if shape == "bwrap" else ""
     manager = subprocess.Popen(
-        [sys.executable, str(script), state, str(workspace), repository],
+        [
+            sys.executable,
+            str(script),
+            state,
+            str(workspace),
+            _VARIANTS[shape],
+            _REPOSITORY,
+        ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
-    watched: list[int] = []
+    # pid -> what it is. `started` first: the cleanup names the group by it.
+    watched: dict[int, str] = {}
     try:
         line = manager.stdout.readline()
         assert line, "the manager process did not start a kernel"
         pids = json.loads(line)
-        # `started` first: the cleanup below names the kernel's group by it.
-        watched.append(pids["started"])
-        if pids["worker"] != pids["started"]:
-            watched.append(pids["worker"])
+        watched[pids["started"]] = "the process the manager started"
+        watched.setdefault(pids["worker"], "the worker")
         manager.stdin.write(_CELLS[state])
         manager.stdin.close()
         assert _wait_for(workspace / "ready", _READY_BOUND_S), state
         if (workspace / "pids.json").exists():
-            watched.extend(json.loads((workspace / "pids.json").read_text()))
+            for pid in json.loads((workspace / "pids.json").read_text()):
+                watched.setdefault(pid, f"what the {state} Cell started")
 
         manager.kill()  # SIGKILL: no shutdown frame, no group signal
         manager.wait(timeout=30)
 
-        assert (
-            _survivors(watched, _EXIT_BOUND_S) == []
-        ), f"{state} ({shape}): still running after the manager died"
+        left = _survivors(list(watched), _EXIT_BOUND_S)
+        still = ", ".join(f"{watched[pid]} ({pid})" for pid in left)
+        assert not left, f"{state} ({shape}): {still} outlived the manager"
     finally:
         if manager.poll() is None:
             manager.kill()
@@ -206,6 +226,44 @@ def test_a_worker_whose_manager_was_killed_exits_with_its_work(tmp_path, state, 
             # new session, even once that process is gone: a survivor in it
             # (PR #317's `sleep 600`) must not outlive a failed assertion.
             try:
-                os.killpg(watched[0], signal.SIGKILL)
+                os.killpg(next(iter(watched)), signal.SIGKILL)
             except OSError:
                 pass
+
+
+def test_the_watch_takes_over_from_a_parent_death_signal_it_inherited(monkeypatch):
+    """The Linux call, driven on any host: ``bwrap-pdeathsig`` needs Linux.
+
+    The watch clears ``PR_SET_PDEATHSIG`` (option 1, value 0) when it starts,
+    and only then: a worker with no parent to watch keeps the signal, since
+    nothing would replace it.
+    """
+    import ctypes
+    import threading
+
+    from openai4s.kernel import worker
+
+    calls: list[tuple] = []
+    started: list[str] = []
+
+    class _Libc:
+        def prctl(self, *args):
+            calls.append(args)
+            return 0
+
+    class _Thread:
+        def __init__(self, **kwargs):
+            self.name = kwargs.get("name")
+
+        def start(self):
+            started.append(self.name)
+
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    monkeypatch.setattr(ctypes, "CDLL", lambda *args, **kwargs: _Libc())
+    monkeypatch.setattr(threading, "Thread", _Thread)
+
+    worker._watch_manager(1)  # reparented already, or a private PID namespace
+    assert (calls, started) == ([], [])
+    worker._watch_manager(os.getppid())
+    assert calls == [(1, 0, 0, 0, 0)]
+    assert started == ["openai4s-manager-watch"]

@@ -14,6 +14,12 @@ mode (no ``--unshare-pid``) that launcher:
   ``test_r1_run_orphan_worker`` passed, so the worker's watch ran after the
   launcher died), so this stand-in leaves its child running too.
 
+``--die-with-parent`` is also documented to end the command with bwrap: it
+sets ``PR_SET_PDEATHSIG`` (SIGKILL) on the command, and exec keeps that. The
+``pdeathsig`` variant does the same to the worker, so there the worker
+outlives its launcher only if it clears the signal. It is Linux only, as
+``prctl`` is.
+
 :func:`bwrap_shaped_sandbox` is a real ``KernelSandbox`` that reports enforced
 bubblewrap and starts the worker through this launcher, so the Linux branches
 run on macOS. It proves nothing about bubblewrap itself: namespaces, mounts
@@ -34,10 +40,23 @@ LAUNCHER_SOURCE = textwrap.dedent("""
     import threading
     import time
 
+    variant = sys.argv[1]
     command = sys.argv[sys.argv.index("--") + 1 :]
     manager = os.getppid()
+    options = {}
+    if variant == "pdeathsig":
+        import ctypes
+
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+
+        def die_with_launcher():
+            # In the child, before exec. PR_SET_PDEATHSIG is 1.
+            if prctl(1, int(signal.SIGKILL), 0, 0, 0) != 0:
+                raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG)")
+
+        options["preexec_fn"] = die_with_launcher
     # No session or group of its own: the worker joins the launcher's.
-    child = subprocess.Popen(command)
+    child = subprocess.Popen(command, **options)
 
 
     def die_with_parent():
@@ -59,13 +78,19 @@ def write_launcher(directory: Path) -> Path:
     return path
 
 
-def bwrap_shaped_sandbox(launcher: Path, workspace: Path, temp_dir: Path):
-    """An enforced-bubblewrap ``KernelSandbox`` whose launcher is the stand-in."""
+def bwrap_shaped_sandbox(
+    launcher: Path, workspace: Path, temp_dir: Path, variant: str = "plain"
+):
+    """An enforced-bubblewrap ``KernelSandbox`` whose launcher is the stand-in.
+
+    ``variant`` is ``"plain"``, or ``"pdeathsig"`` on Linux (see above).
+    """
     from openai4s.security.sandbox import KernelSandbox, SandboxStatus
 
     class _BwrapShaped(KernelSandbox):
         def wrap_command(self, command):
-            return [sys.executable, "-I", str(launcher), "--", *map(str, command)]
+            launch = [sys.executable, "-I", str(launcher), variant, "--"]
+            return [*launch, *map(str, command)]
 
     return _BwrapShaped(
         status=SandboxStatus(
