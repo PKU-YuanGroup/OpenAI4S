@@ -24,8 +24,10 @@ history that is simply not recorded anywhere.
 """
 
 import json
+import os
 import re
 import sqlite3
+import stat
 import uuid
 from pathlib import Path
 
@@ -1660,6 +1662,22 @@ def test_backup_uses_the_sqlite_api_not_a_file_copy(plain_db):
         restored.close()
 
 
+def test_the_backup_leaves_the_journal_the_store_keeps(tmp_path):
+    """`backup_database` reads the live database through a connection of its
+    own, in SQLite's DELETE default. Such a connection deletes the journal when
+    it commits a write; this one only reads, so the journal stays and the
+    sandbox keeps masking it."""
+    path = tmp_path / "kept.db"
+    journal = path.with_name(path.name + "-journal")
+    Store(path).close()
+    assert journal.stat().st_size == 0
+
+    backup = backup_database(path, SCHEMA_VERSION)
+
+    assert backup is not None and backup.exists()
+    assert journal.is_file() and journal.stat().st_size == 0
+
+
 def test_no_backup_for_a_database_with_nothing_to_lose(tmp_path):
     assert backup_database(tmp_path / "absent.db", 0) is None
 
@@ -1700,6 +1718,143 @@ def test_synchronous_stays_full(tmp_path):
     a future 'performance' change has to argue for the durability trade."""
     store = get_store(Config(data_dir=tmp_path).db_path)
     assert store._conn.execute("PRAGMA synchronous").fetchone()[0] == 2
+
+
+def test_the_rollback_journal_is_kept_beside_the_database(tmp_path):
+    """The Linux kernel sandbox can mask ``<db>-journal`` from a Cell only if
+    the file exists when the kernel's command is built. Under SQLite's DELETE
+    default it existed only while a write was open, so a Cell started between
+    writes could read the pages each later write put in it. TRUNCATE cuts it
+    to 0 bytes at commit instead of deleting it."""
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    journal = store.db_path.with_name(store.db_path.name + "-journal")
+
+    assert journal.is_file(), "no journal beside a database the Store opened"
+    assert store._conn.execute("PRAGMA journal_mode").fetchone()[0] == "truncate"
+    store.set_setting("journal-probe", "x" * 5000)
+    assert journal.is_file(), "a committed write deleted the journal"
+    assert journal.stat().st_size == 0
+    if os.name == "posix":
+        assert stat.S_IMODE(journal.stat().st_mode) == 0o600
+
+
+def test_a_database_last_written_in_delete_mode_gets_its_journal_back(tmp_path):
+    """A connection in SQLite's DELETE default -- a build of this schema that
+    does not keep the journal, an external ``sqlite3`` -- deletes the journal
+    when it commits a write. Opening such a database at this schema writes
+    nothing, so no write makes the journal again: the Store creates it, empty,
+    without writing the database."""
+    db = Config(data_dir=tmp_path).db_path
+    journal = db.with_name(db.name + "-journal")
+    Store(db).close()
+    other = sqlite3.connect(db)
+    try:
+        assert other.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        other.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        other.commit()
+    finally:
+        other.close()
+    assert not journal.exists()
+    before = db.read_bytes()
+
+    store = Store(db)
+    try:
+        assert journal.is_file(), "the open left the database unmasked"
+        assert journal.stat().st_size == 0
+        if os.name == "posix":
+            assert stat.S_IMODE(journal.stat().st_mode) == 0o600
+        assert db.read_bytes() == before, "the open wrote the database"
+    finally:
+        store.close()
+
+
+def test_a_journal_another_connection_is_writing_is_left_alone(tmp_path):
+    """The Store creates the journal only where there is none (``O_EXCL``). A
+    journal another connection is writing holds the pages its open
+    transaction changed. Cut to 0 bytes, it loses the pages written to it so
+    far, and if that connection then dies after its changed pages reach the
+    database file, the next reader keeps part of the transaction.
+
+    The database is already at this schema, so the Store's open needs no write
+    lock and does not wait on the open write, which leaves other connections
+    free to read: the migration runner stops at the version check, and every
+    ``CREATE ... IF NOT EXISTS`` of the open names something that exists."""
+    db = Config(data_dir=tmp_path).db_path
+    journal = db.with_name(db.name + "-journal")
+    store = Store(db)
+    for i in range(20):
+        store.set_setting(f"pad-{i}", "a" * 3000)
+    store.close()
+    writer = sqlite3.connect(db, isolation_level=None)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute(
+            "UPDATE settings SET value = ? WHERE key LIKE 'pad-%'", ("b" * 3000,)
+        )
+        before = journal.read_bytes()
+        inode = journal.stat().st_ino
+        assert before, "the open write put nothing in the journal"
+
+        Store(db).close()
+
+        assert journal.stat().st_ino == inode
+        assert journal.read_bytes() == before, "the open rewrote a live journal"
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
+
+
+def _a_database_another_tool_put_in_wal(tmp_path):
+    db = Config(data_dir=tmp_path).db_path
+    Store(db).close()
+    other = sqlite3.connect(db)
+    assert other.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    return db, other
+
+
+def test_a_wal_database_another_connection_holds_opens_and_stays_in_wal(tmp_path):
+    """No OpenAI4S build has set WAL; another tool can. Leaving WAL needs an
+    exclusive lock, which SQLite does not wait for: an open that set TRUNCATE
+    unconditionally failed at once with "database is locked" while another
+    connection had the database open. Under WAL no journal is used, so the
+    Store makes none."""
+    db, other = _a_database_another_tool_put_in_wal(tmp_path)
+    try:
+        other.execute("SELECT count(*) FROM settings").fetchone()
+        store = Store(db)
+        try:
+            assert store._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            store.set_setting("wal-probe", "written")
+        finally:
+            store.close()
+        assert other.execute(
+            "SELECT value FROM settings WHERE key = 'wal-probe'"
+        ).fetchone() == ("written",)
+    finally:
+        other.close()
+    assert db.read_bytes()[18:20] == b"\x02\x02", "the database left WAL"
+    assert not db.with_name(db.name + "-journal").exists()
+
+
+def test_a_wal_database_the_store_opens_alone_keeps_its_wal_header(tmp_path):
+    """Alone on a WAL database, an open that set TRUNCATE unconditionally
+    rewrote the file's header (bytes 18 and 19, 2 for WAL) to a rollback
+    journal's, changing the format another tool chose."""
+    db, other = _a_database_another_tool_put_in_wal(tmp_path)
+    other.close()
+    assert db.read_bytes()[18:20] == b"\x02\x02"
+
+    store = Store(db)
+    try:
+        assert store._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        store.set_setting("wal-probe", "written")
+    finally:
+        store.close()
+
+    assert (
+        db.read_bytes()[18:20] == b"\x02\x02"
+    ), "the open took the database out of WAL"
+    assert not db.with_name(db.name + "-journal").exists()
 
 
 # --------------------------------------------------------------------------
@@ -2112,7 +2267,8 @@ def test_hot_rollback_journal_is_replayed_by_the_formal_open_not_refused(tmp_pat
     store = Store(path)
     try:
         assert store.schema_state()["version"] == SCHEMA_VERSION
-        assert not journal.exists()
+        # Replayed: what is left is the empty journal the Store keeps.
+        assert journal.stat().st_size == 0
         row = store._conn.execute(
             "SELECT count(*), min(x) FROM hot_journal_probe"
         ).fetchone()
@@ -2134,6 +2290,35 @@ def test_hot_rollback_journal_does_not_bypass_the_future_schema_refusal(tmp_path
     with pytest.raises(FutureSchemaError) as rejected:
         Store(path)
     assert rejected.value.actual_version == SCHEMA_VERSION + 1
+
+
+def test_an_empty_journal_is_not_an_interrupted_write(tmp_path):
+    """The journal the Store keeps is what TRUNCATE leaves after a commit: 0
+    bytes. SQLite does not take a journal of zero length for hot: the
+    read-only preflight reads the version beside it, and a read-write
+    connection in the DELETE default neither replays nor deletes it, the two
+    things such a connection does to the hot journal above."""
+    from openai4s.storage.migrations import preflight_schema
+
+    path = tmp_path / "kept.db"
+    journal = path.with_name(path.name + "-journal")
+    store = Store(path)
+    store.set_setting("journal-probe", "committed")
+    store.close()
+    assert journal.stat().st_size == 0
+    before = path.read_bytes()
+
+    assert preflight_schema(path) == SCHEMA_VERSION
+    reader = sqlite3.connect(path)
+    try:
+        assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        assert reader.execute(
+            "SELECT value FROM settings WHERE key='journal-probe'"
+        ).fetchone() == ("committed",)
+    finally:
+        reader.close()
+    assert journal.is_file() and journal.stat().st_size == 0
+    assert path.read_bytes() == before
 
 
 def test_v33_redacts_historical_judge_args_and_leaves_other_rows(tmp_path, monkeypatch):
@@ -2379,8 +2564,9 @@ def test_v33_redacts_historical_judge_args_and_leaves_other_rows(tmp_path, monke
 
     assert_disk_has_no_sentinel()
     assert not db.with_name(f"{db.name}.v32.bak").exists()
-    for suffix in ("-journal", "-wal"):
-        assert not db.with_name(db.name + suffix).exists()
+    # The journal stays beside the database, cut to 0 bytes by the commit.
+    assert db.with_name(db.name + "-journal").stat().st_size == 0
+    assert not db.with_name(db.name + "-wal").exists()
 
     again = get_store(db)
     try:

@@ -618,3 +618,103 @@ def test_the_pid_namespace_stays_shared_on_purpose(tmp_path, monkeypatch):
     argv = _bwrap(monkeypatch, tmp_path)
     assert "--unshare-pid" not in argv
     assert "--unshare-ipc" in argv and "--unshare-uts" in argv
+
+
+def _bwrap_masks_under(db, monkeypatch, tmp_path, data):
+    """The files whose names start with ``db`` that a kernel's bwrap command
+    masks with ``--ro-bind /dev/null``. Built the way a spawn builds it,
+    through `KernelSandbox.wrap_command` with the deny list
+    `create_kernel_sandbox` computes for the data directory ``data``."""
+    monkeypatch.setattr(sandbox.wsl, "is_wsl", lambda: False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # not the real ~/.openai4s
+    monkeypatch.setenv("OPENAI4S_DATA_DIR", str(data))
+    workspace = data / "agent-workspaces" / "s1"
+    workspace.mkdir(parents=True, exist_ok=True)
+    temp = tmp_path / "kernel-temp"
+    temp.mkdir(exist_ok=True)
+    kernel_sandbox = sandbox.KernelSandbox(
+        status=sandbox.SandboxStatus(
+            mode="enforce",
+            state="enabled",
+            backend="bubblewrap",
+            enforced=True,
+            self_test_passed=True,
+            network_policy="blocked",
+            workspace=str(workspace),
+            temp_dir=str(temp),
+            detail="argv only",
+        ),
+        executable="/usr/bin/bwrap",
+        temp_dir=str(temp),
+        deny_read=sandbox._default_secret_read_denials(str(workspace)),
+    )
+    argv = kernel_sandbox.wrap_command(["python3", "-c", "1"])
+    options = argv[: argv.index("--")]
+    return sorted(
+        options[i + 2]
+        for i in range(len(options) - 2)
+        if options[i : i + 2] == ["--ro-bind", "/dev/null"]
+        and options[i + 2].startswith(db)
+    )
+
+
+def test_a_kernel_started_between_store_writes_masks_the_journal(tmp_path, monkeypatch):
+    """bwrap masks a file only if it exists when the command is built: it
+    cannot create a mount point under the read-only root. Under SQLite's
+    DELETE default the journal existed only while a write was open, so a
+    command built between writes masked `openai4s.db` alone, and its Cell could
+    open the journal of a later write and read the pages that write changed."""
+    from openai4s.config import Config
+    from openai4s.store import Store
+
+    data = tmp_path / "data"
+    store = Store(Config(data_dir=data).db_path)
+    db = str(store.db_path.resolve())
+    try:
+        store.set_setting("journal-probe", "committed")  # no write in flight now
+        masked = _bwrap_masks_under(db, monkeypatch, tmp_path, data)
+    finally:
+        store.close()
+
+    assert masked == [db, db + "-journal"]
+
+
+def test_a_journal_kept_for_a_linked_database_is_beside_its_target(
+    tmp_path, monkeypatch
+):
+    """SQLite writes the journal beside the database's real file, and the deny
+    list resolves `openai4s.db` to that file, so the masks name it there. With
+    `openai4s.db` a link to a file of another name, last written in SQLite's
+    DELETE default, the journal the Store creates is `<target>-journal`, and a
+    command built afterwards masks it. One made beside the link would be
+    neither the file SQLite writes nor one any mask names."""
+    import sqlite3
+
+    from openai4s.config import Config
+    from openai4s.storage.migrations import SCHEMA_VERSION
+    from openai4s.store import Store
+
+    target = tmp_path / "volume" / "kept.db"
+    target.parent.mkdir()
+    Store(target).close()
+    other = sqlite3.connect(target)
+    try:
+        other.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        other.commit()
+    finally:
+        other.close()
+    db = os.path.realpath(target)
+    journal = Path(db + "-journal")
+    assert not journal.exists(), "the DELETE-mode write left the journal"
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "openai4s.db").symlink_to(target)
+
+    store = Store(Config(data_dir=data).db_path)
+    try:
+        assert journal.is_file() and journal.stat().st_size == 0
+        masked = _bwrap_masks_under(db, monkeypatch, tmp_path, data)
+    finally:
+        store.close()
+
+    assert masked == [db, db + "-journal"]

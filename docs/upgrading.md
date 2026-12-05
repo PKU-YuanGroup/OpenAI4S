@@ -1198,6 +1198,9 @@ What changes with no route to show it:
   into markdown by the daemon's own converter, not by that service, and its
   result carries no `source: "ollama"`. Under the mode `off` with no such
   deny, a markdown or text page is handed to the service as before.
+- The data directory now keeps an empty `openai4s.db-journal` next to
+  `openai4s.db`; 1.0.2 deleted it after each write. Copy it together with
+  the database.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

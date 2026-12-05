@@ -12,6 +12,7 @@ as "no group/other bits" rather than "== 0600" so the tests describe exposure
 rather than an exact number.
 """
 
+import errno
 import os
 import stat
 
@@ -76,6 +77,127 @@ def test_wal_sidecars_are_hardened_too(tmp_path):
     for suffix in ("-wal", "-shm"):
         sidecar = db.with_name(db.name + suffix)
         assert is_owner_only(sidecar), f"{suffix}: {oct(_mode(sidecar))}"
+
+
+@pytest.mark.parametrize("euid", [0, 1000])
+def test_a_journal_the_store_creates_as_root_goes_to_the_databases_owner(
+    tmp_path, monkeypatch, euid
+):
+    """The Store creates ``openai4s.db-journal`` when an open writes nothing.
+    Every write fails for an owner who cannot open the journal, so one made
+    while running as root is handed to the database's owner, and only then.
+    Run with ``os.geteuid`` and ``os.fchown`` replaced: the suite is not root."""
+    from openai4s.store import Store
+
+    db = Config(data_dir=tmp_path).db_path
+    Store(db).close()
+    journal = db.with_name(db.name + "-journal")
+    journal.unlink()  # what a write in SQLite's DELETE default leaves
+    handed: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "geteuid", lambda: euid)
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: handed.append((uid, gid)))
+
+    Store(db).close()
+
+    owner = os.stat(db)
+    assert journal.is_file()
+    assert handed == ([(owner.st_uid, owner.st_gid)] if euid == 0 else [])
+
+
+def test_a_journal_root_cannot_hand_over_is_not_left_behind(tmp_path, monkeypatch):
+    """Running as root, the Store hands the journal it creates to the
+    database's owner. When that fails the open fails, and leaves no journal: a
+    root-owned one would fail every later write of the owner's. Run with
+    ``os.geteuid`` and ``os.fchown`` replaced: the suite is not root."""
+    from openai4s.store import Store
+
+    db = Config(data_dir=tmp_path).db_path
+    Store(db).close()
+    journal = db.with_name(db.name + "-journal")
+    journal.unlink()  # what a write in SQLite's DELETE default leaves
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    def refuse(fd, uid, gid):
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(os, "fchown", refuse)
+
+    with pytest.raises(PermissionError):
+        Store(db)
+    assert not journal.exists()
+
+
+@pytest.mark.parametrize("case", ["kept", "dangling-link"])
+def test_as_root_the_store_hands_over_no_journal_it_did_not_create(
+    tmp_path, monkeypatch, case
+):
+    """Running as root, the Store hands over only a journal it has just
+    created. ``O_EXCL`` leaves a name that is taken as it is: the journal the
+    Store left, or a symbolic link to a path that does not exist. Without it
+    the open would hand the database's owner the journal already there, and
+    would follow the link, create the file it names and hand that over. Run
+    with ``os.geteuid`` and ``os.fchown`` replaced: the suite is not root."""
+    from openai4s.store import Store
+
+    db = Config(data_dir=tmp_path).db_path
+    Store(db).close()
+    journal = db.with_name(db.name + "-journal")
+    assert journal.is_file()  # the journal the Store left
+    if case == "dangling-link":
+        journal.unlink()
+        journal.symlink_to(tmp_path / "elsewhere")
+    handed: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: handed.append((uid, gid)))
+
+    Store(db).close()
+
+    assert handed == []
+    assert not (tmp_path / "elsewhere").exists()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOSPC],
+    ids=errno.errorcode.get,
+)
+def test_a_refused_journal_fails_the_open_unless_its_directory_is_read_only(
+    tmp_path, monkeypatch, error
+):
+    """A read-only mount (EROFS) or a directory the user may not write to
+    (EACCES, or EPERM where it is immutable) refuses the journal the Store
+    would create. No SQLite write can create one there either, so there is
+    nothing to mask: the Store opens and reads as it did before it kept the
+    journal, and creates nothing. Any other error fails the open, as ENOSPC
+    does here. Run with ``os.open`` refusing the journal with the error."""
+    from openai4s.store import Store
+
+    db = Config(data_dir=tmp_path).db_path
+    store = Store(db)
+    store.set_setting("journal-probe", "kept")
+    store.close()
+    journal = db.with_name(db.name + "-journal")
+    journal.unlink()  # what a write in SQLite's DELETE default leaves
+    real_open = os.open
+
+    def refuse_the_journal(path, flags, *args, **kwargs):
+        if os.fspath(path).endswith("-journal"):
+            raise OSError(error, os.strerror(error), os.fspath(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refuse_the_journal)
+
+    if error == errno.ENOSPC:
+        with pytest.raises(OSError) as refused:
+            Store(db)
+        assert refused.value.errno == errno.ENOSPC
+    else:
+        store = Store(db)
+        try:
+            assert store.get_setting("journal-probe") == "kept"
+        finally:
+            store.close()
+    assert not journal.exists()
 
 
 def test_ensure_dirs_hardens_every_subdirectory(tmp_path):

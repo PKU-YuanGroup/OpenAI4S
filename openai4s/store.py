@@ -46,7 +46,9 @@ All timestamps are epoch-ms. Booleans are 0/1. One DB per data_dir.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -1366,6 +1368,7 @@ class Store:
         # carrying the same rows.
         harden_db(self.db_path)
         self._migrate(created=created)
+        self._keep_journal()
         self._rl = RLRepository(self._conn, self._lock, clock_ms=lambda: _now_ms())
         self._actions = ActionLedgerRepository(
             self._conn,
@@ -2911,29 +2914,92 @@ class Store:
         right is indistinguishable from one nobody chose — and the next person
         cannot tell which knobs were considered.
 
-        Deliberately NOT set here:
+        ``journal_mode`` is TRUNCATE, still the rollback journal: a commit cuts
+        ``<db>-journal`` to 0 bytes instead of deleting it. The Linux kernel
+        sandbox can mask only a file that exists when a kernel's command is
+        built, and under the DELETE default the journal existed only during a
+        write. Not WAL. There is real multi-process access (``openai4s run``
+        and ``openai4s init`` open this database from their own process with
+        no check that the daemon is not live), which is the usual argument for
+        WAL — but measuring it showed a reader is not blocked by an in-flight
+        writer under either mode, so there is no demonstrated problem for WAL
+        to solve. Switching the on-disk format of a live user database on
+        folklore is a bad trade; WAL also adds -wal/-shm sidecars and is
+        unsafe on network filesystems. Revisit under a real concurrency and
+        crash-recovery test, not before.
 
-        ``journal_mode``. It stays at the rollback-journal default. There is
-        real multi-process access (``openai4s run`` and ``openai4s init`` open
-        this database from their own process with no check that the daemon is
-        not live), which is the usual argument for WAL — but measuring it
-        showed a reader is not blocked by an in-flight writer under either
-        mode, so there is no demonstrated problem for WAL to solve. Switching
-        the on-disk format of a live user database on folklore is a bad trade;
-        WAL also adds -wal/-shm sidecars and is unsafe on network filesystems.
-        Revisit under a real concurrency and crash-recovery test, not before.
+        A database already in WAL stays in WAL. No OpenAI4S build has set WAL,
+        so another tool switched it; switching back rewrites the file's header
+        and needs an exclusive lock, which fails at once ("database is
+        locked") while another connection has the database open. Under WAL no
+        journal is used, and the daemon's own connection keeps ``-wal`` and
+        ``-shm`` beside the database for the sandbox to mask.
+
+        Deliberately NOT set here:
 
         ``synchronous``. Already FULL, which is the safe end. Lowering it
         trades crash durability for write speed on a database holding an audit
         ledger. Not a trade to make silently.
         """
         with self._lock:
+            if self._conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                # Per connection, not stored in the file: a connection that
+                # writes in the DELETE default (a build of this schema without
+                # this pragma, an external tool, or OpenAI4S 0.1.0 or 0.2.0,
+                # which do not refuse a newer schema) deletes the journal at
+                # commit; the next write here makes it again.
+                self._conn.execute("PRAGMA journal_mode = TRUNCATE").fetchall()
             # DataPro entries reference their batch with ON DELETE CASCADE. The
             # pragma is per-connection and OFF by default, so set it by policy
             # rather than leaving the first real foreign key as documentation.
             # Lifecycle repositories still delete both rows explicitly: that
             # keeps upgraded/externally-opened databases correct too.
             self._conn.execute("PRAGMA foreign_keys = ON")
+
+    def _keep_journal(self) -> None:
+        """Create ``<db>-journal``, empty, when no write of this open made it.
+
+        An open of a database already at this schema writes nothing, and the
+        last connection to write it may have been in the DELETE default, which
+        deletes the journal at commit. Creating the file leaves what every
+        TRUNCATE commit leaves, without writing the database for a side
+        effect: SQLite never takes a zero-length journal for hot. ``O_EXCL``
+        leaves alone a journal some connection made first.
+
+        Nothing is made for a database in WAL, which uses no journal, nor
+        where ``os.open`` refuses the file with EROFS, EACCES or EPERM (a
+        read-only mount or directory): no SQLite write can make a journal
+        there either, so there is nothing to mask, and reads work as they did.
+        Any other error fails the open.
+        """
+        with self._lock:
+            if self._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+                return
+        # SQLite puts the journal beside the database's real path, and the
+        # sandbox's masks name that path too: both resolve symbolic links.
+        journal = os.path.realpath(self.db_path) + "-journal"
+        try:
+            fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return
+        except OSError as error:
+            if error.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+                return
+            raise
+        try:
+            # Made by root, the file goes to the database's owner: every
+            # write fails for an owner who cannot open the journal, so one
+            # that cannot be handed over is not left behind.
+            geteuid = getattr(os, "geteuid", None)
+            if callable(geteuid) and geteuid() == 0:
+                owner = os.stat(self.db_path)
+                try:
+                    os.fchown(fd, owner.st_uid, owner.st_gid)
+                except OSError:
+                    os.unlink(journal)
+                    raise
+        finally:
+            os.close(fd)
 
     # --- secrets ---------------------------------------------------------
     @property

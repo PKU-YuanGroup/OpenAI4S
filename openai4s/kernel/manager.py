@@ -109,13 +109,15 @@ def _vanished_mask_target(wrapped_command: list[str], stderr: str) -> str | None
     """The file this command masked that bubblewrap exited at, if it did.
 
     `_bwrap_read_masks` masks a secret file with ``--ro-bind /dev/null
-    <file>`` only if the file exists when the command is built. A SQLite
-    rollback journal exists only while a write transaction is open, so it can
-    be there then and gone when bubblewrap mounts. bubblewrap then has to
-    create the mount point under the read-only root, cannot, and exits before
-    the worker starts; its last line is ``bwrap: Can't create file at <file>:
-    Read-only file system``. Any other ending, or a file this command did not
-    mask, gives None.
+    <file>`` only if the file exists when the command is built. The Store
+    keeps its own rollback journal, but a writer in SQLite's DELETE mode (an
+    external sqlite3, a build of this schema that does not keep it, or
+    OpenAI4S 0.1.0 or 0.2.0, which do not refuse a newer schema) deletes it at
+    commit, so a masked journal can be there then and gone when bubblewrap
+    mounts. bubblewrap then has to create the mount point under the read-only
+    root, cannot, and exits before the worker starts; its last line is
+    ``bwrap: Can't create file at <file>: Read-only file system``. Any other
+    ending, or a file this command did not mask, gives None.
     """
     lines = stderr.strip().splitlines()
     prefix, suffix = "bwrap: Can't create file at ", ": Read-only file system"

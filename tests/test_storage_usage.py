@@ -65,6 +65,20 @@ def test_usage_is_split_by_category(data_dir):
     assert [row["id"] for row in result["categories"] if row["clearable"]] == ["cache"]
 
 
+def test_a_stores_data_dir_reports_nothing_under_other(tmp_path):
+    """The Store keeps ``openai4s.db-journal`` beside the database, empty
+    between writes. It is one of the database's files, as the page's copy for
+    the category says, and not something under Other."""
+    from openai4s.store import Store
+
+    Store(Config(data_dir=tmp_path).db_path).close()
+    assert (tmp_path / "openai4s.db-journal").is_file()
+
+    rows = _by_id(scan(tmp_path))
+    assert (rows["other"]["files"], rows["other"]["bytes"]) == (0, 0)
+    assert rows["database"]["files"] == 2  # openai4s.db and its journal
+
+
 def test_a_scan_over_budget_says_it_is_partial(data_dir):
     assert scan(data_dir, max_entries=3)["truncated"] is True
 
