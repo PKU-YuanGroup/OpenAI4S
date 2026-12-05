@@ -1320,6 +1320,34 @@ def deny_matches_nothing(pattern: str) -> bool:
     )
 
 
+def deny_reads_no_less(kept: str, stored: str) -> bool:
+    """Whether a deny or an ask stored as ``stored`` matches every host ``kept`` does.
+
+    Item 9: migration 52 rewrites a row an earlier release kept as typed
+    into the text the save path stores. The gate reads a deny or an ask as
+    written and in each of its other readings (:func:`deny_readings`), and
+    answers where any of them matches. Every reading ``kept`` has and
+    ``stored`` does not must match no host, judged where that is certain
+    (as :func:`rule_matches_nothing` judges one reading), or the rewritten
+    rule would answer for less. ``[::1]`` kept as typed is a class that
+    denies the hosts ``1`` and ``:``, which ``::1`` does not.
+    """
+
+    before = {kept, *deny_readings(kept)}
+    after = {stored, *deny_readings(stored)}
+    return all(_matches_nothing_as_written(read) for read in before - after)
+
+
+def may_both_match(one: str, other: str) -> bool:
+    """Whether some host may match both patterns, as far as can be told.
+
+    Item 9: False only where the two begin or end with literal text that
+    differs (:func:`_cannot_both_match`); anything else may.
+    """
+
+    return not _cannot_both_match(one, other)
+
+
 @functools.lru_cache(maxsize=1024)
 def asked_readings(host: str) -> tuple[str, ...]:
     """The spellings of its name a host is asked about for a deny or an ask (R9-REV-3).

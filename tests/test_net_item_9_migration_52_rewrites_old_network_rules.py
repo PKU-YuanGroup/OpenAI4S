@@ -1,0 +1,423 @@
+"""Item 9: migration 52 rewrites the network rules an earlier release saved.
+
+Since R3-NET-6 a rule typed for ``request_network_access`` is stored as the
+host a request goes to. A row saved before that kept the text as it was
+typed, and an upgrade left it so: an allow written ``Example.ORG:443`` or as
+a URL matched no request, while Settings -> Permissions listed it as an
+allow, and a deny written so was read two ways by the gate.
+
+Migration 52 rewrites each such row in place, with the code the save path
+runs (``storage.permissions.network_rule_text``), keeping its id, scope and
+times. A row it cannot rewrite is kept unchanged and reported, never
+dropped: one that would match no request (``10.0.0.0/8``), a deny or an ask
+whose reading as typed matches a host its stored form does not, an ask that
+would rank below an allow it ranks above now, a decision that is none of
+the three. Rows of one scope that would hold one text become one rule with
+the strictest of their decisions, never the looser. What was done with each
+row is kept in the setting ``network_rules_v52`` and summed up on stderr
+once the migration commits, and it runs with the usual pre-migration copy.
+
+Offline: nothing here is looked up or dialled.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import sqlite3
+
+import pytest
+
+from openai4s.config import Config
+from openai4s.storage import permissions as rules
+from openai4s.storage.migrations import SCHEMA_VERSION, MigrationError
+from openai4s.store import get_store
+from tests import test_r7_rev_deny_keeps_its_class as r7
+from tests import test_r9_look_changing_a_network_rule_changes_that_rule as look
+
+TOOL = "request_network_access"
+STRICT = {"allow": 0, "ask": 1, "deny": 2}
+
+
+def _insert(store, rows) -> None:
+    """Rows as an earlier release saved them: the text as it was typed."""
+
+    with store._lock:
+        for number, row in enumerate(rows):
+            rule_id, scope, scope_id, tool, pattern, decision = row
+            store._conn.execute(
+                "INSERT INTO permission_rules(rule_id,scope,scope_id,tool,pattern,"
+                "decision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (rule_id, scope, scope_id, tool, pattern, decision, 10 + number, 20),
+            )
+        store._conn.commit()
+
+
+def _at_51_with(tmp_path, rows):
+    """A database at schema 51 holding ``rows``; its path."""
+
+    db = Config(data_dir=tmp_path).db_path
+    store = get_store(db)
+    _insert(store, rows)
+    store.close()
+    with sqlite3.connect(str(db)) as connection:
+        connection.execute("DELETE FROM schema_migrations WHERE version=52")
+        connection.execute("PRAGMA user_version = 51")
+    return db
+
+
+def _network_rows(store) -> dict[str, tuple]:
+    with store._lock:
+        found = store._conn.execute(
+            "SELECT rule_id, scope, scope_id, pattern, decision, created_at, "
+            "updated_at FROM permission_rules WHERE tool=? ORDER BY rule_id",
+            (TOOL,),
+        ).fetchall()
+    return {row[0]: tuple(row[1:]) for row in found}
+
+
+def _report(store) -> list[dict]:
+    raw = store.get_setting(rules.NETWORK_RULES_REPORT_SETTING, None)
+    return json.loads(raw) if raw else []
+
+
+def _decides(store, host: str, root: str | None = None) -> str:
+    return store.resolve_permission(
+        root_frame_id=root, project_id="default", tool=TOOL, pattern_input=host
+    )
+
+
+# -- rewritten -----------------------------------------------------------------
+
+OLD_SPELLINGS = [
+    ("perm_a", "global", "", TOOL, "Example.ORG:443", "allow"),
+    ("perm_b", "global", "", TOOL, "https://Blocked.Example/x?y", "deny"),
+    ("perm_c", "project", "default", TOOL, "*.Asked.Example:443", "ask"),
+    ("perm_d", "global", "", TOOL, "bücher.example", "allow"),
+    ("perm_e", "conversation", "root-9", TOOL, "[2001:DB8::1]:443", "allow"),
+    ("perm_f", "global", "", TOOL, "example.net.", "allow"),
+]
+
+
+def test_an_old_spelling_is_stored_as_a_rule_is_stored_today(tmp_path, capsys):
+    db = _at_51_with(tmp_path, OLD_SPELLINGS)
+
+    store = get_store(db)
+    try:
+        assert store.schema_state()["version"] == SCHEMA_VERSION == 52
+        assert _network_rows(store) == {
+            "perm_a": ("global", "", "example.org", "allow", 10, 20),
+            "perm_b": ("global", "", "blocked.example", "deny", 11, 20),
+            "perm_c": ("project", "default", "*.asked.example", "ask", 12, 20),
+            "perm_d": ("global", "", "xn--bcher-kva.example", "allow", 13, 20),
+            "perm_e": ("conversation", "root-9", "2001:db8::1", "allow", 14, 20),
+            "perm_f": ("global", "", "example.net", "allow", 15, 20),
+        }
+        # Each is the text the save path stores for it.
+        for rule_id, _scope, _id, _tool, typed, decision in OLD_SPELLINGS:
+            stored = rules.network_rule_text(typed, decision)
+            assert _network_rows(store)[rule_id][2] == stored
+        # So the allow that matched no request now opens the host it names,
+        # and the deny denies as it did.
+        assert _decides(store, "example.org") == "allow"
+        assert _decides(store, "shop.xn--bcher-kva.example") == "ask"
+        assert _decides(store, "xn--bcher-kva.example") == "allow"
+        assert _decides(store, "blocked.example") == "deny"
+        assert _decides(store, "a.asked.example") == "ask"
+        report = _report(store)
+        assert {(entry["rule_id"], entry["outcome"]) for entry in report} == {
+            (rule_id, "rewritten") for rule_id, *_rest in OLD_SPELLINGS
+        }
+    finally:
+        store.close()
+    said = capsys.readouterr().err
+    assert "schema 52 rewrote 6 saved network rule(s)" in said
+    assert "network_rules_v52" in said
+
+
+def test_before_the_migration_the_allow_opened_nothing(tmp_path):
+    """The rows as they stood at 51, read by this build's gate."""
+
+    db = Config(data_dir=tmp_path).db_path
+    store = get_store(db)
+    try:
+        _insert(store, OLD_SPELLINGS)
+        assert _decides(store, "example.org") == "ask"
+        assert _decides(store, "blocked.example") == "deny"
+    finally:
+        store.close()
+
+
+def test_a_rule_already_stored_today_is_left_alone(tmp_path, capsys):
+    db = Config(data_dir=tmp_path).db_path
+    store = get_store(db)
+    saved = [
+        store.set_permission_rule(
+            scope="global", tool=TOOL, pattern=pattern, decision=decision
+        )
+        for pattern, decision in [
+            ("example.org", "allow"),
+            ("*.example.net", "deny"),
+            ("[!:]*", "deny"),
+            ("[A-C]x.example", "ask"),
+        ]
+    ]
+    before = _network_rows(store)
+    store.close()
+    with sqlite3.connect(str(db)) as connection:
+        connection.execute("DELETE FROM schema_migrations WHERE version=52")
+        connection.execute("PRAGMA user_version = 51")
+
+    store = get_store(db)
+    try:
+        assert _network_rows(store) == before
+        assert sorted(before) == sorted(saved)
+        assert _report(store) == []
+    finally:
+        store.close()
+    assert "schema 52" not in capsys.readouterr().err
+
+
+def test_rules_of_other_tools_are_left_as_typed(tmp_path):
+    db = _at_51_with(
+        tmp_path,
+        [
+            ("perm_any", "global", "", "*", "Example.ORG", "deny"),
+            ("perm_glob", "global", "", "request_*", "https://Example.ORG/", "deny"),
+            ("perm_fetch", "global", "", "web_fetch", "Example.ORG:443", "deny"),
+        ],
+    )
+    store = get_store(db)
+    try:
+        with store._lock:
+            texts = {
+                row[0]: row[1]
+                for row in store._conn.execute(
+                    "SELECT rule_id, pattern FROM permission_rules "
+                    "WHERE rule_id LIKE 'perm_%' AND tool<>?",
+                    (TOOL,),
+                ).fetchall()
+            }
+        assert texts["perm_any"] == "Example.ORG"
+        assert texts["perm_glob"] == "https://Example.ORG/"
+        assert texts["perm_fetch"] == "Example.ORG:443"
+    finally:
+        store.close()
+
+
+# -- kept and reported ---------------------------------------------------------
+
+KEPT = [
+    ("perm_k1", "global", "", TOOL, "10.0.0.0/8", "allow", "names_no_host"),
+    ("perm_k2", "global", "", TOOL, "   ", "deny", "names_no_host"),
+    ("perm_k3", "global", "", TOOL, "[::1]*", "allow", "names_no_host"),
+    ("perm_k4", "global", "", TOOL, "example.org/data", "ask", "names_no_host"),
+    # As typed, ``[::1]`` is a class that denies the hosts ``1`` and ``:``;
+    # stored today it is the address ``::1`` alone.
+    ("perm_k5", "global", "", TOOL, "[::1]", "deny", "reading"),
+    ("perm_k6", "global", "", TOOL, "Example.ORG", "Allow", "decision"),
+]
+
+
+def test_a_rule_that_cannot_be_rewritten_is_kept_and_reported(tmp_path, capsys):
+    db = _at_51_with(tmp_path, [row[:6] for row in KEPT])
+
+    store = get_store(db)
+    try:
+        rows = _network_rows(store)
+        for rule_id, _scope, _id, _tool, typed, decision, _reason in KEPT:
+            assert rows[rule_id][2:4] == (typed, decision), rule_id
+        assert {
+            (entry["rule_id"], entry["outcome"], entry["reason"])
+            for entry in _report(store)
+        } == {(row[0], "kept", row[6]) for row in KEPT}
+        # Kept, the class still denies what it denied.
+        assert _decides(store, "1") == "deny"
+    finally:
+        store.close()
+    assert "and kept 6 as typed" in capsys.readouterr().err
+
+
+def test_an_ask_is_kept_where_it_would_rank_below_an_allow(tmp_path):
+    """The longer pattern wins: written as ``example.org`` the ask would be
+    shorter than the allow beside it, which would then answer first."""
+
+    db = _at_51_with(
+        tmp_path,
+        [
+            ("perm_ask", "global", "", TOOL, "https://example.org/some/path", "ask"),
+            ("perm_allow", "global", "", TOOL, "example.or[g]", "allow"),
+            ("perm_ask2", "global", "", TOOL, "https://example.net/x", "ask"),
+        ],
+    )
+    store = get_store(db)
+    try:
+        rows = _network_rows(store)
+        assert rows["perm_ask"][2] == "https://example.org/some/path"
+        assert rows["perm_ask2"][2] == "example.net"
+        assert _decides(store, "example.org") == "ask"
+        assert _decides(store, "example.net") == "ask"
+        assert {
+            (entry["rule_id"], entry["outcome"], entry.get("reason"))
+            for entry in _report(store)
+        } == {("perm_ask", "kept", "rank"), ("perm_ask2", "rewritten", None)}
+    finally:
+        store.close()
+
+
+# -- one text, one rule --------------------------------------------------------
+
+MERGED = {
+    "an_allow_beside_a_deny": (
+        [("Example.ORG", "allow"), ("example.org", "deny")],
+        ("example.org", "deny"),
+    ),
+    "two_old_spellings_of_one_allow": (
+        [("Example.ORG", "allow"), ("example.org.", "allow")],
+        ("example.org", "allow"),
+    ),
+    "an_ask_beside_an_allow": (
+        [("https://example.net/x", "ask"), ("example.net", "allow")],
+        ("example.net", "ask"),
+    ),
+    "a_deny_beside_an_ask_both_old": (
+        [("Example.NET:443", "ask"), ("HTTPS://EXAMPLE.NET/", "deny")],
+        ("example.net", "deny"),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(MERGED))
+def test_rows_that_would_hold_one_text_become_the_strictest_rule(tmp_path, case):
+    typed, (text, decision) = MERGED[case]
+    rows = [
+        (f"perm_{number}", "global", "", TOOL, pattern, verdict)
+        for number, (pattern, verdict) in enumerate(typed)
+    ]
+    hosts = ["example.org", "example.net", "a.example.org", "a.example.net"]
+    db = Config(data_dir=tmp_path).db_path
+    store = get_store(db)
+    # Beside an allow of every host, a deny or an ask that matches shows.
+    _insert(store, [("perm_all", "global", "", TOOL, "*", "allow")])
+    _insert(store, rows)
+    before = {host: _decides(store, host) for host in hosts}
+    store.close()
+    with sqlite3.connect(str(db)) as connection:
+        connection.execute("DELETE FROM schema_migrations WHERE version=52")
+        connection.execute("PRAGMA user_version = 51")
+
+    store = get_store(db)
+    try:
+        ((rule_id, row),) = [
+            item for item in _network_rows(store).items() if item[0] != "perm_all"
+        ]
+        assert row[2:4] == (text, decision)
+        # The row that held the text keeps its id; else the first saved.
+        holder = next((r[0] for r in rows if r[4] == text), rows[0][0])
+        assert rule_id == holder
+        report = _report(store)
+        merged = [entry for entry in report if entry["outcome"] == "merged"]
+        assert [entry["into"] for entry in merged] == [holder]
+        # No host is decided more loosely than before.
+        for host in hosts:
+            after = _decides(store, host)
+            assert STRICT[after] >= STRICT[before[host]], host
+    finally:
+        store.close()
+
+
+# -- every old row, one at a time ----------------------------------------------
+
+#: Hosts as a request names them, near every text swept below.
+ASKED = sorted(set(look.HOSTS) | set(r7.ASKED) | {"10.0.0.5", "1evil.example"})
+SWEPT = sorted(
+    set(look.TYPED) | {text for text, _denied, _allow in look.CLASSES} | set(r7.SWEPT)
+)
+
+
+def test_no_old_row_answers_more_loosely_once_rewritten(tmp_path):
+    """Each swept text, kept as typed under each decision beside an allow of
+    every host (in the project, so that no swept text becomes one rule with
+    it): rewritten, a deny or an ask decides no host more loosely, and a row
+    rewritten holds the text the save path stores."""
+
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    try:
+        _insert(store, [("perm_all", "project", "default", TOOL, "*", "allow")])
+        outcomes: dict[str, int] = {}
+        for typed, decision in itertools.product(SWEPT, ("allow", "ask", "deny")):
+            case = ascii((typed, decision))
+            _insert(store, [("perm_swept", "global", "", TOOL, typed, decision)])
+            before = [_decides(store, host) for host in ASKED]
+            with store._lock:
+                report = rules.normalise_network_rules(store._conn)
+                store._conn.commit()
+            after = [_decides(store, host) for host in ASKED]
+            (entry,) = [e for e in report if e["rule_id"] == "perm_swept"] or [
+                {"outcome": "unchanged"}
+            ]
+            outcomes[entry["outcome"]] = outcomes.get(entry["outcome"], 0) + 1
+            for host, was, now in zip(ASKED, before, after):
+                if decision != "allow":
+                    assert STRICT[now] >= STRICT[was], (case, host, was, now)
+            if entry["outcome"] == "rewritten":
+                stored = rules.network_rule_text(typed, decision)
+                assert entry["stored"] == stored, case
+            store.delete_permission_rule("perm_swept")
+        # Rewritten, kept and left as they were all happen: of 1380 rows,
+        # 253, 589 and 538.
+        assert outcomes.get("rewritten", 0) > 200, outcomes
+        assert outcomes.get("kept", 0) > 500, outcomes
+        assert outcomes.get("unchanged", 0) > 500, outcomes
+    finally:
+        store.close()
+
+
+def test_a_second_run_rewrites_nothing(tmp_path):
+    db = _at_51_with(tmp_path, OLD_SPELLINGS + [row[:6] for row in KEPT])
+    store = get_store(db)
+    try:
+        before = _network_rows(store)
+        with store._lock:
+            again = rules.normalise_network_rules(store._conn)
+            store._conn.commit()
+        assert _network_rows(store) == before
+        assert {entry["outcome"] for entry in again} == {"kept"}
+    finally:
+        store.close()
+
+
+# -- the copy taken first ------------------------------------------------------
+
+
+def test_a_failed_rewrite_leaves_the_database_at_51_with_its_copy(
+    tmp_path, monkeypatch
+):
+    db = _at_51_with(tmp_path, OLD_SPELLINGS)
+
+    def broken(conn):
+        conn.execute(
+            "UPDATE permission_rules SET pattern='half' WHERE rule_id='perm_a'"
+        )
+        raise RuntimeError("stopped half way")
+
+    monkeypatch.setattr(rules, "normalise_network_rules", broken)
+    with pytest.raises(MigrationError) as failed:
+        get_store(db)
+    assert "remains at version 51" in str(failed.value)
+    backup = db.with_name(f"{db.name}.v51.bak")
+    assert backup.exists()
+    with sqlite3.connect(str(db)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 51
+        assert connection.execute(
+            "SELECT pattern FROM permission_rules WHERE rule_id='perm_a'"
+        ).fetchone() == ("Example.ORG:443",)
+
+    monkeypatch.undo()
+    store = get_store(db)
+    try:
+        assert store.schema_state()["version"] == 52
+        assert _network_rows(store)["perm_a"][2] == "example.org"
+    finally:
+        store.close()
+    assert not backup.exists()

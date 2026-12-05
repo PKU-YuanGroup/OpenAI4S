@@ -1813,10 +1813,16 @@ class Store:
                         self._apply_execution_log_egress_blocked,
                     ),
                     51: ("memory_replaces", self._apply_memory_replaces),
+                    52: (
+                        "network_rules_stored_form",
+                        self._apply_network_rules_stored_form,
+                    ),
                 },
             )
             if report["migrated"]:
                 harden_db(self.db_path)
+            if 52 in report["applied"]:
+                self._say_what_network_rules_became()
             # Versions are numbered per branch: a database that applied another
             # branch's version 35 skips this step, so make sure the (idempotent)
             # column exists either way. One table_info read of a small table.
@@ -1930,6 +1936,54 @@ class Store:
         from openai4s.storage.memories import create_memory_replaces_schema
 
         create_memory_replaces_schema(conn)
+
+    def _apply_network_rules_stored_form(self, conn: sqlite3.Connection) -> None:
+        """Version 52: saved network rules in the form a rule is stored today.
+
+        Item 9: each rule for ``request_network_access`` an earlier release
+        kept as typed (``Example.ORG:443``, a URL) is rewritten as the save
+        path stores it, by the code it runs
+        (``storage.permissions.normalise_network_rules``). A rule that cannot
+        be is kept unchanged, and rows that would hold one text become one
+        rule with the strictest of their decisions. What was done with each
+        row is kept in the setting ``network_rules_v52``; a summary is
+        printed once the migration has committed.
+        """
+        from openai4s.storage.permissions import (
+            NETWORK_RULES_REPORT_SETTING,
+            normalise_network_rules,
+        )
+
+        report = normalise_network_rules(conn)
+        self._network_rules_report = report
+        if report:
+            conn.execute(
+                "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+                "updated_at=excluded.updated_at",
+                (NETWORK_RULES_REPORT_SETTING, json.dumps(report), _now_ms()),
+            )
+
+    def _say_what_network_rules_became(self) -> None:
+        """One line on stderr for what migration 52 did, when it did anything."""
+
+        report = getattr(self, "_network_rules_report", None) or []
+        if not report:
+            return
+        from openai4s.storage.permissions import NETWORK_RULES_REPORT_SETTING
+
+        counts = {
+            outcome: sum(1 for entry in report if entry["outcome"] == outcome)
+            for outcome in ("rewritten", "merged", "kept")
+        }
+        print(
+            f"openai4s: schema 52 rewrote {counts['rewritten']} saved network "
+            f"rule(s) as a rule is stored today, merged {counts['merged']} into "
+            f"a rule beside them with the strictest decision, and kept "
+            f"{counts['kept']} as typed; each is listed in the setting "
+            f"{NETWORK_RULES_REPORT_SETTING!r} of {self.db_path}",
+            file=sys.stderr,
+        )
 
     def _apply_execution_log_inlined_script(self, conn: sqlite3.Connection) -> None:
         """Version 44: the script a run-this-file Cell executed, kept with it.

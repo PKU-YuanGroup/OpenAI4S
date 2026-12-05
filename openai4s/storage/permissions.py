@@ -517,6 +517,198 @@ def network_rule_refusal(text: str, decision: str) -> str | None:
     return NETWORK_RULE_REFUSAL.format(typed=text) if nothing else None
 
 
+#: Item 9: the setting migration 52 lists what it did with each saved network
+#: rule under, as JSON.
+NETWORK_RULES_REPORT_SETTING = "network_rules_v52"
+
+#: How strict each decision is, for rules that become one rule.
+_STRICTER = {"allow": 0, "ask": 1, "deny": 2}
+
+_NETWORK_TOOL = "request_network_access"
+
+
+def _ask_keeps_its_rank(
+    kept: str, stored: str, scope: tuple[str, str], allows: list[tuple]
+) -> bool:
+    """Whether an ask stored as ``stored`` ranks above every allow it does now.
+
+    Of two rules that match one host, the one with the longer pattern wins
+    (:meth:`PermissionRuleRepository.resolve`), and the stored form of a
+    host is mostly shorter than the URL or the name with a port it was
+    typed as. An allow of a length between the two (ends included: a tie is
+    broken by scope and time) that may match a host the ask matches could
+    come to answer first. ``allows`` holds ``(scope, scope_id, text as kept,
+    text once rewritten)`` of every allow the card's gate reads by name; one
+    of the same scope whose rewritten text is ``stored`` becomes one rule
+    with this ask, and is no rival.
+    """
+
+    if len(stored) >= len(kept):
+        return True
+    from openai4s.egress import may_both_match
+
+    for allow_scope, allow_scope_id, was, becomes in allows:
+        if (allow_scope, allow_scope_id) == scope and becomes == stored:
+            continue
+        for text in {was, becomes}:
+            if len(stored) <= len(text) <= len(kept) and may_both_match(stored, text):
+                return False
+    return True
+
+
+def _rewritten_as(text: str, decision: str) -> tuple[str, str | None]:
+    """The text a kept row is rewritten as, or the row's text and why not."""
+
+    if decision not in _STRICTER:
+        return text, "decision"
+    if network_rule_refusal(text, decision) is not None:
+        return text, "names_no_host"
+    stored = network_rule_text(text, decision)
+    if stored != text and decision != "allow":
+        from openai4s.egress import deny_reads_no_less
+
+        if not deny_reads_no_less(text, stored):
+            return text, "reading"
+    return stored, None
+
+
+def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Rewrite each saved rule for ``request_network_access`` as one is stored today.
+
+    Item 9, migration 52. Since R3-NET-6 a rule typed for the network card
+    is stored as the host a request goes to (:func:`network_rule_text`, the
+    code the save path runs), and a row saved before that kept the text as
+    typed: a deny ``Example.ORG:443`` was read both ways and denied, and an
+    allow written so matched no request while Settings listed it as an
+    allow. Each row is rewritten in place, keeping its id, scope and times,
+    unless
+
+    * its decision is none of the three (``decision``), or it would match no
+      request stored as a rule is stored today, which the save path refuses
+      since item 14 (``names_no_host``);
+    * it is a deny or an ask, and one of the readings it has kept as typed
+      may match a host that the rewritten one does not
+      (``reading``, ``egress.deny_reads_no_less``), or an ask whose rewritten
+      text could rank below an allow it ranks above now
+      (``rank``, :func:`_ask_keeps_its_rank`);
+    * another row holds the text it would get, and they cannot become one
+      rule (``held``: a row of a decision that is none of the three).
+
+    Those are kept unchanged and reported, never dropped. Rows of one scope
+    that would hold the same text become one rule with the strictest of
+    their decisions (deny, then ask, then allow): the row that already holds
+    the text, or else the first saved, keeps its id, and each other row is
+    reported as merged into it. So no rule answers more loosely than the
+    rows it was made of, except an allow that matched nothing as typed and
+    now matches the host it names.
+
+    Runs inside the transaction ``run_migrations`` owns; it must not commit.
+    Returns one entry per row it rewrote, merged or kept for a reason.
+    """
+
+    rules = [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT rule_id, scope, scope_id, tool, pattern, decision "
+            "FROM permission_rules ORDER BY scope, scope_id, created_at, rowid"
+        ).fetchall()
+    ]
+    rows: list[dict[str, Any]] = []
+    report: list[dict[str, Any]] = []
+    final: dict[str, str] = {}
+    why: dict[str, str] = {}
+    allows: list[tuple] = []
+    for rule_id, scope, scope_id, tool, pattern, decision in rules:
+        tool, text = str(tool or ""), str("" if pattern is None else pattern)
+        row = {
+            "rule_id": str(rule_id),
+            "scope": str(scope),
+            "scope_id": str(scope_id or ""),
+            "pattern": text,
+            "decision": str(decision),
+        }
+        becomes = text
+        if tool == _NETWORK_TOOL and row["decision"] != "ask":
+            try:
+                becomes, reason = _rewritten_as(text, row["decision"])
+            except Exception as error:  # noqa: BLE001 - kept, never dropped
+                reason = f"error: {type(error).__name__}"
+            if reason is not None:
+                why[row["rule_id"]] = reason
+        if tool == _NETWORK_TOOL:
+            rows.append(row)
+            final[row["rule_id"]] = becomes
+        if (
+            decision == "allow"
+            and tool not in ("*", "")
+            and perm_match(_NETWORK_TOOL, tool)
+            and text not in ("*", "")
+        ):
+            allows.append((row["scope"], row["scope_id"], text, becomes))
+    for row in rows:
+        if row["decision"] != "ask":
+            continue
+        text = row["pattern"]
+        try:
+            stored, reason = _rewritten_as(text, "ask")
+            if reason is None and not _ask_keeps_its_rank(
+                text, stored, (row["scope"], row["scope_id"]), allows
+            ):
+                stored, reason = text, "rank"
+        except Exception as error:  # noqa: BLE001 - kept, never dropped
+            stored, reason = text, f"error: {type(error).__name__}"
+        final[row["rule_id"]] = stored
+        if reason is not None:
+            why[row["rule_id"]] = reason
+    for row in rows:
+        if row["rule_id"] in why:
+            report.append({**row, "outcome": "kept", "reason": why[row["rule_id"]]})
+
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        key = (row["scope"], row["scope_id"], final[row["rule_id"]])
+        groups.setdefault(key, []).append(row)
+    deleted: list[str] = []
+    changed: dict[str, tuple[str, str]] = {}
+    for (_scope, _scope_id, text), members in groups.items():
+        moved = [row for row in members if row["pattern"] != text]
+        if not moved:
+            continue
+        if any(row["decision"] not in _STRICTER for row in members):
+            for row in moved:
+                report.append({**row, "outcome": "kept", "reason": "held"})
+            continue
+        holder = next((row for row in members if row["pattern"] == text), members[0])
+        decision = max(
+            (row["decision"] for row in members), key=lambda name: _STRICTER[name]
+        )
+        for row in members:
+            if row is not holder:
+                deleted.append(row["rule_id"])
+                report.append({**row, "outcome": "merged", "into": holder["rule_id"]})
+        if holder["pattern"] != text or holder["decision"] != decision:
+            changed[holder["rule_id"]] = (text, decision)
+            report.append(
+                {**holder, "outcome": "rewritten", "stored": text, "now": decision}
+            )
+
+    for rule_id in deleted:
+        conn.execute("DELETE FROM permission_rules WHERE rule_id=?", (rule_id,))
+    # Through a text no rule holds first: two rows may trade texts, and a
+    # rule's text is unique in its scope (``ux_perm``).
+    for rule_id in changed:
+        conn.execute(
+            "UPDATE permission_rules SET pattern=? WHERE rule_id=?",
+            ("\x00item 9\x00" + rule_id, rule_id),
+        )
+    for rule_id, (text, decision) in changed.items():
+        conn.execute(
+            "UPDATE permission_rules SET pattern=?, decision=? WHERE rule_id=?",
+            (text, decision, rule_id),
+        )
+    return report
+
+
 def installs_packages(tool: str, target: str = "") -> bool:
     """True when a call (or a rule's pattern) installs packages.
 
@@ -1548,8 +1740,10 @@ __all__ = [
     "DEFAULT_PERMISSION_RULES",
     "permission_action_digest",
     "literal_permission_pattern",
+    "NETWORK_RULES_REPORT_SETTING",
     "NetworkRuleRefused",
     "network_rule_refusal",
+    "normalise_network_rules",
     "PermissionRuleRepository",
     "perm_match",
 ]

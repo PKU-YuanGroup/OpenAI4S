@@ -205,6 +205,10 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # Item 14: and the Store refuses to save one, a deny as the gate
             # reads a deny.
             "deny_matches_nothing",
+            # Item 9: migration 52 rewrites a kept deny or ask only where it
+            # matches no less, and an ask only where no allow may outrank it.
+            "deny_reads_no_less",
+            "may_both_match",
             # R7-REV-1: a fetch is sent only to the host the rules read in its URL.
             "reads_as",
             # R7-LEAD-6: a host written as numbers is asked about by nobody.

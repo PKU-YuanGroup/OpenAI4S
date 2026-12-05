@@ -704,13 +704,21 @@ Settings -> Permissions -- is stored the same way (R3-NET-6); as typed,
 nothing and a deny denied nothing. A rule that reaches the card through its
 tool name's glob (`*`, `request_*`, no tool name) is kept as typed, since for
 another tool its pattern may be a file path or a command, and a rule saved
-before this keeps its spelling until it is written again. For the card, the
+before this keeps its spelling until it is written again, unless it was
+written for `request_network_access` itself: migration 52 rewrites such a row
+the way the save path stores it (item 9), keeping its id, scope and decision,
+and keeps one unchanged only where it names no host, where a deny or an ask
+would match less or an ask would rank below an allow it ranks above, or where
+its decision is none of the three; rows of one scope that would hold one text
+become one rule with the strictest of their decisions, and what was done with
+each row is listed in the setting `network_rules_v52`. For the card, the
 gate reads such a pattern both ways, as it is stored and as a network rule
 would be stored (R7-REV-3). A deny or an ask applies where either reading
 matches the host: typed `Example.ORG`, as a URL or with a port it denied no
 network request, and now it denies that host. An allow applies only where both
 readings match, so it approves nothing it did not approve as typed
-(`Example.ORG` still opens nothing until it is written again), and an allow
+(`Example.ORG` kept as typed still opens nothing until it is written again),
+and an allow
 `[::1]*` kept as typed is no longer the character class that approved every
 host beginning with `1` or `:`. Settings -> Network lists such an allow only
 when some request can match both readings. A full
@@ -829,7 +837,8 @@ of a label with a wildcard or a character class in it (`bü*.example`): the
 ASCII form of part of a label is no part of the label's ASCII form, so such a
 label is kept as typed and matches no host a client dials. A glob with a dot
 inside a character class is kept whole. A rule saved earlier with the raw
-label keeps its text. Read both ways by the gate (R7-REV-3), as a deny it
+label is rewritten by migration 52 where it can be (item 9); one that keeps
+its text is read both ways by the gate (R7-REV-3): as a deny it
 denies and as an allow it answers nothing; the list leaves it out where its
 two readings begin or end with different text, and still shows one with a
 wildcard at both ends (`*.bücher.*`).
