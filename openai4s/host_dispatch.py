@@ -3901,6 +3901,13 @@ class HostDispatcher:
         unsent = egress.unsent_for_call(method, args)
         if unsent is not None:
             return unsent
+        if method == "request_network_access":
+            # Item 18: a wildcard or an empty name is no host to ask about.
+            from openai4s.tools.network_access import requested_host_refusal
+
+            refusal = requested_host_refusal(spec)
+            if refusal is not None:
+                return refusal
         try:
             if method == "authorize_bash":
                 return self._bash_authorization.policy_refusal(spec)

@@ -49,4 +49,30 @@ class RequestNetworkAccessTool(Tool):
         return runtime.invoke(self.host_method, dict(arguments))
 
 
-__all__ = ["RequestNetworkAccessTool"]
+def requested_host_refusal(arguments: Any) -> str | None:
+    """Why a request for network access names no one host, or None.
+
+    Item 18: the card asks about the host the request names, and an answer
+    for the session, the project or always is saved as a rule with that
+    host as its pattern. ``*`` named as the domain raised a card that read
+    ``*``, and "always allow" saved a rule that answered every request
+    without a card; ``*.example`` the same for every name below it. Such a
+    request is refused before any card. A person can still write a glob as
+    a rule in Settings -> Permissions.
+    """
+
+    raw = arguments.get("domain") if isinstance(arguments, dict) else None
+    named = str(raw or "")
+    host = egress.domain_of(named)
+    if host and egress.rule_names_host(host):
+        return None
+    return (
+        f"request_network_access: the domain {named!r} is not one host, and "
+        "nothing was asked. Name the one host to reach (example.org, or an "
+        "address such as 192.0.2.1). A rule for several hosts "
+        "(*.example.org) is written by a person in Settings -> Permissions, "
+        "not approved from a request."
+    )
+
+
+__all__ = ["RequestNetworkAccessTool", "requested_host_refusal"]

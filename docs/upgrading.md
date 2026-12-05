@@ -823,6 +823,13 @@ What changes with no route to show it:
   one under which it would still match nothing is refused, and it can be
   deleted. A session package whose network rule matches nothing is
   imported without that rule.
+- `request_network_access` asks about one host. A request whose domain has
+  a wildcard in it (`*`, `*.example.org`) or names no host is refused
+  before any card, through the model's tool and from a Cell alike,
+  whatever rule stands, with a message saying to name the one host. The
+  card used to read `*`, and "always allow" saved a rule that answered
+  every later request without a card. A person can still write a wildcard
+  rule in Settings -> Permissions.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

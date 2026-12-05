@@ -653,7 +653,12 @@ the next request, from the Host tools or this proxy, asks again (R1-NET-5). A
 grant bound to one session is listed with
 `DELETE /frames/{session}/network-grants/{host}` instead, which takes it from
 that session alone and is open to whoever controls the session, a team member
-included (R3-NET-3). An approval reaches only as far as its card
+included (R3-NET-3). A request asks about one host (item 18): one whose
+domain has a wildcard in it (`*`, `*.example.org`) or names no host is refused
+before any card, through the model's tool and from a Cell alike, whatever rule
+stands. Asked, `*` raised a card that read `*`, and "always allow" saved a rule
+that answered every request without a card; a person can still write such a
+rule in Settings -> Permissions. An approval reaches only as far as its card
 said (R1-NET-13): one answered "once" (or allowed with no rule saved) is a grant
 bound to the session that asked, scope `session`, consulted with the asking
 session's id, so another session, another member's, or a caller that names no
