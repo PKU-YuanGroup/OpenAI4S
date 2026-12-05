@@ -74,6 +74,16 @@ def _runner(tmp_path):
     )
 
 
+def _how_it_ended(result: dict) -> dict:
+    """A child envelope's own account of its end, for an assertion message.
+
+    PR #317's CI saw a child with no submitted output once (``deviations``
+    None), and the log could not say whether its run raised or stopped.
+    """
+    keys = ("child_id", "stop_reason", "task_status", "error", "turns")
+    return {key: result.get(key) for key in keys}
+
+
 def _honest(brief: str, turn: int) -> str:
     if turn == 0:
         return "```python\nimport runpy\nrunpy.run_path('sim.py')\n```"
@@ -119,7 +129,7 @@ def test_three_children_given_one_script_are_shown_to_run_the_same_bytes(
                 "unchanged": True,
             }
         ]
-        assert result["deviations"] == []
+        assert result["deviations"] == [], _how_it_ended(result)
         check = result["inputs_check"]
         assert check["same_bytes"] is True
         assert check["children"] == 3
