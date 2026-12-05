@@ -23,6 +23,11 @@ which leads the group the manager created, so the worker's watch did not kill
 that group and the Cell's child outlived everything. ``bwrap`` runs the same
 states through ``tests/_bwrap_launcher.py``, which reproduces that shape
 without bubblewrap, so it is checked on every platform.
+
+Under bubblewrap, and behind the stand-in, ``kernel.pid`` is the launcher's,
+and the launcher dies with the manager whatever the worker does. So the first
+Cell reports the worker's own pid, and every state in every shape watches it
+as well as ``kernel.pid``.
 """
 
 from __future__ import annotations
@@ -84,8 +89,11 @@ _MANAGER = textwrap.dedent("""
         launcher = write_launcher(workspace.parent)
         sandbox = bwrap_shaped_sandbox(launcher, workspace, temp)
     kernel = Kernel(dispatcher=dispatcher, cwd=str(workspace), sandbox=sandbox)
-    assert kernel.execute("pass")["error"] is None
-    print(json.dumps({"worker": kernel.pid}), flush=True)
+    first = kernel.execute("import os; print(os.getpid())")
+    assert first["error"] is None, first
+    # Behind a launcher the process Popen started is not the worker.
+    pids = {"started": kernel.pid, "worker": int(first["stdout"])}
+    print(json.dumps(pids), flush=True)
     if state == "idle":
         (workspace / "ready").write_text("idle")
         time.sleep(600)
@@ -95,10 +103,9 @@ _MANAGER = textwrap.dedent("""
 _CELLS = {
     "idle": "",
     "user_code": (
-        "import json, os, subprocess, time\n"
+        "import json, subprocess, time\n"
         "child = subprocess.Popen(['sleep', '600'])\n"
-        # The worker too: behind a launcher `kernel.pid` is the launcher's.
-        "open('pids.json', 'w').write(json.dumps([child.pid, os.getpid()]))\n"
+        "open('pids.json', 'w').write(json.dumps([child.pid]))\n"
         "open('ready', 'w').write('user_code')\n"
         "time.sleep(600)\n"
     ),
@@ -167,8 +174,11 @@ def test_a_worker_whose_manager_was_killed_exits_with_its_work(tmp_path, state, 
     try:
         line = manager.stdout.readline()
         assert line, "the manager process did not start a kernel"
-        worker = json.loads(line)["worker"]
-        watched.append(worker)
+        pids = json.loads(line)
+        # `started` first: the cleanup below names the kernel's group by it.
+        watched.append(pids["started"])
+        if pids["worker"] != pids["started"]:
+            watched.append(pids["worker"])
         manager.stdin.write(_CELLS[state])
         manager.stdin.close()
         assert _wait_for(workspace / "ready", _READY_BOUND_S), state
