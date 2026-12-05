@@ -964,6 +964,21 @@ def test_the_next_section_says_what_a_session_package_leaves_out():
             assert f"`{name}`" in text, name
 
 
+def test_the_next_section_says_which_cited_dois_are_sent_back():
+    """Item 15: the field a DOI check's step now carries, as the dispatcher
+    and the wrap-up step spell it, and which cited DOIs are sent back."""
+    from openai4s.server import cited_dois
+
+    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    assert cited_dois.NOT_REGISTERED_KEY == "not_registered"
+    assert "not_registered" in _string_literals(ROOT / "openai4s" / "host_dispatch.py")
+    for text in (english, chinese):
+        assert "`not_registered`" in text
+    assert "every check of it found is not registered" in english
+    assert "每次核查都发现未登记" in chinese
+
+
 def test_the_next_section_names_the_later_changes_as_the_code_does():
     """The rest of that list -- network grants, artifact ranges, a sub-agent's
     execution log, how a step or a turn ended, memory, the tools -- and the

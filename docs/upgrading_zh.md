@@ -58,7 +58,7 @@ API 客户端能看到的变化：
 - 子代理结束时如果它启动的后台任务还在运行，这些任务会随它一起停止，它的结果带上 `background_stopped` 列出它们。
 - 步骤会说明自己是怎么结束的。被用户按“停止”结束的提问存为 `cancelled`，并带 `reason: "turn_stopped"`；以前存为 `agent_decides`。被重启打断的步骤存为 `cancelled`，并带 `reason: "daemon_restart"`；守护进程被杀时停在 `processing` 的会话，重启后读作 `failed`；它的会话行（`GET /frames`、`GET /frames/{fid}`，置顶时还有 `GET /session-pins` 里的那一行）在下一轮开始之前带 `status_reason: "daemon_restart"`，列表据此可以写“已中断”而不是“失败”，真正失败的一轮不带这个字段。它在 `GET /attention` 里的卡片是 `state: "interrupted"`、`severity: "medium"`，而真正失败的一轮是 `failed` 和 `high`。应用自己提出的问题，其 `question_request` 事件和 `GET /attention` 里的提问卡片带上 `asked_by_app`。
 - 针对整个会话的路由收到子代理的帧 id 时回答 404 `not_a_session_root`。`DELETE /frames/{fid}`，以及 `POST` 路由 `/frames/{fid}/message`、`/checkpoints`、`/branches/checkpoints`、`/branches/{branch}/activate`、`/plan/revise`、`/kernel/install`、`/compute/tasks/{job}/refresh` 和 `/recovery/actions/{action}`，以前对这样的 id 回答 500。
-- 存下的步骤输出在读者需要知道、而各行本身没有说明的地方带上 `note`：页面被截断、文件没有读完、一次 DOI 核查的总体结果。搜索步骤的输出以 `note` 和 `source` 开头，并带上 `more_results`。`GET /frames/{fid}/plan` 和 `plan_ready` 事件在 `plan` 里带上 `unmarked_steps`。
+- 存下的步骤输出在读者需要知道、而各行本身没有说明的地方带上 `note`：页面被截断、文件没有读完、一次 DOI 核查的总体结果。搜索步骤的输出以 `note` 和 `source` 开头，并带上 `more_results`；DOI 核查的步骤输出还会在有未登记 DOI 时带上 `not_registered`，列出它发现未登记的每个 DOI。`GET /frames/{fid}/plan` 和 `plan_ready` 事件在 `plan` 里带上 `unmarked_steps`。
 - `GET /memory/auto` 带上 `refused_today`：今天被拒绝的记忆条目，按原因计数。`GET /memory/pending` 的行和 `memory_proposed` 事件带上 `replaces`；保留下来的记忆替换了另一条时，`POST /memory/{id}/confirm` 回答 `replaced`。`GET /memory/search` 匹配查询里的任意一个词并对结果排序，以前要求每个词都匹配。
 - `GET /frames/{fid}/session/export` 像分享一样，略去会话所在项目之外的记忆文本（全局记忆、其他项目的记忆、已删除的记忆）。`ledger.json` 里的记忆工具调用、`session.json` 里用户消息应用的记忆，以及 `runtime/` 下的记忆步骤和 host 调用预览，保留各自的记录和记忆 id，文本处写的是 `[withheld: a memory from outside this session's project]`。`?memories=all` 保留所有记忆的文本，和 1.0.2 一样；`all` 和 `project` 以外的取值返回 400 `invalid_memories`。`memory.json` 仍只列出本项目自己的记忆。在工作台里，会话菜单的「导出会话包（含全部记忆）」请求的就是 `?memories=all`。
 - 工具。`verify_dois` 接收 `references`，不再要求必须给 `dois`；每一行可能带 `verified_by`、`registry` 和 `datacite_error`，结果带上 `note`。`load_skill` 回答 `helpers`，Skill 的 sidecar 里每个公开函数一行。PubMed 搜索接受 `year_from` 和 `year_to`。
@@ -75,7 +75,7 @@ API 客户端能看到的变化：
 - 授权和已保存的联网规则按客户端实际拨号的主机名保存：小写、不带端口，国际化域名用它的 ASCII 形式。卡片上显示的也是这种形式。手写的 `request_network_access` 规则（在卡片上填写，或通过 `POST /permissions` 写入）从现在起也按这种形式保存，URL 或带端口的写法存为其中的主机。升级前保存的规则保留原来的写法；写法不是拨号形式的，和以前一样什么也不匹配。IPv6 地址是一个完整的主机，以前会在第一个冒号处被截断。
 - 已保存的 `request_network_access` 拒绝规则会关掉此前已经批准的主机。以前这项批准对 Host 工具和内核里的代码一直有效，直到守护进程停止。批准一个不带点的名字只放行这个名字本身，以前会放行它下面的所有名字；批准其他名字时，仍然覆盖它下面的名字。
 - 守护进程死掉后，Python 工作进程会结束自己和它启动的 shell 命令，不再在没有人读取输出的情况下继续运行。子代理结束时，它的后台任务随之停止。
-- 内联 `main_table` 里只要有一行与列数对不上，完成结果就会被拒绝；引用了本轮没有核查过的 DOI 时，完成结果被退回一次。这类收尾提醒（流程脚本、项目事实、未核查的 DOI）一轮运行总共只给一次，而不是每种各一次。另外，要求把流程脚本整体运行一遍的提醒，在本轮自己用过后台任务时，会要求以后台任务的方式运行，而不是放进一个一直阻塞到结束的单元；仅仅启动一个后台任务不算运行过流程脚本。
+- 内联 `main_table` 里只要有一行与列数对不上，完成结果就会被拒绝；引用了本轮没有核查过的 DOI，或者引用的 DOI 每次核查都发现未登记（doi.org 没有这个 DOI：是笔误或编造的）时，完成结果被退回一次，要求改正或删掉。DOI 已登记、只是登记记录与所给的参考文献不一致的，不会因此被退回：答案可以改正参考文献，或者说明哪里不一致。这类收尾提醒（流程脚本、项目事实、DOI）一轮运行总共只给一次，而不是每种各一次。另外，要求把流程脚本整体运行一遍的提醒，在本轮自己用过后台任务时，会要求以后台任务的方式运行，而不是放进一个一直阻塞到结束的单元；仅仅启动一个后台任务不算运行过流程脚本。
 - 单元提升的文件每次都以 0600 权限写入。散点或网格单元超过 10,000 个、或折线超过 200,000 个顶点的图不保留矢量副本；以前的界限是任何类型共 200,000 个绘制点。
 - Skill 的 `kernel.py` 按内核导入它的方式检查。带 UTF-8 字节序标记或编码声明行的文件可以通过；无法编译的文件（不是 UTF-8 的字节、嵌套过深的表达式）只把这一个 Skill 标为损坏。以前这样的文件会让所有会话的 Python 内核都启动不了，凡是命中它的 Skill 搜索也会失败，直到删掉这个文件为止。
 - 嵌套过深、解释器读不出来的单元由内核拒绝，作为这个单元自己的错误返回，回合继续。以前在 Web 路径上，这样一个单元会让整轮以“internal error”结束。

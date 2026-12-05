@@ -215,8 +215,10 @@ What an API client sees change:
 - Stored step outputs carry `note` where a reader should know something
   the rows do not say: a page that was cut, a file that was not read whole,
   how a DOI check came out. A search step's output starts with `note` and
-  `source` and carries `more_results`. `GET /frames/{fid}/plan` and the
-  `plan_ready` event carry `unmarked_steps` in `plan`.
+  `source` and carries `more_results`; a DOI check's step output also
+  carries `not_registered`, every DOI it found not registered, when there
+  is one. `GET /frames/{fid}/plan` and the `plan_ready` event carry
+  `unmarked_steps` in `plan`.
 - `GET /memory/auto` carries `refused_today`: today's refused memory
   lines, counted by reason. `GET /memory/pending` rows and the
   `memory_proposed` event carry `replaces`, and `POST /memory/{id}/confirm`
@@ -335,9 +337,13 @@ What changes with no route to show it:
   output. A sub-agent's background jobs stop when the sub-agent ends.
 - A completion is refused while its inline `main_table` has a row that
   does not fit its columns, and is sent back once when it cites a DOI that
-  nothing in the turn checked. A run gets one such closing reminder in all
-  (the pipeline script, the project's facts, an unchecked DOI), not one for
-  each. The reminder to run the pipeline script once as a whole asks for
+  nothing in the turn checked, or one that every check of it found is not
+  registered (doi.org has no such DOI: a typo or an invented one), to be
+  corrected or dropped. A DOI that is registered but whose record differs
+  from the reference given is not sent back for that: the answer may
+  correct the reference or say how it differs. A run gets one such closing
+  reminder in all (the pipeline script, the project's facts, a DOI), not
+  one for each. The reminder to run the pipeline script once as a whole asks for
   that run as a background job when the turn itself used one, instead of a
   Cell that blocks until it ends; starting a background job is not that
   run.
