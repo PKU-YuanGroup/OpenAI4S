@@ -228,13 +228,14 @@ def test_each_record_keeps_its_memory_id_and_says_the_text_was_withheld(tmp_path
     assert outside["summary"] == WITHHELD_MEMORY
     assert change["before"] == {"block": "user", "content": WITHHELD_MEMORY}
     assert change["after"] == {"block": "user", "content": WITHHELD_MEMORY}
-    assert change["undo"]["body"]["content"] == WITHHELD_MEMORY
-    assert change["undo"]["method"] == "PATCH"
+    # No undo: it put the withheld line back as the memory's words.
+    assert change["undo"] is None
     assert change["reason"] == "the user named the palette"
     assert steps[own["memory_id"]]["summary"] == PROJECT_NEW
-    assert steps[own["memory_id"]]["output"]["memory"]["before"]["content"] == (
-        PROJECT_OLD
-    )
+    own_change = steps[own["memory_id"]]["output"]["memory"]
+    assert own_change["before"]["content"] == PROJECT_OLD
+    assert own_change["undo"]["method"] == "PATCH"
+    assert own_change["undo"]["body"] == {"content": PROJECT_OLD, "block": "project"}
 
     calls = json.loads(files["runtime/host_calls.json"])["calls"]
     updates = {

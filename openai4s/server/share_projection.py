@@ -76,7 +76,7 @@ _MEMORY_ID = re.compile(r"\bmem_(?:(?:[uga]_)?[0-9a-f]{12}|i_[0-9a-f]{20})\b")
 _TOOL_HEADER = re.compile(r"\[Tool: [^\]\n]*\]\n")
 #: Where a record naming a memory keeps its words: a search row's or a call's
 #: ``content``, an applied memory's ``preview`` (a user message's metadata),
-#: and the ``content`` a change keeps before and after it and in its undo.
+#: and the ``content`` a change keeps before and after it.
 _MEMORY_TEXT_KEYS = frozenset({"content", "preview"})
 
 
@@ -109,7 +109,9 @@ def withhold_outside_memories(value: Any, own: frozenset[str]) -> Any:
     word, a ``memory_update`` call's new wording -- in several encodings at
     once. Every record naming a ``memory_id`` the project does not hold
     (``own``) keeps its keys and loses its text: ``content`` and ``preview``,
-    also where it nests them (a change's ``before``, ``after`` and ``undo``).
+    also where it nests them (a change's ``before`` and ``after``). Its
+    ``undo`` is null: an update's would write the withheld line over the
+    memory's words.
     A ``memory`` step about such a memory loses its ``summary``, which
     quotes it. A session package carries those last shapes (item 2): the
     applied memories of a user message, and the steps. Text holding JSON
@@ -123,6 +125,8 @@ def withhold_outside_memories(value: Any, own: frozenset[str]) -> Any:
         out = {key: withhold_outside_memories(item, own) for key, item in value.items()}
         if _names_outside(out, own):
             out = _without_memory_text(out)
+            if "undo" in out:
+                out["undo"] = None
         elif (
             out.get("kind") == MEMORY_STEP_KIND
             and "summary" in out
