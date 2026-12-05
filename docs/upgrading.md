@@ -844,9 +844,15 @@ What changes with no route to show it:
   accepted, or failed as before when it is still short. A child that
   stops before it sends another result, as when the reminder came on its
   last turn, is reported with the result that was sent back: failed,
-  naming the missing field. A child that declares its task `partial`,
-  `blocked` or `failed` is not sent back. The system prompt, the
-  `delegate_task` tool and `help(host.delegate)` describe the parameter.
+  naming the missing field. An `output_schema` whose `type` is `array`,
+  `string` or `number` is treated the same way: the brief says under
+  "## Required output" that the result must be a list, a string or a
+  number, a result of another kind is sent back once where it too used
+  to fail the child at once, and a child that stops before it sends
+  another result is reported failed with the one sent back. A child that
+  declares its task `partial`, `blocked` or `failed` is not sent back.
+  The system prompt, the `delegate_task` tool and `help(host.delegate)`
+  describe the parameter.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
