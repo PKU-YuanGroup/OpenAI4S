@@ -46,6 +46,11 @@ checkpoint stores the network rules of its conversation as the migration
 stores them: one taken before the upgrade holds them as they were typed,
 and they came back so.
 
+Owner decision 9, after a fourth review: the report reads a rule's text in
+the spelling the save path reads it in. A URL typed with an input method's
+full-width ``？``, ``＠`` or ``／`` kept its query, its user name and
+password or its path there, while the rule itself was stored as its host.
+
 Offline: nothing here is looked up or dialled.
 """
 
@@ -252,6 +257,23 @@ PASTED = {
     "perm_u6": ("Example.COM?api_key=k3y-v4lu3", "allow", "Example.COM"),
     # A glob's wildcard is no query.
     "perm_u7": ("?xample.ORG", "deny", "?xample.ORG"),
+    # Owner decision 9, after a fourth review: typed with an input method's
+    # full-width characters, which the save path reads as ASCII ones. A
+    # full-width ``？`` after the host and port:
+    "perm_u8": (
+        "https://Query.Example:8443？api_key=Q-S3CR3T",
+        "deny",
+        "Query.Example:8443",
+    ),
+    # A full-width ``＠`` after the user name and password:
+    "perm_u9": ("https://erin:3r1n-pw＠Login.Example/x", "allow", "Login.Example"),
+    # The scheme and each separator in full width, the host's dot an
+    # ideographic full stop:
+    "perm_u10": (
+        "ｈｔｔｐｓ：／／frank：fr4nk-pw＠Wide。Example／p4th-w1d3？sig＝s1g-w1d3",
+        "deny",
+        "Wide.Example",
+    ),
 }
 SECRETS = [
     "alice",
@@ -270,6 +292,13 @@ SECRETS = [
     "api_key",
     "https",
     "HTTPS",
+    "Q-S3CR3T",
+    "erin",
+    "3r1n",
+    "frank",
+    "fr4nk",
+    "p4th",
+    "s1g-w1d3",
 ]
 
 
@@ -277,7 +306,9 @@ def test_the_report_keeps_a_rules_host_and_port_alone(tmp_path):
     """Rewritten, merged or kept, a global rule's texts are kept in the report
     as the host and port they name: no page shows or deletes the report, and
     the rule itself no longer holds the user name, the password or the
-    token it was pasted with."""
+    token it was pasted with. A text typed with an input method's full-width
+    ``？``, ``＠`` or ``／`` is read as the save path reads it (owner
+    decision 9, after a fourth review)."""
 
     rows = [
         (rule_id, "global", "", TOOL, typed, decision)
@@ -303,6 +334,9 @@ def test_the_report_keeps_a_rules_host_and_port_alone(tmp_path):
             "perm_u5": ["kept"],
             "perm_u6": ["rewritten"],
             "perm_u7": ["rewritten"],
+            "perm_u8": ["rewritten"],
+            "perm_u9": ["rewritten"],
+            "perm_u10": ["rewritten"],
         }
         for rule_id, (_typed, _decision, kept) in PASTED.items():
             (entry,) = by_id[rule_id]
@@ -317,6 +351,9 @@ def test_the_report_keeps_a_rules_host_and_port_alone(tmp_path):
             "perm_u4": "example.net",
             "perm_u6": "example.com",
             "perm_u7": "?xample.org",
+            "perm_u8": "query.example",
+            "perm_u9": "login.example",
+            "perm_u10": "wide.example",
         }
         # The rules themselves are rewritten as before; the page shows each.
         assert {rule_id: row[2:4] for rule_id, row in _network_rows(store).items()} == {
@@ -326,6 +363,9 @@ def test_the_report_keeps_a_rules_host_and_port_alone(tmp_path):
             "perm_u5": (PASTED["perm_u5"][0], "allow"),
             "perm_u6": ("example.com?api_key=k3y-v4lu3", "allow"),
             "perm_u7": ("?xample.org", "deny"),
+            "perm_u8": ("query.example", "deny"),
+            "perm_u9": ("login.example", "allow"),
+            "perm_u10": ("wide.example", "deny"),
         }
     finally:
         store.close()

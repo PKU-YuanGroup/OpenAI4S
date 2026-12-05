@@ -214,6 +214,9 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # names an ask is asked about in IDNA 2008.
             "names_no_part_of_a_name",
             "idna_spellings",
+            # Owner decision 9, after a fourth review: and its report reads a
+            # rule's text in the spelling the save path reads it in.
+            "spelled_in_ascii",
             # R7-REV-1: a fetch is sent only to the host the rules read in its URL.
             "reads_as",
             # R7-LEAD-6: a host written as numbers is asked about by nobody.

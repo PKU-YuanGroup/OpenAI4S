@@ -632,7 +632,7 @@ _AFTER_A_HOST = re.compile(r"[/#]|\?(?=[^/#]*=)")
 
 
 def _host_and_port(text: str) -> str:
-    """The host and port a rule's text names, as typed: what the report keeps of it.
+    """The host and port a rule's text names: what the report keeps of it.
 
     Owner decision 9: the report kept a global rule's text whole, so a rule
     pasted as a URL with a user name and password, or with a query, kept
@@ -640,8 +640,17 @@ def _host_and_port(text: str) -> str:
     no page shows or deletes them. What a URL's authority holds after its
     last ``@`` is kept: no scheme, user name, password, path, query or
     fragment. A text with no scheme is read the same way.
+
+    Owner decision 9, after a fourth review: the text is read in the
+    spelling the save path reads it in (``egress.spelled_in_ascii``). Read
+    as typed, a ``？``, ``＠`` or ``／`` that an input method types in full
+    width separated nothing, and the report kept the user name, password,
+    path or query of a rule the save path stores as its host.
     """
 
+    from openai4s.egress import spelled_in_ascii
+
+    text = spelled_in_ascii(text)
     scheme, separator, rest = text.partition("://")
     if separator and not re.search(r"[/?#@]", scheme):
         authority = _AFTER_A_URL_S_HOST.split(rest, maxsplit=1)[0]

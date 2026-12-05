@@ -1526,6 +1526,17 @@ def _ascii_spelling(text: str) -> str:
     return text.translate(_FULLWIDTH_ASCII).translate(_UNSEEN)
 
 
+def spelled_in_ascii(text: str) -> str:
+    """``text`` in the spelling :func:`rule_pattern` reads a rule's text in.
+
+    Its ASCII spelling (:func:`_ascii_spelling`, R6-REV-7), with an input
+    method's stops as dots (R5-REV-1). Owner decision 9: migration 52's
+    report finds a rule's host and port in this spelling.
+    """
+
+    return _ascii_spelling(text).translate(_IDEOGRAPHIC_STOPS)
+
+
 def _is_port(text: str) -> bool:
     """Whether ``text`` is a colon and a port: a number, a star for any, or none.
 
