@@ -792,6 +792,19 @@ What changes with no route to show it:
   redirects to another host, port or scheme now reads as not ready: point
   `live` at the final URL. An endpoint whose URL is not `http://` or
   `https://` is never ready, the daemon's own included.
+- `openai4s share import` checks every redirect of the download itself, and
+  follows three at most. Until now the download was handed to a client that
+  follows redirects on its own, so only the link that was typed was checked:
+  a share server could answer with a `Location` on plain `http://`, on
+  `ftp://`, or on a loopback, private or metadata address, and the import
+  went there (every release that has the command, through 1.0.2). The
+  import also dials the address it checked, so a name that answers a public
+  address to the check and another one to the client is not followed there.
+  The loopback exemption of `OPENAI4S_SHARE_ALLOW_INSECURE=1` is for the
+  link that was typed and for a redirect a loopback server sends; a redirect
+  from a public server into this machine is refused. A redirect keeps the
+  path it names; one whose `Location` names a host outside ASCII is not
+  followed, and one whose `Location` is no URL ends the import.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

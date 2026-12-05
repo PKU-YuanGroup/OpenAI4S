@@ -259,23 +259,30 @@ def test_share_import_refuses_whatever_the_proxy_refuses(monkeypatch):
 def test_share_import_keeps_a_public_address(monkeypatch, address):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [_info(address)])
 
-    assert share_fetch._reject_private("name.example") is None
+    assert share_fetch._reject_private("name.example") == (address,)
 
 
 def test_share_import_opens_nothing_for_a_name_in_the_shared_space(monkeypatch):
     opened: list[str] = []
+    dialled: list[tuple] = []
 
     def opener(request, *_args, **_kwargs):
         opened.append(request.full_url)
         raise OSError("test: nothing is opened")
 
+    def dial(address, *_args, **_kwargs):
+        dialled.append(tuple(address[:2]))
+        raise ConnectionRefusedError("test: nothing is dialled")
+
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [_info(_METADATA)])
-    monkeypatch.setattr(share_fetch, "urlopen", opener)
+    monkeypatch.setattr(socket, "create_connection", dial)
+    monkeypatch.setattr(share_fetch, "_open", opener)
 
     with pytest.raises(share_fetch.BundleFetchError) as refusal:
         share_fetch.fetch_bundle("https://shared.example/bundle")
 
     assert opened == []
+    assert dialled == []
     assert "private address" in str(refusal.value)
 
 

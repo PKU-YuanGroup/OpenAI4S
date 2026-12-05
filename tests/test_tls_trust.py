@@ -270,21 +270,33 @@ def test_telemetry_transport_trusts_the_system_roots(system_root, monkeypatch):
     assert _trusts_test_root(handler._context)
 
 
-def test_share_bundle_download_trusts_the_system_roots(system_root, monkeypatch):
+@pytest.mark.parametrize("checked", [None, ("203.0.113.5",)])
+def test_share_bundle_download_trusts_the_system_roots(
+    system_root, monkeypatch, checked
+):
     from openai4s.share import fetch
 
-    seen = {}
+    seen = []
 
-    def urlopen(_request, **kwargs):
-        seen.update(kwargs)
-        raise OSError("stop before the network")
+    class _Opener:
+        def open(self, _request, timeout=None):
+            raise OSError("stop before the network")
 
-    monkeypatch.setattr(fetch, "urlopen", urlopen)
-    monkeypatch.setattr(fetch, "_reject_private", lambda _host: None)
+    def build_opener(*handlers):
+        seen.extend(handlers)
+        return _Opener()
+
+    # The download goes out through an opener of its own, which follows no
+    # redirect (`urlopen` follows any); with the addresses its host was
+    # checked at, through the handler that dials them.
+    monkeypatch.setattr(fetch, "build_opener", build_opener)
+    monkeypatch.setattr(fetch, "_reject_private", lambda _host: checked)
 
     with pytest.raises(fetch.BundleFetchError):
         fetch.fetch_bundle("https://share.invalid/bundle")
-    assert _trusts_test_root(seen["context"])
+    [handler] = [h for h in seen if isinstance(h, urllib.request.HTTPSHandler)]
+    assert (type(handler).__name__ == "_PinnedHTTPSHandler") is bool(checked)
+    assert _trusts_test_root(handler._context)
 
 
 def test_share_tunnel_trusts_the_system_roots(system_root, monkeypatch):

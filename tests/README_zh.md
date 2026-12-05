@@ -810,6 +810,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_sandbox_credential_denies.py`](test_sandbox_credential_denies.py) | 强制沙箱到底把哪些凭据挡在 cell 之外——用真实的 `sandbox-exec` 实测，而不是读 profile 文本推断。拒绝清单里对 `openai4s.db` 用的是**前缀**规则，而守护进程的 access token 是它的**同级文件**，于是数据库被挡住、token 却被读了出来；而那个 token 是整个 HTTP API 的门禁。另外 cell 仍然可以运行 `/usr/bin/security` 去够 macOS 钥匙串——`OPENAI4S_SECRET_STORE` 在 macOS 上默认就把 LLM API key 放在那里。只拒绝钥匙串**文件**是那个看起来很对的错误修法（`securityd` 是代替调用方去打开它们的），测试会在这种改法上变红。同时断言在同样规则下 TLS 仍然可用——因为那正是这个修复可能弄错的取舍。 |
 | [`test_share_gateway.py`](test_share_gateway.py) | gateway 装配：默认关闭且无隧道、未配置时启用会报出缺失项、无隧道也能创建/撤销、删除会话会撤销分享、以及存储层级联删除 shares 行。 |
 | [`test_share_import.py`](test_share_import.py) | URL 导入的 SSRF 策略（非 loopback 仅 HTTPS、禁 credentials、拒私网地址与非 HTTP、bundle 路径归一化）以及导入侧对不可信消息的静态注入标注。 |
+| [`test_share_import_validates_every_hop.py`](test_share_import_validates_every_hop.py) | `openai4s share import` 自己校验重定向的每一跳。到 1.0.2 为止由 HTTP 客户端自行跟随重定向，所以公网服务器可以把下载带到明文 HTTP、本机或内网地址；名字还会为检查查一次、为拨号再查一次。现在最多三跳，每一跳先检查、再按检查过的地址拨号；回环豁免（`OPENAI4S_SHARE_ALLOW_INSECURE=1`）不会传给公网服务器答复的重定向。 |
 | [`test_share_projection.py`](test_share_projection.py) | 扁平化分享快照：能被 `import_bytes` 原样导入、无 dangling 引用、memories/权限/能力恒空、把 revert-to-sibling 历史扁平化、脱敏 secret 形态文本、残余已知密钥字节时失败即拒、并与查看器文档一致。 |
 | [`test_share_protocol.py`](test_share_protocol.py) | 隧道线协议：数据帧头往返与 flags、大小限制、未知类别、控制帧 JSON 往返、未知/超大/畸形控制帧，以及请求头允许名单。 |
 | [`test_share_relay_tunnel.py`](test_share_relay_tunnel.py) | 经 loopback relay + 隧道的端到端：访客抓取、Range、HEAD、未知/坏 Host 的 404、方法 405、被污染的响应头变 502、异 principal 冲突，以及无可信代理时忽略 XFF。 |

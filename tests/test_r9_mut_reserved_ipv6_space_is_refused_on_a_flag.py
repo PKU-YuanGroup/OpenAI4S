@@ -114,7 +114,7 @@ def test_share_import_refuses_reserved_space(monkeypatch, address):
 def test_share_import_keeps_the_address_beside_it(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [_info(PUBLIC)])
 
-    assert share_fetch._reject_private("name.example") is None
+    assert share_fetch._reject_private("name.example") == (PUBLIC,)
 
 
 # -- sweeps --------------------------------------------------------------------
