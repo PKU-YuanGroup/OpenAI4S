@@ -316,24 +316,22 @@ jobs:
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           python-version: ${{ matrix.python-version }}
-      # Keep one science-only job to exercise the no-RDKit fallback. Ubuntu's
+      # The science-only rows exercise the no-RDKit fallback. Ubuntu's
       # Python 3.12 job also covers the optional chemistry rendering path.
-      - name: Install dev and science dependencies
-        if: matrix.python-version == '3.11'
-        run: uv sync --locked --extra science
       - name: Install dev, science, and chemistry dependencies
         if: matrix.python-version == '3.12'
         run: uv sync --locked --extra science --extra chemistry
-      # The .dmg and container interpreters. The science extra is not optional
-      # here even though the core is stdlib-only: the science-dependent test
-      # modules importorskip pandas/matplotlib, so without the extra they
-      # silently skip and the jobs stop validating the interpreters we ship.
-      # One step for both rather than one per interpreter: two conditions
-      # for the same install drift apart, and the row that loses the extra
-      # keeps passing while it stops validating anything. (Job-level `if:`
-      # cannot see `matrix`, which is why this is a step-level condition.)
+      # The floor, the .dmg and the container interpreters. The science extra
+      # is not optional here even though the core is stdlib-only: the
+      # science-dependent test modules importorskip pandas/matplotlib, so
+      # without the extra they silently skip and the jobs stop validating
+      # these interpreters. One step for all three rather than one per
+      # interpreter: two conditions for the same install drift apart, and the
+      # row that loses the extra keeps passing while it stops validating
+      # anything. (Job-level `if:` cannot see `matrix`, which is why this is a
+      # step-level condition.)
       - name: Install dev and science dependencies
-        if: matrix.python-version == '3.13' || matrix.python-version == '3.14'
+        if: matrix.python-version != '3.12'
         run: uv sync --locked --extra science
       - name: Byte-compile all first-party sources
         run: uv run python -m compileall -q openai4s openai4s_compute_provider harness tests
