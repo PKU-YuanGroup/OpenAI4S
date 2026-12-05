@@ -50,6 +50,9 @@ class RecoveryRuntimePorts:
     dispatcher: Callable[[], Any]
     python_runtime: Callable[[], PythonRuntimeSpec]
     bootstrap_code: Callable[[], str]
+    #: The Skill licence gate as it stands now (``SkillLoader.
+    #: licence_gate_code``), run after a manifest's stored hooks.
+    licence_code: Callable[[], str]
     python_published: Callable[[str, Callable[[], Kernel], str | None], Any]
     r_published: Callable[[Any], Any]
     bind_candidate: Callable[[Any, Callable[[Any], bool]], Any]
@@ -360,6 +363,16 @@ class SessionRecoveryRuntime:
             result = candidate.kernel.execute(str(hook), origin="recovery")
             if result.get("error"):
                 raise RuntimeError(f"bootstrap hook {index} failed: {result['error']}")
+        if manifest.language == "python":
+            # The licence is not a part of that snapshot. The hooks carry the
+            # gate as it stood when the checkpointed kernel started; this one
+            # replaces it with the licence as it stands now, before any frozen
+            # sidecar is installed.
+            licence = str(self.ports.licence_code() or "")
+            if licence.strip():
+                result = candidate.kernel.execute(licence, origin="recovery")
+                if result.get("error"):
+                    raise RuntimeError(f"Skill licence gate failed: {result['error']}")
         for sidecar in manifest.sidecars:
             source = frozen_sidecar_bootstrap_code(sidecar)
             # The worker audit hook uses this narrow origin to deny mutable

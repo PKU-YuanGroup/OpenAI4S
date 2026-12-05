@@ -13,9 +13,8 @@ path, until the licence is confirmed. Under a commercial intent a Skill
 whose ``SKILL.md`` cannot be read has none of its files read out either:
 what it declares cannot be known.
 
-What this does not cover: a kernel can still import the Skill's ``kernel.py``
-sidecar. That gate is built when the kernel starts and does not see the
-licence.
+What this does not cover: a kernel's import of the Skill's ``kernel.py``
+sidecar, which ``tests/test_skill_licence_kernel_import.py`` covers.
 
 Offline: nothing here starts a kernel or dials out.
 """

@@ -10,7 +10,9 @@
 
   Loading one always carries a ``license_notice``. With the intent set to
   commercial it is refused until someone confirms on Settings -> Licensing
-  that they hold a licence allowing it (`licensing_confirmed_skills`).
+  that they hold a licence allowing it (`licensing_confirmed_skills`): not
+  loaded, no file read out, and not imported by a kernel that starts before
+  the confirmation.
   Today no bundled skill declares a restriction; the field is for skills a
   user imports or writes, and for bundled ones as their upstream terms say.
 * **Third-party notices** are read from what ships: the vendored web
@@ -197,6 +199,46 @@ def read_refusal(store: Any, name: str, skill_root: Path) -> str | None:
     return answer.get("error") if answer else None
 
 
+def kernel_refusals(
+    store: Any, skills: Iterable[tuple[str, str, Path]]
+) -> dict[str, str]:
+    """Each Skill directory a kernel starting now does not import, and why.
+
+    ``skills`` is ``(name, directory, root)`` for each Skill the kernel's
+    bootstrap knows. :func:`read_refusal` stood on the Host's readers alone:
+    the sidecar import gate was built at kernel start from the capability
+    snapshot and never read the licence, so a Skill whose recipe could not be
+    read under a commercial use intent could still be imported and run. The
+    answer is the reads' answer, taken when the kernel starts; a confirmation
+    given later reaches a kernel at its next start.
+    """
+
+    if use_intent(store) != "commercial":
+        return {}
+    confirmed = set(confirmed_skills(store))
+    refused: dict[str, str] = {}
+    for name, directory, root in skills:
+        if name in confirmed:
+            continue
+        text, unreadable = document_text(Path(root) / "SKILL.md")
+        if unreadable:
+            refused[directory] = (
+                f"skill {name!r} is not available in this kernel: {unreadable}. "
+                "Its licence terms cannot be read and the use intent is "
+                "commercial. Tell the user."
+            )
+        elif skill_restriction(root, text) is not None:
+            refused[directory] = (
+                f"skill {name!r} is not available in this kernel: its model or "
+                "data licence restricts commercial use, the use intent is "
+                "commercial, and no licence that allows this use was confirmed "
+                "when the kernel started. Tell the user; they can confirm it in "
+                "Settings -> Licensing, and a kernel takes a confirmation when "
+                "it next starts."
+            )
+    return refused
+
+
 # --- third-party notices ------------------------------------------------------
 
 #: Components vendored into the web UI. Their versions and licence files are
@@ -295,6 +337,7 @@ __all__ = [
     "INTENTS",
     "confirmed_skills",
     "gate",
+    "kernel_refusals",
     "restricted_skills",
     "set_confirmed",
     "set_use_intent",

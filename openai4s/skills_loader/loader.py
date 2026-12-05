@@ -1349,6 +1349,65 @@ def _bootstrap_runtime_code(
     )
 
 
+def _licence_gate_runtime_code(
+    refused: dict[str, str], prefixes: frozenset[str]
+) -> str:
+    """Generate the in-kernel licence gate for one kernel start.
+
+    ``refused`` maps a Skill directory to why a kernel starting now does not
+    import it (``licensing.kernel_refusals``); ``prefixes`` are the catalog
+    namespace and the collection roots, the spellings under which a Skill's
+    directory is the second part of a module name. It is a finder of its own,
+    in front of the capability gate, and not a part of that gate's snapshot:
+    recovery replays a checkpoint's stored hooks and then runs this one again,
+    so a licence confirmed or withdrawn since the checkpoint is the one the
+    recovered kernel imports by. Each run first removes the gate an earlier
+    one installed. ``_o4s_licence_refused_skills`` is what a frozen sidecar's
+    recovery checks (``kernel.recovery.frozen_sidecar_bootstrap_code``).
+    """
+
+    return (
+        "import importlib.abc as _o4s_licence_abc\n"
+        "import sys as _o4s_licence_sys\n"
+        "import types as _o4s_licence_types\n"
+        f"_o4s_licence_refused_skills = {dict(sorted(refused.items()))!r}\n"
+        "_o4s_licence_sys.meta_path[:] = [\n"
+        "    _o4s_finder for _o4s_finder in _o4s_licence_sys.meta_path\n"
+        "    if not getattr(_o4s_finder, '_openai4s_licence_gate', False)\n"
+        "]\n"
+        "class _OpenAI4SLicenceGate(_o4s_licence_abc.MetaPathFinder):\n"
+        "    _openai4s_licence_gate = True\n"
+        "    __slots__ = ('_refused', '_prefixes', '_sealed')\n"
+        "    def __init__(self, refused, prefixes):\n"
+        "        self._refused = _o4s_licence_types.MappingProxyType(dict(refused))\n"
+        "        self._prefixes = frozenset(prefixes)\n"
+        "        self._sealed = True\n"
+        "    def __setattr__(\n"
+        "        self, name, value, _getattr=getattr,\n"
+        "        _setattr=object.__setattr__, _AttributeError=AttributeError,\n"
+        "    ):\n"
+        "        if _getattr(self, '_sealed', False):\n"
+        "            raise _AttributeError('Skill licence snapshot is sealed')\n"
+        "        _setattr(self, name, value)\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        head, _o4s_dot, rest = fullname.partition('.')\n"
+        "        top = head\n"
+        "        if rest and head in self._prefixes:\n"
+        "            top = rest.partition('.')[0]\n"
+        "        reason = self._refused.get(top)\n"
+        "        if reason is not None:\n"
+        "            raise ModuleNotFoundError(reason, name=fullname)\n"
+        "        return None\n"
+        "if _o4s_licence_refused_skills:\n"
+        "    _o4s_licence_sys.meta_path.insert(\n"
+        "        0,\n"
+        "        _OpenAI4SLicenceGate(\n"
+        f"            _o4s_licence_refused_skills, {sorted(prefixes)!r}\n"
+        "        ),\n"
+        "    )\n"
+    )
+
+
 @dataclass(frozen=True, eq=False)
 class _SearchIndex:
     """Corpus statistics for exactly one discovered Skill map.
@@ -1891,6 +1950,9 @@ class SkillLoader:
         in the generator. `None` means unrestricted and yields the previous
         bytes exactly -- `bootstrap_manifest_id` is a durable recovery key, so
         the manifest itself must not move.
+
+        The licence gate (`licence_gate_code`) follows the capability gate,
+        judged over the same Skills.
         """
 
         manifest = self.bootstrap_manifest()
@@ -1938,7 +2000,36 @@ class SkillLoader:
             self.skills_dir.name,
             catalog_path,
             direct_skill_dirs,
+        ) + self._licence_gate_code(
+            skills, collection_prefixes | {self.skills_dir.name}
         )
+
+    def licence_gate_code(self) -> str:
+        """The licence gate for a kernel starting now, over the Skills on disk.
+
+        Recovery runs it after a checkpoint's stored bootstrap hooks, whose own
+        copy of it is from when that kernel started.
+        """
+
+        prefixes = {self.skills_dir.name} | {
+            root.name for root, collection in self.bundled_roots() if collection
+        }
+        return self._licence_gate_code(self.discover(), frozenset(prefixes))
+
+    def _licence_gate_code(
+        self, skills: dict[str, Skill], prefixes: frozenset[str]
+    ) -> str:
+        from openai4s import licensing
+        from openai4s.store import get_store
+
+        refused = licensing.kernel_refusals(
+            get_store(self.cfg.db_path),
+            (
+                (skill.name, directory, skill.root)
+                for directory, skill in skills.items()
+            ),
+        )
+        return _licence_gate_runtime_code(refused, prefixes)
 
     def record_sidecar_loaded(
         self,

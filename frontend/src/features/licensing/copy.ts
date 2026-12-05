@@ -11,7 +11,7 @@ export const licT = copyLookup({
     "lic.intent.commercial": "Commercial",
     "lic.intent.": "Not said",
     "lic.intentHelp":
-      "With Commercial chosen, a restricted skill is not loaded until you confirm here that you hold a licence for it. Otherwise it loads with a notice.",
+      "With Commercial chosen, a restricted skill is not loaded, and its helpers cannot be imported in a kernel, until you confirm here that you hold a licence for it. A kernel that is already running takes a confirmation when it restarts. Otherwise it loads with a notice.",
     "lic.restricted": "Skills with a commercial-use restriction",
     "lic.noneRestricted": "No installed skill declares a commercial-use restriction.",
     "lic.confirm": "I hold a licence that allows commercial use of {0}",
@@ -29,7 +29,8 @@ export const licT = copyLookup({
     "lic.intent.non_commercial": "非商用（研究、教学）",
     "lic.intent.commercial": "商用",
     "lic.intent.": "未说明",
-    "lic.intentHelp": "选择「商用」后，受限技能需要你在这里确认持有相应许可才会加载；其他情况下加载时附带许可提示。",
+    "lic.intentHelp":
+      "选择「商用」后，受限技能需要你在这里确认持有相应许可才会加载，它的辅助代码也才能在内核里导入；已经在运行的内核要重启后才会用上这个确认。其他情况下加载时附带许可提示。",
     "lic.restricted": "有商用限制的技能",
     "lic.noneRestricted": "已安装的技能里没有声明商用限制的。",
     "lic.confirm": "我持有允许商用 {0} 的许可",

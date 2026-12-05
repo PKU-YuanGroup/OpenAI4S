@@ -405,6 +405,16 @@ What changes with no route to show it:
   `PUT /licensing` naming it. In team mode a member reads the rows of their
   own projects, an administrator every project's. A name now has one row
   however many Skills go by it.
+- Under a commercial use intent a Python kernel does not import a Skill
+  that is refused for its licence: not its `kernel.py`, and no other module
+  in its directory, by any spelling. Such a Skill was already neither
+  loaded nor read out, and its helper code could still be imported and
+  run. A kernel reads the licence when it starts, so a confirmation given
+  or withdrawn on Settings → Licensing reaches a running kernel when it is
+  restarted, respawned after a crash, or recovered. A recovery from a
+  checkpoint judges the licence as it stands when the recovery runs; one
+  that would install a refused Skill's frozen `kernel.py` fails and names
+  the Skill.
 - A `kernel.py` larger than 2,000,000 bytes is reported as broken for its
   Skill, as the kernel refuses to import one. Publishing a Skill, and
   importing one from GitHub, accept a `kernel.py` that starts with a UTF-8

@@ -158,9 +158,17 @@ The declaration is read the way the rest of the frontmatter is read: the key
 in any case, the value quoted or not, with a comment after it, or written as
 a block scalar. `restricted` is the one value that restricts; any other value
 (`no` and `non-commercial` included) declares nothing. The gate covers the
-recipe and the files beside it. It does not stop a kernel from importing the
-Skill's `kernel.py`: that import gate is built when the kernel starts and does
-not read the licence.
+recipe and the files beside it, and the kernel's imports: a Python kernel that
+starts while the Skill is refused cannot import its `kernel.py` or any other
+module in its directory, by any spelling (`<dir>.kernel`, `skills.<dir>.kernel`,
+`<collection>.<dir>.kernel`). A kernel reads the licence when it starts, so a
+confirmation, or its withdrawal, reaches a kernel already running at its next
+start: a restart, a respawn after a crash, and a recovery. A recovery replays
+its checkpoint's bootstrap and then judges the licence as it stands when the
+recovery runs, so a confirmation given after the checkpoint holds in the
+recovered kernel; a recovery that would install a refused Skill's frozen
+`kernel.py` fails and says why. A Cell can still read the Skill's files from
+disk where its sandbox allows it; what is refused is the import.
 
 ### Network manifest
 

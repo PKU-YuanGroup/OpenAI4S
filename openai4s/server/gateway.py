@@ -6119,6 +6119,9 @@ class SessionRunner:
                 bootstrap_code=lambda: _maybe_call(
                     getattr(self._skills_for(st), "bootstrap_code", "")
                 ),
+                licence_code=lambda: _maybe_call(
+                    getattr(self._skills_for(st), "licence_gate_code", "")
+                ),
                 python_published=python_published,
                 r_published=lambda key: setattr(st, "r_env_name", key),
                 bind_candidate=lambda candidate, interrupt: (
