@@ -1374,6 +1374,15 @@ _LICENCE_SERVED_UNKNOWN = (
     "imports cannot be judged, and the use intent is commercial. Restart the "
     "kernel instead of recovering it."
 )
+#: Why a kernel does not import a Skill when the licence gate of its start
+#: could not be computed (``SkillLoader.bootstrap_code``): the settings could
+#: not be read, say. ``{name}`` is the Skill's name, quoted; ``{error}`` is
+#: what stopped it.
+_LICENCE_GATE_FAILED = (
+    "skill {name} is not available in this kernel: the Skill licence gate "
+    "failed when the kernel started ({error}), so no Skill's modules are "
+    "imported. Tell the user; a restart of the kernel judges the licences again."
+)
 
 
 def _licence_gate_runtime_code(
@@ -2038,7 +2047,9 @@ class SkillLoader:
         the manifest itself must not move.
 
         The licence gate (`licence_gate_code`) follows the capability gate,
-        judged over the same Skills.
+        judged over the same Skills. When it cannot be computed (the settings
+        cannot be read, say), it refuses every one of those Skills and says
+        why, and the capability gate stays.
         """
 
         manifest = self.bootstrap_manifest()
@@ -2076,18 +2087,35 @@ class SkillLoader:
             for skill in skills.values()
             if skill.root.parent == self.skills_dir
         )
-        return _bootstrap_runtime_code(
-            manifest,
-            denied,
-            collection_prefixes,
-            skill_paths,
-            collection_paths,
-            collection_members,
-            self.skills_dir.name,
-            catalog_path,
-            direct_skill_dirs,
-        ) + self._licence_gate_code(
-            skills, collection_prefixes | {self.skills_dir.name}
+        prefixes = collection_prefixes | {self.skills_dir.name}
+        try:
+            licence = self._licence_gate_code(skills, prefixes)
+        except Exception as error:  # noqa: BLE001 - fails closed, below
+            # A session's start answered "" for the whole bootstrap when this
+            # raised (`_maybe_call`): a kernel with no import gate at all.
+            why = f"{type(error).__name__}: {error}"
+            licence = _licence_gate_runtime_code(
+                {
+                    directory: _LICENCE_GATE_FAILED.format(
+                        name=repr(skill.name), error=why
+                    )
+                    for directory, skill in skills.items()
+                },
+                prefixes,
+            )
+        return (
+            _bootstrap_runtime_code(
+                manifest,
+                denied,
+                collection_prefixes,
+                skill_paths,
+                collection_paths,
+                collection_members,
+                self.skills_dir.name,
+                catalog_path,
+                direct_skill_dirs,
+            )
+            + licence
         )
 
     def licence_gate_code(self) -> str:

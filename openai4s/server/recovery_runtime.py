@@ -51,7 +51,8 @@ class RecoveryRuntimePorts:
     python_runtime: Callable[[], PythonRuntimeSpec]
     bootstrap_code: Callable[[], str]
     #: The Skill licence gate as it stands now (``SkillLoader.
-    #: licence_gate_code``), run after a manifest's stored hooks.
+    #: licence_gate_code``), run after a manifest's stored hooks. An error it
+    #: raises fails the recovery.
     licence_code: Callable[[], str]
     python_published: Callable[[str, Callable[[], Kernel], str | None], Any]
     r_published: Callable[[Any], Any]
@@ -367,8 +368,14 @@ class SessionRecoveryRuntime:
             # The licence is not a part of that snapshot. The hooks carry the
             # gate as it stood when the checkpointed kernel started; this one
             # replaces it with the licence as it stands now, before any frozen
-            # sidecar is installed.
-            licence = str(self.ports.licence_code() or "")
+            # sidecar is installed. A licence that cannot be judged now fails
+            # the recovery: the hooks' licence is not a fallback.
+            try:
+                licence = str(self.ports.licence_code() or "")
+            except Exception as error:  # noqa: BLE001 - fails the recovery
+                raise RuntimeError(
+                    f"Skill licence gate failed: {type(error).__name__}: {error}"
+                ) from error
             if licence.strip():
                 result = candidate.kernel.execute(licence, origin="recovery")
                 if result.get("error"):

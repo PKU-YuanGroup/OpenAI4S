@@ -6105,6 +6105,13 @@ class SessionRunner:
             dispatcher.background_kernel_factory = factory
             self._persist_env(st.root_frame_id, name)
 
+        def licence_code() -> str:
+            # Not `_maybe_call`: an error it swallowed left the recovered
+            # kernel with the licence its checkpoint's hooks hold. Raised, it
+            # fails the recovery ("Skill licence gate failed").
+            gate = getattr(self._skills_for(st), "licence_gate_code", "")
+            return str((gate() if callable(gate) else gate) or "")
+
         return SessionRecoveryRuntime(
             RecoveryRuntimePorts(
                 root_frame_id=st.root_frame_id,
@@ -6119,9 +6126,7 @@ class SessionRunner:
                 bootstrap_code=lambda: _maybe_call(
                     getattr(self._skills_for(st), "bootstrap_code", "")
                 ),
-                licence_code=lambda: _maybe_call(
-                    getattr(self._skills_for(st), "licence_gate_code", "")
-                ),
+                licence_code=licence_code,
                 python_published=python_published,
                 r_published=lambda key: setattr(st, "r_env_name", key),
                 bind_candidate=lambda candidate, interrupt: (

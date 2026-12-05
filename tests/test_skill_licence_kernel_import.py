@@ -25,6 +25,11 @@ gate takes from any other directory than the Skill judged, or that no Skill
 was judged for, by each spelling that gate takes; a restart imports the
 Skill installed now.
 
+When the licence gate cannot be computed (the settings cannot be read,
+say), a recovery fails with "Skill licence gate failed" rather than keep
+the licence its checkpoint holds, and a kernel that starts keeps its
+import gate and imports no Skill, saying why.
+
 The kernels here are real workers; nothing dials out.
 """
 
@@ -583,3 +588,110 @@ def test_a_replayed_gate_that_names_no_skill_directories_cannot_be_judged(
             assert answer["error"] is None, answer["error"]
     finally:
         kernel.shutdown()
+
+
+# -- a licence gate that cannot be computed ------------------------------------
+
+
+def _settings_unreadable(*_args, **_kwargs):
+    raise OSError("the settings could not be read")
+
+
+def test_a_recovery_whose_licence_gate_cannot_be_computed_fails(tmp_path, monkeypatch):
+    """It does not keep the licence its checkpoint's hooks hold.
+
+    The checkpointed kernel started with the Skill confirmed, and the
+    confirmation is withdrawn after the checkpoint. The licence gate's error
+    was swallowed: the restore ran no licence gate of its own, answered
+    active, and the recovered kernel imported the Skill by the withdrawn
+    confirmation.
+    """
+
+    runner, handler, frame_id = _setup(tmp_path)
+    try:
+        _user_skill(runner)
+        licensing.set_use_intent(runner.store, "commercial")
+        licensing.set_confirmed(runner.store, "weights-nc", DIGEST, True)
+        _checkpoint_then_stop(runner, handler, frame_id)
+        licensing.set_confirmed(runner.store, "weights-nc", DIGEST, False)
+        monkeypatch.setattr(SkillLoader, "licence_gate_code", _settings_unreadable)
+
+        code, restored = _call(
+            handler, "POST", f"/frames/{frame_id}/recovery/actions/restore"
+        )
+
+        assert code == 409 and restored["status"] == "failed", restored
+        assert [
+            issue for result in restored["results"] for issue in result["issues"]
+        ] == [
+            {
+                "type": "recovery_failed",
+                "error": (
+                    "Skill licence gate failed: OSError: the settings could not "
+                    "be read"
+                ),
+            }
+        ]
+        assert _session_kernel(runner, frame_id) is None
+    finally:
+        runner.close()
+
+
+def test_a_kernel_whose_licence_gate_cannot_be_computed_imports_no_skill(
+    tmp_path, monkeypatch
+):
+    """It keeps the capability gate and refuses every Skill, saying why.
+
+    A session's start answered "" for the whole bootstrap when the licence
+    gate raised: the bootstrap was "skipped" and the kernel had no import
+    gate at all. The Skill here is confirmed, another is unrestricted, and a
+    bundled one is imported by its catalog's spelling: with the licence not
+    judged, none is imported.
+    """
+
+    runner, _handler, frame_id = _setup(tmp_path)
+    try:
+        _user_skill(runner)
+        _skill(
+            runner.cfg.data_dir / "user-skills" / "plain_tools",
+            _plain("plain-tools"),
+            "VALUE = 'MARKER-PLAIN'\n",
+        )
+        bundled = next(
+            skill.root.name
+            for skill in SkillLoader(cfg=runner.cfg).skills().values()
+            if skill.root.parent == runner.cfg.skills_dir
+            and skill.root.name.isidentifier()
+            and (skill.root / "kernel.py").is_file()
+        )
+        licensing.set_use_intent(runner.store, "commercial")
+        licensing.set_confirmed(runner.store, "weights-nc", DIGEST, True)
+        monkeypatch.setattr(licensing, "kernel_refusals", _settings_unreadable)
+
+        started = runner.start_kernel(frame_id, "project-domain")
+
+        generation = runner.store.get_kernel_generation(started["generation_id"])
+        assert generation["bootstrap"]["status"] == "active", generation["bootstrap"]
+        kernel = _session_kernel(runner, frame_id)
+        gates = _import(
+            kernel,
+            "import sys\n"
+            "print(sorted(\n"
+            "    name for name in ('_openai4s_skill_gate', '_openai4s_licence_gate')\n"
+            "    if any(getattr(finder, name, False) for finder in sys.meta_path)\n"
+            "))\n",
+        )
+        assert gates["stdout"].strip() == (
+            "['_openai4s_licence_gate', '_openai4s_skill_gate']"
+        ), gates
+        for statement in (
+            "from weights_nc.kernel import VALUE",
+            "import plain_tools.kernel",
+            f"import {runner.cfg.skills_dir.name}.{bundled}.kernel",
+        ):
+            refused = _refusal(kernel, statement)
+            assert "is not available in this kernel" in refused, statement
+            assert "the Skill licence gate failed when the kernel started" in refused
+            assert "OSError: the settings could not be read" in refused
+    finally:
+        runner.close()
