@@ -1036,6 +1036,30 @@ class PermissionRuleRepository:
             ),
         }
 
+    def denies_any(
+        self,
+        *,
+        tool: str,
+        root_frame_id: str | None = None,
+        project_id: str | None = None,
+    ) -> bool:
+        """Whether a deny rule for ``tool`` stands in the scopes of a call.
+
+        Item 23: the global rules, the project's and the conversation's, as
+        :meth:`resolve` reads them, with a rule's tool matched the way it
+        matches one (a rule for ``*`` or ``web_*`` is one for ``web_fetch``),
+        whatever its pattern.
+        """
+        candidates = list(self.get_rules(scope="global", scope_id=""))
+        if project_id:
+            candidates += self.get_rules(scope="project", scope_id=project_id)
+        if root_frame_id:
+            candidates += self.get_rules(scope="conversation", scope_id=root_frame_id)
+        return any(
+            rule["decision"] == "deny" and perm_match(tool, rule["tool"] or "*")
+            for rule in candidates
+        )
+
     def resolve(
         self,
         *,

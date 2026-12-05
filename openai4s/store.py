@@ -5039,6 +5039,17 @@ class Store:
             also_asked=also_asked,
         )
 
+    def permission_denies_any(
+        self,
+        *,
+        tool: str,
+        root_frame_id: str | None = None,
+        project_id: str | None = None,
+    ) -> bool:
+        return self._permissions.denies_any(
+            tool=tool, root_frame_id=root_frame_id, project_id=project_id
+        )
+
     def seed_default_permission_rules(self, *, force: bool = False) -> None:
         self._permissions.seed_defaults(force=force)
 

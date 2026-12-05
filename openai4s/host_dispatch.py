@@ -2750,6 +2750,33 @@ class HostDispatcher:
 
         return credentials_inventory.headers_for_fetch(self.store, url)
 
+    def _every_hop_is_checked_here(self) -> bool:
+        """Item 23: whether a page is fetched by the daemon, never by Ollama.
+
+        The Ollama web tools follow a redirect on their own side, where
+        neither the network rules nor the tool's deny is asked about the
+        hop (R9-RULE-2 asks them for a fetch the daemon makes). So where a
+        deny rule for ``web_fetch`` stands in this call's scopes, or the
+        egress mode is ``allowlist``, the daemon fetches the page itself and
+        every hop is checked. A rule that cannot be read is no proof that
+        none denies.
+        """
+        from openai4s import egress
+
+        if egress.egress_mode() == "allowlist":
+            return True
+        try:
+            scope = self.store.resolve_frame_scope(self.frame_id)
+            return bool(
+                self.store.permission_denies_any(
+                    tool="web_fetch",
+                    root_frame_id=scope.get("root_frame_id"),
+                    project_id=scope.get("project_id") or "default",
+                )
+            )
+        except Exception:  # noqa: BLE001 - unread rules: check every hop
+            return True
+
     def _fetch_web(self, url: str, **options: Any) -> dict[str, Any]:
         from openai4s import credentials_inventory, webtools
 
@@ -2764,6 +2791,7 @@ class HostDispatcher:
             and options.get("fmt", "markdown") in ("markdown", "text")
             and str(options.get("method", "GET")).upper() == "GET"
             and not options.get("user_agent")
+            and not self._every_hop_is_checked_here()
         ):
             return self._ollama_web_service.fetch(
                 url,

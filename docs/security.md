@@ -500,7 +500,11 @@ another tool (a paper by its DOI, a dataset import) follows redirects as
 before. So does a page fetched by the Ollama web tools, where those are
 configured: that service is handed the URL of the call and follows a
 redirect on its own side, where neither the network rules nor this deny is
-asked about it.
+asked about it. That route is not taken where it matters (item 23): where a
+deny rule for `web_fetch` stands in the call's scopes (its conversation, its
+project or global, a rule written for every tool included), or the egress
+mode is `allowlist`, the daemon fetches the page itself, and every hop is
+asked about as above. A page is handed to the service only with neither.
 
 ### Egress allowlist requires a proven kernel boundary
 
