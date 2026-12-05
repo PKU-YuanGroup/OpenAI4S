@@ -2526,9 +2526,21 @@ class HostDispatcher:
             for key, value in dict(payload).items()
             if key != "completion_bullets"
         }
+        # The completion record the Engine would keep, in case the child stops
+        # before it finalizes again.
+        record = {
+            "output": output,
+            "completion_bullets": list(payload.get("completion_bullets") or []),
+        }
         return self._completion_service.required_output_reminder(
-            output, payload.get("task_status")
+            output, payload.get("task_status"), record=record
         )
+
+    def sent_back_result(self) -> dict[str, Any] | None:
+        """Item 12: the result the one output-fields reminder sent back, while
+        no later one was accepted. The delegation runner reports it when the
+        child stopped before it finished again."""
+        return self._completion_service.sent_back_result()
 
     def revalidate_pending_completion(self) -> str | None:
         """Recheck a mid-cell completion against post-capture file bytes."""

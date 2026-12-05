@@ -1871,6 +1871,13 @@ class DelegationRunner:
             return child.stopped_result()
 
         submitted = result.get("submitted_output") or {}
+        sent_back = getattr(agent.dispatcher, "sent_back_result", None)
+        if not submitted and callable(sent_back):
+            # Item 12: the child stopped before it finished again after its
+            # result was sent back for a missing field (the reminder came on
+            # its last turn, for one). The parent reads that result, and the
+            # schema check below names the field it lacks.
+            submitted = sent_back() or {}
         artifact_refs = self._publish_scratch(child, scratch, child_frame_id)
         out = {
             "child_id": child.child_id,

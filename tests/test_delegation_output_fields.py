@@ -7,7 +7,9 @@ action (``finalize_response``) had nowhere to put the fields, and a result
 without them was recorded as the child failing. Now the brief lists the fields
 and how to return them, ``finalize_response`` carries them in ``fields``, a
 result short of them is sent back to the child once with what is missing,
-and the next result is accepted or failed.
+and the next result is accepted or failed. A child that stops before it
+sends another (the reminder came on its last turn) is reported with the
+result that was sent back.
 
 The child is a real ``Agent`` run by the real ``DelegationRunner``; only the
 model is a mock provider, at ``openai4s.llm._post_json`` -- the seam every
@@ -213,6 +215,40 @@ def test_a_child_that_never_supplies_the_field_is_told_once_then_failed(
     assert "n_rows" in result["error"]
 
 
+@pytest.mark.parametrize("door", ["finalize_response", "host.submit_output"])
+def test_a_short_result_on_the_last_turn_is_reported_naming_the_missing_field(
+    monkeypatch, tmp_path, door
+):
+    """The one reminder came on the child's last allowed turn, so it had no
+    turn left to answer it. The parent reads the result that was sent back:
+    failed, naming the missing field, with what the child did return."""
+    if door == "finalize_response":
+        reply, bullets = _finalize(fields={"path": "table.csv"}), ["Reported the table"]
+    else:
+        reply = _cell(
+            "host.submit_output({'path': 'table.csv'}, ['Reported the path'])"
+        )
+        bullets = ["Reported the path"]
+    result, provider = _delegate(
+        monkeypatch,
+        tmp_path,
+        [reply],
+        {
+            "task": "Write the row count of the table.",
+            "output_schema": SCHEMA,
+            "max_turns": 1,
+        },
+    )
+    assert len(provider.sent) == 1
+    assert result["stop_reason"] == "max_turns"
+    assert result["task_status"] == "failed"
+    assert result["error"] == (
+        "output_schema violation: output missing required field 'n_rows'"
+    )
+    assert result["output"]["path"] == "table.csv"
+    assert result["completion_bullets"] == bullets
+
+
 def test_a_child_that_declares_it_could_not_finish_is_not_pressed(
     monkeypatch, tmp_path
 ):
@@ -319,6 +355,27 @@ def test_the_reminder_is_sent_once_whichever_door_the_result_came_through():
         {"output": {"path": "p"}, "completion_bullets": ["Reported the path"]}
     )
     assert second == {"status": "ok"}
+
+
+def test_the_result_sent_back_is_kept_until_another_is_accepted():
+    service = CompletionService()
+    service.set_required_output(SCHEMA)
+    assert service.sent_back_result() is None
+    service.submit(
+        {"output": {"path": "p"}, "completion_bullets": ["Reported the path"]}
+    )
+    assert service.sent_back_result() == {
+        "output": {"path": "p"},
+        "completion_bullets": ["Reported the path"],
+    }
+    accepted = service.submit(
+        {
+            "output": {"path": "p", "n_rows": 3},
+            "completion_bullets": ["Reported the row count"],
+        }
+    )
+    assert accepted == {"status": "ok"}
+    assert service.sent_back_result() is None
 
 
 def test_a_submission_refused_for_another_reason_keeps_the_reminder():
