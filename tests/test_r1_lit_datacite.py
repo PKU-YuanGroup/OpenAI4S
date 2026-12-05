@@ -13,6 +13,7 @@ answer below was recorded on 2026-12-02 (``DATACITE_ZENODO``).
 from __future__ import annotations
 
 import copy
+import urllib.parse
 
 import pytest
 
@@ -124,7 +125,7 @@ def test_a_creator_name_that_cannot_be_split_is_not_compared():
             creator["nameType"] = name_type
 
         def answer(url: str, **options):
-            if "api.crossref.org" in url:
+            if urllib.parse.urlsplit(url).hostname == "api.crossref.org":
                 return {"url": url, "json": {"message": {"items": []}}}
             return {"url": url, "json": copy.deepcopy(record)}
 
@@ -143,7 +144,7 @@ def _with_titles(titles: list[dict]) -> dict:
     record["data"]["attributes"]["titles"] = titles
 
     def answer(url: str, **options):
-        if "api.crossref.org" in url:
+        if urllib.parse.urlsplit(url).hostname == "api.crossref.org":
             return {"url": url, "json": {"message": {"items": []}}}
         return {"url": url, "json": copy.deepcopy(record)}
 
@@ -173,7 +174,7 @@ def test_the_main_title_is_the_one_without_a_title_type():
 def test_the_datacite_host_is_declared_where_crossref_is():
     assert egress.domain_in_allowlist("api.datacite.org")
     literature = next(g for g in egress.EGRESS_GROUPS if g["id"] == "literature")
-    assert "datacite.org" in literature["domains"]
+    assert {"datacite.org"} <= set(literature["domains"])
     assert "network:api.datacite.org" in VerifyDoisTool().resource_keys({})
     skill = SkillLoader().get("literature-review")
-    assert skill is not None and "api.datacite.org" in skill.network.domains
+    assert skill is not None and {"api.datacite.org"} <= set(skill.network.domains)

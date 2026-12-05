@@ -4,6 +4,19 @@ import { renderMd } from "./render";
 
 const ids = (html: string): string[] => Array.from(html.matchAll(/\sid="([^"]+)"/g), (m) => m[1] || "");
 
+/** What a reader sees of rendered markup: what lies outside its tags. */
+function outsideTags(html: string): string {
+  let text = "";
+  let at = 0;
+  for (let open = html.indexOf("<"); open !== -1; open = html.indexOf("<", at)) {
+    const close = html.indexOf(">", open);
+    if (close === -1) break;
+    text += html.slice(at, open);
+    at = close + 1;
+  }
+  return text + html.slice(at);
+}
+
 /** H-105: `[^1]` and `[^1]: …` render as a reference and a note, not as source. */
 describe("GFM footnotes (H-105)", () => {
   it("turns a reference into a numbered link and lists the note at the end", () => {
@@ -43,7 +56,7 @@ describe("GFM footnotes (H-105)", () => {
 
   it("never reads a definition inside a code fence, and keeps code spans literal", () => {
     const html = renderMd(["```", "[^1]: not a note", "```", "", "Use `[^1]` literally."].join("\n"));
-    expect(html.replace(/<[^>]+>/g, "")).toContain("[^1]: not a note");
+    expect(outsideTags(html)).toContain("[^1]: not a note");
     expect(html).toContain("<code>[^1]</code>");
     expect(html).not.toContain("md-footnotes");
   });

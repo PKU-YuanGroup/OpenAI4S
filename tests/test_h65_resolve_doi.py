@@ -12,6 +12,8 @@ the same way.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from openai4s.sdk.host import _Host, decode_args
@@ -19,6 +21,11 @@ from openai4s.tools.registry import format_tool_result, get_tool
 from tests.literature_recorded import DOI_ORG_HEAD
 
 pytestmark = pytest.mark.stubbed_backend
+
+
+def _hosts(text: str) -> set[str]:
+    """The host names a text lists, each an exact token (not a substring)."""
+    return set(re.findall(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", text))
 
 
 class _Runtime:
@@ -99,7 +106,7 @@ def test_the_model_reads_the_redirect_target_in_a_plain_head(monkeypatch):
         _Runtime(), {"url": "https://doi.org/10.1038/nature14539", "method": "HEAD"}
     )
     text = format_tool_result(tool, result)
-    assert "www.nature.com" in text and "blocked" in text
+    assert {"www.nature.com"} <= _hosts(text) and "blocked" in text
     assert "says nothing about whether the requested URL is valid" in text
 
 

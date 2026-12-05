@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -74,12 +75,13 @@ def test_one_crossref_request_checks_the_list_and_reads_retractions():
         ],
     )
 
-    crossref = [u for u, o in runtime.calls if "api.crossref.org" in u]
+    hosts = [(urllib.parse.urlsplit(u).hostname, u) for u, o in runtime.calls]
+    crossref = [u for host, u in hosts if host == "api.crossref.org"]
     heads = [u for u, o in runtime.calls if o.get("method") == "HEAD"]
     assert len(crossref) == 1  # one request for the whole list
     assert heads == ["https://doi.org/10.9999/made.up.doi.12345"]  # only the miss
     # R1-LIT-21: the miss is asked of DataCite first, which does not hold it.
-    datacite = [u for u, o in runtime.calls if "api.datacite.org" in u]
+    datacite = [u for host, u in hosts if host == "api.datacite.org"]
     assert datacite == ["https://api.datacite.org/dois/10.9999/made.up.doi.12345"]
 
     rows = result["results"]

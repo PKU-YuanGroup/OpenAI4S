@@ -7,6 +7,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "../../i18n/runtime";
 import { renderStored, showLiveUserMessage } from "./list";
 
+/** The fake's text view of markup: what lies outside its tags. */
+function outsideTags(html: string): string {
+  let text = "";
+  let at = 0;
+  for (let open = html.indexOf("<"); open !== -1; open = html.indexOf("<", at)) {
+    const close = html.indexOf(">", open);
+    if (close === -1) break;
+    text += html.slice(at, open);
+    at = close + 1;
+  }
+  return text + html.slice(at);
+}
+
 class Classes {
   readonly tokens = new Set<string>();
   add(...names: string[]): void {
@@ -55,7 +68,7 @@ class Node_ {
     this.text = value == null ? "" : String(value);
   }
   set innerHTML(value: string) {
-    this.textContent = String(value).replace(/<[^>]*>/g, "");
+    this.textContent = outsideTags(String(value));
   }
   setAttribute(name: string, value: string): void {
     this.attrs[name] = String(value);

@@ -954,6 +954,7 @@ def https_stand_in(scene, tmp_path, monkeypatch):
         served = _Served(httpd.server_address[1])
         scene.ports.add(served.port)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(pki["cert"], pki["key"])
         context.sni_callback = lambda _sock, name, _context: served.greeted.append(name)
         httpd.socket = context.wrap_socket(httpd.socket, server_side=True)

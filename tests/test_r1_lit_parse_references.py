@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -306,10 +307,11 @@ def test_a_pasted_list_is_checked_end_to_end_by_the_skill(lr):
     out = lr.verify_dois(lr.parse_references(CHECKED))
 
     assert len(host.asked) == 1  # one built-in call for the list
-    assert sum("api.crossref.org" in url for url in calls) == 1
+    hosts = [(urllib.parse.urlsplit(url).hostname, url) for url in calls]
+    assert sum(name == "api.crossref.org" for name, _url in hosts) == 1
     # Only the DOI Crossref did not return goes on to DataCite, then doi.org.
     made_up = "10.9999/made.up.doi.12345"
-    assert [url for url in calls if "api.datacite.org" in url] == [
+    assert [url for name, url in hosts if name == "api.datacite.org"] == [
         "https://api.datacite.org/dois/" + made_up
     ]
     # What reaches the Host is the compared keys, not each entry's raw text.

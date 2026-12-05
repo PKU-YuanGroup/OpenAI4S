@@ -11,6 +11,7 @@ is registered. The note now says both.
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 
 import pytest
@@ -18,6 +19,12 @@ import pytest
 from openai4s.host.science import ScienceConnectorService
 
 pytestmark = pytest.mark.stubbed_backend
+
+
+def _hosts(text: str) -> set[str]:
+    """The host names a text lists, each an exact token (not a substring)."""
+    return set(re.findall(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", text))
+
 
 _DOI = "10.5281/zenodo.3242074"  # a DataCite DOI: Crossref has no record
 
@@ -40,5 +47,5 @@ def test_the_note_says_verify_dois_reads_datacite_then_doi_org():
     note = result["note"]
     assert f"Crossref holds no record of DOI {_DOI} (HTTP 404)" in note
     assert "verify_dois reads its DataCite record" in note
-    assert "doi.org" in note
+    assert {"doi.org"} <= _hosts(note)
     json.dumps(result)

@@ -5,6 +5,19 @@ import { resetStoreFields } from "../../stores/signal-field";
 import { reviewerText } from "./review-copy";
 import { buildStepCard, relabelStepCards } from "./step";
 
+/** The fake's text view of markup: what lies outside its tags. */
+function outsideTags(html: string): string {
+  let text = "";
+  let at = 0;
+  for (let open = html.indexOf("<"); open !== -1; open = html.indexOf("<", at)) {
+    const close = html.indexOf(">", open);
+    if (close === -1) break;
+    text += html.slice(at, open);
+    at = close + 1;
+  }
+  return text + html.slice(at);
+}
+
 /** Just enough DOM for a review card (no jsdom here). */
 class El {
   tagName: string;
@@ -51,7 +64,7 @@ class El {
   }
   set innerHTML(value: string) {
     this.children = [];
-    this.text = String(value).replace(/<[^>]*>/g, "");
+    this.text = outsideTags(String(value));
   }
   get firstChild(): El | null {
     return this.children[0] ?? null;
