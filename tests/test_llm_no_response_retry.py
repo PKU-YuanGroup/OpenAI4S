@@ -449,6 +449,49 @@ def test_headers_that_come_late_but_in_time_are_read_without_a_retry():
         assert state.unanswered_sends == 0
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_body_that_stalls_over_a_real_socket_is_not_asked_again(monkeypatch, stream):
+    """Headers arrived, then the body stopped: the provider was answering."""
+    getresponse = http.client.HTTPConnection.getresponse
+
+    def patient_getresponse(connection):
+        # The header wait is not what this times; every body read is armed
+        # with the 0.1 s idle limit again.
+        connection.sock.settimeout(2 * _HOLD_S)
+        return getresponse(connection)
+
+    monkeypatch.setattr(http.client.HTTPConnection, "getresponse", patient_getresponse)
+
+    def respond(handler, _number, stopped):
+        if stream:
+            handler.wfile.write(
+                b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                b'data: {"delta": "partial"}\n\n'
+            )
+        else:
+            handler.wfile.write(
+                b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n"
+                b"Content-Length: 64\r\n\r\n" + b'{"choices": ['
+            )
+        handler.wfile.flush()
+        stopped.wait(_HOLD_S)
+
+    with server(respond) as (url, requests):
+        state = transport.CallState(max_delay=0.01)
+        events: list[dict] = []
+        with pytest.raises(StreamTimeoutError) as caught:
+            if stream:
+                transport.post_sse(url, {}, {}, 0.1, events.append, call_state=state)
+            else:
+                transport.post_json(url, {}, {}, 0.1, call_state=state)
+        assert caught.value.retryable is False
+        assert caught.value.output_committed is stream
+        assert events == ([{"delta": "partial"}] if stream else [])
+        assert len(requests) == 1
+        assert state.header_timeout_replayed is False
+        assert state.unanswered_sends == 0
+
+
 # --------------------------------------------------------------------------
 # what the turn shows
 # --------------------------------------------------------------------------
