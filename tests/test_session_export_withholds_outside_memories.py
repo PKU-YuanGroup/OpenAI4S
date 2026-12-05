@@ -132,6 +132,25 @@ def _session(store, tmp_path):
         {"memory_id": own["memory_id"], "content": PROJECT_NEW, "reason": "clearer"},
         wire="openai",
     )
+    # A sub-agent of the session searched too; its ledger rides in
+    # `runtime/frames.json`.
+    child = store.new_frame(
+        parent_id=root, project_id="heart", kind="delegate", depth=1, status="done"
+    )
+    helper = build_dispatcher(cfg, frame_id=child, workspace=tmp_path / "ws-child")
+    child_ledger = RuntimeActionLedger(
+        store, child, "turn-c", provider="ark", model="m"
+    )
+    child_ledger.append_user({"role": "user", "content": "Find the palette rules."})
+    found = _call(
+        child_ledger,
+        helper,
+        "call_c",
+        "memory_search",
+        {"query": "palette"},
+        wire="openai",
+    )
+    assert ABOUT_YOU_NEW in found and PROJECT_NEW in found
     return root, about, own, other
 
 
@@ -171,6 +190,7 @@ def test_a_default_package_carries_no_text_of_a_memory_outside_the_project(tmp_p
         "session.json",
         "runtime/activity.json",
         "runtime/host_calls.json",
+        "runtime/frames.json",
     ):
         assert name in own_text, name
     store.close()
@@ -236,6 +256,7 @@ def test_all_memories_keeps_the_text_as_the_package_did_before(tmp_path):
         "session.json",
         "runtime/activity.json",
         "runtime/host_calls.json",
+        "runtime/frames.json",
     ):
         assert name in hits, name
     assert "OTHERPROJ-9Z" in hits["session.json"]
