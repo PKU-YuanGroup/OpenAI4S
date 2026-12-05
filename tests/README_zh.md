@@ -912,7 +912,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_secret_broker.py`](test_secret_broker.py) | 凭据只以不透明引用出现；`auto` fail closed 而非降级；环境注入只读。 |
 | [`test_secret_canary.py`](test_secret_canary.py) | canary 断言密钥的字节而非字段名——denylist 在有人加字段的那一刻就会 fail open。 |
 | [`test_schema_migrations.py`](test_schema_migrations.py) | 数据库要么完全在版本 N，要么完全在 N-1。任一步失败整组回滚，且 DDL 确实是事务性的。 |
-| [`test_pre_upgrade_copy_kept.py`](test_pre_upgrade_copy_kept.py) | schema 升级成功后保留它事先做的副本，即数据库旁边的 `<db>.pre-upgrade.bak`，下一次升级成功时替换它：这样的副本最多一份。升级失败时和以前一样保留 `<db>.v<N>.bak`，已保留的副本不动；本次打开新建数据库，或升级执行了清除数据的步骤（版本 33）时都不保留副本，后者还会删除已保留的那份。通过真实 Store 验证：「设置 → 存储」把副本计在「其他」而不是「数据库」，Linux 内核沙箱屏蔽它，与屏蔽数据库前缀覆盖的每个名字一样。 |
+| [`test_pre_upgrade_copy_kept.py`](test_pre_upgrade_copy_kept.py) | schema 升级成功后保留它事先做的副本，即数据库旁边的 `<db>.pre-upgrade.bak`，下一次升级成功时替换它：这样的副本最多一份。升级失败时和以前一样保留 `<db>.v<N>.bak`，已保留的副本不动；本次打开新建数据库，或升级执行了清除数据的步骤（版本 33）时都不保留副本，后者还会删除已保留的那份，即使本次升级自己的副本删不掉也一样。通过真实 Store 验证：「设置 → 存储」把副本计在「其他」而不是「数据库」，Linux 内核沙箱屏蔽它，与屏蔽数据库前缀覆盖的每个名字一样。 |
 | [`test_data_dir_permissions.py`](test_data_dir_permissions.py) | 凭据库不可被同机其他账户读取，含 WAL 伴生文件。 |
 | [`test_sandbox_grants.py`](test_sandbox_grants.py) | 预览签名凭证绑定非空会话、主文档版本、精确使用源、唯一签发祖先与期限；拒绝篡改、过期、异机密钥、畸形 Host、同源授权和空范围。 |
 | [`test_sandbox_openmp_registration.py`](test_sandbox_openmp_registration.py) | G-80：单用户 Seatbelt profile 只放行 libomp 的注册文件 `/private/tmp/__KMP_REGISTERED_LIB_<pid>`（绝不放行 `/tmp` 本身），团队模式 profile 不放行；在真实的强制沙箱里加载 LLVM libomp 不再输出 `OMP: Warning #179`（没有这种 libomp 或没有沙箱时跳过）。 |

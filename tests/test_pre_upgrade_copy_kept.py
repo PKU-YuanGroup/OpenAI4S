@@ -134,6 +134,29 @@ def test_an_upgrade_that_scrubs_keeps_no_copy_and_removes_the_kept_one(plain_db)
     assert current_version(conn) == 2
 
 
+def test_a_copy_that_cannot_be_removed_does_not_keep_the_other(plain_db, monkeypatch):
+    """The kept copy predates the scrubbing step too: it goes even when the
+    attempt's own copy cannot be removed."""
+
+    conn, db = plain_db
+    steps = {1: ("add_b", _add_b), 2: ("redact", _add_c)}
+    run_migrations(conn, db, steps, target=1, scrubs={2})
+    stuck = db.with_name("t.db.v1.bak")
+    real_unlink = type(db).unlink
+
+    def unlink(path, missing_ok=False):
+        if path == stuck:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(type(db), "unlink", unlink)
+
+    run_migrations(conn, db, steps, target=2, scrubs={2})
+
+    assert _bak_names(db.parent) == ["t.db.v1.bak"]
+    assert current_version(conn) == 2
+
+
 def test_an_upgrade_of_a_database_this_open_created_keeps_no_copy(plain_db):
     conn, db = plain_db
     kept = pre_upgrade_copy_path(db)

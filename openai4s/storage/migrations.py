@@ -369,16 +369,22 @@ def run_migrations(
     # which holds that data too.
     if backup is not None:
         kept = pre_upgrade_copy_path(db_path)
-        try:
-            if created:
-                backup.unlink()
-            elif any(number in scrubs for number in applied):
-                backup.unlink()
-                kept.unlink(missing_ok=True)
-            else:
+        if created:
+            removed = [backup]
+        elif any(number in scrubs for number in applied):
+            removed = [backup, kept]
+        else:
+            removed = []
+            try:
                 os.replace(backup, kept)
-        except OSError:
-            pass
+            except OSError:
+                pass
+        # One at a time: a copy that cannot be removed does not keep the other.
+        for path in removed:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     return {"migrated": True, "from": version, "to": target, "applied": applied}
 
