@@ -452,10 +452,11 @@ class _InitializationFailureTransport:
     def __init__(self, failure: str) -> None:
         self.failure = failure
         self.process = None
-        # "eof": a worker that wrote this to stderr and exited at start.
+        # "eof" and "brokenpipe": a worker that wrote this to stderr and exited
+        # at start (before or after it read the initialize frame).
         self.stderr_tail = (
             ["bwrap: Creating new namespace failed: Resource temporarily unavailable\n"]
-            if failure == "eof"
+            if failure in ("eof", "brokenpipe")
             else None
         )
         self.closed = False
@@ -466,6 +467,8 @@ class _InitializationFailureTransport:
     def write_line(self, _line: str) -> None:
         if self.failure == "write":
             raise OSError("initialization write failed")
+        if self.failure == "brokenpipe":
+            raise BrokenPipeError(32, "Broken pipe")
 
     def read_line(self) -> str:
         if self.failure == "read":
@@ -529,6 +532,14 @@ def test_attestation_initialization_deadline_kills_the_blocked_transport(
         ("other", "the worker sent a 'response' frame instead of its answer"),
         ("logs", "the worker sent 9 log frames instead of its answer"),
         ("read", "OSError: initialization read failed"),
+        # The pipe closed under the initialize frame: the worker had gone, so
+        # its status and stderr follow the error (as on Linux CI's H-77 child).
+        (
+            "brokenpipe",
+            "BrokenPipeError: [Errno 32] Broken pipe; the worker exited (exit code "
+            "unknown); its stderr ended: bwrap: Creating new namespace failed: "
+            "Resource temporarily unavailable",
+        ),
     ],
 )
 def test_attestation_initialization_failure_says_what_came_back(failure, says):

@@ -508,27 +508,36 @@ class Kernel:
             message += f" after {_SKILL_SIDECAR_INITIALIZATION_TIMEOUT_S:g}s deadline"
         elif failure is not None:
             message += f": {type(failure).__name__}: {failure}"
+            if isinstance(failure, (BrokenPipeError, ConnectionResetError)):
+                # The pipe closed under the initialize frame: the worker (or
+                # what starts it) has already gone, so say how, as below.
+                message += "; " + self._early_exit_detail()
         elif received == "eof":
-            # The worker closed its stdout before it answered, so it is
-            # exiting: name its status and the end of its stderr, as a Cell's
-            # unexpected exit does (and, like that, `public_exception` keeps
-            # the stderr from a user).
-            import time as _time
-
-            _time.sleep(0.05)  # let the drain thread flush the last lines
-            err = "".join(getattr(self, "_stderr_tail", None) or []).strip()
-            code = self._exit_code_after_eof()
-            message += (
-                f": the worker exited (exit code "
-                f"{'unknown' if code is None else code}) before it answered"
-            )
-            if err:
-                message += f"; its stderr ended: {err[-2000:]}"
+            message += ": " + self._early_exit_detail(" before it answered")
         elif received is not None:
             message += f": the worker sent {received} instead of its answer"
         if failure is not None:
             raise RuntimeError(message) from failure
         raise RuntimeError(message)
+
+    def _early_exit_detail(self, when: str = "") -> str:
+        """How a worker that went away during its handshake exited.
+
+        Its status and the end of its stderr, as a Cell's unexpected exit
+        reports them (and, like that, ``public_exception`` keeps the stderr
+        from a user). ``when`` follows the status, before the stderr.
+        """
+        import time as _time
+
+        _time.sleep(0.05)  # let the drain thread flush the last lines
+        err = "".join(getattr(self, "_stderr_tail", None) or []).strip()
+        code = self._exit_code_after_eof()
+        detail = (
+            f"the worker exited (exit code {'unknown' if code is None else code}){when}"
+        )
+        if err:
+            detail += f"; its stderr ended: {err[-2000:]}"
+        return detail
 
     def _child_env(self) -> dict:
         # Build from a strict runtime allowlist: daemon LLM/provider keys,
