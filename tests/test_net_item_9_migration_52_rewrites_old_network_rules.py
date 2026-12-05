@@ -974,6 +974,8 @@ RANKED_ASKS = [
     # Stored as ``strasse.de``, the name in IDNA 2003, which a request for
     # its IDNA 2008 form is asked about as well (``egress.asked_readings``).
     "https://stra\u00dfe.de/x",
+    # Typed with its ``ss``: stored so, it answers that request too.
+    "Strasse.DE:443",
 ]
 #: Allows as they are stored today, which the rewrite leaves as they are.
 RIVALS = [
@@ -988,6 +990,11 @@ RIVALS = [
     "*example*",
     "xn--strae-oqa.de",
     "*.xn--strae-oqa.de",
+    # Owner decision 9, after a third review: globs that match the name in
+    # IDNA 2008 with no ``xn--`` label of their own to read.
+    "*xn--strae-oqa.de",
+    "*strae-oqa.de",
+    "xn--strae-*.de",
 ]
 RIVAL_TOOLS = [TOOL, "request_*", "*"]
 RANK_HOSTS = [
@@ -1050,6 +1057,38 @@ def test_no_rewritten_ask_changes_what_answers_a_request(tmp_path):
         assert outcomes.get("rewritten", 0) > 1000, outcomes
     finally:
         store.close()
+
+
+def test_each_spelling_in_idna_2008_is_asked_about_as_the_name():
+    """The spellings the rank guard compares an allow with: each that is a
+    name is one the resolver asks a deny or an ask about as the name in
+    IDNA 2003 (``egress.asked_readings``), and a name with no ``ss`` and no
+    international label has none but itself."""
+
+    from openai4s import egress
+
+    for name, count in (
+        ("strasse.de", 2),
+        ("a.strasse.de", 2),
+        ("mississippi.gov", 4),
+        ("sss.de", 3),
+        ("ss.ss.ss.de", 8),
+    ):
+        spelled = egress.idna_spellings(name)
+        assert spelled[0] == name and len(spelled) == count, (name, spelled)
+        for other in spelled[1:]:
+            assert other in egress.asked_readings(other), other
+            assert name in egress.asked_readings(other), (name, other)
+    assert "xn--strae-oqa.de" in egress.idna_spellings("strasse.de")
+    for name in ("example.org", "2001:db8::1", "*", "*.example.org"):
+        assert egress.idna_spellings(name) == (name,), name
+    # An international label may take a final sigma or a joiner, which add
+    # no ASCII letter; a label with a wildcard in it, any spelling.
+    assert egress.idna_spellings("xn--bcher-kva.example") == (
+        "xn--bcher-kva.example",
+        "xn--bcher*.example",
+    )
+    assert egress.idna_spellings("stra*.de") == ("stra*.de", "*.de")
 
 
 #: An ask that would become one rule with a row older than itself, and an

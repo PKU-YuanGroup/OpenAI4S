@@ -44,6 +44,7 @@ import contextlib
 import contextvars
 import fnmatch
 import functools
+import itertools
 import os
 import re
 import threading
@@ -1428,6 +1429,89 @@ def _label_in_idna_2003(label: str) -> str:
     return label if name.isascii() or "." in spelled else spelled
 
 
+@functools.lru_cache(maxsize=1024)
+def idna_spellings(name: str) -> tuple[str, ...]:
+    """``name``, and its spellings in IDNA 2008 where they differ (owner decision 9).
+
+    A deny or an ask stored as ``strasse.de``, the name IDNA 2003 spells, is
+    asked about a request for ``xn--strae-oqa.de``, the name in IDNA 2008,
+    as well (:func:`asked_readings`). Migration 52's rank guard compared an
+    allow with the ask's name as stored, and with the name each literal
+    ``xn--`` label of the allow stands for; a glob around the 2008 name
+    (``*xn--strae-oqa.de``, ``*strae-oqa.de``, ``xn--strae-*.de``) holds no
+    such label, and matched that name unseen. So the guard compares each
+    allow with each spelling given here as well.
+
+    A label is spelled another way where IDNA 2008 may write one of its
+    ``ss`` as a sharp s: each such spelling is given in full, in its ``xn--``
+    form. One that is an international name already may take a final sigma
+    or a joiner IDNA 2003 drops, which adds no ASCII letter: it is given as
+    the glob of the ``xn--`` labels whose ASCII letters begin as its own do,
+    up to a sharp s. So is a label in ASCII with more than 16 such
+    spellings. A label holding a wildcard (but a lone ``*``, which matches
+    every spelling) may stand for any of them, and is given as ``*``. Each
+    choice of labels is a spelling, up to 64; past that, every label spelled
+    another way is ``*``.
+    """
+
+    labels = name.split(".")
+    other = [_label_in_idna_2008(label) for label in labels]
+    if not any(other):
+        return (name,)
+    choices = [(label, *spelled) for label, spelled in zip(labels, other)]
+    if functools.reduce(lambda count, choice: count * len(choice), choices, 1) > 64:
+        return (
+            name,
+            ".".join(
+                "*" if spelled else label for label, spelled in zip(labels, other)
+            ),
+        )
+    return tuple(
+        dict.fromkeys(".".join(choice) for choice in itertools.product(*choices))
+    )
+
+
+def _label_in_idna_2008(label: str) -> tuple[str, ...]:
+    """The other spellings :func:`idna_spellings` gives a label, or ``()``."""
+
+    if not label.strip("*"):
+        return ()
+    if any(ch in label for ch in "*?["):
+        return ("*",)
+    name = label
+    if label.startswith("xn--"):
+        try:
+            name = label[4:].encode("ascii").decode("punycode")
+        except ValueError:
+            return ()
+    cut = name.find("ss")
+    if name.isascii():
+        if cut < 0:
+            return ()
+        spelled = _with_a_sharp_s(name)
+        if spelled is not None:
+            return tuple("xn--" + text.encode("punycode").decode() for text in spelled)
+    head = name if cut < 0 else name[:cut]
+    return ("xn--" + "".join(ch for ch in head if ch.isascii()) + "*",)
+
+
+def _with_a_sharp_s(name: str) -> list[str] | None:
+    """``name`` with a sharp s for one or more of its ``ss``; None past 16."""
+
+    found: list[str] = []
+
+    def walk(at: int, built: str) -> bool:
+        if at >= len(name):
+            if built != name:
+                found.append(built)
+            return len(found) <= 16
+        if name.startswith("ss", at) and not walk(at + 2, built + "\u00df"):
+            return False
+        return walk(at + 1, built + name[at])
+
+    return found if walk(0, "") else None
+
+
 def _ascii_spelling(text: str) -> str:
     """A rule's pattern as it reads on the screen it was typed on (R6-REV-7).
 
@@ -1705,22 +1789,31 @@ def _cannot_both_match(one: str, other: str) -> bool:
     begins with.
     """
 
-    def ends(pattern: str) -> tuple[str, str]:
-        tokens = _glob_tokens(pattern)
-        head = tail = 0
-        while head < len(tokens) and tokens[head][0] == "literal":
-            head += 1
-        while tail < len(tokens) and tokens[-1 - tail][0] == "literal":
-            tail += 1
-        return (
-            "".join(value for _kind, value in tokens[:head]),
-            "".join(value for _kind, value in tokens[len(tokens) - tail :]),
-        )
-
-    (head_a, tail_a), (head_b, tail_b) = ends(one), ends(other)
+    (head_a, tail_a), (head_b, tail_b) = _literal_ends(one), _literal_ends(other)
     if not (head_a.startswith(head_b) or head_b.startswith(head_a)):
         return True
     return not (tail_a.endswith(tail_b) or tail_b.endswith(tail_a))
+
+
+@functools.lru_cache(maxsize=8192)
+def _literal_ends(pattern: str) -> tuple[str, str]:
+    """The literal text a glob begins with, and the text it ends with.
+
+    For :func:`_cannot_both_match`, which migration 52 asks about each ask
+    and each allow beside it, in each spelling of the ask's name (owner
+    decision 9): kept here, a glob is read once.
+    """
+
+    tokens = _glob_tokens(pattern)
+    head = tail = 0
+    while head < len(tokens) and tokens[head][0] == "literal":
+        head += 1
+    while tail < len(tokens) and tokens[-1 - tail][0] == "literal":
+        tail += 1
+    return (
+        "".join(value for _kind, value in tokens[:head]),
+        "".join(value for _kind, value in tokens[len(tokens) - tail :]),
+    )
 
 
 #: What a request's host holds before its last colon, when it has a colon at

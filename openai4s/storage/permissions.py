@@ -574,7 +574,11 @@ def _ask_keeps_its_rank(
     An ask is asked about a host in each spelling of its name as well
     (``egress.asked_readings``): stored as ``strasse.de``, it answers a
     request for ``xn--strae-oqa.de``, which an allow of that text answers
-    too. So an allow is compared in each spelling the name it holds has.
+    too. So an allow is compared in each spelling the name it holds has,
+    and with the ask's name in each spelling IDNA 2008 gives it
+    (``egress.idna_spellings``, owner decision 9): a glob around the 2008
+    name (``*xn--strae-oqa.de``, ``*strae-oqa.de``, ``xn--strae-*.de``)
+    holds no ``xn--`` label to read, and matches that name.
 
     The rule stored for the ask has the time ``stored_at``: the ask's own
     (``updated_at``), or the time of the row it becomes one rule with,
@@ -583,13 +587,19 @@ def _ask_keeps_its_rank(
     length and scope saved between the two.
     """
 
-    from openai4s.egress import asked_readings, deny_readings, may_both_match
+    from openai4s.egress import (
+        asked_readings,
+        deny_readings,
+        idna_spellings,
+        may_both_match,
+    )
 
     before = _rank(_NETWORK_TOOL, ask["pattern"], ask["scope"], updated_at)
     after = _rank(_NETWORK_TOOL, stored, ask["scope"], stored_at)
     if after >= before:
         return True
     read = {stored or "*", *deny_readings(stored or "*")}
+    spelled_so = {spelling for reading in read for spelling in idna_spellings(reading)}
     for allow in allows:
         if (
             allow["tool"] == _NETWORK_TOOL
@@ -600,9 +610,15 @@ def _ask_keeps_its_rank(
         for text in {allow["was"], allow["becomes"]}:
             rank = _rank(allow["tool"], text, allow["scope"], allow["updated_at"])
             if after <= rank <= before and any(
-                may_both_match(reading, spelled)
-                for reading in read
-                for spelled in asked_readings(text or "*")
+                may_both_match(one, other)
+                for one, other in {
+                    *((spelling, text or "*") for spelling in spelled_so),
+                    *(
+                        (reading, spelled)
+                        for reading in read
+                        for spelled in asked_readings(text or "*")
+                    ),
+                }
             ):
                 return False
     return True
