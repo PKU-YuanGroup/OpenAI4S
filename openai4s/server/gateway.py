@@ -24705,6 +24705,15 @@ def build_app_server(cfg: Config | None = None) -> ThreadingHTTPServer:
             )
         else:
             traceback.print_exc()
+    # Copies of a Skill's directory that a save or a delete left behind over a
+    # day ago. One that cannot be removed stays, and `openai4s doctor` (and so
+    # `openai4s diagnostics`) lists it.
+    try:
+        from openai4s.skills_loader.versions import remove_leftover_copies
+
+        remove_leftover_copies(cfg)
+    except Exception:  # noqa: BLE001 - never block startup on this
+        traceback.print_exc()
     hub = WSHub()
     runner = SessionRunner(cfg, hub)
     # Seed the security-first permission defaults once (idempotent).

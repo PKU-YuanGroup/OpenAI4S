@@ -1028,6 +1028,28 @@ def _disk(cfg: Any) -> Check:
     )
 
 
+def _skills(cfg: Any) -> Check:
+    """Is a copy of a Skill that a save or a delete left behind still there?
+
+    Starting the daemon removes such a copy once it is over a day old
+    (``versions.remove_leftover_copies``). One still here after that could
+    not be removed, or the daemon has not started since it aged.
+    """
+    from openai4s.skills_loader.versions import leftover_copies
+
+    copies = [str(path) for path in leftover_copies(cfg)]
+    facts = {"leftover_copies": copies}
+    if copies:
+        return _check(
+            "skills",
+            WARN,
+            _say("skills.leftover", count=len(copies), paths=", ".join(copies)),
+            _say("skills.leftover.remedy"),
+            facts,
+        )
+    return _check("skills", OK, _say("skills.ok"), facts=facts)
+
+
 def probe_science_hosts(
     probe: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
@@ -1384,6 +1406,7 @@ _CHECKS: tuple[tuple[str, Callable[[Any], Check]], ...] = (
     ("runtime", _runtime),
     ("isolation", _isolation),
     ("disk", _disk),
+    ("skills", _skills),
     ("connectors", _connectors),
     ("remote", _remote),
     ("judgment", _judgment),
@@ -1755,6 +1778,17 @@ _COPY: dict[str, dict[str, str]] = {
             "Free space, or point OPENAI4S_DATA_DIR at a larger volume."
         ),
         "disk.ok": "{free_gb} GB free at {target}",
+        # skills
+        "skills.ok": "no copy that a Skill save or delete left is over a day old",
+        "skills.leftover": (
+            "copies that a Skill save or delete left over a day ago: {count} "
+            "({paths}). Starting the daemon removes such copies; these could "
+            "not be removed, or it has not started since"
+        ),
+        "skills.leftover.remedy": (
+            "They are not Skills and nothing reads them. Take out anything you "
+            "want to keep, then remove them, or restart the daemon to try again."
+        ),
         # connectors
         "connectors.unavailable": "science connectors unavailable: {error}",
         "connectors.store_error": (
@@ -2051,6 +2085,16 @@ _COPY: dict[str, dict[str, str]] = {
         "disk.low": "{target} 只剩 {free_gb} GB，运行很可能中途失败",
         "disk.low.remedy": "请释放空间，或把 OPENAI4S_DATA_DIR 指向更大的磁盘。",
         "disk.ok": "{target} 剩余 {free_gb} GB",
+        # skills
+        "skills.ok": "没有超过一天的、保存或删除 Skill 时留下的副本",
+        "skills.leftover": (
+            "保存或删除 Skill 时留下、已超过一天的副本有 {count} 个（{paths}）。"
+            "守护进程启动时会删除这样的副本；这些没能删除，或者之后守护进程没有启动过"
+        ),
+        "skills.leftover.remedy": (
+            "它们不是 Skill，也没有任何地方读取它们。先取出想保留的内容再删除，"
+            "或者重启守护进程再试一次。"
+        ),
         # connectors
         "connectors.unavailable": "科学数据连接器不可用：{error}",
         "connectors.store_error": (

@@ -73,6 +73,7 @@ def test_every_probe_reports_without_a_running_daemon(cfg):
         "runtime",
         "isolation",
         "disk",
+        "skills",
         "connectors",
         "remote",
         "judgment",

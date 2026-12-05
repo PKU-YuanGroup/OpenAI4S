@@ -261,8 +261,12 @@ What an API client sees change:
   `host.skills.publish` raise the same from a Cell. Each of these used to
   answer success and leave the Skill without that subdirectory's files,
   which stayed beside it in a hidden `.<name>.backup-<id>` directory. One
-  left there by an earlier save may hold files a Skill lost: nothing lists
-  it and nothing removes it.
+  left there by an earlier save may hold files a Skill lost, and the first
+  start of this release removes it once it is over a day old (see below):
+  copy out anything you want to keep from such a directory before you
+  upgrade.
+- `openai4s doctor --json` and `POST /diagnostics/checks` carry a
+  `skills` check, with `facts.leftover_copies`; see below.
 - `GET /licensing` rows carry `digest`, the SHA-256 of the Skill's
   `SKILL.md` as read, and there is a row for each document: Skills that
   share a name but whose `SKILL.md` differ are a row each. `PUT /licensing`
@@ -432,6 +436,18 @@ What changes with no route to show it:
   frontmatter says `commercial_use: no` or `commercial_use: non-commercial`
   is restricted as one that says `restricted` is; such a Skill used to load
   with no notice under any intent.
+- When the daemon starts it removes each `.<name>.backup-<id>` and
+  `.<name>.delete-<id>` directory that is over a day old from the personal
+  Skill directory and from each project's. A save and a delete move a
+  Skill's directory aside under those names and then remove it; a daemon
+  that stopped in between, or a removal that failed, left the copy there
+  for good. Nothing else in those directories is touched: not a younger
+  copy, not a `.<name>.stage-<id>` directory, not a symlink or a file, and
+  not a symlinked project directory. A copy is removed whole or not at all.
+  One that could not be removed stays, and `openai4s doctor` reports it
+  under a new `skills` check as a warning, so the doctor exits 1 while it
+  is there; Settings → Diagnostics shows it when you run the checks, and
+  `openai4s diagnostics` carries the verdict.
 - A `kernel.py` larger than 2,000,000 bytes is reported as broken for its
   Skill, as the kernel refuses to import one. Publishing a Skill, and
   importing one from GitHub, accept a `kernel.py` that starts with a UTF-8

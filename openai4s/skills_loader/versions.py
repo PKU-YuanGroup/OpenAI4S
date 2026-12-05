@@ -16,8 +16,10 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
+import time
 import unicodedata
 import uuid
 from pathlib import Path, PurePosixPath
@@ -106,6 +108,88 @@ def removal_blocker(root: Path) -> str:
     if not os.access(root.parent, os.W_OK | os.X_OK):
         return f"{root.parent.name!r} does not allow {root.name!r} to be removed"
     return ""
+
+
+#: What a save calls the Skill directory it replaces (``_swap_stage``) and a
+#: delete the one it removes (``delete``) until each removes it. Nothing else
+#: in a Skill directory is named this way.
+_LEFTOVER_COPY = re.compile(r"\.[a-z0-9_-]{1,64}\.(?:backup|delete)-[0-9a-f]{32}")
+#: How long such a copy stays before a daemon start removes it.
+LEFTOVER_COPY_AGE_S = 24 * 60 * 60
+
+
+def _is_real_directory(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def leftover_copies(cfg: Config, *, now: float | None = None) -> list[Path]:
+    """Each copy a save or a delete left in a Skill directory over a day ago.
+
+    A save moves the Skill's directory aside as ``.<name>.backup-<id>`` and a
+    delete as ``.<name>.delete-<id>``, and each then removes it. When the
+    daemon stopped in between, or the removal failed (a save removes it with
+    ``ignore_errors``), the copy stayed: not a Skill (R6-LEAD-6), and nothing
+    removed it. Looked for in the personal Skill directory and each
+    project's, where each is a real directory (a save stages in no other). A
+    copy is a real directory named exactly so: a symlink, a file and any
+    other name are not. Its age is from the later of its modification
+    and its status change, which a rename sets: a copy of a Skill written
+    long ago, made a moment ago, is new.
+    """
+
+    moment = time.time() if now is None else now
+    roots = [personal_skills_root(cfg)]
+    projects = Path(cfg.data_dir) / "project-skills"
+    if _is_real_directory(projects):
+        try:
+            roots.extend(sorted(projects.iterdir()))
+        except OSError:
+            pass
+    found: list[Path] = []
+    for root in roots:
+        if not _is_real_directory(root):
+            continue
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            if not _LEFTOVER_COPY.fullmatch(name):
+                continue
+            try:
+                info = os.lstat(root / name)
+            except OSError:
+                continue
+            age = moment - max(info.st_mtime, info.st_ctime)
+            if stat.S_ISDIR(info.st_mode) and age > LEFTOVER_COPY_AGE_S:
+                found.append(root / name)
+    return found
+
+
+def remove_leftover_copies(
+    cfg: Config, *, now: float | None = None
+) -> list[dict[str, str]]:
+    """Remove each of :func:`leftover_copies`; answer those that stay, and why.
+
+    The daemon runs it when it starts. A copy is removed whole or not at all
+    (``removal_blocker``, as a delete asks): one that cannot be is left as it
+    was, so it stays a day old and ``openai4s doctor`` lists it.
+    """
+
+    kept: list[dict[str, str]] = []
+    for copy in leftover_copies(cfg, now=now):
+        reason = removal_blocker(copy)
+        if not reason:
+            try:
+                shutil.rmtree(copy)
+                continue
+            except OSError as error:
+                reason = str(error.strerror or error)
+        kept.append({"path": str(copy), "error": reason})
+    return kept
 
 
 class _StoreSkillVersionRepository:
