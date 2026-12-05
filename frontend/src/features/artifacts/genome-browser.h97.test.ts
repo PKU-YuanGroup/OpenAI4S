@@ -90,6 +90,29 @@ describe("what the genome browser is given (H-97)", () => {
     expect(html).toContain("gene x()");
     expect(popupHtml(null, [])).toBe(false);
   });
+
+  it("reads igv's markup as text once, so no tag the file spells becomes one", () => {
+    const html = popupHtml(null, [
+      { name: "A", value: "&lt;script&gt;x()&lt;/script&gt; &amp;lt;b&amp;gt;" },
+      { name: "B", value: "<scr<script>ipt>y()" },
+      { name: "C", value: "1 < 2 <script" },
+      { name: "D", value: "one<br/>two&nbsp;three &QUOT;q&quot;" },
+    ]);
+    expect(html).not.toContain("<script");
+    expect(html).toContain("<strong>A</strong> &lt;script&gt;x()&lt;/script&gt; &amp;lt;b&amp;gt;</div>");
+    expect(html).toContain("<strong>B</strong> ipt&gt;y()</div>");
+    expect(html).toContain("<strong>C</strong> 1 &lt; 2 &lt;script</div>");
+    expect(html).toContain("<strong>D</strong> one two three &quot;q&quot;</div>");
+  });
+
+  it("reads a long run of unclosed tags in one pass", () => {
+    // The chain of replacements this replaced took quadratic time here (2.5 s
+    // for 80 000), on a value igv quotes from the file.
+    const started = performance.now();
+    const html = popupHtml(null, [{ name: "INFO", value: "<".repeat(200_000) }]);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(html).toBe(`<div><strong>INFO</strong> ${"&lt;".repeat(200_000)}</div>`);
+  });
 });
 
 describe("the genome browser in the viewer (H-97)", () => {

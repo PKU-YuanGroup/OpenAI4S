@@ -154,17 +154,48 @@ export function escapeHtml(value: unknown): string {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ESCAPES[ch] as string);
 }
 
-/** igv's own HTML fragments, as plain text (they quote file content). */
+const LINE_BREAK = /^<br\s*\/?>$/i;
+const ENTITY = /^&(?:(?:amp|lt|gt|quot|#39|nbsp);|nbsp)/i;
+const DECODED: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&nbsp;": " ",
+  "&nbsp": " ",
+};
+
+/**
+ * igv's own HTML fragments, as plain text (they quote file content). Read once
+ * from the start: a tag (`<` to the next `>`) is left out, a line break reads
+ * as a space, and the entities igv writes are decoded, each once. The result
+ * is text, not markup, and may hold `<` or `&`: every caller escapes it.
+ */
 function textOf(html: unknown): string {
-  return String(html ?? "")
-    .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<[^>]*>/g, "")
-    .replace(/&nbsp;?/gi, " ")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/gi, "&");
+  const source = String(html ?? "");
+  let text = "";
+  // The next `>` at or after `at`, or -1 once there is none: found again
+  // only after it is passed, so a long run of `<` is still read in one pass.
+  let close = source.indexOf(">");
+  for (let at = 0; at < source.length; ) {
+    if (close !== -1 && close < at) close = source.indexOf(">", at);
+    const ch = source.charAt(at);
+    if (ch === "<" && close !== -1) {
+      if (LINE_BREAK.test(source.slice(at, close + 1))) text += " ";
+      at = close + 1;
+      continue;
+    }
+    const entity = ch === "&" ? ENTITY.exec(source.slice(at, at + 6)) : null;
+    if (entity) {
+      text += DECODED[entity[0].toLowerCase()] as string;
+      at += entity[0].length;
+      continue;
+    }
+    text += ch;
+    at += 1;
+  }
+  return text;
 }
 
 /**
