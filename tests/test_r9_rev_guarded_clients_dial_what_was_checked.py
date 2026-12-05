@@ -441,6 +441,60 @@ def test_with_the_guard_opted_out_both_clients_dial_as_they_did(scene, monkeypat
     assert set(scene.dialled) == {("10.0.0.5", scene.port)}
 
 
+# -- the same over https, and for a keyed search --------------------------------
+
+
+@pytest.mark.parametrize("inner", INNER)
+def test_a_connector_over_https_dials_the_address_that_was_checked(scene, inner):
+    """Each test of the connector above is over http, and https has a
+    handler of its own. The stand-in speaks no TLS, so the connection ends
+    at the handshake: what is asked here is where it went."""
+    scene.inner = inner
+
+    refusal = _connector(scene, "flip.example", scheme="https")
+
+    assert isinstance(refusal, MCPError), refusal
+    assert scene.dialled == [(_PUBLIC, scene.port)]
+    assert scene.lookups["flip.example"] == 1
+    assert scene.hits == []
+
+
+@pytest.mark.parametrize("inner", INNER)
+def test_a_keyed_search_dials_the_address_that_was_checked(scene, inner):
+    """``_post_json`` carries a search provider's key in a header. Resolved
+    again by its client, a rebinding name took the key to an inner address."""
+    scene.inner = inner
+
+    webtools._post_json(
+        f"http://flip.example:{scene.port}/search",
+        {"query": "x"},
+        headers={"X-Key": "k"},
+        timeout=5,
+    )
+
+    assert scene.dialled == [(_PUBLIC, scene.port)]
+    assert scene.lookups["flip.example"] == 1
+    assert scene.hits == [("POST", "/search", None, "k")]
+
+
+@pytest.mark.parametrize("inner", INNER)
+def test_a_keyed_search_does_not_dial_a_name_answered_late_with_an_inner_address(
+    scene, inner
+):
+    scene.inner = inner
+
+    with pytest.raises(webtools.SSRFBlocked):
+        webtools._post_json(
+            f"http://late.example:{scene.port}/search",
+            {"query": "x"},
+            headers={"X-Key": "k"},
+            timeout=5,
+        )
+
+    assert scene.hits == []
+    assert scene.dialled == []
+
+
 # -- what the guard hands back -------------------------------------------------
 
 

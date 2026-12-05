@@ -23,12 +23,17 @@ spelling is read both ways by the gate (R7-REV-3): as a deny it still
 denies, as an allow it answers nothing until it is saved again.
 
 Offline: no address here is dialled. The proxy's resolver and connector are
-the injected ones of ``test_h62_egress_ask``.
+the injected ones of ``test_h62_egress_ask``; the fetches at the end dial a
+stand-in on loopback, and an address is resolved as a number only.
 """
 
 from __future__ import annotations
 
+import http.server
 import ipaddress
+import socket
+import sys
+import threading
 
 import pytest
 
@@ -36,6 +41,7 @@ from openai4s import egress, webtools
 from openai4s.security import egress_proxy
 from tests import test_h62_egress_ask as _h62
 from tests import test_r1_net_approval_scope as _scope
+from tests import test_r1_net_grant_lifecycle as _lifecycle
 
 daemon = _scope.daemon
 world = _h62.world
@@ -422,3 +428,133 @@ def test_a_cell_cannot_reach_a_denied_ipv4_address_as_a_mapped_one(world, writte
 
     assert status.startswith("HTTP/1.1 403 "), (written, status)
     assert world["dialled"] == []
+
+
+# -- a web_fetch of an address with a zone id ---------------------------------
+#
+# The scene of the 1.0.x hotfix's tests of a fetch's deny: the Host, egress
+# `off` so that a `web_fetch` rule is what allows or denies, a stand-in on
+# loopback dialled for ``ONE``, and an address resolved as a number only.
+
+_REAL_GETADDRINFO = socket.getaddrinfo
+_REAL_CREATE_CONNECTION = socket.create_connection
+
+
+@pytest.fixture
+def fetching(daemon, monkeypatch):
+    config, store, _handler = daemon
+    hits: list[str] = []
+    dialled: list[tuple[str, int]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - stdlib name
+            hits.append(self.path)
+            body = b"stand-in-body"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("OPENAI4S_EGRESS", "off")
+    monkeypatch.setenv("OPENAI4S_ALLOW_NETWORK", "1")
+    monkeypatch.setenv("OPENAI4S_ALLOW_PRIVATE_FETCH", "0")
+    monkeypatch.setitem(sys.modules, "requests", None)
+
+    def resolve(host, port_, family=0, type_=0, proto=0, flags=0):
+        # An address only: no name server is asked about anything here.
+        return _REAL_GETADDRINFO(
+            host, port_, family, type_, proto, flags | socket.AI_NUMERICHOST
+        )
+
+    def dial(address, *args, **kwargs):
+        dialled.append((str(address[0]), address[1]))
+        stood_in = ipaddress.ip_address(str(address[0]).split("%", 1)[0])
+        if address[1] == port and stood_in == ipaddress.ip_address(ONE):
+            return _REAL_CREATE_CONNECTION(("127.0.0.1", port), *args, **kwargs)
+        raise ConnectionRefusedError("test: never dial off loopback")
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket, "create_connection", dial)
+    try:
+        yield {"config": config, "store": store, "port": port, "hits": hits}, dialled
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(5)
+
+
+def _fetch_rule(store, pattern: str, decision: str) -> str:
+    return store.set_permission_rule(
+        scope="global",
+        scope_id="",
+        tool="web_fetch",
+        pattern=pattern,
+        decision=decision,
+    )
+
+
+def _fetch(scene, root: str, target: str) -> dict:
+    """``web_fetch`` of ``http://<target>/x`` by the session ``root``."""
+    disp = _lifecycle._dispatcher(scene["config"], root)
+    return disp("web_fetch", [{"url": f"http://{target}/x", "format": "text"}])
+
+
+def test_a_fetch_reaches_an_allowed_address_at_another_spelling(fetching):
+    """The scene below is live: with no deny the request is made."""
+    scene, dialled = fetching
+    _fetch_rule(scene["store"], "*", "allow")
+
+    answer = _fetch(scene, "root-v6-open", f"[2606:4700:4700:0::1111]:{scene['port']}")
+
+    assert "error" not in answer, answer
+    assert scene["hits"] == ["/x"]
+    assert dialled == [(ONE, scene["port"])]
+
+
+@pytest.mark.parametrize(
+    "zone", ["1", "lo0", "en0", "eth0", "x!y", "x.y", "~", "x%21y"]
+)
+def test_a_fetch_cannot_reach_a_denied_address_written_with_a_zone_id(fetching, zone):
+    """One platform's parser takes a zone id of any text on an address that
+    has no use for one, and dials the address. The rules read the address
+    without it, so a deny for the address answers for each."""
+    scene, dialled = fetching
+    _fetch_rule(scene["store"], "*", "allow")
+    _fetch_rule(scene["store"], ONE, "deny")
+    port = scene["port"]
+
+    answer = _fetch(scene, "root-v6-zone", f"[{ONE}%25{zone}]:{port}")
+
+    assert "error" in answer, answer
+    assert scene["hits"] == []
+    assert dialled == []
+
+
+@pytest.mark.parametrize("address", [ONE, "::1", "fe80::1", "fd00::5"])
+def test_a_zone_id_written_with_an_escape_names_no_host_to_request(fetching, address):
+    """``[...%25x%21y]``: the rules read no host in it, so no rule is asked
+    and the allowlist has nothing to refuse. Nor is there a host to dial: the
+    URL is refused, whatever is allowed."""
+    scene, dialled = fetching
+    _fetch_rule(scene["store"], "*", "allow")
+    port = scene["port"]
+    url = f"http://[{address}%25x%21y]:{port}/x"
+
+    answer = _fetch(scene, "root-v6-zone", f"[{address}%25x%21y]:{port}")
+
+    assert egress.domain_of(url) == "" and webtools._dialled_host(url) == ""
+    assert "error" in answer, answer
+    assert scene["hits"] == []
+    assert dialled == []

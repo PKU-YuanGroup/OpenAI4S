@@ -293,3 +293,30 @@ def test_a_saved_key_still_goes_to_its_host(opted_out):
     assert [(sent, headers.get("X-Api-Key")) for sent, headers in handed] == [
         (url, "k-123")
     ]
+
+
+def test_a_redirect_requests_answers_with_is_asked_of_the_call_too(
+    opted_out, monkeypatch
+):
+    """R9-RULE-2: what the call being served refuses of a hop is asked at
+    every hop, whichever client carried the one before it. The tests of that
+    rule run without ``requests``; with it, and the address check opted out,
+    a redirect to a host the rule denies was followed, and no test failed.
+    """
+
+    handed, dialled = opted_out
+    first = "http://inner.example/x"
+    _redirecting(monkeypatch, handed, "http://denied.example/y")
+    asked: list[str] = []
+
+    def refuse(url: str) -> None:
+        asked.append(url)
+        raise egress.EgressBlocked("test: not followed")
+
+    with egress.redirect_hops_decided_by(None, refuse):
+        with pytest.raises(egress.EgressBlocked):
+            webtools._http_get(first, timeout=5)
+
+    assert asked == ["http://denied.example/y"]
+    assert [sent for sent, _headers in handed] == [first]
+    assert dialled == []

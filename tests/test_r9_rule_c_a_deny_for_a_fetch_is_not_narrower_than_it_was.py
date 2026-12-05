@@ -186,6 +186,34 @@ def test_a_pattern_that_needs_the_www_answers_for_a_request_that_names_it(
 
 
 @pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("decision", ["deny", "ask"])
+@pytest.mark.parametrize(
+    ("pattern", "url"),
+    [
+        # The class as typed, the text around it in lower case.
+        ("[!A-Z]*.Example.ORG", "https://x.example.org/a"),
+        # The class in lower case: a host is asked about in lower case.
+        ("[0-Z]*.example.org", "https://x.example.org/a"),
+        # A class that begins a text read as an address in brackets.
+        ("[!:]*.Example.ORG", "https://x.example.org/a"),
+        ("[!:]*.Example.ORG:8443", "https://x.example.org:8443/a"),
+    ],
+)
+def test_a_deny_typed_with_a_class_answers_for_the_host_its_class_names(
+    store, tool, decision, pattern, url
+):
+    """R7-REV-6, R9-REV-5: a deny typed with a character class is kept as
+    typed and read each way a class may be meant. No test here typed one,
+    and with any of those readings gone each of these denied nothing."""
+
+    _rule(store, tool, "*", "allow")
+    _rule(store, tool, pattern, decision)
+
+    assert _answer(store, tool, url) == decision
+    assert _answer(store, tool, "https://x.other.test/a") == "allow"
+
+
+@pytest.mark.parametrize("tool", TOOLS)
 def test_a_deny_with_a_port_answers_for_the_www_of_that_port(store, tool):
     _rule(store, tool, "*", "allow")
     _rule(store, tool, "*.plain.example:8443", "deny")

@@ -255,6 +255,23 @@ def test_share_import_refuses_whatever_the_proxy_refuses(monkeypatch):
     assert laxer == []
 
 
+@pytest.mark.parametrize(
+    "inner",
+    ["127.0.0.1", "10.0.0.1", "100.100.100.200", "169.254.169.254", "192.168.0.1"],
+)
+def test_address_is_public_refuses_an_inner_address_however_ipv6_carries_it(inner):
+    """Asked of the function itself, as the kernel's egress proxy asks it alone.
+
+    Both Host guards refuse a NAT64 address on a flag before they ask it
+    (64:ff9b::/96 lies in ::/8, which is reserved), so the tests above pass
+    whatever it answers for one. With the inner address of a NAT64 form not
+    read, it answered that 64:ff9b::7f00:1 is public, and nothing failed.
+    """
+
+    for carried in _carried_in_ipv6(inner):
+        assert egress_proxy.address_is_public(carried) is False, carried
+
+
 @pytest.mark.parametrize("address", ON_THE_PUBLIC_INTERNET)
 def test_share_import_keeps_a_public_address(monkeypatch, address):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [_info(address)])

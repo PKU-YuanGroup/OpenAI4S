@@ -85,6 +85,7 @@ def site(monkeypatch, tmp_path):
         "/wrapped-http": f"URL:http://127.0.0.1:{port}/inner",
         "/angled-http": f"<http://127.0.0.1:{port}/inner>",
         "/onward": f"http://public.example:{port}/landed",
+        "/again": f"http://public.example:{port}/again",
     }
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -254,3 +255,24 @@ def test_the_guard_other_modules_call_refuses_another_scheme(site):
     for url in (file_url, "ftp://public.example/health", "URL:http://public.example/"):
         with pytest.raises(webtools.UnsupportedURL):
             webtools.guard_url(url)
+
+
+def test_a_chain_of_redirects_is_followed_five_times_and_no_further(site, tmp_path):
+    """Every hop is checked and dialled, so the chain has an end the server
+    does not choose: the first request and five redirects. The one test of
+    that end asks for it with a bound of its own, and none asked what the
+    bound of a fetch is, or of a download, which has its own."""
+
+    base, hits, _file_url = site
+
+    with pytest.raises(RuntimeError):
+        webtools._http_get(base + "/again", timeout=5)
+
+    assert hits == ["/again"] * 6
+
+    del hits[:]
+    with pytest.raises(RuntimeError):
+        webtools.web_download(base + "/again", tmp_path / "kept.bin", timeout=5)
+
+    assert hits == ["/again"] * 6
+    assert not (tmp_path / "kept.bin").exists()

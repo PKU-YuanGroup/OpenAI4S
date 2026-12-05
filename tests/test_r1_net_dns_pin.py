@@ -23,8 +23,11 @@ from __future__ import annotations
 import http.server
 import socket
 import ssl
+import sys
 import threading
+import types
 import urllib.error
+import urllib.parse
 
 import pytest
 
@@ -181,3 +184,55 @@ def test_https_keeps_the_original_name_for_sni_and_verification(monkeypatch):
     finally:
         listener.close()
     assert seen == {"server_hostname": "secure.example", "peer": "127.0.0.1"}
+
+
+# --------------------------------------------------------------------------
+# where `requests` is installed
+# --------------------------------------------------------------------------
+
+
+def test_a_checked_hop_is_not_handed_to_requests(rebinding, monkeypatch):
+    """``requests`` looks a name up again to connect, as the standard
+    library's client did. Where it is installed it carried every hop, and a
+    hop whose address was checked is the one it must not carry. Every test
+    above runs without it, and none failed with that hop handed to it.
+
+    A stand-in here, which does what the library does first: it asks for the
+    name.
+    """
+
+    state, server = rebinding
+    handed: list[str] = []
+
+    def request(_method, url, **_kwargs):
+        handed.append(url)
+        socket.getaddrinfo(urllib.parse.urlsplit(url).hostname, None)
+        raise ConnectionError("test: the stand-in sends nothing")
+
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(request=request))
+    url = f"http://rebind.example:{server.port}/admin"
+
+    with pytest.raises((OSError, urllib.error.URLError, webtools.SSRFBlocked)):
+        webtools._http_get(url, timeout=5)
+
+    assert handed == []
+    assert state["lookups"] == 1, "the name was resolved again after the check"
+    assert state["dialled"] == [_PUBLIC]
+
+
+def test_nor_does_the_library_itself_reach_the_second_answer(rebinding, monkeypatch):
+    """The same with ``requests`` as it is installed: handed the hop, it is
+    answered with this machine, and its request arrives there."""
+
+    state, server = rebinding
+    # The fixture put ``None`` there, which is "not installed" to an import.
+    monkeypatch.delitem(sys.modules, "requests")
+    pytest.importorskip("requests")
+    url = f"http://rebind.example:{server.port}/admin"
+
+    with pytest.raises((OSError, urllib.error.URLError, webtools.SSRFBlocked)):
+        webtools._http_get(url, timeout=5)
+
+    assert server.hits == [], "the request reached the loopback answer"
+    assert state["lookups"] == 1, "the name was resolved again after the check"
+    assert state["dialled"] == [_PUBLIC]
