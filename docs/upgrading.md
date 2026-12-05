@@ -57,9 +57,14 @@ kept. Once the upgrade succeeds, the copy is renamed
 (`~/.openai4s/openai4s.db.pre-upgrade.bak` by default), and the next
 successful upgrade replaces it, so there is one at most. It is the database as
 1.0.2 left it: it takes as much disk space as the database and holds
-everything the database held, credentials stored in it included. As with the
-database, only your account can read it and a Cell cannot; Settings → Storage
-counts it under Other. Delete it once you no longer need it. It is the
+everything the database held, credentials stored in it included. Because it
+holds what the database held before the upgrade, what you delete or revoke
+after the upgrade stays in it until the next successful upgrade replaces it
+or you delete it: sessions, memories, credentials stored in plaintext, and
+the telemetry consent with its `install_id`. Restoring the copy brings them
+back, telemetry consent included. As with the database, only your account
+can read it and a Cell cannot; Settings → Storage counts it under Other.
+Delete it once you no longer need it. It is the
 database alone, not the rest of the data directory, so it does not replace
 the copy you made above. An upgrade that fails keeps its `openai4s.db.v45.bak`
 as before and leaves `openai4s.db.pre-upgrade.bak` as it was. An upgrade from
