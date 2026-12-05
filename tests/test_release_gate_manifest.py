@@ -1298,7 +1298,7 @@ def _addopts_quiet() -> int:
     import re
     import shlex
 
-    # Read as text: `tomllib` is 3.11+, and this suite also runs on 3.10.
+    # Read as text: `tomllib` is 3.11+, and this suite also ran on 3.10 then.
     text = (ROOT / "pyproject.toml").read_text("utf-8")
     section = text[text.index("[tool.pytest.ini_options]") :]
     found = re.search(r"^addopts\s*=\s*(['\"])(.*?)\1\s*$", section, re.M)

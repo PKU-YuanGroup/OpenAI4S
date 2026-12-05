@@ -31,7 +31,7 @@ _SNIPPET_CHARS = 160
 
 #: Candidate ids one `browse_frames(frame_ids=...)` statement binds. A
 #: constant rather than `Connection.getlimit` (Python 3.11+, and the CI matrix
-#: starts at 3.10): with the fixed parameters -- project, status, visibility,
+#: started at 3.10 then): with the fixed parameters -- project, status, visibility,
 #: cursor, limit -- it stays well under the 999 variables older SQLite builds
 #: allow.
 _FRAME_ID_CHUNK = 400

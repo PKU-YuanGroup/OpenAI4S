@@ -207,7 +207,7 @@ def response_body_exhausted(response: Any) -> bool:
 
     Both signals are end-of-body, not error states: ``isclosed()`` reports the
     body reader ``http.client`` retires once the last content byte is delivered,
-    and a remaining ``length`` of zero is the same fact on the 3.10 floor, which
+    and a remaining ``length`` of zero is the same fact on CPython 3.10, which
     retires one read later.  A reader that stops on either never asks a retired
     transport for more.
 
@@ -268,8 +268,8 @@ def iter_body_capped(
       recomputed for every chunk.
     * Stop at end-of-body, tested at the top of the loop.  ``http.client``
       retires the transport on the same read that returns the final content
-      byte of a known ``Content-Length`` (CPython 3.11+; the 3.10 floor waits
-      one read longer), so proving it with one more read asked a closed socket
+      byte of a known ``Content-Length`` (CPython 3.11+; 3.10 waits one read
+      longer), so proving it with one more read asked a closed socket
       to bound a read that cannot happen and reported a complete response as
       ``OSError``.  Testing before the arming is what makes that unreachable,
       rather than something a tolerant ``settimeout`` has to absorb.  Chunked

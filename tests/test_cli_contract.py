@@ -29,8 +29,8 @@ def test_console_and_module_entrypoints_target_the_same_main():
     assert package_cli.main is module_cli.main
     assert module_entry.main is module_cli.main
 
-    # Parse only the relevant TOML section so this stays Python 3.10 compatible
-    # without adding a TOML dependency to the stdlib-only project.
+    # Parse only the relevant TOML section, as written while the suite still ran
+    # on Python 3.10, without adding a TOML dependency to the stdlib-only project.
     section = None
     scripts: dict[str, str] = {}
     for raw in (_REPO / "pyproject.toml").read_text(encoding="utf-8").splitlines():

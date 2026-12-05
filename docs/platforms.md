@@ -47,14 +47,17 @@ fails on hardened and containerised hosts, and it would fail at *cell execution*
 time — long after the app looked like it had started successfully.
 ## Python versions
 
+The table describes `main` and the release after 1.0.2. 1.0.2 and every
+release before it declare `requires-python >=3.10`.
+
 | Version | `requires-python` | Classifier | CI offline suite | DMG build | Ships in the container |
 | --- | --- | --- | --- | --- | --- |
-| 3.10 | admitted (the floor) | yes | yes | no | no |
-| 3.11 | admitted | yes | no — see below | no | no |
+| 3.10 | refused (1.0.2 and earlier admit it) | no | no | no | no |
+| 3.11 | admitted (the floor) | yes | yes | no | no |
 | 3.12 | admitted | yes | yes (+ science + chemistry extras) | no | no |
 | 3.13 | admitted | yes | yes | **yes** | no |
 | 3.14 | admitted | yes | yes | no | **yes** |
-| 3.15+ | admitted by `>=3.10` | no | no | no | no |
+| 3.15+ | admitted by `>=3.11` | no | no | no | no |
 
 Three files used to each claim something different, and the disagreement was
 invisible because nothing compared them. `requires-python` said `>=3.10`, the
@@ -71,14 +74,14 @@ reads the package metadata, CI workflow, bundle scripts, and Dockerfile rather
 than restating them: a matrix written down in prose is correct on the day it is
 written.
 
-**3.11 is claimed and not directly tested, on purpose.** CI runs the floor
-(3.10), the `.dmg` interpreter (3.13), the container interpreter (3.14), and
-3.12 with the optional science and chemistry extras. A version bracketed on
-both sides by tested ones is a different risk from one outside the tested range
-entirely. Naming the gap is the point — it is a stated cost, not an oversight,
-and the test that enforces the rest deliberately does not enforce this.
+**3.11 is the floor.** Python 3.10 reached end of life in October 2026, and its
+`ast.parse` has no depth guard: a deeply nested expression can take the
+interpreter down instead of raising `RecursionError`. The release after 1.0.2
+therefore requires 3.11. CI runs the floor (3.11), the `.dmg` interpreter
+(3.13), the container interpreter (3.14), and 3.12 with the optional science
+and chemistry extras. 1.0.2 and earlier still install on 3.10.
 
-**3.15 and later are admitted by `>=3.10` and are not claimed.** The bound is
+**3.15 and later are admitted by `>=3.11` and are not claimed.** The bound is
 left open rather than capped so a new interpreter does not block installation,
 but nothing here has run on one.
 

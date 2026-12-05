@@ -111,8 +111,8 @@ class CodeEvidenceContext:
     # A ``default_factory``, not a shared ``MappingProxyType({})`` default:
     # CPython 3.11 rejects the latter at class creation ("mutable default
     # ... use default_factory") because a mappingproxy was unhashable there,
-    # and that ValueError made the whole agent package unimportable on the
-    # one supported interpreter the CI matrix does not run.
+    # and that ValueError made the whole agent package unimportable on 3.11,
+    # which the CI matrix did not run then.
     artifact_checksums: Mapping[str, frozenset[str]] = field(
         default_factory=lambda: MappingProxyType({})
     )

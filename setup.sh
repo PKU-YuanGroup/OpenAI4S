@@ -73,8 +73,7 @@ echo "· environment ready → .venv/"
 if uv run pre-commit install >/dev/null 2>&1; then
   echo "· pre-commit hook installed"
 else
-  echo "warn: pre-commit hook was not installed." >&2
-  echo "      contributor tooling requires Python 3.11+; in that environment, retry:" >&2
+  echo "warn: pre-commit hook was not installed. retry with:" >&2
   echo "        uv run pre-commit install" >&2
 fi
 
