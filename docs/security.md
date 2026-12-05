@@ -69,6 +69,25 @@ one the running daemon uses; non-default secondary instances (a third data dir
 with no relation to either) remain outside this set and rely on the same-UID
 trust boundary above.
 
+On Linux the bubblewrap command of a Cell masks a file only if it exists when
+the command is built, which is why the Store keeps an empty
+`openai4s.db-journal` beside the database. Except where a team Cell hides the
+configured data directory, a kernel still starts with one of these files
+unmasked:
+
+- the journal, when the kernel starts after a write in SQLite's DELETE mode
+  deleted it and before a Store of this build next opened or wrote the
+  database. Such a write comes from an external tool, a build of this schema
+  that does not keep the journal, or OpenAI4S 0.1.0 or 0.2.0, which do not
+  refuse a newer schema;
+- another instance's journal, created after the kernel started;
+- the journal, when the kernel starts before any Store of this build has
+  opened that data directory, as the Jupyter bridge, which opens no Store, can
+  do right after an upgrade (read in the code, not run);
+- `-wal` and `-shm` of a database another tool switched to WAL, which the
+  Store leaves in WAL with no journal, when the kernel starts after the last
+  connection to it closed and deleted them.
+
 **macOS — reading the daemon's exec-time environment.** On macOS a process's
 argument and environment block is reachable through `sysctl(CTL_KERN,
 KERN_PROCARGS2, <pid>)`, and for a daemon whose LLM key is configured by

@@ -444,6 +444,22 @@ def test_a_database_that_needs_recovery_is_not_opened_by_doctor(cfg, monkeypatch
     assert opened == []
 
 
+def test_the_journal_the_store_keeps_is_not_an_interrupted_write(cfg):
+    """The Store keeps ``openai4s.db-journal`` at 0 bytes between writes. A
+    journal SQLite took for hot would hide the version from the read-only
+    probe, and doctor would report an interrupted write on every run."""
+    from openai4s.store import Store
+
+    Store(cfg.db_path).close()
+    journal = cfg.db_path.with_name(cfg.db_path.name + "-journal")
+    assert journal.stat().st_size == 0
+
+    assert doctor.unopened_database(cfg) is None
+    data = _by_name(doctor.report(cfg))["data"]
+    assert data["status"] == doctor.OK, data["detail"]
+    assert journal.is_file() and journal.stat().st_size == 0
+
+
 def test_a_database_whose_version_could_not_be_read_is_not_opened_by_doctor(
     cfg, monkeypatch
 ):

@@ -830,8 +830,8 @@ def test_the_window_holds_the_newest_turns(cfg):
 
 
 def test_reading_the_ledger_writes_nothing(cfg):
-    """The same `mode=ro` read the schema probe makes: no upgrade, no journal,
-    not a byte of the database changed."""
+    """The same `mode=ro` read the schema probe makes: no upgrade, the journal
+    the Store keeps left empty, not a byte of the database changed."""
     from openai4s.diagnostics import turn_stop_report
     from openai4s.store import Store
 
@@ -846,7 +846,7 @@ def test_reading_the_ledger_writes_nothing(cfg):
 
     assert report["progress_reasons"] == {"other": 1}
     assert cfg.db_path.read_bytes() == before
-    assert not cfg.db_path.with_name(cfg.db_path.name + "-journal").exists()
+    assert cfg.db_path.with_name(cfg.db_path.name + "-journal").stat().st_size == 0
 
 
 def test_a_database_that_needs_recovery_is_left_for_the_open_that_replays_it(
