@@ -554,6 +554,8 @@ def _ask_keeps_its_rank(
     updated_at: Any,
     stored: str,
     allows: list[dict[str, Any]],
+    *,
+    stored_at: Any,
 ) -> bool:
     """Whether ``ask``, stored as ``stored``, answers before each allow it does now.
 
@@ -573,12 +575,18 @@ def _ask_keeps_its_rank(
     (``egress.asked_readings``): stored as ``strasse.de``, it answers a
     request for ``xn--strae-oqa.de``, which an allow of that text answers
     too. So an allow is compared in each spelling the name it holds has.
+
+    The rule stored for the ask has the time ``stored_at``: the ask's own
+    (``updated_at``), or the time of the row it becomes one rule with,
+    which keeps its own (owner decision 9). The resolver ranks by time
+    last, so a rule older than the ask ranks below an allow of the same
+    length and scope saved between the two.
     """
 
     from openai4s.egress import asked_readings, deny_readings, may_both_match
 
     before = _rank(_NETWORK_TOOL, ask["pattern"], ask["scope"], updated_at)
-    after = _rank(_NETWORK_TOOL, stored, ask["scope"], updated_at)
+    after = _rank(_NETWORK_TOOL, stored, ask["scope"], stored_at)
     if after >= before:
         return True
     read = {stored or "*", *deny_readings(stored or "*")}
@@ -653,7 +661,8 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
       may match a host that the rewritten one does not
       (``reading``, ``egress.deny_reads_no_less``), or an ask whose rewritten
       text could rank below an allow it ranks above now, as the resolver
-      ranks them (``rank``, :func:`_ask_keeps_its_rank`);
+      ranks them (``rank``, :func:`_ask_keeps_its_rank`): with its own time,
+      or with the time of the row it would become one rule with;
     * a row of a decision that is none of the three holds the text it would
       get, so that they cannot become one rule (``held``). It stays at its
       own text, and is grouped again there: a row that would get that text
@@ -662,11 +671,11 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     Those are kept unchanged and reported, never dropped. Rows of one scope
     that would hold the same text become one rule with the strictest of
     their decisions (deny, then ask, then allow): the row that already holds
-    the text, or else the first saved, keeps its id, and each other row is
-    reported as merged into it. So no rule answers more loosely than the
-    rows it was made of, except an allow that matched nothing as typed and
-    now matches the host it names; and every row ends at a text no other
-    row of its scope holds (``ux_perm``).
+    the text, or else the first saved, keeps its id and times, and each
+    other row is reported as merged into it. So no rule answers more loosely
+    than the rows it was made of, except an allow that matched nothing as
+    typed and now matches the host it names; and every row ends at a text no
+    other row of its scope holds (``ux_perm``).
 
     Runs inside the transaction ``run_migrations`` owns; it must not commit.
     Returns one entry per row it rewrote, merged or kept for a reason.
@@ -724,7 +733,11 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         try:
             stored, reason = _rewritten_as(text, "ask")
             if reason is None and not _ask_keeps_its_rank(
-                row, updated[row["rule_id"]], stored, allows
+                row,
+                updated[row["rule_id"]],
+                stored,
+                allows,
+                stored_at=updated[row["rule_id"]],
             ):
                 stored, reason = text, "rank"
         except Exception as error:  # noqa: BLE001 - kept, never dropped
@@ -743,20 +756,52 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             groups.setdefault(key, []).append(row)
         return groups
 
+    def one_rule(
+        text: str, members: list[dict[str, Any]]
+    ) -> tuple[dict[str, Any], str]:
+        """The row that keeps its id and times, and the rule's decision."""
+
+        holder = next((row for row in members if row["pattern"] == text), members[0])
+        decision = max(
+            (row["decision"] for row in members), key=lambda name: _STRICTER[name]
+        )
+        return holder, decision
+
     # A row held where it is is grouped again under its own text, until no
     # row is held. Left counted under the text it was to get, it was no
     # holder of its own, and a row given its text collided with it.
-    holding = True
-    while holding:
-        holding = False
+    #
+    # Owner decision 9: so is an ask that becomes one rule with another row
+    # and would then rank below an allow it ranks above now. The rule keeps
+    # that row's times, and merged into an older row the ask ranked below an
+    # allow of its length and scope saved between the two.
+    regrouping = True
+    while regrouping:
+        regrouping = False
         for (_scope, _scope_id, text), members in by_text().items():
-            if all(row["decision"] in _STRICTER for row in members):
-                continue
-            for row in members:
-                if row["pattern"] != text:
-                    final[row["rule_id"]] = row["pattern"]
-                    report.append(_entry(row, outcome="kept", reason="held"))
-                    holding = True
+            kept: list[tuple[dict[str, Any], str]] = []
+            if not all(row["decision"] in _STRICTER for row in members):
+                kept = [(row, "held") for row in members if row["pattern"] != text]
+            else:
+                holder, decision = one_rule(text, members)
+                for row in members:
+                    if decision != "ask" or row["decision"] != "ask" or row is holder:
+                        continue
+                    try:
+                        if not _ask_keeps_its_rank(
+                            row,
+                            updated[row["rule_id"]],
+                            text,
+                            allows,
+                            stored_at=updated[holder["rule_id"]],
+                        ):
+                            kept.append((row, "rank"))
+                    except Exception as error:  # noqa: BLE001 - kept, never dropped
+                        kept.append((row, f"error: {type(error).__name__}"))
+            for row, reason in kept:
+                final[row["rule_id"]] = row["pattern"]
+                report.append(_entry(row, outcome="kept", reason=reason))
+                regrouping = True
 
     deleted: list[str] = []
     changed: dict[str, tuple[str, str]] = {}
@@ -764,10 +809,7 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         moved = [row for row in members if row["pattern"] != text]
         if not moved:
             continue
-        holder = next((row for row in members if row["pattern"] == text), members[0])
-        decision = max(
-            (row["decision"] for row in members), key=lambda name: _STRICTER[name]
-        )
+        holder, decision = one_rule(text, members)
         for row in members:
             if row is not holder:
                 deleted.append(row["rule_id"])
